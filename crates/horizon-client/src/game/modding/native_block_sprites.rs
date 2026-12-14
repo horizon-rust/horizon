@@ -653,10 +653,10 @@ fn item_sprites_from_state(state: &horizon_client::item_render::ItemRenderState)
             continue;
         };
         for quad in &baked.quads {
-            let sprite = ItemSprite {
-                texture: sprite_name(&quad.material.sprite).to_owned(),
-                tint_index: quad.tint_index,
-            };
+            let sprite = ItemSprite::new(
+                sprite_name(&quad.material.sprite).to_owned(),
+                quad.tint_index,
+            );
             if !layers.contains(&sprite) {
                 layers.push(sprite);
             }
@@ -667,7 +667,7 @@ fn item_sprites_from_state(state: &horizon_client::item_render::ItemRenderState)
         .first()
         .map(|layer| layer.particle.clone())
         .filter(|particle| !particle.is_empty());
-    ItemSprites { layers, particle }
+    ItemSprites::new(layers, particle)
 }
 
 #[cfg(test)]
@@ -724,6 +724,23 @@ mod item_sprites_tests {
         }
     }
 
+    fn special_layer(particle: &str) -> LayerRender {
+        LayerRender {
+            geometry: LayerGeometry::Special {
+                model: SpecialModel {
+                    kind: SpecialKind::Shield,
+                },
+                argument: serde_json::Value::Null,
+            },
+            tints: Vec::new(),
+            foil: FoilType::None,
+            matrix: glam::Mat4::IDENTITY,
+            particle: particle.to_owned(),
+            uses_block_light: false,
+            extents: Arc::new(Vec::new()),
+        }
+    }
+
     fn state(layers: Vec<LayerRender>) -> ItemRenderState {
         ItemRenderState {
             display: DisplayContext::Gui,
@@ -747,20 +764,7 @@ mod item_sprites_tests {
                 ],
                 "item/leather_helmet",
             ),
-            LayerRender {
-                geometry: LayerGeometry::Special {
-                    model: SpecialModel {
-                        kind: SpecialKind::Shield,
-                    },
-                    argument: serde_json::Value::Null,
-                },
-                tints: Vec::new(),
-                foil: FoilType::None,
-                matrix: glam::Mat4::IDENTITY,
-                particle: "block/oak_planks".to_owned(),
-                uses_block_light: false,
-                extents: Arc::new(Vec::new()),
-            },
+            special_layer("block/oak_planks"),
             quad_layer(
                 vec![
                     quad("mymod:item/gem", -1),
@@ -772,32 +776,30 @@ mod item_sprites_tests {
         let got = item_sprites_from_state(&rendered);
         assert_eq!(
             got,
-            ItemSprites {
-                layers: vec![
-                    ItemSprite {
-                        texture: "item/leather_helmet".to_owned(),
-                        tint_index: 0,
-                    },
-                    ItemSprite {
-                        texture: "item/leather_helmet_overlay".to_owned(),
-                        tint_index: 1,
-                    },
-                    ItemSprite {
-                        texture: "mymod:item/gem".to_owned(),
-                        tint_index: -1,
-                    },
+            ItemSprites::new(
+                vec![
+                    ItemSprite::new("item/leather_helmet".to_owned(), 0),
+                    ItemSprite::new("item/leather_helmet_overlay".to_owned(), 1),
+                    ItemSprite::new("mymod:item/gem".to_owned(), -1),
                 ],
-                particle: Some("item/leather_helmet".to_owned()),
-            }
+                Some("item/leather_helmet".to_owned()),
+            )
         );
 
         let empty = item_sprites_from_state(&state(Vec::new()));
+        assert_eq!(empty, ItemSprites::new(Vec::new(), None));
+
+        // A special first layer adds no sprites but still supplies the particle.
+        let special_first = item_sprites_from_state(&state(vec![
+            special_layer("item/shield"),
+            quad_layer(vec![quad("mymod:item/gem", -1)], "mymod:item/gem"),
+        ]));
         assert_eq!(
-            empty,
-            ItemSprites {
-                layers: Vec::new(),
-                particle: None,
-            }
+            special_first,
+            ItemSprites::new(
+                vec![ItemSprite::new("mymod:item/gem".to_owned(), -1)],
+                Some("item/shield".to_owned()),
+            )
         );
     }
 
@@ -815,37 +817,25 @@ mod item_sprites_tests {
             ]);
             assert_eq!(
                 got[0],
-                Some(ItemSprites {
-                    layers: vec![ItemSprite {
-                        texture: "item/apple".to_owned(),
-                        tint_index: 0,
-                    }],
-                    particle: Some("item/apple".to_owned()),
-                })
+                Some(ItemSprites::new(
+                    vec![ItemSprite::new("item/apple".to_owned(), 0)],
+                    Some("item/apple".to_owned()),
+                ))
             );
             let helmet = got[1].as_ref().expect("leather_helmet sprites");
             assert_eq!(
                 helmet.layers,
                 vec![
-                    ItemSprite {
-                        texture: "item/leather_helmet".to_owned(),
-                        tint_index: 0,
-                    },
-                    ItemSprite {
-                        texture: "item/leather_helmet_overlay".to_owned(),
-                        tint_index: 1,
-                    },
+                    ItemSprite::new("item/leather_helmet".to_owned(), 0),
+                    ItemSprite::new("item/leather_helmet_overlay".to_owned(), 1),
                 ]
             );
             assert_eq!(
                 got[2],
-                Some(ItemSprites {
-                    layers: vec![ItemSprite {
-                        texture: "block/stone".to_owned(),
-                        tint_index: -1,
-                    }],
-                    particle: Some("block/stone".to_owned()),
-                })
+                Some(ItemSprites::new(
+                    vec![ItemSprite::new("block/stone".to_owned(), -1)],
+                    Some("block/stone".to_owned()),
+                ))
             );
             assert_eq!(got[3], None);
         });

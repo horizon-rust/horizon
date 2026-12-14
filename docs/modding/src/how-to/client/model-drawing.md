@@ -364,11 +364,12 @@ published asset read, available in Setup, Reloading and World alongside `block_s
 
 Each `ItemSprites` entry lists:
 
-- `layers`: every distinct `ItemSprite { texture, tint_index }` pair drawn by the resolved
+- `layers`: every distinct sprite (its `texture` and `tint_index`) drawn by the resolved
   layers' baked quads, in draw order. Generated items report `layer0`, `layer1`, and so on
   with their layer number as `tint_index`; block items report their faces' textures and
   `tintindex` (`-1` for untinted). Layers drawn by a special model renderer (such as a
   shield) have no quads and add nothing.
 - `particle`: the first layer's particle sprite, if it has one.
 
-Unknown item keys return `None`.
+Unknown item keys return `None`. Ask again after a resource pack reload: the answer is
+resolved against the packs loaded at call time.

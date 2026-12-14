@@ -130,7 +130,7 @@ pub struct BlockSprites {
 /// One sprite drawn by a layer of an item's default model, paired with the tint index its quads
 /// read.
 #[derive(Clone, Debug, PartialEq, Eq)]
-// exhaustive: the game builds it with a literal; mods only read it
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ItemSprite {
     /// The sprite's texture name (`item/apple`, `block/stone`: vanilla's without its namespace,
@@ -141,9 +141,19 @@ pub struct ItemSprite {
     pub tint_index: i32,
 }
 
+impl ItemSprite {
+    /// A sprite from an item's default model.
+    pub fn new(texture: String, tint_index: i32) -> Self {
+        Self {
+            texture,
+            tint_index,
+        }
+    }
+}
+
 /// What an item's default GUI model draws, as `item_sprites` answers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-// exhaustive: the game builds it with a literal; mods only read it
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ItemSprites {
     /// Every distinct `(texture, tint_index)` pair drawn by the resolved layers' baked quads, in
@@ -151,6 +161,13 @@ pub struct ItemSprites {
     pub layers: Vec<ItemSprite>,
     /// The first layer's particle sprite, if it has one.
     pub particle: Option<String>,
+}
+
+impl ItemSprites {
+    /// What an item's default GUI model draws.
+    pub fn new(layers: Vec<ItemSprite>, particle: Option<String>) -> Self {
+        Self { layers, particle }
+    }
 }
 
 /// An atlas the client stitches its sprites into (vanilla's `TextureAtlas`), as
