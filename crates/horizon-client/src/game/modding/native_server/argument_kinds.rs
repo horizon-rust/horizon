@@ -13,8 +13,9 @@ use std::{
 
 /// The argument kinds a native usage may name, each with a [`parser`]; `resource:<registry>`
 /// and `mod_id` come on top.
-pub(super) const KINDS: [&str; 19] = [
+pub(super) const KINDS: [&str; 20] = [
     "word",
+    "string",
     "text",
     "integer",
     "number",
@@ -146,6 +147,7 @@ pub(super) fn command_word(word: &str, first: bool) -> bool {
 pub(super) fn parser(kind: &str) -> Option<(&'static str, Value, ArgType)> {
     Some(match kind {
         "word" => ("brigadier:string", json!({"type": "word"}), ArgType::Word),
+        "string" => ("brigadier:string", json!({"type": "phrase"}), ArgType::Str),
         "text" => (
             "brigadier:string",
             json!({"type": "greedy"}),
@@ -319,6 +321,8 @@ pub(super) fn argument_type(node: &Value, arguments: &CommandArguments) -> ArgTy
             horizon_client::command::CustomArgumentKind::Id
         } else if node["properties"]["type"] == "greedy" {
             horizon_client::command::CustomArgumentKind::Greedy
+        } else if node["properties"]["type"] == "phrase" {
+            horizon_client::command::CustomArgumentKind::Quotable
         } else if node[TOKEN] == true {
             horizon_client::command::CustomArgumentKind::Token
         } else {

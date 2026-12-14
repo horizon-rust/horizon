@@ -42,9 +42,10 @@ fn parser_id(ty: &ArgType) -> String {
         // A mod's registered type never appears in vanilla's tree; it goes over the wire as the
         // vanilla parser it degrades to.
         ArgType::Custom(custom) => match custom.kind() {
-            CustomArgumentKind::Word | CustomArgumentKind::Greedy | CustomArgumentKind::Token => {
-                "brigadier:string".into()
-            }
+            CustomArgumentKind::Word
+            | CustomArgumentKind::Greedy
+            | CustomArgumentKind::Token
+            | CustomArgumentKind::Quotable => "brigadier:string".into(),
             CustomArgumentKind::Id => "minecraft:resource_location".into(),
         },
         ArgType::Entity { .. } => "minecraft:entity".into(),

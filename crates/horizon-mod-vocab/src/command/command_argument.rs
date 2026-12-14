@@ -25,6 +25,9 @@ pub enum CommandArgumentKind {
     Word,
     /// The rest of the line, spaces included: the argument must be the usage's last.
     Greedy,
+    /// One word or one quoted phrase (`"..."` or `'...'`), as Brigadier's `string()`
+    /// (`QUOTABLE_PHRASE`). More arguments may follow it.
+    Quotable,
     /// One vanilla identifier (`minecraft:resource_location`): lowercase ASCII letters and digits,
     /// and `_ - . : /`, stopping at the first other character. More arguments may follow it. The
     /// type's [`parse`](CommandArgumentType::parse) receives the original spelling as written
@@ -175,7 +178,8 @@ pub trait CommandArgumentType: Send + Sync + 'static {
 
     /// Validate the text a client wrote and return the value `run_mod_command` receives.
     ///
-    /// `input` is one word (see [`CommandArgumentKind::Word`] for its characters), one vanilla
+    /// `input` is one word (see [`CommandArgumentKind::Word`] for its characters), one word or
+    /// unquoted/decoded quoted phrase for [`CommandArgumentKind::Quotable`], one vanilla
     /// identifier as written (see [`CommandArgumentKind::Id`]), or the rest of the line for
     /// [`CommandArgumentKind::Greedy`]. Return the canonical text to deliver (an id, a lower-cased
     /// name, `"3"` for `"03"`), or the message shown to the player when the input is not valid.
@@ -184,7 +188,8 @@ pub trait CommandArgumentType: Send + Sync + 'static {
     /// The completions for the text `prefix` being typed at this argument, for `sender`.
     ///
     /// `prefix` is the text the argument holds so far: one word's worth for
-    /// [`Word`](CommandArgumentKind::Word), the identifier text typed so far for
+    /// [`Word`](CommandArgumentKind::Word), the raw typed prefix (possibly mid-quote) for
+    /// [`Quotable`](CommandArgumentKind::Quotable), the identifier text typed so far for
     /// [`Id`](CommandArgumentKind::Id), and the whole tail of the line up to the cursor for
     /// [`Greedy`](CommandArgumentKind::Greedy). Return the values that match, in the order the
     /// chat should show them; the game keeps each suggestion's replacement range and tooltip. A
@@ -306,11 +311,12 @@ mod tests {
     }
 
     #[test]
-    fn command_argument_kind_contract_keeps_existing_tags_and_adds_id_at_two() {
+    fn command_argument_kind_contract_keeps_existing_tags_and_adds_id_at_three() {
         for (variant, expected_tag) in [
             (CommandArgumentKind::Word, 0u32),
             (CommandArgumentKind::Greedy, 1u32),
-            (CommandArgumentKind::Id, 2u32),
+            (CommandArgumentKind::Quotable, 2u32),
+            (CommandArgumentKind::Id, 3u32),
         ] {
             let mut out = crate::wire::Writer::new();
             out.put(&variant);

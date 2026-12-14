@@ -218,8 +218,8 @@ the type parses it as a word and may show a `*` in red, while the server takes i
 `suggest` receives that text as typed so far: one word, identifier or token, or the whole tail of the line
 up to the cursor. Players whose client does not know
 the type parse and complete the command: the server sends the argument as a Brigadier string
-of that shape with `minecraft:ask_server`, and their chat asks the server for the
-suggestions.
+of that shape — or, for an `Id` type, as vanilla's `minecraft:resource_location` — with
+`minecraft:ask_server`, and their chat asks the server for the suggestions.
 
 The namespaced id is in the registering mod's namespace; an id registered twice, a
 name in another namespace or an empty name refuses the mods at startup, naming the
