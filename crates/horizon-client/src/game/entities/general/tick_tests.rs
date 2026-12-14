@@ -935,6 +935,10 @@ fn a_canceled_passenger_still_follows_and_his_passengers_tick() {
                 (ids[2], "post"),
             ]
         );
+        let epoch = game.native_lifecycle.epoch().unwrap();
+        for (id, age) in [(root, 2), (ids[1], 1), (ids[2], 2)] {
+            assert_eq!(mod_api::EntityRef::new(epoch, id).tick_count(game), Some(age));
+        }
         // The canceled passenger still follows its vehicle: its bookkeeping
         // ran, and only its own counter stood still.
         assert_eq!(counter(game, ids[1]), 1);

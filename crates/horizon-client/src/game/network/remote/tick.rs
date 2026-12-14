@@ -141,6 +141,13 @@ impl Game<'_> {
         // Those added before it tick before it: their pushes reach this move.
         let pushed = pushed_after.add_vector(self.remote_pushes(true));
         let sprint_window = self.settings.sprint_window;
+        // `ClientLevel.tickNonPassenger` counts the local player before LocalPlayer.tick's
+        // loaded check, including while the level is frozen.
+        if self.player.is_some()
+            && let Some(r) = self.remote.as_mut()
+        {
+            r.own_tick_count = r.own_tick_count.wrapping_add(1);
+        }
         if self.player.is_none() || !self.remote.as_ref().is_some_and(|r| r.loaded_sent) {
             return Ok(());
         }

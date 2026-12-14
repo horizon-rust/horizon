@@ -109,12 +109,11 @@ impl Game<'_> {
             // does not (the round's own `not_ticked`).
             if ticks {
                 if general_row_live(self, index, mount) {
-                    // `Entity.commonTick`'s setOldPosAndRot: the row's
-                    // previous position is its current one. The rest of the
-                    // common tick (tick counting, invulnerable time) has no
-                    // row field yet.
+                    // `Entity.commonTick`'s setOldPosAndRot and tickCount: the row's
+                    // previous position is its current one and its tick counter advances.
                     let row = &mut self.resident_entities.general.rows[index];
                     row.previous = row.position;
+                    row.age = row.age.wrapping_add(1);
                     if row.base.fire_ticks > 0 {
                         row.base.fire_ticks -= 1;
                     }
@@ -203,6 +202,7 @@ impl Game<'_> {
                 row.base.fire_ticks -= 1;
             }
             if ticks {
+                row.age = row.age.wrapping_add(1);
                 if subscribed.get(slot).copied().unwrap_or(false)
                     && let Some(epoch) = epoch
                 {

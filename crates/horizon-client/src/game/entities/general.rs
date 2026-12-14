@@ -623,6 +623,8 @@ pub struct GeneralRow {
     pub rotation: [f32; 2],
     /// How far the row has fallen; stage 3's load and stage 4's tick own it.
     pub fall_distance: f64,
+    /// `Entity.tickCount`: ticks this row has ticked, wrapping like vanilla's `int`.
+    pub age: i32,
     /// The payload's schema version, as the record carried it and the writer
     /// returns it: no decoder owns it before stage 4.
     pub payload_version: u16,
@@ -1055,6 +1057,7 @@ impl Game<'_> {
             velocity: Vec3::new(velocity[0], velocity[1], velocity[2]),
             rotation: [rotation[0], super::commands::entity_pitch(rotation[1])],
             fall_distance: 0.0,
+            age: 0,
             payload_version: catalog.payload_version(slot),
             payload_bytes: Vec::new(),
             mount: None,
@@ -1098,6 +1101,7 @@ impl Game<'_> {
             velocity: Vec3::new(record.velocity[0], record.velocity[1], record.velocity[2]),
             rotation: record.rotation,
             fall_distance: 0.0,
+            age: 0,
             payload_version: record.envelope.payload_version,
             payload_bytes: record.envelope.payload_bytes,
             mount,
@@ -1535,6 +1539,7 @@ mod tests {
             velocity: Vec3::ZERO,
             rotation: [0.0, 0.0],
             fall_distance: 0.0,
+            age: 0,
             payload_version: 1,
             payload_bytes: Vec::new(),
             mount: None,
