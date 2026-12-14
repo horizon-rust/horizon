@@ -391,7 +391,7 @@ impl Game<'_> {
             ];
             let light = self.world.light(block[0], block[1], block[2]);
             let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
-            let entity: EntityRenderState = mod_api::__private::built::EntityRenderState {
+            let mut entity: EntityRenderState = mod_api::__private::built::EntityRenderState {
                 id: row.id,
                 partial,
                 age: row.age as f32 + partial,
@@ -402,8 +402,17 @@ impl Game<'_> {
                 pitch: row.previous_rotation[1]
                     + partial * (row.rotation[1] - row.previous_rotation[1]),
                 living: None,
+                values: Default::default(),
             }
             .into();
+            if let Some(entity_ref) = self.entity(row.id) {
+                super::native_entity_render_state_modifiers::apply(
+                    self,
+                    entity_ref,
+                    catalog.key(row.type_slot),
+                    &mut entity,
+                );
+            }
             if self.mod_entity_renderer_geometry(
                 &resolved,
                 &entity,
