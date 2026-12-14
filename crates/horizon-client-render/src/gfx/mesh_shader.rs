@@ -3012,7 +3012,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
-                texture_binding_view_dimension: None,
+                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
             });
             for z in 0..layers {
                 queue.write_texture(
@@ -3602,7 +3602,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-            texture_binding_view_dimension: None,
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
         });
         let solid_2x2: [u8; 16] = [255; 16];
         #[rustfmt::skip]
@@ -3983,7 +3983,7 @@ mod tests {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
-                texture_binding_view_dimension: None,
+                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
             });
             let view = tex.create_view(&Default::default());
             (tex, view)
@@ -5231,6 +5231,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
         });
         let solid_2x2: [u8; 16] = [255; 16];
         #[rustfmt::skip]
@@ -5365,6 +5366,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
             });
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -5597,6 +5599,7 @@ mod tests {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2),
             });
             let view = tex.create_view(&Default::default());
             (tex, view)
