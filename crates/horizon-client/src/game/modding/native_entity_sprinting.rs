@@ -133,7 +133,19 @@ mod tests {
             assert_eq!(owner.is_sprinting(game), Some(false));
             assert!(!game.player.as_ref().unwrap().has_sprint_modifier());
 
-            // Parked guest with no body yet is refused.
+            // Parked guest: give it a body first (the fixture opens none),
+            // then taking the body away is refused.
+            let mut guest_motion =
+                PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0)).unwrap();
+            guest_motion.entity_id = 12;
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |guest| {
+                    guest.motion = Some(Box::new(guest_motion));
+                })
+                .unwrap();
             let guest_ref = game.entity(12).unwrap();
             let guest_idx = game.guest_index(12).unwrap();
             let saved_motion = game
