@@ -583,7 +583,10 @@ impl Game<'_> {
                 None => Text::empty(),
             },
             // ItemEntity.getName: its CustomName, else the stack's item name
-            // (`getItemName`: `minecraft:item_name`, else the item's own).
+            // (`getItemName`: `minecraft:item_name`, else the item's own
+            // description). An authored `item_name` keeps its component; a
+            // default carries its translation key, with no baked-in literal
+            // in one language, so each reader's language resolves it.
             Target::Item(id) => {
                 if let Some(c) = self.persist_raw(id).and_then(|r| r.get("CustomName")) {
                     return horizon_client::scoreboard::comp_text(
@@ -591,11 +594,13 @@ impl Game<'_> {
                     );
                 }
                 let stack = self.dropped.iter().find(|i| i.id == id).map(|i| &i.stack);
-                match stack.and_then(|s| s.item_name()) {
-                    Some(name) => Text::literal(name),
+                match stack.and_then(|s| s.item_name_text()) {
+                    Some(name) => name,
                     None => {
-                        let item = stack.map(|s| s.item.to_string()).unwrap_or_default();
-                        Text::literal(self.pack.names.display_item(&item))
+                        // A missing stack is vanilla's `ItemStack.EMPTY`:
+                        // the air item's name.
+                        let item = stack.map_or("minecraft:air", |s| &*s.item);
+                        Text::translate(&self.item_description_key(item), &[])
                     }
                 }
             }
@@ -718,12 +723,9 @@ impl Game<'_> {
         match s.sort {
             Sort::Nearest => out.sort_by(|a, b| a.1.total_cmp(&b.1)),
             Sort::Furthest => out.sort_by(|a, b| b.1.total_cmp(&a.1)),
-            Sort::Random => {
-                for i in (1..out.len()).rev() {
-                    let j = self.world.random.next_int_bound(i as i32 + 1).unwrap_or(0) as usize;
-                    out.swap(i, j);
-                }
-            }
+            // EntitySelectorParser.ORDER_RANDOM: `Collections.shuffle(c)`, on the JDK's shared
+            // random, so the level random draws nothing.
+            Sort::Random => horizon_client::random_source::collections_shuffle(&mut out),
             Sort::Arbitrary => {}
         }
         out.into_iter()
@@ -751,6 +753,12 @@ impl Game<'_> {
         origin: [f64; 3],
     ) -> Vec<(Target, f64)> {
         let level = self.experience.level;
+        // A selector asks a candidate's type repeatedly; fill the mob id cache once for this
+        // selection so `target_type` does not scan every mob for every candidate.
+        if candidates.len() >= 4 && candidates.iter().any(|t| matches!(t, Target::Mob(_))) {
+            self.mob_index.rebuild(&self.mobs);
+        }
+        let candidates = self.filter_alive_candidates(s, candidates);
         // EntitySelector tests the type before any predicate. With no scores=
         // or team= (whose holders may be made as they are read), the rest of
         // the extra filter is a pure test of each candidate, so the ones of
@@ -764,7 +772,16 @@ impl Game<'_> {
         } else {
             candidates
         };
-        let passing = self.selector_extra_filter(&candidates, s);
+        // Scores, teams, tags, NBT, predicates and advancements are the only options that
+        // need the extra filter. A type/distance selector skips its set: every candidate
+        // already passes.
+        let needs_extra = !s.scores.is_empty()
+            || !s.teams.is_empty()
+            || !s.tags.is_empty()
+            || !s.nbt.is_empty()
+            || !s.predicates.is_empty()
+            || !s.advancements.is_empty();
+        let passing = needs_extra.then(|| self.selector_extra_filter(&candidates, s));
         candidates
             .into_iter()
             .filter_map(|t| {
@@ -787,7 +804,9 @@ impl Game<'_> {
                         return None;
                     }
                 }
-                if !passing.contains(&t) {
+                if let Some(passing) = &passing
+                    && !passing.contains(&t)
+                {
                     return None;
                 }
                 let player = match t {
@@ -1012,7 +1031,7 @@ impl Game<'_> {
             _ => return None,
         };
         let guest = self.command_guest(conn).filter(|g| !g.body_present())?;
-        let dim = Dim::from_id(&guest.dimension);
+        let dim = Dim::from_name(guest.dimension);
         if dim == self.dim {
             return Some(f(self));
         }
@@ -1021,18 +1040,18 @@ impl Game<'_> {
         self.enter_command_level(back);
         Some(result)
     }
+    /// `EntityType.is(TagKey)`: whether entity type `ty` is in entity type tag `tag` as this
+    /// world binds it, nested tags flattened and data packs applied (the selector's
+    /// `type=#tag` in `EntitySelectorOptions`, `Entity.isInvulnerableToBase`'s
+    /// `#fall_damage_immune`). A tag id without a namespace is `minecraft:`'s.
     pub(in crate::game) fn entity_tag_matches(&self, tag: &str, ty: &str) -> bool {
-        let path = self.options.resources.join(format!(
-            "data/minecraft/tags/entity_type/{}.json",
-            tag.trim_start_matches("minecraft:")
-        ));
-        serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap_or_default())
-            .ok()
-            .is_some_and(|v| {
-                v["values"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|e| e.as_str() == Some(ty)))
-            })
+        let tags = self.entity_type_tags();
+        let members = if tag.contains(':') {
+            tags.get(tag)
+        } else {
+            tags.get(&format!("minecraft:{tag}"))
+        };
+        members.is_some_and(|m| m.contains(ty))
     }
     /// EntityArgument.getEntities / getPlayers / getEntity / getPlayer.
     pub(super) fn entities(&mut self, ctx: &Context, name: &str, players: bool) -> R<Vec<Target>> {
@@ -1200,6 +1219,10 @@ impl Game<'_> {
                 let level = Self::int(ctx, "warning_level");
                 self.cmd_warden_spawn_tracker(level)
             }
+            "serverpack.push" | "serverpack.pop" => self.cmd_serverpack(id, ctx),
+            "spawn_armor_trims.all" | "spawn_armor_trims.pattern" => {
+                self.cmd_spawn_armor_trims(id, ctx)
+            }
             "say" | "me" | "msg" => self.cmd_say(id, ctx),
             "list" => self.cmd_list(ctx),
             _ => Err(err("command.failed", &[])),
@@ -1300,6 +1323,23 @@ impl Game<'_> {
             extra: None,
         })
     }
+    /// `Item.getDescriptionId`: a block item's is the block's. With neither key
+    /// translated (a content mod item without a lang entry), the item is a block
+    /// item when a block shares its id; vanilla then shows the untranslated key.
+    pub(super) fn item_description_key(&self, item: &str) -> String {
+        let (namespace, path) = item.split_once(':').unwrap_or(("minecraft", item));
+        let item_key = format!("item.{namespace}.{path}");
+        let block_key = format!("block.{namespace}.{path}");
+        if self.pack.names.get(&item_key).is_some() {
+            item_key
+        } else if self.pack.names.get(&block_key).is_some()
+            || self.pack.assets.registry.default_state(item).is_some()
+        {
+            block_key
+        } else {
+            item_key
+        }
+    }
     /// `ItemStack.getDisplayName`: the hover name (custom name in italics,
     /// a written book's title, a potion's effect name, a lodestone compass, else the item's
     /// translated name) in brackets, in the rarity colour and showing the
@@ -1340,22 +1380,7 @@ impl Game<'_> {
         } else if let Some(head) = horizon_client::item_tooltip::player_head_name(s) {
             head.text()
         } else {
-            // Item.getDescriptionId: a block item's is the block's. With neither key
-            // translated (a content mod item without a lang entry), the item is a block
-            // item when a block shares its id; vanilla then shows the untranslated key.
-            let (namespace, path) = item.split_once(':').unwrap_or(("minecraft", item));
-            let item_key = format!("item.{namespace}.{path}");
-            let block_key = format!("block.{namespace}.{path}");
-            let key = if self.pack.names.get(&item_key).is_some() {
-                item_key
-            } else if self.pack.names.get(&block_key).is_some()
-                || self.pack.assets.registry.default_state(item).is_some()
-            {
-                block_key
-            } else {
-                item_key
-            };
-            Text::translate(&key, &[])
+            Text::translate(&self.item_description_key(item), &[])
         };
         // Component.empty().append(getHoverName()), italic for a custom name.
         let mut name = Text::empty().append(hover);
@@ -2238,14 +2263,59 @@ impl Game<'_> {
         match t {
             // Stage 3's insertion joins live rows; there is nothing to kill.
             Target::General(_) => {}
-            Target::Guest(_) => {
+            Target::Guest(conn) => {
                 self.for_player(t, |g| g.kill_target(Target::Player));
+                // `LivingEntity.kill` runs `die` inside the command, so the
+                // death message precedes /kill's feedback (#20506).
+                if let Some(gi) = self.guest_index(conn) {
+                    self.guest_die(gi, conn);
+                }
             }
             Target::Player => {
                 if let Some(p) = self.player.as_mut() {
                     let _ = p.set_health(0.0, false);
                 }
                 self.ui.death_cause = Some("death.attack.genericKill".into());
+                // As above, on the host's own guest row (the memory
+                // guest): the row's health is synced first, as the tick's
+                // sync would do, and `guest_die` reads the cause from the
+                // row's play state, so it is set there too and the ui copy
+                // cleared once the death has consumed it (a mod-cancelled
+                // death keeps it for the tick's retry). Inside a guest's
+                // own turn the death stays next-tick: `guest_die` would
+                // re-enter that guest's turn.
+                let dying = match self.lan_acting {
+                    Some(_) => None,
+                    None => {
+                        let own = self
+                            .level
+                            .player_uuid
+                            .map(horizon_client::lan::playerdata::ints_uuid);
+                        self.lan.as_ref().and_then(|host| {
+                            host.hub
+                                .guests
+                                .iter()
+                                .position(|g| Some(g.uuid) == own)
+                                .map(|gi| (gi, host.hub.guests[gi].conn))
+                        })
+                    }
+                };
+                if let Some((gi, conn)) = dying {
+                    let health = self.player.as_ref().map_or(0.0, |p| p.health.health());
+                    if let Some(host) = self.lan.as_mut() {
+                        host.play.entry(conn).or_default().death_cause =
+                            Some("death.attack.genericKill".into());
+                        host.hub.guests.update(gi, |g| g.health = health);
+                    }
+                    self.guest_die(gi, conn);
+                    let dead = self
+                        .lan
+                        .as_ref()
+                        .is_some_and(|host| host.hub.guests[gi].dead);
+                    if dead {
+                        self.ui.death_cause = None;
+                    }
+                }
             }
             Target::Mob(id) => {
                 // LivingEntity.kill: `hurtServer` with a generic_kill hit of Float.MAX_VALUE, as
@@ -2390,6 +2460,50 @@ impl Game<'_> {
         self.summon_checks(&kind, pos)?;
         let short = kind.trim_start_matches("minecraft:").to_owned();
         if let Some(Arg::Str(nbt)) = ctx.get("nbt").cloned() {
+            // `SummonCommand.createEntity` loads every summon the same way,
+            // and a lightning bolt is no `Mob` for `finalize` to finish and
+            // `EntityTypes.LIGHTNING_BOLT` is `.noSave()`: with an NBT
+            // argument it is still the transient bolt its factory makes,
+            // striking and expiring, never a saved loaded entity. The
+            // compound's UUID is read as `Entity.load` reads it: one an
+            // entity in the level (a live bolt included) holds refuses the
+            // summon at `tryAddFreshEntityWithPassengers`. Passengers the
+            // compound names ride a vanilla bolt only until it discards;
+            // Horizon's rider rules refuse riders under a no-save vehicle,
+            // so none join here either.
+            if short == "lightning_bolt" {
+                let (tag, _) = horizon_core::nbt::parse_snbt(&nbt)
+                    .map_err(|e| err("argument.nbt.invalid", &[&e]))?;
+                if !matches!(tag, horizon_core::nbt::Tag::Compound(_)) {
+                    return Err(err("argument.nbt.expected.compound", &[]));
+                }
+                let uuid = horizon_client::entity_nbt::uuid(&tag);
+                if uuid.is_some_and(|u| {
+                    self.target_with_uuid(u)
+                        .is_some_and(|t| t != Target::Player)
+                        || self.bolts.iter().any(|b| b.uuid == Some(u))
+                }) {
+                    return Err(err("commands.summon.failed.uuid", &[]));
+                }
+                let block = [
+                    pos[0].floor() as i32,
+                    pos[1].floor() as i32,
+                    pos[2].floor() as i32,
+                ];
+                if !self.lightning_strike_allowed(self.lan_acting_uuid, block, "command") {
+                    return Err(err("commands.summon.failed", &[]));
+                }
+                self.spawn_bolt(pos, false);
+                if let Some(bolt) = self.bolts.last_mut() {
+                    bolt.uuid = uuid;
+                }
+                // `Entity.getDisplayName`: the compound's CustomName, else
+                // the type's name.
+                let name = summon_custom_name(&nbt)
+                    .unwrap_or_else(|| Text::translate("entity.minecraft.lightning_bolt", &[]));
+                self.feedback(Text::translate("commands.summon.success", &[name]));
+                return Ok(1);
+            }
             // With an NBT argument the entity is built from it, unfinalized.
             let before = self.spawned_mark();
             let name = match self.summon_with_nbt(&kind, pos, &nbt)? {
@@ -2458,11 +2572,10 @@ impl Game<'_> {
                 }
                 "end_crystal" => {
                     // EndCrystal's constructor takes an id from the entity
-                    // counter, and the crystal is shown with its base.
+                    // counter, draws `time` from its own random, and shows its base.
                     self.next_entity += 1;
                     let at = Vec3::new(pos[0], pos[1], pos[2]);
-                    let drawn = self.world.random.next_int_bound(100_000).unwrap_or(0);
-                    let time = super::dragon::Crystal::start_time(at, drawn, self.clock.still());
+                    let time = super::dragon::Crystal::initial_time(at, self.clock.still());
                     let crystal = super::dragon::Crystal::new(self.next_entity, at, true, time);
                     self.crystals.push(crystal);
                     // tryAddFreshEntityWithPassengers refused: ERROR_DUPLICATE_UUID.
@@ -2879,10 +2992,13 @@ impl Game<'_> {
         let area = (0..3)
             .map(|i| i64::from(max[i] - min[i] + 1))
             .product::<i64>();
-        let limit = self
+        let vanilla_limit = self
             .ui
             .rules
             .int_at(horizon_client::gamerules::vanilla::MAX_BLOCK_MODIFICATIONS);
+        let mut limit_override = None;
+        self.native_command_block_modification_limit(vanilla_limit, &mut limit_override);
+        let limit = limit_override.unwrap_or(vanilla_limit).max(1);
         if area > i64::from(limit) {
             return Err(err("commands.fill.toobig", &[&limit, &area]));
         }
@@ -3126,10 +3242,13 @@ impl Game<'_> {
             return Err(err("commands.clone.overlap", &[]));
         }
         let area = (0..3).map(|i| i64::from(size[i] + 1)).product::<i64>();
-        let limit = self
+        let vanilla_limit = self
             .ui
             .rules
             .int_at(horizon_client::gamerules::vanilla::MAX_BLOCK_MODIFICATIONS);
+        let mut limit_override = None;
+        self.native_command_block_modification_limit(vanilla_limit, &mut limit_override);
+        let limit = limit_override.unwrap_or(vanilla_limit).max(1);
         if area > i64::from(limit) {
             return Err(err("commands.clone.toobig", &[&limit, &area]));
         }
@@ -4484,6 +4603,10 @@ mod difficulty_tests {
 #[cfg(test)]
 #[path = "summon_item_orb_tests.rs"]
 mod summon_item_orb_tests;
+
+#[cfg(test)]
+#[path = "summon_lightning_tests.rs"]
+mod summon_lightning_tests;
 
 #[cfg(test)]
 mod summon_tests {
@@ -5952,3 +6075,6 @@ mod item_count_predicate_tests;
 
 #[cfg(test)]
 mod fetchprofile_avatar_tests;
+
+#[cfg(test)]
+mod random_order_tests;

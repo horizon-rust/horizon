@@ -864,10 +864,12 @@ pub const DYE_COLORS: [&str; 16] = [
 /// the vanilla entity types a mod's type may copy: thrown item
 /// projectiles (`ThrowableItemProjectile`), then living mobs
 /// ([`LIVING_TEMPLATES`]).
-pub const ENTITY_TEMPLATES: [&str; 7] = [
+pub const ENTITY_TEMPLATES: [&str; 9] = [
     "minecraft:snowball",
     "minecraft:cat",
+    "minecraft:drowned",
     "minecraft:parrot",
+    "minecraft:skeleton",
     "minecraft:villager",
     "minecraft:wandering_trader",
     "minecraft:wolf",
@@ -881,9 +883,11 @@ pub const ENTITY_TEMPLATES: [&str; 7] = [
 /// which a native mod can replace (`register_goals`); a villager's is its
 /// brain. The cat, the parrot and the wolf are the tameable ones
 /// (`TamableAnimal`): a type copying one tames, sits and follows its owner.
-pub const LIVING_TEMPLATES: [&str; 6] = [
+pub const LIVING_TEMPLATES: [&str; 8] = [
     "minecraft:cat",
+    "minecraft:drowned",
     "minecraft:parrot",
+    "minecraft:skeleton",
     "minecraft:villager",
     "minecraft:wandering_trader",
     "minecraft:wolf",
@@ -892,6 +896,7 @@ pub const LIVING_TEMPLATES: [&str; 6] = [
 
 pub mod entity_sounds;
 mod entity_type;
+pub mod references;
 pub use entity_type::EntityType;
 
 /// A block entity type declared in code, with the blocks it supports.
@@ -993,6 +998,9 @@ pub struct Content {
     /// Every content file (`assets/...`, `data/...`), sorted.
     pub files: Vec<String>,
     pub blocks: Vec<Block>,
+    /// Package-relative declaration file path (`data/<ns>/horizon/block/<path>.json`)
+    /// for each file-declared block, keyed by block id. Code-declared blocks have none.
+    pub block_files: BTreeMap<String, String>,
     pub items: Vec<Item>,
     pub effects: Vec<MobEffect>,
     /// Its creative inventory tabs, by id.
@@ -1128,6 +1136,7 @@ impl Content {
             source,
             files,
             blocks: Vec::new(),
+            block_files: BTreeMap::new(),
             items: Vec::new(),
             effects: Vec::new(),
             creative_tabs: Vec::new(),
@@ -1149,6 +1158,7 @@ impl Content {
             source: Source::Code,
             files: Vec::new(),
             blocks: Vec::new(),
+            block_files: BTreeMap::new(),
             items: Vec::new(),
             effects: Vec::new(),
             creative_tabs: Vec::new(),
@@ -1286,6 +1296,11 @@ impl Content {
         ))
     }
 
+    /// Package-relative declaration file path for a file-declared block, if any.
+    pub fn block_file(&self, id: &str) -> Option<&str> {
+        self.block_files.get(id).map(String::as_str)
+    }
+
     /// One content file's bytes.
     pub fn file(&self, name: &str) -> Result<Vec<u8>, String> {
         self.reader()?.read(name)
@@ -1417,6 +1432,7 @@ impl Content {
             if block.item {
                 ids.insert(block.id.clone());
             }
+            self.block_files.insert(block.id.clone(), name);
             self.blocks.push(block);
         }
         check_growing_plant_pairs(&self.blocks.iter().collect::<Vec<_>>(), &self.namespaces)?;
@@ -1566,6 +1582,7 @@ impl Content {
                         return Err(format!("{name}: passenger attachments are finite numbers"));
                     }
                 }
+                file.validate_box(&name)?;
                 self.entity_types.push(EntityType { id: kind, ..file });
                 continue;
             }
@@ -2987,6 +3004,16 @@ capabilities = ["registries"]
                      "attributes": {"minecraft:max_health": 40, "minecraft:movement_speed": 0.3}}"#,
             ),
             (
+                "data/ruby/horizon/entity_type/archer.json",
+                br#"{"template": "minecraft:skeleton",
+                     "attributes": {"minecraft:max_health": 30}}"#,
+            ),
+            (
+                "data/ruby/horizon/entity_type/kelpie.json",
+                br#"{"template": "minecraft:drowned",
+                     "attributes": {"minecraft:max_health": 26}}"#,
+            ),
+            (
                 "data/ruby/horizon/entity_type/settler.json",
                 br#"{"template": "minecraft:villager"}"#,
             ),
@@ -3027,6 +3054,12 @@ capabilities = ["registries"]
             types,
             [
                 (
+                    "ruby:archer",
+                    "minecraft:skeleton",
+                    true,
+                    vec![("minecraft:max_health", 30.0)]
+                ),
+                (
                     "ruby:ghoul",
                     "minecraft:zombie",
                     true,
@@ -3040,6 +3073,12 @@ capabilities = ["registries"]
                     "minecraft:wolf",
                     true,
                     vec![("minecraft:max_health", 20.0)]
+                ),
+                (
+                    "ruby:kelpie",
+                    "minecraft:drowned",
+                    true,
+                    vec![("minecraft:max_health", 26.0)]
                 ),
                 ("ruby:macaw", "minecraft:parrot", true, vec![]),
                 ("ruby:merchant", "minecraft:wandering_trader", true, vec![]),

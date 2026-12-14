@@ -676,6 +676,11 @@ impl GameLevel<'_> {
     pub(super) fn drop_resources_now(&mut self, pos: BlockPos, state: BlockStateId) {
         let key = (pos.x, pos.y, pos.z);
         let at = [pos.x, pos.y, pos.z];
+        // Playerless: the breaker this level knows (`drop_entity`) is a mob,
+        // a machine or nobody, never a player. A player's break unpacks a
+        // loot shulker with the breaker in `break_block_as_player`, before
+        // the block goes, so this roll matches vanilla's `getDrops` with a
+        // non-player breaker.
         self.unpack_loot(super::container_loot::LootTarget::Block(key), None);
         if let Some(entity) = self.world.block_entities.get(&key) {
             let entity = entity.clone();
@@ -798,15 +803,18 @@ impl GameLevel<'_> {
         // part/vanilla starting amount before the global break_block event; a
         // spawner ignores the tool. An explicit global override is applied as given.
         let name = self.facts.get(state).name.clone();
+        let kind = self.facts.experience(&name);
+        // The spawner's own `spawnAfterBreak` ignores the tool; so does a block copying it.
+        let spawner = kind == Some(removal::BreakExperience::Spawner);
         let silk = tool.is_some_and(|tool| tool.enchantment_level("minecraft:silk_touch") > 0);
         let experience = exp_to_drop
             .or_else(|| self.part_break_experience(pos, state, breaker, tool))
             .unwrap_or_else(|| {
-                removal::break_experience(&mut self.world.random, &name)
-                    .filter(|_| !silk || &*name == "minecraft:spawner")
+                removal::break_experience(&mut self.world.random, kind)
+                    .filter(|_| !silk || spawner)
                     .unwrap_or(0)
             });
-        let experience = if exp_to_drop.is_none() && silk && &*name != "minecraft:spawner" {
+        let experience = if exp_to_drop.is_none() && silk && !spawner {
             0
         } else {
             experience
@@ -915,6 +923,10 @@ impl GameLevel<'_> {
         side_effects: bool,
     ) -> u8 {
         let key = (pos.x, pos.y, pos.z);
+        // Playerless: `preRemoveSideEffects` reads a container's items with
+        // no player. A shulker a player broke was already unpacked with the
+        // breaker by the break that drops it; a bare removal discards a
+        // shulker's contents either way.
         self.unpack_loot(super::container_loot::LootTarget::Block(key), None);
         // A replacement is a new block entity, even at the same position.
         // Headless servers cannot rely on renderer visibility to discard this state.
