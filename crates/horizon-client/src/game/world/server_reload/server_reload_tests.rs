@@ -1079,3 +1079,6 @@ mod datapack_publication_tests;
 
 #[path = "pack_stonecutter_tests.rs"]
 mod pack_stonecutter_tests;
+
+#[path = "pack_damage_type_tests.rs"]
+mod pack_damage_type_tests;
