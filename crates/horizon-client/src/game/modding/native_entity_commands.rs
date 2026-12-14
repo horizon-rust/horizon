@@ -349,12 +349,92 @@ mod tests {
                     .unwrap();
                 receivers.push(rx);
             }
+            // `send_admin_feedback` chooses operators through `hub.ops`
+            // (`admin_feedback::is_op`), not `guest.permission`, so register
+            // guest 13 (uuid 13) there or the peer would hear nothing either way.
+            game.lan.as_mut().unwrap().hub.ops.insert(13, 2);
             let player = game.player(12).unwrap();
             assert_eq!(player.game_mode(game), Some(GameMode::Survival));
 
+            // (overlay, translate key, plain text) of every SystemChat queued
+            // on a guest's sender, draining the channel.
+            fn system_chats(
+                rx: &std::sync::mpsc::Receiver<horizon_client::lan::Out>,
+            ) -> Vec<(bool, String, String)> {
+                let mut chats = Vec::new();
+                while let Ok(out) = rx.try_recv() {
+                    let bodies = match out {
+                        horizon_client::lan::Out::Packet(body) => vec![body],
+                        horizon_client::lan::Out::Packets(bodies) => bodies,
+                        horizon_client::lan::Out::Disconnect(_) => continue,
+                    };
+                    for body in bodies {
+                        let mut reader = horizon_protocol::buf::Reader::new(&body);
+                        let Ok(id) = reader.varint() else { continue };
+                        let Ok(C::SystemChat(chat)) = C::decode(id, reader.rest()) else {
+                            continue;
+                        };
+                        let translate = match chat.content.get("translate") {
+                            Some(horizon_core::nbt::Tag::String(value)) => {
+                                value.to_string_lossy()
+                            }
+                            _ => String::new(),
+                        };
+                        chats.push((
+                            chat.overlay,
+                            translate,
+                            horizon_client::component::name_text(&chat.content).plain(),
+                        ));
+                    }
+                }
+                chats
+            }
+
             game.as_guest(12, |game| {
-                let before = game.guest_packets.len();
+                let mut before = game.guest_packets.len();
                 game.chat_capture = Some(vec![Text::literal("outer command")]);
+
+                // Positive control: a non-silent run at permission 2 tells the
+                // acting player and broadcasts `chat.type.admin` to the peer
+                // operator, proving both channels would carry these lines.
+                let control = player.entity().run_command(
+                    game,
+                    "/gamemode creative",
+                    PermissionLevel::from_level(2),
+                );
+                assert!(control);
+                assert_eq!(player.game_mode(game), Some(GameMode::Creative));
+                let control_chat: Vec<_> = game.guest_packets[before..]
+                    .iter()
+                    .filter_map(|packet| match packet {
+                        C::SystemChat(chat) if !chat.overlay => {
+                            Some(horizon_client::component::name_text(&chat.content).plain())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(control_chat, ["Set own game mode to Creative Mode"]);
+                let peer_control = system_chats(&receivers[1]);
+                assert!(
+                    peer_control
+                        .iter()
+                        .any(|(overlay, key, _)| !overlay && key == "chat.type.admin"),
+                    "non-silent control must broadcast chat.type.admin to the peer operator: {peer_control:?}"
+                );
+                let _ = system_chats(&receivers[0]);
+
+                // Back to Survival (also non-silent, drained away) so the
+                // silent runs below start from the asserted state.
+                assert!(player.entity().run_command(
+                    game,
+                    "/gamemode survival",
+                    PermissionLevel::from_level(2),
+                ));
+                assert_eq!(player.game_mode(game), Some(GameMode::Survival));
+                for rx in &receivers {
+                    let _ = system_chats(rx);
+                }
+                before = game.guest_packets.len();
 
                 // Refused at permission 0: fails silently without telling the player or ops.
                 let denied = player.entity().run_command_silent(
@@ -384,17 +464,11 @@ mod tests {
                     "silent player command must not send SystemChat to acting player"
                 );
                 for rx in &receivers {
-                    while let Ok(horizon_client::lan::Out::Packet(body)) = rx.try_recv() {
-                        let mut reader = horizon_protocol::buf::Reader::new(&body);
-                        let id = reader.varint().unwrap();
-                        if let Ok(C::SystemChat(chat)) = C::decode(id, reader.rest()) {
-                            assert!(
-                                chat.overlay,
-                                "silent player command must not broadcast feedback: {}",
-                                horizon_client::component::name_text(&chat.content).plain()
-                            );
-                        }
-                    }
+                    let chats = system_chats(rx);
+                    assert!(
+                        chats.iter().all(|(overlay, _, _)| *overlay),
+                        "silent player command must not broadcast feedback: {chats:?}"
+                    );
                 }
                 let outer = game.chat_capture.take().unwrap();
                 assert_eq!(outer.len(), 1);
