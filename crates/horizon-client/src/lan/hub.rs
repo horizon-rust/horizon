@@ -3737,7 +3737,10 @@ impl Hub {
         ambient: bool,
         meta: &mut Vec<(u8, i32, Value)>,
     ) {
-        let particles: Vec<_> = particles.iter().filter_map(|p| self.particle(p, None)).collect();
+        let particles: Vec<_> = particles
+            .iter()
+            .filter_map(|p| self.particle(p, None))
+            .collect();
         if !particles.is_empty() {
             meta.push((10, serializer::PARTICLES, Value::Particles(particles)));
         }
@@ -3757,12 +3760,7 @@ impl Hub {
         meta
     }
 
-    fn player_effect_meta_into(
-        &self,
-        g: &Guest,
-        modified: bool,
-        meta: &mut Vec<(u8, i32, Value)>,
-    ) {
+    fn player_effect_meta_into(&self, g: &Guest, modified: bool, meta: &mut Vec<(u8, i32, Value)>) {
         meta.clear();
         self.player_effect_meta_append(g, modified, meta);
     }
@@ -3782,6 +3780,7 @@ impl Hub {
         }
     }
 
+    #[cfg(test)]
     fn player_state(
         &self,
         id: i32,
@@ -3856,9 +3855,7 @@ impl Hub {
         // `shoulder_meta`) add. Effect metadata is appended separately and has variable size.
         state.meta.reserve(PLAYER_META_ENTRIES);
         if shared != 0 {
-            state
-                .meta
-                .push((0, serializer::BYTE, Value::Byte(shared)));
+            state.meta.push((0, serializer::BYTE, Value::Byte(shared)));
         }
         if pose != 0 {
             state.meta.push((6, serializer::POSE, Value::Id(pose)));
@@ -3912,6 +3909,7 @@ impl Hub {
     }
 
     /// Convert only equipment whose full typed source changed, including body and saddle.
+    #[cfg(test)]
     fn guest_equipment(&mut self, i: usize) -> Vec<(u8, Option<horizon_protocol::item::Stack>)> {
         let mut equipment = Vec::new();
         self.guest_equipment_into(i, &mut equipment);
@@ -3987,12 +3985,12 @@ impl Hub {
             state.watching = g.watching;
             state.hidden = self.tracker_hidden(g.uuid);
             stuck_meta(&mut state.meta, &mut state.defaults, g.stuck);
-            frozen_meta(&mut state, g.motion.as_ref().map_or(0, |m| m.ticks_frozen));
+            frozen_meta(state, g.motion.as_ref().map_or(0, |m| m.ticks_frozen));
             // Entity.getDeltaMovement: the server copy's, which a glide sends.
             if let Some(v) = g.motion.as_ref().map(|m| m.velocity) {
                 state.velocity = [v.x, v.y, v.z];
             }
-            shoulder_meta(&mut state, g.shoulders);
+            shoulder_meta(state, g.shoulders);
         }
         let mut entities: Vec<&EntityState> = guest_states
             .as_slice()
