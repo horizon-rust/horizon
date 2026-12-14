@@ -431,6 +431,15 @@ mod tests {
             Err(())
         });
 
+        // A debug world refuses writes: no synthetic rectangle, even for a parked target.
+        game.world_debug = true;
+        assert_eq!(
+            game.level_find_or_create_portal_exit(overworld, [0, 64, 0], [0.6, 1.8]),
+            Err(PortalError::NoExit)
+        );
+        assert_eq!(game.dim, Dim::Overworld);
+        game.world_debug = false;
+
         // Outside a transaction, find_or_create_portal_exit builds one and returns it.
         let created = game
             .level_find_or_create_portal_exit(overworld, [0, 64, 0], [0.6, 1.8])
@@ -441,6 +450,13 @@ mod tests {
             created.rotation,
             PortalRotation::new(PortalAngle::Turn(0.0), PortalAngle::Turn(0.0))
         );
+
+        game.world_debug = true;
+        assert_eq!(
+            game.level_find_or_create_portal_exit(overworld, [0, 64, 0], [0.6, 1.8]),
+            Ok(created)
+        );
+        game.world_debug = false;
 
         // Subsequent read finds the newly built exit.
         let found = game
