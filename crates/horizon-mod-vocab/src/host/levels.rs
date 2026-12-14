@@ -578,10 +578,10 @@ pub trait LevelsBackend {
         kind: BlockShapeKind,
     ) -> Option<Vec<[f64; 6]>>;
     /// Side: both.
-    /// Clip an empty-context ray against collider or outline shapes, without fluids.
-    /// None on failed reads, dynamic shapes, invalid rays or traversal limits, and for a ray
-    /// that enters a column the level doesn't hold. On a client, the level it shows or a
-    /// viewed one (`host.level`), each through its own world.
+    /// Clip an empty-context ray against collider or outline shapes and optional fluids
+    /// (`BlockGetter.clip`). None on failed reads, dynamic shapes, invalid (non-finite) rays,
+    /// or a ray that enters an out-of-height cell or a column the level doesn't hold. On a
+    /// client, the level it shows or a viewed one (`host.level`), each through its own world.
     #[access(WorldOnly)]
     fn level_clip(
         &self,

@@ -30,8 +30,8 @@ use horizon_core::geometry::{Aabb, Vec3};
 use horizon_items::items::ItemStack;
 use horizon_world::registry::BlockStateId;
 use mod_api::{
-    BlockFace, BlockShapeKind, BlockUpdateFlags, ClipBlock, ClipFluid, ClipHit, DimensionKey,
-    EntityRayHit, EntityRef, LevelRef, NeighbourUpdate,
+    BlockFace, BlockShapeKind, BlockUpdateFlags, DimensionKey, EntityRayHit, EntityRef, LevelRef,
+    NeighbourUpdate,
 };
 
 /// The engine's direction of a mod API block face.
@@ -1062,75 +1062,6 @@ impl Game<'_> {
             mod_api::SupportType::Center => b.is_face_sturdy_center(state, direction),
             mod_api::SupportType::Rigid => b.is_face_sturdy_rigid(state, direction),
             _ => unreachable!("mod_api::SupportType: unhandled variant"),
-        })
-    }
-
-    /// Clip an empty-context ray against collider or outline shapes, without fluids, in the
-    /// world `native_level_view_world` reads. None on failed reads, dynamic shapes, invalid
-    /// rays or traversal limits.
-    pub(super) fn level_clip(
-        &self,
-        level: LevelRef,
-        from: [f64; 3],
-        to: [f64; 3],
-        blocks: ClipBlock,
-        fluids: ClipFluid,
-    ) -> Option<ClipHit> {
-        use horizon_client::collisions::SceneCollisions;
-        use horizon_core::geometry::Direction;
-        use horizon_world::{
-            collision_context::CollisionContext,
-            world_ray::{RayBlockMode, RayFluidMode, clip_world},
-        };
-        let world = self.native_level_view_world(level)?;
-        let mut rays = super::explosion::ColliderRays {
-            scene: SceneCollisions {
-                world,
-                binding: self.collision,
-                subject: None,
-            },
-            context: CollisionContext::empty(false),
-            clip_data: Some(super::explosion::ClipData {
-                facts: self.res.facts(),
-                behaviours: self.res.behaviours(),
-                tables: &self.pack.context.tables,
-                registry: self.pack.assets.registry,
-            }),
-        };
-        let mode = match blocks {
-            ClipBlock::Collider => RayBlockMode::Collider,
-            ClipBlock::Outline => RayBlockMode::Outline,
-            _ => unreachable!("ClipBlock: unhandled variant"),
-        };
-        let fluid = match fluids {
-            ClipFluid::None => RayFluidMode::None,
-            _ => unreachable!("ClipFluid: unhandled variant"),
-        };
-        let result = clip_world(
-            &mut rays,
-            Vec3::new(from[0], from[1], from[2]),
-            Vec3::new(to[0], to[1], to[2]),
-            mode,
-            fluid,
-            4096,
-        )
-        .ok()?;
-        let h = result.hit;
-        let face = match h.direction {
-            Direction::Down => BlockFace::Down,
-            Direction::Up => BlockFace::Up,
-            Direction::North => BlockFace::North,
-            Direction::South => BlockFace::South,
-            Direction::West => BlockFace::West,
-            Direction::East => BlockFace::East,
-        };
-        Some(ClipHit {
-            miss: result.miss,
-            block: [h.block.x, h.block.y, h.block.z],
-            face,
-            location: [h.location.x, h.location.y, h.location.z],
-            inside: h.inside,
-            world_border: false,
         })
     }
 
