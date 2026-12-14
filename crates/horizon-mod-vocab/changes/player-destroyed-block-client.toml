@@ -1,3 +1,2 @@
-ids = ["hook:player_destroyed_block", "method:Hooks::player_destroyed_block"]
-why = "Version 2 fires player_destroyed_block on the breaking client as well as the server, using HostSide. Predicted client breaks now notify with HostSide::Client, the pre-removal block state, and no block entity so mods can reproduce local Block.destroy effects (particles, sounds), while server breaks keep their existing semantics."
-migrate = "Change the host parameter from &mut dyn ServerHost to HostSide<'_> and match HostSide::Server or HostSide::Client. On the client, event.state is the pre-removal state, event.block_entity is always None, and only local reads and effects are available."
+ids = ["hook:client_player_destroyed_block", "type:ClientPlayerDestroyedBlockEvent"]
+why = "Client mods can hear the local player's predicted break at the client-side Block.destroy moment, with the pre-removal state and no block entity, so they can reproduce local effects (particles, sounds). The server-side player_destroyed_block hook is unchanged."

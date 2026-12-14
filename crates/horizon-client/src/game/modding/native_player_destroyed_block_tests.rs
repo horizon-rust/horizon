@@ -5,7 +5,10 @@ use super::native_entity_refs::tests::{with_client_game, with_game};
 use horizon_client::{command::args::GameMode, items::ItemStack, motion::PlayerMotion};
 use horizon_core::{geometry::Vec3, position::BlockPos};
 
-use mod_api::{BreakBlockEvent, Flow, Hooks, HostSide, PlayerDestroyedBlockEvent, ServerHost};
+use mod_api::{
+    BreakBlockEvent, ClientHost, ClientPlayerDestroyedBlockEvent, Flow, Hooks,
+    PlayerDestroyedBlockEvent, ServerHost,
+};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -41,10 +44,11 @@ impl Hooks for Probe {
             Flow::Continue
         }
     }
-    fn player_destroyed_block(&self, host: HostSide<'_>, event: &mut PlayerDestroyedBlockEvent) {
-        let HostSide::Server(host) = host else {
-            panic!("server test expects HostSide::Server");
-        };
+    fn player_destroyed_block(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerDestroyedBlockEvent,
+    ) {
         // The state is the block's default state, which the test placed.
         let name = ["minecraft:stone", "minecraft:chest"]
             .into_iter()
@@ -288,10 +292,11 @@ impl Hooks for OrderProbe {
         }
         Flow::Continue
     }
-    fn player_destroyed_block(&self, host: HostSide<'_>, event: &mut PlayerDestroyedBlockEvent) {
-        let HostSide::Server(host) = host else {
-            panic!("server test expects HostSide::Server");
-        };
+    fn player_destroyed_block(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut PlayerDestroyedBlockEvent,
+    ) {
         let acting = host.players().acting_player();
         let seen = Seen {
             pos: event.pos,
@@ -699,7 +704,6 @@ fn block_drops_holds_nothing_after_a_listener_panics() {
 fn the_breaking_client_hears_its_predicted_break_with_a_client_host() {
     #[derive(Debug, PartialEq, Eq)]
     struct ClientHeard {
-        client_side: bool,
         pos: [i32; 3],
         state: String,
         block_entity: bool,
@@ -709,25 +713,14 @@ fn the_breaking_client_hears_its_predicted_break_with_a_client_host() {
     }
     #[mod_api::__subscriptions]
     impl Hooks for ClientProbe {
-        fn player_destroyed_block(
+        fn client_player_destroyed_block(
             &self,
-            host: HostSide<'_>,
-            event: &mut PlayerDestroyedBlockEvent,
+            host: &mut dyn ClientHost,
+            event: &mut ClientPlayerDestroyedBlockEvent,
         ) {
-            let (client_side, state) = match host {
-                HostSide::Client(host) => (
-                    true,
-                    host.block_state_string(event.state).unwrap_or_default(),
-                ),
-                HostSide::Server(host) => (
-                    false,
-                    host.block_state_string(event.state).unwrap_or_default(),
-                ),
-            };
             self.heard.lock().unwrap().push(ClientHeard {
-                client_side,
                 pos: event.pos,
-                state,
+                state: host.block_state_string(event.state).unwrap_or_default(),
                 block_entity: event.block_entity.is_some(),
             });
         }
@@ -777,14 +770,13 @@ fn the_breaking_client_hears_its_predicted_break_with_a_client_host() {
                 inside: false,
             });
 
-            // Survival click on a zero-hardness torch predicts the break and fires the hook
-            // once with HostSide::Client, the pre-removal torch state, and no block entity.
+            // Survival click on a zero-hardness torch predicts the break and fires the client
+            // hook once with a ClientHost, the pre-removal torch state, and no block entity.
             game.remote_start_attack();
             assert_eq!(block(game, torch), "minecraft:air");
             assert_eq!(
                 std::mem::take(&mut *heard.lock().unwrap()),
                 [ClientHeard {
-                    client_side: true,
                     pos: torch,
                     state: "minecraft:torch".into(),
                     block_entity: false,
