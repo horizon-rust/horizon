@@ -162,6 +162,8 @@ impl AngerLevel {
 pub struct AngerManagement {
     suspects: Vec<Who>,
     anger: HashMap<Who, i32>,
+    /// The player occupying the live suspect slot after a player hit.
+    hurt_player: Option<[i32; 4]>,
     /// `angerByUuid`: the suspects that are not in the level, kept by UUID so
     /// their anger goes on calming down while they are away and finds them
     /// again when they come back. `Who` cannot carry one of those (its mobs are
@@ -232,9 +234,8 @@ impl AngerManagement {
     /// `AngerManagement.convertFromUuids`: a suspect that is back in the level
     /// rejoins the live map with the anger it kept while it was away. One that
     /// is already in the live map was angered again before this lookup: vanilla's
-    /// `increaseAnger` would have added the anger kept under its UUID then
-    /// (`angerByUuid.removeInt`, uncapped), which the mob layer cannot do as it
-    /// knows no UUIDs, so that anger is added here.
+    /// `increaseAnger` adds the anger kept under its UUID immediately if the
+    /// hit supplied one. Otherwise this lookup adds it, also uncapped.
     fn convert_from_uuids(&mut self, by_uuid: impl Fn([i32; 4]) -> Option<Who>) {
         let away = std::mem::take(&mut self.unloaded);
         for (uuid, anger) in away {
@@ -289,7 +290,15 @@ impl AngerManagement {
     /// `increaseAnger`: the entity's new anger (at most 150).
     pub fn increase(&mut self, who: Who, amount: i32) -> i32 {
         let new_suspect = !self.anger.contains_key(&who);
-        let current = (self.anger.get(&who).copied().unwrap_or(0) + amount).min(MAX_ANGER);
+        let mut current = (self.anger.get(&who).copied().unwrap_or(0) + amount).min(MAX_ANGER);
+        // `increaseAnger` adds a returning suspect's saved anger after
+        // capping the live increment, before the next UUID scan.
+        if new_suspect
+            && who == Who::Player
+            && let Some(uuid) = self.hurt_player
+        {
+            current = current.saturating_add(self.unloaded.remove(&uuid).unwrap_or(0));
+        }
         self.anger.insert(who, current);
         if new_suspect {
             self.suspects.push(who);
@@ -329,10 +338,20 @@ pub struct Warden {
     pub brain: Brain,
     /// `getClientAngerLevel`, synchronised once a second.
     pub client_anger: i32,
-    /// Attackers noted by `hurtServer` and not yet reacted to.
-    hurt_by: Vec<(Who, bool)>,
+    /// Attackers noted by `hurtServer` and not yet reacted to. Who::Player
+    /// alone is ambiguous between the damage call and the next AI tick.
+    hurt_by: Vec<(Who, bool, Option<[i32; 4]>)>,
 }
 impl Warden {
+    /// Resolve the player view before the brain consumes queued hits. A
+    /// rejected hit does not set the normal last-attacker binding.
+    pub fn hurt_players(&self) -> impl Iterator<Item = [i32; 4]> + '_ {
+        self.anger
+            .hurt_player
+            .into_iter()
+            .chain(self.hurt_by.iter().filter_map(|hit| hit.2))
+    }
+
     pub fn target(&self) -> Option<Who> {
         self.brain.mem.attack_target.value()
     }
@@ -528,26 +547,49 @@ pub fn hurt(m: &mut Mob, source: &Damage, attack: &Attack) {
     if let Some(attacker) = entities.causing
         && let Some(st) = m.extra.warden.as_mut()
     {
-        st.hurt_by.push((attacker, entities.is_direct));
+        let player = attack.player_uuid.filter(|_| attacker == Who::Player);
+        st.hurt_by.push((attacker, entities.is_direct, player));
     }
 }
 /// The rest of `Warden.hurtServer`.
 fn handle_hurt(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
-    let hurt = m
-        .extra
-        .warden
-        .as_mut()
-        .map(|st| std::mem::take(&mut st.hurt_by))
-        .unwrap_or_default();
-    for (who, direct) in hurt {
-        increase_anger(
-            m,
-            w,
-            Some(who),
-            AngerLevel::Angry.minimum() + ON_HURT_ANGER_BOOST,
-            false,
-            events,
-        );
+    let Some(st) = m.extra.warden.as_mut() else {
+        return;
+    };
+    let selected = w.selected_player().map(|p| p.uuid);
+    if let Some(uuid) = st.anger.hurt_player
+        && selected != Some(uuid)
+    {
+        // A player leaving the level must not hand their anger or attack
+        // target to whoever the warden can see now.
+        let anger = st.anger.anger_of(Who::Player);
+        if anger > 0 {
+            st.anger.unloaded.insert(uuid, anger);
+            st.anger.clear(Who::Player);
+        }
+        if st.target() == Some(Who::Player) {
+            st.brain.mem.attack_target.clear();
+        }
+        if st.brain.mem.roar_target.value() == Some(Who::Player) {
+            st.brain.mem.roar_target.clear();
+        }
+        st.anger.hurt_player = None;
+    }
+    let hurt = std::mem::take(&mut st.hurt_by);
+    let amount = AngerLevel::Angry.minimum() + ON_HURT_ANGER_BOOST;
+    for (who, direct, player) in hurt {
+        if let Some(uuid) = player {
+            let st = m.extra.warden.as_mut().unwrap();
+            if selected != Some(uuid) {
+                // A disconnected attacker or a second player's hit cannot
+                // use this tick's single Who::Player handle.
+                let anger = st.anger.unloaded.entry(uuid).or_default();
+                *anger = anger.saturating_add(amount).min(MAX_ANGER);
+                continue;
+            }
+            st.anger.hurt_player = Some(uuid);
+        }
+        increase_anger(m, w, Some(who), amount, false, events);
         if !warden_brain::mem(m).attack_target.present()
             && let Some(p) = position_of(w, who)
             && (direct || m.distance_sqr(p) < 25.0)
@@ -856,8 +898,21 @@ pub fn server_ai_step(
         // anger tick mutates, and `can_target` does not read anger.
         let target = valid_brain_target(m, w);
         if let Some(st) = m.extra.warden.as_mut() {
-            st.anger
-                .tick(|who| can_target(w, m.id, who), |uuid| w.who_by_uuid(uuid));
+            st.anger.tick(
+                |who| can_target(w, m.id, who),
+                |uuid| {
+                    if w.selected_player().is_some_and(|p| p.uuid == uuid) {
+                        Some(Who::Player)
+                    } else {
+                        w.who_by_uuid(uuid).filter(|who| *who != Who::Player)
+                    }
+                },
+            );
+            if st.anger.anger_of(Who::Player) > 0 {
+                st.anger.hurt_player = w.selected_player().map(|p| p.uuid);
+            } else if st.target() != Some(Who::Player) {
+                st.anger.hurt_player = None;
+            }
             st.client_anger = st.anger.active_anger(target);
         }
     }
@@ -1211,7 +1266,7 @@ mod tests {
         };
         hurt(&mut m, &source, &attack);
         let st = m.extra.warden.as_ref().expect("a warden's state");
-        assert_eq!(st.hurt_by, [(Who::Mob(1), false)]);
+        assert_eq!(st.hurt_by, [(Who::Mob(1), false, None)]);
     }
 
     /// `/damage ... minecraft:trident by @s` makes the player both the direct
@@ -1232,7 +1287,7 @@ mod tests {
         };
         hurt(&mut m, &source, &attack);
         let st = m.extra.warden.as_ref().expect("a warden's state");
-        assert_eq!(st.hurt_by, [(Who::Player, true)]);
+        assert_eq!(st.hurt_by, [(Who::Player, true, None)]);
     }
 
     /// `Warden.hurtServer` targets its attacker at once from any range only
@@ -1301,7 +1356,11 @@ mod tests {
             };
             hurt(&mut m, &source, &attack);
             let st = m.extra.warden.as_ref().unwrap();
-            assert_eq!(st.hurt_by, [(source.attacker.unwrap(), direct)], "{what}");
+            assert_eq!(
+                st.hurt_by,
+                [(source.attacker.unwrap(), direct, None)],
+                "{what}"
+            );
         }
     }
 
@@ -1367,6 +1426,41 @@ mod tests {
                 }
             }
         ));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_departed_player_does_not_pass_queued_anger_to_a_bystander() {
+        assert!(crate::mobs::world::with_test_world(&[], |world, types| {
+            let mut world = world.clone();
+            let mut selected = crate::mobs::world::test_player(Vec3::new(2.0, 0.0, 0.0));
+            let (guest, host) = ([1; 4], [2; 4]);
+            selected.uuid = guest;
+            world.player = Some(selected);
+            let kind = std::sync::Arc::new(types.types["minecraft:warden"].clone());
+            let mut m = Mob::new(1, kind, Vec3::ZERO, 0.0);
+            register(&mut m);
+            let attack = Attack {
+                attacker: 7,
+                player_uuid: Some(guest),
+                ..Default::default()
+            };
+            for _ in 0..2 {
+                hurt(&mut m, &Damage::player([2.0, 0.0, 0.0]), &attack);
+                handle_hurt(&mut m, &world, &mut Vec::new());
+                world.player.as_mut().unwrap().uuid = host;
+            }
+            let state = m.extra.warden.as_ref().unwrap();
+            assert_eq!(state.anger.anger_of(Who::Player), 0);
+            assert_eq!(state.target(), None);
+            assert_eq!(state.anger.unloaded().next(), Some((guest, 150)));
+            world.player.as_mut().unwrap().uuid = guest;
+            hurt(&mut m, &Damage::player([2.0, 0.0, 0.0]), &attack);
+            handle_hurt(&mut m, &world, &mut Vec::new());
+            let state = m.extra.warden.as_ref().unwrap();
+            assert_eq!(state.anger.anger_of(Who::Player), 250);
+            assert_eq!(state.anger.unloaded().next(), None);
+        }));
     }
 
     #[test]

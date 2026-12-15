@@ -5212,8 +5212,12 @@ impl Mob {
                             "instant_damage" | "instant_health" => {
                                 let amp = spec.amplifier.clamp(0, 30);
                                 if (def.id == "instant_damage") != self.kind.flags.undead {
+                                    // `DamageSources.magic()` has no entities, even
+                                    // inside the hit that triggered death protection.
                                     self.damage(
-                                        level,
+                                        &mut level
+                                            .reborrow()
+                                            .attacked_by(&crate::health::NO_ATTACK),
                                         (6i32 << amp) as f32,
                                         Damage::of(DamageKind::Magic),
                                     );
@@ -6933,6 +6937,49 @@ mod totem_tests {
         t.species = Species::Fox;
         t.max_health = 10.0;
         Mob::new(1, Arc::new(t), Vec3::ZERO, 0.0)
+    }
+
+    #[test]
+    fn instant_damage_from_death_protection_does_not_reflect_the_killing_blast_again() {
+        let mut level = crate::health::TestLevel::new(0);
+        let mut ghast = fox();
+        let kind = Arc::make_mut(&mut ghast.kind);
+        kind.species = Species::Ghast;
+        kind.id = "minecraft:ghast".into();
+        ghast.extra.set_main_hand(Some("minecraft:stick".into()));
+        ghast.extra.hand_protection = Some(HandProtection {
+            main: Some(vec![crate::items::ConsumeEffect::ApplyEffects {
+                probability: 1.0,
+                effects: vec![crate::items::ConsumeEffectSpec {
+                    id: "minecraft:instant_damage".into(),
+                    duration: 1,
+                    amplifier: 8,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                }],
+            }]),
+            off: None,
+        });
+        let attack = crate::health::Attack {
+            attacker: 7,
+            living_cause: Some(Who::Player),
+            direct: Some(12),
+            projectile: Some(12),
+            projectile_is_large_fireball: true,
+            ..Default::default()
+        };
+        let blast = Damage {
+            attacker: Some(Who::Player),
+            ..Damage::of(DamageKind::Explosion)
+        };
+        assert!(ghast.damage(&mut level.level().attacked_by(&attack), 1.0, blast));
+        assert!(ghast.extra.main_hand_id().is_none());
+        assert_eq!(
+            ghast.health, 0.0,
+            "1536 magic exceeds the 1000 blast cooldown"
+        );
+        assert_eq!(ghast.last_damage.unwrap().0.kind, DamageKind::Magic);
     }
 
     #[test]

@@ -1354,6 +1354,12 @@ impl Game<'_> {
             .or(exploding);
         let mut attack =
             self.entity_attack(blast_by, direct.and_then(|id| self.level_entity(id as i32)));
+        // The guest may be in the acting player's slot, where looking up
+        // the owner of the world by entity id does not identify the guest.
+        attack.player_uuid = match damage_owner.0 {
+            Some(Who::Player) => damage_owner.1,
+            _ => None,
+        };
         // A ticking projectile or a just-removed exploder may no longer
         // be in the resident list. Its source still names that entity.
         if let Some(id) = direct {
@@ -1468,7 +1474,7 @@ impl Game<'_> {
                         if hurt {
                             if source.attacker == Some(Who::Player) {
                                 let guest = damage_owner.2;
-                                if let Some(uuid) = self.player_uuid_of(guest) {
+                                if let Some(uuid) = attack.player_uuid {
                                     self.last_hurt_by_player.insert(
                                         victim,
                                         crate::game::combat::PlayerCredit(
