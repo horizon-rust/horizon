@@ -42,8 +42,10 @@ and be read-only to the job: they are opened as they are, and made only where mi
 The `holder` file is display only: who holds the turn and since when, for the waiters' log lines. Nothing is
 decided from it. Its reader caps it at INFO_MAX bytes and passes it through an allow-list of characters.
 
-Slots (env HORIZON_COMPILE_LOCK_SLOTS, default 1): with more than one slot the turn files are `turn0`..`turnN-1`
-instead of `turn`, and a job takes whichever slot is free, so N compiles run side by side on one machine.
+Slots (env HORIZON_COMPILE_LOCK_SLOTS, default 1): with more than one slot the turn files are `turn`, `turn1`..
+`turnN-1`, and a job takes whichever slot is free, so N compiles run side by side on one machine. The first slot
+stays plain `turn` at every slot count, so a job from an older checkout (which locks only `turn`) always shares a
+file with a multi-slot job: the compiles running at once never exceed the largest configured slot count.
 `priority` and `waiting` stay shared, so the admission order above is unchanged: a pull request job is admitted
 only while no priority job is here, and gives a slot back when a priority job waits. The bound is per role as
 before, and every wait still fails open. Measured 2026-12-15 on a 16-core Linux box (standing in for the Mac's
@@ -256,7 +258,7 @@ class Turn:
         import fcntl  # here: Windows has none, and importing tools/parity.py there must keep working
         self.fcntl = fcntl
         self.folder = open_folder(self.path)
-        names = ["turn"] if self.slots == 1 else [f"turn{i}" for i in range(self.slots)]
+        names = ["turn", *(f"turn{i}" for i in range(1, self.slots))]
         for name in names:  # appended as opened, so close() tidies a folder that fails part-way
             self.turns.append(open_entry(self.folder, name))
         self.turn = self.turns[0]

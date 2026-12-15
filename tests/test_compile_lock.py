@@ -142,7 +142,8 @@ class CompileLockTests(unittest.TestCase):
         first.release()
         self.assertTrue(third.try_turn(), "the freed slot can be taken")
         self.assertEqual(sorted(os.listdir(self.folder)),
-                         ["holder", "priority", "turn0", "turn1", "waiting"], "no plain `turn` at two slots")
+                         ["holder", "priority", "turn", "turn1", "waiting"],
+                         "the first slot keeps the plain `turn` an older checkout locks")
         second.release()
         third.release()
 
@@ -164,8 +165,9 @@ class CompileLockTests(unittest.TestCase):
         environ = dict(MAC, HORIZON_COMPILE_LOCK_SLOTS="2")
         main, giver, other = (self.turn("main", job="parity-main", environ=environ),
                               self.turn("pr", environ=environ), self.turn("pr", job="other", environ=environ))
-        self.assertTrue(giver.acquire())
         self.assertTrue(other.acquire())
+        self.assertTrue(giver.acquire())
+        self.assertEqual((other.slot, giver.slot), (0, 1), "the giver yields from a nonzero slot")
         self.waits(main)
         self.assertFalse(main.try_turn(), "both slots held")
         giver.sleep = self.scripted((0.05, lambda: self.takes(main)), (10, main.release))
