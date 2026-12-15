@@ -1000,6 +1000,7 @@ impl Game<'_> {
                     "legacy": self.settings.extras.legacy_ui,
                     "boost": self.settings.legacy_boost,
                     "screen": format!("{:?}", self.screen),
+                    "crafting": self.legacy_craft_status(),
                 })))
             }
             // The real event, so focus loss reaches all that a window's does (the radial menu

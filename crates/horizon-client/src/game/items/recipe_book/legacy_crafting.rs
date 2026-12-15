@@ -261,6 +261,24 @@ impl Game<'_> {
         true
     }
 
+    /// For the `legacy` control command and tests: the screen's state.
+    pub(in crate::game) fn legacy_craft_status(&self) -> serde_json::Value {
+        let shown = self.legacy_shown();
+        serde_json::json!({
+            "active": self.legacy_craft_active(),
+            "tab": self.legacy_tab_index(),
+            "tabs": self.legacy_tabs().len(),
+            "shown": shown.len(),
+            "selected": self.recipe_ui.legacy.sel,
+            "craftable_selected": self.legacy_craft_selected_craftable(),
+            "all": self.recipe_ui.legacy.all,
+            "selected_result": shown.get(self.recipe_ui.legacy.sel)
+                .and_then(|&b| self.legacy_entry(b))
+                .and_then(|(e, _)| self.recipe_results(e).first().map(|s| s.item.to_string())),
+            "crafting_now": self.pad.menu.craft.is_some(),
+        })
+    }
+
     /// What the bottom guide rows say here.
     pub(in crate::game) fn legacy_craft_selected_craftable(&self) -> bool {
         let shown = self.legacy_shown();
