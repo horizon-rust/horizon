@@ -6,7 +6,7 @@ use super::owners::{Effect, Identity, P1, Rules};
 use super::*;
 use crate::game::pad::{PadEvent, PadId};
 use horizon_client::controller_notice::{Notice, NoticeId, Priority};
-use horizon_client::gamepad::{MenuJob, PadState};
+use horizon_client::gamepad::{MenuJob, PadState, Seen};
 
 /// The `turn` index of the guest found at `seat`, if any: `turn(i)` selects guest `i - 1`.
 fn guest_turn(seats: impl IntoIterator<Item = usize>, seat: usize) -> Option<usize> {
@@ -40,6 +40,12 @@ impl Split<'_> {
     fn pad_peaks(&self, pad: Option<PadId>) -> [[f32; 2]; 2] {
         pad.filter(|id| !self.fresh.contains(id))
             .map_or([[0.0; 2]; 2], |id| self.pads.peaks(id))
+    }
+    /// What the pad's events passed through since the last frame (`Pads::seen`): no tap for a pad
+    /// just joined, whose events let go of the press that gave it its player.
+    fn pad_seen(&self, pad: Option<PadId>) -> Seen {
+        pad.filter(|id| !self.fresh.contains(id))
+            .map_or_else(Seen::broken, |id| self.pads.seen(id))
     }
     /// The pad's state for its player: nothing while the press that gave it is still held.
     fn pad_state(&mut self, pad: Option<PadId>) -> PadState {
@@ -119,17 +125,20 @@ impl Split<'_> {
         if self.host.control.is_some() {
             self.pads.report_status(&mut self.host.pad, owner);
         }
+        // Before `pad_state`, which ends a pad's time as just joined.
+        let seen = self.pad_seen(owner);
         let state = self.pad_state(owner);
         let peaks = self.pad_peaks(owner);
-        self.host.pad.feed_from(owner, state, peaks);
+        self.host.pad.feed_from(owner, state, peaks, seen);
         for i in 0..self.guests.len() {
             let pad = self.guests[i].pad;
             if self.guests[i].game.control.is_some() {
                 self.pads.report_status(&mut self.guests[i].game.pad, pad);
             }
+            let seen = self.pad_seen(pad);
             let state = self.pad_state(pad);
             let peaks = self.pad_peaks(pad);
-            self.guests[i].game.pad.feed_from(pad, state, peaks);
+            self.guests[i].game.pad.feed_from(pad, state, peaks, seen);
         }
         self.owners.joining()
     }
