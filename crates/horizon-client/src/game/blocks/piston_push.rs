@@ -426,7 +426,7 @@ impl Game<'_> {
     /// at the blocks, the world border and the entities a body collides
     /// with), without a piston's per-tick travel limit or its noclip; a
     /// `noPhysics` body moves the whole way. The local player takes the
-    /// client's own move (`move_player_body`), an armor stand its own
+    /// client's own move (`shulker_push_player`), an armor stand its own
     /// (`lid_shoves_armor_stand`), and a painting, an item frame or a cushion
     /// breaks (`lid_breaks_attached`).
     ///
@@ -479,7 +479,7 @@ impl Game<'_> {
         if self.lid_spares(lid, self.lid_root(lid), MoveWho::Player, false) {
             return;
         }
-        self.move_player_body(lid.mover(), movement);
+        self.shulker_push_player(lid.mover(), movement);
     }
 
     /// [`Self::lid_push_local`] for this tick's shulker box lids.
@@ -580,7 +580,7 @@ impl Game<'_> {
         stand_grid: &mut Option<horizon_client::entities::ObstacleGrid>,
     ) {
         if target == MoveWho::Player {
-            self.move_player_body(lid.mover(), movement);
+            self.shulker_push_player(lid.mover(), movement);
             return;
         }
         // Armor stands arm their gate in their own collided shove.
@@ -624,8 +624,12 @@ impl Game<'_> {
         }
     }
 
-    /// `Entity.move` for the local or acting player outside the travel tick.
-    pub(super) fn move_player_body(&mut self, mover: MoverType, movement: Vec3) {
+    /// `Entity.move(mover, …)` for the local player, pushed by a lid: an
+    /// ordinary move, so the collision scan stops and steps it and its end
+    /// writes the ground state (`Entity.setOnGroundWithMovement`). A lid
+    /// lifting the body off the ground leaves it airborne, and the next tick's
+    /// gravity lands it on the lid instead of a stale ground flag holding it.
+    fn shulker_push_player(&mut self, mover: MoverType, movement: Vec3) {
         let entities = self.player_entity_collisions();
         if let Some(player) = self.player.as_mut() {
             let _ = MotionWorld {
@@ -641,7 +645,7 @@ impl Game<'_> {
                 tag_items: Some(world_items!(self)),
                 block_registries: Some(&self.pack.block_registries),
             }
-            .move_entity(mover, movement);
+            .lid_push(mover, movement);
         }
     }
 

@@ -922,8 +922,8 @@ impl Bench {
                 tag_items: None,
                 block_registries: None,
             }
-            .move_entity(
-                horizon_world::entity_move::MoverType::SelfMovement,
+            .move_self(
+                &mut horizon_world::move_gate::MoveGate::new(),
                 Vec3::new(0.0, horizon_client::lan::prediction::launch::LIFT, 0.0),
             )
             .unwrap();

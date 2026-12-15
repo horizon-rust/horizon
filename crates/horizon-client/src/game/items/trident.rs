@@ -207,14 +207,25 @@ impl Game<'_> {
             }
             // The self move clips to the ceiling and ends ground contact
             // before the release tick chooses its friction and jump.
-            if let Some(before) = self
-                .player
-                .as_ref()
-                .filter(|p| p.ground.on_ground)
-                .map(|p| p.position)
-            {
-                self.move_player_body(
-                    horizon_world::entity_move::MoverType::SelfMovement,
+            if self.player.as_ref().is_some_and(|p| p.ground.on_ground) {
+                let entities = self.player_entity_collisions();
+                let player = self.player.as_mut().expect("grounded player");
+                let before = player.position;
+                let _ = horizon_client::motion::MotionWorld {
+                    entities: &entities,
+                    player,
+                    scene: &mut self.world,
+                    assets: &self.pack.assets,
+                    collision_binding: self.collision,
+                    resources: self.motion,
+                    health: &self.health_resources,
+                    loop_context: &self.loop_context,
+                    damage_hooks: &self.damage_hooks,
+                    tag_items: Some(world_items!(self)),
+                    block_registries: Some(&self.pack.block_registries),
+                }
+                .move_self(
+                    &mut horizon_world::move_gate::MoveGate::new(),
                     Vec3::new(0.0, f64::from(1.1999999_f32), 0.0),
                 );
                 // `ServerPlayer.move` sends its client nothing: the client lifted
@@ -223,9 +234,8 @@ impl Game<'_> {
                 // the spin (#19797).
                 if let Some(conn) = self.lan_acting
                     && let Some(host) = self.lan.as_mut()
-                    && let Some(p) = self.player.as_ref()
                 {
-                    let moved = p.position.subtract(before);
+                    let moved = player.position.subtract(before);
                     host.hub.update_guest(conn, |g| {
                         g.position[0] += moved.x;
                         g.position[1] += moved.y;
