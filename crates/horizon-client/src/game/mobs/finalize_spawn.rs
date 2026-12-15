@@ -91,12 +91,12 @@ impl finalize::FinalizeLevel for FinalizeGame<'_, '_> {
         self.game.finalize_spawn_event_result(mob, reason)
     }
     fn create(&mut self, kind: &str, _: Reason) -> Option<Mob> {
+        let t = self.game.res.mob_types().get(kind)?.clone();
         if self.game.world.health_rules.difficulty == Difficulty::Peaceful
-            && !finalize::allowed_in_peaceful(kind)
+            && !t.allowed_in_peaceful()
         {
             return None;
         }
-        let t = self.game.res.mob_types().get(kind)?.clone();
         self.game.next_entity += 1;
         Some(Mob::new(self.game.next_entity, t, Vec3::ZERO, 0.0))
     }
@@ -105,10 +105,20 @@ impl finalize::FinalizeLevel for FinalizeGame<'_, '_> {
     }
 }
 
+impl super::natural_spawning::SpawnHost<'_> {
+    pub(super) fn allowed_in_peaceful(&self, entity: &str, s: Species) -> bool {
+        self.mob_types.get(entity).map_or_else(
+            || horizon_client::mobs::spawn_rules::allowed_in_peaceful(s),
+            |t| t.allowed_in_peaceful(),
+        )
+    }
+}
+
 impl Game<'_> {
-    /// `DimensionType.moonPhase` at the level's day time.
+    /// `EnvironmentAttributes.MOON_PHASE` at the level's day time: the full moon
+    /// where the level's dimension has no `minecraft:moon` timeline.
     pub(super) fn finalize_moon_phase(&self) -> usize {
-        (self.world.day_time.div_euclid(24000).rem_euclid(8)) as usize
+        self.dimension_type().moon_phase(self.world.day_time)
     }
     /// The level's game time (`Level.getDayTime`).
     pub(super) fn finalize_game_time(&self) -> i64 {

@@ -96,12 +96,13 @@ impl Game<'_> {
             speed: [0.0; 3],
             count: 0,
             randomization: 0,
+            force: false,
         });
     }
 
     /// `Player.attack` after a target that is not a mob took the hit:
     /// the sprint knockback sound, a living target's critical hit (`living`:
-    /// its entity id; `crit`: whether `melee_damage` decided the hit critical,
+    /// its entity id; `crit`: whether `melee_damage_with_admission` decided the hit critical,
     /// mods' `critical_hit` included), the `sweep` decided before the hit
     /// (`sweep_before_hit`) around the target's box `area` and the strong or weak sound.
     pub(super) fn attack_effects(
@@ -175,6 +176,23 @@ impl Game<'_> {
         scale > 0.9 && falling && !restricted
     }
 
+    pub(super) fn strike_painting(&mut self, i: usize) -> bool {
+        // BlockAttachedEntity.skipAttackInteraction: a player may not
+        // touch a decoration where `mayInteract` refuses (spawn
+        // protection, the world border), and the attack goes no further.
+        let p = self.paintings[i].pos;
+        if !self.may_interact_at(BlockPos::new(p[0], p[1], p[2])) {
+            return true;
+        }
+        // `BlockAttachedEntity.hurtServer` refuses first through `isInvulnerableToBase`.
+        if self.native_player_hit_invulnerable(self.paintings[i].id, "minecraft:painting") {
+            self.attack_ticks = 0;
+        } else {
+            self.break_painting(i, true);
+        }
+        true
+    }
+
     /// Player.attack with the attack-strength charge, crits and knockback.
     pub(super) fn attack(&mut self) -> bool {
         if self.spectator() {
@@ -191,25 +209,25 @@ impl Game<'_> {
             self.swing_arm();
             return true;
         }
+        // A falling block (`FallingBlockEntity.isPickable`) selected by the
+        // crosshair takes the click, as primed TNT does: a mob behind it is
+        // not attacked through it.
+        if !self.falling.is_empty()
+            && let Some((distance, Some(id))) = self.pick_entity_hit_at()
+            && self.falling.iter().any(|f| f.id as i32 == id)
+        {
+            if !self.held_range_allows(distance) {
+                return false;
+            }
+            self.swing_arm();
+            return true;
+        }
         // A painting nearer than the targeted block and mob breaks instead.
         if let Some((i, d)) = self.painting_hit()
             && self.mob_hit().is_none_or(|m| d < m.1)
             && self.before_block(d)
         {
-            // BlockAttachedEntity.skipAttackInteraction: a player may not
-            // touch a decoration where `mayInteract` refuses (spawn
-            // protection, the world border), and the attack goes no further.
-            let p = self.paintings[i].pos;
-            if !self.may_interact_at(BlockPos::new(p[0], p[1], p[2])) {
-                return true;
-            }
-            // `BlockAttachedEntity.hurtServer` refuses first through `isInvulnerableToBase`.
-            if self.native_player_hit_invulnerable(self.paintings[i].id, "minecraft:painting") {
-                self.attack_ticks = 0;
-            } else {
-                self.break_painting(i, true);
-            }
-            return true;
+            return self.strike_painting(i);
         }
         // A ghast's fireball or a wind charge in front: turned back.
         if self.attack_redirectable() {
@@ -257,7 +275,12 @@ impl Game<'_> {
             return;
         }
         let sweep = self.sweep_attack_position(scale, crit, &target_kind);
-        let (knockback, knockback_attack) = self.extra_knockback(&target_kind, scale);
+        let victim = self.mobs[index].position;
+        let (knockback, knockback_attack) = self.extra_knockback(
+            &target_kind,
+            Some([victim.x, victim.y, victim.z]),
+            scale,
+        );
         let player = self.player.as_ref();
         let from = player.map(|p| [p.position.x, p.position.y, p.position.z]);
         if knockback_attack {
@@ -379,6 +402,7 @@ impl Game<'_> {
                     speed: [0.2; 3],
                     count: (actual * 0.5) as u32 as i32,
                     randomization: 0,
+                    force: false,
                 });
             }
             self.remember_mob_player_credit(self.mobs[index].id);
@@ -411,6 +435,15 @@ impl Game<'_> {
                         self.audio
                             .play(&format!("minecraft:{s}"), Some(at), volume, pitch);
                     }
+                    horizon_client::mobs::MobEvent::SourcedSound(s, source, at, volume, pitch) => {
+                        self.audio.play_on(
+                            source.index(),
+                            &format!("minecraft:{s}"),
+                            Some(at),
+                            volume,
+                            pitch,
+                        );
+                    }
                     horizon_client::mobs::MobEvent::Infested { at, velocities } => {
                         infested.push((at, velocities))
                     }
@@ -439,17 +472,9 @@ impl Game<'_> {
     /// `Player.attack`'s damage against `target_kind` (with the attack
     /// strength and whether it is a critical hit): the weapon and effects
     /// scaled by the attack strength, a mace's smash, the critical hit, then
-    /// enchantments.
-    pub(super) fn melee_damage(
-        &mut self,
-        target_kind: &str,
-        living: bool,
-        victim: Option<u32>,
-    ) -> (f32, f32, bool, bool) {
-        self.melee_damage_with_admission(target_kind, living, victim)
-            .0
-    }
-    /// Player.attack admits its hurt/tail before the item's damage bonus. Keep
+    /// enchantments. With it, whether the hit is admitted: Player.attack runs
+    /// its hurt and tail only for `baseDamage > 0.0F || magicBoost > 0.0F`,
+    /// decided before the item's damage bonus, whatever the target is. Keep
     /// that predicate with the one damage evaluation, including its RNG draws.
     pub(super) fn melee_damage_with_admission(
         &mut self,
@@ -474,7 +499,8 @@ impl Game<'_> {
         // enchantment damage: checked before the mace's smash bonus is added.
         let damaging = amount > 0.0 || enchant_bonus * scale > 0.0;
         // Item.getAttackDamageBonus (a mace's smash), before the critical hit.
-        amount += self.smash_damage_bonus(target_kind);
+        let origin = victim.and_then(|id| self.entity_origin(id));
+        amount += self.smash_damage_bonus(target_kind, origin);
         let vanilla_crit = living && self.critical_attack(scale);
         let mut crit = vanilla_crit;
         let mut multiplier = if vanilla_crit { 1.5 } else { 1.0 };

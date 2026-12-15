@@ -23,7 +23,9 @@ pub(crate) enum Kind {
     Transparency,
     Visibility,
     FrameGeneration,
+    ShadowDraws,
     Buffers,
+    SceneDepth,
     PackAtlas,
     Pack,
 }
@@ -40,7 +42,14 @@ impl Kind {
             Kind::Transparency => "Improved Transparency is off until the window's size changes",
             Kind::Visibility => "solid terrain draws without the visibility buffer",
             Kind::FrameGeneration => "frame generation is off until the window's size changes",
+            Kind::ShadowDraws => {
+                "a shader pack's shadow map takes its solid terrain from the flat list until there \
+                 is room for its indirect draws"
+            }
             Kind::Buffers => "a frame that needs a larger buffer is skipped",
+            Kind::SceneDepth => {
+                "mod pipelines read the scene depth as sky until there is room for it"
+            }
             Kind::PackAtlas => "no room for the shader pack's block atlas; the pack is not loaded",
             Kind::Pack => {
                 "no room for what the shader pack draws into; frames are skipped until there is"
@@ -228,6 +237,10 @@ impl super::Renderer {
             }
             if let Some(mesh_terrain) = &mut self.mesh_terrain {
                 mesh_terrain.forget_uploads();
+            }
+            // Its depth target may be one the dropped encoder made, or failed to make.
+            if let Some(primitives) = &mut self.pack_primitives {
+                primitives.release();
             }
         }
         self.frame_lost |= encoder.is_none();

@@ -27,8 +27,10 @@ fn light(game: &mut Game<'_>, around: i32) {
 
 /// A server in the Overworld with a stone floor at y 99 and one guest
 /// standing on it: the level the End's exit arrives in.
-fn server() -> (Game<'static>, mpsc::Receiver<Out>) {
-    let mut game = crate::game::native_machines::tests::server_game();
+fn server(
+    resources: &mut Option<Arc<crate::game::Resources>>,
+) -> (Game<'_>, mpsc::Receiver<Out>) {
+    let mut game = crate::game::native_machines::tests::server_game(resources);
     light(&mut game, 0);
     game.build_registries();
     game.set_allow_commands(true);
@@ -96,8 +98,10 @@ fn server() -> (Game<'static>, mpsc::Receiver<Out>) {
 }
 
 /// The trip an End portal out of the End starts (`start_server_trip` with no
-/// plan): into the Overworld, whose respawn point is found on arrival.
-fn exit_trip() -> Trip {
+/// plan, then `trip_respawn` with `end_departure`'s point): into the
+/// Overworld, whose respawn point is found on arrival.
+fn exit_trip(game: &mut Game<'_>) -> Trip {
+    let respawn = game.end_departure(CONN).1;
     Trip {
         conn: CONN,
         dim: Dim::Overworld,
@@ -107,7 +111,7 @@ fn exit_trip() -> Trip {
         plan: None,
         vehicle: None,
         gateway: None,
-        respawn: None,
+        respawn,
         // An End portal leaves the respawn block as it is.
         consume: false,
         world_spawn: false,
@@ -116,6 +120,10 @@ fn exit_trip() -> Trip {
         placed: false,
         hold: false,
         left: Some(Dim::End),
+        origin: [0.5, 100.0, 0.5],
+        cause: Some("end_portal"),
+        with: None,
+        gateway_warned: false,
     }
 }
 
@@ -147,7 +155,8 @@ fn game_events(rx: &mpsc::Receiver<Out>) -> Vec<u8> {
 #[test]
 #[ignore = "daily"]
 fn the_end_exit_arrives_level_at_the_bed_it_slept_in() {
-    let (mut game, rx) = server();
+    let mut resources = None;
+    let (mut game, rx) = server(&mut resources);
     // The bed's head, as `setRespawnPosition` keeps it (a bed sets 0 pitch).
     game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
         g.respawn_elsewhere =
@@ -155,7 +164,8 @@ fn the_end_exit_arrives_level_at_the_bed_it_slept_in() {
         g.pitch = 90.0;
         g.yaw = 12.0;
     });
-    game.server_trips.push(exit_trip());
+    let trip = exit_trip(&mut game);
+    game.server_trips.push(trip);
     game.arrive_server_trips();
     let guest = &game.lan.as_ref().unwrap().hub.guests[0];
     assert_eq!(
@@ -183,7 +193,8 @@ fn the_end_exit_arrives_level_at_the_bed_it_slept_in() {
 #[test]
 #[ignore = "daily"]
 fn a_gone_bed_at_the_end_exit_sends_no_respawn_block_available() {
-    let (mut game, rx) = server();
+    let mut resources = None;
+    let (mut game, rx) = server(&mut resources);
     // The bed is broken: the point is still remembered, its block is not there.
     game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
         g.respawn_elsewhere =
@@ -201,7 +212,10 @@ fn a_gone_bed_at_the_end_exit_sends_no_respawn_block_available() {
     game.world.set(6, 100, 4, air).unwrap();
     // The Overworld's respawn data, which createDefault and missingRespawnBlock use.
     game.level.world_spawn_angle = [30.0, -25.0];
-    game.server_trips.push(exit_trip());
+    let trip = exit_trip(&mut game);
+    game.server_trips.push(trip);
+    game.arrive_server_trips();
+    // The world-spawn trip the missing block queued lands too.
     game.arrive_server_trips();
     let guest = &game.lan.as_ref().unwrap().hub.guests[0];
     assert!(
@@ -218,13 +232,15 @@ fn a_gone_bed_at_the_end_exit_sends_no_respawn_block_available() {
 #[test]
 #[ignore = "daily"]
 fn a_player_with_no_respawn_point_leaves_the_end_facing_the_spawn_angle() {
-    let (mut game, rx) = server();
+    let mut resources = None;
+    let (mut game, rx) = server(&mut resources);
     game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
         g.pitch = 90.0;
         g.yaw = 12.0;
     });
     game.level.world_spawn_angle = [30.0, -25.0];
-    game.server_trips.push(exit_trip());
+    let trip = exit_trip(&mut game);
+    game.server_trips.push(trip);
     game.arrive_server_trips();
     let guest = &game.lan.as_ref().unwrap().hub.guests[0];
     assert_eq!(guest.yaw, 30.0, "the level's spawn yaw");

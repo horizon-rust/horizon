@@ -27,6 +27,12 @@ pub enum SurvivalRule {
     SeaPickle,
     Bell,
     GrowingPlant,
+    GrowingPlantFamily {
+        head: String,
+        body: String,
+        direction: Direction,
+        kelp: bool,
+    },
     MangrovePropagule,
     Speleothem,
     Scaffolding,
@@ -370,6 +376,21 @@ impl<'r> BlockSurvivalRegistry<'r> {
                             kelp,
                         }
                     }
+                    SurvivalRule::GrowingPlantFamily {
+                        head,
+                        body,
+                        direction,
+                        kelp,
+                    } => Rule::GrowingPlant {
+                        head: registry
+                            .default_state(head)
+                            .ok_or_else(|| invalid("missing growing plant head"))?,
+                        body: registry
+                            .default_state(body)
+                            .ok_or_else(|| invalid("missing growing plant body"))?,
+                        direction: *direction,
+                        kelp: *kelp,
+                    },
                     SurvivalRule::MangrovePropagule => Rule::MangrovePropagule(boolean("hanging")?),
                     SurvivalRule::Speleothem => {
                         Rule::Speleothem(match property("vertical_direction")? {
@@ -1815,6 +1836,7 @@ mod part_hook_tests {
             let installed = native_worldgen_hooks::install(NativeWorldgenHooks {
                 alter_ground: |_, _| {},
                 on_tree_grow: |_, _| None,
+                mirror: |_, _, _, table| table,
                 rotate: |_, _, _, table| table,
                 can_survive: hook_can_survive,
                 may_place_on: hook_may_place_on,

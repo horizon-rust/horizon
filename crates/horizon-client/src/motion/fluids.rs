@@ -22,12 +22,16 @@ pub const LAVA: FluidTagId = FluidTagId(1);
 /// Per-state fluid facts the player's immersion and fall-reset rays read.
 pub struct FluidResources {
     states: FluidStateTable,
+    /// `LavaCauldronBlock` is a block contact, not a fluid state.
+    pub(crate) lava_cauldron: Option<BlockStateId>,
     /// `isFaceSturdy(FULL)` per `Direction` (bit = ordinal).
     sturdy: Vec<u8>,
     /// `#minecraft:blocks_fluid_flow` membership.
     blocks_flow: Vec<bool>,
     /// `IceBlock` and its subclasses.
     ice: Vec<bool>,
+    /// A bubble column that drags down (`DRAG_DOWN`).
+    bubble_drag: Vec<bool>,
     /// `FlowingFluid.shapes`: the shape of the first query of each fluid
     /// state, kept for the whole process like the registered fluid's map.
     pub shapes: Mutex<FluidShapeCache>,
@@ -44,6 +48,7 @@ impl FluidResources {
     ) -> Result<Self> {
         Ok(Self {
             states: FluidStateTable::new(registry)?,
+            lava_cauldron: registry.default_state("minecraft:lava_cauldron"),
             sturdy: facts.states.iter().map(|s| s.sturdy_full).collect(),
             blocks_flow: facts
                 .states
@@ -54,6 +59,9 @@ impl FluidResources {
                 .states
                 .iter()
                 .map(|s| s.has_class("IceBlock"))
+                .collect(),
+            bubble_drag: (0..facts.states.len())
+                .map(|i| column_drags(registry, BlockStateId(i as _)))
                 .collect(),
             shapes: Mutex::new(FluidShapeCache::default()),
         })
@@ -78,6 +86,13 @@ impl FluidResources {
     pub fn ice(&self, state: BlockStateId) -> bool {
         self.ice.get(state.0 as usize).copied().unwrap_or(false)
     }
+    /// A bubble column state's `DRAG_DOWN`.
+    pub fn bubble_drag(&self, state: BlockStateId) -> bool {
+        self.bubble_drag
+            .get(state.0 as usize)
+            .copied()
+            .unwrap_or(false)
+    }
 }
 /// The player's `EntityFluidInteraction` and the water flags around it.
 #[derive(Clone)]
@@ -88,7 +103,7 @@ pub struct PlayerFluids {
     /// `Entity.wasEyeInWater`.
     pub was_eye_in_water: bool,
     /// Edited admission for the previous eye sample, or the vanilla answer when absent.
-    previous_swimmable_eye: Option<bool>,
+    pub(crate) previous_swimmable_eye: Option<bool>,
     /// `Entity.firstTick`: no splash, and no lava, until the first base tick ends.
     pub first_tick: bool,
     /// The dimension's `FAST_LAVA` (the Nether), set by the game.
@@ -169,8 +184,9 @@ pub fn bubble_column_push_over(
     velocity: &mut Vec3,
     mut surface: impl FnMut(BlockPos),
 ) -> bool {
+    let drag = |state| column_drags(registry, state);
     let mut reset_fall = false;
-    bubble_columns_touching(world, registry, facts, collision, bounds, |pos, column| {
+    bubble_columns_touching(world, &drag, facts, collision, bounds, |pos, column| {
         reset_fall |= column.push(velocity);
         if column.surface {
             surface(pos);
@@ -187,8 +203,9 @@ pub fn bubble_column_surfaces(
     collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
     bounds: Aabb,
 ) -> Vec<BlockPos> {
+    let drag = |state| column_drags(registry, state);
     let mut surfaces = Vec::new();
-    bubble_columns_touching(world, registry, facts, collision, bounds, |pos, column| {
+    bubble_columns_touching(world, &drag, facts, collision, bounds, |pos, column| {
         if column.surface {
             surfaces.push(pos);
         }
@@ -198,7 +215,7 @@ pub fn bubble_column_surfaces(
 /// Every bubble column block the box touches (`Entity.getInsideBlockPoints`).
 fn bubble_columns_touching(
     world: &World,
-    registry: &horizon_world::registry::BlockRegistry,
+    drag: &dyn Fn(BlockStateId) -> bool,
     facts: &crate::blocks::BlockFacts,
     collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
     bounds: Aabb,
@@ -214,7 +231,7 @@ fn bubble_columns_touching(
         for y in lo.y.floor() as i32..=(hi.y.ceil() as i32 - 1) {
             for z in lo.z.floor() as i32..=(hi.z.ceil() as i32 - 1) {
                 let pos = BlockPos::new(x, y, z);
-                if let Some(column) = bubble_column_at(world, registry, facts, collision, pos) {
+                if let Some(column) = column_at(world, drag, facts, collision, pos) {
                     each(pos, column);
                 }
             }
@@ -251,14 +268,50 @@ pub fn bubble_column_at(
     collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
     pos: BlockPos,
 ) -> Option<BubbleColumn> {
+    column_at(
+        world,
+        &|state| column_drags(registry, state),
+        facts,
+        collision,
+        pos,
+    )
+}
+/// [`bubble_column_at`] with the column's drag read from `fluids`, for an entity whose tick
+/// has no block registry at hand (an experience orb).
+pub fn bubble_column_at_fluids(
+    world: &World,
+    fluids: &FluidResources,
+    facts: &crate::blocks::BlockFacts,
+    collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+    pos: BlockPos,
+) -> Option<BubbleColumn> {
+    column_at(
+        world,
+        &|state| fluids.bubble_drag(state),
+        facts,
+        collision,
+        pos,
+    )
+}
+/// A bubble column state's `drag` property.
+fn column_drags(registry: &horizon_world::registry::BlockRegistry, state: BlockStateId) -> bool {
+    registry
+        .state(state)
+        .and_then(|s| s.properties.get("drag"))
+        .is_some_and(|d| d == "true")
+}
+fn column_at(
+    world: &World,
+    drag: &dyn Fn(BlockStateId) -> bool,
+    facts: &crate::blocks::BlockFacts,
+    collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+    pos: BlockPos,
+) -> Option<BubbleColumn> {
     let state = world.block(pos.x, pos.y, pos.z);
     if &*facts.get(state).name != "minecraft:bubble_column" {
         return None;
     }
-    let drag = registry
-        .state(state)
-        .and_then(|s| s.properties.get("drag"))
-        .is_some_and(|d| d == "true");
+    let drag = drag(state);
     let above = world.block(pos.x, pos.y + 1, pos.z);
     // stateAbove.getCollisionShape(level, pos): the shape is asked
     // at the column's own position.
@@ -643,8 +696,8 @@ impl FluidFlowWorld for MotionWorld<'_, '_, '_> {
         Ok(self.resources.fluids.sturdy(s, d))
     }
 }
-/// `Entity.doWaterSplashEffect` for the player: the world random draws the
-/// pitch and particle offsets.
+/// `Entity.doWaterSplashEffect` draws the pitch and particle offsets from the
+/// player. Only the sound's playback seed comes from the client level.
 impl WaterSplashWorld for MotionWorld<'_, '_, '_> {
     type Error = Box<dyn std::error::Error>;
     type Entity = ();
@@ -661,10 +714,10 @@ impl WaterSplashWorld for MotionWorld<'_, '_, '_> {
         Ok(high_speed)
     }
     fn random_float(&mut self) -> Result<f32> {
-        Ok(self.scene.random.next_float())
+        Ok(self.player.random.next_float())
     }
     fn random_double(&mut self) -> Result<f64> {
-        Ok(self.scene.random.next_double())
+        Ok(self.player.random.next_double())
     }
     fn play_sound(&mut self, high_speed: bool, volume: f32, pitch: f32) -> Result<()> {
         self.player.events.push(MotionEvent::Splash {

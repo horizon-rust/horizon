@@ -3,7 +3,7 @@
 //! (flint and steel / fire charge).
 use super::{Game, ray_box};
 use horizon_client::lan::playerdata::uuid_ints;
-use horizon_client::{Result, items::ItemStack, mesher::Vertex, mobs::Who, text::Text};
+use horizon_client::{Result, items::ItemStack, mobs::Who, text::Text};
 use horizon_core::{
     geometry::{Aabb, Vec3},
     position::BlockPos,
@@ -17,10 +17,9 @@ impl Game<'_> {
     /// `LocalPlayer.pick`: a live, tracked primed TNT is pickable using its own box.
     pub(super) fn primed_tnt_hit(&self, reach: f64) -> Option<(&PrimedTnt, f64)> {
         let (eye, direction) = self.aim()?;
-        let camera = self.remote_camera_id();
         self.tnts
             .iter()
-            .filter(|tnt| tnt.id != 0 && Some(tnt.id) != camera && Some(tnt.id) != self.riding)
+            .filter(|tnt| tnt.id != 0 && !self.same_camera_vehicle_chain(tnt.id))
             .filter_map(|tnt| {
                 let distance = ray_box(eye, direction, reach, tnt.bounds())?;
                 (distance < reach).then_some((tnt, distance))
@@ -48,8 +47,7 @@ impl Game<'_> {
     pub(super) fn tnt_prime_allowed(&mut self, pos: BlockPos) -> bool {
         let mut cancel = false;
         self.native_tnt_primed(self.lan_acting_uuid, [pos.x, pos.y, pos.z], &mut cancel);
-        // `TntBlock.prime` leaves the block alone with `tnt_explodes` off, for
-        // redstone, fire and an unstable block breaking alike.
+        // `TntBlock.prime` lights no fuse with `tnt_explodes` off.
         !cancel
             && self
                 .ui
@@ -57,7 +55,9 @@ impl Game<'_> {
                 .bool_at(horizon_client::gamerules::vanilla::TNT_EXPLODES)
     }
     /// Primes TNT a level event announced, or, when the mods refuse, puts
-    /// back the block the fire or signal had already taken out.
+    /// back the block the fire, signal or break had already taken out. With
+    /// `tnt_explodes` off the level announces no prime (`Sim::prime_tnt`), so
+    /// burnt or broken TNT stays gone as in vanilla.
     pub(super) fn prime_tnt_event(&mut self, pos: BlockPos, rot: f64) {
         if self.tnt_prime_allowed(pos) {
             self.add_primed_tnt(pos, rot, 80, None, None);
@@ -127,6 +127,7 @@ impl Game<'_> {
             horizon_client::save::insecure_uuid(&mut horizon_client::random_source::entity());
         self.persist.uuids.insert(self.next_entity, uuid);
         self.tnts.push(PrimedTnt {
+            ticks: 0,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
             join: Default::default(),
@@ -146,6 +147,7 @@ impl Game<'_> {
             power: 4.0,
             used_portal: false,
             block_state: None,
+            size_answer: None,
         });
     }
     /// The end of a piston's `Entity.move(MoverType.PISTON, …)` for primed TNT
@@ -160,10 +162,11 @@ impl Game<'_> {
             self.non_living_fall_on(id, position, bounds, fall);
             self.post_landing_event(position, bounds, false);
         }
+        let blocks = world_movement!(self);
         let t = &mut self.tnts[i];
         let factor = horizon_client::motion::block_speed_factor_at(
             &self.world,
-            &self.res.motion().blocks,
+            blocks,
             &self.loop_context,
             t.position,
             None,
@@ -197,6 +200,7 @@ impl Game<'_> {
     /// `i` is its place in the list; the caller has checked it is ticking.
     /// `entities` are the boxes that stop its move (`Game::item_entity_collisions`).
     pub(super) fn tick_one_tnt(&mut self, i: usize, entities: &[Aabb]) -> Result<()> {
+        let blocks = world_movement!(self);
         let t = &mut self.tnts[i];
         let (tops, landed) = t.tick_among(
             &self.world,
@@ -206,7 +210,7 @@ impl Game<'_> {
             &self.res.motion().fluids,
             &self.loop_context,
             Some(self.border.geometry()),
-            Some(&self.res.motion().blocks),
+            Some(blocks),
             entities,
         )?;
         let (id, snow) = (t.id, (t.previous, t.position, t.bounds(), t.velocity));
@@ -450,141 +454,6 @@ impl Game<'_> {
         self.award_stat("used", item, 1);
         Ok(true)
     }
-    /// `TntRenderer`: the block centred on the entity, swelling over the last
-    /// 10 ticks and flashing white every 5 ticks.
-    pub(super) fn tnt_geometry(&self, camera: glam::DVec3, alpha: f64, out: &mut Vec<Vertex>) {
-        if self.tnts.is_empty() {
-            return;
-        }
-        let Some(state) = self.pack.assets.registry.default_state("minecraft:tnt") else {
-            return;
-        };
-        // Face sprites from the block model: up, down, north, south, west, east.
-        let Ok(models) = self
-            .pack
-            .render
-            .model_catalog
-            .collect(state, BlockPos::new(0, 0, 0))
-        else {
-            return;
-        };
-        let mut sprites = [None; 6];
-        for face in models.iter().flat_map(|(_, m)| m.faces.iter()) {
-            use horizon_assets::model::Direction as D;
-            let index = match face.quad.facing {
-                D::Up => 0,
-                D::Down => 1,
-                D::North => 2,
-                D::South => 3,
-                D::West => 4,
-                D::East => 5,
-            };
-            if sprites[index].is_none() {
-                sprites[index] = self
-                    .pack
-                    .layer_names
-                    .get(&face.layer)
-                    .and_then(|name| self.gui.atlas.sprites.get(name).copied());
-            }
-        }
-        let range = super::entity_culling::default_range(
-            glam::DVec3::splat(PrimedTnt::SIZE),
-            self.view_scale(),
-        );
-        for t in &self.tnts {
-            // LevelExtractor: the camera entity is not drawn from its own eyes.
-            if self.hides_as_camera(t.id) {
-                continue;
-            }
-            // EntityRenderer.shouldRender.
-            let Some(sight) = self.standing_entity_sight(
-                camera,
-                super::entity_culling::at(t.previous),
-                super::entity_culling::at(t.position),
-                alpha,
-                PrimedTnt::SIZE,
-                PrimedTnt::SIZE,
-                range,
-                0.0,
-            ) else {
-                continue;
-            };
-            let start = out.len();
-            self.mark_motion(start, Self::MOTION_OBJECT | u64::from(t.id));
-            let fuse = t.fuse as f32 - alpha as f32 + 1.0;
-            let scale = if fuse < 10.0 {
-                let g = (1.0 - fuse / 10.0).clamp(0.0, 1.0);
-                1.0 + g * g * g * g * 0.3
-            } else {
-                1.0
-            };
-            let lit = fuse >= 0.0 && (fuse / 5.0) as i32 % 2 == 0;
-            let base = glam::DVec3::new(
-                t.previous.x + (t.position.x - t.previous.x) * alpha,
-                t.previous.y + (t.position.y - t.previous.y) * alpha + 0.5,
-                t.previous.z + (t.position.z - t.previous.z) * alpha,
-            ) - camera;
-            let o = base.as_vec3();
-            let light = self.world.light(
-                t.position.x.floor() as i32,
-                (t.position.y + 0.5).floor() as i32,
-                t.position.z.floor() as i32,
-            );
-            let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
-            let v = |x: f32, y: f32, z: f32| o + glam::Vec3::new(x - 0.5, y - 0.5, z - 0.5) * scale;
-            let faces = [
-                (
-                    [v(0., 1., 1.), v(1., 1., 1.), v(1., 1., 0.), v(0., 1., 0.)],
-                    1.0,
-                ),
-                (
-                    [v(0., 0., 0.), v(1., 0., 0.), v(1., 0., 1.), v(0., 0., 1.)],
-                    0.5,
-                ),
-                (
-                    [v(1., 0., 0.), v(0., 0., 0.), v(0., 1., 0.), v(1., 1., 0.)],
-                    0.8,
-                ),
-                (
-                    [v(0., 0., 1.), v(1., 0., 1.), v(1., 1., 1.), v(0., 1., 1.)],
-                    0.8,
-                ),
-                (
-                    [v(0., 0., 0.), v(0., 0., 1.), v(0., 1., 1.), v(0., 1., 0.)],
-                    0.6,
-                ),
-                (
-                    [v(1., 0., 1.), v(1., 0., 0.), v(1., 1., 0.), v(1., 1., 1.)],
-                    0.6,
-                ),
-            ];
-            for ((corners, shade), sprite) in faces.into_iter().zip(sprites) {
-                let Some(r) = sprite else { continue };
-                let c = (255.0 * shade) as u32;
-                let color = 0xFF00_0000 | c << 16 | c << 8 | c;
-                for (p, uv) in
-                    corners
-                        .iter()
-                        .zip([[r.u0, r.v1], [r.u1, r.v1], [r.u1, r.v0], [r.u0, r.v0]])
-                {
-                    // Overlay 5: OverlayTexture white flash.
-                    out.push(Vertex {
-                        normal: [0; 4],
-                        pos: p.to_array(),
-                        uv,
-                        layer: if lit { 5 } else { 0 },
-                        color,
-                        light: packed,
-
-                        glint_uv: [0.0, 0.0],
-                    });
-                }
-            }
-            if !sight.camera {
-                self.ray_only(out, start);
-            }
-        }
-    }
 }
 
 impl Game<'_> {
@@ -672,6 +541,7 @@ mod tests {
         ]))
         .unwrap();
         let mut tnt = PrimedTnt {
+            ticks: 0,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
             join: Default::default(),
@@ -690,6 +560,7 @@ mod tests {
             power: 4.0,
             used_portal: false,
             block_state: Some(BlockStateId(1)),
+            size_answer: None,
         };
         let raw = Tag::compound([("block_state", Tag::String("audit_missing:block".into()))]);
         for (state, expected) in [
@@ -742,6 +613,7 @@ mod tests {
         use horizon_core::geometry::Direction;
         use horizon_world::piston_push::bounce_velocity;
         let mut tnt = PrimedTnt {
+            ticks: 0,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
             join: Default::default(),
@@ -760,6 +632,7 @@ mod tests {
             power: 4.0,
             used_portal: false,
             block_state: None,
+            size_answer: None,
         };
         tnt.velocity = bounce_velocity(Direction::Up, tnt.velocity);
         tnt.on_ground = false;
@@ -794,6 +667,7 @@ mod tests {
         for bordered in [false, true] {
             let at = Vec3::new(24.0, 4.0, 20.5);
             let mut tnt = PrimedTnt {
+                ticks: 0,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
                 join: Default::default(),
@@ -812,6 +686,7 @@ mod tests {
                 power: 4.0,
                 used_portal: false,
                 block_state: None,
+                size_answer: None,
             };
             let border = bordered.then_some(&border);
             tnt.tick(
@@ -875,6 +750,7 @@ mod tests {
             }
             let at = Vec3::new(19.5, top, 20.5);
             let mut tnt = PrimedTnt {
+                ticks: 0,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
                 join: Default::default(),
@@ -893,6 +769,7 @@ mod tests {
                 power: 4.0,
                 used_portal: false,
                 block_state: None,
+                size_answer: None,
             };
             tnt.tick(
                 &world,
@@ -952,6 +829,7 @@ mod tests {
         world.set(21, 4, 20, flowing).unwrap();
         let at = Vec3::new(20.5, 4.0, 20.5);
         let mut tnt = PrimedTnt {
+            ticks: 0,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
             join: Default::default(),
@@ -970,6 +848,7 @@ mod tests {
             power: 4.0,
             used_portal: false,
             block_state: None,
+            size_answer: None,
         };
         tnt.tick(
             &world,
@@ -1116,6 +995,7 @@ mod tests {
         // (Entity.handleOnInsideBubbleColumn / handleOnAboveBubbleColumn).
         let at = Vec3::new(20.5, 6.0, 20.5);
         let mut tnt = PrimedTnt {
+            ticks: 0,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
             join: Default::default(),
@@ -1134,6 +1014,7 @@ mod tests {
             power: 4.0,
             used_portal: false,
             block_state: None,
+            size_answer: None,
         };
         for _ in 0..10 {
             tnt.tick(
@@ -1222,6 +1103,7 @@ mod tests {
         world.set(20, 9, 20, water).unwrap();
         let pushed = |from: Vec3, to: Vec3| {
             let mut tnt = PrimedTnt {
+                ticks: 0,
                 attachment_lifetime: Default::default(),
                 used_portal: false,
                 rotation: [0.0, 0.0],
@@ -1240,6 +1122,7 @@ mod tests {
                 guest: None,
                 power: 4.0,
                 block_state: None,
+                size_answer: None,
             };
             let original = Some(to.subtract(from));
             tnt.apply_effects_from_blocks(&world, &assets, &facts, &collision, from, original);
@@ -1297,6 +1180,7 @@ mod tests {
         world.set(20, 2, 20, soul_sand).unwrap();
         let at = Vec3::new(20.5, 6.0, 20.5);
         let primed = || PrimedTnt {
+            ticks: 0,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
             join: Default::default(),
@@ -1315,6 +1199,7 @@ mod tests {
             power: 4.0,
             used_portal: false,
             block_state: None,
+            size_answer: None,
         };
         let mut tops = Vec::new();
         let mut tnt = primed();
@@ -1465,12 +1350,26 @@ mod tests {
             ),
         );
         game.audio.heard.clear();
-        game.teleport_to_in_level(Target::Tnt(id), [8.5, 64.0, 8.5], None, [false; 3], false);
+        game.teleport_to_in_level(
+            Target::Tnt(id),
+            [8.5, 64.0, 8.5],
+            None,
+            [false; 3],
+            false,
+            false,
+        );
         assert!(detonate(&mut game), "teleported TNT protects the portal");
         assert!(!game.audio.heard.contains_key(explosion_sound));
         game.add_primed_tnt(at, 0.0, 80, None, None);
         let id = game.tnts[0].id;
-        game.teleport_to_in_level(Target::Tnt(id), [8.5, 64.0, 8.5], None, [false; 3], false);
+        game.teleport_to_in_level(
+            Target::Tnt(id),
+            [8.5, 64.0, 8.5],
+            None,
+            [false; 3],
+            false,
+            false,
+        );
         let saved = game.tnt_nbt(0);
         game.tnts.clear();
         game.load_tnt(saved, None);
@@ -1567,7 +1466,14 @@ mod tests {
         game.add_primed_tnt(BlockPos::new(8, 64, 8), 0.0, 80, None, None);
         assert!(!game.tnts[0].used_portal);
         let id = game.tnts[0].id;
-        game.teleport_to_in_level(Target::Tnt(id), [8.5, 64.0, 8.5], None, [false; 3], false);
+        game.teleport_to_in_level(
+            Target::Tnt(id),
+            [8.5, 64.0, 8.5],
+            None,
+            [false; 3],
+            false,
+            false,
+        );
         assert!(game.tnts[0].used_portal);
         let saved = game.tnt_nbt(0);
         game.tnts.clear();
@@ -2395,7 +2301,9 @@ mod entity_collision_tests {
                 .unwrap();
             assert!(game.run_command("forceload add 0 0"));
             for x in [3, 6, 9] {
-                assert!(game.run_command(&format!("summon tnt {x}.5 200 8.5 {{fuse:400,NoGravity:1b}}")));
+                assert!(game.run_command(&format!(
+                    "summon tnt {x}.5 200 8.5 {{fuse:400,NoGravity:1b}}"
+                )));
             }
             assert!(game.run_command("summon experience_orb 12.5 200 2.5 {Value:3,NoGravity:1b}"));
             game.tick_world(true).unwrap();

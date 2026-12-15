@@ -1,4 +1,20 @@
 use super::*;
+
+use crate::bench_support;
+#[path = "../../examples/support/palette_workload.rs"]
+mod palette_workload;
+
+/// Measures only today's implementation; the cell model checks the exact NBT a
+/// future candidate must also produce.
+#[test]
+#[ignore = "headless palette baseline; run with --ignored --nocapture"]
+fn benchmark_paletted_container_baseline() {
+    let repeats = std::env::var("HORIZON_BENCH_REPEATS")
+        .map_or(7, |value| value.parse().expect("HORIZON_BENCH_REPEATS"));
+    assert!(repeats > 0, "HORIZON_BENCH_REPEATS must be positive");
+    palette_workload::report(std::env::var_os("HORIZON_BENCH_JSON").is_some(), repeats);
+}
+
 fn saved(palette: &PalettedContainer) -> (usize, Option<usize>) {
     let Tag::Compound(map) = palette.to_nbt() else {
         unreachable!()
@@ -65,6 +81,21 @@ fn a_section_that_became_uniform_saves_no_data() {
     assert_eq!(saved(&palette), (2, Some(256)));
     palette.set(4000, Tag::Int(0)).unwrap();
     assert_eq!(saved(&palette), (1, None));
+}
+
+/// Setting a cell to the value it already holds returns that value and
+/// leaves the palette and storage untouched: no second slot, no storage
+/// allocated for a uniform section, no bits growth.
+#[test]
+fn setting_the_current_value_returns_it_and_changes_nothing() {
+    let mut palette = PalettedContainer::uniform(Tag::Int(3), 4096, 4).unwrap();
+    assert_eq!(palette.set(10, Tag::Int(3)).unwrap(), Tag::Int(3));
+    assert_eq!((palette.palette_len(), palette.bits()), (1, 0));
+    assert_eq!(palette.set(10, Tag::Int(4)).unwrap(), Tag::Int(3));
+    assert_eq!(palette.set(10, Tag::Int(4)).unwrap(), Tag::Int(4));
+    assert_eq!((palette.palette_len(), palette.bits()), (2, 4));
+    assert_eq!(palette.get(10).unwrap(), &Tag::Int(4));
+    assert_eq!(palette.get(11).unwrap(), &Tag::Int(3));
 }
 
 #[test]

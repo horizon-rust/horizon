@@ -10,6 +10,7 @@
 //!   `pickedShaderPack` in `horizon-graphics.txt`.
 //!
 //! Every other line of both files is written back as it was.
+use crate::i18n::trf;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -74,20 +75,17 @@ fn migrate_shader_values(home: &Path, pack: &Path, key: &str) -> std::io::Result
     if target.exists() {
         return Ok(());
     }
-    let previous = line_value(
-        &fs::read_to_string(home.join(GRAPHICS)).unwrap_or_default(),
-        "pickedShaderPack",
-    )
-    .filter(|picked| {
-        !picked.starts_with("horizon:")
-            && (shader_key(&dir.join(picked)).as_deref() == Some(key)
-                || (!dir.join(picked).exists()
-                    && picked
-                        .strip_prefix(&format!("{id}-"))
-                        .is_some_and(|version| {
-                            version.len() > ".hshader".len() && version.ends_with(".hshader")
-                        })))
-    });
+    let previous =
+        line_value(&read_text(home.join(GRAPHICS)), "pickedShaderPack").filter(|picked| {
+            !picked.starts_with("horizon:")
+                && (shader_key(&dir.join(picked)).as_deref() == Some(key)
+                    || (!dir.join(picked).exists()
+                        && picked
+                            .strip_prefix(&format!("{id}-"))
+                            .is_some_and(|version| {
+                                version.len() > ".hshader".len() && version.ends_with(".hshader")
+                            })))
+        });
     // Changing the selection would discard the old filename needed to import its sidecar.
     for source in previous
         .map(|name| dir.join(name))
@@ -140,16 +138,13 @@ pub fn list(home: &Path, kind: Kind) -> Vec<Pack> {
 /// The file names turned on, bottom first.
 fn enabled(home: &Path, kind: Kind) -> Vec<String> {
     match kind {
-        Kind::Resource => option_list(&fs::read_to_string(home.join(OPTIONS)).unwrap_or_default())
+        Kind::Resource => option_list(&read_text(home.join(OPTIONS)))
             .into_iter()
             .filter_map(|id| id.strip_prefix("file/").map(str::to_string))
             .collect(),
         Kind::Shader => {
-            let picked = line_value(
-                &fs::read_to_string(home.join(GRAPHICS)).unwrap_or_default(),
-                "pickedShaderPack",
-            )
-            .filter(|v| !v.is_empty());
+            let picked = line_value(&read_text(home.join(GRAPHICS)), "pickedShaderPack")
+                .filter(|v| !v.is_empty());
             let dir = home.join(Kind::Shader.folder());
             picked
                 .map(|p| {
@@ -307,9 +302,65 @@ fn option_list(options: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A settings file's text, empty when it is missing, unreadable or implausibly large.
+fn read_text(path: impl AsRef<Path>) -> String {
+    crate::instances::read_text_capped(path.as_ref(), crate::instances::MAX_TEXT_FILE)
+        .unwrap_or_default()
+}
+
+/// `path` with any links followed to the file they name: renaming over a link
+/// itself would replace the link and leave the shared settings it points at
+/// unchanged (the write beside it must also be on the target's folder).
+fn resolve_link(path: &Path) -> Result<PathBuf, String> {
+    let mut current = path.to_path_buf();
+    for _ in 0..16 {
+        let Ok(meta) = fs::symlink_metadata(&current) else {
+            return Ok(current);
+        };
+        if !meta.file_type().is_symlink() {
+            return Ok(current);
+        }
+        let link = fs::read_link(&current).map_err(|e| format!("{}: {e}", current.display()))?;
+        current = if link.is_absolute() {
+            link
+        } else {
+            current.parent().map_or(link.clone(), |dir| dir.join(&link))
+        };
+    }
+    // Still a link after the limit (a longer chain, or a loop): refuse rather
+    // than rename over the link itself and leave its target unchanged.
+    if fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{}: too many links", path.display()));
+    }
+    Ok(current)
+}
+
 /// Sets `key:value` in the file, or adds the line; every other line stays.
 fn set_line(path: &Path, key: &str, value: &str) -> Result<(), String> {
-    let text = fs::read_to_string(path).unwrap_or_default();
+    let resolved = resolve_link(path)?;
+    let path = resolved.as_path();
+    // Rewriting a file too large to read would replace it with one line.
+    if fs::metadata(path).is_ok_and(|m| m.len() > crate::instances::MAX_TEXT_FILE) {
+        return Err(trf(
+            "{path}: file too large",
+            &[("path", &path.display().to_string())],
+        ));
+    }
+    // Only a missing file is empty text: a read that fails otherwise (say, a file that grew past
+    // the cap since the check) must not end in rewriting the settings from nothing.
+    let text = match crate::instances::read_text_capped(path, crate::instances::MAX_TEXT_FILE) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Err(trf(
+                "{path}: {error}",
+                &[
+                    ("path", &path.display().to_string()),
+                    ("error", &e.to_string()),
+                ],
+            ));
+        }
+    };
     let mut found = false;
     let mut out: Vec<String> = text
         .lines()
@@ -331,7 +382,19 @@ fn set_line(path: &Path, key: &str, value: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+    // Beside the file, flushed, then renamed into place: truncating options.txt
+    // in place would leave the game's settings half-written if the write is
+    // interrupted, and a second writer's bytes could be mixed into it.
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("{}: {e}", path.display()))?;
+    use std::io::Write as _;
+    tmp.write_all(text.as_bytes())
+        .and_then(|()| tmp.as_file().sync_all())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    tmp.persist(path)
+        .map(drop)
+        .map_err(|e| format!("{}: {}", path.display(), e.error))
 }
 
 /// Turns a pack on or off. A resource pack turned on goes on top; a shader pack turned on
@@ -340,7 +403,7 @@ pub fn set_enabled(home: &Path, pack: &Pack, on: bool) -> Result<(), String> {
     match pack.kind {
         Kind::Resource => {
             let options = home.join(OPTIONS);
-            let text = fs::read_to_string(&options).unwrap_or_default();
+            let text = read_text(&options);
             let id = format!("file/{}", pack.file);
             let mut list = option_list(&text);
             list.retain(|i| *i != id);
@@ -367,11 +430,8 @@ pub fn set_enabled(home: &Path, pack: &Pack, on: bool) -> Result<(), String> {
             )
         }
         Kind::Shader => {
-            if let Some(previous) = line_value(
-                &fs::read_to_string(home.join(GRAPHICS)).unwrap_or_default(),
-                "pickedShaderPack",
-            )
-            .filter(|p| !p.is_empty() && !p.starts_with("horizon:"))
+            if let Some(previous) = line_value(&read_text(home.join(GRAPHICS)), "pickedShaderPack")
+                .filter(|p| !p.is_empty() && !p.starts_with("horizon:"))
             {
                 if let Some(key) = enabled(home, Kind::Shader).first() {
                     let path = home.join(Kind::Shader.folder()).join(previous);

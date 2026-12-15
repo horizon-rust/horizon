@@ -86,6 +86,33 @@ impl PlayerMotion {
         }
         Ok(())
     }
+    /// Whether `FoodData.tick` would do nothing but `timer = 0` this tick: no exhaustion to pay (at most 4),
+    /// food left (the starvation branch is for food at 0 or below), and no healing to count (natural
+    /// regeneration off, or the health not below a maximum that is current: its attribute instance is not
+    /// dirty, so `is_hurt`'s read recomputes nothing, or the health at 0 or below or NaN, which `is_hurt`
+    /// answers false before it reads the maximum). False whenever the full tick has anything to do or to read.
+    fn food_tick_idle(&self, rules: HealthRules) -> bool {
+        let food = &self.health.food;
+        // `exhaustion > 4.0` is false for NaN too, as in `FoodData::tick`.
+        if food.exhaustion > 4.0 || food.food <= 0 {
+            return false;
+        }
+        if !rules.natural_regeneration {
+            return true;
+        }
+        let Ok(health) = self.health.data.get(self.health.ids.health) else {
+            return false;
+        };
+        if health <= 0.0 || health.is_nan() {
+            return true;
+        }
+        self.attributes
+            .clean_value_of("minecraft:max_health")
+            .is_some_and(|max| {
+                // Incomparable (a NaN maximum) is not Less, as `is_hurt`'s `<` answers false there.
+                health.partial_cmp(&(max as f32)) != Some(std::cmp::Ordering::Less)
+            })
+    }
     /// `FoodData.tick` in `level`, where starvation hurts.
     pub fn food_tick(
         &mut self,
@@ -97,6 +124,20 @@ impl PlayerMotion {
         if self.client_side {
             return Ok(());
         }
+        if self.food_tick_idle(rules) {
+            self.health.food.timer = 0;
+            return Ok(());
+        }
+        self.food_tick_full(context, level, resources, rules)
+    }
+    /// `food_tick` without the idle shortcut (the reference a test compares it with).
+    pub(crate) fn food_tick_full(
+        &mut self,
+        context: &LoopContext,
+        level: &mut DamageLevel<'_>,
+        resources: &HealthResources,
+        rules: HealthRules,
+    ) -> Result<()> {
         let victim = self.victim();
         let h = &mut self.health;
         let mut world = TickWorld {
@@ -115,9 +156,13 @@ impl PlayerMotion {
             hurt_animation_time: &mut h.hurt_animation_time,
             dead: &mut h.dead,
             sync_velocity: &mut h.sync_velocity,
+            totem_ready: &mut h.totem_ready,
+            totem_off_hand: h.totem_off_hand,
+            totem_used: &mut h.totem_used,
+            totem_item: &mut h.totem_item,
             game_time: h.game_time,
             events: &mut self.events,
-            status: self.status.clone(),
+            status: &self.status,
             random: &mut self.random,
         };
         h.food.tick(&mut world)
@@ -139,12 +184,23 @@ struct TickWorld<'a> {
     hurt_animation_time: &'a mut i32,
     dead: &'a mut bool,
     sync_velocity: &'a mut bool,
+    /// Hand death-protection state for the starvation hurt, as ordinary hits
+    /// read it (`PlayerHealth.totem_ready`/`totem_off_hand`): a hand-held
+    /// protector fires `living_use_totem`, and only empty hands reach the
+    /// `living_death_protection` fallback.
+    totem_ready: &'a mut bool,
+    totem_off_hand: bool,
+    /// Where a fired protector is handed back, as ordinary hits do.
+    totem_used: &'a mut bool,
+    totem_item: &'a mut Option<crate::items::ItemStack>,
     game_time: i64,
     events: &'a mut Vec<MotionEvent>,
     /// Resistance, fire resistance and armor protection (effects.rs): the
     /// starvation hurt is a `LivingEntity.hurtServer` like any other, so its
     /// `onMobHurt` (Infested) and magic absorb see them.
-    status: crate::effects::StatusFlags,
+    /// Borrowed: the food tick runs for every player every tick, and only
+    /// a starvation hurt needs its own copy.
+    status: &'a crate::effects::StatusFlags,
     random: &'a mut horizon_core::random::EntityRandom,
 }
 impl FoodWorld for TickWorld<'_> {
@@ -232,7 +288,7 @@ impl FoodWorld for TickWorld<'_> {
             dead: self.dead,
             sync_velocity: self.sync_velocity,
             game_time: self.game_time,
-            status: self.status.clone(),
+            status: std::borrow::Cow::Owned(self.status.clone()),
             helmet: false,
             blocking: None,
             blocked: 0.0,
@@ -241,9 +297,10 @@ impl FoodWorld for TickWorld<'_> {
             fully_blocked: false,
             block_sound: false,
             knocked: false,
-            totem: false,
-            totem_off_hand: false,
+            totem: *self.totem_ready,
+            totem_off_hand: self.totem_off_hand,
             totem_fired: false,
+            totem_item: None,
             canceled: false,
             dealt: 0.0,
         };
@@ -254,6 +311,11 @@ impl FoodWorld for TickWorld<'_> {
                 .events
                 .push(MotionEvent::Health(HealthEvent::StarvationDamage(amount)));
             *self.hurt_animation_time = self.hurt.hurt_time;
+        }
+        if environment.totem_fired {
+            *self.totem_used = true;
+            *self.totem_item = environment.totem_item.take();
+            *self.totem_ready = false;
         }
         Ok(())
     }

@@ -123,6 +123,14 @@ pub fn menu_types(mods: &[ContentMod]) -> Vec<&MenuType> {
     menus
 }
 
+/// every block a content mod gives a container menu, as `(block, menu)`.
+pub fn block_menus(mods: &[ContentMod]) -> Vec<(String, String)> {
+    mods.iter()
+        .flat_map(|m| &m.content.blocks)
+        .filter_map(|b| b.menu.clone().map(|menu| (b.id.clone(), menu)))
+        .collect()
+}
+
 static FLUID_LOOKS: std::sync::RwLock<BTreeMap<String, FluidLook>> =
     std::sync::RwLock::new(BTreeMap::new());
 
@@ -174,6 +182,17 @@ pub fn fluid_look(id: &str) -> Option<FluidLook> {
         .unwrap_or_else(|e| e.into_inner())
         .get(id)
         .cloned()
+}
+
+/// A snapshot of every declared fluid look, for a published resource generation: the
+/// geometry built for a pack keeps this copy, so a later reload's staging (which rewrites
+/// [`FLUID_LOOKS`] before the new pack is published, and is not rolled back when a reload
+/// listener fails) cannot pair staged appearances with the still-active atlas.
+pub fn fluid_looks_snapshot() -> BTreeMap<String, FluidLook> {
+    FLUID_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 /// JSON with its object keys in file order, so a rewritten table differs
@@ -909,6 +928,26 @@ impl std::fmt::Display for UnknownBaseBlock {
 }
 impl std::error::Error for UnknownBaseBlock {}
 
+/// One content mod's declarations refused the content root (an unknown
+/// template or sound block, ...): the root can load without that mod.
+#[derive(Debug)]
+pub struct ContentModRefused {
+    /// The mod whose declarations were refused.
+    pub id: String,
+    /// Why, as the declaration's check said it.
+    pub error: Box<dyn std::error::Error>,
+}
+impl std::fmt::Display for ContentModRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+impl std::error::Error for ContentModRefused {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.error)
+    }
+}
+
 /// A native block entity declaration uses vanilla's reserved namespace.
 #[derive(Debug)]
 pub struct ReservedBlockEntityNamespace {
@@ -963,6 +1002,11 @@ struct NewBlock<'a> {
     /// The primary block whose item places this block on a wall, which makes that item
     /// this block's too (`StandingAndWallBlockItem.registerBlocks`).
     wall_of: Option<String>,
+    /// Template solidity-forcing flags from `worldgen/blocks/block-properties.nbt`.
+    force_solid_on: bool,
+    force_solid_off: bool,
+    /// Block declared a boolean `waterlogged` property in `state_properties`.
+    declared_waterlogged: bool,
 }
 impl NewBlock<'_> {
     /// Overrides the template's renamed item for `Block.asItem` and default pick-block.
@@ -984,6 +1028,7 @@ impl NewBlock<'_> {
 /// An item being added (declared, or a block's).
 struct NewItem {
     rename: Rename,
+    own_item_name: bool,
     max_stack_size: Option<u8>,
     rarity: Option<Rarity>,
     components: Vec<(String, J)>,
@@ -992,8 +1037,15 @@ struct NewItem {
     arm_pose: Option<horizon_mod_package::content::ArmPose>,
     /// Explicit standing/wall placement: wall block, attachment direction, hanging sign.
     wall_pair: Option<(String, &'static str, bool)>,
+    /// Own mod block id for a generated `BlockItem`, so `block-behaviours.json`
+    /// points `fields.block` at the mod block even when cloning a template with
+    /// a shared item.
+    generated_block: Option<String>,
     template: Option<String>,
 }
+
+#[path = "mod_content_lang.rs"]
+mod lang_names;
 
 struct Plan<'a> {
     blocks: Vec<NewBlock<'a>>,
@@ -1021,6 +1073,8 @@ struct Plan<'a> {
     /// The mods' English names of their items and blocks (`item.<ns>.<path>`,
     /// `block.<ns>.<path>`), for the search tab.
     names: BTreeMap<String, String>,
+    /// Resolved `suspicious_stew_effects` declared by mod blocks, keyed by block id.
+    stew_effects: BTreeMap<String, Vec<(String, i32)>>,
 }
 
 /// Component types present in the vanilla item table.
@@ -1204,6 +1258,8 @@ fn validate_components(
 }
 
 /// An item's component patch on its entry; `known` holds every type a vanilla item has, so typos fail.
+/// A type no vanilla item has by default but the engine decodes (`minecraft:unbreakable`,
+/// `minecraft:dyed_color`, `minecraft:base_color`...) is a real vanilla type and counts too.
 fn patch_components(
     entry: &mut J,
     patch: &[(String, J)],
@@ -1211,7 +1267,10 @@ fn patch_components(
 ) -> std::result::Result<(), String> {
     for (key, value) in patch {
         let kind = key.strip_prefix('!').unwrap_or(key);
-        if !known.contains(kind) && horizon_protocol::item::custom::id(kind).is_none() {
+        if !known.contains(kind)
+            && !horizon_command::item::DECODED_COMPONENTS.contains(&kind)
+            && horizon_protocol::item::custom::id(kind).is_none()
+        {
             return Err(format!("{kind} is not a known component type"));
         }
         if kind == key {
@@ -1250,9 +1309,9 @@ fn read_json(path: &Path) -> Result<J> {
 
 impl Plan<'_> {
     /// `entity-types.json` with a row for each mod type: its template's, so its
-    /// size, eyes and category remain the template's (eyes, spawners and `reg.entity_types`),
-    /// with `template`, attachments and attribute bases (`MobTypes`
-    /// makes the mob from it). Template values stay raw text: rewriting a float
+    /// category remains the template's (spawners and `reg.entity_types`), and so do
+    /// its size and eyes unless it declares a box, with `template`, attachments and
+    /// attribute bases (`MobTypes` makes the mob from it). Template values stay raw text: rewriting a float
     /// such as a zombie's `movement_speed` can come back one ulp off.
     fn entity_types_json(&self, bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
         use serde_json::value::RawValue;
@@ -1282,13 +1341,34 @@ impl Plan<'_> {
     }
 }
 
+mod block_rules;
 /// Content entity rows preserve template numbers and carry sound selections.
 mod entity_sounds;
 mod light_rows;
 use entity_sounds::mod_entity_row;
 
 impl<'a> Plan<'a> {
+    #[cfg(test)]
     fn new(base: &Path, mods: &'a [ContentMod]) -> Result<Self> {
+        Self::new_owned(base, mods, &mut None)
+    }
+
+    /// [`Plan::new`], with an error in one mod's declarations wrapped in a
+    /// [`ContentModRefused`] naming that mod.
+    fn of_mods(base: &Path, mods: &'a [ContentMod]) -> Result<Self> {
+        let mut owner = None;
+        Self::new_owned(base, mods, &mut owner).map_err(|error| match owner {
+            Some(id) => ContentModRefused {
+                id: id.to_owned(),
+                error,
+            }
+            .into(),
+            None => error,
+        })
+    }
+
+    /// `owner` is the mod whose declarations are being read when an error returns.
+    fn new_owned(base: &Path, mods: &'a [ContentMod], owner: &mut Option<&'a str>) -> Result<Self> {
         let vanilla_items = match base.join("items.json").exists() {
             true => match read_json(&base.join("items.json"))? {
                 J::Obj(entries) => entries.into_iter().map(|(id, _)| id).collect(),
@@ -1296,50 +1376,7 @@ impl<'a> Plan<'a> {
             },
             false => BTreeSet::new(),
         };
-        // Class chains are most-derived first. Fluid-dependent overrides must
-        // use the resolved state's fluid, not the template's cached dry answer.
-        let mut skylight_rules = BTreeMap::new();
-        let mut custom_dampening = BTreeSet::new();
-        if base.join("block-behaviours.json").exists() {
-            let behaviors = read_json(&base.join("block-behaviours.json"))?;
-            let Some(J::Arr(blocks)) = behaviors.get("blocks") else {
-                return Err("block-behaviours.json has no blocks".into());
-            };
-            for block in blocks {
-                let (Some(J::Str(name)), Some(J::Arr(classes))) =
-                    (block.get("name"), block.get("class"))
-                else {
-                    continue;
-                };
-                let classes: Vec<&str> = classes
-                    .iter()
-                    .filter_map(|class| match class {
-                        J::Str(name) => Some(name.as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                if let Some(rule) = classes.iter().find_map(|class| match *class {
-                    "BarrierBlock"
-                    | "CrossCollisionBlock"
-                    | "GlowLichenBlock"
-                    | "LightBlock"
-                    | "VegetationBlock"
-                    | "WallBlock" => Some(SkylightRule::Fluid),
-                    "BambooStalkBlock" | "HangingMossBlock" | "LiquidBlock"
-                    | "MossyCarpetBlock" | "PipeBlock" | "ShulkerBoxBlock" | "TintedGlassBlock"
-                    | "TransparentBlock" | "VineBlock" => Some(SkylightRule::Template),
-                    _ => None,
-                }) {
-                    skylight_rules.insert(name.clone(), rule);
-                }
-                if classes
-                    .iter()
-                    .any(|class| matches!(*class, "LeavesBlock" | "TintedGlassBlock"))
-                {
-                    custom_dampening.insert(name.clone());
-                }
-            }
-        }
+        let rules = block_rules::read_template_rules(base)?;
         let mut facts = read_json(&base.join("facts.json"))?;
         let names: Vec<String> = match facts.at("states") {
             Some(J::Arr(states)) => states
@@ -1393,6 +1430,7 @@ impl<'a> Plan<'a> {
             };
             let mut ids: BTreeSet<&str> = entries.iter().map(|(id, _)| id.as_str()).collect();
             for (mod_id, kind) in &block_entity_types {
+                *owner = Some(mod_id);
                 if kind.id.starts_with("minecraft:") {
                     return Err(ReservedBlockEntityNamespace {
                         kind: kind.id.clone(),
@@ -1403,14 +1441,18 @@ impl<'a> Plan<'a> {
                     return Err(format!("block entity type {} is already declared", kind.id).into());
                 }
                 for block in &kind.blocks {
-                    if block.starts_with("minecraft:") {
+                    let water_cauldron = block == crate::block_entity_types::WATER_CAULDRON
+                        && crate::lan::chunks::block_entity_type(block).is_none();
+                    if block.starts_with("minecraft:") && !water_cauldron {
                         return Err(format!(
                             "mod {mod_id}: block entity type {} cannot own vanilla block {block}",
                             kind.id
                         )
                         .into());
                     }
-                    if !declared_ids.contains(block.as_str()) {
+                    if !declared_ids.contains(block.as_str())
+                        && !(water_cauldron && defaults.contains_key(block))
+                    {
                         return Err(format!(
                             "block entity type {}: {block} is not a block",
                             kind.id
@@ -1428,6 +1470,7 @@ impl<'a> Plan<'a> {
                     }
                 }
             }
+            *owner = None;
         }
         let mut blocks = Vec::new();
         let mut next = names.len() as u32;
@@ -1435,6 +1478,7 @@ impl<'a> Plan<'a> {
         sorted.sort_by(|a, b| a.id.cmp(&b.id));
         let mut wanted_sounds = Vec::new();
         for m in &sorted {
+            *owner = Some(&m.id);
             let mut declared: Vec<&Block> = m.content.blocks.iter().collect();
             declared.sort_by(|a, b| a.id.cmp(&b.id));
             for decl in declared {
@@ -1489,17 +1533,23 @@ impl<'a> Plan<'a> {
                     };
                     row.get(4)?.get("properties")
                 };
+                let decl_label = match m.content.block_file(&decl.id) {
+                    Some(file) => format!("{file}: {}", decl.id),
+                    None => decl.id.clone(),
+                };
                 for key in decl.state_properties.keys() {
                     if properties(default).is_some_and(|p| p.get(key).is_some()) {
                         return Err(format!(
-                            "{}: state property {key} is already on {}",
-                            decl.id, decl.template
+                            "{decl_label}: state property {key} is already on {}",
+                            decl.template
                         )
                         .into());
                     }
                 }
+                let declared_waterlogged =
+                    block_rules::validate_waterlogged(decl, &states, &rules)?;
                 let combos = combinations(&decl.state_properties, &decl.default_state)
-                    .map_err(|e| format!("{}: {e}", decl.id))?;
+                    .map_err(|e| format!("{decl_label}: {e}"))?;
                 // A `default_state` key the block itself declares is its own,
                 // and `combinations` already checks that value against the
                 // property. Only a key the template already has narrows which
@@ -1513,7 +1563,7 @@ impl<'a> Plan<'a> {
                     .any(|key| !decl.state_properties.contains_key(key));
                 if on_template {
                     let mut wanted = properties(default).cloned().ok_or_else(|| {
-                        format!("{}: template default has no state properties", decl.id)
+                        format!("{decl_label}: template default has no state properties")
                     })?;
                     for (key, value) in &decl.default_state {
                         if decl.state_properties.contains_key(key) {
@@ -1521,8 +1571,8 @@ impl<'a> Plan<'a> {
                         }
                         if wanted.get(key).is_none() {
                             return Err(format!(
-                                "{}: unknown state property {key} on {}",
-                                decl.id, decl.template
+                                "{decl_label}: unknown state property {key} on {}",
+                                decl.template
                             )
                             .into());
                         }
@@ -1541,8 +1591,7 @@ impl<'a> Plan<'a> {
                         .collect();
                     if matches.len() != 1 {
                         return Err(format!(
-                            "{}: default_state {:?} matches {} states of {}",
-                            decl.id,
+                            "{decl_label}: default_state {:?} matches {} states of {}",
                             decl.default_state,
                             matches.len(),
                             decl.template
@@ -1633,6 +1682,11 @@ impl<'a> Plan<'a> {
                     }
                     wanted_sounds.push(s.clone());
                 }
+                let (force_solid_on, force_solid_off) = rules
+                    .solid_flags
+                    .get(&decl.template)
+                    .copied()
+                    .unwrap_or((false, false));
                 blocks.push(NewBlock {
                     decl,
                     base_block,
@@ -1641,20 +1695,25 @@ impl<'a> Plan<'a> {
                     shapes,
                     collision_shapes,
                     has_fluid,
-                    skylight: skylight_rules
+                    skylight: rules
+                        .skylight_rules
                         .get(&decl.template)
                         .copied()
                         .unwrap_or(SkylightRule::Shape),
-                    custom_dampening: custom_dampening.contains(&decl.template),
+                    custom_dampening: rules.custom_dampening.contains(&decl.template),
                     context_shapes,
                     state_light,
                     default,
                     combos,
                     order,
                     wall_of: None,
+                    force_solid_on,
+                    force_solid_off,
+                    declared_waterlogged,
                 });
             }
         }
+        *owner = None;
         // Wall forms inherit the paired block's item, even when their template has no item.
         // `Content` already checked that the blocks belong to the same mod.
         let pairs: Vec<_> = blocks
@@ -1706,6 +1765,7 @@ impl<'a> Plan<'a> {
                 })?;
                 items.push(NewItem {
                     rename: Rename::new(item, &b.decl.id),
+                    own_item_name: b.decl.own_item_name,
                     max_stack_size: None,
                     rarity: None,
                     components: component_patch(&b.decl.id, &b.decl.components)?,
@@ -1723,11 +1783,13 @@ impl<'a> Plan<'a> {
                         };
                         (wall.clone(), attachment, hanging_sign)
                     }),
+                    generated_block: Some(b.decl.id.clone()),
                     template: None,
                 });
             }
         }
         for m in &sorted {
+            *owner = Some(&m.id);
             for i in &m.content.items {
                 if let Some(block) = &i.block
                     && !defaults.contains_key(block)
@@ -1737,6 +1799,7 @@ impl<'a> Plan<'a> {
                 }
                 items.push(NewItem {
                     rename: Rename::new(&i.template, &i.id),
+                    own_item_name: false,
                     max_stack_size: i.max_stack_size,
                     rarity: i.rarity,
                     components: component_patch(&i.id, &i.components)?,
@@ -1744,32 +1807,66 @@ impl<'a> Plan<'a> {
                     block: i.block.clone(),
                     arm_pose: i.arm_pose,
                     wall_pair: None,
+                    generated_block: None,
                     template: i.block.is_none().then(|| i.template.clone()),
                 });
             }
         }
+        *owner = None;
         // Block items and standalone items share the same registry. Sort
         // them together by mod ID and entry name before assigning IDs.
         items.sort_by(|a, b| a.rename.to.cmp(&b.rename.to));
         let mut tabs = Vec::new();
-        let mut lang = BTreeMap::new();
         for m in &sorted {
             tabs.extend(m.content.creative_tabs.iter());
-            for ns in &m.content.namespaces {
-                let Ok(bytes) = m.content.file(&format!("assets/{ns}/lang/en_us.json")) else {
-                    continue;
-                };
-                if let Ok(map) = serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
-                    lang.extend(map);
+        }
+        let effects = mob_effects(mods);
+        let mut stew_effects = BTreeMap::new();
+        if blocks
+            .iter()
+            .any(|b| !b.decl.suspicious_stew_effects.is_empty())
+        {
+            let mut known_effects: BTreeSet<String> =
+                effects.iter().map(|e| e.id.clone()).collect();
+            if base.join("registries.json").exists() {
+                let registry = read_json(&base.join("registries.json"))?;
+                if let Some(J::Obj(entries)) = registry
+                    .get("minecraft:mob_effect")
+                    .and_then(|r| r.get("entries"))
+                {
+                    known_effects.extend(entries.iter().map(|(id, _)| id.clone()));
                 }
             }
+            for b in &blocks {
+                if b.decl.suspicious_stew_effects.is_empty() {
+                    continue;
+                }
+                let mut resolved = Vec::with_capacity(b.decl.suspicious_stew_effects.len());
+                for entry in &b.decl.suspicious_stew_effects {
+                    let id = if entry.id.contains(':') {
+                        entry.id.clone()
+                    } else {
+                        format!("minecraft:{}", entry.id)
+                    };
+                    if !known_effects.contains(&id) {
+                        return Err(format!(
+                            "{}: suspicious_stew_effects references unknown mob effect {:?}",
+                            b.decl.id, entry.id
+                        )
+                        .into());
+                    }
+                    resolved.push((id, entry.duration));
+                }
+                stew_effects.insert(b.decl.id.clone(), resolved);
+            }
         }
+        let lang = lang_names::for_mods(&sorted);
         let (vanilla_contexts, warnings) = vanilla_contexts(base, &sorted, &facts, &range)?;
         Ok(Plan {
             blocks,
             items,
             vanilla_items,
-            effects: mob_effects(mods),
+            effects,
             fluids: fluids(mods),
             entity_types: entity_types(mods),
             block_entity_types: block_entity_types
@@ -1785,6 +1882,7 @@ impl<'a> Plan<'a> {
             sounds,
             tabs,
             names: lang,
+            stew_effects,
         })
     }
 
@@ -1888,7 +1986,9 @@ impl<'a> Plan<'a> {
                         row.set("outline", J::Arr(boxes));
                         row.set("outline_edges", J::Arr(shape_edges(shape)));
                     }
-                    if let Some(shapes) = b.collision_shapes.as_ref().or(b.shapes.as_ref()) {
+                    if b.decl.scaffolding_collision {
+                        row.set("full_collision", J::Bool(false));
+                    } else if let Some(shapes) = b.collision_shapes.as_ref().or(b.shapes.as_ref()) {
                         let shape = &shapes[state_index];
                         row.set(
                             "full_collision",
@@ -1916,6 +2016,12 @@ impl<'a> Plan<'a> {
         }
         if p.destroy_overlay == Some(false) {
             row.set("no_destroy_overlay", J::Bool(true));
+        }
+        if let Some(v) = p.ignited_by_lava {
+            row.set("ignited_by_lava", J::Bool(v));
+        }
+        if let Some(v) = p.replaceable {
+            row.set("replaceable", J::Bool(v));
         }
         if let Some(shape) = p.render_shape {
             row.set("render_shape", J::Str(shape.name().into()));
@@ -2033,7 +2139,27 @@ impl<'a> Plan<'a> {
             };
             let mut v = v.clone();
             v.rename(&i.rename, false);
+            // A generated `BlockItem` points at its own mod block in `block-behaviours.json`,
+            // even when its template shares an item whose `fields.block` named another block.
+            if !components
+                && let Some(block) = &i.generated_block
+                && matches!(v.get("class"), Some(J::Arr(classes)) if classes.iter().any(|c| matches!(c, J::Str(name) if name == "BlockItem")))
+            {
+                let mut fields = v
+                    .get("fields")
+                    .cloned()
+                    .unwrap_or(J::Obj(Default::default()));
+                fields.set("block", J::Str(block.clone()));
+                v.set("fields", fields);
+            }
             if components {
+                if i.own_item_name {
+                    let key = i.rename.to.replacen(':', ".", 1).replace('/', ".");
+                    v.set(
+                        "minecraft:item_name",
+                        J::Obj(vec![("translate".into(), J::Str(format!("item.{key}")))]),
+                    );
+                }
                 if let Some(n) = i.max_stack_size {
                     v.set("minecraft:max_stack_size", J::Num(n.into()));
                 }
@@ -2090,6 +2216,7 @@ impl<'a> Plan<'a> {
         match name {
             "facts.json" => {
                 states(doc, "states", false, false)?;
+                block_rules::patch_facts(&self.blocks, doc);
                 let defaults = doc.at("defaults").ok_or("no defaults")?;
                 for b in &self.blocks {
                     let default = b.default;
@@ -2101,6 +2228,24 @@ impl<'a> Plan<'a> {
             "creative-inventory.json" => self.creative_tabs(doc)?,
             "block-behaviours.json" => {
                 states(doc, "states", false, false)?;
+                block_rules::patch_behaviours_states(&self.blocks, doc);
+                if let Some(J::Arr(state_rows)) = doc.at("states") {
+                    for b in &self.blocks {
+                        let Some(instrument) = b.decl.properties.instrument else {
+                            continue;
+                        };
+                        let first = b.rename.first as usize;
+                        for row in &mut state_rows[first..first + b.order.len()] {
+                            let J::Arr(cols) = row else {
+                                return Err("behaviour state row is not an array".into());
+                            };
+                            if cols.len() <= 8 {
+                                cols.resize(9, J::Null);
+                            }
+                            cols[8] = J::Str(instrument.name().into());
+                        }
+                    }
+                }
                 let Some(J::Arr(blocks)) = doc.at("blocks") else {
                     return Err("no blocks".into());
                 };
@@ -2164,7 +2309,31 @@ impl<'a> Plan<'a> {
                             fields.set("connectsTo", J::Str(tag.clone()));
                             v.set("fields", fields);
                         }
+                        block_rules::patch_behaviours_block(b, &mut v);
                         blocks.push(v);
+                    }
+                }
+                for head in &self.blocks {
+                    let Some(family) = &head.decl.growing_plant else {
+                        continue;
+                    };
+                    for id in [&family.head, &family.body] {
+                        let row = blocks
+                            .iter_mut()
+                            .find(|row| matches!(row.get("name"), Some(J::Str(name)) if name == id))
+                            .ok_or("growing-plant family has no block-behaviour row")?;
+                        let mut fields = row
+                            .get("fields")
+                            .cloned()
+                            .unwrap_or(J::Obj(Default::default()));
+                        fields.set("growingPlantHead", J::Str(family.head.clone()));
+                        fields.set("growingPlantBody", J::Str(family.body.clone()));
+                        fields.set("growingPlantKelp", J::Bool(family.kelp));
+                        fields.set(
+                            "growthDirection",
+                            J::Str(family.direction_name().to_ascii_uppercase()),
+                        );
+                        row.set("fields", fields);
                     }
                 }
                 self.items(doc.at("items").ok_or("no items")?, false)?;
@@ -2182,8 +2351,16 @@ impl<'a> Plan<'a> {
                         continue;
                     };
                     // Faces beside a block that occludes nothing are drawn (`Block.shouldRenderFace`).
-                    if !model && b.decl.properties.occludes == Some(false) {
-                        entry.set("can_occlude", J::Bool(false));
+                    if !model {
+                        if b.decl.properties.occludes == Some(false) {
+                            entry.set("can_occlude", J::Bool(false));
+                        }
+                        if let Some(skip) = b.decl.properties.skip_same_block_faces {
+                            entry.set(
+                                "rule",
+                                J::Str(if skip { "same_block" } else { "never" }.into()),
+                            );
+                        }
                     }
                     if model && let Some(schema) = entry.get_mut("schema") {
                         for (property_name, property) in &b.decl.state_properties {
@@ -2234,7 +2411,22 @@ impl<'a> Plan<'a> {
                     }
                 }
             }
-            "worldgen/blocks/survival-rules.json" => self.names(doc, false),
+            "worldgen/blocks/survival-rules.json" => {
+                self.names(doc, false);
+                for block in &self.blocks {
+                    let Some(family) = &block.decl.growing_plant else {
+                        continue;
+                    };
+                    let rule = J::Obj(vec![
+                        ("head".into(), J::Str(family.head.clone())),
+                        ("body".into(), J::Str(family.body.clone())),
+                        ("direction".into(), J::Str(family.direction_name().into())),
+                        ("kelp".into(), J::Bool(family.kelp)),
+                    ]);
+                    doc.set(&family.head, rule.clone());
+                    doc.set(&family.body, rule);
+                }
+            }
             "worldgen/blocks/placement-definitions.json" => {
                 // `SimpleBlockFeature.place` dispatches by block class to
                 // `DoublePlantBlock.placeAt` or `MossyCarpetBlock.placeAt`.
@@ -2358,8 +2550,14 @@ impl<'a> Plan<'a> {
                     ids.extend(new_types());
                 }
             }
-            "mob-data.json" => states(doc, "states", false, false)?,
-            "worldgen/block_flags.json" => states(doc, "", false, false)?,
+            "mob-data.json" => {
+                states(doc, "states", false, false)?;
+                block_rules::patch_mob_data(&self.blocks, doc);
+            }
+            "worldgen/block_flags.json" => {
+                states(doc, "", false, false)?;
+                block_rules::patch_block_flags(&self.blocks, doc);
+            }
             "worldgen/blocks/structure-blocks.json" => {
                 for key in ["rotate", "mirror", "full_block"] {
                     states(doc, key, true, false)?;
@@ -2442,6 +2640,19 @@ impl<'a> Plan<'a> {
         }
         if !contexts.is_empty() {
             root.insert("context_shapes".into(), Tag::List(contexts));
+        }
+        if collision {
+            let mut scaffolding = Vec::new();
+            for block in &self.blocks {
+                if block.decl.scaffolding_collision {
+                    for offset in 0..block.order.len() {
+                        scaffolding.push((block.rename.first as usize + offset) as i32);
+                    }
+                }
+            }
+            if !scaffolding.is_empty() {
+                root.insert("scaffolding_collision".into(), Tag::IntArray(scaffolding));
+            }
         }
         let Some(Tag::IntArray(mapping)) = root.get_mut(&JavaString::from("cached_shapes")) else {
             return Err("collision table has no mapping".into());
@@ -2564,10 +2775,17 @@ impl<'a> Plan<'a> {
                         else {
                             continue;
                         };
-                        if b.decl.properties.occludes == Some(false)
-                            && let Tag::Byte(flags) = &mut v
-                        {
-                            *flags &= !16;
+                        if let Tag::Byte(flags) = &mut v {
+                            if b.decl.properties.occludes == Some(false) {
+                                *flags &= !16;
+                            }
+                            if let Some(replaceable) = b.decl.properties.replaceable {
+                                if replaceable {
+                                    *flags |= 4;
+                                } else {
+                                    *flags &= !4;
+                                }
+                            }
                         }
                         if let (Some(f), Some(slot)) =
                             (b.decl.properties.friction, v.get_mut("friction"))
@@ -3014,14 +3232,17 @@ pub fn biome_modifiers_over_packs(
             }
         };
         let (values, remove) = (tag_list(&tag, "values"), tag_list(&tag, "remove"));
-        let old = match tag.get("replace") {
-            Some(J::Bool(true)) => None,
-            _ => biome_tags.get(id).map(String::as_str),
+        let replaced = matches!(tag.get("replace"), Some(J::Bool(true)));
+        let old = if replaced {
+            None
+        } else {
+            biome_tags.get(id).map(String::as_str)
         };
         let layers = [load_conditions::TagLayers { values, remove }];
         let merged = merge_tag(
             old,
             &layers,
+            replaced,
             id,
             &horizon_world::conditions::LoadConditions::new(
                 saved.enabled_mods.iter().map(String::as_str),
@@ -3476,8 +3697,8 @@ fn load_layers<'a>(jar_store: &Path, mods: &'a [ContentMod]) -> Result<Vec<ModLa
 
 /// Builds generated content tables for `mods` over `base` in `out`.
 /// Asset layers remain in their sources and are resolved by `resolved_resources`.
-/// Each jar's file is `<sha512>.jar` in `jar_store`, where the launcher
-/// puts it. A missing file refuses the load before decoded output is written.
+/// Each jar's file is `<sha512>.jar` in `jar_store` (staged there by
+/// `cargo horizon-mod use-jar` / `run`). A missing file refuses the load before decoded output is written.
 /// Returns warnings for shared tag replacements and duplicate asset paths.
 pub fn build(
     base: &Path,

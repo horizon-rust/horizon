@@ -98,7 +98,7 @@ pub(super) fn build_renderer(
         .collect();
     renderer
         .hud
-        .set_text_shader(&renderer.device, atlas.text_shaders.gui.as_deref());
+        .set_text_shaders(&renderer.device, &atlas.text_shaders);
     renderer
         .hud
         .set_gui_shader(&renderer.device, atlas.gui_shader.as_deref());
@@ -115,6 +115,7 @@ pub(super) fn build_renderer(
         atlas.sunrise_shader.as_deref(),
     );
     renderer.set_lightmap_shader(atlas.lightmap_shader.as_deref());
+    renderer.set_light_palettes(assets.lightmaps.clone());
     renderer.set_custom_sky(&*pack.custom_sky);
     renderer.set_shared_material_maps(&atlas.material_maps);
     let cit_glints = pack.item_renderer.cit.as_ref().map(|c| &c.glint_textures);
@@ -127,6 +128,20 @@ pub(super) fn build_renderer(
         let r = atlas.sprites.get(name)?;
         Some([r.u0, r.v0, r.u1, r.v1])
     })?;
+    // After the last fallible step: the item renderer is shared with the renderer this one
+    // replaces, so a failed build must leave its GUI item state alone.
+    let model_lights = horizon_client::item_render::gui::items_flat_lights();
+    let block_lights = horizon_client::item_render::gui::items_3d_lights();
+    pack.item_renderer.install_core_gui(|sheet| {
+        renderer.set_core_model_shaders(
+            atlas,
+            sheet,
+            [
+                [model_lights.0, model_lights.1],
+                [block_lights.0, block_lights.1],
+            ],
+        )
+    });
     Ok(renderer)
 }
 
@@ -222,6 +237,7 @@ pub(super) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
         shadow_cache: false,
         distance: 12.0,
         detail_distance: 12.0,
+        world_warp: None,
         depth_far: 1000.0,
         underwater: false,
         water_plane: None,
@@ -240,7 +256,7 @@ pub(super) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
         outline: Vec::new(),
         outline_after_terrain: false,
         outline_high_contrast: false,
-        pvp: Default::default(),
+        look: Default::default(),
         debug_lines: &[],
         debug_lines_on_top: &[],
         debug_crosshair: &[],
@@ -314,6 +330,7 @@ pub(super) fn start_game<'a>(
         Some(settings) => settings,
         None => Settings::load(&Game::options_path()),
     };
+    settings.packs_override_leaves = Some(pack.packs_override_leaves);
     if let Some(d) = options.distance_override {
         settings.render_distance = d;
     }
@@ -338,7 +355,7 @@ pub(super) fn start_game<'a>(
     if pack_error.is_some() {
         // Minecraft.clearResourcePacksOnError: the selection is cleared and
         // saved, so the next launch starts without the packs.
-        game.settings.resource_packs.clear();
+        game.settings.set_resource_packs(Vec::new());
         game.settings.save(&Game::options_path());
     }
     if game.options.benchmark.is_some() {
@@ -436,6 +453,12 @@ pub(super) fn start_game<'a>(
     if let Some(error) = pack_error {
         game.open_options_at(true, horizon_client::options_ui::Page::Packs);
         game.ui.options.resource_error = Some(error);
+    } else if !game.mods.content_refused.lock().unwrap().is_empty()
+        && horizon_client::options_ui::HORIZON_EXTRAS.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        // A content mod was refused at load: the Mods page says which and why, as a pack's
+        // failure opens the Packs page.
+        game.open_options_at(true, horizon_client::options_ui::Page::Mods);
     }
     match game.options.world.clone() {
         _ if game.options.server.is_some() => {
@@ -443,7 +466,7 @@ pub(super) fn start_game<'a>(
                 game.options.server.clone().unwrap_or_default(),
                 game.options.player_name(),
             );
-            game.connect_server(&address, &name)?;
+            game.connect_quick_play(&address, &name)?;
             if let Some(report) = std::env::var_os("HORIZON_NET_REPORT") {
                 game.run_net_harness(report.as_ref())?;
                 return Ok(None);
@@ -452,14 +475,18 @@ pub(super) fn start_game<'a>(
         Some(folder) => {
             let (seed, creative) = (game.options.seed, game.options.creative);
             if std::env::var_os("HORIZON_COMMAND_SCRIPT").is_some() {
-                // The loaded-command fixture pins the server's valid minimum.
-                // Client options reject simulationDistance2 (their UI starts at5),
-                // so an options.txt value cannot establish this prerequisite.
-                if std::env::var_os("HORIZON_HARNESS_LOADED_FIXTURE").is_some() {
-                    game.settings.simulation_distance = 2;
+                // The command oracle gives its stand-in player temporary DRAGON tickets
+                // for only a 5x5 area. Keep the native harness at that same radius: the
+                // player's normal simulation distance would tick unrelated generated
+                // chunks and let their scheduled ticks consume the level random.
+                if let Some(distance) = std::env::var_os("HORIZON_COMMAND_SIMULATION_DISTANCE")
+                    .and_then(|value| value.to_str()?.parse().ok())
+                {
+                    game.settings.simulation_distance = distance;
+                    game.command_harness_scheduled_tick_range = true;
                 }
                 // Headless, but with the same server and memory connection as play.
-                game.open_integrated(&folder, None, Some(seed), creative, None)?;
+                game.open_integrated(&folder, None, seed, creative, None)?;
             } else {
                 // Start after the window is handed over, so --world uses the
                 // same responsive initialization path as the title screen.
@@ -470,7 +497,7 @@ pub(super) fn start_game<'a>(
                 game.pending_entry = Some(PendingWorldEntry::Local {
                     folder,
                     name: None,
-                    seed: Some(seed),
+                    seed,
                     creative,
                     create: None,
                     existing_only: false,

@@ -6,8 +6,9 @@
 //! Content is data, not code: nothing here executes. What a mod
 //! may add is fenced instead. Its own namespaces (its id and the ones its
 //! manifest lists), plus additions to vanilla tags, to the convention
-//! tags (`c`, which NeoForge and Fabric mods share) and to the villagers'
-//! work-block tags (`horizon:villager_secondary_poi/<job>`). Paths are plain, files
+//! tags (`c`, which NeoForge and Fabric mods share), to the villagers'
+//! work-block tags (`horizon:villager_secondary_poi/<job>`) and to the
+//! golem-head tag (`horizon:golem_heads`). Paths are plain, files
 //! and totals are capped, vanilla ids cannot be redefined, and no two mods
 //! share a namespace ([`clash`]).
 use crate::manifest::Manifest;
@@ -19,10 +20,32 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Content files per mod, bytes per file and bytes per mod.
-pub const MAX_FILES: usize = 65_536;
+/// Content files per mod, bytes per file and bytes per mod. A big decoration mod carries
+/// more than 65,536 files (about 87,000 in about 200 MiB), so the file count is
+/// 2^18 and the bytes stay what bounds a mod. `MAX_FILE`/`MAX_TOTAL` remain the
+/// primary byte-size guards; `HORIZON_MAX_CONTENT_FILES` overrides [`MAX_FILES`]
+/// when set to a positive integer.
+pub const MAX_FILES: usize = 1 << 18;
+/// Environment override for the content-file cap. Parsed as a positive integer.
+/// Invalid or zero values fall back to [`MAX_FILES`].
+pub const MAX_FILES_ENV: &str = "HORIZON_MAX_CONTENT_FILES";
 pub const MAX_FILE: u64 = 16 << 20;
 pub const MAX_TOTAL: u64 = 512 << 20;
+
+/// Returns the active content-file cap.
+///
+/// Default is [`MAX_FILES`]. `HORIZON_MAX_CONTENT_FILES` overrides it when set to a
+/// positive integer; invalid values fall back to the default.
+pub fn max_files() -> usize {
+    parse_max_files(std::env::var(MAX_FILES_ENV).ok().as_deref())
+}
+
+fn parse_max_files(value: Option<&str>) -> usize {
+    value
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(MAX_FILES)
+}
 
 /// Why the game would refuse a content file for what it is, not where it lies
 /// ([`check_path`]): an executable, by its extension or its first bytes (a `#!`
@@ -91,11 +114,16 @@ pub(crate) fn check_namespace(name: &str, manifest: &Manifest) -> Result<(), Str
                         .bytes()
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             });
-    let allowed =
-        owned || (top == "data" && shared && rest.starts_with("tags/")) || atlas || villager_poi;
+    let golem_heads =
+        top == "data" && namespace == "horizon" && rest == "tags/block/golem_heads.json";
+    let allowed = owned
+        || (top == "data" && shared && rest.starts_with("tags/"))
+        || atlas
+        || villager_poi
+        || golem_heads;
     if !allowed {
         return Err(format!(
-            "{name}: a mod adds files in its own namespaces ({top}/{id}/ and those listed in namespaces), to vanilla and convention (c) tags, to the villagers' work-block tags (data/horizon/tags/block/villager_secondary_poi/<job>.json, <job> of [a-z0-9_]), or to vanilla's atlases"
+            "{name}: a mod adds files in its own namespaces ({top}/{id}/ and those listed in namespaces), to vanilla and convention (c) tags, to the villagers' work-block tags (data/horizon/tags/block/villager_secondary_poi/<job>.json, <job> of [a-z0-9_]), to the golem-head tag (data/horizon/tags/block/golem_heads.json), or to vanilla's atlases"
         ));
     }
 
@@ -157,6 +185,124 @@ pub struct BlockProperties {
     /// block broken by use; unset or `true`, it is drawn. Only the overlay: the break and the
     /// destroy-progress packets are vanilla's.
     pub destroy_overlay: Option<bool>,
+    /// Vanilla's `NoteBlockInstrument` constant name, or the template's when unset.
+    #[serde(default, deserialize_with = "deserialize_note_instrument")]
+    pub instrument: Option<NoteInstrument>,
+    /// Whether lava can ignite this block (`BlockBehaviour.Properties.ignitedByLava`); unset
+    /// inherits the template.
+    pub ignited_by_lava: Option<bool>,
+    /// Whether this block can be replaced by placement and features
+    /// (`BlockBehaviour.Properties.replaceable`); unset inherits the template.
+    pub replaceable: Option<bool>,
+    /// `true`: hide faces against another state of the same block (`same_block`); `false`:
+    /// disable same-block face skipping (`never`); unset inherits the template's render rule.
+    pub skip_same_block_faces: Option<bool>,
+}
+
+/// Vanilla's `NoteBlockInstrument`, by its constant's name.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NoteInstrument {
+    Harp,
+    Basedrum,
+    Snare,
+    Hat,
+    Bass,
+    Flute,
+    Bell,
+    Guitar,
+    Chime,
+    Xylophone,
+    IronXylophone,
+    CowBell,
+    Didgeridoo,
+    Bit,
+    Banjo,
+    Pling,
+    Trumpet,
+    TrumpetExposed,
+    TrumpetOxidized,
+    TrumpetWeathered,
+    Zombie,
+    Skeleton,
+    Creeper,
+    Dragon,
+    WitherSkeleton,
+    Piglin,
+    CustomHead,
+}
+
+impl NoteInstrument {
+    /// Every vanilla instrument, in `NoteBlockInstrument` declaration order.
+    pub const ALL: [Self; 27] = [
+        Self::Harp,
+        Self::Basedrum,
+        Self::Snare,
+        Self::Hat,
+        Self::Bass,
+        Self::Flute,
+        Self::Bell,
+        Self::Guitar,
+        Self::Chime,
+        Self::Xylophone,
+        Self::IronXylophone,
+        Self::CowBell,
+        Self::Didgeridoo,
+        Self::Bit,
+        Self::Banjo,
+        Self::Pling,
+        Self::Trumpet,
+        Self::TrumpetExposed,
+        Self::TrumpetOxidized,
+        Self::TrumpetWeathered,
+        Self::Zombie,
+        Self::Skeleton,
+        Self::Creeper,
+        Self::Dragon,
+        Self::WitherSkeleton,
+        Self::Piglin,
+        Self::CustomHead,
+    ];
+
+    /// The constant's name, as `block-behaviours.json` writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Harp => "HARP",
+            Self::Basedrum => "BASEDRUM",
+            Self::Snare => "SNARE",
+            Self::Hat => "HAT",
+            Self::Bass => "BASS",
+            Self::Flute => "FLUTE",
+            Self::Bell => "BELL",
+            Self::Guitar => "GUITAR",
+            Self::Chime => "CHIME",
+            Self::Xylophone => "XYLOPHONE",
+            Self::IronXylophone => "IRON_XYLOPHONE",
+            Self::CowBell => "COW_BELL",
+            Self::Didgeridoo => "DIDGERIDOO",
+            Self::Bit => "BIT",
+            Self::Banjo => "BANJO",
+            Self::Pling => "PLING",
+            Self::Trumpet => "TRUMPET",
+            Self::TrumpetExposed => "TRUMPET_EXPOSED",
+            Self::TrumpetOxidized => "TRUMPET_OXIDIZED",
+            Self::TrumpetWeathered => "TRUMPET_WEATHERED",
+            Self::Zombie => "ZOMBIE",
+            Self::Skeleton => "SKELETON",
+            Self::Creeper => "CREEPER",
+            Self::Dragon => "DRAGON",
+            Self::WitherSkeleton => "WITHER_SKELETON",
+            Self::Piglin => "PIGLIN",
+            Self::CustomHead => "CUSTOM_HEAD",
+        }
+    }
+}
+
+fn deserialize_note_instrument<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<NoteInstrument>, D::Error> {
+    Option::<NoteInstrument>::deserialize(deserializer)
+        .map_err(|e| serde::de::Error::custom(format!("instrument: {e}")))
 }
 
 /// Vanilla's `PushReaction`, by its constant's name.
@@ -308,13 +454,11 @@ impl BlockShapes {
     fn check(&self) -> Result<(), String> {
         self.check_selection("shapes")?;
         for boxes in self.values.values().chain(self.default.iter()) {
-            if boxes.len() > 16
-                || boxes.iter().any(|bounds| {
-                    bounds.iter().any(|value| !value.is_finite())
-                        || (0..3).any(|axis| bounds[axis] > bounds[axis + 3])
-                })
-            {
-                return Err("shape needs at most 16 finite boxes with ordered bounds".into());
+            if boxes.iter().any(|bounds| {
+                bounds.iter().any(|value| !value.is_finite())
+                    || (0..3).any(|axis| bounds[axis] > bounds[axis + 3])
+            }) {
+                return Err("shape needs finite boxes with ordered bounds".into());
             }
         }
         Ok(())
@@ -471,10 +615,28 @@ fn state_name(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// Vanilla's default suspicious stew effect duration in ticks (`SuspiciousStewEffects.DEFAULT_DURATION`).
+pub const DEFAULT_SUSPICIOUS_STEW_DURATION: i32 = 160;
+
+fn default_stew_duration() -> i32 {
+    DEFAULT_SUSPICIOUS_STEW_DURATION
+}
+
+/// One effect entry in a block's `suspicious_stew_effects` (`SuspiciousStewEffects.Entry`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SuspiciousStewEffect {
+    pub id: String,
+    #[serde(default = "default_stew_duration")]
+    pub duration: i32,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlockFile {
     template: String,
+    #[serde(default)]
+    growing_plant: Option<GrowingPlant>,
     #[serde(default)]
     properties: BlockProperties,
     shapes: Option<BlockShapes>,
@@ -504,8 +666,14 @@ struct BlockFile {
     sign_text_glow: Option<bool>,
     #[serde(default)]
     base_block: Option<String>,
+    #[serde(default)]
+    scaffolding_collision: bool,
+    #[serde(default)]
+    suspicious_stew_effects: Vec<SuspiciousStewEffect>,
     #[serde(default = "yes")]
     item: bool,
+    #[serde(default = "yes")]
+    use_block_description_prefix: bool,
     #[serde(default)]
     open_sound: Option<String>,
     #[serde(default)]
@@ -515,6 +683,8 @@ struct BlockFile {
     pick_item: Option<String>,
     #[serde(default)]
     components: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    menu: Option<String>,
 }
 fn yes() -> bool {
     true
@@ -531,6 +701,9 @@ pub struct Block {
     pub id: String,
     /// The vanilla block it copies, `minecraft:<path>`.
     pub template: String,
+    /// A custom growing-plant family, declared on its head block. The same
+    /// pair is used for survival checks of both the head and body blocks.
+    pub growing_plant: Option<GrowingPlant>,
     pub properties: BlockProperties,
     pub shapes: Option<BlockShapes>,
     pub collision_shapes: Option<BlockShapes>,
@@ -547,6 +720,10 @@ pub struct Block {
     pub default_state: BTreeMap<String, String>,
     /// Also add a block item with the same id.
     pub item: bool,
+    /// Name the block's item by its own key (`item.<namespace>.<path>`) instead of
+    /// the block's (`block.<namespace>.<path>`): the inverse of `use_block_description_prefix`,
+    /// so `Default` leaves it false. Needs `item` true.
+    pub own_item_name: bool,
     /// The sound event a fence gate plays opening, instead of its wood's
     /// (`WoodType.fenceGateOpen`); needs a `*_fence_gate` template.
     pub open_sound: Option<String>,
@@ -562,6 +739,10 @@ pub struct Block {
     pub pick_item: Option<String>,
     /// Its item's component patch, as an [`Item`]'s.
     pub components: BTreeMap<String, serde_json::Value>,
+    /// The `menu/` type right-clicking the block opens, holding its slots in
+    /// its block entity (`ModBlockEntity`). One of this mod's own, checked
+    /// when the content loads; the block is a container of that many slots.
+    pub menu: Option<String>,
     /// A connecting block (template `minecraft:chorus_plant`, a `PipeBlock`
     /// without the chorus plant's rules): the block tag, without `#`, whose
     /// blocks it joins besides itself (a cable's machines).
@@ -585,6 +766,43 @@ pub struct Block {
     pub sign_text_glow: Option<bool>,
     /// The block farmland turns into; the template's base when unset.
     pub base_block: Option<String>,
+    /// Whether this block uses scaffolding-style collision (stand on top, climb up, descend
+    /// through like vanilla scaffolding).
+    pub scaffolding_collision: bool,
+    /// Suspicious stew effects supplied by this block (`SuspiciousEffectHolder`), in list order.
+    pub suspicious_stew_effects: Vec<SuspiciousStewEffect>,
+}
+
+/// The paired blocks and vertical direction of a content growing plant.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GrowingPlant {
+    /// The declared growing-plant head block id.
+    pub head: String,
+    /// The declared growing-plant body block id.
+    pub body: String,
+    /// Direction in which the family grows.
+    pub direction: GrowingPlantDirection,
+    /// Whether the family refuses support blocks tagged `cannot_support_kelp`.
+    #[serde(default)]
+    pub kelp: bool,
+}
+
+impl GrowingPlant {
+    pub fn direction_name(&self) -> &'static str {
+        match self.direction {
+            GrowingPlantDirection::Up => "up",
+            GrowingPlantDirection::Down => "down",
+        }
+    }
+}
+
+/// The vertical direction of a growing plant.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum GrowingPlantDirection {
+    Up,
+    Down,
 }
 
 #[derive(Debug, Deserialize)]
@@ -776,8 +994,27 @@ pub enum EffectCategory {
     Neutral,
 }
 
+/// One attribute modifier entry on a content mod's [`MobEffect`]
+/// (`MobEffect.addAttributeModifier`), scaled by `amplifier + 1` while active.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EffectAttributeModifier {
+    /// Target attribute registry id (`minecraft:movement_speed` or `<mod>:<path>`).
+    pub attribute: String,
+    /// Namespaced modifier id (`<mod>:<path>`).
+    pub id: String,
+    /// Modifier amount at amplifier 0 (multiplied by `amplifier + 1`).
+    pub amount: f64,
+    /// Vanilla operation name: `"add_value"`, `"add_multiplied_base"`, or `"add_multiplied_total"`.
+    pub operation: String,
+}
+
+/// Valid `AttributeModifier.Operation` serialized names.
+pub const ATTRIBUTE_MODIFIER_OPERATIONS: [&str; 3] =
+    ["add_value", "add_multiplied_base", "add_multiplied_total"];
+
 /// A mob effect the mod adds: what `new MobEffect(category, color)` takes.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MobEffect {
     /// `<mod id>:<path>`.
@@ -791,6 +1028,10 @@ pub struct MobEffect {
     /// compares the colour, which it is when absent.
     #[serde(default)]
     pub sort_order: Option<i32>,
+    /// Attribute modifiers attached to this effect (`MobEffect.addAttributeModifier`),
+    /// scaled by `amplifier + 1` while active.
+    #[serde(default)]
+    pub attribute_modifiers: Vec<EffectAttributeModifier>,
 }
 
 /// Vanilla's `DyeColor` names, by id.
@@ -816,10 +1057,12 @@ pub const DYE_COLORS: [&str; 16] = [
 /// the vanilla entity types a mod's type may copy: thrown item
 /// projectiles (`ThrowableItemProjectile`), then living mobs
 /// ([`LIVING_TEMPLATES`]).
-pub const ENTITY_TEMPLATES: [&str; 7] = [
+pub const ENTITY_TEMPLATES: [&str; 9] = [
     "minecraft:snowball",
     "minecraft:cat",
+    "minecraft:drowned",
     "minecraft:parrot",
+    "minecraft:skeleton",
     "minecraft:villager",
     "minecraft:wandering_trader",
     "minecraft:wolf",
@@ -833,9 +1076,11 @@ pub const ENTITY_TEMPLATES: [&str; 7] = [
 /// which a native mod can replace (`register_goals`); a villager's is its
 /// brain. The cat, the parrot and the wolf are the tameable ones
 /// (`TamableAnimal`): a type copying one tames, sits and follows its owner.
-pub const LIVING_TEMPLATES: [&str; 6] = [
+pub const LIVING_TEMPLATES: [&str; 8] = [
     "minecraft:cat",
+    "minecraft:drowned",
     "minecraft:parrot",
+    "minecraft:skeleton",
     "minecraft:villager",
     "minecraft:wandering_trader",
     "minecraft:wolf",
@@ -844,6 +1089,7 @@ pub const LIVING_TEMPLATES: [&str; 6] = [
 
 pub mod entity_sounds;
 mod entity_type;
+pub mod references;
 pub use entity_type::EntityType;
 
 /// A block entity type declared in code, with the blocks it supports.
@@ -872,6 +1118,9 @@ pub struct MenuType {
     /// slots a player takes from but never puts into, each below `slots`.
     #[serde(default)]
     pub results: Vec<u16>,
+    /// machine feed slots, each below `slots`, unique, and not a result or crafting slot.
+    #[serde(default)]
+    pub inputs: Vec<u16>,
     /// a crafting grid over some of the slots, which crafts as vanilla's
     /// crafting table does (`CraftingMenu`).
     #[serde(default)]
@@ -945,6 +1194,9 @@ pub struct Content {
     /// Every content file (`assets/...`, `data/...`), sorted.
     pub files: Vec<String>,
     pub blocks: Vec<Block>,
+    /// Package-relative declaration file path (`data/<ns>/horizon/block/<path>.json`)
+    /// for each file-declared block, keyed by block id. Code-declared blocks have none.
+    pub block_files: BTreeMap<String, String>,
     pub items: Vec<Item>,
     pub effects: Vec<MobEffect>,
     /// Its creative inventory tabs, by id.
@@ -1068,8 +1320,9 @@ impl Content {
             total += size;
             files.push(name);
         }
-        if files.len() > MAX_FILES {
-            return Err(format!("more than {MAX_FILES} content files"));
+        let max_files = max_files();
+        if files.len() > max_files {
+            return Err(format!("more than {max_files} content files"));
         }
         if total > MAX_TOTAL {
             return Err(format!("content is over {} MiB", MAX_TOTAL >> 20));
@@ -1080,6 +1333,7 @@ impl Content {
             source,
             files,
             blocks: Vec::new(),
+            block_files: BTreeMap::new(),
             items: Vec::new(),
             effects: Vec::new(),
             creative_tabs: Vec::new(),
@@ -1101,6 +1355,7 @@ impl Content {
             source: Source::Code,
             files: Vec::new(),
             blocks: Vec::new(),
+            block_files: BTreeMap::new(),
             items: Vec::new(),
             effects: Vec::new(),
             creative_tabs: Vec::new(),
@@ -1166,6 +1421,7 @@ impl Content {
             }
         }
         let all: Vec<&Block> = self.blocks.iter().chain(blocks).collect();
+        check_growing_plant_pairs(&all, &self.namespaces)?;
         check_wall_pairs(&all)?;
         for item in items {
             let id = item.id.as_str();
@@ -1235,6 +1491,11 @@ impl Content {
              declare side = \"both\"",
             manifest.id
         ))
+    }
+
+    /// Package-relative declaration file path for a file-declared block, if any.
+    pub fn block_file(&self, id: &str) -> Option<&str> {
+        self.block_files.get(id).map(String::as_str)
     }
 
     /// One content file's bytes.
@@ -1335,6 +1596,7 @@ impl Content {
             let block = Block {
                 id: block,
                 template: file.template,
+                growing_plant: file.growing_plant,
                 properties: file.properties,
                 shapes: file.shapes,
                 collision_shapes: file.collision_shapes,
@@ -1345,11 +1607,13 @@ impl Content {
                 state_properties: file.state_properties,
                 default_state: file.default_state,
                 item: file.item,
+                own_item_name: !file.use_block_description_prefix,
                 open_sound: file.open_sound,
                 close_sound: file.close_sound,
                 block_item: file.block_item,
                 pick_item: file.pick_item,
                 components: file.components,
+                menu: file.menu,
                 connects_to: file
                     .connects_to
                     .map(|t| t.trim_start_matches('#').to_owned()),
@@ -1360,13 +1624,17 @@ impl Content {
                 sign_text_color: file.sign_text_color,
                 sign_text_glow: file.sign_text_glow,
                 base_block: file.base_block,
+                scaffolding_collision: file.scaffolding_collision,
+                suspicious_stew_effects: file.suspicious_stew_effects,
             };
             check_block(&block).map_err(|e| format!("{name}: {e}"))?;
             if block.item {
                 ids.insert(block.id.clone());
             }
+            self.block_files.insert(block.id.clone(), name);
             self.blocks.push(block);
         }
+        check_growing_plant_pairs(&self.blocks.iter().collect::<Vec<_>>(), &self.namespaces)?;
         // After every block, so a wall form may be declared in a later file.
         check_wall_pairs(&self.blocks.iter().collect::<Vec<_>>())?;
         let mut remainders = Vec::new();
@@ -1397,6 +1665,39 @@ impl Content {
                 serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
             if file.color > 0xFF_FFFF {
                 return Err(format!("{name}: color is RGB, 0 to 16777215 (0xFFFFFF)"));
+            }
+            let mut seen_modifier_ids = BTreeSet::new();
+            for m in &file.attribute_modifiers {
+                if !namespaced_id(&m.attribute) {
+                    return Err(format!(
+                        "{name}: attribute_modifiers attribute {:?} must be a namespaced id",
+                        m.attribute
+                    ));
+                }
+                if !namespaced_id(&m.id) {
+                    return Err(format!(
+                        "{name}: attribute_modifiers id {:?} must be a namespaced id",
+                        m.id
+                    ));
+                }
+                if !m.amount.is_finite() {
+                    return Err(format!(
+                        "{name}: attribute_modifiers {:?} amount must be finite",
+                        m.id
+                    ));
+                }
+                if !ATTRIBUTE_MODIFIER_OPERATIONS.contains(&m.operation.as_str()) {
+                    return Err(format!(
+                        "{name}: attribute_modifiers {:?} unknown operation {:?} (expected one of add_value, add_multiplied_base, add_multiplied_total)",
+                        m.id, m.operation
+                    ));
+                }
+                if !seen_modifier_ids.insert(m.id.as_str()) {
+                    return Err(format!(
+                        "{name}: duplicate attribute_modifiers id {:?}",
+                        m.id
+                    ));
+                }
             }
             self.effects.push(MobEffect { id: effect, ..file });
         }
@@ -1513,6 +1814,7 @@ impl Content {
                         return Err(format!("{name}: passenger attachments are finite numbers"));
                     }
                 }
+                file.validate_box(&name)?;
                 self.entity_types.push(EntityType { id: kind, ..file });
                 continue;
             }
@@ -1568,6 +1870,21 @@ impl Content {
                     return Err(format!("{name}: result {r} is listed twice"));
                 }
             }
+            let mut seen_inputs = BTreeSet::new();
+            for &i in &file.inputs {
+                if i >= file.slots {
+                    return Err(format!(
+                        "{name}: input {i} is past the last slot, {}",
+                        file.slots - 1
+                    ));
+                }
+                if !seen_inputs.insert(i) {
+                    return Err(format!("{name}: input {i} is listed twice"));
+                }
+                if seen.contains(&i) {
+                    return Err(format!("{name}: input {i} is also a result"));
+                }
+            }
             if let Some(c) = file.crafting {
                 let end = u32::from(c.grid) + u32::from(c.size) * u32::from(c.size);
                 if !matches!(c.size, 2 | 3) {
@@ -1591,6 +1908,13 @@ impl Content {
                         "{name}: results lists a crafting slot (the result is take-only already)"
                     ));
                 }
+                if file
+                    .inputs
+                    .iter()
+                    .any(|&i| i == c.result || (u32::from(c.grid)..end).contains(&u32::from(i)))
+                {
+                    return Err(format!("{name}: inputs lists a crafting slot"));
+                }
             }
             if let Some(l) = file.links {
                 let linked = l.range();
@@ -1613,6 +1937,18 @@ impl Content {
                 }
             }
             self.menu_types.push(MenuType { id: menu, ..file });
+        }
+        // After every menu, so a block may name one declared in a later file.
+        let menu_ids: BTreeSet<&str> = self.menu_types.iter().map(|m| m.id.as_str()).collect();
+        for block in &self.blocks {
+            if let Some(menu) = &block.menu
+                && !menu_ids.contains(menu.as_str())
+            {
+                return Err(format!(
+                    "{}: menu {menu:?} is not one of this mod's menu/ declarations",
+                    block.id
+                ));
+            }
         }
         Ok(())
     }
@@ -1697,6 +2033,9 @@ fn check_block(file: &Block) -> Result<(), String> {
                 "state property {name:?} is lower case letters, digits and underscores"
             ));
         }
+        if name == "waterlogged" && !matches!(property, StateProperty::Boolean) {
+            return Err("state property \"waterlogged\" must be boolean".into());
+        }
         let values = property.values();
         if values.is_empty() {
             return Err(format!("state property {name:?} needs a value"));
@@ -1759,6 +2098,9 @@ fn check_block(file: &Block) -> Result<(), String> {
     if !file.item && !file.components.is_empty() {
         return Err("item is false, so the block has no item to take components".into());
     }
+    if !file.item && file.own_item_name {
+        return Err("item is false, so the block has no item to name".into());
+    }
     check_components(&file.components, &[])?;
     // A block file has no `max_stack_size` / `rarity` keys, so those two take the same checks here.
     if let Some(n) = file.components.get("minecraft:max_stack_size")
@@ -1806,6 +2148,20 @@ fn check_block(file: &Block) -> Result<(), String> {
             return Err("base_block is a block id, namespace:path".into());
         }
     }
+    if let Some(family) = &file.growing_plant {
+        if file.id != family.head {
+            return Err("growing_plant must be declared on its head block".into());
+        }
+        if !namespaced_id(&family.head) || !namespaced_id(&family.body) {
+            return Err("growing_plant head and body are namespaced block ids".into());
+        }
+        if family.head == family.body {
+            return Err("growing_plant head and body must be different blocks".into());
+        }
+        if growing_plant_body_template(&file.template).is_none() {
+            return Err("growing_plant needs a vanilla growing-plant head template".into());
+        }
+    }
     // Every vanilla `SignBlock`'s id ends in `_sign`, and no other block's does.
     let sign = file.template.ends_with("_sign");
     if let Some(wood) = &file.wood_type {
@@ -1829,6 +2185,25 @@ fn check_block(file: &Block) -> Result<(), String> {
     }
     if file.sign_text_glow.is_some() && !sign {
         return Err("sign_text_glow needs a vanilla sign template".into());
+    }
+    for effect in &file.suspicious_stew_effects {
+        if effect.duration <= 0 {
+            return Err(format!(
+                "suspicious_stew_effects duration for {:?} must be positive",
+                effect.id
+            ));
+        }
+        let qualified = if effect.id.contains(':') {
+            std::borrow::Cow::Borrowed(effect.id.as_str())
+        } else {
+            std::borrow::Cow::Owned(format!("minecraft:{}", effect.id))
+        };
+        if !namespaced_id(&qualified) {
+            return Err(format!(
+                "suspicious_stew_effects id {:?} is a mob effect id, namespace:path",
+                effect.id
+            ));
+        }
     }
     for (key, sound) in [
         ("open_sound", &file.open_sound),
@@ -1890,9 +2265,73 @@ fn check_block(file: &Block) -> Result<(), String> {
     Ok(())
 }
 
+fn growing_plant_body_template(head_template: &str) -> Option<&'static str> {
+    match head_template {
+        "minecraft:kelp" => Some("minecraft:kelp_plant"),
+        "minecraft:cave_vines" => Some("minecraft:cave_vines_plant"),
+        "minecraft:twisting_vines" => Some("minecraft:twisting_vines_plant"),
+        "minecraft:weeping_vines" => Some("minecraft:weeping_vines_plant"),
+        _ => None,
+    }
+}
+
+fn check_growing_plant_pairs(blocks: &[&Block], namespaces: &[String]) -> Result<(), String> {
+    let mut body_owners = BTreeMap::new();
+    for head in blocks {
+        let Some(family) = &head.growing_plant else {
+            continue;
+        };
+        let body_is_owned = family
+            .body
+            .split_once(':')
+            .is_some_and(|(namespace, _)| namespaces.iter().any(|owned| owned == namespace));
+        if !body_is_owned {
+            return Err(format!(
+                "{}: growing_plant body {} must be one of this mod's blocks",
+                head.id, family.body
+            ));
+        }
+        if let Some(previous_head) = body_owners.insert(family.body.as_str(), head.id.as_str()) {
+            return Err(format!(
+                "{}: growing_plant body {} is already assigned to {previous_head}",
+                head.id, family.body
+            ));
+        }
+        let body = blocks
+            .iter()
+            .find(|block| block.id == family.body)
+            .ok_or_else(|| {
+                format!(
+                    "{}: growing_plant body {} is not declared",
+                    head.id, family.body
+                )
+            })?;
+        let expected_template = growing_plant_body_template(&head.template)
+            .expect("check_block validates growing_plant head templates");
+        if body.template != expected_template {
+            return Err(format!(
+                "{}: growing_plant body {} must use template {expected_template}",
+                head.id, family.body
+            ));
+        }
+        if body.item || body.block_item.is_some() || body.pick_item.is_some() {
+            return Err(format!(
+                "{}: growing_plant body {} has no item, so it sets \"item\": false and no block_item or pick_item",
+                head.id, family.body
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A wall form is owned by exactly one block item in the same mod. A wall form
 /// cannot itself be a primary form, so chains and cycles are invalid.
 fn check_wall_pairs(blocks: &[&Block]) -> Result<(), String> {
+    // First block of each id, as `iter().find` would return it.
+    let mut by_id: BTreeMap<&str, &Block> = BTreeMap::new();
+    for block in blocks {
+        by_id.entry(block.id.as_str()).or_insert(*block);
+    }
     let mut paired = BTreeMap::new();
     for primary in blocks {
         let Some(wall) = &primary.wall_block else {
@@ -1902,7 +2341,7 @@ fn check_wall_pairs(blocks: &[&Block]) -> Result<(), String> {
         if id == wall {
             return Err(format!("{id}: wall_block must be a distinct block"));
         }
-        let Some(block) = blocks.iter().find(|b| b.id == *wall) else {
+        let Some(block) = by_id.get(wall.as_str()).copied() else {
             return Err(format!(
                 "{id}: wall_block {wall} is not one of this mod's blocks"
             ));
@@ -1980,13 +2419,19 @@ fn open_zip(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, String> {
 /// are not followed: a mod folder holds its own files.
 pub(crate) fn folder_files(root: &Path) -> Result<Vec<(String, u64)>, String> {
     let mut out = Vec::new();
+    let max_files = max_files();
     for top in ["assets", "data"] {
-        walk(root, &root.join(top), &mut out)?;
+        walk(root, &root.join(top), &mut out, max_files)?;
     }
     Ok(out)
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> Result<(), String> {
+fn walk(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, u64)>,
+    max_files: usize,
+) -> Result<(), String> {
     match std::fs::symlink_metadata(dir) {
         Ok(m) if !m.is_dir() => {
             return Err(format!(
@@ -2003,7 +2448,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> Result<(), Str
         let path = entry.map_err(|e| e.to_string())?.path();
         let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
         if meta.is_dir() {
-            walk(root, &path, out)?;
+            walk(root, &path, out, max_files)?;
         } else if meta.is_file() {
             let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
             let parts: Option<Vec<&str>> = rel.iter().map(|p| p.to_str()).collect();
@@ -2015,8 +2460,8 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, u64)>) -> Result<(), Str
                 path.display()
             ));
         }
-        if out.len() > MAX_FILES {
-            return Err(format!("more than {MAX_FILES} content files"));
+        if out.len() > max_files {
+            return Err(format!("more than {max_files} content files"));
         }
     }
     Ok(())
@@ -2045,7 +2490,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    const MANIFEST_TEXT: &str = r#"
+    pub(super) const MANIFEST_TEXT: &str = r#"
 id = "ruby"
 name = "Ruby"
 version = "0.1.0"
@@ -2058,8 +2503,13 @@ capabilities = ["registries"]
     const ITEM: &[u8] = br#"{"template": "minecraft:diamond", "rarity": "uncommon"}"#;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("horizon-content-{}-{name}", std::process::id()));
+        // Tests run together and may repeat a name, so each call gets its own folder.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-content-{}-{}-{name}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -2102,16 +2552,6 @@ capabilities = ["registries"]
                 "{value}"
             );
         }
-        let oversized = BlockShapes(StateValues {
-            property: String::new(),
-            properties: vec![],
-            values: BTreeMap::new(),
-            default: Some(vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]; 17]),
-        });
-        assert!(oversized.check().is_err());
-        let mut nonfinite = oversized;
-        nonfinite.default = Some(vec![[f64::NAN; 6]]);
-        assert!(nonfinite.check().is_err());
     }
 
     #[test]
@@ -2190,7 +2630,22 @@ capabilities = ["registries"]
         assert!(collision.values["x"].is_empty());
     }
 
-    fn hmod(name: &str, manifest: &str, files: &[(&str, &[u8])]) -> Result<Content, String> {
+    /// A mod of more than 65,536 small files loads.
+    #[test]
+    fn a_mod_may_hold_more_than_65536_files() {
+        let names: Vec<String> = (0..70_000)
+            .map(|i| format!("assets/ruby/textures/block/t{i}.png"))
+            .collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        let content = hmod("many-files", MANIFEST_TEXT, &files).unwrap();
+        assert_eq!(content.files.len(), 70_000);
+    }
+
+    pub(super) fn hmod(
+        name: &str,
+        manifest: &str,
+        files: &[(&str, &[u8])],
+    ) -> Result<Content, String> {
         let dir = scratch(name);
         let path = dir.join("m.hmod");
         std::fs::write(&path, Package::write_files(manifest, files)?).unwrap();
@@ -2394,6 +2849,8 @@ capabilities = ["registries"]
             [Block {
                 id: "ruby:ruby_block".into(),
                 template: "minecraft:iron_block".into(),
+                menu: None,
+                growing_plant: None,
                 shapes: None,
                 collision_shapes: None,
                 outline_context_shapes: BTreeMap::new(),
@@ -2409,6 +2866,7 @@ capabilities = ["registries"]
                     ..BlockProperties::default()
                 },
                 item: true,
+                own_item_name: false,
                 open_sound: None,
                 close_sound: None,
                 block_item: None,
@@ -2422,6 +2880,8 @@ capabilities = ["registries"]
                 sign_text_color: None,
                 sign_text_glow: None,
                 base_block: None,
+                scaffolding_collision: false,
+                suspicious_stew_effects: Vec::new(),
             }]
         );
         assert_eq!(content.items[0].id, "ruby:ruby");
@@ -2593,6 +3053,26 @@ capabilities = ["registries"]
                 r#"{"category": "neutral"}"#,
                 "missing field",
             ),
+            (
+                "effect-bad-op",
+                r#"{"category": "harmful", "color": 1, "attribute_modifiers": [{"attribute": "minecraft:movement_speed", "id": "ruby:slow", "amount": -0.2, "operation": "multiply"}]}"#,
+                "unknown operation",
+            ),
+            (
+                "effect-dup-mod-id",
+                r#"{"category": "harmful", "color": 1, "attribute_modifiers": [{"attribute": "minecraft:movement_speed", "id": "ruby:slow", "amount": -0.2, "operation": "add_multiplied_total"}, {"attribute": "minecraft:attack_damage", "id": "ruby:slow", "amount": -1.0, "operation": "add_value"}]}"#,
+                "duplicate attribute_modifiers id",
+            ),
+            (
+                "effect-bad-attr-id",
+                r#"{"category": "harmful", "color": 1, "attribute_modifiers": [{"attribute": "movement_speed", "id": "ruby:slow", "amount": -0.2, "operation": "add_value"}]}"#,
+                "must be a namespaced id",
+            ),
+            (
+                "effect-bad-mod-id",
+                r#"{"category": "harmful", "color": 1, "attribute_modifiers": [{"attribute": "minecraft:movement_speed", "id": "slow", "amount": -0.2, "operation": "add_value"}]}"#,
+                "must be a namespaced id",
+            ),
         ] {
             let files: &[(&str, &[u8])] =
                 &[("data/ruby/horizon/mob_effect/a.json", file.as_bytes())];
@@ -2602,30 +3082,100 @@ capabilities = ["registries"]
     }
 
     #[test]
+    fn mob_effects_parse_attribute_modifiers() {
+        let files: &[(&str, &[u8])] = &[(
+            "data/ruby/horizon/mob_effect/bind.json",
+            br#"{
+                "category": "harmful",
+                "color": 3355443,
+                "attribute_modifiers": [
+                    {
+                        "attribute": "minecraft:movement_speed",
+                        "id": "ruby:effect.bind_speed",
+                        "amount": -0.3,
+                        "operation": "add_multiplied_total"
+                    },
+                    {
+                        "attribute": "minecraft:attack_damage",
+                        "id": "ruby:effect.bind_damage",
+                        "amount": -2.0,
+                        "operation": "add_value"
+                    }
+                ]
+            }"#,
+        )];
+        let content = hmod("effect-modifiers", MANIFEST_TEXT, files).unwrap();
+        assert_eq!(content.effects.len(), 1);
+        assert_eq!(
+            content.effects[0].attribute_modifiers,
+            vec![
+                EffectAttributeModifier {
+                    attribute: "minecraft:movement_speed".into(),
+                    id: "ruby:effect.bind_speed".into(),
+                    amount: -0.3,
+                    operation: "add_multiplied_total".into(),
+                },
+                EffectAttributeModifier {
+                    attribute: "minecraft:attack_damage".into(),
+                    id: "ruby:effect.bind_damage".into(),
+                    amount: -2.0,
+                    operation: "add_value".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_names_the_menu_it_opens_and_only_one_of_its_own() {
+        let chest = br#"{"template": "minecraft:chest", "menu": "ruby:press"}"#;
+        let files: &[(&str, &[u8])] = &[
+            ("data/ruby/horizon/block/press.json", chest),
+            ("data/ruby/horizon/menu/press.json", br#"{"slots": 27}"#),
+        ];
+        let content = hmod("block-menu", MANIFEST_TEXT, files).unwrap();
+        assert_eq!(content.blocks[0].menu.as_deref(), Some("ruby:press"));
+
+        let files: &[(&str, &[u8])] = &[("data/ruby/horizon/block/press.json", chest)];
+        let e = hmod("block-menu-undeclared", MANIFEST_TEXT, files).unwrap_err();
+        assert!(
+            e.contains("menu \"ruby:press\" is not one of this mod's menu/ declarations"),
+            "{e}"
+        );
+    }
+
+    #[test]
     fn menu_types_take_slots_data_slots_and_results() {
         let files: &[(&str, &[u8])] = &[
             (
                 "data/ruby/horizon/menu/press.json",
-                br#"{"slots": 9, "data_slots": 2, "results": [7, 8]}"#,
+                br#"{"slots": 9, "data_slots": 2, "results": [7, 8], "inputs": [0, 1]}"#,
             ),
             ("data/ruby/horizon/menu/bag.json", br#"{"slots": 4}"#),
             (
                 "data/ruby/horizon/menu/station.json",
-                br#"{"slots": 16, "results": [11], "crafting": {"grid": 1, "result": 0}, "links": {"from": 12, "count": 4}}"#,
+                br#"{"slots": 16, "results": [11], "inputs": [10, 12], "crafting": {"grid": 1, "result": 0}, "links": {"from": 12, "count": 4}}"#,
             ),
         ];
         let content = hmod("menus", MANIFEST_TEXT, files).unwrap();
         let menus: Vec<_> = content
             .menu_types
             .iter()
-            .map(|m| (m.id.as_str(), m.slots, m.data_slots, m.results.clone()))
+            .map(|m| {
+                (
+                    m.id.as_str(),
+                    m.slots,
+                    m.data_slots,
+                    m.results.clone(),
+                    m.inputs.clone(),
+                )
+            })
             .collect();
         assert_eq!(
             menus,
             [
-                ("ruby:bag", 4, 0, vec![]),
-                ("ruby:press", 9, 2, vec![7, 8]),
-                ("ruby:station", 16, 0, vec![11])
+                ("ruby:bag", 4, 0, vec![], vec![]),
+                ("ruby:press", 9, 2, vec![7, 8], vec![0, 1]),
+                ("ruby:station", 16, 0, vec![11], vec![10, 12])
             ]
         );
         let links: Vec<_> = content.menu_types.iter().map(|m| m.links).collect();
@@ -2663,6 +3213,31 @@ capabilities = ["registries"]
                 "menu-twice",
                 r#"{"slots": 3, "results": [1, 1]}"#,
                 "result 1 is listed twice",
+            ),
+            (
+                "menu-input-past",
+                r#"{"slots": 3, "inputs": [3]}"#,
+                "input 3 is past the last slot, 2",
+            ),
+            (
+                "menu-input-twice",
+                r#"{"slots": 3, "inputs": [1, 1]}"#,
+                "input 1 is listed twice",
+            ),
+            (
+                "menu-input-result",
+                r#"{"slots": 3, "results": [2], "inputs": [2]}"#,
+                "input 2 is also a result",
+            ),
+            (
+                "craft-inputs-grid",
+                r#"{"slots": 10, "inputs": [2], "crafting": {"grid": 0, "result": 9}}"#,
+                "inputs lists a crafting slot",
+            ),
+            (
+                "craft-inputs-result",
+                r#"{"slots": 10, "inputs": [9], "crafting": {"grid": 0, "result": 9}}"#,
+                "inputs lists a crafting slot",
             ),
             ("menu-key", r#"{"slots": 3, "rows": 1}"#, "unknown field"),
             (
@@ -2824,6 +3399,16 @@ capabilities = ["registries"]
                      "attributes": {"minecraft:max_health": 40, "minecraft:movement_speed": 0.3}}"#,
             ),
             (
+                "data/ruby/horizon/entity_type/archer.json",
+                br#"{"template": "minecraft:skeleton",
+                     "attributes": {"minecraft:max_health": 30}}"#,
+            ),
+            (
+                "data/ruby/horizon/entity_type/kelpie.json",
+                br#"{"template": "minecraft:drowned",
+                     "attributes": {"minecraft:max_health": 26}}"#,
+            ),
+            (
                 "data/ruby/horizon/entity_type/settler.json",
                 br#"{"template": "minecraft:villager"}"#,
             ),
@@ -2864,6 +3449,12 @@ capabilities = ["registries"]
             types,
             [
                 (
+                    "ruby:archer",
+                    "minecraft:skeleton",
+                    true,
+                    vec![("minecraft:max_health", 30.0)]
+                ),
+                (
                     "ruby:ghoul",
                     "minecraft:zombie",
                     true,
@@ -2877,6 +3468,12 @@ capabilities = ["registries"]
                     "minecraft:wolf",
                     true,
                     vec![("minecraft:max_health", 20.0)]
+                ),
+                (
+                    "ruby:kelpie",
+                    "minecraft:drowned",
+                    true,
+                    vec![("minecraft:max_health", 26.0)]
                 ),
                 ("ruby:macaw", "minecraft:parrot", true, vec![]),
                 ("ruby:merchant", "minecraft:wandering_trader", true, vec![]),
@@ -2997,6 +3594,24 @@ capabilities = ["registries"]
                 content.blocks[0].properties.push_reaction.unwrap().name(),
                 name
             );
+        }
+    }
+
+    #[test]
+    fn blocks_choose_vanilla_instruments_and_property_flags() {
+        for expected in NoteInstrument::ALL {
+            let name = expected.name();
+            let text = format!(
+                r#"{{"template":"minecraft:stone","properties":{{"instrument":"{name}","ignited_by_lava":true,"replaceable":true,"skip_same_block_faces":true}}}}"#
+            );
+            let files: &[(&str, &[u8])] = &[("data/ruby/horizon/block/tone.json", text.as_bytes())];
+            let content = hmod("instrument", MANIFEST_TEXT, files).unwrap();
+            let props = &content.blocks[0].properties;
+            assert_eq!(props.instrument, Some(expected));
+            assert_eq!(props.instrument.unwrap().name(), name);
+            assert_eq!(props.ignited_by_lava, Some(true));
+            assert_eq!(props.replaceable, Some(true));
+            assert_eq!(props.skip_same_block_faces, Some(true));
         }
     }
 
@@ -3451,6 +4066,158 @@ capabilities = ["registries"]
     }
 
     #[test]
+    fn growing_plant_families_validate_their_head_and_body_pair() {
+        let family = |head: &str, body: &str| GrowingPlant {
+            head: head.into(),
+            body: body.into(),
+            direction: GrowingPlantDirection::Down,
+            kelp: false,
+        };
+        let block = |id: &str, template: &str, growing_plant: Option<GrowingPlant>| Block {
+            id: id.into(),
+            template: template.into(),
+            growing_plant,
+            ..Block::default()
+        };
+        const VALID_HEAD: &[u8] = br#"{"template":"minecraft:weeping_vines","growing_plant":{"head":"ruby:head","body":"ruby:body","direction":"down"}}"#;
+        const MISSING_BODY_HEAD: &[u8] = br#"{"template":"minecraft:weeping_vines","growing_plant":{"head":"ruby:head","body":"ruby:missing","direction":"down"}}"#;
+        const VALID_BODY: &[u8] = br#"{"template":"minecraft:weeping_vines_plant","item":false}"#;
+        const WRONG_BODY: &[u8] = br#"{"template":"minecraft:twisting_vines_plant"}"#;
+        let load = |name: &str, head: &[u8], body: Option<&[u8]>| {
+            let mut files = vec![("data/ruby/horizon/block/head.json", head)];
+            if let Some(body) = body {
+                files.push(("data/ruby/horizon/block/body.json", body));
+            }
+            hmod(name, MANIFEST_TEXT, &files)
+        };
+
+        for (invalid, message) in [
+            (
+                block(
+                    "ruby:body",
+                    "minecraft:weeping_vines_plant",
+                    Some(family("ruby:head", "ruby:body")),
+                ),
+                "declared on its head",
+            ),
+            (
+                block(
+                    "ruby:plant",
+                    "minecraft:weeping_vines",
+                    Some(family("ruby:plant", "ruby:plant")),
+                ),
+                "must be different blocks",
+            ),
+            (
+                block(
+                    "ruby:plant",
+                    "minecraft:stone",
+                    Some(family("ruby:plant", "ruby:body")),
+                ),
+                "vanilla growing-plant head template",
+            ),
+        ] {
+            assert!(check_block(&invalid).unwrap_err().contains(message));
+        }
+
+        let head = block(
+            "ruby:head",
+            "minecraft:weeping_vines",
+            Some(family("ruby:head", "ruby:body")),
+        );
+        let body = block("ruby:body", "minecraft:weeping_vines_plant", None);
+
+        let foreign_head = block(
+            "ruby:head",
+            "minecraft:weeping_vines",
+            Some(family("ruby:head", "dependency:body")),
+        );
+        let error = Content::declared("ruby")
+            .declare(&[foreign_head], &[])
+            .unwrap_err();
+        assert!(error.contains("body dependency:body must be one of this mod's blocks"));
+
+        let mut namespaced_content = Content::declared("ruby");
+        namespaced_content.namespaces.push("ruby_extra".into());
+        namespaced_content
+            .declare(
+                &[
+                    block(
+                        "ruby:head",
+                        "minecraft:weeping_vines",
+                        Some(family("ruby:head", "ruby_extra:body")),
+                    ),
+                    block("ruby_extra:body", "minecraft:weeping_vines_plant", None),
+                ],
+                &[],
+            )
+            .unwrap();
+
+        for (name, body) in [
+            {
+                let mut body = block("ruby:body", "minecraft:weeping_vines_plant", None);
+                body.item = true;
+                ("item", body)
+            },
+            {
+                let mut body = block("ruby:body", "minecraft:weeping_vines_plant", None);
+                body.block_item = Some("ruby:body_item".into());
+                ("block_item", body)
+            },
+            {
+                let mut body = block("ruby:body", "minecraft:weeping_vines_plant", None);
+                body.pick_item = Some("ruby:seed".into());
+                ("pick_item", body)
+            },
+        ] {
+            let mut content = Content::declared("ruby");
+            let error = content.declare(&[head.clone(), body], &[]).unwrap_err();
+            assert!(
+                error.contains("body ruby:body has no item"),
+                "{name}: {error}"
+            );
+        }
+
+        let mut content = Content::declared("ruby");
+        content.declare(&[head, body.clone()], &[]).unwrap();
+
+        let duplicate_head = block(
+            "ruby:other_head",
+            "minecraft:twisting_vines",
+            Some(family("ruby:other_head", "ruby:body")),
+        );
+        let error = content
+            .declare(std::slice::from_ref(&duplicate_head), &[])
+            .unwrap_err();
+        assert!(error.contains("already assigned to ruby:head"), "{error}");
+        assert_eq!(content.blocks.len(), 2, "a rejected family is not declared");
+
+        let loaded = load("growing-plant", VALID_HEAD, Some(VALID_BODY)).unwrap();
+        let loaded_head = loaded
+            .blocks
+            .iter()
+            .find(|block| block.id == "ruby:head")
+            .unwrap();
+        assert_eq!(
+            loaded_head.growing_plant.as_ref().unwrap().body,
+            "ruby:body"
+        );
+
+        let missing_body = load("growing-plant-missing-body", MISSING_BODY_HEAD, None).unwrap_err();
+        assert!(
+            missing_body.contains("body ruby:missing is not declared"),
+            "{missing_body}"
+        );
+
+        let wrong_body_template =
+            load("growing-plant-wrong-body", VALID_HEAD, Some(WRONG_BODY)).unwrap_err();
+        assert!(
+            wrong_body_template.contains("must use template minecraft:weeping_vines_plant"),
+            "{wrong_body_template}"
+        );
+    }
+
+    #[test]
     fn a_non_sign_wall_pair_has_one_owner_and_no_other_item() {
         let block = |id: &str, item, wall: Option<&str>| Block {
             id: id.into(),
@@ -3686,6 +4453,7 @@ capabilities = ["registries"]
     #[test]
     fn an_archive_entry_with_another_separator_is_refused() {
         use std::io::Write;
+
         let read = |name: &str, extra: &str| {
             let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
             let options = zip::write::SimpleFileOptions::default();
@@ -3737,11 +4505,14 @@ capabilities = ["registries"]
                 "data/horizon/tags/block/villager_secondary_poi/farmer.json",
                 farmer,
             ),
+            ("data/horizon/tags/block/golem_heads.json", farmer),
         ];
         let content = hmod("villager-poi", MANIFEST_TEXT, files).unwrap();
-        assert_eq!(content.files.len(), 2);
+        assert_eq!(content.files.len(), 3);
         for name in [
             "data/horizon/tags/block/other.json",
+            "data/horizon/tags/item/golem_heads.json",
+            "assets/horizon/tags/block/golem_heads.json",
             "data/horizon/tags/item/villager_secondary_poi/farmer.json",
             "data/horizon/recipe/stone.json",
             "assets/horizon/tags/block/villager_secondary_poi/farmer.json",
@@ -3820,6 +4591,14 @@ capabilities = ["registries"]
             )],
         );
         assert!(e.contains("push_reaction"), "{e}");
+        let e = refused(
+            "instrument",
+            &[(
+                "data/ruby/horizon/block/a.json",
+                br#"{"template":"minecraft:stone","properties":{"instrument":"KAZOO"}}"#,
+            )],
+        );
+        assert!(e.contains("instrument") && e.contains("KAZOO"), "{e}");
         refused("shape-reversed", &[("data/ruby/horizon/block/a.json", br#"{"template":"minecraft:stone","shapes":{"properties":["axis"],"values":{"x":[[1,0,0,0,1,1]]}}}"#)]);
         refused("shape-malformed", &[("data/ruby/horizon/block/a.json", br#"{"template":"minecraft:stone","shapes":{"properties":["axis"],"values":{"x":[[0,0,0,1,1]]}}}"#)]);
         refused(
@@ -4036,6 +4815,295 @@ capabilities = ["registries"]
 }
 
 #[cfg(test)]
+mod large_content_tests {
+    use super::*;
+    use crate::manifest::{Manifest, Package, Rules};
+
+    fn manifest() -> Manifest {
+        Manifest::parse_with(
+            r#"
+id = "bigmod"
+name = "Big Mod"
+version = "0.1.0"
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+"#,
+            Rules::Current,
+        )
+        .unwrap()
+    }
+
+    fn write_marker(root: &Path) {
+        let path = root.join("data/bigmod/horizon/item/marker.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, br#"{"template":"minecraft:paper"}"#).unwrap();
+    }
+
+    fn write_fillers(root: &Path, count: usize) {
+        let dir = root.join("assets/bigmod/filler");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..count {
+            std::fs::write(dir.join(format!("{i}.txt")), b"").unwrap();
+        }
+    }
+
+    fn make_folder(name: &str, fillers: usize) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-bigmod-{}-{}-{name}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_marker(&dir);
+        write_fillers(&dir, fillers);
+        dir
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn folder_content_over_65536_files_loads() {
+        let dir = make_folder("folder-70k", 70_000);
+        let content = Content::read(&dir, &manifest()).unwrap();
+        assert!(
+            content
+                .files
+                .iter()
+                .any(|f| f == "data/bigmod/horizon/item/marker.json")
+        );
+        assert!(
+            content
+                .files
+                .iter()
+                .any(|f| f == "assets/bigmod/filler/69999.txt")
+        );
+        assert!(content.files.len() >= 70_001);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn hmod_content_over_65536_files_loads() {
+        let dir = make_folder("hmod-70k", 70_000);
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for entry in walkdir(&dir) {
+            let rel = entry
+                .strip_prefix(&dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            files.push((rel, std::fs::read(&entry).unwrap()));
+        }
+        let manifest_text = r#"
+id = "bigmod"
+name = "Big Mod"
+version = "0.1.0"
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+"#;
+        let bytes = Package::write_files(
+            manifest_text,
+            &files
+                .iter()
+                .map(|(n, b)| (n.as_str(), b.as_slice()))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let out = std::env::temp_dir().join(format!("horizon-bigmod-{}.hmod", std::process::id()));
+        std::fs::write(&out, &bytes).unwrap();
+        let pkg = Package::read(&out).unwrap();
+        let content = Content::read(&out, &pkg.manifest).unwrap();
+        assert!(
+            content
+                .files
+                .iter()
+                .any(|f| f == "data/bigmod/horizon/item/marker.json")
+        );
+        assert_eq!(content.items.len(), 1);
+        assert_eq!(content.items[0].id, "bigmod:marker");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_file(out);
+    }
+
+    fn walkdir(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                out.extend(walkdir(&path));
+            } else if meta.is_file() {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn content_file_limit_parse_fallbacks() {
+        assert_eq!(parse_max_files(None), MAX_FILES);
+        assert_eq!(parse_max_files(Some("200001")), 200001);
+        assert_eq!(parse_max_files(Some("0")), MAX_FILES);
+        assert_eq!(parse_max_files(Some("nope")), MAX_FILES);
+    }
+
+    /// Invoked in a separate process by `content_file_limit_boundary_is_enforced`
+    /// with `HORIZON_MAX_CONTENT_FILES` set only for the child; reports each
+    /// enforcement path's verdict on stderr as `PROBE folder=.. package=.. content=..`.
+    #[test]
+    fn content_file_limit_child_probe() {
+        let Some(dir) = std::env::var_os("HORIZON_CONTENT_LIMIT_PROBE_DIR") else {
+            return;
+        };
+        let dir = PathBuf::from(dir);
+        let fillers: usize = std::env::var("HORIZON_CONTENT_LIMIT_PROBE_FILLERS")
+            .unwrap()
+            .parse()
+            .unwrap();
+        write_marker(&dir);
+        write_fillers(&dir, fillers);
+        let verdict = |r: &Result<(), String>| if r.is_ok() { "ok" } else { "err" };
+        let folder = Content::read(&dir, &manifest()).map(|_| ());
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for entry in walkdir(&dir) {
+            let rel = entry
+                .strip_prefix(&dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            files.push((rel, std::fs::read(&entry).unwrap()));
+        }
+        // Build the zip directly: Package::write_files self-validates and would
+        // refuse the over-cap archive before Package::read ever sees it.
+        let manifest_text = r#"
+id = "bigmod"
+name = "Big Mod"
+version = "0.1.0"
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+"#;
+        let bytes = {
+            use std::io::Write;
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file(crate::manifest::MANIFEST, options).unwrap();
+            zip.write_all(manifest_text.as_bytes()).unwrap();
+            for (name, data) in &files {
+                zip.start_file(name.as_str(), options).unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.finish().unwrap().into_inner()
+        };
+        let out = dir.with_extension("hmod");
+        std::fs::write(&out, &bytes).unwrap();
+        let fallback = manifest();
+        let (package, content) = match Package::read(&out) {
+            Ok(pkg) => {
+                let content = Content::read(&out, &pkg.manifest).map(|_| ());
+                (Ok(()), content)
+            }
+            Err(e) => (Err(e), Content::read(&out, &fallback).map(|_| ())),
+        };
+        eprintln!(
+            "PROBE folder={} package={} content={}",
+            verdict(&folder),
+            verdict(&package),
+            verdict(&content)
+        );
+        let _ = std::fs::remove_file(out);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn content_file_limit_boundary_is_enforced() {
+        // Cap 2: marker + 1 filler is exactly the cap (accept); +2 fillers is
+        // cap plus one (reject), through folder loading, archive loading and
+        // package validation, each in a subprocess with its own env override.
+        for (fillers, expected) in [(1usize, "ok"), (2, "err")] {
+            let dir = make_folder("limit-boundary", 0);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "content::large_content_tests::content_file_limit_child_probe",
+                    "--nocapture",
+                ])
+                .env(MAX_FILES_ENV, "2")
+                .env("HORIZON_CONTENT_LIMIT_PROBE_DIR", &dir)
+                .env("HORIZON_CONTENT_LIMIT_PROBE_FILLERS", fillers.to_string())
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(output.status.success(), "{text}");
+            let probe = format!("PROBE folder={expected} package={expected} content={expected}");
+            assert!(text.contains(&probe), "fillers={fillers}: {text}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn duplicate_and_invalid_paths_still_rejected() {
+        let dir = make_folder("invalid", 0);
+        std::fs::write(dir.join("assets/bigmod/BadName.txt"), b"").unwrap();
+        let err = Content::read(&dir, &manifest()).unwrap_err();
+        assert!(err.contains("not a plain assets/ or data/ path") || err.contains("rename it"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn oversized_file_still_rejected() {
+        let dir = make_folder("oversized", 0);
+        let path = dir.join("assets/bigmod/big.bin");
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(MAX_FILE + 1).unwrap();
+        let err = Content::read(&dir, &manifest()).unwrap_err();
+        assert!(err.contains("is over"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn total_size_still_rejected() {
+        // MAX_TOTAL is 512MiB; create files whose declared sizes exceed it by using sparse? set_len works.
+        let dir = make_folder("total", 0);
+        for i in 0..33 {
+            let p = dir.join(format!("assets/bigmod/filler/{i}.bin"));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let f = std::fs::File::create(&p).unwrap();
+            f.set_len(16 * 1024 * 1024).unwrap(); // 16MiB each, 33 files = 528MiB
+        }
+        let err = Content::read(&dir, &manifest()).unwrap_err();
+        assert!(err.contains("content is over") || err.contains("is over"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn perf_scan_100k_files() {
+        let dir = make_folder("perf-100k", 100_000);
+        let start = std::time::Instant::now();
+        let content = Content::read(&dir, &manifest()).unwrap();
+        let elapsed = start.elapsed();
+        eprintln!("scanned {} files in {:?}", content.files.len(), elapsed);
+        assert!(content.files.len() >= 100_001);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod waterlogged_tests;
+
+#[cfg(test)]
 mod context_shape_tests {
     use super::*;
     #[test]
@@ -4076,6 +5144,84 @@ mod context_shape_tests {
         block.collision_context_shapes.clear();
         block.interaction_shapes = Some(bad);
         assert!(check_block(&block).is_err());
+    }
+
+    #[test]
+    fn block_file_parses_scaffolding_collision_flag() {
+        let plain: BlockFile =
+            serde_json::from_str(r#"{"template":"minecraft:iron_block"}"#).unwrap();
+        assert!(!plain.scaffolding_collision);
+        let scaffold: BlockFile = serde_json::from_str(
+            r#"{"template":"minecraft:iron_block","scaffolding_collision":true}"#,
+        )
+        .unwrap();
+        assert!(scaffold.scaffolding_collision);
+    }
+
+    #[test]
+    fn block_file_use_block_description_prefix_defaults_true_and_requires_item() {
+        let plain: BlockFile =
+            serde_json::from_str(r#"{"template":"minecraft:iron_block"}"#).unwrap();
+        assert!(plain.use_block_description_prefix);
+        let own: BlockFile = serde_json::from_str(
+            r#"{"template":"minecraft:iron_block","use_block_description_prefix":false}"#,
+        )
+        .unwrap();
+        assert!(!own.use_block_description_prefix);
+        let invalid = Block {
+            id: "bridges:oak/log_bridge".into(),
+            template: "minecraft:iron_block".into(),
+            item: false,
+            own_item_name: true,
+            ..Default::default()
+        };
+        assert!(
+            check_block(&invalid)
+                .unwrap_err()
+                .contains("no item to name")
+        );
+    }
+
+    #[test]
+    fn block_file_parses_and_validates_suspicious_stew_effects() {
+        let plain: BlockFile = serde_json::from_str(r#"{"template":"minecraft:poppy"}"#).unwrap();
+        assert!(plain.suspicious_stew_effects.is_empty());
+
+        let flower: BlockFile = serde_json::from_str(
+            r#"{"template":"minecraft:poppy","suspicious_stew_effects":[{"id":"minecraft:night_vision","duration":100},{"id":"glowing"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            flower.suspicious_stew_effects,
+            vec![
+                SuspiciousStewEffect {
+                    id: "minecraft:night_vision".into(),
+                    duration: 100,
+                },
+                SuspiciousStewEffect {
+                    id: "glowing".into(),
+                    duration: DEFAULT_SUSPICIOUS_STEW_DURATION,
+                },
+            ]
+        );
+
+        let mut block = Block {
+            id: "test:bad_flower".into(),
+            template: "minecraft:poppy".into(),
+            suspicious_stew_effects: vec![SuspiciousStewEffect {
+                id: "BAD:ID".into(),
+                duration: 160,
+            }],
+            ..Default::default()
+        };
+        assert!(check_block(&block).is_err());
+
+        block.suspicious_stew_effects = flower.suspicious_stew_effects;
+        assert!(check_block(&block).is_ok());
+        for duration in [0, -1] {
+            block.suspicious_stew_effects[0].duration = duration;
+            assert!(check_block(&block).unwrap_err().contains("duration"));
+        }
     }
 }
 

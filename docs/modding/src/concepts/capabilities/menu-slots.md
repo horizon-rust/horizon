@@ -43,6 +43,42 @@ disconnecting discards it. Reads allocate nothing and do not rescan recipes or r
 Parts that read `context.setting(..)` or `side()` have no counterpart on the Host.
 Named injections for `menu_slot_rules` request `hook_version = 4`.
 
+### Refusing a take
+
+`menu_slot_pickup` is the same part's answer to vanilla's `Slot.mayPickup`: whether a slot gives up the
+stack it holds. It is asked for the same menu types with the same `slot`, `container` and `context`, and
+`event.stack` is the stack in the slot. `event.may_pickup` arrives `true`; set it `false` and a pickup, a
+shift-click, a number-key or offhand swap and a throw leave the stack where it is, and a double-click
+collect skips that slot and takes from the others. A slot that already refuses on its own (a crafting
+result that is no longer current, an anvil's unpaid cost, a trade not met, bound armour) is not asked, so
+a part can refuse a take but not allow one. `menu.slot_gives(host, slot)` follows the answer too.
+
+```rust,ignore
+fn menu_slot_pickup(&self, host: &dyn mod_api::Host, event: &mut mod_api::MenuSlotPickupEvent<'_>) {
+    // Keep a locked item in every slot of the container itself, result slots included.
+    if event.container != mod_api::MenuContainer::Player && locked(host, event.context.player, event.stack) {
+        event.may_pickup = false;
+    }
+}
+```
+
+Inside a container's menu the player's inventory slots are asked with `MenuContainer::Player`. The
+server's answer stands: answer the same on both sides, or the client's prediction is corrected by the
+resync.
+
+The player's own inventory menu has no registered type. A part registered on the reserved id
+`horizon:player_inventory` is asked `menu_slot_pickup` for it, with `context.pos` `None` and these slots.
+`menu_slot_rules` is not asked for this id, and the creative item picker is asked neither.
+
+| Slots | `container` | `slot` |
+|---|---|---|
+| Crafting result | `Result` | 0 |
+| 2x2 crafting grid | `Grid` | 0-3 |
+| Armour, head to feet | `Player` | 39, 38, 37, 36 |
+| Main inventory | `Player` | 9-35 |
+| Hotbar | `Player` | 0-8 |
+| Offhand | `Player` | 40 |
+
 ### Who and where: the slot's context
 
 A rule that depends on more than the stack reads `event.context`, a `MenuSlotContext` the game
@@ -291,13 +327,55 @@ if let Some(window) = window {
 ```
 
 For a blockless content menu, register a `MenuPart` with `Registrar::menu_part` using the menu's id
-and return a `Screen` from `MenuPart::menu_screen`. Provide a finite coordinate pair for every
-container slot declared by the menu type, in slot order. Choose positions that make the slots
-usable on the screen. Use the screen render and input hooks for custom controls, matching
-`ScreenView::menu` to the same menu id. A block's own menu still uses its block screen, including
-any registered recipe-book layout.
+and return a `Screen` from `MenuPart::menu_screen`. Provide a `ScreenSlot { position, no_item_icon }`
+with finite coordinates for every container slot declared by the menu type, in slot order. Setting
+`no_item_icon` to a GUI sprite id (such as `minecraft:container/slot/helmet` or a mod's own sprite)
+draws that sprite at 16 × 16 whenever the slot's displayed stack is empty (after quick-craft preview
+selection), including when `own_background` is set; an unknown sprite id refuses the screen with a
+diagnostic when opening. Choose positions that make the slots usable on the screen. For custom
+controls, the same `MenuPart` can also implement:
+
+- `menu_screen_draw`: draw with `event.draw` from `event.origin`, the panel's top left in GUI
+  pixels, after its background and before its labels and items.
+- `menu_screen_click`: for a press outside the slots, read `event.at` relative to the panel
+  and `event.right`. Return `Some(button)` to consume it and send `ContainerButtonClick`
+  to the server, or `None` for normal input. The server decides what a button does.
+- `menu_screen_tooltip`: push text into `event.lines` at the same relative coordinates.
+  Empty slots can show hints; an item keeps its own tooltip.
+
+Each callback receives `event.menu` and the synced `event.data` slots, which may be empty.
+The global screen render and input hooks still see `ScreenView::menu`, matching
+`ScreenView::menu` to the same menu id. A matching block keeps its block screen hooks and
+registered recipe-book layout, even for the same menu id, and its
+`BlockEntityPart::screen_draw_v2` hook receives `event.pos: Option<[i32; 3]>` (`Some(pos)` for a
+block menu, `None` for a positionless menu) so both-sided level reads can inspect the client level
+at that position.
 
 A vanilla menu and a menu no mod backed never take this path: their slots keep the backing they had.
+
+## A player's ender chest without a block
+
+Use `player.open_ender_chest(host)` on the server to open the player's real 27 ender slots.
+A stock client shows the normal ender chest. Nothing is copied into the item and the call
+doesn't consume it. In an item hook, the window opens at the end of the player's turn, after
+the use has updated the inventory. Moving away doesn't close it. The usual menu hooks have
+no block position; there is no lid or block `ender_chest_opened` event.
+
+```rust,ignore
+fn use_item(&self, host: HostSide<'_>, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
+    let HostSide::Server(host) = host else { return Some(InteractionResult::Consume) };
+    let player = host.player(event.player)?;
+    Some(if player.open_ender_chest(host) {
+        InteractionResult::SuccessServer
+    } else {
+        InteractionResult::Fail
+    })
+}
+```
+
+A `container_opened` veto or an unavailable player returns `false` without closing the old
+menu. Use a live player in the current level, not a fake player or an outer player displaced
+by a nested turn.
 
 ## A workstation with no block
 

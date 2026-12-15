@@ -153,6 +153,11 @@ pub trait MobsBackend {
     #[access(WorldOnly)]
     fn mob_ai_paused(&self, mob: MobRef) -> Option<bool>;
     /// Side: server.
+    /// Whether a `NoAI` mob's navigation and move control run on (`set_navigation_ticks`);
+    /// false until a mod says so. None for anything but a mob.
+    #[access(WorldOnly)]
+    fn mob_navigation_ticks(&self, mob: MobRef) -> Option<bool>;
+    /// Side: server.
     /// `Mob.getRestrictCenter`: the restriction's block position, kept
     /// after `clear_restriction` and after a load (`[0, 0, 0]` for a mob
     /// that never had one, vanilla's `ZERO`). None for a stale or
@@ -447,6 +452,16 @@ pub trait MobsBackendMut {
     #[access(WorldOnly)]
     fn mob_set_ai_paused(&mut self, mob: MobRef, paused: bool) -> Result<(), MobAiPauseRefusal>;
     /// Side: server.
+    /// Lets a `NoAI` mob follow the path or move a mod gave it (`true`), as an AI mob's tick
+    /// does after its decisions: `PathNavigation.tick`, the move, look and jump controls and
+    /// the travel they drive, with gravity, fluids and pushes. Neither goals nor brains run, so
+    /// the mob goes only where a mod sent it (`move_to`, `move_to_path`). Without `NoAI` the
+    /// mob's own AI ticks its navigation as always and the switch changes nothing, and a mob
+    /// whose AI a mod paused stays paused. Horizon's own switch, transient, never saved.
+    /// False for anything but a mob.
+    #[access(WorldOnly)]
+    fn mob_set_navigation_ticks(&mut self, mob: MobRef, ticks: bool) -> bool;
+    /// Side: server.
     /// `Mob.setBaby` through the species' setter: ageable mobs use their
     /// baby start age (`-48000` for sniffers, otherwise `-24000`) or `0`,
     /// including age-boundary attribute and AI setup changes. Non-ageable
@@ -505,6 +520,13 @@ pub trait MobsBackendMut {
     /// guest target (refused for now).
     #[access(WorldOnly)]
     fn mob_attack(&mut self, mob: MobRef, target: LivingRef) -> bool;
+    /// Side: server.
+    /// `Mob.doHurtTarget(target)`: runs the mob's melee blow (including warden, creeper and iron
+    /// golem overrides) without swinging the arm, returning whether the target was hurt
+    /// (`wasHurt`), or `Err(AttackRefused)` when refused before running.
+    #[access(WorldOnly)]
+    fn mob_do_hurt_target(&mut self, mob: MobRef, target: EntityRef)
+    -> Result<bool, AttackRefused>;
     /// Side: server.
     /// `Mob.restrictTo(pos, radius)`: the home area the mob keeps to — its
     /// own stroll and wander goals pick their positions inside it, as a
