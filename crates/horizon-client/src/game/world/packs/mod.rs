@@ -670,6 +670,8 @@ impl Game<'_> {
                 // above returned with the old renderer keeping its work.
                 renderer.adopt_screenshot_work(old);
             }
+            self.dynamic_textures
+                .set_max_side(renderer.max_texture_side());
             self.renderer = Some(renderer);
             self.apply_ui_settings();
         }
