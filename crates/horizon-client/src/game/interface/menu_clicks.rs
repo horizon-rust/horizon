@@ -719,6 +719,28 @@ impl Game<'_> {
         if let Some(s) = menu.merchant.take() {
             self.merchant_sync_out(s);
         }
+        if kind == Kind::Smithing && !predicting {
+            // `prepare_smithing` for the player's own table (singleplayer, the LAN host): the menu engine holds the three
+            // inputs, so the mods read them from the menu, as they do for a LAN guest (`lan_stations`), and change its result.
+            use crate::game::api_values::{TryIntoApi, TryIntoEngine};
+            let pos = self.station.as_ref().map_or([0; 3], |s| s.pos);
+            let api = |i: usize| menu.slot(i).and_then(|s| s.try_into_api().ok());
+            let (template, base, addition) = (api(0), api(1), api(2));
+            let mut result = api(3);
+            let (player, name) = (self.own_uuid(), self.own_profile_name());
+            self.native_prepare_smithing(mod_api::__private::PrepareSmithingCall {
+                player,
+                name: &name,
+                pos,
+                template: template.as_ref(),
+                base: base.as_ref(),
+                addition: addition.as_ref(),
+                result: &mut result,
+            });
+            if let Some(replaced) = result.and_then(|r| r.try_into_engine(self.items()).ok()) {
+                menu.set_slot(&env, 3, Some(replaced));
+            }
+        }
         let after: Vec<Option<ItemStack>> = (0..total).map(|i| menu.slot(i).cloned()).collect();
         // Only a furnace has a result slot to compare: an enchanting table has two slots.
         let furnace_after = if matches!(kind, Kind::Furnace(_)) {
