@@ -572,6 +572,17 @@ impl RenderEntityBounds for Cushion {
     }
 }
 
+impl RenderEntityBounds for GeneralRow {
+    fn render_id(&self) -> u32 {
+        self.id
+    }
+
+    fn render_bounds(&self, alpha: f64) -> Aabb {
+        let at = self.previous.lerp(self.position, alpha);
+        self.render_cull_bounds(at)
+    }
+}
+
 /// Whether this projectile still lives its list's tick: an arrow's state was
 /// not removed. A thrown projectile leaves its list through the batch's own
 /// keep flags, not a field of its own.
@@ -2049,7 +2060,9 @@ impl Entity for Boat {
         let yaw = if yaw.is_finite() { yaw } else { previous[0] };
         let pitch = if pitch.is_nan() { previous[1] } else { pitch };
         self.yaw = yaw;
+        self.previous_yaw = yaw;
         self.pitch = pitch.clamp(-90.0, 90.0);
+        self.previous_pitch = self.pitch;
     }
     fn native_type(&self) -> Cow<'static, str> {
         self.entity_type().into()
@@ -2248,6 +2261,7 @@ impl Entity for ArmorStand {
         self.yaw = yaw;
         self.previous_yaw = yaw;
         self.pitch = pitch.clamp(-90.0, 90.0);
+        self.previous_pitch = self.pitch;
     }
     fn fluid_eye_y(&self) -> f64 {
         ArmorStand::fluid_eye_y(self)
