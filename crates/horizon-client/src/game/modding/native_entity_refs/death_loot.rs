@@ -234,8 +234,8 @@ impl Game<'_> {
                 .and_then(|p| p.attribute("minecraft:luck").ok())
                 .unwrap_or(0.0) as f32
         };
-        if let Some(conn) = guest.filter(|_| self.lan_acting.is_none()) {
-            return self.as_guest(conn, read_own).unwrap_or(0.0);
+        if let Some(conn) = guest {
+            return self.as_guest_here(conn, read_own).unwrap_or(0.0);
         }
         read_own(self)
     }
