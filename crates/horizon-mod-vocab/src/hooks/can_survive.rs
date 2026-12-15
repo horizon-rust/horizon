@@ -4,8 +4,9 @@
 pub trait Hooks {
     /// `can_survive` again, for the world generation of the server: while a feature places
     /// `state` at `pos`, its parts answer `survives` here, as they answer `survives` in the
-    /// live game. Answer only for your own blocks: `Some(false)` refuses the spot, `Some(true)`
-    /// allows it, and the block's own rule doesn't run. A rule that picks the ground the block
+    /// live game. Answer for your own blocks; on a vanilla block, answer only `Some(false)` (a
+    /// stricter rule) or `None`, never `Some(true)`. `Some(false)` refuses the spot, `Some(true)`
+    /// allows it, and the block's own rule doesn't run; the first part returning `Some` wins. A rule that picks the ground the block
     /// stands on answers `may_place_on_v2` instead. Server-side, on the worldgen worker threads
     /// and on the server thread, with the server's worldgen `context`: no `Host`, no writes. A
     /// panicking part is contained and the block's own rule kept. Diverges from upstream:
@@ -33,10 +34,11 @@ pub trait Hooks {
     /// false breaks the block with its drops), and wherever else vanilla asks.
     /// Asked on both sides: on authoritative servers and on remote clients during
     /// dry placement prediction, with the same read-only `&dyn LevelHost`. `state`
-    /// may not be in the world yet, so decide from `state`. Answer only for your
-    /// own blocks: `Some(false)` refuses the spot, `Some(true)` allows it, and the
-    /// block's own rule doesn't run. Asked on every shape update of such a block:
-    /// keep it short.
+    /// may not be in the world yet, so decide from `state`. Answer for your own
+    /// blocks; on a vanilla block, answer only `Some(false)` (a stricter rule) or
+    /// `None`, never `Some(true)`. `Some(false)` refuses the spot, `Some(true)`
+    /// allows it, and the block's own rule doesn't run; the first part returning
+    /// `Some` wins. Asked on every shape update of such a block: keep it short.
     #[hook(
         side = "both",
         host = "read",
