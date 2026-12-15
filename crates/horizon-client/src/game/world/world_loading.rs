@@ -329,6 +329,9 @@ impl WorldRequest {
             &level.enabled_features,
             &pack.additional_data,
         );
+        let alias = horizon_core::chunk_alias::LevelAlias::new(
+            super::chunk_alias::level_chunk_alias_for(dim.id(), level.seed),
+        );
         let (mut streaming, save, locator, generator_type) = make_streaming(
             res,
             pack,
@@ -342,12 +345,14 @@ impl WorldRequest {
             biomes.clone(),
             None,
             None,
+            &alias,
         )?;
         drop(streaming_step);
         streaming.radius = settings.render_distance;
         let mut world = Game::world_for_mods(res.facts().air, level.seed);
         world.attachments = save.load_attachments();
         world.shape = shape;
+        world.set_alias(alias);
         world.generator_type = Some(generator_type);
         world.fast_lava = horizon_world::dimension_type::DimensionFacts::of_level(
             horizon_core::LevelKey::parse(dim.id()).unwrap_or(horizon_core::LevelKey::OVERWORLD),
@@ -1160,6 +1165,8 @@ pub(super) fn make_streaming(
     biomes: Arc<Biomes>,
     runtime: Option<&super::runtime_levels::Generate>,
     same_world: Option<&SaveDir>,
+    // The level's chunk alias, asked of the hook once per level open and given to the world too.
+    alias: &horizon_core::chunk_alias::LevelAlias,
 ) -> Result<(
     Streaming,
     Arc<SaveDir>,
@@ -1326,6 +1333,7 @@ pub(super) fn make_streaming(
         if automatic_structures {
             inner.search_rings_behind();
         }
+        inner.set_alias(alias.clone());
         keep_structure_references(&inner, world_root, dim, &save);
         locator = Some(inner.clone());
         (
@@ -1407,6 +1415,7 @@ pub(super) fn make_streaming(
                 register_sea_level(inner.sea_level());
                 let inner = Arc::new(inner);
                 inner.load_structure_mobs_behind();
+                inner.set_alias(alias.clone());
                 keep_structure_references(&inner, world_root, dim, &save);
                 locator = Some(inner.clone());
                 Streaming::new(
@@ -1492,6 +1501,7 @@ pub(super) fn make_streaming(
             }));
             inner.set_old_world(old);
         }
+        inner.set_alias(alias.clone());
         keep_structure_references(&inner, world_root, dim, &save);
         locator = Some(inner.clone());
         (
@@ -1508,6 +1518,8 @@ pub(super) fn make_streaming(
             generator_type,
         )
     };
+    // The forced chunks below are kept by stored chunk.
+    streaming.set_alias(alias.clone());
     streaming.load_forced(
         save.load_forced_chunks(),
         save.load_mod_tickets(|id| mod_api::TicketController::from_id(id).map(|c| c.slot())),
