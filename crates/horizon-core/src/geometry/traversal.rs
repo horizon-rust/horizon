@@ -23,6 +23,10 @@ struct Dda {
     boundary: [f64; 3],
     step: [f64; 3],
     sign: [i32; 3],
+    /// The nudged origin's Y and the walk's Y delta, for the height slab's
+    /// entry-plane arithmetic in [`traverse_blocks_in_height`].
+    y_origin: f64,
+    y_delta: f64,
 }
 
 impl Dda {
@@ -68,6 +72,8 @@ impl Dda {
             boundary,
             step,
             sign,
+            y_origin: origin.y,
+            y_delta: delta[1],
         })
     }
     fn exhausted(&self) -> bool {
@@ -103,6 +109,19 @@ pub fn traverse_blocks<T>(
     start: Vec3,
     end: Vec3,
     max_visits: usize,
+    visitor: impl FnMut(BlockPos) -> Option<T>,
+) -> Result<Option<T>, TraversalError> {
+    traverse_blocks_in_height(start, end, max_visits, None, visitor)
+}
+
+/// As [`traverse_blocks`], but outside `height` visit only the first cell of
+/// each horizontal column. This keeps unloaded-column checks in traversal
+/// order without stepping through arbitrarily long vertical spans of air.
+pub fn traverse_blocks_in_height<T>(
+    start: Vec3,
+    end: Vec3,
+    max_visits: usize,
+    height: Option<&std::ops::Range<i32>>,
     mut visitor: impl FnMut(BlockPos) -> Option<T>,
 ) -> Result<Option<T>, TraversalError> {
     if !start.is_finite() || !end.is_finite() {
@@ -121,10 +140,54 @@ pub fn traverse_blocks<T>(
         if let Some(result) = visitor(dda.pos()) {
             return Ok(Some(result));
         }
+        // Outside the slab the next relevant Y plane is its entry face,
+        // not the next integer. X and Z still use the original DDA.
+        let mut entry = None;
+        let outside = height.filter(|h| !h.contains(&dda.position[1]));
+        if let Some(h) = outside {
+            if dda.position[1] < h.start && dda.sign[1] > 0 {
+                entry = Some(h.start);
+                dda.boundary[1] = (f64::from(h.start) - dda.y_origin) / dda.y_delta;
+            } else if dda.position[1] >= h.end && dda.sign[1] < 0 {
+                entry = Some(h.end - 1);
+                dda.boundary[1] = (f64::from(h.end) - dda.y_origin) / dda.y_delta;
+            } else {
+                dda.boundary[1] = f64::MAX;
+            }
+        }
         if dda.exhausted() {
             return Ok(None);
         }
-        dda.advance();
+        // Strict comparisons give Z priority on a three-way corner tie.
+        let axis = if dda.boundary[0] < dda.boundary[1] {
+            if dda.boundary[0] < dda.boundary[2] {
+                0
+            } else {
+                2
+            }
+        } else if dda.boundary[1] < dda.boundary[2] {
+            1
+        } else {
+            2
+        };
+        if axis == 1
+            && let Some(y) = entry
+        {
+            dda.position[1] = y;
+        } else {
+            if axis != 1 && outside.is_some() {
+                // A tie crosses Z before Y, but X after Y. On an integer
+                // plane choose the cell on the appropriate side of it.
+                let y = dda.y_origin + dda.y_delta * dda.boundary[axis];
+                dda.position[1] = if (axis == 2 && dda.sign[1] > 0) || (axis == 0 && dda.sign[1] < 0) {
+                    (y.ceil() - 1.0) as i32
+                } else {
+                    floor_i32(y)
+                };
+            }
+            dda.position[axis] = dda.position[axis].wrapping_add(dda.sign[axis]);
+        }
+        dda.boundary[axis] += dda.step[axis];
     }
 }
 
@@ -239,6 +302,33 @@ mod tests {
             assert_eq!(outside, Ok(None), "{a:?} -> {b:?}");
         }
     }
+    #[test]
+    fn empty_vertical_spans_keep_column_entries_and_resume_in_height() {
+        let mut cells = Vec::new();
+        traverse_blocks_in_height::<()>(
+            Vec3::new(0.5, 1_000_000_000.5, 0.5),
+            Vec3::new(2.5, -999_999_999.5, 0.5),
+            8,
+            Some(&(0..2)),
+            |p| {
+                cells.push([p.x, p.y, p.z]);
+                None
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            cells,
+            [
+                [0, 1_000_000_200, 0],
+                [1, 500_000_000, 0],
+                [1, 1, 0],
+                [1, 0, 0],
+                [1, -1, 0],
+                [2, -500_000_000, 0],
+            ]
+        );
+    }
+
     #[test]
     fn corner_order_and_early_exit() {
         let mut visited = Vec::new();
