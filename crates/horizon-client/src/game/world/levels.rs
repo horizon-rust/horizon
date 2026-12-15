@@ -1793,16 +1793,17 @@ impl Game<'_> {
         self.enter_level(back)
     }
 
-    /// Whether `dim`'s level holds a portal ticket (`placePortalTicket`, or
-    /// saved) or an ender pearl one (`placeEnderPearlTicket`).
+    /// Portal and ender pearl tickets keep their level ticking. A pearl's
+    /// gateway exit ticket runs down separately in `keep_gateway_destinations`,
+    /// even if the pearl itself is gone.
     pub(super) fn timed_tickets_hold(&self, dim: Dim) -> bool {
         if dim == self.dim {
-            self.tickets.keeps_dimension_active()
+            self.tickets.keeps_dimension_active() || !self.end.tickets.is_empty()
         } else {
             self.levels
                 .parked
                 .get(&dim)
-                .is_some_and(|p| p.tickets.keeps_dimension_active())
+                .is_some_and(|p| p.tickets.keeps_dimension_active() || !p.end_tickets.is_empty())
         }
     }
 
@@ -2759,6 +2760,132 @@ mod tests {
             game.tick_server(true).unwrap();
         }
         assert!(game.levels.parked[&Dim::Nether].world.chunks.is_empty());
+        save.flush().unwrap();
+        assert_eq!(
+            load_saved_chunk(&game, &save, key).unwrap().block(1, 70, 2),
+            stone
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn parked_built_ins_release_a_pregen_cancelled_in_another_level() {
+        if isolated_level_case() {
+            return;
+        }
+        use horizon_client::command::vanilla;
+        let dir = tempfile::tempdir().unwrap();
+        let mut resources = None;
+        let (mut game, _alice, _bob) =
+            commands::server_with_two_operators(dir.path(), &mut resources);
+        vanilla::set_horizon_commands(true);
+        game.ui.dispatcher = crate::game::chat::SessionDispatcher(Arc::new(
+            vanilla::session_dispatcher(&game.level.rule_registry, &game.level.enabled_features),
+        ));
+        game.enter_level(Dim::Nether).unwrap();
+        let chunk = horizon_client::chunk::Chunk::with_layout(0, 0, game.world.shape.column());
+        game.world.chunks.insert((0, 0), Arc::new(chunk));
+        assert!(game.run_command("pregen start 16 square 0 0"));
+        game.tick_pregen();
+        game.enter_level(Dim::Overworld).unwrap();
+        assert!(game.levels_to_tick().contains(&Dim::Nether));
+        assert!(game.run_command("pregen cancel"));
+        for _ in 0..10 {
+            game.tick_server(true).unwrap();
+        }
+        let parked = &game.levels.parked[&Dim::Nether];
+        assert!(parked.world.chunks.is_empty());
+        assert!(!parked.streaming.has_parked_work(&parked.world));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn parked_built_ins_expire_gateway_tickets_only_on_running_ticks() {
+        if isolated_level_case() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut resources = None;
+        let (mut game, _alice, _bob) =
+            commands::server_with_two_operators(dir.path(), &mut resources);
+        game.enter_level(Dim::End).unwrap();
+        let key = (0, 0);
+        game.end.tickets.push((key, 2));
+        game.keep_gateway_destinations();
+        game.enter_level(Dim::Overworld).unwrap();
+        game.tick_server(true).unwrap();
+        assert_eq!(game.levels.parked[&Dim::End].end_tickets, [(key, 1)]);
+        assert_eq!(game.levels.parked[&Dim::End].end_areas, [key]);
+        game.tick_server(false).unwrap();
+        let parked = &game.levels.parked[&Dim::End];
+        assert!(parked.end_tickets.is_empty());
+        assert!(parked.end_areas.is_empty());
+        assert!(!game.levels_to_tick().contains(&Dim::End));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn parked_built_ins_keep_dirty_chunks_when_the_save_is_refused() {
+        if isolated_level_case() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut resources = None;
+        let (mut game, _alice, _bob) =
+            commands::server_with_two_operators(dir.path(), &mut resources);
+        game.enter_level(Dim::Nether).unwrap();
+        let key = (0, 0);
+        for x in 0..=1 {
+            let chunk = horizon_client::chunk::Chunk::with_layout(x, 0, game.world.shape.column());
+            game.world.chunks.insert((x, 0), Arc::new(chunk));
+        }
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        game.world.set(1, 70, 2, stone).unwrap();
+        let save = game.save.clone();
+        let _ = save
+            .tables
+            .get_or_init(|| Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets)));
+
+        // Fill the pack portion in one pass, then exhaust the last placeholder.
+        let full = {
+            let names: Vec<_> = (0..u16::MAX).map(|i| format!("test:b{i}")).collect();
+            game.res.biomes().with_packs(
+                names
+                    .iter()
+                    .map(|name| (name.as_str(), &serde_json::Value::Null)),
+            )
+        };
+        full.saved_id("gone:last");
+        full.saved_id("gone:overflow");
+        assert!(full.ensure_saveable().is_err());
+        let valid = game.world_biomes.replace(Arc::new(full));
+        assert!(game.save_level(false).is_err());
+        assert!(game.world.modified.contains(&key));
+
+        game.enter_level(Dim::Overworld).unwrap();
+        for _ in 0..10 {
+            game.tick_server(true).unwrap();
+        }
+        let parked = &game.levels.parked[&Dim::Nether];
+        assert_eq!(parked.world.block(1, 70, 2), stone);
+        assert!(parked.world.modified.contains(&key));
+        assert!(!parked.world.chunks.contains_key(&(1, 0)), "clean column");
+        assert!(save.raw_chunk(0, 0).is_none());
+
+        // The table itself is permanently exhausted. Supply the original
+        // healthy table to exercise the retry, this time in the active pass.
+        game.world_biomes = valid;
+        game.enter_level(Dim::Nether).unwrap();
+        for _ in 0..10 {
+            game.update_world();
+        }
+        assert!(!game.world.chunks.contains_key(&key));
+        assert!(!game.world.modified.contains(&key));
         save.flush().unwrap();
         assert_eq!(
             load_saved_chunk(&game, &save, key).unwrap().block(1, 70, 2),

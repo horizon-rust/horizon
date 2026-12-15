@@ -1,7 +1,7 @@
 //! The frame's world update (`update_world`), in phases with one owner each, in this order:
 //! network polling and the renderer's dropped sections, far terrain's source
 //! (`prepare_lod`), the integrated handoff's edits to far terrain, the chunk
-//! lifecycle (`advance_chunk_streaming`: plan, commit, loads and unloads),
+//! lifecycle (`advance_chunk_streaming`: plan, save departing chunks, commit),
 //! the loaded chunks' fixups, the viewed levels' meshing, unload persistence
 //! (`persist_unloaded_chunks`, then `unload_chunk_contents`), far terrain's
 //! summaries of what changed, and presentation (`present_chunks`: uploads,
@@ -266,7 +266,7 @@ impl Game<'_> {
     /// the plan so its mod snapshot runs before its save job starts, and the
     /// proto saves are snapshotted between the commit's two halves for the
     /// same reason. Returns the finished meshes and the columns this commit
-    /// unloaded; persisting those is `persist_unloaded_chunks`' work.
+    /// unloaded after their save.
     fn advance_chunk_streaming(&mut self) -> (Uploads, Vec<Arc<horizon_client::chunk::Chunk>>) {
         self.observe_light_edits();
         self.ask_edited_light_emission();
@@ -308,7 +308,7 @@ impl Game<'_> {
     fn commit_chunk_streaming(&mut self) -> (Uploads, Vec<Arc<horizon_client::chunk::Chunk>>) {
         let timing = Instant::now();
         self.install_poi_claim_snapshot();
-        let plan = horizon_client::spans::time("streaming_plan", || {
+        let mut plan = horizon_client::spans::time("streaming_plan", || {
             let mut step = self.streaming.begin_plan_update(&mut self.world);
             loop {
                 match step {
@@ -321,6 +321,10 @@ impl Game<'_> {
                 }
             }
         });
+        self.sync_dirty_tick_chunks();
+        if !plan.planned_unloads().is_empty() {
+            self.save_departing_chunks(&mut plan);
+        }
         let (commit, protos) = self.streaming.prepare_commit(&mut self.world, plan);
         self.native_proto_snapshots(&protos);
         self.streaming.submit_protos(protos);
@@ -360,24 +364,20 @@ impl Game<'_> {
                 .mesh_frame(|| streaming.viewed_mesh_source(), std::time::Instant::now());
         }
     }
-    /// Persist the columns this commit unloaded, in vanilla's order: their
-    /// entities gathered into the chunks, the chunks saved (flushed when a
-    /// provenance census is watching), fresh chunks' spawns, a jukebox
-    /// telling the players around it that its song stops, then the mods'
-    /// loaded/unloaded hooks. The chunks' contents drop afterwards
-    /// (`unload_chunk_contents`): vanilla saves the chunk before its unload
-    /// hook and drops its block entities afterwards. On a remote client the
-    /// dirty set is empty and nothing is saved; the hooks still run.
-    fn persist_unloaded_chunks(&mut self, unloaded: &[Arc<horizon_client::chunk::Chunk>]) {
-        self.sync_dirty_tick_chunks_with(unloaded);
-        let census = self.collect_chunk_provenance(unloaded.iter().map(|c| (c.x, c.z)));
-        let dirty: Vec<_> = unloaded
-            .iter()
-            .filter(|c| self.world.modified.remove(&(c.x, c.z)))
-            .cloned()
-            .collect();
+    /// Save before the streamer retires any state. Only accepted writes
+    /// (durable writes when a provenance census is watching) may unload.
+    fn save_departing_chunks(&mut self, plan: &mut horizon_client::streaming::StreamingUpdate) {
+        use horizon_core::provenance::{Pass, Place};
+        let keys = plan.planned_unloads();
+        let mut census = self.collect_chunk_provenance(keys.iter().copied());
         let timing = Instant::now();
-        let modified = horizon_client::spans::time("with_entities", || self.with_entities(&dirty));
+        let modified = horizon_client::spans::time("with_entities", || {
+            self.with_entities(
+                keys.iter()
+                    .filter(|key| self.world.modified.contains(*key))
+                    .filter_map(|key| self.world.chunks.get(key)),
+            )
+        });
         self.regions
             .prof
             .add(super::region_profile::Step::StreamEntities, timing);
@@ -395,22 +395,34 @@ impl Game<'_> {
                 Ok(())
             })
         };
-        if let Err(e) = &saved {
-            log::warn!("Horizon: failed to save unloaded chunks: {e}");
-        }
-        if let Some(census) = census {
-            use horizon_core::provenance::{Pass, Place};
-            if saved.is_ok() {
-                let saved_chunks: std::collections::HashSet<_> =
-                    modified.iter().map(|chunk| (chunk.x, chunk.z)).collect();
-                for entry in &census {
-                    if matches!(entry.0, Place::Chunk { cx, cz, .. } if saved_chunks.contains(&(cx, cz)))
-                    {
-                        self.publish_provenance_census(Pass::Save, std::slice::from_ref(entry));
-                    }
+        if let Err(e) = saved {
+            log::warn!("Horizon: keeping dirty chunks after a failed unload save: {e}");
+            plan.defer_dirty_unloads(&self.world);
+            if let Some(census) = &mut census {
+                census.retain(|(place, _)| {
+                    !matches!(*place, Place::Chunk { cx, cz, .. } if self.world.modified.contains(&(cx, cz)))
+                });
+            }
+        } else if let Some(census) = &census {
+            for entry in census {
+                if matches!(entry.0, Place::Chunk { cx, cz, .. } if self.world.modified.contains(&(cx, cz)))
+                {
+                    self.publish_provenance_census(Pass::Save, std::slice::from_ref(entry));
                 }
             }
+        }
+        if let Some(census) = census {
             self.publish_provenance_census(Pass::Unload, &census);
+        }
+    }
+    /// Complete persistence only for the columns the commit actually removed.
+    /// Vanilla saves before the unload hook and drops block entities afterwards.
+    /// A remote client has no dirty marks but still runs the hooks.
+    fn persist_unloaded_chunks(&mut self, unloaded: &[Arc<horizon_client::chunk::Chunk>]) {
+        if !self.world.modified.is_empty() {
+            for chunk in unloaded {
+                self.world.modified.remove(&(chunk.x, chunk.z));
+            }
         }
         horizon_client::spans::time("spawn_fresh_chunks", || self.spawn_fresh_chunks());
         self.ask_loaded_light_emission();

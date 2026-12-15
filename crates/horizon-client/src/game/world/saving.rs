@@ -183,10 +183,7 @@ impl Game<'_> {
                 provenance_pot(&mut view, &mut self.world, world_items!(self), at);
             }
             if view.changed_ids() {
-                // Queued directly, not through `World::mark_dirty`: an unload
-                // census runs after streaming removed the column, and the IDs
-                // it assigned must still select the chunk for its unload save
-                // before its block entities drop.
+                // The IDs assigned by this census belong in the same save.
                 self.world.modified.insert((cx, cz));
             }
             self_ids.extend(view.finish());
@@ -690,14 +687,15 @@ impl Game<'_> {
         if !region {
             self.save.save_attachments(&self.world.attachments)?;
         }
-        for key in &keys {
-            self.world.modified.remove(key);
-        }
         let chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
         self.native_full_chunk_snapshots(&chunks);
         self.install_poi_claim_snapshot();
         self.save
             .save_later(&chunks, self.pack.assets.registry, world_biomes!(self))?;
+        // A refused submission must leave the next sweep or save able to retry.
+        for key in &keys {
+            self.world.modified.remove(key);
+        }
         // Prepare entities while the chunk writer runs, then use one barrier.
         if !drain {
             self.world.modified.autosaved(&keys, Instant::now());

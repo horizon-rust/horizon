@@ -859,6 +859,19 @@ pub struct StreamingUpdate {
     paused: bool,
 }
 
+impl StreamingUpdate {
+    /// Live columns this sweep will remove at commit. Save them while the
+    /// world still owns their chunk state, light and capability generations.
+    pub fn planned_unloads(&self) -> &[(i32, i32)] {
+        &self.far
+    }
+
+    /// A refused save postpones just the dirty columns until another sweep.
+    pub fn defer_dirty_unloads(&mut self, world: &World) {
+        self.far.retain(|key| !world.modified.contains(key));
+    }
+}
+
 /// Result of processing generation results, pausing before a late full save.
 pub enum PlanStep {
     Ready(StreamingUpdate),
