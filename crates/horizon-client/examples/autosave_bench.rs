@@ -71,7 +71,7 @@ fn fixture_chunk(x: i32, z: i32, generation: u32) -> Chunk {
         let mut blocks = [1u32; 4096];
         for (i, block) in blocks.iter_mut().enumerate() {
             let (lx, ly, lz) = (i & 15, base_y + (i >> 8) as i32, (i >> 4 & 15) as i32);
-            let (wx, wz) = (x * 16 + lx as i32, z * 16 + lz as i32);
+            let (wx, wz) = (x * 16 + lx as i32, z * 16 + lz);
             let surface = 8 + (cell_hash(wx, 0, wz, 7) % 24) as i32;
             *block = match ly {
                 _ if ly < surface - 3 => 1 + cell_hash(wx, ly, wz, 1) % 2,
@@ -228,7 +228,7 @@ fn fnv(h: &mut u64, value: u64) {
 fn hash_chunks(chunks: &[Chunk]) -> u64 {
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for chunk in chunks {
-        fnv(&mut h, chunk.x as i32 as u32 as u64);
+        fnv(&mut h, chunk.x as u32 as u64);
         fnv(&mut h, (chunk.z as u32 as u64) << 32);
         for section in &chunk.sections {
             for i in 0..4096 {
