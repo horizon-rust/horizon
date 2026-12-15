@@ -262,7 +262,18 @@ impl Game<'_> {
                 .find(|p| p.id == id)
                 .map_or_else(String::new, |p| p.entity_type().into()),
             Target::Stand(_) => "minecraft:armor_stand".into(),
-            Target::General(_) => String::new(),
+            // The declared type's key, so the mod hooks hear `mymod:cart`.
+            Target::General(id) => self
+                .resident_entities
+                .general
+                .rows
+                .iter()
+                .find(|row| row.id == id)
+                .map_or_else(String::new, |row| {
+                    crate::game::general::general_type_catalog()
+                        .key(row.type_slot)
+                        .to_owned()
+                }),
             Target::Frame(id) => {
                 if self.item_frames.iter().any(|f| f.id == id && f.glow) {
                     "minecraft:glow_item_frame".into()

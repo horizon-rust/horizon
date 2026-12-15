@@ -63,6 +63,24 @@ impl EntityPick {
     }
 }
 
+/// The nearest pickable row's `(id, distance, position)` along the ray `(eye, dir)` within
+/// `reach`, skipping the row `riding` names.
+pub(in crate::game) fn general_pick(
+    rows: &[crate::game::general::GeneralRow],
+    riding: Option<u32>,
+    eye: [f64; 3],
+    dir: [f64; 3],
+    reach: f64,
+) -> Option<(i32, f64, [f64; 3])> {
+    rows.iter()
+        .filter(|row| Some(row.id) != riding && row.pickable())
+        .filter_map(|row| {
+            let p = row.position;
+            ray_box(eye, dir, reach, row.pick_bounds()).map(|d| (row.id as i32, d, [p.x, p.y, p.z]))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 impl Game<'_> {
     /// `MultiPlayerGameMode.interact` on `pick`: the click goes to the server whatever
     /// comes of it, carrying the hand and where the view met the entity.
@@ -183,6 +201,20 @@ impl Game<'_> {
         best.filter(|b| self.before_block(b.distance))
     }
 
+    /// The nearest pickable general entity the view meets: a mod's type that opted in with
+    /// `Registrar::set_general_entity_pickable`, by its row's box. The vehicle the player rides
+    /// is skipped, as `ProjectileUtil.getEntityHitResult` skips the root vehicle.
+    pub(super) fn general_hit(&self) -> Option<(i32, f64, [f64; 3])> {
+        let (eye, dir) = self.aim()?;
+        general_pick(
+            &self.resident_entities.general.rows,
+            self.riding,
+            eye,
+            dir,
+            self.entity_reach,
+        )
+    }
+
     /// BlockAttachedEntity.isPickable: the nearest fence knot's box the view meets, with its id,
     /// distance and position. Its box is wider than the post inside it, so the crosshair meets it
     /// first and LeashFenceKnotEntity.interact takes the click. The fence block behind only ties
@@ -274,6 +306,8 @@ impl Game<'_> {
         if !attacking && let Some((id, d, p)) = self.remote_knot_hit() {
             hits.push((id, d, p));
         }
+        // A mod's general entity whose type opted into picking, for uses and attacks.
+        hits.extend(self.general_hit());
         if attacking {
             // EndCrystal.isPickable: its 2 x 2 box, with the server's entity
             // id, not special_targets' local projectile target id.

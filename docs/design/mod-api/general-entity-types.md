@@ -16,6 +16,14 @@ mod's namespace. Registration is only available during the registration phase,
 requires a both-side package, and refuses duplicates and unavailable required
 mods with `GeneralEntityRegistrationError` while recording a refusal.
 
+A type is not aimed at by default. `set_general_entity_pickable(path, true)`, called after the
+declaration, makes the crosshair pick its rows by their box (`Entity.isPickable`): a right click
+reaches `entity_interact` and `entity_interact_specific` with the type id as the kind, a left
+click reaches the cancelable `attack_entity` hook (the engine applies no damage to a general
+row, so the hook is the whole blow), and `crosshair_target` answers `CrosshairTarget::Entity`.
+The server only takes a click packet for a pickable type. A call for an undeclared path refuses
+with `NotDeclared`.
+
 Dimensions must be finite. Tracking distance and interval use signed `i32`
 values directly, matching the vanilla builder; `i32::MAX` means no update
 interval. There is no 64-block, 32-chunk or 1200-tick ceiling.

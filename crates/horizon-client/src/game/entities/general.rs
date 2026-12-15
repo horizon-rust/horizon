@@ -538,6 +538,11 @@ impl GeneralTypeCatalog {
         (entry.width, entry.height)
     }
 
+    /// Whether the crosshair picks rows of the type (`Registrar::set_general_entity_pickable`).
+    pub fn pickable(&self, slot: usize) -> bool {
+        self.entries[slot].pickable
+    }
+
     /// The type's declared spawn category (`EntityType.getCategory`), which
     /// the natural spawning caps and `entity_classification` count it under.
     pub fn category(&self, slot: usize) -> mod_api::GeneralEntityCategory {
@@ -655,6 +660,24 @@ impl GeneralRow {
     pub fn effective_dimensions(&self) -> (f64, f64) {
         self.dimensions_override
             .unwrap_or_else(|| general_type_catalog().dimensions(self.type_slot))
+    }
+
+    /// Whether the crosshair picks this row: its type opted in with
+    /// `set_general_entity_pickable`. Labels, markers and every other type stay unpickable.
+    pub fn pickable(&self) -> bool {
+        general_type_catalog().pickable(self.type_slot)
+    }
+
+    /// The row's hit box (`Entity.getBoundingBox`): its effective width and height around its
+    /// position. A pick uses this, not the render culling box.
+    pub fn pick_bounds(&self) -> Aabb {
+        let (width, height) = self.effective_dimensions();
+        let half = width / 2.0;
+        let p = self.position;
+        Aabb::new(
+            Vec3::new(p.x - half, p.y, p.z - half),
+            Vec3::new(p.x + half, p.y + height, p.z + half),
+        )
     }
 
     /// World-space render culling box at interpolated position `at`, widened by any per-instance override.
@@ -1334,6 +1357,10 @@ mod tick_tests;
 mod spawn_tests;
 
 #[cfg(test)]
+#[path = "general/pick_tests.rs"]
+mod pick_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1536,6 +1563,7 @@ mod tests {
             update_interval: 3,
             payload_version: 1,
             required_features: Vec::new(),
+            pickable: false,
         }
     }
 
@@ -1902,6 +1930,7 @@ mod tests {
             payload_bytes: Vec::new(),
             mount: None,
             attachment_lifetime: Default::default(),
+            base: Default::default(),
         };
         assert_eq!(row.effective_dimensions(), (2.0, 3.0));
         let box_from_dims = row.bounds();

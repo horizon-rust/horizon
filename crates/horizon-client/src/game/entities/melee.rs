@@ -216,6 +216,9 @@ impl Game<'_> {
         if self.attack_redirectable() {
             return true;
         }
+        if self.attack_general() {
+            return true;
+        }
         if self.attack_frame()
             || self.attack_armor_stand()
             || self.attack_cushion()
@@ -238,7 +241,29 @@ impl Game<'_> {
     }
 }
 
-impl Game<'_> {}
+impl Game<'_> {
+    /// A swing at a pickable general entity (`Registrar::set_general_entity_pickable`) nearer than
+    /// any block or mob: the `attack_entity` hook is the whole blow (no vanilla damage applies
+    /// to a general row), then the arm swings. False when the crosshair meets none.
+    pub(super) fn attack_general(&mut self) -> bool {
+        let Some((id, d, at)) = self.general_hit() else {
+            return false;
+        };
+        if !self.before_block(d)
+            || self.mob_hit().is_some_and(|m| m.1 < d)
+            || !self.held_range_allows(d)
+        {
+            return false;
+        }
+        let kind = self.target_type(super::commands::Target::General(id as u32));
+        let mut canceled = false;
+        let dimension = self.dim.id();
+        self.native_attack_entity(dimension, id, &kind, at, &mut canceled);
+        self.attack_ticks = 0;
+        self.swing_arm();
+        true
+    }
+}
 
 impl Game<'_> {
     /// `Player.attack` on a mob: the damage, knockback, sweep, particles and

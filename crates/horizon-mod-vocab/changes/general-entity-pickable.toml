@@ -1,0 +1,8 @@
+ids = [
+    "type:GeneralEntityTypeDeclaration",
+    "type:GeneralEntityRegistrationError",
+    "type:GeneralEntityRegistrationError.NotDeclared",
+    "method:GeneralTypesRegistrar::set_general_entity_pickable",
+]
+why = "A general entity type could not be aimed at: the crosshair only picked the engine's own objects, mobs and projectiles, so a mod's general entity (a cart, a seat) never reached `entity_interact`, `attack_entity` or `crosshair_target`. `Registrar::set_general_entity_pickable` opts a declared type in; GeneralEntityTypeDeclaration gains a `pickable` field (false by default) and GeneralEntityRegistrationError a `NotDeclared` variant, so their wire layout changes, and with it that of Registrar, which carries the new method."
+migrate = "Nothing changes for existing declarations: types stay unpickable until the mod calls `registrar.set_general_entity_pickable(path, true)` after `declare_general_entity`. Rebuild wasm mods against this SDK for the changed wire layout."

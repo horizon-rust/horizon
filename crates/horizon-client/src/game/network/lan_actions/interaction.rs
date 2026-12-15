@@ -1313,6 +1313,14 @@ impl Game<'_> {
                 return Ok(false);
             }
         }
+        // A general entity takes no vanilla damage: the `attack_entity` hook above was the
+        // whole blow, whatever it answered.
+        if self
+            .level_entity(id)
+            .is_some_and(|t| matches!(t, crate::game::commands::Target::General(_)))
+        {
+            return Ok(false);
+        }
         // `Interaction.skipAttackInteraction` keeps the blow on itself, and
         // `Player.attack` for it is not ported: re-picking the crosshair here
         // must not find a mob behind the interaction's box (#19010).

@@ -91,6 +91,10 @@ pub struct GeneralEntityTypeDeclaration {
     /// The ids of loaded mods this type requires, every one of which must be
     /// present for the declaration to stand.
     pub required_features: Vec<String>,
+    /// Whether the crosshair can pick instances of the type
+    /// ([`GeneralTypesRegistrar::set_general_entity_pickable`]). `false` by default: a
+    /// label or a marker box is never picked unless its mod opts in.
+    pub pickable: bool,
 }
 
 /// A placeholder to build a declaration from: empty ids, a miscellaneous type that saves, vanilla's
@@ -109,6 +113,7 @@ impl Default for GeneralEntityTypeDeclaration {
             update_interval: 3,
             payload_version: 1,
             required_features: Vec::new(),
+            pickable: false,
         }
     }
 }
@@ -135,6 +140,9 @@ pub enum GeneralEntityRegistrationError {
     NotFinite,
     /// A required feature names no loaded mod.
     UnknownDependency,
+    /// The type was not declared by this registrar (`set_general_entity_pickable`
+    /// names a type that has no earlier `declare_general_entity`).
+    NotDeclared,
 }
 
 /// The general entity types mods declared.
@@ -169,5 +177,25 @@ pub trait GeneralTypesRegistrar {
         update_interval: i32,
         payload_version: u16,
         required_features: &[&str],
+    ) -> Result<(), GeneralEntityRegistrationError>;
+
+    /// Let the crosshair pick instances of a general entity type this mod declared earlier
+    /// with [`declare_general_entity`](Self::declare_general_entity) (vanilla's
+    /// `Entity.isPickable`; `false` for every type until this is called with `true`).
+    ///
+    /// A pickable type's box (the row's width and height, centered on its position) is the
+    /// crosshair's `EntityHitResult`: a right click sends the `entity_interact` and
+    /// `entity_interact_specific` hooks, a left click the cancelable `attack_entity` hook
+    /// (the hook is the whole attack: the engine applies no damage to a general entity), and
+    /// `crosshair_target` answers `CrosshairTarget::Entity` for it. Blocks in front of the
+    /// box hide it, as for any entity. An unpickable type is never aimed at.
+    ///
+    /// Call it from `register`, after the declaration. A path the mod has not declared, a
+    /// malformed path, or a call after the registry froze refuses, naming the mod, without
+    /// panicking.
+    fn set_general_entity_pickable(
+        &mut self,
+        path: &str,
+        pickable: bool,
     ) -> Result<(), GeneralEntityRegistrationError>;
 }

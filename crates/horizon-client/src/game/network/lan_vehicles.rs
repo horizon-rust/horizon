@@ -192,6 +192,18 @@ impl Game<'_> {
             let (lo, hi) = f.bounds();
             return Some((lo, hi, centre(f.pos)));
         }
+        // A mod's general entity of a pickable type: the server only takes a click on
+        // a type that opted in, as the client only aims at one.
+        if let Some(row) = self
+            .resident_entities
+            .general
+            .rows
+            .iter()
+            .find(|row| row.id == id && row.pickable())
+        {
+            let (lo, hi) = corners(row.pick_bounds());
+            return Some((lo, hi, at(row.position)));
+        }
         let p = self.paintings.iter().find(|p| p.id == id)?;
         let (lo, hi) = p.bounds();
         Some((lo, hi, centre(p.pos)))

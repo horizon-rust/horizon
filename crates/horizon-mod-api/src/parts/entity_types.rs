@@ -79,6 +79,7 @@ impl GeneralTypesRegistrar for PartRegistrar {
                     update_interval,
                     payload_version,
                     required_features: required_features.iter().map(|&f| f.to_owned()).collect(),
+                    pickable: false,
                 });
             Ok(())
         })();
@@ -89,6 +90,45 @@ impl GeneralTypesRegistrar for PartRegistrar {
             ));
         }
         result
+    }
+
+    fn set_general_entity_pickable(
+        &mut self,
+        path: &str,
+        pickable: bool,
+    ) -> Result<(), GeneralEntityRegistrationError> {
+        use GeneralEntityRegistrationError as Error;
+        if crate::__private::current_phase() != crate::__private::ModPhase::Registration {
+            self.refused.push(format!(
+                "mod {} changes a general entity type after the registry froze",
+                self.mod_id
+            ));
+            return Err(Error::Frozen);
+        }
+        let id = match self.owned_declaration_id(path) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return Err(Error::InvalidId);
+            }
+        };
+        let mod_id = self.mod_id;
+        match self
+            .general_entity_types
+            .iter_mut()
+            .find(|declared| declared.id == id && declared.mod_id == mod_id)
+        {
+            Some(declared) => {
+                declared.pickable = pickable;
+                Ok(())
+            }
+            None => {
+                self.refused.push(format!(
+                    "mod {mod_id} makes general entity type {id:?} pickable before declaring it"
+                ));
+                Err(Error::NotDeclared)
+            }
+        }
     }
 }
 
@@ -235,6 +275,51 @@ mod tests {
         );
         assert!(registrar.general_entity_types.is_empty());
         assert_eq!(registrar.refused.len(), 1);
+    }
+
+    /// A general type is unpickable until its mod opts in, after declaring it.
+    #[test]
+    fn general_entity_pickable_is_opt_in_and_needs_a_declaration() {
+        crate::__private::initialize().unwrap();
+        let (_phase, mut registrar) = registrar();
+        declare(&mut registrar, "cart", 1.0, 1.0, 8, 3, &[]).unwrap();
+        declare(&mut registrar, "label", 1.0, 1.0, 8, 3, &[]).unwrap();
+        assert!(registrar.general_entity_types.iter().all(|t| !t.pickable));
+        registrar.set_general_entity_pickable("cart", true).unwrap();
+        let pickable: Vec<_> = registrar
+            .general_entity_types
+            .iter()
+            .map(|t| (t.id.as_str(), t.pickable))
+            .collect();
+        assert_eq!(pickable, [("mymod:cart", true), ("mymod:label", false)]);
+        registrar
+            .set_general_entity_pickable("cart", false)
+            .unwrap();
+        assert!(!registrar.general_entity_types[0].pickable);
+        assert_eq!(
+            registrar.set_general_entity_pickable("ghost", true),
+            Err(Error::NotDeclared)
+        );
+        assert_eq!(
+            registrar.set_general_entity_pickable("foreign:cart", true),
+            Err(Error::InvalidId)
+        );
+        assert_eq!(registrar.refused.len(), 2);
+    }
+
+    /// The registry freezes with the phase: no type becomes pickable afterwards.
+    #[test]
+    fn general_entity_pickable_refuses_after_the_registry_froze() {
+        crate::__private::initialize().unwrap();
+        let (phase, mut registrar) = registrar();
+        declare(&mut registrar, "cart", 1.0, 1.0, 8, 3, &[]).unwrap();
+        drop(phase);
+        let _world = PhaseOwner::scope(ModPhase::World);
+        assert_eq!(
+            registrar.set_general_entity_pickable("cart", true),
+            Err(Error::Frozen)
+        );
+        assert!(!registrar.general_entity_types[0].pickable);
     }
 
     /// A declaration from a mod the test inventory does not list stands: the
