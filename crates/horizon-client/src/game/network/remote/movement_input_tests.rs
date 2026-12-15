@@ -387,6 +387,7 @@ fn piston_after_travel_reports_the_resolved_move_once() {
                 _ => extend(64, Direction::East, slime, 0.0),
             }
             game.sync_moving_pistons();
+            let age = game.player_model.as_ref().map(|m| m.age);
             game.tick_remote().unwrap();
 
             let mut moves = Vec::new();
@@ -407,6 +408,18 @@ fn piston_after_travel_reports_the_resolved_move_once() {
             assert_eq!(moves, [([expected_x, 64.0, start.z], flags)], "lane {z}");
             assert_eq!(player.position.components(), moves[0].0);
             assert_eq!(player.velocity.x, vx, "slime launch in lane {z}");
+            // EntityRenderer interpolates from the tick origin to the pushed body.
+            // LivingEntity has already animated: a push is not a walking step.
+            let model = game.player_model.as_ref().unwrap();
+            assert_eq!(model.previous, start, "render origin in lane {z}");
+            assert_eq!(
+                model.position, player.position,
+                "render endpoint in lane {z}"
+            );
+            assert_eq!(model.limb_position, 0.0, "walk cycle in lane {z}");
+            if let Some(age) = age {
+                assert_eq!(model.age, age + 1, "one animation tick in lane {z}");
+            }
             trace.push((moves[0].0, moves[0].1, player.velocity.x));
         }
         if let Some(path) = std::env::var_os("HORIZON_PLAYER_PISTON_TRACE") {

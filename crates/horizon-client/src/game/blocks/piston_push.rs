@@ -248,10 +248,16 @@ impl Game<'_> {
             block_registries: None,
         }
         .piston_push(movement)?;
-        self.avatar.add_walked(
-            (player.position.x - before.x) as f32,
-            (player.position.z - before.z) as f32,
-        );
+        let moved = before.vector_to(player.position);
+        self.avatar.add_walked(moved.x as f32, moved.z as f32);
+        // EntityRenderer.extractRenderState interpolates to the live position.
+        // Shift only the endpoint, keeping the crouch offset and the walk cycle
+        // already computed by LivingEntity.tick. Replay owns its own model.
+        if !self.replay.playing()
+            && let Some(model) = &mut self.player_model
+        {
+            model.position = model.position.add_vector(moved);
+        }
         Ok(())
     }
 
