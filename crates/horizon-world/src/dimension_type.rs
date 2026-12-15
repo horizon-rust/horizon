@@ -815,16 +815,18 @@ mod level_type_tests {
         )
         .unwrap();
         assert!(inherited.hide_sun && !inherited.hide_moon && inherited.hide_sunrise);
-        assert!(DimensionFacts::patched(
-            DimensionFacts::overworld(),
-            "test:bad_sky",
-            &serde_json::json!({
-                "min_y": 0,
-                "height": 64,
-                "horizon": {"sky": {"hide_sun": "yes"}}
-            }),
-        )
-        .is_err());
+        assert!(
+            DimensionFacts::patched(
+                DimensionFacts::overworld(),
+                "test:bad_sky",
+                &serde_json::json!({
+                    "min_y": 0,
+                    "height": 64,
+                    "horizon": {"sky": {"hide_sun": "yes"}}
+                }),
+            )
+            .is_err()
+        );
     }
 
     /// A type that names `timelines` takes them and its clock; one that does not keeps the base's.
