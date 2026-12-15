@@ -52,6 +52,8 @@ mod general_handle_tests {
             age: 0,
             payload_version: 1,
             payload_bytes: Vec::new(),
+            custom_name: None,
+            custom_name_visible: false,
             mount: None,
             attachment_lifetime: Default::default(),
             base: Default::default(),
