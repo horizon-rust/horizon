@@ -828,8 +828,17 @@ impl Arena {
     /// first vacant index, as `alloc`'s new pages do, so shrinking a page again and
     /// again keeps its index low: past `visbuffer::MAX_PAGES` the renderer turns the
     /// visibility buffer off (#24131). False, and nothing changes, when video memory
-    /// has no room for it: in system memory it would slow every frame that draws it.
+    /// has no room for it (in system memory it would slow every frame that draws it),
+    /// or while a pack reads quad sources, for its sources: `copy` would move the
+    /// ranges without them, and the shrink waits instead.
     pub fn open_page(&mut self, device: &wgpu::Device, capacity: u64) -> bool {
+        let sources = match self.sources_enabled {
+            true => match Self::source_buffer(device, capacity) {
+                Some(sources) => Some(sources),
+                None => return false,
+            },
+            false => None,
+        };
         let Some(looks) = self.look_buffer(device, capacity) else {
             return false;
         };
@@ -2068,6 +2077,26 @@ mod tests {
             assert!(live < 2, "the index stays low: {live}");
             assert!(arena.pages.len() <= 2);
         }
+    }
+
+    /// While a pack reads quad sources, a shrink's new page without them is refused,
+    /// and nothing changes: moving ranges into it would lose their sources (#24131).
+    #[test]
+    fn a_page_opened_without_its_sources_is_refused() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, _)) = device() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let mut arena = Arena::new(&device, 4, GRAIN, false);
+        arena.sources_enabled = true;
+        assert!(arena.open_page(&device, GRAIN));
+        assert!(arena.sources(0).is_some());
+        // Sources past the device's largest storage binding cannot be made.
+        let past =
+            (device.limits().max_storage_buffer_binding_size / 8 + 1).next_multiple_of(GRAIN);
+        assert!(!arena.open_page(&device, past));
+        assert_eq!(arena.pages.len(), 1);
     }
 
     #[test]
