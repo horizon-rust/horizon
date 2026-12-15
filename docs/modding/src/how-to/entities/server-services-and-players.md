@@ -229,6 +229,26 @@ the viewer leaves; a rejoin starts with nothing hidden. A hidden player stays in
 Tab list (`hide` lists them out too), and chat is not filtered. The calls return whether
 anything changed, and refuse with `EntityVisibilityRefusal`: `Client`, `Stale`, `NoConnection` for a
 fake viewer and `StaleEntity` for an entity handle that names nothing or the viewer's own player.
+To show every client an entity as another type, call `entity.set_disguise(host, Some(kind))` (`None`
+shows it as itself again). The spawn packet names `kind` and the entity's data is cut to the entries
+every type shares (flags, custom name, pose and the like); the real type's own entries, attributes and
+equipment are not sent. The server's entity is untouched: its type, hitbox, AI and every `entity.*` read stay
+the real ones. Clients that track it are sent it again at once, so mods hear its tracking stop and start.
+The disguise is kept by the entity's UUID until a mod clears it, so a mod that removes the entity clears it
+first. It refuses with `EntityDisguiseRefusal`: `Client`, `StaleEntity` and `Unsupported` for
+`minecraft:player` and a type of a mod.
+
+Four calls change what one player's client shows and nothing on the server; each refuses with
+`ViewerPresentationRefusal` (`Client`, `Stale`, `NoConnection`, then its own):
+`player.set_camera_entity(host, Some(entity))` points the view at an entity the client tracks (`None`
+gives it back to the player; `StaleEntity`); `player.set_profile_name(host, Some(name))` sets the name
+the other clients' player list gives the player, 1 to 16 printable ASCII characters (`InvalidName`), which
+shows once the player is sent again with `player.refresh(host)`, while chat, commands and scoreboards keep the real
+name; `player.set_display_score_text(host, slot, target, score, Some(text))` shows `text` instead of the
+number of `target`'s score in the objective shown in `slot` (`list`, `sidebar`, `below_name`; `NoObjective`,
+`EmptyTarget`, `TooLarge`), and `None` sends the score with the objective's own format; and
+`player.show_block_entity(host, pos, state, nbt)` is `show_block` with a block entity's data for the
+client to draw (a sign's text, a banner, a skull), refusing `NoBlockEntity` for a state without one.
 
 To show an entity to one player only, spawn it with `player.spawn_viewer_entity(host, kind, pos)`.
 Its `AddEntity` goes to that client alone; the level does not hold it, and the other players do not
@@ -489,7 +509,7 @@ sets how many players may be on. Server only.
 
 | Call | Behavior |
 |---|---|
-| `console_line` hook | Every line the server logs (what its console prints and `logs/latest.log` keeps): `level` (`INFO`, `WARN` or `ERROR`), the `thread` it names and the `message` without time or thread. Lines are collected from every thread while a mod listens and heard on the server thread at the start of the next server tick, in the order logged, so a listener may use the host. A line a `console_line` listener logs itself is not collected, so a listener that logs what it hears does not feed itself. At most 4096 lines wait between two ticks, each kept to its first 8192 bytes of `message` and 128 of `thread` (cut at a character boundary); the oldest lines are dropped with no notice, and the lines logged before the first tick a mod listens are not heard. Paper has no event for this (plugins add a Log4j appender), and neither has NeoForge. |
+| `console_line` hook | Every accepted line the server logs (what its console prints and `logs/latest.log` keeps, including flood notices written to the log): `level` (`INFO`, `WARN` or `ERROR`), the `thread` it names and the `message` without time or thread. Runs on dedicated and integrated servers: lines are collected from every thread starting on the first tick a mod listens, heard on the server thread at the start of the next server tick in the order logged so a listener may use the host, and undelivered lines are discarded at server shutdown. A line a `console_line` listener logs itself is not collected, so a listener that logs what it hears does not feed itself. At most 4096 earliest lines wait between two ticks, each kept to its first 8192 bytes of `message` and 128 of `thread` (cut at a character boundary); newer lines still reach the operator log while their tap copies are dropped; a `console_line_v2` listener hears the same lines with that dropped count in `dropped` on the first event of the batch (`0` on subsequent events). Lines logged before the first tick a mod listens are not heard. Paper has no event for this (plugins add a Log4j appender), and neither has NeoForge. |
 | `host.commands().run_command_with_output(line)` | `run_command` with its feedback kept, on the same run path and source (the console's: one leading slash dropped, permission level 4, from the overworld's spawn): the same `CommandResult` as `entity.run_command_with_output` (see [server commands](server-commands.md)), with `success` (what `run_command` returns) and `feedback`, what the console would print as plain text, at most 256 lines of 4096 bytes each (further lines dropped, a longer one cut at a character boundary). Only the command's own feedback is kept, never lines logged meanwhile. A command that ran and failed is `success: false` with its message in `feedback`. A line run where no server is open to players, or empty once whitespace and the slash are dropped, runs nothing and is `success: false` with no feedback, as `run_command` answers `false` for it; there is no refusal type, as nothing here tells those apart from a failure that `run_command` cannot. The dedicated console's own commands (`stop`, `op`, `whitelist`, `ban`) are not reached and answer as a command that failed. A call made while another one runs captures its own feedback; the outer capture keeps what it had. |
 | `host.log_file()` | The path of the `latest.log` this run writes (`logs/` under the game's home, beside `server.properties` on a dedicated server). It is a plain path: relative when the game's home is, and whether the file exists or could be opened is not checked. Read-only for the mod, and no lines are copied: listen to `console_line` for those. Not on wasm (a wasm mod has no file system). |
 | `host.commands().command_info(label)` | Paper's `Server.getCommandMap().getCommand(label)`: the command the label names (a leading slash dropped), as a `CommandInfo` with `name`, `aliases` (vanilla's roots that redirect to it), `usages`, `level` (the lowest a mod's usages ask, or vanilla's permission) and `vanilla`. A native mod's registered usages are looked up first, then vanilla's root, with an alias resolved (`tp` gives `teleport`). `None` when neither has it. Reads only. Horizon has no permission nodes, so the level is the answer; the owning mod is not reported. |

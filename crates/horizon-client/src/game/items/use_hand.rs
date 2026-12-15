@@ -460,7 +460,10 @@ impl Game<'_> {
         }
         // A guest's UseItemOn stops at ItemStack.useOn: what Item.use does
         // (throw, drink, eat, raise, equip) waits for its UseItem.
-        let spawn_egg = stack.item.ends_with("_spawn_egg");
+        let spawn_egg = horizon_client::block_entity_item::is_spawn_egg(
+            &stack,
+            world_items!(self).get(&stack.item),
+        );
         use horizon_client::first_person::UseResult;
         let swings = self.swings_started;
         match self.use_tool(&stack, block_hit.is_some())? {
@@ -877,6 +880,7 @@ impl Game<'_> {
                     1.0,
                     1.0,
                     super::native_level_effects::SoundBinding::default(),
+                    None,
                 ) {
                     return None;
                 }
