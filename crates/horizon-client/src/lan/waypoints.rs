@@ -11,7 +11,7 @@
 //! `LivingEntity.onAttributeUpdated` does; joining or leaving a team remakes the
 //! connections with the team's colour (`ServerScoreboard.updatePlayerWaypoint`).
 use crate::fast_hash::FxHashMap as HashMap;
-use horizon_core::identifier::Identifier;
+use horizon_core::{identifier::Identifier, nbt::Tag};
 use horizon_protocol::packets::play::{
     Clientbound as C, TrackedWaypoint, WaypointId, WaypointTarget, waypoint_operation,
 };
@@ -118,6 +118,43 @@ pub fn team_rgb(color: &str) -> Option<i32> {
 pub struct Icon {
     pub style: Identifier,
     pub color: Option<i32>,
+}
+
+impl Icon {
+    /// `LivingEntity.readAdditionalSaveData`'s `locator_bar_icon`
+    /// (`Waypoint.Icon.CODEC`: a required `style` and an optional int `color`).
+    /// None when the key is missing or does not decode, which is the default icon.
+    pub fn from_saved(entity: Option<&Tag>) -> Option<Self> {
+        let icon = entity?.get("locator_bar_icon")?;
+        let Some(Tag::String(style)) = icon.get("style") else {
+            return None;
+        };
+        let style = Identifier::parse(&style.to_string_lossy()).ok()?;
+        let color = match icon.get("color") {
+            Some(Tag::Int(rgb)) => Some(*rgb),
+            _ => None,
+        };
+        Some(Self { style, color })
+    }
+
+    /// `LivingEntity.addAdditionalSaveData` writes `locator_bar_icon` only for an icon with data.
+    pub fn save(&self, entity: &mut Option<Tag>) {
+        if *self == Self::default() {
+            if let Some(Tag::Compound(map)) = entity {
+                map.remove(&"locator_bar_icon".into());
+            }
+            return;
+        }
+        let style = self.style.to_string();
+        let mut fields = vec![("style", Tag::String(style.as_str().into()))];
+        if let Some(rgb) = self.color {
+            fields.push(("color", Tag::Int(rgb)));
+        }
+        if let Tag::Compound(map) = entity.get_or_insert_with(|| Tag::Compound(Default::default()))
+        {
+            map.insert("locator_bar_icon".into(), Tag::compound(fields));
+        }
+    }
 }
 
 impl Default for Icon {

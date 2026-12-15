@@ -2830,9 +2830,6 @@ impl Game<'_> {
                     host.play.remove(&guest.conn);
                     host.forget_menus(guest.conn);
                     self.clear_guest_book_connection(guest.conn);
-                    self.cmds
-                        .waypoint_icons
-                        .remove(&super::commands::Target::Guest(guest.conn));
                     self.native_guest_left(&guest);
                 }
                 HostEvent::Flight { conn, flying } => {
@@ -3549,11 +3546,6 @@ impl Game<'_> {
                 Some(o) => playerdata::load_owner(g, &root, o.saved.take().as_deref(), &prototypes),
                 None => playerdata::load_disk(g, &root, &prototypes, provenance.is_some()),
             };
-            if let Some(icon) = Self::waypoint_icon_from_saved(g.saved.as_ref()) {
-                self.cmds
-                    .waypoint_icons
-                    .insert(super::commands::Target::Guest(conn), icon);
-            }
             // ServerRecipeBook.loadUntrusted: recipes the manager does not have are dropped.
             g.recipe_book.recipes.retain(|r| recipe_index.contains(r));
             g.recipe_book

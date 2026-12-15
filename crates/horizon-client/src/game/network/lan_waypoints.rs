@@ -1,6 +1,6 @@
 //! The locator bar of the players on a served world (lan/waypoints.rs): what
 //! each player looks like to their level's waypoint manager this tick.
-use super::{Game, commands::Target};
+use super::Game;
 use horizon_client::{
     items::ItemStack,
     lan::waypoints::{self, HIDING_HEADS, PLAYER_RANGE},
@@ -96,16 +96,7 @@ impl Game<'_> {
                             team.color.as_deref().and_then(waypoints::team_rgb),
                         )
                     }),
-                    // Loaded and edited icons are kept by connection.
-                    icon: if self.cmds.waypoint_icons.is_empty() {
-                        waypoints::Icon::default()
-                    } else {
-                        self.cmds
-                            .waypoint_icons
-                            .get(&Target::Guest(g.conn))
-                            .cloned()
-                            .unwrap_or_default()
-                    },
+                    icon: g.waypoint_icon.clone(),
                 },
             ));
         }

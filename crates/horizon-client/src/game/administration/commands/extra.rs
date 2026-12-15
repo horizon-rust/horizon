@@ -12,10 +12,7 @@ use horizon_client::{
     snbt,
     text::{self, ClickEvent, InlineObject, Style, Text},
 };
-use horizon_core::{
-    identifier::Identifier,
-    nbt::{JavaString, Tag},
-};
+use horizon_core::{identifier::Identifier, nbt::Tag};
 use horizon_gameplay::commands::profiler::filename_date_time;
 use horizon_protocol::packets::{
     Empty,
@@ -129,7 +126,7 @@ pub(in crate::game) struct CommandExtras {
     pub profile_fetches: Vec<ProfileFetch>,
     /// The `/jfr start` recording: when it started and the tick count then.
     pub jfr: Option<(Instant, u64, String)>,
-    /// Waypoint icons from player data, `/waypoint modify` and mods.
+    /// Local player and entity icons. Guests carry their own across region transfers.
     pub waypoint_icons: HashMap<Target, Icon>,
     /// `/datapack disable vanilla` took the built-in pack out of the selection.
     pub vanilla_disabled: bool,
@@ -364,11 +361,12 @@ impl Game<'_> {
         }
     }
     pub(in crate::game) fn waypoint_icon(&self, t: Target) -> Icon {
-        self.cmds
-            .waypoint_icons
-            .get(&self.waypoint_target(t))
-            .cloned()
-            .unwrap_or_default()
+        match self.waypoint_target(t) {
+            Target::Guest(conn) => self.command_guest(conn).map(|g| &g.waypoint_icon),
+            other => self.cmds.waypoint_icons.get(&other),
+        }
+        .cloned()
+        .unwrap_or_default()
     }
     /// `WaypointArgument.getWaypoint`.
     fn waypoint_arg(&mut self, ctx: &Context) -> R<Target> {
@@ -485,11 +483,19 @@ impl Game<'_> {
     }
     /// `WaypointCommand.mutateIcon`: untrack, change, track again.
     pub(in crate::game) fn set_waypoint_icon(&mut self, t: Target, icon: Icon) {
-        if t == Target::Player {
-            Self::save_waypoint_icon(&icon, &mut self.level.player_extra);
-        }
         let t = self.waypoint_target(t);
-        self.cmds.waypoint_icons.insert(t, icon);
+        if let Target::Guest(conn) = t {
+            // The guest's saved compound is lent out during a turn. Project the live
+            // icon when saving the guest, not into whichever compound is here now.
+            if let Some(host) = self.lan.as_mut() {
+                host.hub.update_guest(conn, |g| g.waypoint_icon = icon);
+            }
+        } else {
+            if t == Target::Player {
+                icon.save(&mut self.level.player_extra);
+            }
+            self.cmds.waypoint_icons.insert(t, icon);
+        }
         self.waypoint_transmitters();
         if let Some(tracked) = self.cmds.waypoints.as_mut() {
             tracked.retain(|x| *x != t);
@@ -1212,42 +1218,6 @@ impl Game<'_> {
         }
     }
 }
-impl Game<'_> {
-    /// `LivingEntity.readAdditionalSaveData`'s `locator_bar_icon`
-    /// (`Waypoint.Icon.CODEC`: a required `style` and an optional int `color`).
-    /// None when the key is missing or does not decode, which is the default icon.
-    pub(in crate::game) fn waypoint_icon_from_saved(entity: Option<&Tag>) -> Option<Icon> {
-        let icon = entity?.get("locator_bar_icon")?;
-        let Some(Tag::String(style)) = icon.get("style") else {
-            return None;
-        };
-        let style = Identifier::parse(&style.to_string_lossy()).ok()?;
-        let color = match icon.get("color") {
-            Some(Tag::Int(rgb)) => Some(*rgb),
-            _ => None,
-        };
-        Some(Icon { style, color })
-    }
-    /// `LivingEntity.addAdditionalSaveData`'s `locator_bar_icon`: written only
-    /// when the icon `hasData`, so any other icon takes the key out.
-    fn save_waypoint_icon(icon: &Icon, entity: &mut Option<Tag>) {
-        if *icon == Icon::default() {
-            if let Some(Tag::Compound(map)) = entity {
-                map.remove(&JavaString::from("locator_bar_icon"));
-            }
-            return;
-        }
-        let style = icon.style.to_string();
-        let mut fields = vec![("style", Tag::String(style.as_str().into()))];
-        if let Some(rgb) = icon.color {
-            fields.push(("color", Tag::Int(rgb)));
-        }
-        if let Tag::Compound(map) = entity.get_or_insert_with(|| Tag::Compound(Default::default()))
-        {
-            map.insert("locator_bar_icon".into(), Tag::compound(fields));
-        }
-    }
-}
 
 #[cfg(test)]
 mod waypoint_icon_save_tests {
@@ -1264,10 +1234,7 @@ mod waypoint_icon_save_tests {
     #[test]
     fn an_icon_set_by_waypoint_modify_survives_a_save_and_a_load() {
         let mut level = Level::default();
-        Game::save_waypoint_icon(
-            &icon("minecraft:bowtie", Some(0x00FF_0000)),
-            &mut level.player_extra,
-        );
+        icon("minecraft:bowtie", Some(0x00FF_0000)).save(&mut level.player_extra);
         // The player's file: `locator_bar_icon` is `{style, color}`.
         let saved = level.player_tag();
         assert_eq!(
@@ -1279,7 +1246,7 @@ mod waypoint_icon_save_tests {
         );
         // Loaded again: the same icon.
         assert_eq!(
-            Game::waypoint_icon_from_saved(Some(&saved)),
+            Icon::from_saved(Some(&saved)),
             Some(icon("minecraft:bowtie", Some(0x00FF_0000)))
         );
     }
@@ -1287,7 +1254,7 @@ mod waypoint_icon_save_tests {
     #[test]
     fn a_style_alone_or_a_colour_alone_is_data_and_is_saved() {
         let mut only_style = None;
-        Game::save_waypoint_icon(&icon("minecraft:bowtie", None), &mut only_style);
+        icon("minecraft:bowtie", None).save(&mut only_style);
         let tag = only_style.unwrap();
         assert_eq!(
             tag.get("locator_bar_icon"),
@@ -1297,9 +1264,9 @@ mod waypoint_icon_save_tests {
             )]))
         );
         let mut only_color = None;
-        Game::save_waypoint_icon(&icon("minecraft:default", Some(7)), &mut only_color);
+        icon("minecraft:default", Some(7)).save(&mut only_color);
         assert_eq!(
-            Game::waypoint_icon_from_saved(only_color.as_ref()),
+            Icon::from_saved(only_color.as_ref()),
             Some(icon("minecraft:default", Some(7)))
         );
     }
@@ -1309,24 +1276,24 @@ mod waypoint_icon_save_tests {
         let mut level = Level::default();
         assert!(level.player_tag().get("locator_bar_icon").is_none());
         // The default icon on a player with no file writes nothing, not even a file.
-        Game::save_waypoint_icon(&Icon::default(), &mut level.player_extra);
+        Icon::default().save(&mut level.player_extra);
         assert!(level.player_extra.is_none());
-        Game::save_waypoint_icon(&icon("minecraft:default", Some(1)), &mut level.player_extra);
+        icon("minecraft:default", Some(1)).save(&mut level.player_extra);
         assert!(level.player_tag().get("locator_bar_icon").is_some());
         // `/waypoint modify ... reset` leaves the default icon: the key goes.
-        Game::save_waypoint_icon(&Icon::default(), &mut level.player_extra);
+        Icon::default().save(&mut level.player_extra);
         assert!(level.player_tag().get("locator_bar_icon").is_none());
     }
 
     #[test]
     fn a_save_without_the_key_or_with_a_broken_one_loads_the_default_icon() {
-        assert_eq!(Game::waypoint_icon_from_saved(None), None);
+        assert_eq!(Icon::from_saved(None), None);
         let none = Tag::compound([("Health", Tag::Float(20f32.to_bits()))]);
-        assert_eq!(Game::waypoint_icon_from_saved(Some(&none)), None);
+        assert_eq!(Icon::from_saved(Some(&none)), None);
         // `style` is required by the codec.
         let no_style =
             Tag::compound([("locator_bar_icon", Tag::compound([("color", Tag::Int(5))]))]);
-        assert_eq!(Game::waypoint_icon_from_saved(Some(&no_style)), None);
+        assert_eq!(Icon::from_saved(Some(&no_style)), None);
         // Invalid saved style text fails decode so loading falls back to the default icon.
         for bad_style in ["minecraft:UPPER", "..:default", "bad style"] {
             let bad = Tag::compound([(
@@ -1337,7 +1304,7 @@ mod waypoint_icon_save_tests {
                 ]),
             )]);
             assert_eq!(
-                Game::waypoint_icon_from_saved(Some(&bad)),
+                Icon::from_saved(Some(&bad)),
                 None,
                 "invalid saved style {bad_style:?} should fall back to default"
             );
@@ -1348,7 +1315,7 @@ mod waypoint_icon_save_tests {
             Tag::compound([("style", Tag::String("bowtie".into()))]),
         )]);
         assert_eq!(
-            Game::waypoint_icon_from_saved(Some(&unqualified)),
+            Icon::from_saved(Some(&unqualified)),
             Some(icon("minecraft:bowtie", None))
         );
     }

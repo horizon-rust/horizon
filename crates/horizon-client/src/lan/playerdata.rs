@@ -330,6 +330,8 @@ pub fn apply(guest: &mut Guest, level: &Level, prototypes: &crate::item_data::It
         .map(|s| [s[0] + 0.5, s[1], s[2] + 0.5]);
     guest.respawn_elsewhere = level.respawn_elsewhere.clone();
     guest.saved = level.player_extra.clone();
+    guest.waypoint_icon =
+        super::waypoints::Icon::from_saved(guest.saved.as_ref()).unwrap_or_default();
     // ServerPlayer.readAdditionalSaveData: the saved tracker, else a new one.
     guest.warden = guest
         .saved
@@ -789,6 +791,7 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     level.post_effects.clone_from(&guest.post_effects);
     level.last_death = guest.last_death.clone();
     level.player_extra = guest.saved.clone();
+    guest.waypoint_icon.save(&mut level.player_extra);
     let extra = level
         .player_extra
         .get_or_insert_with(|| Tag::Compound(Default::default()));

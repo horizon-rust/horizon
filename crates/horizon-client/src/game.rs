@@ -7057,7 +7057,9 @@ impl Game<'_> {
         self.pending_vehicle = level.root_vehicle;
         self.level = level;
         self.cmds.waypoint_icons.clear();
-        if let Some(icon) = Self::waypoint_icon_from_saved(self.level.player_extra.as_ref()) {
+        if let Some(icon) =
+            horizon_client::lan::waypoints::Icon::from_saved(self.level.player_extra.as_ref())
+        {
             self.cmds
                 .waypoint_icons
                 .insert(commands::Target::Player, icon);
