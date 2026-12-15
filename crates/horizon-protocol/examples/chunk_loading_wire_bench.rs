@@ -404,11 +404,13 @@ fn time_phase<F: FnMut() -> u64>(
 
 /// The value after the flag at `*i`, advancing past it. A following option
 /// (or nothing) is not a value: `--repeats --json` must fail, not silently
-/// keep the default and drop `--json`.
+/// keep the default and drop `--json`, and `--resources -h` must not eat the
+/// help flag as its path. No value here legitimately starts with `-`
+/// (numbers are unsigned, paths are ordinary), so any leading `-` fails.
 fn required_value(args: &[String], i: &mut usize, flag: &str) -> String {
     *i += 1;
     match args.get(*i) {
-        Some(v) if !v.starts_with("--") => v.clone(),
+        Some(v) if !v.starts_with('-') => v.clone(),
         _ => {
             eprintln!("{flag} requires a value");
             std::process::exit(2);
