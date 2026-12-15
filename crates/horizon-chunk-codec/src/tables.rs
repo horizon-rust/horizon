@@ -153,16 +153,16 @@ pub(crate) fn blocks(registry: &BlockRegistry) -> (usize, u64) {
         let mut packed = [("", ""); 8];
         let mut count = 0usize;
         let mut spilled: Vec<(&str, &str)> = Vec::new();
-        for (key, value) in state.properties.iter() {
+        for (key, value) in &state.properties {
             if spilled.is_empty() && count < packed.len() {
                 packed[count] = (key, value);
                 count += 1;
-            } else {
-                if spilled.is_empty() {
-                    spilled.extend_from_slice(&packed[..count]);
-                }
-                spilled.push((key, value));
+                continue;
             }
+            if spilled.is_empty() {
+                spilled.extend_from_slice(&packed[..count]);
+            }
+            spilled.push((key, value));
         }
         let props: &mut [(&str, &str)] = if spilled.is_empty() {
             &mut packed[..count]
@@ -171,7 +171,7 @@ pub(crate) fn blocks(registry: &BlockRegistry) -> (usize, u64) {
         };
         props.sort_unstable();
         put_varint(&mut rows, props.len() as u32);
-        for (key, value) in props.iter() {
+        for (key, value) in props.iter().copied() {
             put_varint(&mut rows, intern(key));
             put_varint(&mut rows, intern(value));
         }
