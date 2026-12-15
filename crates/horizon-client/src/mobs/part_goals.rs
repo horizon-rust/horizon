@@ -199,6 +199,15 @@ impl mod_api::GoalRegistrarBackend for RegistrarFor<'_> {
     fn mob_id(&self) -> &str {
         self.mob_id
     }
+
+    fn goals(&self, targets: bool) -> Vec<(i32, &'static str)> {
+        if targets { &self.targets } else { &self.goals }.listed()
+    }
+
+    fn remove_goals(&mut self, targets: bool, name: &str) -> usize {
+        // Construction: no goal of the mob runs yet.
+        if targets { &mut self.targets } else { &mut self.goals }.remove_named(name)
+    }
 }
 
 /// One mod goal, wrapped for the engine's selectors: the mob it runs on, the

@@ -146,6 +146,33 @@ impl GoalSelector {
             .map(|g| g.goal.name())
             .collect()
     }
+    /// The registered goals as `(priority, name)`, in selector order.
+    pub fn listed(&self) -> Vec<(i32, &'static str)> {
+        self.goals
+            .iter()
+            .map(|g| (g.priority, g.goal.name()))
+            .collect()
+    }
+    /// `GoalSelector.removeAllGoals(goal -> name matches)` for a selector
+    /// whose goals are idle (a mob under construction, as a mod's
+    /// `register_goals` sees it): every goal of this name leaves, a running
+    /// one stays. The count removed.
+    pub fn remove_named(&mut self, name: &str) -> usize {
+        let before = self.goals.len();
+        self.goals.retain(|g| g.running || g.goal.name() != name);
+        // The kept goals moved down: re-point every held flag at its holder.
+        self.locked = [None; 4];
+        for (i, g) in self.goals.iter().enumerate() {
+            if g.running {
+                for b in 0..4 {
+                    if g.goal.flags() & (1 << b) != 0 {
+                        self.locked[b] = Some(i);
+                    }
+                }
+            }
+        }
+        before - self.goals.len()
+    }
     /// Whether a goal of this name is registered, running or not.
     pub fn has(&self, name: &str) -> bool {
         self.goals.iter().any(|g| g.goal.name() == name)
@@ -4451,6 +4478,28 @@ impl Mob {
         self.ai
             .home
             .is_none_or(|(center, radius)| within_home(center, radius, block))
+    }
+}
+
+#[cfg(test)]
+mod remove_named_tests {
+    use super::*;
+
+    #[test]
+    fn removing_a_goal_by_name_keeps_the_others_in_order() {
+        let mut s = GoalSelector::default();
+        s.add(0, Float);
+        s.add(1, BreathAir);
+        s.add(4, Float);
+        s.add(6, RestrictSun);
+        assert_eq!(
+            s.listed(),
+            [(0, "Float"), (1, "BreathAir"), (4, "Float"), (6, "RestrictSun")]
+        );
+        assert_eq!(s.remove_named("Float"), 2);
+        assert_eq!(s.remove_named("Float"), 0);
+        assert_eq!(s.listed(), [(1, "BreathAir"), (6, "RestrictSun")]);
+        assert!(s.has("RestrictSun") && !s.has("Float"));
     }
 }
 

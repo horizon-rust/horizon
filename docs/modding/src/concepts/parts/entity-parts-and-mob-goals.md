@@ -26,6 +26,19 @@ holding the same flag only when the running goal's `Goal::is_interruptable` retu
 object is per mob, built fresh at every construction, and its state is never saved: a goal that needs
 memory across loads keeps it in attachments. The goal wrapper and read view are created only where a mod goal runs.
 
+`goals.goals()` and `goals.target_goals()` list what the selectors already hold, as `(priority, name)`:
+the type's own goals (a vanilla mob's vanilla goals) and those of mods asked earlier.
+`goals.remove_goals(name)` and `goals.remove_target_goals(name)` are `GoalSelector.removeAllGoals`
+by name, so a mod replaces a vanilla goal by removing it and adding its own at the listed priority:
+
+```rust,ignore
+let tempt = goals.goals().into_iter().find(|(_, name)| *name == "Tempt");
+if let Some((priority, _)) = tempt {
+    goals.remove_goals("Tempt");
+    goals.add_goal(priority, MyTempt::default());
+}
+```
+
 A `Goal` reads and writes through its `GoalContext`: `mob()` is a fresh handle of the mob it runs on,
 `host()` the tick's read view, `random()` the mob's own random (`mob.getRandom()`, so a mod's draws
 keep the mob's stream in shape). The read view answers the ticking mob itself directly, the player the

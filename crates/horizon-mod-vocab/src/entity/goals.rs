@@ -161,6 +161,29 @@ impl<'a> GoalRegistrar<'a> {
     pub fn add_target_goal<P: Goal>(&mut self, priority: i32, goal: P) {
         self.inner.add_target_goal(priority, Box::new(goal));
     }
+    /// The goals already on the mob's goal selector, as `(priority, name)` in
+    /// selector order: the type's own from `registerGoals` (a vanilla mob's
+    /// vanilla goals) and those of the mods asked before this one. The names
+    /// are what [`remove_goals`](Self::remove_goals) matches.
+    pub fn goals(&self) -> Vec<(i32, &'static str)> {
+        self.inner.goals(false)
+    }
+    /// [`goals`](Self::goals) of the mob's target selector.
+    pub fn target_goals(&self) -> Vec<(i32, &'static str)> {
+        self.inner.goals(true)
+    }
+    /// `GoalSelector.removeAllGoals(goal -> name matches)` on the mob's goal
+    /// selector: every goal of this name leaves it, vanilla's or a mod's, and
+    /// the count removed comes back. A mod replaces a vanilla goal (a zombie's
+    /// target choice, a cat's tempt) by removing it here and adding its own at
+    /// the priority [`goals`](Self::goals) listed for it.
+    pub fn remove_goals(&mut self, name: &str) -> usize {
+        self.inner.remove_goals(false, name)
+    }
+    /// [`remove_goals`](Self::remove_goals) on the mob's target selector.
+    pub fn remove_target_goals(&mut self, name: &str) -> usize {
+        self.inner.remove_goals(true, name)
+    }
     /// The mob being built, as far as construction goes: its entity type, the
     /// datum vanilla's per-species `registerGoals` branches on.
     pub fn mob(&self) -> RegistrarMob<'_> {
@@ -198,6 +221,15 @@ pub trait GoalRegistrarBackend {
     fn add_target_goal(&mut self, priority: i32, goal: Box<dyn Goal>);
     /// The entity type id of the mob being built.
     fn mob_id(&self) -> &str;
+    /// `GoalRegistrar::goals` (`targets` false) or `target_goals` (true).
+    fn goals(&self, _targets: bool) -> Vec<(i32, &'static str)> {
+        Vec::new()
+    }
+    /// `GoalRegistrar::remove_goals` (`targets` false) or
+    /// `remove_target_goals` (true): the count removed.
+    fn remove_goals(&mut self, _targets: bool, _name: &str) -> usize {
+        0
+    }
 }
 
 // no wire: borrowed host or registrar backend; access stays scoped to the owning call.
@@ -317,6 +349,15 @@ mod tests {
         fn mob_id(&self) -> &str {
             "minecraft:zombie"
         }
+        fn goals(&self, targets: bool) -> Vec<(i32, &'static str)> {
+            if targets { &self.targets } else { &self.goals }.clone()
+        }
+        fn remove_goals(&mut self, targets: bool, name: &str) -> usize {
+            let list = if targets { &mut self.targets } else { &mut self.goals };
+            let before = list.len();
+            list.retain(|(_, n)| *n != name);
+            before - list.len()
+        }
     }
 
     #[derive(Default)]
@@ -345,6 +386,23 @@ mod tests {
         assert_eq!(goals.mob().id(), "minecraft:zombie");
         assert_eq!(backend.goals, [(3, "Probe")]);
         assert_eq!(backend.targets, [(2, "Probe")]);
+    }
+
+    #[test]
+    fn a_registrar_lists_and_replaces_goals_by_name() {
+        let mut backend = Recording {
+            goals: vec![(1, "Float"), (3, "Tempt"), (5, "Tempt")],
+            targets: vec![(2, "HurtByTarget")],
+        };
+        let mut goals = GoalRegistrar::new(&mut backend);
+        assert_eq!(goals.goals(), [(1, "Float"), (3, "Tempt"), (5, "Tempt")]);
+        assert_eq!(goals.target_goals(), [(2, "HurtByTarget")]);
+        assert_eq!(goals.remove_goals("Tempt"), 2);
+        assert_eq!(goals.remove_goals("Tempt"), 0);
+        assert_eq!(goals.remove_target_goals("HurtByTarget"), 1);
+        goals.add_goal(3, Probe);
+        assert_eq!(goals.goals(), [(1, "Float"), (3, "Probe")]);
+        assert!(goals.target_goals().is_empty());
     }
 
     #[test]
