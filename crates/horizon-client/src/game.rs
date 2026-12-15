@@ -13158,7 +13158,6 @@ where
     let primary = preferred.unwrap_or(fallback);
     let total = delays.len() + 1;
     let mut last_err = None;
-    let mut last_other: Option<T> = None;
     for attempt in 0..total {
         if attempt > 0 {
             log::warn!(
@@ -13177,7 +13176,7 @@ where
                 if attempt + 1 == total && fallback == primary {
                     return Ok(renderer);
                 }
-                last_other = Some(renderer);
+                drop(renderer);
                 if let Some(&delay) = delays.get(attempt) {
                     sleep(delay);
                 }
@@ -13190,7 +13189,6 @@ where
             }
         }
     }
-    drop(last_other);
     if fallback != primary {
         log::warn!(
             "Horizon: {} did not recover; falling back to {}",
