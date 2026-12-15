@@ -367,6 +367,7 @@ impl Game<'_> {
             // `applyComponentsFromItemStack` sets `CUSTOM_NAME`.
             custom_name: stack.data().and_then(|d| d.custom_name.clone()),
             random: horizon_core::random::EntityRandom::own(horizon_client::random_source::entity()),
+            size_answer: None,
         };
         // `EntityType.createDefaultStackConfig`: the item's `custom_data`, then its
         // `entity_data` merged over the frame (`TypedEntityData.loadInto`), before
@@ -418,16 +419,18 @@ impl Game<'_> {
         let reach: f64 = self.entity_reach;
         let mut best: Option<(usize, f64)> = None;
         for (i, f) in self.item_frames.iter().enumerate() {
-            let mut canceled = false;
-            self.native_client_targeting(
-                if f.glow {
-                    "glow_item_frame"
-                } else {
-                    "item_frame"
-                },
-                f.id as i32,
-                &mut canceled,
-            );
+            let mut canceled = self.same_camera_vehicle_chain(f.id);
+            if !canceled {
+                self.native_client_targeting(
+                    if f.glow {
+                        "glow_item_frame"
+                    } else {
+                        "item_frame"
+                    },
+                    f.id as i32,
+                    &mut canceled,
+                );
+            }
             if canceled {
                 continue;
             }
@@ -551,6 +554,10 @@ impl Game<'_> {
         if !self.before_block(d) || self.mob_hit().is_some_and(|m| m.1 < d) {
             return false;
         }
+        self.strike_frame(i)
+    }
+
+    pub(super) fn strike_frame(&mut self, i: usize) -> bool {
         // Quarantine keeps a held stack in the frame.
         if (self.item_frames[i].item.as_ref()).is_some_and(|stack| self.quarantine_holds(stack)) {
             return true;
@@ -886,6 +893,7 @@ impl Game<'_> {
     }
     /// BlockAttachedEntity.tick for frames.
     pub(super) fn tick_item_frames(&mut self) {
+        self.native_item_frame_sizes();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
         let mut i = 0;
@@ -1460,6 +1468,7 @@ mod map_limit_tests {
             random: horizon_core::random::EntityRandom::own(
                 horizon_core::random::LegacyRandom::new(0),
             ),
+            size_answer: None,
         }
     }
     /// A map whose `count` frame markers all count toward the limit.
@@ -1539,6 +1548,7 @@ mod game_event_tests {
             random: horizon_core::random::EntityRandom::own(
                 horizon_core::random::LegacyRandom::new(0),
             ),
+            size_answer: None,
         }
     }
     fn at(id: u32) -> Option<InteractTarget> {
