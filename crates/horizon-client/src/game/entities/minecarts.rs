@@ -1101,16 +1101,13 @@ impl Game<'_> {
                     self.riding = None;
                 }
                 for (_, rider, player) in self.seated_passengers(c.id) {
-                    if !player
-                        && self
-                            .mob_object(rider)
-                            .is_some_and(|mob| !mob.removed && mob.extra.mount == Some(c.id))
-                    {
-                        self.dismount_mob_from_cart(rider, c);
-                    } else if !player
-                        && self.general_row(rider).and_then(|row| row.mount) == Some(c.id)
-                    {
+                    if player {
+                        continue;
+                    }
+                    if self.general_row(rider).is_some() {
                         self.stop_general_riding(rider, c.id);
+                    } else {
+                        self.dismount_cart_mob_at(rider, c);
                     }
                 }
                 if c.hurt_time == 0 {

@@ -56,7 +56,7 @@ impl Game<'_> {
     }
 
     /// The id of the entity `t` rides, if it rides one.
-    fn native_vehicle_id(&self, t: Target) -> Option<u32> {
+    pub(super) fn native_vehicle_id(&self, t: Target) -> Option<u32> {
         match t {
             Target::Player => self.riding,
             Target::Guest(conn) => self.command_guest(conn)?.vehicle,
@@ -715,23 +715,11 @@ impl Game<'_> {
     pub(in crate::game) fn dismount_removed_passengers(&mut self, vehicle: u32, y: Option<f64>) {
         for (_, rider, player) in self.seated_passengers(vehicle) {
             if player {
-                if self.riding == Some(vehicle) && self.lan_acting_entity.unwrap_or(0) == rider {
-                    self.stop_riding();
-                } else if let Some(entity) = self.entity(rider)
-                    && let Some(target) = self.native_entity_target(entity)
-                    && self.native_vehicle_id(target) == Some(vehicle)
-                {
-                    self.entity_stop_riding(entity);
-                }
-            } else if self.native_vehicle_id(Target::Mob(rider)) == Some(vehicle) {
-                // Even a mob refused level residency still occupies a seat.
-                if let Some(y) = y {
-                    self.dismount_mob_from_removed_vehicle(rider, y);
-                } else {
-                    self.dismount_mob(rider);
-                }
-            } else {
+                self.dismount_destroyed_vehicle_players(vehicle, rider);
+            } else if self.general_row(rider).is_some() {
                 self.stop_general_riding(rider, vehicle);
+            } else {
+                self.dismount_destroyed_vehicle_mobs(vehicle, rider, y);
             }
         }
     }

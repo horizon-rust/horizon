@@ -326,8 +326,18 @@ fn general_tree_loads_joins_and_saves_one_record() {
         assert!(rows[0].join.is_joined() && rows[1].join.is_joined());
         assert_eq!(game.persist.uuids.get(&rows[0].id), Some(&[1, 2, 3, 4]));
         assert_eq!(game.persist.uuids.get(&rows[1].id), Some(&[9, 9, 9, 9]));
-        // One record per root, the rider inside it, the payload as loaded.
-        let saved = saved_chunk(game, (0, 0));
+        // The codec has already written the children when the command
+        // and chunk writers collect supplemental passengers.
+        let command = game
+            .command_target_nbt(Target::General(rows[0].id))
+            .unwrap();
+        assert!(
+            matches!(command.get(format::PASSENGERS), Some(Tag::List(children)) if children.len() == 1)
+        );
+        let (_, saved) = game
+            .entity_chunks(&HashSet::from([(0, 0)]), false)
+            .pop()
+            .unwrap();
         assert_eq!(saved.len(), 1);
         let Tag::List(riders) = saved[0].get(format::PASSENGERS).unwrap() else {
             panic!("the rider saves inside its root");
@@ -341,6 +351,17 @@ fn general_tree_loads_joins_and_saves_one_record() {
             saved[0].get(format::UUID),
             Some(&Tag::IntArray(vec![1, 2, 3, 4]))
         );
+        let (_, mut unloaded) = game
+            .entity_chunks(&HashSet::from([(0, 0)]), true)
+            .pop()
+            .unwrap();
+        assert_eq!(unloaded, saved);
+        game.load_listed("mymod:robot", None, None, unloaded.pop().unwrap())
+            .unwrap();
+        let rows = &game.resident_entities.general.rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].mount, Some(rows[0].id));
+        assert_eq!(rows[1].payload_bytes, b"rider");
     });
 }
 
@@ -582,6 +603,82 @@ fn quarantine_preserves_a_missing_mods_record_byte_for_byte() {
         let (_, mut records) = chunks.remove(0);
         assert_eq!(records.len(), 1);
         assert_eq!(records.remove(0), loaded);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn general_rider_with_missing_mod_keeps_the_opaque_subtree() {
+    with_types(|game| {
+        let child = record_tag("gone:child", [1, 1, 1, 1], b"child", Vec::new());
+        let mut opaque = record_tag("gone:robot", [2, 2, 2, 2], b"cargo", vec![child]);
+        if let Tag::Compound(fields) = &mut opaque {
+            fields.remove(&"Rotation".into());
+            fields.insert("Team".into(), Tag::String("opaque".into()));
+        }
+        let boat = record_tag(
+            "minecraft:oak_boat",
+            [3, 3, 3, 3],
+            b"",
+            vec![opaque.clone()],
+        );
+        game.load_listed("minecraft:oak_boat", None, None, boat)
+            .unwrap();
+        assert_eq!(game.others.len(), 1);
+        assert_eq!(
+            game.passenger_vehicle(game.others[0].id),
+            Some(game.boats[0].id)
+        );
+        let (_, tags) = game
+            .entity_chunks(&HashSet::from([(0, 0)]), true)
+            .pop()
+            .unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].get("Passengers"), Some(&Tag::List(vec![opaque])));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn general_rider_owns_first_seat_and_blocks_piglin_stacking() {
+    use horizon_client::mobs::{Mob, finalize};
+    with_types(|game| {
+        game.options.dedicated = Some(Vec::new());
+        let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        let mut add = |name: &str| {
+            let id = game.take_entity_id();
+            let kind = game.res.mob_types().get(name).unwrap().clone();
+            let mut mob = Mob::new(id, kind, Vec3::ZERO, 0.0);
+            if name != "minecraft:camel" {
+                finalize::set_baby(&mut mob, true);
+            }
+            game.mobs.push(mob);
+            id
+        };
+        let camel = add("minecraft:camel");
+        let hoglin = add("minecraft:hoglin");
+        let piglin = add("minecraft:piglin");
+        let other = add("minecraft:piglin");
+        let row = record_tag("mymod:robot", [7; 4], b"", Vec::new());
+        game.load_listed("mymod:robot", None, None, row).unwrap();
+        let robot = game
+            .entity(game.resident_entities.general.rows[0].id)
+            .unwrap();
+        assert!(game.entity_start_riding(robot, game.entity(camel).unwrap(), false));
+        assert!(game.start_riding_mob(piglin, camel));
+        assert_eq!(game.mob_object(camel).unwrap().extra.rider, None);
+        game.sync_riders();
+        assert!(!game.mob_object(camel).unwrap().ai.body.mob_passenger);
+        assert!(game.entity_start_riding(robot, game.entity(hoglin).unwrap(), true));
+        game.sync_riders();
+        assert_eq!(game.mob_object(camel).unwrap().extra.rider, Some(piglin));
+        assert!(!game.start_riding_mob(other, hoglin));
+        assert!(game.entity_start_riding(robot, game.entity(camel).unwrap(), true));
+        assert!(game.start_riding_mob(other, hoglin));
+        assert_eq!(game.mob_object(other).unwrap().extra.mount, Some(hoglin));
+        assert!(game.entity_start_riding(robot, game.entity(other).unwrap(), true));
+        assert!(!game.start_riding_mob(piglin, hoglin));
+        assert_eq!(game.mob_object(piglin).unwrap().extra.mount, Some(camel));
     });
 }
 

@@ -198,11 +198,23 @@ impl Game<'_> {
         }
         self.load_entity_types();
         for mut tag in list {
+            let Some(kind) = entity_nbt::kind(&tag) else {
+                continue;
+            };
+            // A missing mod does not supply a factory. As for chunk roots,
+            // keep its entire record opaque, subject to the quarantine bounds.
             if !self.passenger_creatable(&tag) {
+                if crate::game::general::quarantined_kind(&kind)
+                    && let Some(at) = entity_nbt::position(&tag)
+                    && !self.uuid_admission_refused(entity_nbt::uuid(&tag))
+                    && self.general_quarantine_admits(&tag, &kind, at)
+                    && let Some(id) = self.load_other(tag, &kind)
+                {
+                    self.link_loaded_passenger(id, vehicle);
+                }
                 continue;
             }
-            let is_mob =
-                entity_nbt::kind(&tag).is_some_and(|kind| self.res.mob_types().contains_key(&kind));
+            let is_mob = self.res.mob_types().contains_key(&kind);
             if !is_mob && entity_nbt::uuid(&tag).is_some_and(|u| self.target_with_uuid(u).is_some())
             {
                 // Non-mob disk duplicates retain their saved slot, not a new resident.
@@ -213,9 +225,6 @@ impl Game<'_> {
                     .push(PassengerSlot::Saved(tag));
                 continue;
             }
-            let Some(kind) = entity_nbt::kind(&tag) else {
-                continue;
-            };
             if tag.get("Pos").is_none()
                 && let Tag::Compound(c) = &mut tag
             {
@@ -278,7 +287,10 @@ impl Game<'_> {
             a.vehicle = Some(vehicle);
         }
         // `extra.rider` caches a mob controller, not an arbitrary entity.
-        if !general && let Some(m) = self.mob_object_mut(vehicle) {
+        if self.mob_object(id).is_some()
+            && self.mob_can_lead_seats(vehicle, i64::from(id))
+            && let Some(m) = self.mob_object_mut(vehicle)
+        {
             m.extra.rider.get_or_insert(id);
         }
         self.persist
@@ -514,6 +526,12 @@ impl Game<'_> {
             || !crate::game::spawner::entity_type_saves(&self.target_type(target))
         {
             return None;
+        }
+        if matches!(target, Target::Other(_))
+            && let Some(raw) = self.persist.raw.get(&id)
+            && entity_nbt::kind(raw).is_some_and(|k| crate::game::general::quarantined_kind(&k))
+        {
+            return Some(raw.clone());
         }
         self.command_target_nbt(target)
     }

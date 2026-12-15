@@ -28,10 +28,21 @@ impl Game<'_> {
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    /// `Player.attack` on a nonliving target with no damage response
-    /// (`PrimedTnt.hurtServer` or a declared general entity).
-    pub(super) fn attack_nonliving_without_damage(&mut self, id: u32, kind: &str) {
-        let ((_, scale, _, _), admitted) = self.melee_damage_with_admission(kind, false, Some(id));
+    /// `Player.attack` reaches primed TNT, but `PrimedTnt.hurtServer`
+    /// always declines the damage.
+    pub(super) fn attack_primed_tnt(&mut self, id: u32) {
+        let ((_, scale, _, _), admitted) =
+            self.melee_damage_with_admission("minecraft:tnt", false, Some(id));
+        self.attack_nonliving_without_damage("minecraft:tnt", scale, admitted);
+    }
+
+    /// `Player.attack` after the target declines a nonliving hit.
+    pub(super) fn attack_nonliving_without_damage(
+        &mut self,
+        kind: &str,
+        scale: f32,
+        admitted: bool,
+    ) {
         // `Player.onAttack` resets the server's charge even on a refused hit.
         self.attack_ticks = 0;
         if admitted {

@@ -130,7 +130,11 @@ impl Game<'_> {
             let mut body = g.entity_nbt_in_level(t)?;
             if !matches!(
                 t,
-                Target::Mob(_) | Target::Boat(_) | Target::Cart(_) | Target::Tnt(_)
+                Target::Mob(_)
+                    | Target::Boat(_)
+                    | Target::Cart(_)
+                    | Target::Tnt(_)
+                    | Target::General(_)
             ) && let Some(id) = crate::game::native_entities::target_id(t)
             {
                 g.put_mob_passengers(&mut body, id);

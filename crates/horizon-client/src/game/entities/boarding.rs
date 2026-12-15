@@ -113,6 +113,17 @@ impl Game<'_> {
             _ => 0,
         }
     }
+    /// Only the first passenger can be the mob controller. Players sit
+    /// ahead of mobs, and an earlier general rider does not yield its seat.
+    pub(in crate::game) fn mob_can_lead_seats(&self, vehicle: u32, order: i64) -> bool {
+        self.riding != Some(vehicle)
+            && !self.ridden_by_guest(vehicle)
+            && (self.resident_entities.general.rows.is_empty()
+                || self
+                    .general_riders(vehicle)
+                    .next()
+                    .is_none_or(|row| row.vehicle_order >= order))
+    }
     /// `addPassenger` for the mob `id`, linked to its vehicle just now.
     pub(in crate::game) fn seat_mob(&mut self, id: u32) {
         let mount = self.mob_object(id);
@@ -122,6 +133,12 @@ impl Game<'_> {
         let order = self.boarding_order(vehicle, id, false);
         if let Some(m) = self.mob_object_mut(id) {
             m.extra.vehicle_order = order;
+        }
+        if !self.mob_can_lead_seats(vehicle, order)
+            && let Some(m) = self.mob_object_mut(vehicle)
+            && m.extra.rider == Some(id)
+        {
+            m.extra.rider = None;
         }
     }
     /// `addPassenger` for the acting guest, now in `vehicle`.

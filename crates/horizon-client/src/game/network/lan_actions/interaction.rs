@@ -793,8 +793,9 @@ impl Game<'_> {
                 // at its near side so the ray meets the boat before them.
                 let carries = u32::try_from(id).is_ok_and(|v| {
                     self.boats.iter().any(|b| b.id == v) && {
-                        let (total, players) = self.seat_counts(v);
-                        total > players
+                        let mut occupied = false;
+                        self.boat_mobs(v, |_| occupied = true);
+                        occupied || self.general_riders(v).next().is_some()
                     }
                 });
                 if carries {
@@ -1317,7 +1318,13 @@ impl Game<'_> {
             if let Some(named @ (Target::Tnt(_) | Target::General(_))) = target {
                 if self.level_entity(id) == Some(named) {
                     let _ = self.as_guest_at(gi, conn, |g| {
-                        g.attack_nonliving_without_damage(id as u32, &kind);
+                        if let Target::Tnt(tnt) = named {
+                            g.attack_primed_tnt(tnt);
+                        } else {
+                            let ((_, scale, _, _), admitted) =
+                                g.melee_damage_with_admission(&kind, false, Some(id as u32));
+                            g.attack_nonliving_without_damage(&kind, scale, admitted);
+                        }
                     });
                 }
                 return Ok(false);

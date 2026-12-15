@@ -654,8 +654,12 @@ pub type GeneralRows = JoinList<GeneralRow, true>;
 pub struct GeneralStore {
     /// The level's general rows, in join order.
     pub rows: GeneralRows,
-    /// Shared by the tick walk, passenger queries and persistence.
+    /// Frozen during the tick walk so moving a later sibling cannot cut
+    /// off the rest of the original chain.
     pub riders: std::cell::RefCell<RiderIndex>,
+    /// Live queries normally share the walk's index. Only callbacks that
+    /// change the topology need a separate, reusable index.
+    query_riders: std::cell::RefCell<RiderIndex>,
     /// Topology changes during the tick walk. Ordinary row bookkeeping also
     /// changes the list stamp, but must not rebuild the index per passenger.
     pub mount_writes: u64,
@@ -682,8 +686,11 @@ pub struct RiderIndex {
     stamp: Option<horizon_client::join_seq::ListStamp>,
     length: usize,
     mounts: u64,
-    /// The parent need not itself have a row (boat, cart or mob).
-    pub(super) first_child: FxHashMap<u32, usize>,
+    /// Dense slots for vehicles with general riders, including boats, carts
+    /// and mobs that have no place of their own in `GeneralRows`.
+    places: FxHashMap<u32, usize>,
+    first_child: Vec<Option<usize>>,
+    last_child: Vec<Option<usize>>,
     next_sibling: Vec<Option<usize>>,
 }
 
@@ -697,31 +704,45 @@ impl RiderIndex {
         self.stamp = Some(stamp);
         self.length = rows.len();
         self.mounts = mounts;
+        self.places.clear();
         self.first_child.clear();
+        self.last_child.clear();
         self.next_sibling.clear();
         self.next_sibling.resize(rows.len(), None);
-        // Loaded siblings are already in passenger order: prepend backwards.
-        // A live reboarding can instead put an earlier join behind a later one.
-        for place in (0..rows.len()).rev() {
-            let Some(vehicle) = rows[place].mount else {
+        for (place, row) in rows.iter().enumerate() {
+            let Some(vehicle) = row.mount else {
                 continue;
             };
-            let Some(mut before) = self.first_child.insert(vehicle, place) else {
-                continue;
-            };
-            let order = rows[place].vehicle_order;
-            if rows[before].vehicle_order >= order {
-                self.next_sibling[place] = Some(before);
-                continue;
+            let slot = *self.places.entry(vehicle).or_insert_with(|| {
+                self.first_child.push(None);
+                self.last_child.push(None);
+                self.first_child.len() - 1
+            });
+            // Loaded siblings are already in passenger order. Only live
+            // reboarding can put an earlier join behind a later one.
+            match self.last_child[slot] {
+                None => self.first_child[slot] = Some(place),
+                Some(tail) if rows[tail].vehicle_order <= row.vehicle_order => {
+                    self.next_sibling[tail] = Some(place);
+                }
+                Some(_) => {
+                    let mut link = &mut self.first_child[slot];
+                    while let Some(next) = *link
+                        && rows[next].vehicle_order <= row.vehicle_order
+                    {
+                        link = &mut self.next_sibling[next];
+                    }
+                    let after = link.replace(place);
+                    self.next_sibling[place] = after;
+                    continue;
+                }
             }
-            self.first_child.insert(vehicle, before);
-            while let Some(next) = self.next_sibling[before]
-                && rows[next].vehicle_order < order
-            {
-                before = next;
-            }
-            self.next_sibling[place] = self.next_sibling[before].replace(place);
+            self.last_child[slot] = Some(place);
         }
+    }
+
+    fn first_rider(&self, vehicle: u32) -> Option<usize> {
+        self.first_child[*self.places.get(&vehicle)?]
     }
 }
 
@@ -736,10 +757,20 @@ impl GeneralStore {
             return index;
         }
         drop(index);
-        self.riders
-            .borrow_mut()
-            .refresh(&self.rows, self.mount_writes);
-        self.riders.borrow()
+        let live = if self.walking {
+            let query = self.query_riders.borrow();
+            if query.stamp == Some(self.rows.stamp())
+                && query.length == self.rows.len()
+                && query.mounts == self.mount_writes
+            {
+                return query;
+            }
+            &self.query_riders
+        } else {
+            &self.riders
+        };
+        live.borrow_mut().refresh(&self.rows, self.mount_writes);
+        live.borrow()
     }
 }
 
@@ -760,7 +791,7 @@ impl Game<'_> {
     ) -> impl Iterator<Item = &GeneralRow> {
         let store = &self.resident_entities.general;
         let index = store.index();
-        let mut next = index.first_child.get(&vehicle).copied();
+        let mut next = index.first_rider(vehicle);
         std::iter::from_fn(move || {
             let place = next?;
             next = index.next_sibling[place];

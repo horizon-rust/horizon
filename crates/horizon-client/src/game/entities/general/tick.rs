@@ -91,15 +91,14 @@ impl Game<'_> {
             {
                 // A vanilla vehicle runs in its own family pass. Visit its
                 // chain once here, not once for every direct child.
-                if self
-                    .resident_entities
-                    .general
-                    .riders
-                    .borrow()
-                    .first_child
-                    .get(&vehicle)
-                    == Some(&index)
-                    && !matches!(parent, Target::General(_))
+                if !matches!(parent, Target::General(_))
+                    && self
+                        .resident_entities
+                        .general
+                        .riders
+                        .borrow()
+                        .first_rider(vehicle)
+                        == Some(index)
                     && let Some([x, _, z]) = self.target_position(parent)
                     && entity_ticking(x.floor() as i32, z.floor() as i32)
                 {
@@ -204,9 +203,7 @@ impl Game<'_> {
             .general
             .riders
             .borrow()
-            .first_child
-            .get(&vehicle)
-            .copied();
+            .first_rider(vehicle);
         while let Some(index) = child {
             child = self.resident_entities.general.riders.borrow().next_sibling[index];
             let (id, slot, join, mount) = {

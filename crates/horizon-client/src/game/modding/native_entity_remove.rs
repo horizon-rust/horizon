@@ -63,12 +63,26 @@ impl Game<'_> {
         if vehicle_y.is_some() || matches!(t, Target::General(_)) {
             self.persist.notified_vehicle_removals.insert(entity.id());
         }
-        self.dismount_removed_passengers(entity.id(), vehicle_y);
+        if let Target::General(id) = t {
+            self.dismount_general_riders(id);
+        } else {
+            self.dismount_removed_passengers(entity.id(), vehicle_y);
+        }
         if vehicle_y.is_some() {
             self.score_destroyed_vehicle_once(entity.id());
         }
         self.native_entity_left(entity.id());
     }
+    /// `Entity.setRemoved` on a loaded general tree: the indexed siblings
+    /// are already in passenger order. Snapshot their ids, not their slots,
+    /// before the first callback can dismount or discard a later sibling.
+    fn dismount_general_riders(&mut self, vehicle: u32) {
+        let riders: Vec<_> = self.general_riders(vehicle).map(|row| row.id).collect();
+        for rider in riders {
+            self.stop_general_riding(rider, vehicle);
+        }
+    }
+
     /// Drops `stack` at the entity's feet, `y_offset` above
     /// (`Entity.spawnAtLocation`), or 0.15 out along a frame or painting's
     /// horizontal facing (`HangingEntity.spawnAtLocation`), moving as a new item does, with the
@@ -237,7 +251,7 @@ impl Game<'_> {
                 // later row with that UUID starts clean.
                 Target::General(id) => {
                     if !self.persist.notified_vehicle_removals.remove(&id) {
-                        self.dismount_removed_passengers(id, None);
+                        self.dismount_general_riders(id);
                     }
                     let rows = &self.resident_entities.general.rows;
                     if let Some(i) = rows.iter().position(|row| row.id == id) {

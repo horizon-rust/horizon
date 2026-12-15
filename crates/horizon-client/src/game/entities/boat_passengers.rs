@@ -174,6 +174,14 @@ impl Game<'_> {
         }
     }
 
+    /// `Entity.isVehicle` for mob links, including retained objects. A
+    /// dying passenger still owns its seat until it has been removed.
+    pub(in crate::game) fn mob_rides(&self, id: u32) -> bool {
+        let mut aboard = false;
+        self.visit_vehicle_mobs(id, |mob| aboard |= !mob.removed);
+        aboard
+    }
+
     pub(in crate::game) fn visit_vehicle_mobs(&self, id: u32, mut visit: impl FnMut(&Mob)) {
         self.vehicle_riders(id, |j| visit(&self.mobs[j]));
         for object in self.persist.off_level.values() {
@@ -274,17 +282,14 @@ impl Game<'_> {
         });
         usize::from(self.riding == Some(id)) + guests
     }
-    /// The mobs in boat `id`, in their seat order after the players
-    /// (`Entity.addPassenger` puts a player first).
-    #[cfg(test)]
-    pub(super) fn boat_mobs(&self, id: u32) -> Vec<usize> {
-        let mut riders = Vec::new();
+    /// The live resident mobs in boat `id`, in slot order. Unlike seat
+    /// capacity, picking needs only bodies that can stand in the ray.
+    pub(super) fn boat_mobs(&self, id: u32, mut visit: impl FnMut(usize)) {
         self.vehicle_riders(id, |j| {
             if !self.mobs[j].removed && self.mobs[j].alive() {
-                riders.push(j);
+                visit(j);
             }
         });
-        riders
     }
     /// `getPassengers().size()` of boat `id`.
     pub(super) fn boat_passengers(&self, id: u32) -> usize {
@@ -773,13 +778,10 @@ impl Game<'_> {
         };
         if !self.persist.notified_vehicle_removals.remove(&id)
             && self
-                .with_destroying_vehicle(target, |game| {
-                    let y = match target {
-                        Target::Boat(_) => game.boat_object(id).map(|boat| boat.position.y),
-                        Target::Cart(_) => game.cart_object(id).map(|cart| cart.position.y),
-                        _ => unreachable!(),
-                    };
-                    game.dismount_removed_passengers(id, y);
+                .with_destroying_vehicle(target, |game| match target {
+                    Target::Boat(_) => game.dismount_killed_boat(id),
+                    Target::Cart(_) => game.dismount_killed_cart(id),
+                    _ => unreachable!(),
                 })
                 .is_none()
         {
@@ -811,6 +813,37 @@ impl Game<'_> {
             _ => unreachable!(),
         }
         true
+    }
+
+    /// `Entity.setRemoved`: process the player at this place in the
+    /// snapshot, in their own context, if still aboard.
+    pub(super) fn dismount_destroyed_vehicle_players(&mut self, vehicle: u32, rider: u32) {
+        if self.riding == Some(vehicle) && self.lan_acting_entity.unwrap_or(0) == rider {
+            self.stop_riding();
+        } else if let Some(entity) = self.entity(rider)
+            && let Some(target) = self.native_entity_target(entity)
+            && self.native_vehicle_id(target) == Some(vehicle)
+        {
+            self.entity_stop_riding(entity);
+        }
+    }
+
+    /// `Entity.setRemoved`: recheck the mob edge even for an object
+    /// refused level residency. Boats and carts use the removed height.
+    pub(super) fn dismount_destroyed_vehicle_mobs(
+        &mut self,
+        vehicle: u32,
+        rider: u32,
+        y: Option<f64>,
+    ) {
+        if self.native_vehicle_id(super::commands::Target::Mob(rider)) != Some(vehicle) {
+            return;
+        }
+        if let Some(y) = y {
+            self.dismount_mob_from_removed_vehicle(rider, y);
+        } else {
+            self.dismount_mob(rider);
+        }
     }
 
     /// `ejectPassengers` for boat `i`. A destroyed boat uses `setRemoved`
@@ -882,6 +915,12 @@ impl Game<'_> {
 mod tests {
     use super::*;
 
+    fn boat_indices(game: &Game<'_>, id: u32) -> Vec<usize> {
+        let mut slots = Vec::new();
+        game.boat_mobs(id, |slot| slots.push(slot));
+        slots
+    }
+
     #[test]
     #[ignore = "daily"]
     fn rejected_boat_passengers_fill_actual_capacity_without_becoming_resident() {
@@ -900,7 +939,8 @@ mod tests {
                     .off_level
                     .insert(id, super::super::persist::OffLevel::Mob(rider));
             }
-            assert!(game.boat_mobs(71).is_empty());
+            assert!(boat_indices(game, 71).is_empty());
+            assert!(game.mob_rides(71));
             // An ordinary oak boat has two seats; rejected passengers still own both.
             assert_eq!(game.boat_passengers(71), 2);
             assert!(!game.boat_has_room(0));
@@ -1030,7 +1070,7 @@ mod tests {
             }
             game.boat_contacts(0);
             assert!(
-                !game.boat_mobs(1).is_empty(),
+                !boat_indices(&game, 1).is_empty(),
                 "the sheep is picked up either way"
             );
             game.boats[0].velocity.z
@@ -1109,7 +1149,10 @@ mod tests {
             game.mobs.push(Mob::new(id, pig.clone(), Vec3::ZERO, 0.0));
         }
         let riders = |game: &Game| {
-            [100, 101, 102].map(|id| (game.boat_passengers(id) != 0, game.boat_mobs(id)))
+            [100, 101, 102].map(|id| {
+                assert_eq!(game.boat_passengers(id) != 0, game.mob_rides(id));
+                (game.mob_rides(id), boat_indices(game, id))
+            })
         };
         game.mobs[0].extra.mount = Some(100);
         game.vehicles_ticking(true);
