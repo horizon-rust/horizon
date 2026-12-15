@@ -73,7 +73,7 @@ fn empty_ingredient_recipes_retain_predicates_but_not_placement() {
         [],
     );
     let context = load.loop_context(LoopSide::Server, []);
-    let mut items = Items::for_tests(Default::default());
+    let mut items = crate::crafting::tests::registry(&["stone", "stick"]);
     items
         .item_tag_order
         .insert("empty_fixture:empty".into(), vec![]);

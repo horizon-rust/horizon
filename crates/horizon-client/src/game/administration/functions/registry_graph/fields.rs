@@ -1,5 +1,5 @@
 //! Holder fields from the 26.3 loot/number/advancement codecs. Unknown JSON fields are not codecs.
-use super::{Reference, Registry};
+use super::{Reference, Registries, Registry, parse_identifier};
 use serde_json::Value;
 
 pub(super) fn kind(name: &str) -> &str {
@@ -14,8 +14,13 @@ fn value_kind(value: &Value) -> &str {
         .unwrap_or("")
 }
 
-pub(super) fn references(value: &Value, registry: Registry) -> Result<Vec<Reference>, Vec<String>> {
+pub(super) fn references(
+    value: &Value,
+    registry: Registry,
+    registries: Option<&Registries>,
+) -> Result<Vec<Reference>, Vec<String>> {
     let mut visitor = Fields {
+        registries,
         references: Vec::new(),
         errors: Vec::new(),
         follow: true,
@@ -28,13 +33,44 @@ pub(super) fn references(value: &Value, registry: Registry) -> Result<Vec<Refere
     }
 }
 
-struct Fields {
+struct Fields<'a> {
+    registries: Option<&'a Registries>,
     references: Vec<Reference>,
     errors: Vec<String>,
     follow: bool,
 }
 
-impl Fields {
+impl Fields<'_> {
+    fn registered(&mut self, value: &Value, key: &str, registry: &str, path: &str) -> bool {
+        let Some(name) = value.get(key).and_then(Value::as_str) else {
+            self.errors
+                .push(format!("{path}: No key {key} in {registry} {value}"));
+            return false;
+        };
+        let Some(id) = parse_identifier(name) else {
+            self.errors
+                .push(format!("{path}.{key}: Invalid identifier {name}"));
+            return false;
+        };
+        if let Some(registries) = self.registries {
+            let ids = registries.ids(registry);
+            if !ids.is_empty() && ids.binary_search(&id).is_err() {
+                self.errors
+                    .push(format!("{path}.{key}: Unknown {registry} {id}"));
+                return false;
+            }
+        }
+        true
+    }
+
+    fn require(&mut self, value: &Value, path: &str, keys: &[&str]) {
+        for key in keys {
+            if value.get(*key).is_none_or(Value::is_null) {
+                self.errors.push(format!("{path}: No key {key} in {value}"));
+            }
+        }
+    }
+
     fn holder(&mut self, value: &Value, registry: Registry, path: &str) {
         match value {
             Value::String(name) => self.references.push(Reference {
@@ -91,27 +127,27 @@ impl Fields {
     }
 
     fn value(&mut self, value: &Value, registry: Registry, path: &str) {
-        // 26.3 predicates dispatch on `type`. The old `condition: reference`/`name` shape
-        // is a codec failure, not a holder that should silently evaluate to false.
-        if matches!(
-            registry,
-            Registry::Predicate | Registry::Modifier | Registry::Slots
-        ) {
-            if value.get("type").and_then(Value::as_str).is_none() {
-                self.errors.push(format!(
-                    "{path}: No key type in {} {value}",
-                    registry.directory()
-                ));
-                return;
-            }
-            if registry == Registry::Predicate && value_kind(value) == "reference" {
-                self.errors.push(format!(
-                    "{path}: Unknown predicate type minecraft:reference"
-                ));
-                return;
-            }
+        // `RegistryDataLoader.RELOADABLE_REGISTRIES` uses the typed
+        // modifier/slot codecs, not the holder codecs' inline list shortcut.
+        let dispatch = match registry {
+            Registry::Predicate => Some("minecraft:loot_condition_type"),
+            Registry::Modifier => Some("minecraft:loot_function_type"),
+            Registry::Slots => Some("minecraft:slot_source_type"),
+            Registry::Int | Registry::Float if value.is_number() => return,
+            Registry::Int => Some("minecraft:context_int_provider_type"),
+            Registry::Float => Some("minecraft:context_float_provider_type"),
+            Registry::Table | Registry::Advancement => None,
+        };
+        if let Some(dispatch) = dispatch
+            && !self.registered(value, "type", dispatch, path)
+        {
+            return;
         }
         if !value.is_object() {
+            self.errors.push(format!(
+                "{path}: expected {} object, got {value}",
+                registry.directory()
+            ));
             return;
         }
         match registry {
@@ -131,6 +167,21 @@ impl Fields {
     }
 
     fn condition(&mut self, value: &Value, path: &str) {
+        let required: &[&str] = match value_kind(value) {
+            "all_of" | "any_of" => &["terms"],
+            "inverted" => &["term"],
+            "random_chance" => &["chance"],
+            "int_value_check" | "float_value_check" => &["test"],
+            "time_check" => &["value", "clock"],
+            "entity_scores" => &["entity", "scores"],
+            "entity_properties" => &["entity"],
+            "table_bonus" => &["enchantment", "chances"],
+            "random_chance_with_enchanted_bonus" => {
+                &["enchantment", "enchanted_chance", "unenchanted_chance"]
+            }
+            _ => &[],
+        };
+        self.require(value, path, required);
         match value_kind(value) {
             "all_of" | "any_of" => self.set(
                 &value["terms"],
@@ -170,6 +221,26 @@ impl Fields {
     }
 
     fn modifier(&mut self, value: &Value, path: &str) {
+        let required: &[&str] = match value_kind(value) {
+            "sequence" => &["functions"],
+            "set_count" => &["count"],
+            "set_item" => &["item"],
+            "set_components" => &["components"],
+            "set_damage" => &["damage"],
+            "set_attributes" => &["modifiers"],
+            "set_custom_data" => &["tag"],
+            "enchant_with_levels" => &["levels"],
+            "enchanted_count_increase" => &["enchantment", "count"],
+            "limit_count" => &["limit"],
+            "filtered" => &["item_filter"],
+            "modify_contents" => &["component", "modifier"],
+            "set_contents" => &["component", "entries"],
+            "set_loot_table" => &["loot_table_id"],
+            "set_ominous_bottle_amplifier" => &["amplifier"],
+            "set_random_dyes" => &["number_of_dyes"],
+            _ => &[],
+        };
+        self.require(value, path, required);
         self.field(value, "condition", Registry::Predicate, path);
         match value_kind(value) {
             "sequence" => self.set(
@@ -247,10 +318,15 @@ impl Fields {
     }
 
     fn table(&mut self, value: &Value, path: &str) {
+        // LootTable's optional context `type` is lenient. Its pools are not.
+        if value.get("pools").is_some_and(|pools| !pools.is_array()) {
+            self.errors.push(format!("{path}.pools: expected a list"));
+        }
         self.field(value, "modifier", Registry::Modifier, path);
         if let Some(pools) = value["pools"].as_array() {
             for (index, pool) in pools.iter().enumerate() {
                 let here = format!("{path}.pools[{index}]");
+                self.require(pool, &here, &["rolls"]);
                 self.field(pool, "condition", Registry::Predicate, &here);
                 self.field(pool, "modifier", Registry::Modifier, &here);
                 self.field(pool, "rolls", Registry::Int, &here);
@@ -262,10 +338,24 @@ impl Fields {
 
     fn entries(&mut self, values: &Value, path: &str) {
         let Some(entries) = values.as_array() else {
+            self.errors.push(format!("{path}: expected a list"));
             return;
         };
         for (index, entry) in entries.iter().enumerate() {
             let here = format!("{path}[{index}]");
+            if !self.registered(entry, "type", "minecraft:loot_pool_entry_type", &here) {
+                continue;
+            }
+            match value_kind(entry) {
+                "item" => {
+                    self.registered(entry, "name", "minecraft:item", &here);
+                }
+                "dynamic" => self.require(entry, &here, &["name"]),
+                "loot_table" => self.require(entry, &here, &["value"]),
+                "slots" => self.require(entry, &here, &["slot_source"]),
+                "tag" => self.require(entry, &here, &["items"]),
+                _ => {}
+            }
             self.field(entry, "condition", Registry::Predicate, &here);
             self.field(entry, "modifier", Registry::Modifier, &here);
             match value_kind(entry) {
@@ -282,6 +372,21 @@ impl Fields {
     }
 
     fn number(&mut self, value: &Value, registry: Registry, path: &str) {
+        if let Some(registries) = self.registries {
+            let name = if registry == Registry::Int {
+                "minecraft:context_int_provider"
+            } else {
+                "minecraft:context_float_provider"
+            };
+            if let Err(error) = horizon_client::command::codec::decode(
+                name,
+                &horizon_client::lan::data::json_to_nbt(value),
+                registries,
+            ) {
+                self.errors.push(format!("{path}: {error}"));
+                return;
+            }
+        }
         match value_kind(value) {
             "conditional" => {
                 self.field(value, "condition", Registry::Predicate, path);
@@ -340,10 +445,43 @@ impl Fields {
     }
 
     fn advancement(&mut self, value: &Value, path: &str) {
-        let Some(criteria) = value["criteria"].as_object() else {
+        let Some(criteria) = value["criteria"]
+            .as_object()
+            .filter(|criteria| !criteria.is_empty())
+        else {
+            self.errors
+                .push(format!("{path}: advancement requires non-empty criteria"));
             return;
         };
+        if let Some(requirements) = value.get("requirements") {
+            let mut required = std::collections::BTreeSet::new();
+            let valid = requirements.as_array().is_some_and(|groups| {
+                groups.iter().all(|group| {
+                    group.as_array().is_some_and(|members| {
+                        members.iter().all(|id| {
+                            id.as_str().is_some_and(|id| {
+                                required.insert(id);
+                                criteria.contains_key(id)
+                            })
+                        })
+                    })
+                })
+            });
+            if !valid || required.len() != criteria.len() {
+                self.errors.push(format!(
+                    "{path}.requirements: must name exactly the advancement criteria"
+                ));
+            }
+        }
         for (name, criterion) in criteria {
+            if !self.registered(
+                criterion,
+                "trigger",
+                "minecraft:trigger_type",
+                &format!("{path}.criteria[{name}]"),
+            ) {
+                continue;
+            }
             let conditions = &criterion["conditions"];
             let here = format!("{path}.criteria[{name}].conditions");
             let trigger = criterion["trigger"].as_str().map(kind).unwrap_or("");

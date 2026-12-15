@@ -49,16 +49,6 @@ impl PackStack {
 }
 
 impl Game<'_> {
-    /// `RegistryDataLoader.load`: a slot source that does not decode with
-    /// `SlotSources.TYPED_CODEC` fails the whole load, before anything is published.
-    fn check_slot_sources(&self, store: &DataStore) -> Result<(), ReloadStageError> {
-        self.candidate_slot_source_registries(store)
-            .map(|_| ())
-            .map_err(|line| {
-                log::error!("{line}");
-                ReloadStageError::DataSource(line)
-            })
-    }
     pub(super) fn prepare_server_reload(
         &self,
         stack: &PackStack,
@@ -86,10 +76,10 @@ impl Game<'_> {
         // Nobody listens: no registration graph, only the vanilla function library.
         if !mod_api::__private::listened(mod_api::HookId::AddServerReloadListeners) {
             let store = functions_store(stack, &conditions);
+            self.check_registries(stack, &store, &conditions, resources)?;
             conditions
                 .check_errors()
                 .map_err(ReloadStageError::DataSource)?;
-            self.check_slot_sources(&store)?;
             return Ok(PreparedServerReload {
                 steps: vec![PreparedStep::Vanilla(Box::new(store))],
                 resources: mod_api::RetainedListeners::default(),
@@ -97,9 +87,9 @@ impl Game<'_> {
         }
         let mut listeners = <mod_api::ServerListenerRegistry as mod_api::__private::game::ServerReloadListenersOrder>::new();
         self.native_add_server_reload_listeners(&mut listeners);
-        let mut resources = mod_api::RetainedListeners::default();
+        let mut retained = mod_api::RetainedListeners::default();
         let ordered = listeners.finish().map_err(ReloadStageError::Order)?;
-        resources.install(ordered.retained);
+        retained.install(ordered.retained);
         let steps = prepare_listeners(
             ordered.listeners,
             "server_reload_prepare",
@@ -110,15 +100,18 @@ impl Game<'_> {
             |id, converter| stack.reload_context(id, converter),
             ServerReloadListener::prepare,
         )?;
+        for step in &steps {
+            if let PreparedStep::Vanilla(store) = step {
+                self.check_registries(stack, store, &conditions, resources)?;
+            }
+        }
         conditions
             .check_errors()
             .map_err(ReloadStageError::DataSource)?;
-        for step in &steps {
-            if let PreparedStep::Vanilla(store) = step {
-                self.check_slot_sources(store)?;
-            }
-        }
-        Ok(PreparedServerReload { steps, resources })
+        Ok(PreparedServerReload {
+            steps,
+            resources: retained,
+        })
     }
     pub(super) fn apply_server_reload_callbacks(
         &mut self,

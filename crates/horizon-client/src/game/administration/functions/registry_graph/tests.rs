@@ -311,6 +311,8 @@ fn only_the_highest_resource_and_replaced_tag_entries_are_admitted() {
     );
     let low = DataPack::builtin(&dir.join("low"));
     let high = DataPack::builtin(&dir.join("high"));
+    let check =
+        |packs: &[&DataPack]| check(packs, &Registries::default(), &LoadConditions::default());
     assert!(check(&[&low, &high]).is_ok());
     assert!(check(&[&high, &low]).is_err());
     write(

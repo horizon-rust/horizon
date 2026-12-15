@@ -245,7 +245,7 @@ pub(super) struct PackStack {
     pub packs: Vec<Arc<DataPack>>,
     pub enabled: Vec<String>,
     pub(super) feature_flags: Box<[String]>,
-    /// The predicate tags `PackStack::validate` bound (loading.rs).
+    /// The predicate tags `Game::check_registries` bound (loading.rs).
     tags: std::sync::OnceLock<registry_graph::BoundTags>,
 }
 impl PackStack {
@@ -454,6 +454,14 @@ impl Game<'_> {
         // Populate static registries on first open; admission synchronizes pack IDs.
         self.build_registries();
         self.load_datapacks(enabled_features, PackLoad::OpenWorld)
+            .inspect_err(|error| {
+                if let ReloadStageError::DataSource(reason) = error {
+                    log::error!("{reason}");
+                    log::warn!(
+                        "Failed to load datapacks, can't proceed with server load. You can either fix your datapacks or reset to vanilla with --safeMode"
+                    );
+                }
+            })
     }
 
     pub(super) fn reload_datapacks(
@@ -517,16 +525,6 @@ impl Game<'_> {
         // `ReloadableServerRegistries.reload`: the candidate's registry references bind and
         // validate before anything is published, so a refusal keeps the live library, tables
         // and timer queue.
-        if let Err(error) = stack.validate() {
-            if self.fns.loaded {
-                log::error!("Failed to execute reload");
-            } else {
-                log::warn!(
-                    "Failed to load datapacks, can't proceed with server load. You can either fix your datapacks or reset to vanilla with --safeMode"
-                );
-            }
-            return Err(error);
-        }
         let prepared = self.begin_condition_reload(&stack, &resources)?;
         let context = self
             .prepare_loop_context(&resources)
@@ -591,7 +589,7 @@ impl Game<'_> {
     /// have to compile (`CommandFunction.fromLines`).
     pub(super) fn admit_store(&mut self, mut store: DataStore, stack: &PackStack) {
         // The predicate evaluator reads a `#tag` holder list as the bound tag's entries.
-        if let Ok(tags) = stack.validate() {
+        if let Some(tags) = stack.tags.get() {
             tags.expand_predicates(&mut store.predicates);
         }
         // The candidate's named predicates/modifiers must also be available to
@@ -1840,15 +1838,10 @@ impl Game<'_> {
         );
         stack.enabled =
             datapack::selected_ids(stack.packs.iter().map(Arc::as_ref), &self.fns.enabled);
-        if let Err(error) = stack.validate() {
-            log::error!("Failed to execute reload");
-            self.fns.enabled = previous_enabled;
-            self.cmds.vanilla_disabled = previous_vanilla_disabled;
-            return Err(Self::reload_failure(error));
-        }
         let prepared = match self.prepare_pack_condition_reload(&stack) {
             Ok(prepared) => prepared,
             Err(error) => {
+                log::error!("Failed to execute reload");
                 self.fns.enabled = previous_enabled;
                 self.cmds.vanilla_disabled = previous_vanilla_disabled;
                 return Err(Self::reload_failure(error));
@@ -1890,7 +1883,7 @@ impl Game<'_> {
     }
 
     fn reload_failure(error: ReloadStageError) -> horizon_client::command::CommandError {
-        log::warn!("Horizon: {error}");
+        log::warn!("Failed to execute reload: {error}");
         horizon_client::command::CommandError::new(
             Text::translate("commands.reload.failure", &[])
                 .append(Text::literal(format!("\n{error}"))),

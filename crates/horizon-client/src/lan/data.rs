@@ -119,14 +119,20 @@ const PACK_REGISTRIES: &[&str] = &[
 
 /// A registry's entries from the resource root's namespaces other than
 /// `minecraft` (`data/<ns>/<dir>/`): content mods' own, marked as no client's.
-fn mod_entries(resources: &Path, dir: &str, entries: &mut Vec<((String, String), Value, bool)>) {
+fn mod_entries(
+    resources: &Path,
+    dir: &str,
+    entries: &mut Vec<((String, String), Value, bool)>,
+    overlay: &horizon_world::loot::PackOverlay,
+    errors: &mut Vec<String>,
+) {
     let namespaces = horizon_world::json_folder::namespaces(&resources.join("data"));
     for ns in namespaces.into_iter().filter(|ns| ns != "minecraft") {
         let mut found = BTreeMap::new();
         walk(
             &resources.join("data").join(&ns).join(dir),
             &mut found,
-            dir == "enchantment",
+            |name, error| registry_error(overlay, dir, &ns, name, error, errors),
         );
         entries.extend(found.into_iter().map(|(p, v)| ((ns.clone(), p), v, true)));
     }
@@ -193,25 +199,44 @@ pub struct SyncData {
 
 use crate::crafting::qualified;
 
-/// Every `*.json` under `dir`, as (path without extension relative to dir, value), sorted;
-/// a file that can't be read or doesn't parse is left out. Through `json_folder`: from the
-/// prepared data file, and read once for the tables a load builds from the same folder.
-fn walk(dir: &Path, out: &mut BTreeMap<String, Value>, enchantment: bool) {
+/// `ResourceManagerRegistryLoadTask.load`: only the winning resource is
+/// decoded. Invalid filenames never make it through the resource lister.
+fn registry_error(
+    overlay: &horizon_world::loot::PackOverlay,
+    dir: &str,
+    ns: &str,
+    name: &str,
+    error: std::io::Error,
+    errors: &mut Vec<String>,
+) {
+    let id = format!("{ns}:{name}");
+    if !overlay.hides_id(dir, &id) && !overlay.kind(dir).any(|(key, _)| key == id) {
+        errors.push(format!("data/{ns}/{dir}/{name}.json: {error}"));
+    }
+}
+
+/// Read the prepared data folder once. Tag files have their own nonfatal
+/// parsing policy, unlike registry definitions.
+fn walk(
+    dir: &Path,
+    out: &mut BTreeMap<String, Value>,
+    mut refused: impl FnMut(&str, std::io::Error),
+) {
     let Ok(folder) = horizon_world::json_folder::read(dir) else {
         return;
     };
     for file in &folder.files {
-        let bytes = file.bytes().unwrap_or_default();
-        let value = if enchantment {
-            horizon_world::json_folder::enchantment_definition(
-                bytes,
-                &dir.join(format!("{}.json", file.name)),
-            )
-        } else {
-            serde_json::from_slice::<Value>(bytes).ok()
-        };
-        if let Some(value) = value {
-            out.insert(file.name.clone(), value);
+        if !horizon_core::level_id::valid_level_path(&file.name) {
+            continue;
+        }
+        match file
+            .bytes()
+            .and_then(|bytes| serde_json::from_slice(bytes).map_err(Into::into))
+        {
+            Ok(value) => {
+                out.insert(file.name.clone(), value);
+            }
+            Err(error) => refused(&file.name, error),
         }
     }
 }
@@ -383,7 +408,7 @@ fn pack_entries(
     refusals: &mut Vec<String>,
 ) {
     for (id, files) in overlay.kind(dir) {
-        let Some((ns, path)) = id.split_once(':') else {
+        let Some((ns, path)) = id.split_once(':').filter(|_| valid_resource_id(id)) else {
             continue;
         };
         let top = horizon_world::loot::PackOverlay::top(files);
@@ -692,17 +717,18 @@ impl SyncData {
             }
             let path = key.trim_start_matches("minecraft:");
             let mut found = BTreeMap::new();
-            walk(
-                &root.join(path),
-                &mut found,
-                *key == "minecraft:enchantment",
-            );
+            // The damage codec consumes raw bytes (including 1e400) below.
+            if path != "damage_type" {
+                walk(&root.join(path), &mut found, |name, error| {
+                    registry_error(overlay, path, "minecraft", name, error, &mut pack_refusals)
+                });
+            }
             let mut entries: Vec<_> = found
                 .into_iter()
                 .map(|(p, v)| (("minecraft".to_owned(), p), v, false))
                 .collect();
             if *key == "minecraft:enchantment" {
-                mod_entries(resources, path, &mut entries);
+                mod_entries(resources, path, &mut entries, overlay, &mut pack_refusals);
             }
             let mut damage_entries = None;
             if *key == "minecraft:damage_type" {
@@ -846,12 +872,6 @@ impl SyncData {
             );
             registries.push(((*key).to_owned(), e));
         }
-        if !pack_refusals.is_empty() {
-            return Err(format!(
-                "invalid data pack registry definitions:\n{}",
-                pack_refusals.join("\n")
-            ));
-        }
         // The world's packs' dialogs joined the registry above
         // (`pack_entries`); their tags join the root's here, the dialogs'
         // (the Quick Actions key and `show_dialog`) and every other
@@ -892,6 +912,27 @@ impl SyncData {
                 .map(|tag| tag.name.clone())
                 .collect(),
         };
+        let recipes = if same_files {
+            None
+        } else {
+            match startup::time("sync.network_recipes", || {
+                super::recipe_snapshot::network_recipes(
+                    resources, overlay, defaults, sources, damage,
+                )
+            }) {
+                Ok(recipes) => Some(recipes),
+                Err(error) => {
+                    pack_refusals.push(error.to_string());
+                    None
+                }
+            }
+        };
+        if !pack_refusals.is_empty() {
+            return Err(format!(
+                "invalid data pack registry definitions:\n{}",
+                pack_refusals.join("\n")
+            ));
+        }
         let mut sync = Self {
             effect_particle_ids: Default::default(),
             content_identity,
@@ -906,21 +947,16 @@ impl SyncData {
             }),
             recipes: Vec::new(),
             stonecutting: Default::default(),
-            advancements: match kept.filter(|_| same_files) {
-                Some(kept) => kept.advancements.clone(),
-                None => {
-                    let (recipes, groups) = startup::time("sync.network_recipes", || {
-                        super::recipe_snapshot::network_recipes(
-                            resources, overlay, defaults, sources, damage,
-                        )
-                    })
-                    .map_err(|error| error.to_string())?;
-                    startup::time("sync.advancements", || {
-                        super::advancements::ServerAdvancements::load(
-                            resources, overlay, recipes, groups,
-                        )
-                    })
-                }
+            advancements: match recipes {
+                None => kept
+                    .expect("same files as kept registries")
+                    .advancements
+                    .clone(),
+                Some((recipes, groups)) => startup::time("sync.advancements", || {
+                    super::advancements::ServerAdvancements::load(
+                        resources, overlay, recipes, groups,
+                    )
+                }),
             },
         };
         sync.recipes = startup::time("sync.update_recipes", || {
@@ -1180,7 +1216,7 @@ impl SyncData {
         };
         let mut layers: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         let mut own = BTreeMap::new();
-        walk(&root.join("tags").join(kind), &mut own, false);
+        walk(&root.join("tags").join(kind), &mut own, |_, _| {});
         // A pack's filter hides the game's own tag files.
         let folder = format!("tags/{kind}");
         for (name, value) in own {
@@ -1317,7 +1353,7 @@ impl SyncData {
                 continue;
             }
             let mut files = BTreeMap::new();
-            walk(&dir, &mut files, false);
+            walk(&dir, &mut files, |_, _| {});
             if files.is_empty() {
                 continue;
             }
@@ -1662,19 +1698,18 @@ mod tests {
             serde_json::json!({ "max_level": 1 }),
             false,
         )];
-        mod_entries(&root, "enchantment", &mut found);
         let files = vec![(
             "enchantment/harvestmod:scythe".to_owned(),
             vec![br#"{"max_level":5}"#.to_vec()],
         )];
+        let overlay = PackOverlay::new(&files);
         let mut refusals = Vec::new();
-        pack_entries(
-            "enchantment",
-            &PackOverlay::new(&files),
-            &mut found,
-            &mut refusals,
+        mod_entries(&root, "enchantment", &mut found, &overlay, &mut refusals);
+        pack_entries("enchantment", &overlay, &mut found, &mut refusals);
+        assert!(
+            matches!(&refusals[..], [error] if error.contains("tools/broken")),
+            "{refusals:?}"
         );
-        assert!(refusals.is_empty(), "{refusals:?}");
         file_order(&mut found);
         let names: Vec<String> = found
             .iter()
@@ -2205,7 +2240,17 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("registries.json"), "{}").unwrap();
         std::fs::write(root.path().join("items.json"), "{}").unwrap();
+        for path in [
+            "minecraft/instrument/unreadable",
+            "custom/enchantment/bad_mod",
+        ] {
+            let file = root.path().join(format!("data/{path}.json"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "{").unwrap();
+        }
+        std::fs::create_dir_all(root.path().join("data/minecraft/recipe")).unwrap();
         let files = vec![
+            ("recipe/test:unknown_item".to_owned(), vec![br#"{"type":"minecraft:crafting_shapeless","ingredients":["test:not_an_item"],"result":"stick"}"#.to_vec()]),
             (
                 "painting_variant/test:bad_json".to_owned(),
                 vec![b"{".to_vec()],
@@ -2229,15 +2274,26 @@ mod tests {
                 vec![br#"{"asset_id":"test:no_key"}"#.to_vec()],
             ),
         ];
+        let overlay = PackOverlay::new(&files);
+        let sources = crate::crafting::ResolvedSources::load(
+            root.path(),
+            &overlay,
+            &crate::test_resources::server_load(),
+        )
+        .unwrap();
         let err = SyncData::load(
             root.path(),
-            &PackOverlay::new(&files),
+            &overlay,
             &horizon_world::item_defaults::read(root.path()).unwrap(),
-            &crate::crafting::ResolvedSources::default(),
+            &sources,
         )
         .err()
         .expect("broken pack registry definitions must be refused");
         for expected in [
+            "unknown_item.json",
+            "test:not_an_item",
+            "unreadable",
+            "bad_mod",
             "painting_variant test:bad_json",
             "painting_variant test:bad_size",
             "damage type test:bad_damage",

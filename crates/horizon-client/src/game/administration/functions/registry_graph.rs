@@ -6,8 +6,9 @@
 #[path = "registry_graph/fields.rs"]
 mod fields;
 
-use horizon_client::datapack::DataPack;
+use horizon_client::{command::args::Registries, datapack::DataPack};
 use horizon_client_core::identifier::parse_identifier;
+use horizon_world::conditions::LoadConditions;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -150,7 +151,9 @@ impl BoundTags {
 }
 
 #[derive(Default)]
-struct Graph {
+struct Graph<'a> {
+    registries: Option<&'a Registries>,
+    errors: BTreeMap<Key, String>,
     values: BTreeMap<Key, Value>,
     tags: BTreeMap<Key, Vec<(String, bool)>>,
 }
@@ -194,30 +197,56 @@ fn tag_entries(value: &Value) -> Option<Vec<(String, bool)>> {
 
 /// `RegistryDataLoader.load`: read the selected resources and bind their holders before validation.
 /// Includes the same built-in registries as the candidate function library.
-pub(super) fn check(packs: &[&DataPack]) -> Result<BoundTags, Error> {
-    let mut graph = Graph::default();
-    let mut errors = BTreeMap::new();
+pub(super) fn check(
+    packs: &[&DataPack],
+    registries: &Registries,
+    conditions: &LoadConditions,
+) -> Result<BoundTags, Error> {
+    let mut graph = Graph {
+        registries: Some(registries),
+        ..Graph::default()
+    };
     for pack in packs {
+        if let Some(filter) = pack.filter() {
+            let visible =
+                |key: &Key| !filter.hides_resource(key.registry.directory(), &key.id, ".json");
+            graph.values.retain(|key, _| visible(key));
+            graph.errors.retain(|key, _| visible(key));
+            graph.tags.retain(|key, _| {
+                !filter.hides_resource(
+                    &format!("tags/{}", key.registry.directory()),
+                    &key.id,
+                    ".json",
+                )
+            });
+        }
         for registry in Registry::ALL {
             let directory = registry.directory();
             for path in pack.list_folder(directory) {
                 let Some(id) = file_id(&path, directory) else {
                     continue;
                 };
-                let Some(bytes) = pack.read(&path) else {
-                    continue;
-                };
                 let key = Key::element(registry, id);
-                match serde_json::from_slice(&bytes) {
+                let result = pack
+                    .source()
+                    .read(&path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|bytes| {
+                        serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+                    });
+                match result {
                     Ok(value) => {
-                        errors.remove(&key);
+                        graph.errors.remove(&key);
                         graph.values.insert(key, value);
                     }
                     Err(error) => {
                         graph.values.remove(&key);
-                        errors.insert(
-                            key.clone(),
-                            format!("Couldn't parse data file {}: {error}", key.path()),
+                        graph.errors.insert(
+                            key,
+                            format!(
+                                "Couldn't parse data file {path} from pack {}: {error}",
+                                pack.id
+                            ),
                         );
                     }
                 }
@@ -252,16 +281,15 @@ pub(super) fn check(packs: &[&DataPack]) -> Result<BoundTags, Error> {
             }
         }
     }
-    if !errors.is_empty() {
-        return Err(Error {
-            lines: errors.into_values().collect(),
-            binding: true,
-        });
-    }
+    // Evaluate only winning definitions. A disabled override does not
+    // uncover a hidden declaration (including an earlier read error).
+    graph
+        .values
+        .retain(|key, value| conditions.allows_id(value, key.registry.directory(), &key.id));
     graph.validate()
 }
 
-impl Graph {
+impl Graph<'_> {
     /// `TagLoader.build`: resolve nested tags; missing optional entries contribute no holders.
     fn resolve_tag(
         &self,
@@ -329,7 +357,7 @@ impl Graph {
         );
         let mut graph = BTreeMap::<Key, Vec<Edge>>::new();
         let mut missing = BTreeMap::<(Registry, bool), BTreeSet<String>>::new();
-        let mut errors = Vec::new();
+        let mut errors: Vec<_> = self.errors.values().cloned().collect();
         // Writable lookups create every required element holder, even in a tag whose other
         // entries fail to resolve. Freeze then reports these before unbound tag holders.
         for (key, entries) in &self.tags {
@@ -347,11 +375,16 @@ impl Graph {
         }
         for (key, value) in &self.values {
             let mut edges = Vec::new();
-            let references = match fields::references(value, key.registry) {
+            let references = match fields::references(value, key.registry, self.registries) {
                 Ok(references) => references,
                 Err(problems) => {
                     errors.extend(problems.into_iter().map(|problem| {
-                        format!("Couldn't parse data file {}{problem}", key.path())
+                        let (ns, name) = key.id.split_once(':').expect("canonical resource id");
+                        format!(
+                            "Couldn't parse data file data/{ns}/{}/{name}.json {}{problem}",
+                            key.registry.directory(),
+                            key.path()
+                        )
                     }));
                     continue;
                 }

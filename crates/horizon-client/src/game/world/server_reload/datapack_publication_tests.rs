@@ -33,6 +33,56 @@ fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
 }
+#[test]
+#[ignore = "daily"]
+fn failed_registry_load_keeps_the_old_recipes_until_repaired() {
+    let _publication = horizon_client::datapack_net::isolate_server_publication();
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let pack = root.join("datapacks/data_test");
+    write(
+        &pack.join("pack.mcmeta"),
+        r#"{"pack":{"description":"fixture","min_format":94,"max_format":94}}"#,
+    );
+    write(
+        &root.join("datapacks.json"),
+        r#"{"enabled":["vanilla","file/data_test"],"disabled":[]}"#,
+    );
+    let recipe = pack.join("data/fixture/recipe/sticks.json");
+    let other = pack.join("data/fixture/recipe/other.json");
+    let predicate = pack.join("data/fixture/predicate/check.json");
+    let valid = r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stone"],"result":"minecraft:stick"}"#;
+    write(&recipe, valid);
+    with_game(|game| {
+        game.load_world(request(root)).unwrap();
+        assert!(game.recipes().recipe("fixture:sticks").is_some());
+        let installed = game.world_tables.clone().unwrap();
+        write(
+            &recipe,
+            r#"{"type":"minecraft:crafting_shapeless","ingredients":["fixture:missing"],"result":"stick"}"#,
+        );
+        write(&other, valid);
+        write(&predicate, "{broken");
+        for _ in 0..2 {
+            assert!(!game.run_command("reload"));
+            assert!(std::sync::Arc::ptr_eq(
+                &installed,
+                game.world_tables.as_ref().unwrap()
+            ));
+            assert!(game.recipes().recipe("fixture:sticks").is_some());
+            assert!(game.recipes().recipe("fixture:other").is_none());
+            write(
+                &predicate,
+                r#"{"type":"minecraft:random_chance","chance":1}"#,
+            );
+        }
+        std::fs::remove_file(&recipe).unwrap();
+        assert!(game.run_command("reload"));
+        assert!(game.recipes().recipe("fixture:sticks").is_none());
+        assert!(game.recipes().recipe("fixture:other").is_some());
+    });
+}
+
 fn power(game: &crate::game::Game<'_>) -> DatapackValue {
     let set = game.mods.datapack_registries.as_ref().unwrap();
     set.get(
