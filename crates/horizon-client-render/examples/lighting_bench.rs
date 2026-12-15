@@ -12,18 +12,19 @@
 //! `--chunks R` builds a (2R+1)x(2R+1) chunk world. `--small` (alias
 //! `--callgrind`) shrinks it to 3x3 chunks and 3 timed cycles, for
 //! `valgrind --tool=callgrind` instruction counts. Every phase is a balanced
-//! toggle (place, then remove), so the world — and the hash over all block
-//! states and light nibbles — must be identical after every cycle; a mismatch
-//! exits non-zero. Tables are `LightTables::new`: dampening and emission
+//! toggle (place, then restore the blocks that were there at phase entry), so
+//! the world — and the hash over all block states and light nibbles — must be
+//! identical after every cycle and at the end; a mismatch exits non-zero.
+//! Tables are `LightTables::new`: dampening and emission
 //! only, no face-occlusion shapes (those need the resources' occlusion file).
 use horizon_client_render::{
     blocks::{BlockFacts, Fluid, RenderShape, Sounds, StateFacts},
-    chunk::{Chunk, MIN_Y},
+    chunk::{Chunk, Light, MIN_Y},
     light::{LightChanges, LightTables, apply_lighting, light_chunk, relight},
 };
 use horizon_world::registry::BlockStateId;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     hint::black_box,
     process::ExitCode,
@@ -257,16 +258,39 @@ fn edit(
     ops
 }
 
-fn remove(
-    world: &mut World,
-    tables: &LightTables,
-    sky: bool,
-    edits: &[(i32, i32, i32, u32)],
-    changed: &mut LightChanges,
-) -> usize {
-    let back: Vec<(i32, i32, i32, u32)> =
-        edits.iter().map(|&(x, y, z, _)| (x, y, z, AIR)).collect();
-    edit(world, tables, sky, &back, changed)
+fn block_at(world: &World, x: i32, y: i32, z: i32) -> u32 {
+    world[&(x >> 4, z >> 4)].get(x & 15, y, z & 15)
+}
+
+/// The blocks at `edits`' positions as the world holds them now, so a phase
+/// can put back exactly what was there at its entry (surface glowstone,
+/// leaves, a trunk) instead of clearing to air. A position edited more than
+/// once keeps its first entry value.
+fn snapshot(world: &World, edits: &[(i32, i32, i32, u32)]) -> Vec<(i32, i32, i32, u32)> {
+    let mut seen: HashSet<Pos> = HashSet::with_capacity(edits.len());
+    let mut saved = Vec::with_capacity(edits.len());
+    for &(x, y, z, _) in edits {
+        if seen.insert((x, y, z)) {
+            saved.push((x, y, z, block_at(world, x, y, z)));
+        }
+    }
+    saved
+}
+
+/// Canonical hash of returned full-light results: every chunk key and every
+/// packed block/sky nibble, expanded through `Light::get` so the storage
+/// form (`Uniform`/`Sky`/`Full`) cannot change the answer.
+fn lights_hash(lit: &[Vec<Light>], keys: &[(i32, i32)]) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    for (key, lights) in keys.iter().zip(lit) {
+        key.hash(&mut hash);
+        for section in lights {
+            for i in 0..4096 {
+                section.get(i).hash(&mut hash);
+            }
+        }
+    }
+    hash.finish()
 }
 
 fn world_hash(world: &World) -> u64 {
@@ -355,6 +379,72 @@ fn run_phase(
     })
 }
 
+fn print_phase(phase: &Phase) {
+    println!(
+        "{:<18} {:>12.2} ns/cycle (min {:>12.2}), {:>9} ops/cycle, {:>10.2} ns/op",
+        phase.name,
+        phase.median_ns,
+        phase.min_ns,
+        phase.ops_per_cycle,
+        phase.median_ns / phase.ops_per_cycle as f64,
+    );
+}
+
+/// The full-light phase, timed apart from the edit phases: `light_chunk`
+/// takes immutable chunks and returns fresh lighting, so the returned
+/// lighting is retained and its canonical nibble hash checked outside the
+/// timed interval — a changed result fails here even though the input world
+/// (and its hash) never moves.
+fn run_full_phase(cycles: usize, world: &World, tables: &LightTables) -> Result<Phase, String> {
+    let mut keys: Vec<(i32, i32)> = world.keys().copied().collect();
+    keys.sort_unstable();
+    if keys.is_empty() {
+        return Err("full_light_chunk lit nothing".to_owned());
+    }
+    let compute = |world: &World, retained: &mut Vec<Vec<Light>>| {
+        for &(cx, cz) in &keys {
+            let region: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
+                std::array::from_fn(|dx| {
+                    world
+                        .get(&(cx + dx as i32 - 1, cz + dz as i32 - 1))
+                        .map(AsRef::as_ref)
+                })
+            });
+            retained.push(light_chunk(&region, tables, true));
+        }
+    };
+    let mut retained: Vec<Vec<Light>> = Vec::with_capacity(keys.len());
+    compute(world, &mut retained);
+    let want = lights_hash(&retained, &keys);
+    let want_world = world_hash(world);
+    let mut samples = Vec::with_capacity(cycles);
+    for cycle in 0..cycles {
+        retained.clear();
+        let started = Instant::now();
+        compute(world, &mut retained);
+        let elapsed = started.elapsed().as_secs_f64() * 1e9;
+        if lights_hash(&retained, &keys) != want {
+            return Err(format!(
+                "full_light_chunk cycle {cycle} returned different lighting (hash)"
+            ));
+        }
+        if world_hash(world) != want_world {
+            return Err(format!(
+                "full_light_chunk cycle {cycle} left a different world (hash)"
+            ));
+        }
+        samples.push(elapsed);
+    }
+    let min_ns = samples.iter().copied().fold(f64::INFINITY, f64::min);
+    let median_ns = median(&mut samples);
+    Ok(Phase {
+        name: "full_light_chunk",
+        ops_per_cycle: keys.len(),
+        median_ns,
+        min_ns,
+    })
+}
+
 fn usage() -> &'static str {
     "usage: lighting_bench [--seed N] [--chunks N] [--repeats N] [--json] [--small|--callgrind]"
 }
@@ -422,8 +512,10 @@ fn run() -> Result<(), String> {
     let table = tables();
     let mut world = build_world(seed, chunk_radius);
     let chunks = world.len();
+    // Every phase must restore this world; checked again at the end.
+    let initial_hash = world_hash(&world);
 
-    // Seeded burst edits, fixed before timing, restored by `remove`.
+    // Seeded burst edits, fixed before timing, restored from a snapshot.
     let mut burst_rng = Rng(seed ^ 0xBEEF);
     let burst: Vec<(i32, i32, i32, u32)> = (0..192)
         .map(|_| {
@@ -459,7 +551,24 @@ fn run() -> Result<(), String> {
     })
     .collect();
 
+    // Phase-entry blocks, captured once up front: each phase restores its
+    // entry state, so an entry snapshot stays the entry state for its phase.
+    let surf8 = top(8, 8, seed);
+    let at_saved = snapshot(&world, &[(8, surf8 + 1, 8, AIR)]);
+    let sky_saved = snapshot(&world, &[(8, 120, 8, AIR)]);
+    let variety_y = top(4, 4, seed) + 1;
+    let variety_saved = snapshot(&world, &[(4, variety_y, 4, AIR)]);
+    let wall_saved = snapshot(&world, &wall);
+    let burst_saved = snapshot(&world, &burst);
+    let border_saved = snapshot(&world, &border);
+    let cave_saved = snapshot(&world, &[(0, 42, 0, TORCH)]);
+
     let mut phases: Vec<Phase> = Vec::new();
+    phases.push(run_full_phase(cycles, &world, &table)?);
+    if !json {
+        print_phase(phases.last().unwrap());
+    }
+
     let mut add =
         |name: &'static str,
          reps: usize,
@@ -474,86 +583,74 @@ fn run() -> Result<(), String> {
                 &table,
                 |w, t, c| scenario(w, t, c),
             )?);
-            let phase = phases.last().unwrap();
             if !json {
-                println!(
-                    "{:<18} {:>12.2} ns/cycle (min {:>12.2}), {:>9} ops/cycle, {:>10.2} ns/op",
-                    phase.name,
-                    phase.median_ns,
-                    phase.min_ns,
-                    phase.ops_per_cycle,
-                    phase.median_ns / phase.ops_per_cycle as f64,
-                );
+                print_phase(phases.last().unwrap());
             }
             Ok(())
         };
 
-    let mut full = |world: &mut World, _: &LightTables, _: &mut LightChanges| {
-        let keys: Vec<(i32, i32)> = {
-            let mut keys: Vec<(i32, i32)> = world.keys().copied().collect();
-            keys.sort_unstable();
-            keys
-        };
-        let mut ops = 0;
-        for (cx, cz) in keys {
-            let region: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
-                std::array::from_fn(|dx| {
-                    world
-                        .get(&(cx + dx as i32 - 1, cz + dz as i32 - 1))
-                        .map(AsRef::as_ref)
-                })
-            });
-            black_box(light_chunk(&region, &table, true));
-            ops += 1;
-        }
-        ops
-    };
-    add("full_light_chunk", 1, &mut full)?;
-
-    let toggle = |at: Pos, next: u32| {
+    // Each toggle captures its entry block before the phase, so restoring
+    // puts back whatever the fixture held there (air, glowstone, leaves).
+    let toggle = |at: Pos, next: u32, saved: Vec<(i32, i32, i32, u32)>| {
         move |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
             let place = [(at.0, at.1, at.2, next)];
-            edit(world, tables, true, &place, changed)
-                + remove(world, tables, true, &place, changed)
+            edit(world, tables, true, &place, changed) + edit(world, tables, true, &saved, changed)
         }
     };
-    let surf8 = top(8, 8, seed);
-    add("single_opaque", 1000, &mut toggle((8, surf8 + 1, 8), STONE))?;
-    add("single_torch", 1000, &mut toggle((8, surf8 + 1, 8), TORCH))?;
-    add("single_sky_block", 1000, &mut toggle((8, 120, 8), STONE))?;
-
-    let mut variety = |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
-        let y = top(4, 4, seed) + 1;
+    let at = (8, surf8 + 1, 8);
+    add(
+        "single_opaque",
+        1000,
+        &mut toggle(at, STONE, at_saved.clone()),
+    )?;
+    add("single_torch", 1000, &mut toggle(at, TORCH, at_saved))?;
+    add(
+        "single_sky_block",
+        1000,
+        &mut toggle((8, 120, 8), STONE, sky_saved),
+    )?;
+    let mut variety = move |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
         let mut ops = 0;
-        for next in [GLOWSTONE, TORCH, LAMP, GLASS, LEAVES, WATER, AIR] {
-            ops += edit(world, tables, true, &[(4, y, 4, next)], changed);
+        for next in [GLOWSTONE, TORCH, LAMP, GLASS, LEAVES, WATER] {
+            ops += edit(world, tables, true, &[(4, variety_y, 4, next)], changed);
         }
-        ops
+        ops + edit(world, tables, true, &variety_saved, changed)
     };
     add("emitter_variety", 200, &mut variety)?;
 
-    let mut wall_phase = |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
-        edit(world, tables, true, &wall, changed) + remove(world, tables, true, &wall, changed)
+    let mut wall_phase = move |world: &mut World,
+                               tables: &LightTables,
+                               changed: &mut LightChanges| {
+        edit(world, tables, true, &wall, changed) + edit(world, tables, true, &wall_saved, changed)
     };
     add("clustered_wall", 50, &mut wall_phase)?;
 
-    let mut burst_phase = |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
-        edit(world, tables, true, &burst, changed) + remove(world, tables, true, &burst, changed)
-    };
+    let mut burst_phase =
+        move |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
+            edit(world, tables, true, &burst, changed)
+                + edit(world, tables, true, &burst_saved, changed)
+        };
     add("clustered_burst", 5, &mut burst_phase)?;
 
-    let mut border_phase = |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
-        edit(world, tables, true, &border, changed) + remove(world, tables, true, &border, changed)
-    };
+    let mut border_phase =
+        move |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
+            edit(world, tables, true, &border, changed)
+                + edit(world, tables, true, &border_saved, changed)
+        };
     add("chunk_border", 100, &mut border_phase)?;
 
-    let mut cave = |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
+    let mut cave = move |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
         let place = [(0, 42, 0, TORCH)];
-        edit(world, tables, false, &place, changed) + remove(world, tables, false, &place, changed)
+        edit(world, tables, false, &place, changed)
+            + edit(world, tables, false, &cave_saved, changed)
     };
     add("cave_torch_no_sky", 1000, &mut cave)?;
 
-    let checksum = format!("{:016x}", world_hash(&world));
+    let checksum = world_hash(&world);
+    if checksum != initial_hash {
+        return Err("phases did not restore the entry world (hash)".to_owned());
+    }
+    let checksum = format!("{checksum:016x}");
     if json {
         println!(
             "{}",
