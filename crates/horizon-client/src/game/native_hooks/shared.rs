@@ -3584,6 +3584,7 @@ impl Game<'_> {
             }
         }
         if let Some(block) = &s.block {
+            self.native_screen_draw(block, &s.data, batch, [ox, oy]);
             self.native_screen_draw_v2(block, &s.data, batch, [ox, oy], s.pos());
         } else if let Some(menu) = self.remote_menu_type() {
             self.native_menu_screen_draw(menu, &s.data, batch, [ox, oy]);
