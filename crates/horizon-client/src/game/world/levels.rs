@@ -2207,6 +2207,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn provenance_parked_dimension_close_seals_block_and_entity_holders() {
+        if isolated_level_case() {
+            return;
+        }
         use crate::game::native_guest_turn_tests::with_guests;
         use horizon_client::{chunk::Chunk, containers::BlockEntity, items::ItemStack};
         use horizon_core::provenance::{
@@ -2466,6 +2469,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_border_keeps_moving_in_a_level_nobody_is_in() {
+        if isolated_level_case() {
+            return;
+        }
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home =
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h20686");
@@ -2573,6 +2579,17 @@ mod tests {
         assert_eq!(rest(&game), [false]);
     }
 
+    /// Opening a world replaces the process-wide `Dim::all()` extras. Run each
+    /// fixture with its own table so a concurrent world load cannot remove its
+    /// level between the idle save and the first tick back.
+    fn isolated_level_case() -> bool {
+        crate::game::native_entity_refs::tests::run_fresh_cases(
+            std::thread::current().name().unwrap(),
+            "HORIZON_IDLE_LEVEL_CHILD",
+            &["alone"],
+        )
+    }
+
     /// An extra level that can idle-close and whose generator also works after a reopen.
     fn idle_level(game: &mut Game<'_>, id: &str) -> Dim {
         let flat =
@@ -2594,6 +2611,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn parked_built_ins_drain_during_pause_and_reopen_no_levels() {
+        if isolated_level_case() {
+            return;
+        }
         use crate::game::view_pass::tests::host_a_viewer;
         use mod_api::{Hooks, LevelLoadEvent, LevelUnloadEvent, ModEntry, ServerHost};
         use std::sync::Mutex;
@@ -2699,6 +2719,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn parked_built_ins_wait_for_save_on_before_unloading() {
+        if isolated_level_case() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let mut resources = None;
         let (mut game, _alice, _bob) =
@@ -2749,6 +2772,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn an_idle_close_keeps_the_level_until_its_save_is_on_disk() {
+        if isolated_level_case() {
+            return;
+        }
         use horizon_client::{
             chunk::Chunk,
             save::{LevelShape, dimension_dir},
@@ -2821,6 +2847,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_write_while_an_idle_close_waits_keeps_the_level_for_its_save() {
+        if isolated_level_case() {
+            return;
+        }
         use horizon_client::{
             chunk::Chunk,
             save::{LevelShape, dimension_dir},
@@ -2904,6 +2933,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_write_after_a_close_is_listed_keeps_the_level() {
+        if isolated_level_case() {
+            return;
+        }
         use horizon_client::{
             chunk::Chunk,
             save::{LevelShape, dimension_dir},
@@ -2986,6 +3018,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_ticket_while_an_idle_close_waits_keeps_the_level() {
+        if isolated_level_case() {
+            return;
+        }
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
             .join("idle-close-ticket");
@@ -3274,6 +3309,9 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_closed_idle_levels_scheduled_ticks_come_back_at_their_deadlines() {
+        if isolated_level_case() {
+            return;
+        }
         use horizon_core::{position::ChunkPos, ticks::ScheduleResult};
         // Two standing torches on the power that turns them off: one tick is
         // already past when the level is saved, one is 400 ticks out.
@@ -3420,6 +3458,7 @@ mod tests {
         // The first tick back: the due tick's deadline is behind the clock the
         // level came back at, so it runs here and not on a later tick.
         game.tick_server(false).unwrap();
+        assert_eq!(game.dim, extra, "the reopened level has the only ticket");
         assert!(
             !torch_lit(&game, &game.world, DUE),
             "the due tick ran on the first tick back: clock {}, its deadline {due}, closed at \
