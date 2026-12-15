@@ -1044,6 +1044,9 @@ pub(in crate::game) fn prepare_stack_boundary_tests() {
         "minecraft:netherite_chestplate",
         "minecraft:diamond_chestplate",
         "minecraft:potion",
+        "minecraft:bundle",
+        "minecraft:stone",
+        "minecraft:dirt",
     ])
     .unwrap();
 }
