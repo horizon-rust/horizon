@@ -173,7 +173,7 @@ impl Game<'_> {
             return;
         };
         for d in map.decorations.iter().filter(|d| shown_on_frame(d.sprite)) {
-            let Some(s) = self.gui.atlas.sprites.get(d.sprite).copied() else {
+            let Some(s) = self.gui.atlas.gui_lookup(d.sprite) else {
                 continue;
             };
             batch.quad(

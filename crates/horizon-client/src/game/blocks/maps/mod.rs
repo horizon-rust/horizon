@@ -2045,7 +2045,7 @@ impl Game<'_> {
             if show_only_frame && !shown_on_frame(d.sprite) {
                 continue;
             }
-            let Some(s) = self.gui.atlas.sprites.get(d.sprite).copied() else {
+            let Some(s) = self.gui.atlas.gui_lookup(d.sprite) else {
                 continue;
             };
             let dm = decoration_pose(d, -0.02 - count as f32 * 0.001);
