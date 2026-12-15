@@ -68,7 +68,10 @@ fn install_test_enchantments(game: &mut super::Game<'_>) {
     if game.lan.is_none() {
         let mut player = PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap();
         player.entity_id = 77;
+        player.ground.on_ground = true;
         game.player = Some(player);
+        // Admitted as a joined player is, so the local player's handle resolves.
+        game.bind_local_player_residency();
     } else {
         prepare_survival_guest(game, 12, Vec3::new(3.0, 64.0, 4.0));
     }
@@ -144,6 +147,9 @@ fn enchanted_weapon(item: &str) -> ItemStack {
 fn prepare_survival_guest(game: &mut super::Game<'_>, conn: u32, pos: Vec3) {
     let mut motion = PlayerMotion::new(game.motion, pos).unwrap();
     motion.entity_id = conn as i32;
+    // Standing on the ground, as a placed guest is: a charged sword hit
+    // only sweeps from the ground (`Player.isSweepAttack`).
+    motion.ground.on_ground = true;
     game.lan
         .as_mut()
         .unwrap()
@@ -425,23 +431,27 @@ fn an_armed_mobs_stab_on_a_player_tells_the_wielder_only_when_it_lands() {
                 wielder: Some(zombie),
             };
             game.handle_mob_events(vec![stab()]).unwrap();
-            assert_eq!(listener.0.lock().unwrap().len(), 1);
+            // `minecraft:spear` is in `#minecraft:is_player_attack`, so the
+            // gated entry fires alongside the unconditional one.
+            assert_eq!(listener.0.lock().unwrap().len(), 2);
             {
                 let heard = listener.0.lock().unwrap();
-                let r = &heard[0];
-                assert_eq!(r.kind, "example:mark");
-                assert_eq!(r.attacker, zombie);
-                assert_eq!(r.victim, player_id);
-                assert_eq!(r.weapon, "minecraft:iron_spear");
-                assert!(r.attacker_resolved);
-                assert!(r.victim_resolved);
+                let kinds: Vec<&str> = heard.iter().map(|r| r.kind.as_str()).collect();
+                assert_eq!(kinds, ["example:mark", "example:player_only"]);
+                for r in heard.iter() {
+                    assert_eq!(r.attacker, zombie);
+                    assert_eq!(r.victim, player_id);
+                    assert_eq!(r.weapon, "minecraft:iron_spear");
+                    assert!(r.attacker_resolved);
+                    assert!(r.victim_resolved);
+                }
             }
 
             // Immediate second stab of equal damage is refused by the hurt cooldown: must stay silent.
             game.handle_mob_events(vec![stab()]).unwrap();
             assert_eq!(
                 listener.0.lock().unwrap().len(),
-                1,
+                2,
                 "cooldown-refused stab must not dispatch enchant_effect"
             );
         });
