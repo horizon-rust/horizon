@@ -327,7 +327,7 @@ fn bucket(quad: &[TerrainVertex; 4]) -> usize {
 /// across signed-zero planes) share a spatial key so their original index
 /// preserves model draw order.
 #[cfg(test)]
-fn sort(solid: &mut Vec<TerrainVertex>) -> Sides {
+fn sort(solid: &mut [TerrainVertex]) -> Sides {
     sort_tinted(solid, &mut Vec::new())
 }
 
