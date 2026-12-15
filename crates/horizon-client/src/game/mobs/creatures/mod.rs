@@ -1324,13 +1324,25 @@ impl Game<'_> {
     }
     /// `ServerLevel.getCurrentDifficultyAt` in the level in place.
     pub(super) fn local_difficulty(&self, at: [f64; 3]) -> spawning::LocalDifficulty {
+        let moon = self.moon_brightness_at(&self.world, self.dim, at);
+        self.local_difficulty_with_moon(at, moon)
+    }
+    /// [`Self::local_difficulty`] with its moon brightness already sampled (it
+    /// depends only on the loaded chunk's biome at `at`, the clocks and the
+    /// weather, so a caller sampling many positions of one tick can reuse it
+    /// per biome).
+    pub(super) fn local_difficulty_with_moon(
+        &self,
+        at: [f64; 3],
+        moon: Option<f32>,
+    ) -> spawning::LocalDifficulty {
         let dimension = self.dimension_type();
         local_difficulty_in(
             &self.world,
             dimension,
             at,
             self.named_clock_time("minecraft:overworld"),
-            self.moon_brightness_at(&self.world, self.dim, at),
+            moon,
         )
     }
     /// `ServerLevel.getMoonBrightness(at)` in `world` of the level `dimension`: the
@@ -7091,7 +7103,7 @@ impl Game<'_> {
                     } => self.mobs.iter().find(|m| m.id == id).map(|m| m.position),
                     _ => None,
                 };
-                let owner = self.potion_owner(p.owner);
+                let owner = self.potion_owner(p.owner, p.guest);
                 let item = stack.item.to_string();
                 self.splash(
                     stack,
