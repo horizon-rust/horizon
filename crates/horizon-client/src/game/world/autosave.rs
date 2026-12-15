@@ -58,8 +58,14 @@ impl Game<'_> {
         self.player_autosaves.writes_finished()
     }
 
-    pub(super) fn save_game_metadata(&mut self) -> Result<()> {
+    /// `wait` makes this save synchronous: `level.dat` is written here, and a pending autosave
+    /// write of it is waited for. The autosave queues the tag its tick built and lets the
+    /// metadata writer put the file in place.
+    pub(super) fn save_game_metadata(&mut self, wait: bool) -> Result<()> {
         self.save.check_storage()?;
+        // An earlier autosave's `level.dat` may still be in flight: it goes before this
+        // tick's, so the tag built below and any synchronous write cannot be overtaken.
+        self.world_writes.flush()?;
         self.save_maps();
         self.save_random_sequences();
         self.save_fight();
@@ -94,12 +100,19 @@ impl Game<'_> {
             // Crash teardown: `sync_level` filled the player from whatever is in place, not
             // from the owner's last consistent state.
             self.level.write_keeping_player(&self.world_root)?;
-        } else {
+        } else if wait {
             write_level_for_role(
                 &mut self.level,
                 &self.world_root,
                 self.options.execution_role,
             )?;
+        } else {
+            let dat = build_level_for_role(
+                &mut self.level,
+                &self.world_root,
+                self.options.execution_role,
+            )?;
+            self.world_writes.write(dat)?;
         }
         self.drop_legacy_pack_selection();
         // PlayerEvent.SaveToFile for the owner, once level.dat is written.
@@ -207,7 +220,7 @@ impl Game<'_> {
         // between cannot make an older player file look authoritative without an alert.
         self.save_level_pass(wait, wait, false)?;
         self.save_parked_levels(wait, false)?;
-        self.save_game_metadata()?;
+        self.save_game_metadata(wait)?;
         let players_finished = self.finish_player_autosaves(wait)?;
         if players_finished {
             let pending = std::mem::take(&mut self.pending_provenance_saves);

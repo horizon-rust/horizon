@@ -6508,3 +6508,48 @@ fn a_failed_upgrade_leaves_the_tag_as_read() {
     super::upgrade_tag(&mut tag, -1, "player file", |_| panic!("fix failed"));
     assert_eq!(tag, before);
 }
+
+#[test]
+fn an_empty_entity_save_erases_only_records_a_read_or_save_put_there() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+    // Nothing was ever written for (0, 0): the empty batch changes nothing, and no region
+    // file is made for it.
+    save.save_entities(vec![((0, 0), vec![])]).unwrap();
+    save.flush().unwrap();
+    assert!(!save.region_path("entities", 0, 0).exists());
+    // A record saved for (1, 0), read back by another folder, is erased by a later empty
+    // save of the folder that read it.
+    let entity = Tag::compound([("version", Tag::Int(1))]);
+    save.save_entities(vec![((1, 0), vec![entity.clone()])])
+        .unwrap();
+    save.flush().unwrap();
+    let reopened = SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+    assert_eq!(reopened.load_entities(1, 0), vec![entity]);
+    reopened.save_entities(vec![((1, 0), vec![])]).unwrap();
+    reopened.flush().unwrap();
+    assert!(
+        SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD)
+            .load_entities(1, 0)
+            .is_empty()
+    );
+}
+
+#[test]
+fn queued_world_metadata_writes_land_in_order_and_flush() {
+    use super::*;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("level.dat");
+    let tag = |n| Tag::compound([("n", Tag::Int(n))]);
+    let dat = |n| LevelDat {
+        path: path.clone(),
+        tag: tag(n),
+        atomic: false,
+    };
+    let mut writes = DatWrites::default();
+    writes.write(dat(1)).unwrap();
+    writes.write(dat(2)).unwrap();
+    writes.flush().unwrap();
+    assert_eq!(super::read_dat(&path), Some(tag(2)));
+}
