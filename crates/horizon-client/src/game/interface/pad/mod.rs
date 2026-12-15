@@ -101,6 +101,9 @@ pub(super) struct Pads {
     connections: Vec<Connection>,
     /// The right stick's turn still easing out under the cinematic camera.
     look: gamepad::SmoothLook,
+    /// Flick Stick and the drift calibration of the right stick (`gamepad::FlickStick`, `StickCalibration`).
+    flick: gamepad::FlickStick,
+    calibration: gamepad::StickCalibration,
     /// The cursor the pad drives in menus.
     pub(super) menu: super::pad_menu::MenuCursor,
     /// The radial menu while its opener is held, and the page it stays on.
@@ -964,7 +967,8 @@ impl Game<'_> {
         }
         // A long frame (a hitch) must not spin the view.
         let seconds = seconds.min(horizon_client::input_source::LOOK_SECONDS_CAP);
-        let axes = self.pad.state.right;
+        let raw_axes = self.pad.state.right;
+        let axes = self.pad.calibration.apply(raw_axes, seconds, settings.stick_calibration);
         let scoping = self.camera_type.is_first_person() && self.scoping();
         let mut turn = None;
         if axes != [0.0; 2]
@@ -989,7 +993,29 @@ impl Game<'_> {
             Some([yaw, pitch]) if yaw.is_finite() && pitch.is_finite() => {
                 (yaw.clamp(-180.0, 180.0), pitch.clamp(-180.0, 180.0))
             }
+            _ if settings.flick_stick => {
+                let flick = self.pad.flick.step(axes, seconds);
+                if self.pad.flick.active() {
+                    (flick, 0.0)
+                } else {
+                    gamepad::look_delta(axes, settings, seconds, scoping)
+                }
+            }
             _ => gamepad::look_delta(axes, settings, seconds, scoping),
+        };
+        // The gyroscope adds to the stick's turn (Controlify's gyro): always, or while the use
+        // button is held. Its samples are taken either way so none pile up.
+        let gyro = gamepad::take_gyro_turn();
+        let gyro_on = match settings.gyro {
+            gamepad::GyroMode::Off => false,
+            gamepad::GyroMode::Always => true,
+            gamepad::GyroMode::WhileUse => self.keys.held(Action::Use),
+        };
+        let turn = if gyro_on {
+            let (gy, gp) = gamepad::gyro_delta(gyro, settings, scoping);
+            (turn.0 + gy, turn.1 + gp)
+        } else {
+            turn
         };
         // The cinematic camera eases the stick's turn in and out, as it does the mouse's.
         let (yaw, pitch) = self.pad.look.turn(turn, seconds, self.smooth_camera);
@@ -1145,6 +1171,11 @@ impl Game<'_> {
                     "right" => self.pad.injected.right = v,
                     other => return Err(format!("stick must be left or right, not {other}").into()),
                 }
+                Ok(json!({ "ok": true }))
+            }
+            "gyro" => {
+                // `pad gyro YAW PITCH`: a gyro turn in degrees (yaw right, pitch down).
+                gamepad::push_gyro_turn(number(2)?, number(3)?);
                 Ok(json!({ "ok": true }))
             }
             "trigger" => {

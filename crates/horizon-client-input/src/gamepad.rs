@@ -675,6 +675,20 @@ pub struct PadSettings {
     pub lightbar: Lightbar,
     /// 0..1; 0.5 is the default speed, 1 twice that.
     pub look_sensitivity: f32,
+    /// Vertical look speed, 0..1, when it differs from `look_sensitivity` (None = the same).
+    pub look_sensitivity_y: Option<f32>,
+    /// Drift calibration: a stick resting off centre is re-centred (`StickCalibration`).
+    pub stick_calibration: bool,
+    /// Flick Stick: the right stick's rim turns the view by its angle (`FlickStick`).
+    pub flick_stick: bool,
+    /// The pad's gyroscope turns the view (`GyroMode`).
+    pub gyro: GyroMode,
+    /// The gyro's turn multiplier, 0.1..4.
+    pub gyro_sensitivity: f32,
+    pub gyro_invert_x: bool,
+    pub gyro_invert_y: bool,
+    /// The gameplay guide's size, 0.5..2.
+    pub guide_scale: f32,
     pub invert_x: bool,
     pub invert_y: bool,
     pub move_deadzone: f32,
@@ -731,6 +745,14 @@ impl Default for PadSettings {
             impulse_strength: 1.0,
             lightbar: Lightbar::Health,
             look_sensitivity: 0.5,
+            look_sensitivity_y: None,
+            stick_calibration: false,
+            flick_stick: false,
+            gyro: GyroMode::Off,
+            gyro_sensitivity: 1.0,
+            gyro_invert_x: false,
+            gyro_invert_y: false,
+            guide_scale: 1.0,
             invert_x: false,
             invert_y: false,
             move_deadzone: 0.15,
@@ -806,6 +828,14 @@ impl PadSettings {
                 "impulseStrength" => s.impulse_strength = unit(s.impulse_strength),
                 "lightbar" => s.lightbar = Lightbar::parse(value),
                 "lookSensitivity" => s.look_sensitivity = unit(s.look_sensitivity),
+                "lookSensitivityY" => s.look_sensitivity_y = Some(unit(s.look_sensitivity)),
+                "stickCalibration" => s.stick_calibration = flag(s.stick_calibration),
+                "flickStick" => s.flick_stick = flag(s.flick_stick),
+                "gyro" => s.gyro = GyroMode::parse(value),
+                "gyroSensitivity" => s.gyro_sensitivity = bounded(s.gyro_sensitivity, 0.1, 4.0),
+                "gyroInvertX" => s.gyro_invert_x = flag(s.gyro_invert_x),
+                "gyroInvertY" => s.gyro_invert_y = flag(s.gyro_invert_y),
+                "guideScale" => s.guide_scale = bounded(s.guide_scale, 0.5, 2.0),
                 "invertX" => s.invert_x = flag(s.invert_x),
                 "invertY" => s.invert_y = flag(s.invert_y),
                 "moveDeadzone" => s.move_deadzone = unit(s.move_deadzone).min(DEADZONE_MAX),
@@ -942,6 +972,19 @@ impl PadSettings {
             bool_text(self.nintendo_letters),
             self.keyboard.name(),
         );
+        if let Some(y) = self.look_sensitivity_y {
+            text.push_str(&format!("lookSensitivityY:{y}\n"));
+        }
+        text.push_str(&format!(
+            "stickCalibration:{}\nflickStick:{}\ngyro:{}\ngyroSensitivity:{}\ngyroInvertX:{}\ngyroInvertY:{}\nguideScale:{}\n",
+            bool_text(self.stick_calibration),
+            bool_text(self.flick_stick),
+            self.gyro.name(),
+            self.gyro_sensitivity,
+            bool_text(self.gyro_invert_x),
+            bool_text(self.gyro_invert_y),
+            self.guide_scale,
+        ));
         text.push_str(&format!(
             "craftOnServers:{}\ngameplayGuide:{}\npointerSpeed:{}\nscrollSpeed:{}\nrepeatDelay:{}\nrepeatInterval:{}\n",
             bool_text(self.craft_on_servers),
@@ -1174,12 +1217,14 @@ pub fn look_delta(
     }
     // The vector already has length `len`: scaling by it squares the tilt.
     let curve = len;
-    let speed = settings.look_sensitivity * 2.0 * if scoping { 0.25 } else { 1.0 };
+    let scope = if scoping { 0.25 } else { 1.0 };
+    let speed = settings.look_sensitivity * 2.0 * scope;
+    let speed_y = settings.look_sensitivity_y.unwrap_or(settings.look_sensitivity) * 2.0 * scope;
     let x = v[0] * curve * if settings.invert_x { -1.0 } else { 1.0 };
     let y = v[1] * curve * if settings.invert_y { -1.0 } else { 1.0 };
     (
         x * YAW_SPEED * speed * seconds,
-        -y * PITCH_SPEED * speed * seconds,
+        -y * PITCH_SPEED * speed_y * seconds,
     )
 }
 
@@ -3191,5 +3236,262 @@ bind_key.hotbar.2:north
             GlyphStyle::PlayStation
         );
         assert_eq!(GlyphStyle::of_device(Some(0x0f0d), None), GlyphStyle::Xbox);
+    }
+}
+
+
+// ---- Controlify parity: gyro, Flick Stick, drift calibration (docs/controllers.md "Gyro and Flick Stick") ----
+
+/// When the pad's gyroscope turns the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GyroMode {
+    #[default]
+    Off,
+    /// Always.
+    Always,
+    /// Only while the use button (LT) is held: the aiming assist of a handheld.
+    WhileUse,
+}
+impl GyroMode {
+    pub const ALL: [GyroMode; 3] = [GyroMode::Off, GyroMode::Always, GyroMode::WhileUse];
+    pub fn name(self) -> &'static str {
+        match self {
+            GyroMode::Off => "off",
+            GyroMode::Always => "always",
+            GyroMode::WhileUse => "whileUse",
+        }
+    }
+    pub fn parse(value: &str) -> Self {
+        match value.trim() {
+            "always" | "true" => GyroMode::Always,
+            "whileUse" => GyroMode::WhileUse,
+            _ => GyroMode::Off,
+        }
+    }
+}
+
+static GYRO_TURN: std::sync::Mutex<[f32; 2]> = std::sync::Mutex::new([0.0; 2]);
+
+/// The platform's gyroscope feed (Android's sensor, the `pad gyro` control command): adds a turn in
+/// degrees, yaw to the right and pitch down, since the last `take_gyro_turn`.
+pub fn push_gyro_turn(yaw: f32, pitch: f32) {
+    if yaw.is_finite() && pitch.is_finite() {
+        let mut turn = GYRO_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        turn[0] += yaw;
+        turn[1] += pitch;
+    }
+}
+
+/// What the gyroscope turned since the last call, in degrees (yaw right, pitch down).
+pub fn take_gyro_turn() -> [f32; 2] {
+    std::mem::take(&mut *GYRO_TURN.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// The view turn from a gyro `turn` in degrees: sensitivity, inversion, and a slower aim in a spyglass.
+pub fn gyro_delta(turn: [f32; 2], settings: &PadSettings, scoping: bool) -> (f32, f32) {
+    let scope = if scoping { 0.5 } else { 1.0 };
+    let k = settings.gyro_sensitivity * scope;
+    (
+        turn[0] * k * if settings.gyro_invert_x { -1.0 } else { 1.0 },
+        turn[1] * k * if settings.gyro_invert_y { -1.0 } else { 1.0 },
+    )
+}
+
+/// Flick Stick: pushing the right stick to its rim turns the view to the stick's angle (eased over a
+/// tenth of a second), and turning the stick at the rim then turns the view by the same angle. Inside
+/// the rim the stick looks as usual (`look_delta`).
+#[derive(Clone, Debug, Default)]
+pub struct FlickStick {
+    active: bool,
+    last: f32,
+    pending: f32,
+}
+impl FlickStick {
+    pub const RIM: f32 = 0.9;
+    pub const RELEASE: f32 = 0.8;
+    pub const FLICK_SECONDS: f32 = 0.1;
+    /// The stick is held at the rim.
+    pub fn active(&self) -> bool {
+        self.active || self.pending.abs() > 0.01
+    }
+    /// The yaw to turn this frame, in degrees.
+    pub fn step(&mut self, stick: [f32; 2], seconds: f32) -> f32 {
+        let len = (stick[0] * stick[0] + stick[1] * stick[1]).sqrt();
+        let angle = stick[0].atan2(stick[1]).to_degrees();
+        let mut direct = 0.0;
+        if self.active {
+            if len < Self::RELEASE {
+                self.active = false;
+            } else {
+                let mut d = angle - self.last;
+                if d > 180.0 {
+                    d -= 360.0;
+                } else if d < -180.0 {
+                    d += 360.0;
+                }
+                direct = d;
+                self.last = angle;
+            }
+        } else if len >= Self::RIM {
+            self.active = true;
+            self.last = angle;
+            self.pending += angle;
+        }
+        let take = self.pending * (seconds / Self::FLICK_SECONDS).min(1.0);
+        self.pending -= take;
+        take + direct
+    }
+}
+
+/// Drift calibration: a stick that rests a little off centre for two seconds (every sample within
+/// 0.06 of the first) is re-centred on where it rests, as Controlify's automatic calibration does.
+#[derive(Clone, Debug, Default)]
+pub struct StickCalibration {
+    offset: [f32; 2],
+    first: [f32; 2],
+    sum: [f32; 2],
+    count: u32,
+    still: f32,
+}
+impl StickCalibration {
+    pub const MAX_REST: f32 = 0.25;
+    pub const WINDOW: f32 = 2.0;
+    pub fn offset(&self) -> [f32; 2] {
+        self.offset
+    }
+    pub fn apply(&mut self, raw: [f32; 2], seconds: f32, on: bool) -> [f32; 2] {
+        if !on {
+            *self = Self::default();
+            return raw;
+        }
+        let len = (raw[0] * raw[0] + raw[1] * raw[1]).sqrt();
+        let drift = (raw[0] - self.first[0]).abs().max((raw[1] - self.first[1]).abs());
+        if len > Self::MAX_REST || (self.count > 0 && drift > 0.06) {
+            self.count = 0;
+            self.sum = [0.0; 2];
+            self.still = 0.0;
+            if len > Self::MAX_REST {
+                return [raw[0] - self.offset[0], raw[1] - self.offset[1]];
+            }
+        }
+        if self.count == 0 {
+            self.first = raw;
+        }
+        self.count += 1;
+        self.sum[0] += raw[0];
+        self.sum[1] += raw[1];
+        self.still += seconds;
+        if self.still >= Self::WINDOW {
+            let n = self.count as f32;
+            self.offset = [self.sum[0] / n, self.sum[1] / n];
+            self.count = 0;
+            self.sum = [0.0; 2];
+            self.still = 0.0;
+        }
+        [raw[0] - self.offset[0], raw[1] - self.offset[1]]
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn separate_vertical_sensitivity() {
+        let mut s = PadSettings::default();
+        let (_, same) = look_delta([0.0, 1.0], &s, 1.0, false);
+        s.look_sensitivity_y = Some(1.0);
+        let (_, fast) = look_delta([0.0, 1.0], &s, 1.0, false);
+        assert!(fast.abs() > same.abs() * 1.9);
+        let (yaw, _) = look_delta([1.0, 0.0], &s, 1.0, false);
+        assert!((yaw - YAW_SPEED).abs() < 1.0, "yaw keeps the horizontal speed");
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let mut s = PadSettings::default();
+        s.look_sensitivity_y = Some(0.8);
+        s.stick_calibration = true;
+        s.flick_stick = true;
+        s.gyro = GyroMode::WhileUse;
+        s.gyro_sensitivity = 2.0;
+        s.gyro_invert_y = true;
+        s.guide_scale = 1.5;
+        let back = PadSettings::parse(&s.serialize());
+        assert_eq!(back.look_sensitivity_y, Some(0.8));
+        assert!(back.stick_calibration && back.flick_stick && back.gyro_invert_y);
+        assert_eq!(back.gyro, GyroMode::WhileUse);
+        assert_eq!(back.gyro_sensitivity, 2.0);
+        assert_eq!(back.guide_scale, 1.5);
+        assert_eq!(PadSettings::parse("gyro:wat\n").gyro, GyroMode::Off);
+    }
+
+    #[test]
+    fn gyro_turn_is_scaled_inverted_and_taken_once() {
+        let mut s = PadSettings::default();
+        s.gyro_sensitivity = 2.0;
+        assert_eq!(gyro_delta([1.0, -1.0], &s, false), (2.0, -2.0));
+        s.gyro_invert_x = true;
+        assert_eq!(gyro_delta([1.0, 0.0], &s, true).0, -1.0);
+        take_gyro_turn();
+        push_gyro_turn(3.0, 1.0);
+        push_gyro_turn(f32::NAN, 1.0);
+        push_gyro_turn(1.0, 1.0);
+        assert_eq!(take_gyro_turn(), [4.0, 2.0]);
+        assert_eq!(take_gyro_turn(), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn flick_stick_flicks_then_follows_the_rim() {
+        let mut f = FlickStick::default();
+        // A flick to the right turns 90 degrees, eased.
+        let mut yaw = 0.0;
+        for _ in 0..30 {
+            yaw += f.step([1.0, 0.0], 0.016);
+        }
+        assert!((yaw - 90.0).abs() < 0.5, "{yaw}");
+        // Turning the stick at the rim from right to down turns by the same angle.
+        let mut follow = 0.0;
+        for i in 1..=9 {
+            let a = (90.0 + 10.0 * i as f32).to_radians();
+            follow += f.step([a.sin(), a.cos()], 0.016);
+        }
+        assert!((follow - 90.0).abs() < 1.0, "{follow}");
+        // Letting go ends it, and a stick inside the rim does not flick.
+        assert_eq!(f.step([0.0, 0.0], 0.016), 0.0);
+        assert!(!f.active());
+        assert_eq!(f.step([0.5, 0.0], 0.016), 0.0);
+        // Left past the back wraps the short way: -170 to 170 is 20 degrees, not 340.
+        let mut g = FlickStick::default();
+        let a = (-170.0f32).to_radians();
+        for _ in 0..40 {
+            g.step([a.sin(), a.cos()], 0.016);
+        }
+        let b = 170.0f32.to_radians();
+        let d = g.step([b.sin(), b.cos()], 0.016);
+        assert!((d + 20.0).abs() < 0.5, "{d}");
+    }
+
+    #[test]
+    fn calibration_recentres_a_drifting_stick_only_when_it_rests() {
+        let mut c = StickCalibration::default();
+        let mut out = [0.0; 2];
+        for _ in 0..200 {
+            out = c.apply([0.08, -0.05], 0.016, true);
+        }
+        assert!((c.offset()[0] - 0.08).abs() < 0.001 && (c.offset()[1] + 0.05).abs() < 0.001);
+        assert!(out[0].abs() < 0.001);
+        // A deliberate tilt resets the window and is read minus the offset.
+        let tilt = c.apply([0.9, 0.0], 0.016, true);
+        assert!((tilt[0] - 0.82).abs() < 0.001);
+        // A moving stick never calibrates.
+        let mut m = StickCalibration::default();
+        for i in 0..400 {
+            m.apply([0.1 + 0.001 * (i % 100) as f32, 0.0], 0.016, true);
+        }
+        assert_eq!(m.offset(), [0.0, 0.0]);
+        // Off clears it.
+        c.apply([0.0, 0.0], 0.016, false);
+        assert_eq!(c.offset(), [0.0, 0.0]);
     }
 }
