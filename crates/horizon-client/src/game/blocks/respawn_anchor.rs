@@ -144,7 +144,7 @@ impl Game<'_> {
             .as_ref()
             .and_then(|r| r.level_environment.as_ref())
         {
-            Some(own) => own,
+            Some(own) => &own.base,
             None => {
                 // The level's own environment over its dimension type's attributes and
                 // timelines (`Environment::for_level`: the table `set_level_types`
