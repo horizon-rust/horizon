@@ -824,25 +824,12 @@ fn frac(x: f32) -> f32 {
 }
 
 /// `StringSplitter.findLineBreak`: first line, with styled advances.
-fn first_line(line: &Text, max_width: f32, advance: &dyn Fn(char, &Style) -> f32) -> Text {
-    let mut width = 0.0;
-    let mut visible = false;
-    let mut last_space = None;
-    for (i, (c, style)) in line.chars().enumerate() {
-        if c == '\n' {
-            return line.slice(0, i);
-        }
-        if c == ' ' {
-            last_space = Some(i);
-        }
-        let step = advance(c, style);
-        width += step;
-        if visible && width > max_width.max(1.0) {
-            return line.slice(0, last_space.unwrap_or(i));
-        }
-        visible |= step != 0.0;
+fn first_line(line: Text, max_width: f32, advance: impl Fn(char, &Style) -> f32) -> Text {
+    let parts = line.spans.iter().map(|s| (&s.style, s.text.chars()));
+    match Font::line_break(parts, max_width.max(1.0), advance) {
+        Some((at, _)) => line.slice(0, at),
+        None => line,
     }
-    line.clone()
 }
 
 /// `AbstractSignRenderer.isOutlineVisible`: a first-person camera looking through a
@@ -878,26 +865,24 @@ fn sign_text_calls(
     } else {
         (dark, 0, vertex_light(packed), 0)
     };
+    // GUI and world programs can be enabled independently. Clip and centre
+    // with the same provider as draw_text, without baking the clipped tail.
+    let paged = scene.font.is_some_and(Font::world_text_pages);
     let advance = |c: char, style: &Style| {
-        let g = scene
-            .font
-            .map_or_else(|| (scene.glyph)(c), |f| f.glyph_styled(c, style));
+        let g = match scene.font {
+            Some(font) if paged => font
+                .page_metric(c, style)
+                .unwrap_or_else(|| font.glyph_styled(c, style)),
+            Some(font) => font.glyph_styled(c, style),
+            None => (scene.glyph)(c),
+        };
         g.advance + if style.is_bold() { g.offset } else { 0.0 }
     };
     let mut calls: Vec<TextCall> = Vec::with_capacity(text.lines.len());
     for i in 0..text.lines.len() {
         // The line that fits, in the order it is drawn (getVisualOrder).
-        let line = text.line_text(i);
-        let shown = if let Some(font) = scene.font {
-            font.split_formatted(&line, data.max_line_width())
-                .into_iter()
-                .next()
-                .unwrap_or_default()
-                .resolved()
-                .into_owned()
-        } else {
-            first_line(&line.resolved(), data.max_line_width(), &advance)
-        };
+        let line = first_line(text.line_text(i), data.max_line_width(), advance);
+        let shown = line.resolved();
         let shown = visual(&shown);
         let width = shown
             .chars()
@@ -974,14 +959,23 @@ fn draw_text(scene: &Scene, call: &TextCall, out: &mut Vec<Vertex>) {
         let Some(font) = scene.font else {
             return ((scene.glyph)(c), None);
         };
-        let mut g = font.glyph_styled(c, &call.style);
-        if call.style.obfuscated == Some(true) && c != ' ' {
-            return font.obfuscated_glyphs(&call.style, g.advance, paged);
-        }
-        let page = if paged {
-            font.page_glyph(c, &call.style)
+        let (mut g, page) = if call.style.obfuscated == Some(true) && c != ' ' {
+            let source = if paged {
+                font.page_metric(c, &call.style)
+            } else {
+                None
+            };
+            let advance = source
+                .unwrap_or_else(|| font.glyph_styled(c, &call.style))
+                .advance;
+            font.obfuscated_glyphs(&call.style, advance, paged)
         } else {
-            None
+            let page = if paged {
+                font.page_glyph(c, &call.style)
+            } else {
+                None
+            };
+            (font.glyph_styled(c, &call.style), page)
         };
         if g.rect.is_none() && page.is_some_and(|p| p.glyph.rect.is_some()) {
             g.rect = font.native_missing_rect();
@@ -1060,11 +1054,12 @@ fn emit_text(
     let mut emit = |dx: f32, dy: f32, z: f32, argb: u32, outline: bool| {
         let mut pen = call.x;
         for (i, ch) in call.text.chars().enumerate() {
-            let (g, page) = glyph(ch);
+            let (native, page) = glyph(ch);
+            let g = page.map_or(native, |p| p.glyph);
             let x = pen + dx * g.offset;
             let y = call.y + dy * g.offset;
             let advance = g.advance + if bold { g.offset } else { 0.0 };
-            if let Some(cell) = g.rect {
+            if let Some(cell) = native.rect.filter(|_| g.rect.is_some()) {
                 let thick = if bold { 0.1 } else { 0.0 };
                 let shear = |v| {
                     if call.style.is_italic() {
@@ -4846,6 +4841,71 @@ mod tests {
     }
 
     #[test]
+    fn sign_text_uses_world_glyph_metrics_for_clipping_layout_and_quads() {
+        use std::fs;
+        // The native atlas crops the 8x8 animation frame. A font page reads
+        // the entire 8x16 sheet scaled to height 8, making A half as wide.
+        let dir = tempfile::tempdir().unwrap();
+        let assets = dir.path().join("assets/minecraft");
+        fs::create_dir_all(assets.join("textures/font")).unwrap();
+        fs::create_dir_all(assets.join("font")).unwrap();
+        fs::write(
+            assets.join("font/default.json"),
+            r#"{"providers":[{"type":"bitmap","file":"minecraft:font/a.png","height":8,"ascent":7,"chars":["A"]}]}"#,
+        )
+        .unwrap();
+        let sheet = assets.join("textures/font/a.png");
+        fs::write(sheet.with_extension("png.mcmeta"), r#"{"animation":{}}"#).unwrap();
+        let mut encoder = png::Encoder::new(fs::File::create(sheet).unwrap(), 8, 16);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[255; 8 * 16 * 4])
+            .unwrap();
+        let source = crate::resource_source::ResourceSource::directory(dir.path().to_owned());
+        let atlas = crate::hud::HudAtlas::build(&source).unwrap();
+        let world = World::new(BlockStateId(0), 1);
+        let sprites = HashMap::new();
+        let mut scene = sign_scene!(&world, &sprites, &|c| atlas.font.glyph(c));
+        scene.font = Some(&atlas.font);
+        let mut data = SignData {
+            hanging: true,
+            ..Default::default()
+        };
+        data.front.lines[0] = "A".repeat(13);
+        data.front.lines[1] = "§l§nAA§rA".into();
+        let layout = || sign_text_calls(&scene, &data, &data.front, Mat4::IDENTITY, 0, false);
+
+        atlas.font.enable_pages(true, false);
+        let native = layout();
+        assert_eq!(native[0].text, "AAAAAA");
+        assert_eq!(native[0].x, -27.0);
+        let mut vertices = Vec::new();
+        draw_text(&scene, &native[0], &mut vertices);
+        let stock_uv = vertices[0].uv;
+        assert_eq!(vertices[1].pos[0], -19.0);
+        assert_eq!(vertices[4].pos[0], -18.0);
+
+        atlas.font.enable_pages(false, true);
+        let paged = layout();
+        assert_eq!(paged[0].text, "AAAAAAAAAAAA");
+        assert_eq!(paged[0].x, -30.0);
+        vertices.clear();
+        draw_text(&scene, &paged[0], &mut vertices);
+        assert_eq!(vertices[0].uv, stock_uv);
+        assert_eq!(vertices[1].pos[0], -26.0);
+        assert_eq!(vertices[4].pos[0], -25.0);
+        // Two bold advances of 6, then a plain 5, centred as one line.
+        assert_eq!((paged[1].x, paged[2].x), (-8.0, 4.0));
+        vertices.clear();
+        draw_text(&scene, &paged[1], &mut vertices);
+        assert_eq!(vertices[9].pos[0], -2.0); // first underline ends at the next pen
+        assert_eq!(vertices[21].pos[0], paged[2].x);
+    }
+
+    #[test]
     fn sign_text_carries_font_pages_in_both_depth_modes() {
         let (_dir, atlas) = crate::font::marker_font_atlas(true);
         let world = World::new(BlockStateId(0), 1);
@@ -5066,7 +5126,7 @@ mod tests {
     fn styled_sign_clipping_counts_bold_width_and_preserves_resets() {
         let line = Text::legacy("§lAB§r東Z");
         let advance = |_: char, s: &Style| 5.0 + if s.is_bold() { 0.5 } else { 0.0 };
-        let shown = first_line(&line, 16.0, &advance);
+        let shown = first_line(line, 16.0, advance);
         assert_eq!(shown.plain(), "AB東");
         assert_eq!(
             shown.chars().map(|(_, s)| s.is_bold()).collect::<Vec<_>>(),
@@ -5341,19 +5401,19 @@ mod tests {
     fn first_line_wraps_on_bytes_without_splitting_a_char() {
         let advance = |c: char, _: &Style| if c == ' ' { 4.0 } else { 6.0 };
         assert_eq!(
-            first_line(&Text::literal("ab cd ef"), 13.0, &advance).plain(),
+            first_line(Text::literal("ab cd ef"), 13.0, advance).plain(),
             "ab"
         );
         assert_eq!(
-            first_line(&Text::literal("abcdef"), 13.0, &advance).plain(),
+            first_line(Text::literal("abcdef"), 13.0, advance).plain(),
             "ab"
         );
         assert_eq!(
-            first_line(&Text::literal("\u{6771}"), 3.0, &advance).plain(),
+            first_line(Text::literal("\u{6771}"), 3.0, advance).plain(),
             "\u{6771}"
         );
         assert_eq!(
-            first_line(&Text::literal("ab\ncd"), 100.0, &advance).plain(),
+            first_line(Text::literal("ab\ncd"), 100.0, advance).plain(),
             "ab"
         );
     }
