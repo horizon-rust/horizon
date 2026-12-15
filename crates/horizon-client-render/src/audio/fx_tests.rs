@@ -26,6 +26,7 @@ fn fx_channel(samples: Vec<f32>, at: [f32; 3], looping: bool) -> Channel {
         rising: false,
         effects: mod_api::SoundEffects::NONE,
         fx: fx::VoiceFx::default(),
+        binaural: None,
     }
 }
 
