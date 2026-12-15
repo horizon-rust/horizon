@@ -80,6 +80,12 @@ impl crate::NoBackend for CreativeTabReadError {
     }
 }
 
+impl crate::AccessRefusal for CreativeTabReadError {
+    fn access_refused() -> Self {
+        Self::Unavailable
+    }
+}
+
 /// An ordered edit to a creative tab. Matching uses the item and its components, not the count.
 #[derive(Clone, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]
