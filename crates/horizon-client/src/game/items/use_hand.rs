@@ -756,13 +756,9 @@ impl Game<'_> {
     /// Consume after placement. `SolidBucketItem.useOn` leaves
     /// `BucketItem.getEmptySuccessItem` in the same hand.
     pub(super) fn consume_placed_item(&mut self, solid_bucket: bool) {
-        if solid_bucket {
-            self.consume_held_for_transfer();
-            if !self.creative {
-                *self.held_mut() = Some(ItemStack::new("minecraft:bucket", 1));
-            }
-        } else {
-            self.consume_held();
+        self.consume_held();
+        if solid_bucket && !self.creative {
+            *self.held_mut() = Some(ItemStack::new("minecraft:bucket", 1));
         }
     }
 }
