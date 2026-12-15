@@ -186,6 +186,19 @@ impl Walker<'_> {
                 self.list(Ty::EntityTree, v, "ender_pearls");
                 self.list(Ty::ItemStack, v, "Inventory");
                 self.list(Ty::ItemStack, v, "EnderItems");
+                // Trinkets' accessory slots: cardinal_components."trinkets:trinkets".<group>.<slot>.Items
+                if let Some(Tag::Compound(groups)) = v
+                    .get_mut("cardinal_components")
+                    .and_then(|c| c.get_mut("trinkets:trinkets"))
+                {
+                    for slots in groups.values_mut() {
+                        if let Tag::Compound(slots) = slots {
+                            for slot in slots.values_mut() {
+                                self.list(Ty::ItemStack, slot, "Items");
+                            }
+                        }
+                    }
+                }
                 self.field(Ty::EntityTree, v, "ShoulderEntityLeft");
                 self.field(Ty::EntityTree, v, "ShoulderEntityRight");
                 if let Some(book) = v.get_mut("recipeBook") {

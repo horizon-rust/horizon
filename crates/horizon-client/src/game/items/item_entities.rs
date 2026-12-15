@@ -872,6 +872,8 @@ impl Game<'_> {
             stacks.extend(self.armor.iter_mut().rev().filter_map(&mut drop));
             stacks.extend(drop(&mut self.offhand));
             stacks.extend(self.equipment.iter_mut().filter_map(&mut drop));
+            // Trinkets' `DropRule.DEFAULT`: the accessory slots' stacks drop too.
+            stacks.extend(self.take_worn_accessories());
             let enchantments = &world_stations!(self).enchantments;
             stacks.retain(|s| !enchantments.has_component(s, "minecraft:prevent_equipment_drop"));
             self.apply_equipment();

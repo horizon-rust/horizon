@@ -692,6 +692,24 @@ pub trait PlayersBackend {
     #[access(WorldOnly)]
     fn player_ender_chest(&self, player: PlayerRef) -> Option<Vec<(u32, ItemStack)>>;
     /// Side: server.
+    /// The player's accessory slots (Trinkets' `TrinketComponent.getInventory`): each slot by its
+    /// `group/slot` name with how many stacks it takes, sorted by name. A slot exists when an item
+    /// tag `trinkets:<group>/<slot>` is loaded (it lists the items that may go there, the
+    /// original's `data/trinkets/tags/item/<group>/<slot>.json`), and also when the player's file
+    /// still holds stacks for it. One stack per slot, or as many as the file holds (at most 16).
+    /// None for a stale or unavailable player and on a client.
+    #[access(WorldOnly)]
+    fn player_accessory_slots(&self, player: PlayerRef) -> Option<Vec<(String, u32)>>;
+    /// Side: server.
+    /// Every stack the player wears in an accessory slot (`TrinketComponent.getAllEquipped`): each
+    /// slot holding something (`group/slot`) with its stacks by index; by slot name, then index. Kept in the player's
+    /// file as Trinkets keeps them (`cardinal_components."trinkets:trinkets".<group>.<slot>.Items`),
+    /// so a 1.20 Fabric player's trinkets carry over. A mod applies what a worn item does (an effect,
+    /// an attribute modifier) from its player tick. None for a stale or unavailable player and on
+    /// a client.
+    #[access(WorldOnly)]
+    fn player_accessories(&self, player: PlayerRef) -> Option<Vec<(String, Vec<(u32, ItemStack)>)>>;
+    /// Side: server.
     /// The compound mods keep on a server player (NeoForge's `Entity.getPersistentData`),
     /// saved in their file as `NeoForgeData` beside the keys the game keeps; empty when there
     /// is none. None for a stale or unavailable player and on a client.
@@ -1866,6 +1884,33 @@ pub trait PlayersBackendMut {
         slot: u32,
         stack: Option<ItemStack>,
     ) -> Result<(), PlayerDataRefusal>;
+    /// Side: server.
+    /// `TrinketInventory.setStack`: `stack` (None empties it) at `index` of accessory slot `slot`
+    /// (`group/slot`, as `player_accessory_slots` names it); what was there comes back. Any item
+    /// is taken: the `trinkets:<group>/<slot>` tag is the mod's rule to check, as Trinkets'
+    /// `canInsert` is the screen's. Saved with the player; worn stacks drop on death unless
+    /// `keep_inventory` is on. Refuses as `player_set_inventory_slot` does, with
+    /// `SlotOutOfRange { last: 15 }` for an index past 15 or a name that is not `group/slot`.
+    /// An open transaction journals this write; an abort restores the previous value.
+    #[access(WorldOnly)]
+    fn player_set_accessory(
+        &mut self,
+        player: PlayerRef,
+        slot: String,
+        index: u32,
+        stack: Option<ItemStack>,
+    ) -> Result<Option<ItemStack>, PlayerDataRefusal>;
+    /// Side: server.
+    /// `TrinketItem.equipItem`, for an item's use: the whole stack in `hand` goes into the first
+    /// empty accessory slot whose `trinkets:<group>/<slot>` tag holds its item (slots in name
+    /// order) and the hand is emptied. The slot it went to; None when no slot takes the item or
+    /// they are all full (the mod may then swap, `player_set_accessory`). Plays no sound.
+    #[access(WorldOnly)]
+    fn player_equip_accessory(
+        &mut self,
+        player: PlayerRef,
+        hand: Hand,
+    ) -> Result<Option<String>, PlayerDataRefusal>;
     /// Side: server.
     /// Gives `stack` as `/give` does, components and all: `Inventory.add` fills matching
     /// stacks, then empty slots (the selected one first); what does not fit is thrown from
