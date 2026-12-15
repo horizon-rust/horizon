@@ -558,7 +558,6 @@ mod tests {
     }
 
     #[test]
-<<<<<<< HEAD
     fn convert_sets_server_execution_role_and_installation_side() {
         use horizon_mod_package::manifest::Side;
 
@@ -591,7 +590,9 @@ mod tests {
         assert_eq!(dedicated.mods.installation_side, Side::Server);
         assert_eq!(dedicated.mods.jar_side, Side::Server);
         assert!(dedicated.convert.as_ref().unwrap().server);
-=======
+    }
+
+    #[test]
     fn omitted_seed_stays_absent_while_explicit_zero_is_preserved() {
         let parse_seed = |args: &[&str]| {
             Options::parse(args.iter().map(|arg| arg.to_string()))
@@ -601,6 +602,5 @@ mod tests {
         };
         assert_eq!(parse_seed(&["--world", "fresh"]), None);
         assert_eq!(parse_seed(&["--world", "fresh", "--seed", "0"]), Some(0));
->>>>>>> feature/chunk-native-convert
     }
 }
