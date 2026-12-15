@@ -618,6 +618,88 @@ fn a_wolfs_save_keeps_its_armour_and_a_helmet_apart() {
     assert_eq!(m.extra.head_id(), Some("minecraft:iron_helmet"));
 }
 
+/// `TamableAnimal.readAdditionalSaveData` on a legacy save whose `Owner` is
+/// a player name: the name converts to that player's UUID (here, with no
+/// dedicated server's cache, the offline player of the name as written), a
+/// UUID spelling reads as itself, and a name past 16 units or empty is
+/// nobody — the mob comes up untamed.
+#[test]
+fn a_legacy_owner_name_converts_to_its_player() {
+    let mut kind = crate::mobs::sensor_scan_tests::kind();
+    let ty = Arc::make_mut(&mut kind);
+    ty.id = "minecraft:wolf".into();
+    ty.species = crate::mobs::Species::Wolf;
+    let types = [("minecraft:wolf".into(), kind)].into();
+    let load = |owner: &str| {
+        let raw = Tag::compound([
+            ("id", string("minecraft:wolf")),
+            ("Pos", doubles(&[4.5, 220.0, 4.5])),
+            ("Owner", string(owner)),
+        ]);
+        mob_from_nbt(&raw, &types, 1, None).unwrap()
+    };
+    let alex = horizon_protocol::crypto::offline_uuid("Alex");
+    let wolf = load("Alex");
+    assert_eq!(
+        wolf.extra.owner,
+        Some(crate::lan::playerdata::uuid_ints(alex))
+    );
+    assert!(wolf.extra.tame);
+    let named = load("069a79f4-44e9-4726-a5be-fca90e38aaf5");
+    assert_eq!(
+        named.extra.owner,
+        Some(crate::lan::playerdata::uuid_ints(
+            0x069a79f444e94726a5befca90e38aaf5
+        ))
+    );
+    assert!(named.extra.tame);
+    for owner in ["AlexandriaTheGreat", ""] {
+        let wolf = load(owner);
+        assert_eq!(wolf.extra.owner, None, "{owner:?}");
+        assert!(!wolf.extra.tame, "{owner:?}");
+    }
+}
+
+/// `convertMobOwnerIfNecessary` checks the name-to-id cache before its
+/// singleplayer branch, and `PlayerList.placeNewPlayer` caches every joiner:
+/// a name a player joined under converts to that player's UUID (here a
+/// non-offline one), in any case, while a name nobody joined under takes the
+/// offline player.
+#[test]
+fn a_cached_owner_name_converts_to_the_cached_uuid_before_offline() {
+    let mut kind = crate::mobs::sensor_scan_tests::kind();
+    let ty = Arc::make_mut(&mut kind);
+    ty.id = "minecraft:wolf".into();
+    ty.species = crate::mobs::Species::Wolf;
+    let types = [("minecraft:wolf".into(), kind)].into();
+    let load = |owner: &str| {
+        let raw = Tag::compound([
+            ("id", string("minecraft:wolf")),
+            ("Pos", doubles(&[4.5, 220.0, 4.5])),
+            ("Owner", string(owner)),
+        ]);
+        mob_from_nbt(&raw, &types, 1, None).unwrap()
+    };
+    let cached = 0x069a79f444e94726a5befca90e38aaf5u128;
+    crate::save::note_known_player("CachedOwnerMike", cached);
+    for owner in ["CachedOwnerMike", "cachedownermike"] {
+        let wolf = load(owner);
+        assert_eq!(
+            wolf.extra.owner,
+            Some(crate::lan::playerdata::uuid_ints(cached)),
+            "{owner}"
+        );
+        assert!(wolf.extra.tame, "{owner}");
+    }
+    let uncached = horizon_protocol::crypto::offline_uuid("UncachedMike");
+    let wolf = load("UncachedMike");
+    assert_eq!(
+        wolf.extra.owner,
+        Some(crate::lan::playerdata::uuid_ints(uncached))
+    );
+    assert!(wolf.extra.tame);
+}
+
 /// `Wolf` and `Cat` read `CollarColor` with `DyeColor.LEGACY_ID_CODEC`: a
 /// byte through `DyeColor.byId`, whose out-of-range answer is the first
 /// colour, white (`OutOfBoundsStrategy.ZERO`). Nothing wraps.
@@ -645,6 +727,31 @@ fn a_collar_colour_outside_the_sixteen_reads_white() {
         assert_eq!(colour(Some(Tag::Int(259))), 3, "{id}");
         assert_eq!(colour(None), crate::mobs::tame::RED, "{id}");
     }
+}
+
+#[test]
+fn a_bat_wakes_and_hangs_again_without_losing_other_flags() {
+    use crate::mobs::bat;
+    let mut kind = crate::mobs::sensor_scan_tests::kind();
+    let ty = Arc::make_mut(&mut kind);
+    ty.id = "minecraft:bat".into();
+    ty.species = crate::mobs::Species::Bat;
+    let types = [("minecraft:bat".into(), kind)].into();
+    let raw = Tag::compound([
+        ("id", string("minecraft:bat")),
+        ("Pos", doubles(&[4.5, 220.0, 4.5])),
+        ("BatFlags", Tag::Byte(-91)),
+    ]);
+    let mut m = mob_from_nbt(&raw, &types, 1, None).unwrap();
+    assert!(bat::resting(&m));
+    bat::hurt(&mut m);
+    let awake = mob_to_nbt(&m, [0; 4], None, None, |_| None);
+    assert_eq!(awake.get("BatFlags"), Some(&Tag::Byte(-92)));
+    let mut m = mob_from_nbt(&awake, &types, 1, None).unwrap();
+    assert!(!bat::resting(&m));
+    bat::set_resting(&mut m, true);
+    let hanging = mob_to_nbt(&m, [0; 4], None, None, |_| None);
+    assert_eq!(hanging.get("BatFlags"), Some(&Tag::Byte(-91)));
 }
 
 fn fused_creeper(fuse: Option<i16>) -> (Mob, Tag) {
@@ -996,6 +1103,8 @@ fn rocket_and_trident_round_trip() {
             left_owner: false,
             on_ground: true,
             has_been_shot: false,
+            // `putShort` wraps: 70_000 fire ticks save as the short 4464.
+            fire_ticks: 70_000,
             fall_distance: 2.5,
         },
         [1, 2, 3, 4],
@@ -1010,6 +1119,7 @@ fn rocket_and_trident_round_trip() {
     assert_eq!(r.rotation, [90.0, 10.0]);
     // Entity.saveWithoutId/load keep the fall.
     assert_eq!(r.fall_distance, 2.5);
+    assert_eq!(r.fire_ticks, 4464, "the saved Fire short wrapped");
     let trident = ItemStack::new("minecraft:trident", 1);
     let tag = trident_to_nbt(
         &TridentSave {
@@ -2351,6 +2461,30 @@ fn summoned_trident_defaults_are_not_pickable_or_already_shot() {
     assert_eq!(tag.get("pickup"), Some(&Tag::Byte(0)));
 }
 #[test]
+fn orb_age_narrows_to_a_signed_short_on_load_and_save() {
+    for (input, expected) in [
+        (Tag::Short(-1000), -1000),
+        (Tag::Int(32768), -32768),
+        (Tag::Int(65536), 0),
+        (Tag::Float((-0.5_f32).to_bits()), -1),
+    ] {
+        let raw = Tag::compound([("Pos", doubles(&[1.0, 2.0, 3.0])), ("Age", input)]);
+        let orb = orbs_from_nbt(&raw).remove(0);
+        assert_eq!(orb.age, i32::from(expected));
+        assert_eq!(
+            orb_to_nbt(&orb, [0; 4]).get("Age"),
+            Some(&Tag::Short(expected))
+        );
+    }
+    let mut orb = ExperienceOrb::new(1, Vec3::ZERO, Vec3::ZERO, 1);
+    orb.age = 40_000;
+    assert_eq!(
+        orb_to_nbt(&orb, [0; 4]).get("Age"),
+        Some(&Tag::Short(-25_536))
+    );
+}
+
+#[test]
 fn orbs_keep_their_count() {
     let at = ("Pos", doubles(&[1.0, 2.0, 3.0]));
     let loaded = [at, ("Value", Tag::Short(7)), ("Age", Tag::Short(3))];
@@ -2446,4 +2580,23 @@ fn a_loaded_fire_counts_down_and_a_cloud_clears_it() {
     assert_eq!(cleared("{Fire:-5s}"), Some(-5));
     assert_eq!(cleared("{Fire:0s}"), Some(0));
     assert_eq!(cleared("{Age:5}"), None);
+}
+
+/// `Entity.saveWithoutId` writes `NoGravity` from the item's live flag, only
+/// when set: a flag set after load is saved, and a flag cleared after load does
+/// not come back from the loaded compound.
+#[test]
+fn an_item_saves_its_live_no_gravity_flag() {
+    let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
+    let plain = parse("{Pos:[0d,0d,0d],Item:{id:\"minecraft:stone\",count:1}}");
+    let mut item = super::item_entity_from_nbt(&plain, 1, 0.0).unwrap();
+    item.no_gravity = true;
+    let saved = super::item_entity_to_nbt(&item, [1; 4], Some(&plain));
+    assert_eq!(saved.get("NoGravity"), Some(&super::Tag::Byte(1)));
+
+    let floating = parse("{Pos:[0d,0d,0d],Item:{id:\"minecraft:stone\",count:1},NoGravity:1b}");
+    let mut item = super::item_entity_from_nbt(&floating, 2, 0.0).unwrap();
+    item.no_gravity = false;
+    let saved = super::item_entity_to_nbt(&item, [1; 4], Some(&floating));
+    assert_eq!(saved.get("NoGravity"), None);
 }

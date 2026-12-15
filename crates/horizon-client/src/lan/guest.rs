@@ -70,6 +70,9 @@ pub struct SavedBody {
     pub food_tick_timer: i32,
     /// `TicksFrozen`: the time spent in powder snow.
     pub ticks_frozen: i32,
+    /// `Entity.tickCount`: lived ticks of the player body (carried in memory
+    /// across swaps; defaults to 0 when loaded from a player file).
+    pub tick_count: i32,
     /// `Invulnerable` and its `invulnerableTime` window (arismoko/horizon#916), the same
     /// tags the host's own save keeps.
     pub invulnerable: bool,
@@ -95,6 +98,7 @@ impl SavedBody {
             food_exhaustion: motion.health.food.exhaustion,
             food_tick_timer: motion.health.food.timer,
             ticks_frozen: motion.ticks_frozen,
+            tick_count: motion.health.tick_count,
             invulnerable: motion.health.permanently_invulnerable,
             invulnerable_time: motion.health.invulnerable_time,
             impulse: motion.impulse,
@@ -111,6 +115,7 @@ impl SavedBody {
         motion.health.food.exhaustion = self.food_exhaustion;
         motion.health.food.timer = self.food_tick_timer;
         motion.ticks_frozen = self.ticks_frozen;
+        motion.health.tick_count = self.tick_count;
         motion.health.permanently_invulnerable = self.invulnerable;
         motion.health.invulnerable_time = self.invulnerable_time;
         motion.impulse = self.impulse;
@@ -186,6 +191,13 @@ impl InboxItem {
     }
 }
 
+/// What a player's game does for them once it holds them where they stand ([`Guest::after_arrival`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterArrival {
+    /// A respawn at the world spawn: find the free column once the chunks around it are lit.
+    WorldSpawnTrip,
+}
+
 /// A committed move still waiting for the guest body tick. The exact endpoints let an
 /// anticheat correction retain the part of the queue that ends at its trusted position.
 pub struct GuestMove {
@@ -207,6 +219,12 @@ pub(super) struct MoveOrigin {
     pub(super) boundary: Option<MoveBoundary>,
     pub(super) teleport: i32,
     pub(super) rests_on_ground: bool,
+}
+
+/// Detailed position and damage logs are for isolated movement diagnostics only.
+pub fn trace_movement() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("HORIZON_TRACE_MOVEMENT").is_some_and(|v| v == "1"))
 }
 
 pub struct Guest {
@@ -489,6 +507,8 @@ pub struct Guest {
     pub carried_ticks: Option<i32>,
     /// The vehicle the player's file names (`saveParentVehicle`'s "RootVehicle"), for the next login.
     pub saved_vehicle: Option<[i32; 4]>,
+    /// Server ticks `saved_vehicle` has waited, the guest ready to ride, for its vehicle to be in the world.
+    pub saved_vehicle_waited: u32,
     /// The hurt and attack logs of the body it had before it respawned,
     /// until the new body takes them over (the control socket's `hurtlog`
     /// reads across a death).
@@ -601,6 +621,8 @@ pub struct Guest {
     /// Packets waiting for the player's next turn, and their bytes on the wire.
     pub inbox: VecDeque<InboxItem>,
     pub joined_tick: u64,
+    /// What sent this guest back, and how often (diagnostics, `lan::pullback`).
+    pub(super) pullbacks: super::pullback::Tally,
     pub ticks: u64,
     /// The moves accepted since the game last looked, for ServerPlayer.doCheckFallDamage.
     pub moves: Vec<GuestMove>,
@@ -614,6 +636,10 @@ pub struct Guest {
     pub dead: bool,
     /// A cancelled die at non-positive health belongs to this body, across full restores.
     pub death_canceled: bool,
+    /// What the game that owns the ground the player stands on does at the start of its next tick: a respawn
+    /// that waits for the world spawn's chunks is set up there, in whichever region ends up holding the player
+    /// (a split, a merge or a hand-off may move them before then).
+    pub after_arrival: Option<AfterArrival>,
     /// `LivingEntity.deathTime`: ticks since the guest died.
     pub death_time: u32,
     /// The player record is materialized for gameplay and handle lookup.
@@ -718,6 +744,13 @@ pub struct Guest {
 }
 
 impl Guest {
+    /// Mark the change of owner on the same log timeline as movement corrections and deaths.
+    pub fn trace_handoff(&self, reason: &str) {
+        if trace_movement() {
+            log::info!("[handoff] {}: {reason} in {}", self.name, self.dimension);
+        }
+    }
+
     /// Allocate the next protocol window and a non-reusable menu identity.
     pub fn next_menu_window(&mut self) -> i32 {
         self.next_window = self.next_window % 100 + 1;
@@ -990,6 +1023,7 @@ impl Guest {
             carried_hit: None,
             carried_ticks: None,
             saved_vehicle: None,
+            saved_vehicle_waited: 0,
             logs_kept: None,
             inventory: vec![None; 36],
             armor: [None, None, None, None],
@@ -1042,6 +1076,7 @@ impl Guest {
             sent_selected: 0,
             inbox: VecDeque::new(),
             joined_tick: 0,
+            pullbacks: Default::default(),
             ticks: 0,
             moves: Vec::new(),
             moves_from_ground: false,
@@ -1050,6 +1085,7 @@ impl Guest {
             known_movement: [0.0; 3],
             dead: false,
             death_canceled: false,
+            after_arrival: None,
             death_time: 0,
             placed: false,
             handover: None,

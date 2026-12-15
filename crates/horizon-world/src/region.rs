@@ -2084,6 +2084,7 @@ mod tests {
     /// chunk a synced batch wrote reads back as that version or one the batch
     /// in flight wrote, and no read gives another chunk's bytes.
     #[test]
+    #[ignore = "daily"]
     fn a_power_cut_loses_no_synced_chunk_and_mixes_none_up() {
         assert_eq!(power_cuts(Order::Synced, INLINE, 3, 200), (0, 0));
     }
@@ -2092,6 +2093,7 @@ mod tests {
     /// between a `.mcc`'s rename and the next header finds bytes the codec
     /// of the synced stub decodes.
     #[test]
+    #[ignore = "daily"]
     fn a_power_cut_reads_every_oversized_chunk_in_its_stubs_codec() {
         assert_eq!(power_cuts(Order::Synced, OVERSIZED, 2, 60), (0, 0));
     }
@@ -2099,6 +2101,7 @@ mod tests {
     /// The test above can fail: the old order loses synced chunks and reads
     /// other chunks' bytes under the same cuts.
     #[test]
+    #[ignore = "daily"]
     fn the_old_write_order_loses_and_mixes_up_synced_chunks() {
         let (lost, wrong) = power_cuts(Order::Unsynced, INLINE, 3, 200);
         assert!(lost > 0, "lost {lost}");

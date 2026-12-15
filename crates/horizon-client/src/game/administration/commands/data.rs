@@ -559,6 +559,13 @@ impl Game<'_> {
                     Some(self.pack.assets.registry),
                 )
                 .ok_or_else(stale)?;
+                // AbstractChestedHorse.readAdditionalSaveData creates a new
+                // inventory even when this reload leaves its size unchanged.
+                let species = new.species();
+                let replaces_mount_inventory = matches!(
+                    species,
+                    horizon_client::mobs::Species::Donkey | horizon_client::mobs::Species::Mule
+                ) || horizon_client::mobs::llama::is_llama(species);
                 new.clean_saved_stacks(&tag, &self.items().component_defaults);
                 horizon_client::mobs::armor::prepare(&new, &self.motion.attributes);
                 self.resolve_loaded_profession(&mut new);
@@ -652,6 +659,9 @@ impl Game<'_> {
                         // `readPersistentAngerSaveData` set the end time as written.
                         slot.extra.anger_stamp = Some((slot.extra.anger, slot.age));
                     }
+                }
+                if replaces_mount_inventory {
+                    self.invalidate_mount_windows(id);
                 }
                 if unresolved {
                     self.close_opaque_merchant(id);
@@ -1265,15 +1275,10 @@ impl Game<'_> {
             };
             self.falling.update(i, |f| {
                 let raw = &mut f.saved.get_or_insert_with(|| Box::new((uuid, empty()))).1;
-                set_key(
-                    raw,
-                    "Tags",
-                    Tag::List(
-                        tags.iter()
-                            .map(|s| Tag::String(s.as_str().into()))
-                            .collect(),
-                    ),
-                );
+                // `Entity.entityTags` is a HashSet, saved in its iteration order.
+                let list = tags.iter().map(|s| Tag::String(s.as_str().into()));
+                let list = horizon_client::fastutil_order::hash_set_order(list, Tag::string_hash);
+                set_key(raw, "Tags", Tag::List(list));
             });
             return true;
         }
@@ -1288,15 +1293,11 @@ impl Game<'_> {
                         map.remove(&"Tags".into());
                     }
                 } else {
-                    set_key(
-                        raw,
-                        "Tags",
-                        Tag::List(
-                            tags.iter()
-                                .map(|s| Tag::String(s.as_str().into()))
-                                .collect(),
-                        ),
-                    );
+                    // `Entity.entityTags` is a HashSet, saved in its iteration order.
+                    let list = tags.iter().map(|s| Tag::String(s.as_str().into()));
+                    let list =
+                        horizon_client::fastutil_order::hash_set_order(list, Tag::string_hash);
+                    set_key(raw, "Tags", Tag::List(list));
                 }
             });
             return true;
@@ -1312,10 +1313,9 @@ impl Game<'_> {
             }
             return true;
         }
-        let list = tags
-            .iter()
-            .map(|s| Tag::String(s.as_str().into()))
-            .collect();
+        // `Entity.entityTags` is a HashSet, saved in its iteration order.
+        let list = tags.iter().map(|s| Tag::String(s.as_str().into()));
+        let list = horizon_client::fastutil_order::hash_set_order(list, Tag::string_hash);
         set_key(raw, "Tags", Tag::List(list));
         true
     }

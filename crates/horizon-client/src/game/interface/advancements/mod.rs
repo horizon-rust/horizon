@@ -32,7 +32,10 @@ mod location_memo;
 mod progress_tests;
 
 /// Capture the owning progress without changing its dates or requirement semantics.
-fn progress_snapshot(a: &adv::Advancement, progress: &Progress) -> mod_api::AdvancementProgress {
+pub(super) fn progress_snapshot(
+    a: &adv::Advancement,
+    progress: &Progress,
+) -> mod_api::AdvancementProgress {
     let obtained = progress.criteria.get(&a.id);
     mod_api::AdvancementProgress::new(
         a.criteria
@@ -3184,8 +3187,48 @@ impl Game<'_> {
             self.adv.progress.criteria.remove(id);
             self.adv.progress.memo = None;
         }
-        for a in p.added {
-            list.retain(|o| o.id != a.id);
+        // `AdvancementTree.addAll`: repeated `tryInsert` passes over the
+        // added advancements. One inserts only once its parent is in the
+        // tree -- kept, or inserted earlier in this batch in any packet
+        // order -- so an advancement whose parent chain never reaches a
+        // root (absent, or below another uninserted advancement) stays
+        // out, logged, and its progress is unknown below.
+        let mut inserted: BTreeSet<String> = list.iter().map(|a| a.id.clone()).collect();
+        let mut accepted = vec![false; p.added.len()];
+        let mut pending: Vec<usize> = (0..p.added.len()).collect();
+        while !pending.is_empty() {
+            let before = pending.len();
+            pending.retain(|&i| {
+                let ready = p.added[i]
+                    .parent
+                    .as_ref()
+                    .is_none_or(|parent| inserted.contains(parent));
+                if ready {
+                    inserted.insert(p.added[i].id.clone());
+                    accepted[i] = true;
+                }
+                !ready
+            });
+            if pending.len() == before {
+                break;
+            }
+        }
+        for &i in &pending {
+            let a = &p.added[i];
+            log::warn!(
+                "Couldn't add advancement {} as it's missing parent {}",
+                a.id,
+                a.parent.as_deref().unwrap_or_default()
+            );
+        }
+        for (a, insert) in p.added.into_iter().zip(accepted) {
+            if !insert {
+                continue;
+            }
+            if let Some(old) = list.iter().position(|o| o.id == a.id) {
+                list.remove(old);
+                positions.remove(old);
+            }
             let display = a.display.map(|d| adv::Display {
                 icon: self.remote_advancement_icon(d.icon),
                 title: tag_to_json(&d.title),
@@ -3231,6 +3274,7 @@ impl Game<'_> {
         let tree = self.adv.tree.clone();
         for (id, criteria) in p.progress {
             let Some(&i) = tree.by_id.get(&id) else {
+                log::warn!("Unknown advancement {id}");
                 continue;
             };
             // The client only shows whether a criterion is obtained, not when.
@@ -3599,13 +3643,9 @@ mod tests {
         let speed_two = serde_json::json!({"minecraft:speed": {"amplifier": 2}});
         assert!(!matches(&game, 32300, speed_two.clone()));
         game.mobs[0].add_effect_with("minecraft:speed", -1, 2, false, false);
-        assert_eq!(
-            game.mobs[0].extra.effects,
-            vec![horizon_client::mobs::StoredEffect {
-                show_icon: false,
-                ..horizon_client::mobs::StoredEffect::new("minecraft:speed", -1, 2)
-            }]
-        );
+        let mut expected = horizon_client::mobs::StoredEffect::new("minecraft:speed", -1, 2);
+        expected.show_icon = false;
+        assert_eq!(game.mobs[0].extra.effects, vec![expected]);
         assert_eq!(
             game.entity_view_of(Target::Mob(32300)).effects,
             vec![adv::EffectView {
