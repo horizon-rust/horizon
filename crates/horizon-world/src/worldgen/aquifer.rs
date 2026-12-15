@@ -51,7 +51,7 @@ impl GlobalFluidPicker {
             default_fluid,
             lava,
             air,
-            lava_below_y: (-54).min(sea_level),
+            lava_below_y: if sea_level < -54 { sea_level } else { -54 },
         }
     }
 }
