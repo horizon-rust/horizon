@@ -103,17 +103,20 @@ impl Game<'_> {
         // A Horizon server's bulk edit sends whole columns with the light
         // from before its relight; any other server's packet light is final.
         let relight_resent = r.quiet_commands;
-        let format = r.level_format(spawn);
+        let dimension_name = r
+            .registries
+            .name("minecraft:dimension_type", spawn.dimension_type)
+            .unwrap_or("minecraft:overworld");
+        let base = self.res.environment_of(dimension_name);
+        let format = r.level_format(spawn, base);
         let (dimension, shape) = (format.dimension, format.shape);
         r.chunk_format = format.chunk_format;
         r.level_facts = format.facts;
-        r.level_environment = format.type_data.and_then(|data| {
-            level_format::LevelEnvironment::new(
-                data,
-                self.res.environment_of(&dimension.name),
-                self.pack.environment_of(&dimension.name),
-            )
-        });
+        let packed = self.pack.environment_of(&dimension.name);
+        r.level_environment = format
+            .environment
+            .zip(format.type_data)
+            .map(|(base, data)| level_format::LevelEnvironment::new(base, data, packed));
         r.dimension = dimension;
         r.resolve_clocks();
         self.world.day_time = r.clock_time(r.default_clock);

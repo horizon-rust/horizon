@@ -17,8 +17,10 @@ pub(in crate::game) struct LevelFormat {
     /// Its facts (what it does to fluids, mobs, beds and time); `None` when the server sent no
     /// type the game takes.
     pub(in crate::game) facts: Option<Arc<DimensionFacts>>,
-    /// The synced type, if sent. Only build its attribute stack when we enter the level,
-    /// not when opening a view of its terrain or checking a travel's shape.
+    /// The joined level's sky, fog and cloud attributes, before client resource packs.
+    /// Terrain-only views and travel shape checks don't need an attribute stack.
+    pub(in crate::game) environment: Option<Environment>,
+    /// Keep the synced type for reapplying client packs without another registry decode.
     pub(super) type_data: Option<serde_json::Value>,
 }
 
@@ -29,20 +31,18 @@ pub(in crate::game) struct LevelEnvironment {
 }
 
 impl LevelEnvironment {
-    /// Build the joined level's environment from its synced type, even for built-in
-    /// levels. Apply client resource packs over that type for rendering only.
+    /// Apply client resource packs over the joined level's synced type for rendering only.
     pub(super) fn new(
+        base: Environment,
         type_data: serde_json::Value,
-        base: &Environment,
         packed: Option<&Environment>,
-    ) -> Option<Self> {
-        let base = Environment::with_type(base, &type_data)?;
+    ) -> Self {
         let packed = packed.and_then(|env| Environment::with_type(env, &type_data));
-        Some(Self {
+        Self {
             base,
             packed,
             type_data,
-        })
+        }
     }
 
     pub(in crate::game) fn reload_packs(&mut self, packed: Option<&Environment>) {
@@ -86,12 +86,27 @@ impl crate::game::Game<'_> {
 impl Remote {
     /// The format and facts of the level `spawn` names, from the server's dimension type.
     /// The facts are cached by level and named type.
-    pub(in crate::game) fn level_format(&mut self, spawn: &play::SpawnInfo) -> LevelFormat {
+    pub(in crate::game) fn level_format(
+        &mut self,
+        spawn: &play::SpawnInfo,
+        base: &Environment,
+    ) -> LevelFormat {
         level_format_from(
             &self.registries,
             &self.chunk_format,
             &mut self.facts_cache,
             spawn,
+            Some(base),
+        )
+    }
+
+    pub(in crate::game) fn terrain_format(&mut self, spawn: &play::SpawnInfo) -> LevelFormat {
+        level_format_from(
+            &self.registries,
+            &self.chunk_format,
+            &mut self.facts_cache,
+            spawn,
+            None,
         )
     }
 }
@@ -104,6 +119,7 @@ fn level_format_from(
     base_chunk_format: &ChunkFormat,
     facts_cache: &mut FactsCache,
     spawn: &play::SpawnInfo,
+    base: Option<&Environment>,
 ) -> LevelFormat {
     let dimension = registries.dimension(spawn.dimension_type);
     // The server's dimension type gives the level's shape, and its
@@ -163,11 +179,15 @@ fn level_format_from(
         });
         type_data = Some(json);
     }
+    let environment = base
+        .zip(type_data.as_ref())
+        .and_then(|(base, data)| Environment::with_type(base, data));
     LevelFormat {
         dimension,
         shape,
         chunk_format,
         facts,
+        environment,
         type_data,
     }
 }
@@ -293,14 +313,19 @@ mod tests {
             portal_cooldown: 0,
             sea_level: 63,
         };
-        let format = level_format_from(&registries, &chunk_format, &mut facts_cache, &spawn);
+        let format = level_format_from(
+            &registries,
+            &chunk_format,
+            &mut facts_cache,
+            &spawn,
+            Some(&overworld_base),
+        );
         let packed =
             Environment::load_dimension_with(&source, "overworld", &PackModifiers::read(&source))
                 .unwrap();
-        let mut env =
-            LevelEnvironment::new(format.type_data.unwrap(), &overworld_base, Some(&packed))
-                .unwrap();
-        let sky = env.base.sample(&Sample::default());
+        let base = format.environment.unwrap();
+        let sky = base.sample(&Sample::default());
+        let mut env = LevelEnvironment::new(base, format.type_data.unwrap(), Some(&packed));
         assert_eq!(sky.cloud_height, 120.5);
         assert!(sky.cloud_color[3] > 0.0);
         // A post-process sees the synced base, not the local default, and uses the
@@ -319,8 +344,15 @@ mod tests {
             dimension: "minecraft:the_nether".into(),
             ..spawn
         };
-        let format = level_format_from(&registries, &chunk_format, &mut facts_cache, &nether_spawn);
-        let env = LevelEnvironment::new(format.type_data.unwrap(), &nether_base, None).unwrap();
+        let format = level_format_from(
+            &registries,
+            &chunk_format,
+            &mut facts_cache,
+            &nether_spawn,
+            Some(&nether_base),
+        );
+        let env =
+            LevelEnvironment::new(format.environment.unwrap(), format.type_data.unwrap(), None);
         assert_eq!(env.view().sample(&Sample::default()).cloud_color[3], 0.0);
     }
 }
