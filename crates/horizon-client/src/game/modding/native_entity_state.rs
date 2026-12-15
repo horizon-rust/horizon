@@ -762,7 +762,6 @@ fn is_hanging_kind(kind: &str) -> bool {
         "minecraft:painting" | "minecraft:item_frame" | "minecraft:glow_item_frame"
     )
 }
-}
 
 /// `(fluid, height)` for each fluid `(height, touched)` the entity touched, highest first;
 /// water before lava at the same height (`getMaxHeightFluidType`'s order).
