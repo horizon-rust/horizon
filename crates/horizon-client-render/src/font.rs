@@ -2369,7 +2369,9 @@ fn slice_range(
         return Text::from_spans(Vec::new());
     }
     let mut spans = Vec::new();
-    let first = bounds.partition_point(|&(start, _)| start <= from).saturating_sub(1);
+    let first = bounds
+        .partition_point(|&(start, _)| start <= from)
+        .saturating_sub(1);
     for (i, &(start, span)) in bounds.iter().enumerate().skip(first) {
         if start >= to {
             break;

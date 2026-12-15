@@ -59,7 +59,12 @@ fn fnv_text(h: &mut u64, t: &Text) {
 /// Hebrew, Arabic and Arabic presentation forms.
 fn synthetic_font() -> Font {
     let mut advances = serde_json::Map::new();
-    let ranges = [(0x20u32, 0x7eu32), (0x590, 0x5ff), (0x600, 0x6ff), (0xfb50, 0xfeff)];
+    let ranges = [
+        (0x20u32, 0x7eu32),
+        (0x590, 0x5ff),
+        (0x600, 0x6ff),
+        (0xfb50, 0xfeff),
+    ];
     for (lo, hi) in ranges {
         for cp in lo..=hi {
             let c = char::from_u32(cp).unwrap();
@@ -69,9 +74,7 @@ fn synthetic_font() -> Font {
     // A `§` code costs one space advance when drawn, zero when formatting.
     advances.insert("§".into(), serde_json::json!(4.0));
     let advances = serde_json::Value::Object(advances).to_string();
-    let def = format!(
-        r#"{{"providers":[{{"type":"space","advances":{advances}}}]}}"#
-    );
+    let def = format!(r#"{{"providers":[{{"type":"space","advances":{advances}}}]}}"#);
     let mut files = BTreeMap::new();
     files.insert(
         "assets/minecraft/font/default.json".to_string(),
@@ -95,10 +98,36 @@ struct Corpus {
 fn build(scale: usize) -> Corpus {
     let mut rng = Rng(0x5757_3230_3234_3031);
     let words = [
-        "the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "pack", "my",
-        "box", "with", "five", "dozen", "liquor", "jugs", "sphinx", "of", "black", "quartz",
-        "judge", "vow", "*&^%$#", "12345", "Minecraft", "font", "layout", "wrapping",
-        "glyph", "advance",
+        "the",
+        "quick",
+        "brown",
+        "fox",
+        "jumps",
+        "over",
+        "lazy",
+        "dog",
+        "pack",
+        "my",
+        "box",
+        "with",
+        "five",
+        "dozen",
+        "liquor",
+        "jugs",
+        "sphinx",
+        "of",
+        "black",
+        "quartz",
+        "judge",
+        "vow",
+        "*&^%$#",
+        "12345",
+        "Minecraft",
+        "font",
+        "layout",
+        "wrapping",
+        "glyph",
+        "advance",
     ];
     let sentence = |rng: &mut Rng| -> String {
         let n = 6 + rng.below(10);
@@ -113,8 +142,7 @@ fn build(scale: usize) -> Corpus {
         ltr.push(' ');
     }
     // Logical-order Arabic with lam-alef ligatures, digits and punctuation.
-    let arabic_base =
-        "السلام عليكم ورحمة الله وبركاته هذا نص عربي طويل للاختيار مع الأرقام 12345 وعلامات الترقيم، وبعض الكلمات الإنجليزية hello world في المنتصف. ";
+    let arabic_base = "السلام عليكم ورحمة الله وبركاته هذا نص عربي طويل للاختيار مع الأرقام 12345 وعلامات الترقيم، وبعض الكلمات الإنجليزية hello world في المنتصف. ";
     let mut arabic = String::new();
     while arabic.chars().count() < 400 * scale {
         arabic.push_str(arabic_base);
@@ -130,8 +158,7 @@ fn build(scale: usize) -> Corpus {
             mi += 1;
         }
     }
-    let hebrew_base =
-        "שלום עולם (123) [hello] <world> מספרים 456 וסוגריים (בפנים) ומחיר $12.50! ";
+    let hebrew_base = "שלום עולם (123) [hello] <world> מספרים 456 וסוגריים (בפנים) ומחיר $12.50! ";
     let mut hebrew_mixed = String::new();
     while hebrew_mixed.chars().count() < 400 * scale {
         hebrew_mixed.push_str(hebrew_base);
@@ -141,7 +168,12 @@ fn build(scale: usize) -> Corpus {
     while mixed_full.chars().count() < 400 * scale {
         mixed_full.push_str(&mixed);
     }
-    let long_word = format!("{} {} {}\nsecond paragraph here\n\n", "a".repeat(400 * scale), "bcdef".repeat(40 * scale), "x".repeat(37 * scale));
+    let long_word = format!(
+        "{} {} {}\nsecond paragraph here\n\n",
+        "a".repeat(400 * scale),
+        "bcdef".repeat(40 * scale),
+        "x".repeat(37 * scale)
+    );
     // `§`-formatted spans of a phrase each, as server sign/chat components
     // arrive: codes inside the span text, styles on the spans.
     let codes = ["§a", "§l", "§e", "§r", "§b", "§o"];
@@ -227,7 +259,13 @@ fn main() {
     let mut phases = Vec::new();
     phases.push(time_phase("bidi_visual_str", reps, || {
         let mut h = 0xcbf2_9ce4_8422_2325;
-        for s in [&c.arabic, &c.arabic_marks, &c.hebrew_mixed, &c.mixed, &c.ltr] {
+        for s in [
+            &c.arabic,
+            &c.arabic_marks,
+            &c.hebrew_mixed,
+            &c.mixed,
+            &c.ltr,
+        ] {
             fnv(&mut h, bidi::visual_str(s).as_bytes());
         }
         h
@@ -240,7 +278,14 @@ fn main() {
     }));
     phases.push(time_phase("font_width", reps, || {
         let mut h = 0xcbf2_9ce4_8422_2325;
-        for s in [&c.arabic, &c.arabic_marks, &c.hebrew_mixed, &c.mixed, &c.ltr, &c.long_word] {
+        for s in [
+            &c.arabic,
+            &c.arabic_marks,
+            &c.hebrew_mixed,
+            &c.mixed,
+            &c.ltr,
+            &c.long_word,
+        ] {
             fnv_u64(&mut h, font.width(s).to_bits() as u64);
         }
         h
