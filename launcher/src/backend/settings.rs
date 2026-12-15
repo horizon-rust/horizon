@@ -360,47 +360,46 @@ impl Settings {
             Missing,
             Present,
         }
+        // Map-only on purpose: a derived probe struct also reads a JSON
+        // array positionally, so `[]` would probe as "field missing"
+        // (legacy) where the old tree answered not-legacy for every
+        // non-object. Values are skipped unseen (a written `null` counts
+        // as present, like any other value).
         impl<'de> serde::Deserialize<'de> for Following {
             fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
             where
                 D: serde::Deserializer<'de>,
             {
-                struct Presence;
-                impl<'de> serde::de::Visitor<'de> for Presence {
+                struct PresenceMap;
+                impl<'de> serde::de::Visitor<'de> for PresenceMap {
                     type Value = Following;
 
                     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                        f.write_str("any `following` value")
+                        f.write_str("a settings object")
                     }
 
-                    // Written as `null`, the key is still there.
-                    fn visit_none<E: serde::de::Error>(self) -> Result<Following, E> {
-                        Ok(Following::Present)
-                    }
-
-                    fn visit_unit<E: serde::de::Error>(self) -> Result<Following, E> {
-                        Ok(Following::Present)
-                    }
-
-                    fn visit_some<D: serde::Deserializer<'de>>(
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
                         self,
-                        deserializer: D,
-                    ) -> Result<Following, D::Error> {
-                        serde::de::IgnoredAny::deserialize(deserializer)?;
-                        Ok(Following::Present)
+                        mut map: A,
+                    ) -> Result<Following, A::Error> {
+                        let mut found = Following::Missing;
+                        while let Some(key) = map.next_key::<String>()? {
+                            let is_following = key == "following";
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                            if is_following {
+                                if matches!(found, Following::Present) {
+                                    return Err(serde::de::Error::duplicate_field("following"));
+                                }
+                                found = Following::Present;
+                            }
+                        }
+                        Ok(found)
                     }
                 }
-                deserializer.deserialize_option(Presence)
+                deserializer.deserialize_map(PresenceMap)
             }
         }
-        #[derive(serde::Deserialize)]
-        struct FollowingPresence {
-            #[serde(default)]
-            following: Following,
-        }
-        let legacy = serde_json::from_str::<FollowingPresence>(text)
-            .ok()
-            .is_some_and(|probe| matches!(probe.following, Following::Missing));
+        let legacy = matches!(serde_json::from_str::<Following>(text), Ok(Following::Missing));
         if legacy
             && settings
                 .selected
@@ -728,7 +727,7 @@ mod tests {
                 "{text}"
             );
         }
-        for text in ["[1, 2]", "{", ""] {
+        for text in ["[]", "[1, 2]", "123", "\"x\"", "{", ""] {
             assert!(
                 !Settings::from_saved(text, || vec![tag.to_string()]).1,
                 "{text}"
