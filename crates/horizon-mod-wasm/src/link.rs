@@ -524,6 +524,9 @@ impl<T: 'static> Group<T> {
     }
 
     /// Calls `member`'s exported function `function`.
+    ///
+    /// Does not enter the shared epoch ticker; callers on a production engine with a finite epoch
+    /// deadline must hold an epoch guard (as [`crate::runtime::WasmMod`] does).
     pub fn call(
         &mut self,
         member: &str,
