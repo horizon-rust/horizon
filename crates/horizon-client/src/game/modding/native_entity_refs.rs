@@ -32,8 +32,8 @@ use horizon_core::geometry::{Aabb, Vec3};
 use horizon_items::items::ItemStack;
 use horizon_world::registry::BlockStateId;
 use mod_api::{
-    BlockFace, BlockShapeKind, BlockUpdateFlags, ClipBlock, ClipFluid, ClipHit, CollisionContext,
-    DimensionKey, EntityRayHit, EntityRef, LevelRef, NeighbourUpdate,
+    BlockFace, BlockShapeKind, BlockUpdateFlags, DimensionKey, EntityRayHit, EntityRef, LevelRef,
+    NeighbourUpdate,
 };
 
 /// The engine's direction of a mod API block face.
@@ -1202,25 +1202,6 @@ impl Game<'_> {
         };
         Some(self.state_shape_boxes(world, anims, state, pos, kind))
     }
-    /// Clip a ray against collider or outline shapes, without fluids, in the world
-    /// `native_level_view_world` reads, with an empty collision context. The legacy
-    /// form of `level_clip_typed`: a miss answers the miss hit, and an unloaded
-    /// column, a stale level or a non-finite ray answers None.
-    pub(super) fn level_clip(
-        &self,
-        level: LevelRef,
-        from: [f64; 3],
-        to: [f64; 3],
-        blocks: ClipBlock,
-        fluids: ClipFluid,
-    ) -> Option<ClipHit> {
-        Self::clip_outcome_to_legacy_hit(
-            self.level_clip_typed(level, from, to, blocks, fluids, CollisionContext::Empty),
-            from,
-            to,
-        )
-    }
-
     /// Gameplay's face support in the current or a parked server level, including
     /// live block entities for dynamic shapes. None for stale or closed levels,
     /// unloaded blocks, unsupported states or a shape query error.
