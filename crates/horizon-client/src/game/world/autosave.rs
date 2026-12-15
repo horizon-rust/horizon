@@ -118,12 +118,6 @@ impl Game<'_> {
             // The vehicle tree goes into a player's file when they leave
             // (`take_parent_vehicle`); here it stays in the chunk saves.
             use horizon_core::provenance::{Pass, Place};
-            // The owner's live attachments, captured for this autosave alone as
-            // `store_owner` swaps them in for the pause save: the owner's guest
-            // record holds a stored map, and enqueuing it as-is would overwrite
-            // the file the level save just wrote with the live values.
-            let owner = host.owner.as_ref().map(|o| o.uuid);
-            let live = owner.map(|_| self.player_state.attachments.clone());
             let tick = host.hub.ticks;
             let max_stack = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
             let (guests, mut provenance) = host.hub.provenance_parts();
@@ -148,9 +142,6 @@ impl Game<'_> {
                         view.player(g, true, false);
                         view.saved_vehicle(g);
                         sealed.push((g.conn, view.finish()));
-                    } else if let (Some(owner), Some(live)) = (owner, live.as_ref()) {
-                        self.player_autosaves
-                            .enqueue_live(g, &self.world_root, Some((owner, live)));
                     } else {
                         self.player_autosaves.enqueue(g, &self.world_root);
                     }
@@ -159,23 +150,22 @@ impl Game<'_> {
             if let Some(provenance) = provenance {
                 let players: Vec<_> = (sealed.into_iter())
                     .filter_map(|(conn, held)| {
-                        guests.iter().find(|g| g.conn == conn).map(|g| {
-                            let live = match (owner, &live) {
-                                (Some(owner), Some(live)) if owner == g.uuid => Some(live),
-                                _ => None,
-                            };
-                            (g, held, live)
-                        })
+                        guests.iter().find(|g| g.conn == conn).map(|g| (g, held))
                     })
                     .collect();
                 self.player_autosaves
-                    .save_disk_sealed_live(players, &self.world_root, |player, held| {
+                    .save_disk_sealed(players, &self.world_root, |player, held| {
                         provenance.census(tick, Pass::Save, Place::Player(player.uuid), &held)
                     },
                 );
             }
         }
-        if self.options.execution_role == execution_role::ExecutionRole::DedicatedServer
+        // `PlayerList.saveAll` saves every player's statistics and
+        // advancements on either server kind: an integrated server's LAN
+        // guests are written here too, not only when they leave
+        // (`save_guest_records`). The owner's own records went above
+        // (`save_stats`/`save_advancements`) and are skipped below.
+        if self.options.execution_role.is_logical_server()
             && let Some(host) = self.lan.as_ref()
         {
             self.save_connected_guest_statistics(host);
@@ -210,6 +200,7 @@ impl Game<'_> {
         if dedicated {
             dedicated::events::record_server("saving", serde_json::json!({}));
         }
+        self.native_world_save_start(wait);
         self.save_level(wait)?;
         self.save_parked_levels(wait)?;
         self.save_game_metadata()?;
@@ -240,6 +231,115 @@ impl Game<'_> {
         }
         Self::admit_entity_save()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mod_api::{
+        Hooks, LevelSaveEvent, ModEntry, Mods, ServerHost, WorldSaveStartEvent, WorldSavedEvent,
+    };
+    use std::sync::{Arc, Mutex};
+
+    struct SaveOrderProbe {
+        events: Arc<Mutex<Vec<String>>>,
+        marker_path: PathBuf,
+    }
+
+    #[mod_api::__subscriptions]
+    impl Hooks for SaveOrderProbe {
+        fn world_save_start(&self, _: &mut dyn ServerHost, event: &mut WorldSaveStartEvent) {
+            std::fs::write(&self.marker_path, b"written-before-save").unwrap();
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("world_save_start:{}", event.wait));
+        }
+
+        fn level_save(&self, _: &mut dyn ServerHost, event: &mut LevelSaveEvent<'_>) {
+            let content = std::fs::read_to_string(&self.marker_path).unwrap_or_default();
+            assert_eq!(
+                content, "written-before-save",
+                "file written in world_save_start must be on disk when level_save runs"
+            );
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("level_save:{}", event.dimension));
+        }
+
+        fn world_saved(&self, _: &mut dyn ServerHost, event: &mut WorldSavedEvent) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("world_saved:{}", event.wait));
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn world_save_start_precedes_level_save_and_world_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let marker_path = root.join("mod_before_save.txt");
+        let events = Arc::new(Mutex::new(Vec::new()));
+
+        visibility_unwind_tests::with_save_game(&root, |game| {
+            // Whole-world save-all cycle with a listening mod.
+            let mods: Mods = vec![ModEntry::new(
+                "save-order-probe",
+                Box::new(SaveOrderProbe {
+                    events: events.clone(),
+                    marker_path: marker_path.clone(),
+                }),
+            )]
+            .into();
+            mod_platform::testing::with_mods(mods, || {
+                mod_api::__private::mark_game_thread();
+                game.save_game().unwrap();
+                assert_eq!(
+                    *events.lock().unwrap(),
+                    vec![
+                        "world_save_start:true",
+                        "level_save:minecraft:overworld",
+                        "world_saved:true",
+                    ]
+                );
+
+                // Autosave cycle forwards wait = false.
+                events.lock().unwrap().clear();
+                std::fs::remove_file(&marker_path).unwrap();
+                game.save_game_with(false).unwrap();
+                assert_eq!(
+                    *events.lock().unwrap(),
+                    vec![
+                        "world_save_start:false",
+                        "level_save:minecraft:overworld",
+                        "world_saved:false",
+                    ]
+                );
+
+                // Per-level save must not fire world_save_start or world_saved.
+                events.lock().unwrap().clear();
+                game.save_level(true).unwrap();
+                assert_eq!(
+                    *events.lock().unwrap(),
+                    vec!["level_save:minecraft:overworld"]
+                );
+            });
+
+            // Without any listener, saving completes with no behaviour change.
+            std::fs::remove_file(&marker_path).unwrap();
+            mod_platform::testing::with_mods(Mods::default(), || {
+                mod_api::__private::mark_game_thread();
+                game.level.name = "unlistened save".into();
+                game.save_game().unwrap();
+            });
+            assert!(!marker_path.exists());
+            let saved = horizon_client::save::Level::read(&root).unwrap();
+            assert_eq!(saved.name, "unlistened save");
+        });
     }
 }
 

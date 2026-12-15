@@ -36,7 +36,7 @@ use horizon_client::{
     entity_nbt,
     mobs::{Mob, Who},
     random_source,
-    save::{ChunkExtras, random_uuid, text, uuid_from_text, uuid_text},
+    save::{ChunkExtras, random_uuid, text, uuid_text},
     scoreboard::Scoreboard,
 };
 use horizon_core::{
@@ -1238,8 +1238,8 @@ impl Game<'_> {
         };
         tags.retain(|tag| matches!(tag, Tag::String(_)));
         tags.truncate(1024);
-        let mut seen = HashSet::new();
-        tags.retain(|tag| seen.insert(tag.clone()));
+        // `entityTags` is a HashSet: deduplicated, and saved in its order.
+        tags = horizon_client::fastutil_order::hash_set_order(tags, Tag::string_hash);
         if !tags.is_empty() {
             raw.insert("Tags".into(), Tag::List(tags));
         }
@@ -1736,12 +1736,14 @@ impl Game<'_> {
         self.persist.raw.remove(&id);
         self.persist.no_physics.remove(&id);
         self.persist.unsaved.remove(&id);
+        self.last_hurt_by_player.remove(&id);
     }
     /// Detach a travelling entity without discarding its in-memory attachments.
     pub(super) fn detach_entity(&mut self, id: u32) {
         self.persist.score_destroyed.remove(&id);
         self.persist.uuids.remove(&id);
         self.persist.raw.remove(&id);
+        self.last_hurt_by_player.remove(&id);
     }
     /// The compound a crystal or the dragon was loaded with, found again by type
     /// and position.
@@ -2418,27 +2420,23 @@ impl Game<'_> {
                 self.score.board.entity_removed(&uuid_text(*uuid));
             }
         }
-        let board = &self.score.board;
-        let held: HashSet<[i32; 4]> = board
-            .scores
-            .keys()
-            .map(String::as_str)
-            .chain(board.team_members())
-            .filter(|holder| holder.len() == 36)
-            .filter_map(uuid_from_text)
-            .collect();
-        if held.is_empty() {
+        if self.persist.uuids.is_empty() {
             return;
         }
-        let candidates: Vec<(u32, [i32; 4])> = self
-            .persist
-            .uuids
-            .iter()
-            .filter(|(id, uuid)| {
-                !self.persist.score_destroyed.contains(*id) && held.contains(*uuid)
-            })
-            .map(|(&id, &uuid)| (id, uuid))
-            .collect();
+        let candidates: Vec<(u32, [i32; 4])> = {
+            let held = self.score.entity_holder_uuids();
+            if held.is_empty() {
+                return;
+            }
+            self.persist
+                .uuids
+                .iter()
+                .filter(|(id, uuid)| {
+                    !self.persist.score_destroyed.contains(*id) && held.contains(*uuid)
+                })
+                .map(|(&id, &uuid)| (id, uuid))
+                .collect()
+        };
         if candidates.is_empty() {
             return;
         }

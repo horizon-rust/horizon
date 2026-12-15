@@ -605,7 +605,7 @@ pub(super) struct Remote {
     /// while here the player is made at the first teleport.
     pub(super) logged_in: bool,
     status: String,
-    pub(super) entity_id: i32,
+    pub(in crate::game) entity_id: i32,
     local_entity_silent: bool,
     /// `Minecraft.cameraEntity` when the server put the view on another
     /// entity (ClientboundSetCameraPacket); None while it is the player.
@@ -680,7 +680,7 @@ pub(super) struct Remote {
     loaded_sent: bool,
     /// The dimension of the client level the mods heard made
     /// (`native_client_level_load`), to be told dropped once.
-    pub(super) heard_level: Option<String>,
+    pub(in crate::game) heard_level: Option<String>,
     /// `ClientPacketListener.levelLoadTracker`: the loading screen after a login
     /// or respawn, until the player's section is shown.
     pub(super) level_load: horizon_client::level_loading::LevelLoadTracker,
@@ -879,6 +879,8 @@ pub(super) struct Remote {
     /// Inventory, off hand and armour as last synchronised, for creative-mode
     /// slot updates (`creative_sync_stacks`).
     synced: Vec<Option<ItemStack>>,
+    /// `LocalPlayer.dropSpamThrottler`, separate from the server connection's allowance.
+    creative_drops: u32,
     decode_errors: u32,
     /// Connection-owned `ClientClockManager` state, retained across dimensions.
     pub(super) clocks: HashMap<i32, play::ClockState>,
@@ -1384,8 +1386,8 @@ impl Game<'_> {
     }
 
     // entity_updates.rs
-    fn remote_item_data(&mut self, id: i32, stack: &Option<Stack>) {
-        self.remote_item_data_body(id, stack)
+    fn remote_item_data(&mut self, id: i32, stack: &Option<Stack>, no_gravity: Option<bool>) {
+        self.remote_item_data_body(id, stack, no_gravity)
     }
     fn remote_motion(&mut self, id: i32, velocity: [f64; 3]) {
         self.remote_motion_body(id, velocity)
@@ -1492,10 +1494,10 @@ impl Game<'_> {
     }
 
     // mining.rs
-    pub(super) fn stop_remote_mining(&mut self) -> bool {
+    pub(in crate::game) fn stop_remote_mining(&mut self) -> bool {
         self.stop_remote_mining_body()
     }
-    fn remote_mining(&mut self, start: bool) -> bool {
+    pub(in crate::game) fn remote_mining(&mut self, start: bool) -> bool {
         self.remote_mining_body(start)
     }
     /// `MultiPlayerGameMode.destroyDelay`: ticks before the local player's next block
@@ -2113,6 +2115,7 @@ pub(super) fn item_has_use(info: &horizon_client::items::ItemInfo) -> bool {
     let id = info.id.trim_start_matches("minecraft:");
     id.ends_with("_spear")
         || info.is("minecraft:fishing_rod") // a content mod's rod too
+        || info.is("minecraft:bow") // a content mod's bow too
         || info.consumable.is_some()
         || (info.equip_slot.is_some() && info.swappable)
         || info.blocks_attacks.is_some()
@@ -2122,8 +2125,7 @@ pub(super) fn item_has_use(info: &horizon_client::items::ItemInfo) -> bool {
         || id.ends_with("_bundle")
         || matches!(
             id,
-            "bow"
-                | "crossbow"
+            "crossbow"
                 | "trident"
                 | "spyglass"
                 | "snowball"

@@ -52,6 +52,17 @@ pub(super) struct SpawnPolicy {
     pub(super) ticks: SpawnTicks,
 }
 
+impl SpawnPolicy {
+    /// Starting policy for a level that no mod has overridden: `server.toml`'s
+    /// `[entities.spawn_limits]` merged onto vanilla's caps.
+    pub(super) fn server_default() -> Self {
+        Self {
+            limits: horizon_client::mobs::spawn_tuning::default_spawn_limits(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Ticks between one category's natural spawn passes (Paper's `ticks-per-spawn`),
 /// set through `LevelRef::set_ticks_per_spawn`. Vanilla: monsters every tick, creatures
 /// every 400 ticks (`ServerChunkCache`'s persistent pass), the rest every tick.
@@ -1388,13 +1399,13 @@ fn spawn_cost_types(biomes: &horizon_client::biome::Biomes) -> Vec<&str> {
     types
 }
 impl<'a> Game<'a> {
-    /// The natural spawning policy of the level `dimension`: vanilla's until a
-    /// mod sets one.
+    /// The natural spawning policy of the level `dimension`: `server.toml`'s
+    /// `[entities.spawn_limits]` (vanilla when unset) until a mod sets one.
     pub(super) fn spawn_policy(&self, dimension: mod_api::DimensionKey) -> SpawnPolicy {
         self.spawn_policies
             .get(&dimension)
             .copied()
-            .unwrap_or_default()
+            .unwrap_or_else(SpawnPolicy::server_default)
     }
     /// What a level reads of the game besides its world view.
     pub(super) fn spawn_host(&self) -> SpawnHost<'_> {
@@ -2648,6 +2659,7 @@ mod tests {
     /// packed, far apart, stacked, negative and edge players, spectators,
     /// forced chunks and a `keep` that rejects some.
     #[test]
+    #[ignore = "daily"]
     fn spawning_chunks_match_the_all_pairs_version_on_generated_players() {
         let mut rng = Lcg(0x2545_F491_4F6C_DD1D);
         for case in 0..400 {
@@ -2669,6 +2681,7 @@ mod tests {
     /// one another, turn spectator, join, leave and swap order: the cached
     /// union follows them exactly as the incremental all-pairs version did.
     #[test]
+    #[ignore = "daily"]
     fn spawning_chunks_match_the_all_pairs_version_while_players_move() {
         let mut rng = Lcg(0x9E37_79B9_7F4A_7C15);
         for run in 0..40 {
