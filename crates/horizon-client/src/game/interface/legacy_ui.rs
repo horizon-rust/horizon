@@ -16,7 +16,14 @@ impl Game<'_> {
 
     /// Keep `Settings::legacy_boost` (the larger GUI scale) in step with the open screen. Cheap: called every frame.
     pub(in crate::game) fn sync_legacy_boost(&mut self) {
-        let boost = self.legacy_screen();
+        // The GUI height the screen needs: the crafting screen has its guide rows under it too.
+        let boost = if self.legacy_craft_active() {
+            204
+        } else if self.legacy_screen() {
+            176
+        } else {
+            0
+        };
         if self.settings.legacy_boost != boost {
             self.settings.legacy_boost = boost;
         }

@@ -157,7 +157,7 @@ pub struct Settings {
     /// Requested scale (0 = auto); rendering caps it to the current framebuffer.
     pub gui_scale: u32,
     /// Runtime, not saved: the open screen wants the Legacy UI's larger GUI scale (`window::LEGACY_BOOST`).
-    pub legacy_boost: bool,
+    pub legacy_boost: u32,
     pub view_bobbing: bool,
     /// Brightness 0..1 (gamma).
     pub gamma: f32,
@@ -276,7 +276,7 @@ impl Default for Settings {
             volumes: [1.0; 11],
             sound_device: String::new(),
             gui_scale: 0,
-            legacy_boost: false,
+            legacy_boost: 0,
             view_bobbing: true,
             gamma: 0.5,
             // Vanilla's default, as for an options.txt without the key: a
@@ -542,7 +542,7 @@ impl Settings {
             volumes,
             sound_device: f.string("soundDevice"),
             gui_scale: f.int("guiScale").max(0) as u32,
-            legacy_boost: false,
+            legacy_boost: 0,
             view_bobbing: f.bool("bobView"),
             gamma: f.double("gamma") as f32,
             max_fps: f.int("maxFps") as u32,
@@ -1042,7 +1042,13 @@ impl Settings {
     /// GUI scaling inputs for this settings owner.
     pub fn gui_scale_inputs(&self) -> crate::hud::GuiScale {
         crate::hud::GuiScale {
-            requested: self.gui_scale | if self.legacy_boost { horizon_client_input::window::LEGACY_BOOST } else { 0 },
+            requested: self.gui_scale
+                | if self.legacy_boost > 0 {
+                    horizon_client_input::window::LEGACY_BOOST
+                        | (self.legacy_boost << horizon_client_input::window::LEGACY_HEIGHT_SHIFT)
+                } else {
+                    0
+                },
             unicode: self.force_unicode,
         }
     }

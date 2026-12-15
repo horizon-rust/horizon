@@ -8,7 +8,7 @@ use super::*;
 use horizon_client::gamepad::Button as Pad;
 
 /// The window, in GUI px.
-const W: f32 = 312.0;
+const W: f32 = 296.0;
 const H: f32 = 160.0;
 const COLS: usize = 6;
 const ROWS: usize = 5;
@@ -292,7 +292,8 @@ impl Game<'_> {
         batch.fill(&self.gui.atlas, l.x, l.y, W, H, panel);
         // Title.
         let title = Text::literal("Crafting".to_owned());
-        batch.text_styled(&self.gui.atlas, &title, l.x + 6.0, l.y - 10.0, white, true);
+        let tw = self.gui.atlas.font.width_text(&title);
+        batch.text_styled(&self.gui.atlas, &title, l.x + W - 8.0 - tw, l.y + 13.0, white, true);
         // Tabs.
         let tabs = self.legacy_tabs();
         let current = self.legacy_tab_index();

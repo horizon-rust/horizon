@@ -998,7 +998,8 @@ impl Game<'_> {
                 }
                 Ok(Some(json!({
                     "legacy": self.settings.extras.legacy_ui,
-                    "boost": self.settings.legacy_boost,
+                    "boost": self.settings.legacy_boost > 0,
+                    "boost_min_height": self.settings.legacy_boost,
                     "screen": format!("{:?}", self.screen),
                     "crafting": self.legacy_craft_status(),
                 })))
