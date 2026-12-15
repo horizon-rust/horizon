@@ -4,6 +4,7 @@ use std::fs::File;
 fn actor(dir: &Path, role: &str) -> Command {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args([
+        "--include-ignored",
         "--exact",
         "backend::prepare_job::tests::preparer_tree",
         "--nocapture",
@@ -16,6 +17,7 @@ fn actor(dir: &Path, role: &str) -> Command {
 /// The launcher has process-wide download cancellation. Run the owner in a
 /// separate process too, so no other test sees it cancel a preparation.
 #[test]
+#[ignore = "daily"]
 fn preparer_tree() {
     let Ok(role) = std::env::var("HORIZON_PREPARE_TEST_ROLE") else {
         let dir = tempfile::tempdir().unwrap();
@@ -26,12 +28,15 @@ fn preparer_tree() {
             String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr)
         );
+        // Libtest also exits successfully when the filter selects no test.
+        assert!(dir.path().join("owner-finished").is_file());
         return;
     };
     if role == "owner" {
         for case in ["cancel", "quit", "drop", "early-exit"] {
             check_stop(case);
         }
+        File::create("owner-finished").unwrap();
         return;
     }
 
