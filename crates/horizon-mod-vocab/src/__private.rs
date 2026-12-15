@@ -111,6 +111,13 @@ pub fn listened(hook: HookId) -> bool {
     crate::listened(hook)
 }
 
+/// Record the native functions the installed mixin copies patched, at startup, so the
+/// hooks they inject into are dispatched as listened ones are. Each call adds to the earlier ones.
+#[doc(hidden)]
+pub fn note_patched(targets: &[&str]) {
+    crate::runtime::note_patched(targets.iter().copied());
+}
+
 /// The ids of the installed mods that subscribe to `hook`, in dispatch order: what the game names
 /// when what they wrote together is refused.
 pub fn listening_mods(hook: HookId) -> Vec<&'static str> {
@@ -126,7 +133,8 @@ pub fn enabled_listened(hook: HookId) -> bool {
 /// entity type `kind`, so a family's walk can resolve its rows' slots once per
 /// pass instead of naming each row's type.
 pub fn entity_part_hooked(hook: HookId, name: &'static str, kind: &str) -> bool {
-    crate::parts::parts(hook, name)
+    crate::runtime::patched(hook)
+        || crate::parts::parts(hook, name)
         .for_hook(hook)
         .is_some_and(|table| !table.entity(|| Some(kind)).is_empty())
 }
@@ -134,6 +142,9 @@ pub fn entity_part_hooked(hook: HookId, name: &'static str, kind: &str) -> bool 
 /// Whether any enabled part subscribed to the scoped block-entity hook `hook`
 /// is attached to block entity type `kind`.
 pub fn block_entity_part_hooked(hook: HookId, name: &'static str, kind: &str) -> bool {
+    if crate::runtime::patched(hook) {
+        return true;
+    }
     if !crate::parts::has_part_hook(hook) {
         return false;
     }
