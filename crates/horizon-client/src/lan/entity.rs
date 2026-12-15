@@ -903,7 +903,7 @@ pub struct Tracker {
     seen: crate::fast_hash::FxHashMap<i32, Arc<Tracked>>,
     events: Vec<TrackEvent>,
     /// The cells this client tracks whole (`cells`).
-    verified: crate::fast_hash::FxHashMap<(i32, i32), cells::Verified>,
+    verified: crate::fast_hash::FxHashMap<i64, cells::Verified>,
     /// Entities (by UUID) a native mod hid from this client alone
     /// (`entity_set_visible_to`): never paired with it, whatever the other rules say.
     hidden: crate::fast_hash::FxHashSet<u128>,
@@ -1130,7 +1130,7 @@ pub struct Entities {
     /// [`TRACKS`]), kept between ticks.
     probes: Vec<Probe>,
     chunks: Vec<(i32, i32)>,
-    chunk_index: crate::fast_hash::FxHashMap<(i32, i32), u32>,
+    chunk_index: crate::fast_hash::FxHashMap<i64, u32>,
     /// The entities in each of `chunks` (indices into `probes`): a client
     /// that moved checks only the chunks within its view distance.
     chunk_members: Vec<Vec<u32>>,
@@ -1598,7 +1598,7 @@ impl Entities {
                 (e.position[2].floor() as i32) >> 4,
             );
             let next = self.chunks.len() as u32;
-            let chunk = *self.chunk_index.entry(at).or_insert(next);
+            let chunk = *self.chunk_index.entry(cells::key(at)).or_insert(next);
             if chunk == next {
                 self.chunks.push(at);
                 if self.chunk_members.len() == chunk as usize {

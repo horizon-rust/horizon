@@ -20,6 +20,11 @@ use super::{Probe, SEES, TRACKS, Viewer};
 use crate::fast_hash::FxHashMap;
 use crate::lan::hub::Hub;
 
+/// A chunk-table key, preserving both signed coordinates (`ChunkPos.asLong`).
+pub(super) fn key((x, z): (i32, i32)) -> i64 {
+    horizon_core::position::ChunkPos::new(x, z).pack()
+}
+
 /// `ServerPlayer.broadcastToPlayer` (`Entity`'s is `true`): to a spectator,
 /// a player is shown only while its camera is itself; to anyone else, a
 /// spectator is hidden. A player a native mod hid is shown only to players
@@ -109,7 +114,7 @@ pub(super) struct Cells {
     stats: Vec<Stat>,
     /// Each cell's entities as of the tick that last changed them: (their hash, their number,
     /// that tick).
-    held: FxHashMap<(i32, i32), (u64, u32, u32)>,
+    held: FxHashMap<i64, (u64, u32, u32)>,
     /// Tests: sweep every cell in full.
     #[cfg(test)]
     pub(super) off: bool,
@@ -157,7 +162,7 @@ impl Cells {
         members: &[Vec<u32>],
         probes: &[Probe],
         is_moved: &[bool],
-        index: &FxHashMap<(i32, i32), u32>,
+        index: &FxHashMap<i64, u32>,
     ) {
         self.stats.clear();
         for (cell, members) in chunks.iter().zip(members) {
@@ -172,11 +177,12 @@ impl Cells {
                 sum = sum.wrapping_add(mix(p.id));
             }
             let len = members.len() as u32;
-            let epoch = match self.held.get(cell) {
+            let cell = key(*cell);
+            let epoch = match self.held.get(&cell) {
                 Some(&(s, l, e)) if s == sum && l == len && !changed => e,
                 _ => now,
             };
-            self.held.insert(*cell, (sum, len, epoch));
+            self.held.insert(cell, (sum, len, epoch));
             self.stats.push(Stat { rmin, plain, epoch });
         }
         if self.held.len() > 4 * chunks.len() + 64 {
@@ -212,7 +218,7 @@ pub(super) fn skip(
     if v.sources.is_some() || !stat.plain {
         return None;
     }
-    let ver = *v.tracker.verified.get(&cell)?;
+    let ver = *v.tracker.verified.get(&key(cell))?;
     if ver.epoch != stat.epoch
         || ver.entity_id != v.entity_id
         || !within(v, cell, stat.rmin)
@@ -279,7 +285,7 @@ pub(super) fn drop_hidden(v: &mut Viewer, probes: &[Probe], chunks: &[(i32, i32)
     }
     for p in probes {
         if added.contains(&p.uuid) {
-            v.tracker.verified.remove(&chunks[p.chunk as usize]);
+            v.tracker.verified.remove(&key(chunks[p.chunk as usize]));
         }
     }
 }
@@ -287,6 +293,6 @@ pub(super) fn drop_hidden(v: &mut Viewer, probes: &[Probe], chunks: &[(i32, i32)
 /// The client no longer tracks `cell` whole, as far as the next sweep can tell.
 pub(super) fn drop_cell(v: &mut Viewer, cell: (i32, i32)) {
     if !v.tracker.verified.is_empty() {
-        v.tracker.verified.remove(&cell);
+        v.tracker.verified.remove(&key(cell));
     }
 }
