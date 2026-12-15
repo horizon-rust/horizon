@@ -21,13 +21,6 @@ impl Launcher {
                 cx.notify();
             },
         ));
-        let opening = switch("opening", !self.settings.skip_opening, &t).on_click(cx.listener(
-            |this, _: &ClickEvent, _, cx| {
-                this.settings.skip_opening = !this.settings.skip_opening;
-                this.save_settings();
-                cx.notify();
-            },
-        ));
         // Linux: the launcher's entry in the applications menu (`horizon_launcher::desktop`).
         let menu_entry = switch("desktop-entry", self.settings.desktop_entry(), &t).on_click(
             cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -184,7 +177,6 @@ impl Launcher {
                 glass_settings::Built {
                     install: toggle,
                     prune,
-                    opening,
                     menu_entry,
                     horizon,
                     horizon_action,
@@ -255,13 +247,6 @@ impl Launcher {
                     .child(self.home_background_row(cx))
                     .child(self.language_row(cx))
                     .child(self.while_playing_row(n + 3, cx))
-                    .child(index_row(
-                        n + 3,
-                        tr("Show the Horizon logo at startup"),
-                        Some(plain("Shown for a moment while the version list loads.")),
-                        Some(opening.into_any_element()),
-                        &t,
-                    ))
                     .child(group("Network", "globe"))
                     .child(self.proxy_row(n + 4, cx))
                     .child(group("Game", "gamepad"))
@@ -654,20 +639,11 @@ impl Launcher {
             let plays = selected.as_ref() == Some(&a.uuid);
             let uuid = a.uuid.clone();
             let mut actions = div().flex().gap(px(4.));
-            if plays {
-                actions = actions.child(
-                    button(format!("offline-{i}"), "Play offline", Kind::Ghost, &t).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            let mut accounts = Accounts::load();
-                            accounts.selected = None;
-                            if accounts.save().is_ok() {
-                                this.accounts = accounts;
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                );
-            } else {
+            // No "Play offline" button: clearing the selection means the first
+            // account (see `launch_for_game`), so it played online as that
+            // account — and the launcher does not offer offline play on its own
+            // (docs/microsoft-account.md). The playing row needs no action here.
+            if !plays {
                 let uuid = uuid.clone();
                 actions = actions.child(
                     button(format!("select-{i}"), "Play as", Kind::Secondary, &t).on_click(
