@@ -1370,6 +1370,7 @@ mod tests {
             kind: PackKind::ResourcePack,
             game_versions: Vec::new(),
             loaders: Vec::new(),
+            built_for: None,
             blocked: None,
         };
         let mut browse = Browse {
