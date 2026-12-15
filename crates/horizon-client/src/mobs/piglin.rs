@@ -2978,6 +2978,18 @@ pub fn ears(p: &mut Poses, s: &State) {
 mod arm_pose;
 pub use arm_pose::piglin_arm_pose;
 
+/// `PiglinAi.isLovedItem` for the off-hand stack. The client sees equipment
+/// changes, not the server's admire activity or an item-use flag for it.
+pub fn extract_admiration(m: &mut Mob, items: &crate::items::Items) {
+    if m.species() == Species::Piglin {
+        m.extra.piglin_loved_offhand = m
+            .extra
+            .slot_stack(horizon_items::equipment::OFFHAND)
+            .is_some_and(|stack| {
+                !stack.is_empty() && items.item_in_tag("minecraft:piglin_loved", &stack.item)
+            });
+    }
+}
 /// Piglins' and brutes' ears flap (`AbstractPiglinModel`), arms follow the
 /// arm pose (`PiglinModel`).
 pub fn piglin_anim(m: &Mob, s: &State, p: &mut Poses) {

@@ -74,7 +74,7 @@ pub fn piglin_arm_pose(m: &Mob) -> PiglinPose {
     }
     if m.extra.scratch[0] > 0 {
         PiglinPose::Dancing
-    } else if m.extra.using_item > 0 && m.extra.off_hand_id().is_some() {
+    } else if m.extra.piglin_loved_offhand {
         PiglinPose::AdmiringItem
     } else if m.ai.aggressive && is_holding_melee_weapon(m) {
         PiglinPose::MeleeWeapon
@@ -113,7 +113,7 @@ mod tests {
         let mut m = piglin(Species::Piglin);
         // Set every pose trigger at once and strip them in vanilla priority order.
         m.extra.scratch[0] = 10;
-        m.extra.using_item = 10;
+        m.extra.piglin_loved_offhand = true;
         m.extra.set_slot_id(
             horizon_items::equipment::OFFHAND,
             Some("minecraft:gold_ingot".into()),
@@ -131,7 +131,7 @@ mod tests {
         m.extra.scratch[0] = 0;
         assert_eq!(piglin_arm_pose(&m), PiglinPose::AdmiringItem);
 
-        m.extra.using_item = 0;
+        m.extra.piglin_loved_offhand = false;
         assert_eq!(piglin_arm_pose(&m), PiglinPose::MeleeWeapon);
 
         // Removing the tool component drops melee so CrossbowCharge wins over CrossbowHold.
