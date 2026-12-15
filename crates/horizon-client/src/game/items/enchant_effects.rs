@@ -26,6 +26,10 @@ pub(super) struct MobWeapon {
     id: u32,
     kind: String,
     stack: ItemStack,
+    /// `(fall_distance, fall_flying)` captured with the stack, so the
+    /// requirement context still reads the attacker's motion when
+    /// retaliation (thorns) has already killed or removed the mob.
+    motion: (f64, bool),
 }
 
 /// Selected `minecraft:post_attack` (attacker -> victim) effects for one melee hit.
@@ -645,6 +649,7 @@ impl Game<'_> {
         victim_kind: &str,
         victim_origin: Option<[f64; 3]>,
         damage_type: &str,
+        captured_motion: Option<(f64, bool)>,
     ) {
         if !world_stations!(self).enchantments.has_native_post_attack() {
             return;
@@ -657,11 +662,13 @@ impl Game<'_> {
             return;
         }
         let place = self.hit_place(victim_origin);
-        let direct_motion = if attacker_kind == "minecraft:player" {
-            self.player.as_ref().map(|p| (p.fall_distance, p.fall_flying || p.flying))
-        } else {
-            self.mobs.iter().find(|m| m.id == attacker_id).map(|m| (m.fall_distance, m.extra.fall_flying))
-        };
+        let direct_motion = captured_motion.or_else(|| {
+            if attacker_kind == "minecraft:player" {
+                self.player.as_ref().map(|p| (p.fall_distance, p.fall_flying || p.flying))
+            } else {
+                self.mobs.iter().find(|m| m.id == attacker_id).map(|m| (m.fall_distance, m.extra.fall_flying))
+            }
+        });
         let ctx = EffectContext {
             place: Some(&place),
             direct_motion,
@@ -711,7 +718,12 @@ impl Game<'_> {
         }
         let mob = self.mobs.iter().find(|mob| mob.id == id)?;
         let stack = horizon_client::mobs::finalize::item_stack(mob, horizon_items::equipment::MAINHAND)?;
-        Some(MobWeapon { id, kind: canonical_entity_id(&mob.kind.id).into_owned(), stack })
+        Some(MobWeapon {
+            id,
+            kind: canonical_entity_id(&mob.kind.id).into_owned(),
+            stack,
+            motion: (mob.fall_distance, mob.extra.fall_flying),
+        })
     }
 
     pub(super) fn mob_weapon_post_attack_on_mob(
@@ -736,6 +748,7 @@ impl Game<'_> {
             &victim_kind,
             origin,
             damage_type,
+            Some(attacker.motion),
         );
     }
 
@@ -757,6 +770,7 @@ impl Game<'_> {
             "minecraft:player",
             origin,
             damage_type,
+            Some(attacker.motion),
         );
     }
     /// `EnchantmentHelper.doPostPiercingAttackEffects`: the

@@ -553,6 +553,7 @@ impl Game<'_> {
                 "minecraft:player",
                 Some(dealt.feet),
                 &strike.damage_type,
+                None,
             );
         }
         self.weapon_hit_player(victim);

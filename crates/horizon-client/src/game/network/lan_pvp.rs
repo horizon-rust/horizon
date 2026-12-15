@@ -901,6 +901,7 @@ impl Game<'_> {
                             "minecraft:player",
                             Some(feet),
                             "minecraft:player_attack",
+                            None,
                         );
                     }
                 };

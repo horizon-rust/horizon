@@ -381,6 +381,7 @@ impl Game<'_> {
                     "minecraft:player",
                     Some(l.feet),
                     "minecraft:spear",
+                    None,
                 );
             }
             if !weapon_gone && let Some(stack) = &l.weapon {
