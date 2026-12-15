@@ -94,7 +94,6 @@ pub(super) fn merge_tag(
             values.push(removal);
         }
     }
-    doc.remove("remove");
     if replaced {
         doc.set("replace", J::Bool(true));
     }
@@ -538,6 +537,12 @@ pub fn build_with_conditions(
         overlay.write(
             horizon_items::items::MOD_ITEM_ARM_POSES,
             &serde_json::to_vec(&arm_poses)?,
+        )?;
+    }
+    if !plan.stew_effects.is_empty() {
+        overlay.write(
+            horizon_items::flowers::MOD_BLOCK_STEW_EFFECTS,
+            &serde_json::to_vec(&plan.stew_effects)?,
         )?;
     }
     overlay.write(
