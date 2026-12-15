@@ -163,7 +163,10 @@ fn median(values: &mut [f64]) -> f64 {
 
 /// Median and MAD of `samples`, in the shared bench JSON shape.
 fn stats(samples: &[f64]) -> serde_json::Value {
-    assert!(!samples.is_empty(), "benchmark must record at least one sample");
+    assert!(
+        !samples.is_empty(),
+        "benchmark must record at least one sample"
+    );
     let mut scratch = samples.to_vec();
     let middle = median(&mut scratch);
     for (deviation, &sample) in scratch.iter_mut().zip(samples) {
@@ -272,14 +275,26 @@ fn parse_args() -> Result<Args, Error> {
                 i += 1;
                 match argv[i - 1].as_str() {
                     "--repeats" => {
-                        repeats = Some(value.parse().map_err(|_| "--repeats needs a positive integer")?)
+                        repeats = Some(
+                            value
+                                .parse()
+                                .map_err(|_| "--repeats needs a positive integer")?,
+                        )
                     }
                     "--chunks" => {
-                        chunks = Some(value.parse().map_err(|_| "--chunks needs a positive integer")?)
+                        chunks = Some(
+                            value
+                                .parse()
+                                .map_err(|_| "--chunks needs a positive integer")?,
+                        )
                     }
-                    "--generations" => generations = Some(
-                        value.parse().map_err(|_| "--generations needs a positive integer")?,
-                    ),
+                    "--generations" => {
+                        generations = Some(
+                            value
+                                .parse()
+                                .map_err(|_| "--generations needs a positive integer")?,
+                        )
+                    }
                     _ => scratch = Some(PathBuf::from(value)),
                 }
             }
@@ -344,11 +359,12 @@ fn run_inner(args: &Args, root: &Path) -> Result<serde_json::Value, Error> {
 
     let save = SaveDir::new(root.join("world"), LevelShape::OVERWORLD);
     let mut phases: Vec<(&'static str, Vec<f64>, &'static str)> = Vec::new();
-    let mut record = |name: &'static str, value: f64, timer: &'static str| {
-        match phases.iter_mut().find(|(n, _, _)| *n == name) {
-            Some((_, samples, _)) => samples.push(value),
-            None => phases.push((name, vec![value], timer)),
-        }
+    let mut record = |name: &'static str, value: f64, timer: &'static str| match phases
+        .iter_mut()
+        .find(|(n, _, _)| *n == name)
+    {
+        Some((_, samples, _)) => samples.push(value),
+        None => phases.push((name, vec![value], timer)),
     };
     let mut loaded_under_write = 0usize;
     let mut active_before_flush = 0usize;
@@ -456,9 +472,7 @@ fn run_inner(args: &Args, root: &Path) -> Result<serde_json::Value, Error> {
         "hash_match": hash == expected_hash,
     });
     if hash != expected_hash {
-        eprintln!(
-            "autosave_bench: end-state hash {hash:016x} != expected {expected_hash:016x}"
-        );
+        eprintln!("autosave_bench: end-state hash {hash:016x} != expected {expected_hash:016x}");
         std::process::exit(1);
     }
     Ok(report)
@@ -484,14 +498,13 @@ fn main() {
     } else {
         println!(
             "autosave_bench chunks={} generations={} repeats={} loaded_under_write={} active_before_flush={}",
-            report["chunks"], report["generations"], report["repeats"],
-            report["loaded_under_write"], report["active_chunk_writes_before_flush"],
+            report["chunks"],
+            report["generations"],
+            report["repeats"],
+            report["loaded_under_write"],
+            report["active_chunk_writes_before_flush"],
         );
-        for (name, value) in report["phases"]
-            .as_object()
-            .expect("phases object")
-            .iter()
-        {
+        for (name, value) in report["phases"].as_object().expect("phases object").iter() {
             let ratio = value["mad_over_median"].as_f64().unwrap_or(f64::NAN) * 100.0;
             println!(
                 "  {name} ({}): median {:.3} ms, MAD {:.3} ms ({ratio:.2}%)",
