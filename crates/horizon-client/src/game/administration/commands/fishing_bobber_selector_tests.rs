@@ -52,3 +52,33 @@ fn cast_bobbers_are_selected_once_in_their_owners_level() {
         assert!(select(game, "@e[type=fishing_bobber]").is_empty());
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn operator_guest_can_select_and_remove_the_integrated_owners_cast() {
+    with_guests(|game| {
+        game.build_registries();
+        // The integrated server has no local body. The owner joins through
+        // the in-memory connection and takes turns like every other player.
+        let host = game.lan.as_mut().unwrap();
+        host.hub.singleplayer_owner = Some(12);
+        host.owner = Some(crate::game::lan::Owner {
+            uuid: 12,
+            saved: None,
+        });
+        host.hub.update_guest(13, |g| g.permission = 2).unwrap();
+        game.as_guest(12, |owner| {
+            let at = Vec3::new(4.0, 64.0, 5.0);
+            owner.install_fishing_hook(Hook::remote(900, at, [0, 0, 0, 900]));
+        })
+        .unwrap();
+        game.as_guest(13, |operator| {
+            assert!(operator.run_command("execute if entity @e[type=fishing_bobber,distance=..2]"));
+            assert!(operator.run_command("kill @e[type=fishing_bobber]"));
+            assert!(operator.run_command("execute unless entity @e[type=fishing_bobber]"));
+        })
+        .unwrap();
+        game.as_guest(12, |owner| assert!(owner.hook.is_none()))
+            .unwrap();
+    });
+}
