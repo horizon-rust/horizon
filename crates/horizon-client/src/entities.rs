@@ -619,16 +619,27 @@ impl ItemEntity {
         let block = if self.fire_ticks > 0 { 15 } else { light & 15 };
         (u32::from(light >> 4) * 16) | ((u32::from(block) * 16) << 8)
     }
+    #[inline]
     pub fn bounds(&self) -> Aabb {
         let h = Self::WIDTH / 2.0;
-        Aabb::new(
-            Vec3::new(self.position.x - h, self.position.y, self.position.z - h),
+        let position = self.position;
+        let (min, max) = (
+            Vec3::new(position.x - h, position.y, position.z - h),
             Vec3::new(
-                self.position.x + h,
-                self.position.y + Self::WIDTH,
-                self.position.z + h,
+                position.x + h,
+                position.y + Self::WIDTH,
+                position.z + h,
             ),
-        )
+        );
+        // The corners are ordered by construction, so for a non-NaN position
+        // `Aabb::new`'s Java min/max return them unchanged. A NaN position
+        // makes `new` collapse that axis to its min corner instead, so only
+        // that case keeps the long way.
+        if position.x.is_nan() || position.y.is_nan() || position.z.is_nan() {
+            Aabb::new(min, max)
+        } else {
+            Aabb::new_ordered(min, max)
+        }
     }
     /// `ItemEntity.hurtServer`'s health: `amount` off the health, and an item
     /// whose health reaches 0 is destroyed at once (`ItemStack.onDestroyed`,
@@ -3944,6 +3955,41 @@ mod honey_slide_tests {
         let before = first.random.state();
         first.water_entry(true, true, first.velocity, &mut |_| {});
         assert_eq!(first.random.state(), before, "no splash on the first tick");
+    }
+
+    /// `bounds`' ordered fast path must agree with `Aabb::new`'s Java
+    /// min/max bit for bit, signed zeros, infinities and NaNs included.
+    #[test]
+    fn bounds_match_aabb_new_bit_for_bit() {
+        let bits = |b: Aabb| {
+            let (lo, hi) = (b.min_position(), b.max_position());
+            [
+                lo.x.to_bits(),
+                lo.y.to_bits(),
+                lo.z.to_bits(),
+                hi.x.to_bits(),
+                hi.y.to_bits(),
+                hi.z.to_bits(),
+            ]
+        };
+        for position in [
+            Vec3::new(0.5, 64.0, -0.5),
+            Vec3::new(0.125, -0.0, -0.125),
+            Vec3::new(-0.125, 0.0, 0.125),
+            Vec3::new(f64::INFINITY, 1.0, f64::NEG_INFINITY),
+            Vec3::new(f64::NAN, 1.0, 2.0),
+            Vec3::new(1.0, f64::NAN, 2.0),
+            Vec3::new(1.0, 2.0, f64::NAN),
+            Vec3::new(1e300, -1e300, 0.0),
+        ] {
+            let mut item = falling_item(0.5, 64.0, 0.5, 0.0, 0.0, 0.0);
+            item.position = position;
+            let expected = Aabb::new(
+                Vec3::new(position.x - 0.125, position.y, position.z - 0.125),
+                Vec3::new(position.x + 0.125, position.y + 0.25, position.z + 0.125),
+            );
+            assert_eq!(bits(item.bounds()), bits(expected), "{position:?}");
+        }
     }
 
     pub(super) fn falling_item(x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> ItemEntity {
