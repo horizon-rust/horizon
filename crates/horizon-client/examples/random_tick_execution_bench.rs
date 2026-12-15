@@ -260,8 +260,13 @@ fn build(
                         }
                     } else {
                         set(&mut chunk, lx, 80, lz, st.dirt);
-                        set(&mut chunk, lx, 81, lz, st.grass);
-                        counts.grass += 1;
+                        // lx == 8 is a bare dirt strip with air above: a
+                        // valid spread target for the lx == 9 grass (dirt
+                        // under grass never passes the top-face light test).
+                        if lx > 8 {
+                            set(&mut chunk, lx, 81, lz, st.grass);
+                            counts.grass += 1;
+                        }
                     }
                 }
             }
@@ -295,6 +300,9 @@ struct Run {
     hash: u64,
     events: u64,
     counts: Counts,
+    /// Default-state grass blocks standing at the end (placed plus any
+    /// the spreading ticks grew into the bare dirt strip).
+    grass_end: u64,
 }
 
 /// One full untimed build plus `nticks` timed world ticks. Setup and
@@ -346,15 +354,25 @@ fn run_once(
     // emission count, scheduled queues and both RNGs' state.
     let mut hash = DefaultHasher::new();
     let mut ids = [0u32; 4096];
+    let mut grass_end = 0u64;
     for &(x, z) in &keys {
         (x, z).hash(&mut hash);
         let chunk = &level.chunks[&(x, z)];
         for section in &chunk.sections {
             section.unpack(&mut ids);
+            grass_end += ids.iter().filter(|&&id| id == st.grass).count() as u64;
             ids.hash(&mut hash);
         }
     }
     level.events.hash(&mut hash);
+    // The level RNG (advanced by precipitation draws among others) and
+    // the random-tick LCG both feed the next tick's draws.
+    level.random.state().hash(&mut hash);
+    level
+        .random
+        .cached_gaussian()
+        .map(f64::to_bits)
+        .hash(&mut hash);
     ticks.random_tick_value.hash(&mut hash);
     level.time.hash(&mut hash);
     (ticks.blocks.count() as i64).hash(&mut hash);
@@ -367,6 +385,7 @@ fn run_once(
         hash: hash.finish(),
         events: level.events,
         counts,
+        grass_end,
     }
 }
 
@@ -421,7 +440,10 @@ fn main() {
 }
 
 fn real_main() -> Result<(), BenchError> {
-    let mut resources: Option<PathBuf> = std::env::var_os("HORIZON_RESOURCES").map(PathBuf::from);
+    // An explicit path (positional or --resources) always wins; the
+    // environment is only a fallback.
+    let env_resources = std::env::var_os("HORIZON_RESOURCES").map(PathBuf::from);
+    let mut resources: Option<PathBuf> = None;
     let mut as_json = false;
     let mut small = false;
     let mut repeats: usize = 7;
@@ -477,7 +499,9 @@ fn real_main() -> Result<(), BenchError> {
             other => return Err(format!("unknown argument: {other}").into()),
         }
     }
-    let root = resources.ok_or("expected prepared client resource directory")?;
+    let root = resources
+        .or(env_resources)
+        .ok_or("expected prepared client resource directory")?;
     let (radius, nticks) = if small {
         (radius_override.unwrap_or(1), ticks_override.unwrap_or(120))
     } else {
@@ -538,6 +562,7 @@ fn real_main() -> Result<(), BenchError> {
                     "grass": counts.grass,
                 },
                 "events_per_repeat": warmup.events,
+                "grass_blocks_end": warmup.grass_end,
                 "hash": format!("{:016x}", warmup.hash),
                 "hashes": hashes.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>(),
                 "hash_match": hash_match,
@@ -558,6 +583,10 @@ fn real_main() -> Result<(), BenchError> {
             counts.fires,
             counts.grass,
             warmup.events,
+        );
+        println!(
+            "grass: {} placed, {} standing at end (spread into the bare dirt strip counts here)",
+            counts.grass, warmup.grass_end,
         );
         for (name, value) in &phases {
             println!(
