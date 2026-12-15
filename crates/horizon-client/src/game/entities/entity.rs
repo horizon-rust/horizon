@@ -1405,6 +1405,26 @@ pub(super) use with_entity;
 mod list_borrows;
 pub(super) use list_borrows::entity_lists_of;
 pub(crate) use list_borrows::{borrow_level_list, borrow_lists};
+/// Borrow the acting player's live body (disjoint from `mobs`, `dragon`, and `world`).
+macro_rules! acting_player_body_of {
+    ($game:ident) => {
+        $game.player.as_ref().map(|p| {
+            horizon_client::health::LivingBody::Player(horizon_client::health::PlayerBody {
+                entity_id: p.entity_id,
+                uuid: $game.lan_acting_uuid,
+                health: p.health.health(),
+                absorption: p.health.absorption(),
+                attributes: Some(&p.attributes),
+                effects: Some(&$game.potions.effects),
+                main_hand: $game.inventory.get($game.selected).and_then(|s| s.as_ref()),
+                off_hand: $game.offhand.as_ref(),
+                attachments: Some(&$game.player_state.attachments),
+            })
+        })
+    };
+}
+pub(super) use acting_player_body_of;
+
 /// The level `$game` ticks, lent to a hit's damage hooks with its block registry and merged
 /// tag tables, so a mob or the player beside them can take the hit. With `$attack` (an
 /// [`Attack`](horizon_client::health::Attack) the site took first), the level of that attack.
@@ -1418,6 +1438,9 @@ macro_rules! damage_level_of {
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,
         )
+        .with_attributes(&$game.motion.attributes)
+        .with_epoch($game.native_lifecycle.epoch())
+        .with_entity_attachments(&$game.entity_attachments)
         .attacked_by($game.combat.attack())
     };
     ($game:ident, $attack:expr) => {
@@ -1428,6 +1451,9 @@ macro_rules! damage_level_of {
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,
         )
+        .with_attributes(&$game.motion.attributes)
+        .with_epoch($game.native_lifecycle.epoch())
+        .with_entity_attachments(&$game.entity_attachments)
         .attacked_by($attack)
     };
     ($game:ident) => {
@@ -1438,6 +1464,9 @@ macro_rules! damage_level_of {
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,
         )
+        .with_attributes(&$game.motion.attributes)
+        .with_epoch($game.native_lifecycle.epoch())
+        .with_entity_attachments(&$game.entity_attachments)
     };
 }
 pub(super) use damage_level_of;
@@ -2053,7 +2082,9 @@ impl Entity for Boat {
         let yaw = if yaw.is_finite() { yaw } else { previous[0] };
         let pitch = if pitch.is_nan() { previous[1] } else { pitch };
         self.yaw = yaw;
+        self.previous_yaw = yaw;
         self.pitch = pitch.clamp(-90.0, 90.0);
+        self.previous_pitch = self.pitch;
     }
     fn native_type(&self) -> Cow<'static, str> {
         self.entity_type().into()
@@ -2241,6 +2272,7 @@ impl Entity for ArmorStand {
         self.yaw = yaw;
         self.previous_yaw = yaw;
         self.pitch = pitch.clamp(-90.0, 90.0);
+        self.previous_pitch = self.pitch;
     }
     fn fluid_eye_y(&self) -> f64 {
         ArmorStand::fluid_eye_y(self)

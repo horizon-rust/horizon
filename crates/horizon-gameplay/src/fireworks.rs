@@ -54,6 +54,9 @@ pub struct Rocket {
     pub horizontal_collision: bool,
     /// `Projectile.hasBeenShot`: its first tick posts `projectile_shoot`.
     pub has_been_shot: bool,
+    /// `Projectile.canBreak`: the decoded adventure-mode break predicate,
+    /// kept from its save; a launched rocket takes none from its stack.
+    pub can_break: Option<horizon_core::nbt::Tag>,
     /// `Entity.isSilent`: no launch sound.
     pub silent: bool,
     /// `Entity.remainingFireTicks`: the saved `Fire`.
@@ -98,6 +101,7 @@ impl Rocket {
             horizontal_collision: false,
             // The server posts the shot.
             has_been_shot: true,
+            can_break: None,
             silent: false,
             fire_ticks: 0,
             fall_distance: 0.0,
@@ -136,6 +140,7 @@ impl Rocket {
                 left_owner: self.left_owner,
                 on_ground: self.on_ground,
                 has_been_shot: self.has_been_shot,
+                can_break: self.can_break.as_ref(),
                 fire_ticks: self.fire_ticks,
                 fall_distance: self.fall_distance,
             },
@@ -173,6 +178,7 @@ impl Rocket {
             support: Default::default(),
             horizontal_collision: false,
             has_been_shot: r.has_been_shot,
+            can_break: r.can_break,
             silent: r.silent,
             fire_ticks: r.fire_ticks,
             fall_distance: r.fall_distance,
@@ -188,6 +194,7 @@ impl Rocket {
         let loaded = Self::from_nbt(r);
         self.rotation = loaded.rotation;
         self.has_been_shot = loaded.has_been_shot;
+        self.can_break = loaded.can_break;
         self.silent = loaded.silent;
         self.fire_ticks = loaded.fire_ticks;
         self.position = loaded.position;
