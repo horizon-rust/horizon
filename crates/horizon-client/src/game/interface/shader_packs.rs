@@ -9,7 +9,7 @@ use horizon_client::gfx::pack_uniforms::{PackInputs, PlayerStatus};
 use horizon_client::mod_list::ModList;
 use horizon_client::shader_options::ShaderOptions;
 use horizon_client::text::Text;
-use horizon_shaders::{BlockIds, Macros, Pack, Properties, dimension_folder_named, load_post};
+use horizon_shaders::{BlockIds, Macros, Pack, PlainIds, Properties, dimension_folder_named};
 
 use super::native_shaders::{fingerprint, outcome, refused, remember};
 use super::{Dim, Game};
@@ -331,6 +331,25 @@ fn current_block_tags(
     synced_block_tags(synced).unwrap_or_else(|| fallback.clone())
 }
 
+/// What a pack that names block tags took from the world when it loaded: those tags' members
+/// and the biome names its `BIOME_*` constants count. The pack loads again when either differs.
+#[derive(Clone, Debug, PartialEq)]
+struct TaggedInputs {
+    tags: HashMap<String, HashSet<String>>,
+    biomes: Vec<String>,
+}
+
+impl TaggedInputs {
+    /// Only the tags in `names` count; a world's other tags do not concern the pack.
+    fn of(names: &[String], world: &HashMap<String, HashSet<String>>, biomes: Vec<String>) -> Self {
+        let tags = names
+            .iter()
+            .map(|name| (name.clone(), world.get(name).cloned().unwrap_or_default()))
+            .collect();
+        Self { tags, biomes }
+    }
+}
+
 /// The world's block tags as a connection synced them, by name; `None` without a connection or
 /// its block tags (the world's own, `fallback` above, then hold).
 pub(in crate::game) fn synced_block_tags(
@@ -360,7 +379,7 @@ pub(in crate::game) fn synced_block_tags(
 }
 
 #[cfg(test)]
-mod block_tag_source_tests {
+mod tag_source_tests {
     use super::*;
     use horizon_protocol::registry::{Builtin, Dynamic, Ids};
 
@@ -371,6 +390,45 @@ mod block_tag_source_tests {
         synced: Option<(&Builtin, &Dynamic)>,
     ) -> BlockIds {
         ids.with_block_tags(&current_block_tags(fallback, synced))
+    }
+
+    #[test]
+    fn a_pack_compares_only_the_tags_it_names_and_the_biomes() {
+        let names = vec!["minecraft:logs".to_owned(), "demo:absent".to_owned()];
+        let tags = |logs: &[&str], other: &[&str]| {
+            HashMap::from([
+                (
+                    "minecraft:logs".to_owned(),
+                    logs.iter().map(|s| s.to_string()).collect(),
+                ),
+                (
+                    "minecraft:other".to_owned(),
+                    other.iter().map(|s| s.to_string()).collect(),
+                ),
+            ])
+        };
+        let biomes = vec!["minecraft:plains".to_owned()];
+        let took = TaggedInputs::of(&names, &tags(&["a"], &[]), biomes.clone());
+        // A tag the pack does not name changing changes nothing.
+        assert_eq!(
+            took,
+            TaggedInputs::of(&names, &tags(&["a"], &["b"]), biomes.clone())
+        );
+        // A tag that is missing from the world is an empty one.
+        assert_eq!(took.tags["demo:absent"], HashSet::new());
+        // Members of a named tag, or the biome names, do.
+        assert_ne!(
+            took,
+            TaggedInputs::of(&names, &tags(&["a", "c"], &[]), biomes.clone())
+        );
+        assert_ne!(
+            took,
+            TaggedInputs::of(
+                &names,
+                &tags(&["a"], &[]),
+                vec!["minecraft:desert".to_owned()]
+            )
+        );
     }
 
     #[test]
@@ -411,18 +469,63 @@ mod block_tag_source_tests {
         let absent = resolve_block_tags(&ids, &fallback, Some((&builtin, &dynamic)));
         assert_eq!(absent.id("minecraft:oak_log", |_| None), Some(54));
     }
+
+    #[test]
+    fn synced_registries_override_world_tags_independently() {
+        let properties = Properties::parse("item.3=%group\nentity.4=%group", &Macros::standard());
+        let mut ids = PackIds {
+            items: BlockIds::parse_kind(&properties, "item").into_plain(),
+            entities: BlockIds::parse_kind(&properties, "entity").into_plain(),
+            ..Default::default()
+        };
+        let mut world = horizon_client::items::Items::empty();
+        let group = |member: &str| {
+            HashMap::from([("minecraft:group".into(), HashSet::from([member.to_owned()]))])
+        };
+        world.item_tags = group("minecraft:stick");
+        world.entity_type_tags = group("minecraft:pig").into();
+        let builtin = Builtin {
+            registries: HashMap::from([
+                (
+                    "minecraft:item".into(),
+                    Ids::from_names(vec!["minecraft:coal".into()]),
+                ),
+                (
+                    "minecraft:entity_type".into(),
+                    Ids::from_names(vec!["minecraft:cow".into()]),
+                ),
+            ]),
+        };
+        let mut dynamic = Dynamic::default();
+        dynamic.tags.insert("minecraft:item".into(), HashMap::new());
+        ids.bind_plain_tags(&world, Some((&builtin, &dynamic)));
+        assert_eq!(ids.items.id("minecraft:stick"), None);
+        assert_eq!(ids.entities.id("minecraft:pig"), Some(4));
+
+        dynamic.tags.clear();
+        dynamic.tags.insert(
+            "minecraft:entity_type".into(),
+            HashMap::from([("minecraft:group".into(), vec![-1, 0, 999])]),
+        );
+        ids.bind_plain_tags(&world, Some((&builtin, &dynamic)));
+        assert_eq!(ids.items.id("minecraft:stick"), Some(3));
+        assert_eq!(ids.entities.id("minecraft:pig"), None);
+        assert_eq!(ids.entities.id("minecraft:cow"), Some(4));
+    }
 }
 
 /// The ids a pack gives entities and block entities (4.1, 5.3), for the spans of the entity
 /// geometry.
 #[cfg_attr(test, derive(Default))]
 pub(super) struct PackIds {
-    entities: HashMap<String, i32>,
+    entities: PlainIds,
     blocks: BlockIds,
     layers: std::sync::Arc<horizon_client::mesher::BlockLayerTable>,
-    /// The block tags the pack loaded with, when `block.properties` names one.
-    block_tags: Option<HashMap<String, HashSet<String>>>,
-    /// The world's tags may differ from `block_tags`: the next frame compares them.
+    /// What the pack took from the world, when `block.properties` names a block tag.
+    tagged: Option<TaggedInputs>,
+    /// The tags the pack names.
+    tag_names: Vec<String>,
+    /// The world's tags or biomes may differ from `tagged`: the next frame compares them.
     retag: bool,
     /// `blockEntityId` by block state, filled as states are drawn.
     block_states: RefCell<HashMap<u32, i32>>,
@@ -431,7 +534,7 @@ pub(super) struct PackIds {
     missing_block: i32,
     /// `item.properties` (4.1) and the id of a held item the file lacks, or of an empty hand:
     /// −1, or 0 without the file (5.3).
-    items: HashMap<String, i32>,
+    items: PlainIds,
     missing_item: i32,
     /// `currentRenderedItemId` of each block item (`StateFacts::item` of its block's default
     /// state): that state's `block.properties` id, or 0.
@@ -448,15 +551,56 @@ pub(super) struct PackIds {
     pub(super) separate_ao: bool,
 }
 
-impl Game<'_> {
-    /// Loads the pack for the current dimension when it changed, and returns this frame's
-    /// inputs to the pack's uniforms.
-    pub(super) fn shader_pack_inputs(
+impl PackIds {
+    /// As for blocks, a synced registry (even an empty one) replaces the world's tags.
+    /// This also covers integrated connections, where gameplay keeps its own item tables.
+    fn bind_plain_tags(
         &mut self,
-        camera: glam::DVec3,
-        partial: f32,
-        sky: &horizon_client::environment::Sky,
-    ) -> PackInputs {
+        world: &horizon_client::items::Items,
+        synced: Option<(
+            &horizon_protocol::registry::Builtin,
+            &horizon_protocol::registry::Dynamic,
+        )>,
+    ) {
+        for (ids, registry, fallback) in [
+            (&mut self.items, "minecraft:item", &world.item_tags),
+            (
+                &mut self.entities,
+                "minecraft:entity_type",
+                world.entity_type_tags.as_ref(),
+            ),
+        ] {
+            if let Some((builtin, dynamic)) = synced
+                && let Some(names) = builtin.get(registry)
+                && let Some(tags) = dynamic.tags.get(registry)
+            {
+                ids.bind_tags(|tag| {
+                    tags.get(tag)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|&id| names.name(id))
+                });
+            } else {
+                ids.bind_tags(|tag| fallback.get(tag).into_iter().flatten().map(String::as_str));
+            }
+        }
+    }
+}
+
+impl Game<'_> {
+    /// Starts or polls the selected pack while the world is still covered by its loading screen.
+    ///
+    /// The first gameplay frame used to be the first place that called
+    /// `shader_pack_inputs`, which let an unshaded world frame appear while the driver's
+    /// pipelines were compiling. Only the pack's own setup runs here; per-frame input
+    /// collection (and the mod hooks it asks) stays in [`Self::shader_pack_inputs`].
+    pub(super) fn tick_shader_pack_loading(&mut self) {
+        let _ = self.tick_shader_pack();
+    }
+
+    /// Loads or polls the pack for the current dimension when it changed, returning whether a
+    /// pack is picked and its inputs should be collected this frame.
+    fn tick_shader_pack(&mut self) -> bool {
         // The arenas need new meshes when their look layout changes. The ray scene can keep
         // drawing the resident meshes while replacements with looks arrive.
         let (looks, ray_looks) = self
@@ -474,7 +618,7 @@ impl Game<'_> {
         }
         let selected = picked_pack(&self.settings).to_owned();
         let path = self.native_shaders.resolve_path(
-            &Self::shader_packs_dir(),
+            Self::shader_packs_dir,
             &selected,
             dev_pack().is_some(),
         );
@@ -545,7 +689,7 @@ impl Game<'_> {
                 self.reload_packs();
             }
             self.sync_pack_meshing();
-            return PackInputs::default();
+            return false;
         }
         let native = (dev_pack().is_none() && selected.starts_with("horizon:"))
             || horizon_shader_api::package::is_pack(&path);
@@ -601,11 +745,12 @@ impl Game<'_> {
                         );
                         let folder = dimension_folder_named(&pack, self.dim.id(), dimension);
                         // Without room in video memory for its block atlas it is not loaded.
-                        let inputs = renderer.pack_inputs().map_err(|refused| {
-                            no_room = refused.is_no_room();
-                            refused.reason
-                        })?;
-                        let mut post = load_post(&pack, &folder, &properties, &macros, &inputs);
+                        let mut post = renderer
+                            .translate_pack(&pack, &folder, &properties, &macros)
+                            .map_err(|refused| {
+                                no_room = refused.is_no_room();
+                                refused.reason
+                            })?;
                         // Textures that name one of the game's: from the resource packs over
                         // the game's own resources.
                         let resources = self.pack.source.clone();
@@ -619,21 +764,32 @@ impl Game<'_> {
                         let names: Vec<&str> =
                             biomes.list.iter().map(|b| b.name.as_str()).collect();
                         post.custom.set_biomes(&names);
+                        let biome_names: Vec<String> =
+                            names.iter().map(|&n| n.to_owned()).collect();
                         let text = pack.read_text("block.properties").unwrap_or_default();
+                        let world = world_items!(self);
+                        let synced = self
+                            .remote
+                            .as_ref()
+                            .map(|r| (r.builtin.as_ref(), r.registries.as_ref()));
                         let block_properties = Properties::parse(&text, &macros);
                         // `%tag` entries take the world's tags as they are now.
-                        let block_tags = current_block_tags(
-                            &world_items!(self).block_tags,
-                            self.remote
-                                .as_ref()
-                                .map(|r| (r.builtin.as_ref(), r.registries.as_ref())),
-                        );
-                        let ids = BlockIds::parse(&block_properties).with_block_tags(&block_tags);
+                        let block_tags = current_block_tags(&world.block_tags, synced);
+                        let declared = BlockIds::parse(&block_properties);
+                        let layers = horizon_shaders::BlockLayers::parse(&block_properties);
+                        let tag_names: Vec<String> = declared
+                            .block_tag_names()
+                            .chain(layers.block_tag_names())
+                            .map(str::to_owned)
+                            .collect::<HashSet<_>>()
+                            .into_iter()
+                            .collect();
+                        let tagged = (!tag_names.is_empty())
+                            .then(|| TaggedInputs::of(&tag_names, &block_tags, biome_names));
+                        let ids = declared.with_block_tags(&block_tags);
                         for note in &ids.notes {
                             log::warn!("shader pack {name}: block.properties: {note}");
                         }
-                        let layers = horizon_shaders::BlockLayers::parse(&block_properties);
-                        let names_tags = ids.has_block_tags() || layers.has_block_tags();
                         for note in &layers.notes {
                             log::warn!("shader pack {name}: block.properties: {note}");
                         }
@@ -651,9 +807,9 @@ impl Game<'_> {
                                 .collect(),
                         )
                         .into();
-                        let text = pack.read_text("entity.properties");
+                        let entity_text = pack.read_text("entity.properties");
                         let entities = BlockIds::parse_kind(
-                            &Properties::parse(text.as_deref().unwrap_or_default(), &macros),
+                            &Properties::parse(entity_text.as_deref().unwrap_or_default(), &macros),
                             "entity",
                         );
                         let text = pack.read_text("item.properties");
@@ -663,13 +819,14 @@ impl Game<'_> {
                         );
                         let block_items =
                             block_item_ids(self.res.facts(), self.pack.assets.registry, &ids);
-                        self.pack_ids = Some(PackIds {
+                        let mut pack_ids = PackIds {
                             layers,
-                            block_tags: names_tags.then_some(block_tags),
+                            tagged,
+                            tag_names,
                             retag: false,
                             block_items,
                             item_file: text.is_some(),
-                            items: items.plain(),
+                            items: items.into_plain(),
                             missing_item: if text.is_some() { -1 } else { 0 },
                             // OQ-21: on unless the pack turns it off.
                             old_hand_light: properties
@@ -684,12 +841,14 @@ impl Game<'_> {
                                 .get("oldLighting")
                                 .is_some_and(|v| v.trim() == "true"),
                             separate_ao,
-                            entities: entities.plain(),
-                            missing_entity: if text.is_some() { 65535 } else { 0 },
+                            entities: entities.into_plain(),
+                            missing_entity: if entity_text.is_some() { 65535 } else { 0 },
                             missing_block: if ids.is_empty() { 0 } else { 65535 },
                             blocks: ids.clone(),
                             block_states: RefCell::default(),
-                        });
+                        };
+                        pack_ids.bind_plain_tags(world, synced);
+                        self.pack_ids = Some(pack_ids);
                         let started_ids = std::time::Instant::now();
                         let table = terrain_state_ids(self.pack.assets.registry, &ids);
                         log::info!(
@@ -737,8 +896,23 @@ impl Game<'_> {
                 // maps, rather than drawing a material shader with temporary stand-ins.
                 let _ = renderer.set_shader_pack(dimension, None, &[]);
                 self.reload_packs();
-                return PackInputs::default();
+                return false;
             }
+        }
+        true
+    }
+
+    /// Returns this frame's inputs to the picked pack's uniforms. The pack's own setup ran in
+    /// [`Self::tick_shader_pack`] (already this frame during level loading), so the per-frame
+    /// values and mod hooks here run once.
+    pub(super) fn shader_pack_inputs(
+        &mut self,
+        camera: glam::DVec3,
+        partial: f32,
+        sky: &horizon_client::environment::Sky,
+    ) -> PackInputs {
+        if !self.tick_shader_pack() {
+            return PackInputs::default();
         }
         let lerp = |(old, new): (f32, f32)| old + (new - old) * partial;
         let at = camera.floor().as_ivec3();
@@ -857,10 +1031,10 @@ impl Game<'_> {
 
     /// How sections mesh under the pack this frame settled on: a `shaders/` pack lights the
     /// faces itself unless `oldLighting=true`, splits fluid tops as Iris does, may pass AO in
-    /// vertex alpha and moves blocks between layers. Published together, after selection,
-    /// options, load failure and tag changes, so a pack that reloads queues one remesh, or
-    /// none when it meshes as before. A worker keeps its immutable table snapshot; changing
-    /// it invalidates resident and pending meshes.
+    /// vertex alpha and moves blocks between layers. Pack selection, options, load failure and
+    /// tag changes all converge here, and the four are published together so a successful
+    /// reload queues one remesh, or none when it meshes as before. A worker keeps its
+    /// immutable table snapshot; changing it invalidates resident and pending meshes.
     fn sync_pack_meshing(&mut self) {
         let ids = self.pack_ids.as_ref();
         let lighting = ids.is_some_and(|ids| !ids.old_lighting);
@@ -893,28 +1067,39 @@ impl Game<'_> {
             self.native_shaders.retag();
         }
         if let Some(ids) = &mut self.pack_ids {
-            ids.retag = ids.block_tags.is_some();
+            ids.retag = ids.tagged.is_some();
+            // Only uniforms change: no GPU tables or pipelines to invalidate. (A pack that
+            // names block tags is compared next frame, and loads again if they differ.)
+            ids.bind_plain_tags(
+                world_items!(self),
+                self.remote
+                    .as_ref()
+                    .map(|r| (r.builtin.as_ref(), r.registries.as_ref())),
+            );
         }
     }
 
-    /// A pack that names block tags loads again once the world's differ from those it took.
-    /// The same tags, as after an `UpdateTags` for items only, keep it running: unloading it
-    /// would drop every mesh laid out for its programs.
+    /// A pack that names block tags loads again once the world's tags it names, or its biomes,
+    /// differ from those it took. The same ones, as after an `UpdateTags` for items only, keep
+    /// it running: unloading it would drop every mesh laid out for its programs.
     fn drop_retagged_ids(&mut self) {
         let Some(ids) = self.pack_ids.as_mut().filter(|ids| ids.retag) else {
             return;
         };
         ids.retag = false;
-        let tags = current_block_tags(
+        let world = current_block_tags(
             &world_items!(self).block_tags,
             self.remote
                 .as_ref()
                 .map(|r| (r.builtin.as_ref(), r.registries.as_ref())),
         );
-        if self
-            .pack_ids
-            .as_ref()
-            .is_some_and(|ids| ids.block_tags.as_ref() != Some(&tags))
+        let biomes = world_biomes!(self)
+            .list
+            .iter()
+            .map(|b| b.name.clone())
+            .collect();
+        if let Some(ids) = &self.pack_ids
+            && ids.tagged.as_ref() != Some(&TaggedInputs::of(&ids.tag_names, &world, biomes))
         {
             self.pack_ids = None;
             if let Some(renderer) = &mut self.renderer {
@@ -986,7 +1171,7 @@ impl Game<'_> {
         self.pack_ids.as_ref().map_or(0, |ids| {
             rendered_item_id(
                 ids.block_items.get(item).copied(),
-                ids.items.get(item).copied(),
+                ids.items.id(item),
                 ids.item_file,
             )
         })
@@ -1003,7 +1188,7 @@ impl Game<'_> {
         };
         let hands = [self.selected, super::shield::OFFHAND_SLOT].map(|slot| {
             let item = self.stack_in(slot).map(|s| &*s.item);
-            let id = item.and_then(|i| ids.items.get(i).copied());
+            let id = item.and_then(|i| ids.items.id(i));
             (
                 id.unwrap_or(ids.missing_item),
                 item.map_or(0, |i| i32::from(lum.of(i))),
@@ -1033,11 +1218,7 @@ impl Game<'_> {
     fn mark_entity_part(&self, start: usize, name: &str, translucent: bool) {
         self.mark_entity_material(start, name, false);
         let id = match &self.pack_ids {
-            Some(ids) => ids
-                .entities
-                .get(name)
-                .copied()
-                .unwrap_or(ids.missing_entity),
+            Some(ids) => ids.entities.id(name).unwrap_or(ids.missing_entity),
             None if native_spans() => name_id(name),
             None => return,
         };

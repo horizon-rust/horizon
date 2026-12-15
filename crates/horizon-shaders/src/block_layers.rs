@@ -95,6 +95,11 @@ impl BlockLayers {
         !self.tags.is_empty()
     }
 
+    /// The names of the block tags the file declares with `%tag`.
+    pub fn block_tag_names(&self) -> impl Iterator<Item = &str> {
+        self.tags.iter().map(|selection| selection.name.as_str())
+    }
+
     /// All filters must match; values within one filter are alternatives. Ranked as the ID
     /// rules are: individual entries beat tags, then the most filters, then file order.
     pub fn layer<'a>(

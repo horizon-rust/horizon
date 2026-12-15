@@ -45,7 +45,9 @@ fn new_tags_rebuild_a_pack_still_building_with_them() {
     with_client_game(|game| {
         let _event_loop = frame_scene(game);
         logs_are(game, "minecraft:oak_log");
-        let path = game.native_shaders.resolve_path(dir.path(), "retag", true);
+        let path = game
+            .native_shaders
+            .resolve_path(|| dir.path().to_path_buf(), "retag", true);
         assert_eq!(path, pack);
         assert!(!game.tick_native_shader_pack(&path));
         let loading = |game: &super::Game<'_>| {
@@ -92,8 +94,40 @@ fn remeshed(game: &mut super::Game<'_>) -> bool {
     queued
 }
 
-/// A `shaders/` pack whose only tag is in a `layer.*` line: new tags replace its routing with
-/// one remesh, the same tags cause none, and turning it off restores the default.
+/// The world's tags as they are, but `demo:layered` only `member`.
+fn layered_is(game: &mut super::Game<'_>, member: &str) {
+    let mut items = world_items!(game).clone();
+    let tags: &mut HashMap<String, HashSet<String>> = &mut items.block_tags;
+    tags.insert("demo:layered".into(), HashSet::from([member.to_owned()]));
+    // A tag the pack does not name changes with every `UpdateTags`.
+    tags.insert("demo:unrelated".into(), HashSet::from([member.to_owned()]));
+    game.server_items = Some(Arc::new(items));
+}
+
+/// The table the pack should have when `block` alone is translucent, as its lines name it.
+fn translucent_only(
+    game: &super::Game<'_>,
+    block: &str,
+) -> horizon_client::mesher::BlockLayerTable {
+    let text = format!("layer.translucent={block}\n");
+    let properties =
+        horizon_shaders::Properties::parse(&text, &horizon_shaders::Macros::standard());
+    horizon_client::mesher::BlockLayerTable::resolve(
+        game.pack.assets.registry,
+        &horizon_shaders::BlockLayers::parse(&properties),
+    )
+}
+
+/// The table the running pack routes with, without the lava sprites the loader adds.
+fn routed(game: &super::Game<'_>) -> horizon_client::mesher::BlockLayerTable {
+    (*game.streaming.block_layers)
+        .clone()
+        .with_lava_layers(Vec::new())
+}
+
+/// A `shaders/` pack whose only tag is in a `layer.*` line, over a chunk holding the blocks it
+/// moves: new members replace its routing with one remesh, the same tags, or others it does
+/// not name, cause none, and turning it off restores the default.
 #[test]
 #[ignore = "daily"]
 fn new_tags_reroute_a_shaders_pack_s_layers() {
@@ -105,44 +139,65 @@ fn new_tags_reroute_a_shaders_pack_s_layers() {
         let _event_loop = frame_scene(game);
         let shaders = super::Game::shader_packs_dir().join("layers/shaders");
         std::fs::create_dir_all(&shaders).unwrap();
-        let properties = "layer.translucent=%minecraft:logs\n";
+        let properties = "layer.translucent=%demo:layered\n";
         let file = shaders.join("block.properties");
         std::fs::write(&file, properties).unwrap();
-        // A lit column, which a remesh queues again.
+        // A lit column holding a state of each block, which a remesh queues again.
+        let registry = game.pack.assets.registry;
         let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
+        for (x, block) in ["minecraft:iron_bars", "minecraft:poppy"]
+            .into_iter()
+            .enumerate()
+        {
+            chunk.set(x as i32, 64, 0, registry.default_state(block).unwrap().0);
+        }
         chunk.lit = true;
         game.streaming.insert_remote(&mut game.world, chunk);
         let off = game.streaming.block_layers.clone();
         let frame = |game: &mut super::Game<'_>| {
             game.shader_pack_inputs(glam::DVec3::ZERO, 0.0, &Default::default());
         };
+        let bars = translucent_only(game, "minecraft:iron_bars");
+        let poppy = translucent_only(game, "minecraft:poppy");
+        assert!(bars != poppy && bars != *off && poppy != *off);
 
-        logs_are(game, "minecraft:oak_log");
+        layered_is(game, "minecraft:iron_bars");
         game.settings.horizon.shader_pack = "layers".into();
         remeshed(game);
         frame(game);
-        let oak = game.streaming.block_layers.clone();
-        assert!(
-            game.streaming.shader_pack && oak != off,
-            "the pack routes oak logs"
-        );
+        assert!(game.streaming.shader_pack, "the pack is loaded");
+        assert!(routed(game) == bars, "the pack routes the iron bars");
         assert!(remeshed(game), "and sections mesh with it");
 
         // Rewritten under the running pack, which the same tags must not load again.
-        std::fs::write(&file, "layer.solid=%minecraft:logs\n").unwrap();
+        std::fs::write(&file, "layer.solid=%demo:layered\n").unwrap();
+        game.invalidate_tagged_shader_ids();
+        frame(game);
+        assert!(routed(game) == bars, "the same tags keep the pack");
+        assert!(!remeshed(game), "and queue nothing");
+        // Neither does a tag the pack does not name.
+        let mut items = world_items!(game).clone();
+        items.block_tags.insert(
+            "demo:unrelated".into(),
+            HashSet::from(["minecraft:stone".to_owned()]),
+        );
+        game.server_items = Some(Arc::new(items));
         game.invalidate_tagged_shader_ids();
         frame(game);
         assert!(
-            game.streaming.block_layers == oak,
-            "the same tags keep the pack"
+            routed(game) == bars && !remeshed(game),
+            "an unrelated tag keeps it too"
         );
-        assert!(!remeshed(game), "and queue nothing");
         std::fs::write(&file, properties).unwrap();
 
-        logs_are(game, "minecraft:birch_log");
+        layered_is(game, "minecraft:poppy");
         game.invalidate_tagged_shader_ids();
         frame(game);
-        assert!(game.streaming.shader_pack && game.streaming.block_layers != oak);
+        assert!(game.streaming.shader_pack, "the pack is loaded again");
+        assert!(
+            routed(game) == poppy,
+            "the new member moves, the old one is released"
+        );
         assert!(remeshed(game), "the new tags queue the sections");
         frame(game);
         assert!(!remeshed(game), "once");
