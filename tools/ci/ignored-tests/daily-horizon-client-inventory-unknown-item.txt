@@ -1,0 +1,2 @@
+# A stack whose item the registry doesn't know is left out of a mod's inventory reads; the rest is still read.
+horizon-client game::native_player_inventory_tests::an_unknown_item_leaves_the_rest_of_the_inventory_readable lib daily resources
