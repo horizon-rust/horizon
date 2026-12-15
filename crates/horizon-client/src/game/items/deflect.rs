@@ -461,10 +461,8 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn a_player_redirect_sets_the_table_velocity_without_snapping_rotation() {
-        if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
-            return;
-        }
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         let mut p = wind_charge();

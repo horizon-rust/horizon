@@ -108,11 +108,10 @@ fn a_breaking_hit_plays_no_block_sound_and_broadcasts_the_damage() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn shield_edges_follow_the_float_table_and_vector_normalization_cutoff() {
     let mut resources = None;
-    let Some(mut game) = game(&mut resources) else {
-        return;
-    };
+    let mut game = game(&mut resources).expect("prepared game resources");
     game.offhand = Some(ItemStack::new("minecraft:shield", 1));
     game.using = Some((OFFHAND_SLOT, 20));
     game.player.as_mut().unwrap().position = Vec3::ZERO;

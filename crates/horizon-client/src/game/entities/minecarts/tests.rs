@@ -59,10 +59,8 @@ fn a_furnace_cart_is_capped_at_half_the_rule_speed_under_the_new_physics() {
 /// threshold. The first pair rounds to 0.03 with hypot but one ulp below
 /// that with the sum of squares.
 #[test]
+#[ignore = "daily"]
 fn an_unpowered_rail_stops_a_cart_just_below_the_speed_threshold() {
-    if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
-        return;
-    }
     super::super::native_entity_refs::tests::with_game(|game| {
         let mut features = game.level.enabled_features.to_vec();
         features.push("minecraft:minecart_improvements".into());
