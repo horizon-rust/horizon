@@ -397,8 +397,8 @@ impl Arena {
         self.attributes
     }
 
-    /// Entered on an empty arena. On exit, release the stream even if the native
-    /// renderer can keep drawing the same 24-byte vertices.
+    /// The two formats share a slot. Switching discards its contents, so the
+    /// renderer remeshes resident terrain before another pack can draw it.
     pub(super) fn set_attributes(&mut self, on: bool) {
         if self.attributes != on {
             self.attributes = on;

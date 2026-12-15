@@ -2317,8 +2317,10 @@ pub struct Renderer {
     /// The shared atlas's LabPBR normal and specular paged maps (`set_shared_material_maps`),
     /// which shader packs read for entities, items and the hand.
     shared_material_maps: [Option<wgpu::Texture>; 2],
-    /// Must match both the translated program and the layout used at draw time.
-    pack_terrain_input: TerrainInput,
+    /// The pack's terrain program uses the flat draw list rather than section draws.
+    pack_terrain_flat: bool,
+    /// Both flat and storage-capable section programs pull vertices from arena pages.
+    pack_terrain_storage: bool,
     /// OptiFine/Iris separate ambient occlusion: pass vertex alpha to hz_Color.a.
     pub separate_ao: bool,
     /// Shader-pack terrain pages used by post processing, retained between frames.
@@ -5643,7 +5645,8 @@ impl Renderer {
             pack_weather: None,
             pack_atlases: Default::default(),
             shared_material_maps: [None, None],
-            pack_terrain_input: TerrainInput::Attributes,
+            pack_terrain_flat: false,
+            pack_terrain_storage: false,
             separate_ao: false,
             pack_pages: Vec::new(),
             outline_edges_scratch: Vec::new(),
@@ -6473,8 +6476,6 @@ impl Renderer {
         }
     }
     fn upload_mesh(&mut self, mesh: &SectionMesh, uv_steps: u16) -> Option<SectionGpu> {
-        // Uploads can precede the first world frame after a pack was unloaded.
-        self.release_pack_attributes();
         let solid = (mesh.solid.len() / 4) as u32;
         let translucent = (mesh.translucent.len() / 4) as u32;
         if solid + translucent == 0 {
@@ -7334,14 +7335,6 @@ impl Renderer {
             self.static_entity_index_quads = static_index_quads;
         }
     }
-    fn release_pack_attributes(&mut self) {
-        if self.arena.attributes() && self.pack_post.as_ref().is_none_or(|(_, p)| p.is_none()) {
-            self.arena.set_attributes(false);
-            if let Some(arena) = &mut self.translucent_arena {
-                arena.set_attributes(false);
-            }
-        }
-    }
 
     /// Lays the sections out as `translucent_split` says for the shader pack that
     /// runs, before a world frame draws them. A change drops every section and far
@@ -7352,12 +7345,11 @@ impl Renderer {
         if self.world_held {
             return;
         }
-        self.release_pack_attributes();
         let pack = self.pack_post.as_ref().and_then(|p| p.1.as_ref());
         let split = translucent_split(
             self.translucent_batching,
             (self.flat.is_some() && self.flat_on)
-                || (pack.is_some() && self.pack_terrain_input == TerrainInput::Section),
+                || (pack.is_some() && self.pack_terrain_input() == TerrainInput::Section),
             pack.is_some_and(pack_post::PackPost::has_terrain),
             // One of Horizon's own packs with `[shadow]` draws from the same lists (`shadow_view`).
             pack.is_some_and(pack_post::PackPost::has_shadow) || self.native_shadow(),
@@ -7395,7 +7387,7 @@ impl Renderer {
         let want = want_packed_layout(
             self.flat.is_some(),
             pack,
-            self.pack_terrain_input == TerrainInput::Flat,
+            self.pack_terrain_flat,
             self.packed_on,
         );
         if want == self.packed_quads {
@@ -7874,7 +7866,7 @@ impl Renderer {
         if pack.is_none() {
             self.pack_atlases.release();
         }
-        let input = self.pack_terrain_input;
+        let input = self.pack_terrain_input();
         let sprite_rects = self
             .pack_atlases
             .colour
@@ -7951,7 +7943,7 @@ impl Renderer {
         let mut post = match post {
             Ok(post) => post,
             Err(e) => {
-                self.pack_post = Some((dimension, None));
+                self.replace_pack_post(Some((dimension, None)));
                 self.pack_atlases.release();
                 return Err(e);
             }
@@ -7966,13 +7958,28 @@ impl Renderer {
             let programs = p.programs().into_iter().map(str::to_owned).collect();
             (programs, p.notes.clone())
         });
-        let attributes = post.as_ref().is_some_and(|p| p.attribute_ids.is_some());
+        self.replace_pack_post(Some((dimension, post)));
+        if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
+            self.replace_executor(None);
+        }
+        Ok(report)
+    }
+
+    /// The attribute stream replaces the source records and its resolved ids belong to
+    /// one pack. Rebuild on entry, replacement and exit, before any more tile uploads.
+    fn replace_pack_post(&mut self, post: Option<(i32, Option<pack_post::PackPost>)>) {
+        self.pack_post = post;
+        let attributes = self
+            .pack_post
+            .as_ref()
+            .is_some_and(|(_, p)| p.as_ref().is_some_and(|p| p.attribute_ids.is_some()));
+        if !attributes && !self.arena.attributes() {
+            return;
+        }
+        self.sections_dropped |=
+            self.sections.len() > 0 || !self.lods.is_empty() || self.lod_pending.is_some();
+        self.clear_sections(self.layout);
         if attributes {
-            // Resolved ids are pack-specific. Don't draw a previous pack's materials,
-            // or sections uploaded during compilation with no attribute stream.
-            self.sections_dropped |=
-                self.sections.len() > 0 || !self.lods.is_empty() || self.lod_pending.is_some();
-            self.clear_sections(self.layout);
             self.packed_quads = false;
             packed::pack_quads(false);
         }
@@ -7980,12 +7987,8 @@ impl Renderer {
         if let Some(arena) = &mut self.translucent_arena {
             arena.set_attributes(attributes);
         }
-        self.pack_post = Some((dimension, post));
-        if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
-            self.replace_executor(None);
-        }
-        Ok(report)
     }
+
     /// Sets the external shader pipeline world frames call (`external`), or none. Why it was
     /// refused, if it was (`ExternalPipeline::take_over`): then the one that ran keeps running,
     /// unless it can't.
@@ -8161,7 +8164,7 @@ impl Renderer {
             .colour
             .as_ref()
             .map(|a| (a.view.clone(), a.size()));
-        let input = self.pack_terrain_input;
+        let input = self.pack_terrain_input();
         let sprite_rects = self
             .pack_atlases
             .colour
@@ -8233,7 +8236,7 @@ impl Renderer {
         match thread {
             Ok(thread) => {
                 // The last pack doesn't draw this dimension meanwhile.
-                self.pack_post = None;
+                self.replace_pack_post(None);
                 self.pack_loading = Some(PackLoading {
                     dimension,
                     thread,
@@ -8246,7 +8249,7 @@ impl Renderer {
                 log::error!("shader pack {label}: no thread to build it on: {e}");
                 // Off for this dimension, as a pack that fails, not tried again every frame.
                 self.pack_loading = None;
-                self.pack_post = Some((dimension, None));
+                self.replace_pack_post(Some((dimension, None)));
             }
         }
     }
@@ -8320,7 +8323,7 @@ impl Renderer {
         self.world_held = false;
         self.pack_loading = None;
         self.native_pack_loader.cancel();
-        self.pack_post = None;
+        self.replace_pack_post(None);
         self.replace_executor(None);
         self.separate_ao = false;
     }
@@ -8510,7 +8513,7 @@ impl Renderer {
                     };
                 }
                 self.pack_metadata = Some(built.metadata);
-                self.pack_post = None;
+                self.replace_pack_post(None);
                 self.pack_atlases.release();
                 NativePackOutcome::Installed {
                     context,
@@ -8582,10 +8585,21 @@ impl Renderer {
             return Err(refused);
         }
         self.pack_metadata = Some(metadata);
-        self.pack_post = None;
+        self.replace_pack_post(None);
         self.pack_atlases.release();
         Ok(labels)
     }
+
+    fn pack_terrain_input(&self) -> TerrainInput {
+        if self.pack_terrain_flat {
+            TerrainInput::Flat
+        } else if self.pack_terrain_storage {
+            TerrainInput::Section
+        } else {
+            TerrainInput::Attributes
+        }
+    }
+
     /// Translate against the geometry the renderer can actually bind. A pack that
     /// fills the vertex storage budget with its own buffers needs attribute inputs.
     pub fn translate_pack(
@@ -8595,17 +8609,10 @@ impl Renderer {
         properties: &horizon_shaders::Properties,
         macros: &horizon_shaders::Macros,
     ) -> std::result::Result<horizon_shaders::Post, pack_post::Refused> {
-        let input = if self.flat.is_some() && self.flat_on {
-            TerrainInput::Flat
-        } else if TerrainInput::can_pull(&self.adapter, &self.device) {
-            TerrainInput::Section
-        } else {
-            TerrainInput::Attributes
-        };
         let translate =
             |inputs: &_| horizon_shaders::load_post(pack, folder, properties, macros, inputs);
-        let post = translate(&self.pack_inputs(input)?);
-        if input == TerrainInput::Section
+        let post = translate(&self.pack_inputs()?);
+        if self.pack_terrain_input() == TerrainInput::Section
             && self
                 .device
                 .features()
@@ -8616,7 +8623,13 @@ impl Renderer {
             )
         {
             drop(post);
-            return Ok(translate(&self.pack_inputs(TerrainInput::Attributes)?));
+            self.pack_terrain_storage = false;
+            let terrain = self
+                .pack_atlases
+                .colour
+                .as_ref()
+                .map(|atlas| atlas.terrain_inputs(TerrainInput::Attributes));
+            return Ok(translate(&self.pack_program_inputs(terrain)));
         }
         Ok(post)
     }
@@ -8624,15 +8637,22 @@ impl Renderer {
     /// What a shader pack's gbuffers programs read from Horizon's geometry: the sky's, and
     /// terrain's in the pack's block atlas (made here when missing; none when it does not fit).
     /// Refused where video memory has no room for the atlas: none is kept then.
-    fn pack_inputs(
+    /// Use `translate_pack` to also account for the pack's own storage bindings.
+    pub fn pack_inputs(
         &mut self,
-        input: TerrainInput,
     ) -> std::result::Result<horizon_shaders::GameInputs, pack_post::Refused> {
-        let terrain = self.pack_terrain_inputs(input)?;
+        let terrain = self.pack_terrain_inputs()?;
+        Ok(self.pack_program_inputs(terrain))
+    }
+
+    fn pack_program_inputs(
+        &self,
+        terrain: Option<horizon_shaders::GbuffersInputs>,
+    ) -> horizon_shaders::GameInputs {
         // A geometry stage reads flat draws' vertices itself, through their index buffer.
         let terrain_geometry = terrain
             .as_ref()
-            .filter(|_| input == TerrainInput::Flat)
+            .filter(|_| self.pack_terrain_flat)
             .cloned()
             .map(|mut inputs| {
                 inputs.declarations.push_str(
@@ -8645,7 +8665,7 @@ impl Renderer {
                     index: "hz_indices[@]".to_owned(),
                 }
             });
-        Ok(horizon_shaders::GameInputs {
+        horizon_shaders::GameInputs {
             terrain_geometry,
             entity_geometry: Some(pack_entities::geometry_inputs()),
             sky: Some(pack_sky::inputs()),
@@ -8656,14 +8676,13 @@ impl Renderer {
             lines: Some(pack_lines::inputs()),
             hand: Some(pack_hand::inputs()),
             ..pack_atlas::game_terrain(terrain, &self.pack_lava_layers, true)
-        })
+        }
     }
 
     fn pack_terrain_inputs(
         &mut self,
-        input: TerrainInput,
     ) -> std::result::Result<Option<horizon_shaders::GbuffersInputs>, pack_post::Refused> {
-        let flat = input == TerrainInput::Flat;
+        let flat = self.flat.is_some() && self.flat_on;
         // Vanilla's padding counts the anisotropy bit only with anisotropic filtering.
         let anisotropy_bit = if self.texture_filtering == 2 {
             u32::from(self.max_anisotropy).trailing_zeros()
@@ -8685,7 +8704,9 @@ impl Renderer {
         if !self.pack_atlases.ready(&self.device, queue, &sprites) {
             return Err(pack_post::Refused::no_room());
         }
-        self.pack_terrain_input = input;
+        self.pack_terrain_flat = flat;
+        self.pack_terrain_storage = flat || TerrainInput::can_pull(&self.adapter, &self.device);
+        let input = self.pack_terrain_input();
         let separate_ao = self.separate_ao;
         Ok(self.pack_atlases.colour.as_mut().map(|atlas| {
             atlas.separate_ao = separate_ao;
@@ -12076,7 +12097,7 @@ impl Renderer {
         // frames without a pack draw theirs, not from the flat list (`pack_shadow_indirect`):
         // only its flat programs read the page as the flat list's calls have them do.
         let shadow_solid_draws = shadow_first as usize..(shadow_first + shadow_solid) as usize;
-        let shadow_indirect = self.pack_terrain_input == TerrainInput::Flat
+        let shadow_indirect = self.pack_terrain_flat
             && pack_shadow_indirect(
                 pack_shadow_indirect_wanted(),
                 self.multi_draw_limit,
@@ -12356,7 +12377,7 @@ impl Renderer {
             || native_render::needs().world_depth
             || fg;
         // The pack's program reads the vertices this frame's draws bind.
-        let matching_layout = flat_frame == (self.pack_terrain_input == TerrainInput::Flat);
+        let matching_layout = flat_frame == self.pack_terrain_flat;
         let pack_draws_terrain = pack_terrain && matching_layout;
         // The shadow camera's lists, drawn by the pack's shadow programs.
         let pack_draws_shadow = shadow_view.is_some() && matching_layout;
@@ -14330,9 +14351,7 @@ impl Renderer {
             post.set_weather(weather);
             let flat = self.flat.as_ref().filter(|_| flat_frame);
             self.pack_pages.clear();
-            if self.pack_terrain_input != TerrainInput::Attributes
-                && (pack_draws_terrain || pack_draws_shadow)
-            {
+            if self.pack_terrain_storage && (pack_draws_terrain || pack_draws_shadow) {
                 self.pack_pages.extend(
                     self.arena
                         .page_buffers()

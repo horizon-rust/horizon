@@ -325,10 +325,11 @@ fn fixture(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Er
     // Source state 1, cell (8,8,5), model, valid, emitted light 11.
     mesh.solid_sources[0] = bytemuck::cast([1u32, 0x588 | (1 << 13) | (11 << 14)]);
     assert!(renderer.upload((0, 4, 0), &mesh));
+    let uploaded = renderer.uploaded_bytes - before;
+    let attributes = uploaded > 2 * std::mem::size_of_val(mesh.solid.as_slice()) as u64;
     eprintln!(
-        "terrain: flat={}, vertex uploads={} bytes",
-        renderer.flat_draws(),
-        renderer.uploaded_bytes - before
+        "terrain: flat={}, vertex uploads={uploaded} bytes",
+        renderer.flat_draws()
     );
     frame.entities = &[];
     frame.entity_spans = &[];
@@ -359,7 +360,14 @@ fn fixture(window: Arc<Window>, out: &Path) -> Result<(), Box<dyn std::error::Er
         "terrain frame and block id: {terrain_pixels} matching pixels"
     );
     eprintln!("terrain frame and block id: {terrain_pixels} pixels [123, 65, 77]");
+    // The failed programs don't consume terrain attributes. The section must be
+    // remeshed if its source records were replaced by the previous pack's ids.
+    renderer.take_dropped_sections();
+    assert!(renderer.has_section((0, 4, 0)));
     pack(&mut renderer, &out.join("failed-pack"), false);
+    assert_eq!(renderer.take_dropped_sections(), attributes);
+    assert_eq!(renderer.has_section((0, 4, 0)), !attributes);
+    eprintln!("terrain remesh after switching packs: {attributes}");
     assert!(
         !renderer.skins_entities(),
         "failed entity programs retain CPU posing"
