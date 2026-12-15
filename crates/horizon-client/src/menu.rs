@@ -1672,10 +1672,20 @@ impl Menu {
     /// crafting grid's result is the menu's (`ResultContainer`), never the
     /// block entity's: its slot there is passed by and the result follows the
     /// grid.
+    /// How many of this menu's slots are the mod container's own slots (the
+    /// declared `Kind::Mod` count), excluding the player's appended inventory,
+    /// armour and off-hand slots.
+    fn container_slot_count(&self) -> usize {
+        match self.state.kind {
+            Kind::Mod(t) => t.slots,
+            _ => self.state.slots.len() - 36,
+        }
+    }
+
     pub fn load_container(&mut self, env: &Env, items: &[Option<ItemStack>]) {
         self.touch();
         let result = self.mod_crafting().map(|c| c.result);
-        for (k, stack) in items.iter().enumerate().take(self.state.slots.len() - 36) {
+        for (k, stack) in items.iter().enumerate().take(self.container_slot_count()) {
             if Some(k) != result {
                 self.put(env, k, stack.clone());
             }
@@ -1687,7 +1697,7 @@ impl Menu {
     /// crafting result's left empty.
     pub fn container_items(&self) -> Vec<Option<ItemStack>> {
         let result = self.mod_crafting().map(|c| c.result);
-        (0..self.state.slots.len() - 36)
+        (0..self.container_slot_count())
             .map(|k| (Some(k) != result).then(|| self.slot(k).cloned()).flatten())
             .collect()
     }
@@ -5312,6 +5322,34 @@ pub(crate) mod tests {
             Some(("minecraft:torch", 16))
         );
         assert_eq!(menu.carried, None);
+
+        // The appended player slots are never the block's contents: exports
+        // stop at the declared container count, and loading container items
+        // cannot overwrite the armour or off-hand.
+        assert_eq!(menu.container_items().len(), 2);
+        assert!(menu.container_items().iter().all(Option::is_none));
+        menu.load_container(
+            env,
+            &[
+                Some(ItemStack::new("minecraft:stone", 3)),
+                Some(ItemStack::new("minecraft:dirt", 5)),
+                Some(ItemStack::new("minecraft:sand", 7)),
+            ],
+        );
+        assert_eq!(menu.container_items().len(), 2);
+        assert_eq!(
+            menu.slot(0).map(|s| (&*s.item, s.count)),
+            Some(("minecraft:stone", 3))
+        );
+        assert_eq!(
+            menu.slot(38).map(|s| (&*s.item, s.count)),
+            Some(("minecraft:iron_helmet", 1))
+        );
+        assert_eq!(
+            menu.player_item(40).map(|s| (&*s.item, s.count)),
+            Some(("minecraft:torch", 16))
+        );
+        assert_eq!(menu.player_item(9), None);
     }
 
     #[test]

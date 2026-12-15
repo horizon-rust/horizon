@@ -349,7 +349,7 @@ impl Game<'_> {
             );
         }
         let guest = self.native_menu_guest(menu)?;
-        Some(guest.menu.as_ref().map_or(46, |m| m.size + 36))
+        Some(guest.menu.as_ref().map_or(46, |m| m.slot_count()))
     }
 
     /// The storage menu slot `slot` shows (`Slot.container` and `getContainerSlot`): the

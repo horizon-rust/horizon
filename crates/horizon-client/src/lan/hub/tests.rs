@@ -1592,6 +1592,7 @@ fn a_mod_menus_equipment_slots_show_the_guests_armour_and_off_hand() {
     assert!(rx.try_recv().is_ok());
     let sent = &hub.guests[0].menu.as_ref().unwrap().sent;
     assert_eq!(sent.len(), 43);
+    assert_eq!(hub.guests[0].menu.as_ref().unwrap().slot_count(), 43);
     assert_eq!(
         sent[38].as_ref().map(|s| &*s.item),
         Some("minecraft:diamond_helmet")
