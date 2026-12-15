@@ -333,3 +333,61 @@ fn menu_slot_changed_rolls_back_click_on_invalid_write() {
         assert_eq!(held_slot(0).amount(host), 0, "bad output undoes backing write");
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn content_declared_result_slot_reports_zero_holds() {
+    with_processing_game(|game| {
+        let window = backpack_menu(game);
+        // Declare slot 2 a result in the menu's content type, as a mod menu type does,
+        // before backing plain (non-Result) places over it.
+        let kind: &'static horizon_client::containers::ModMenuType = Box::leak(Box::new(
+            horizon_client::containers::ModMenuType {
+                id: "processing_fixture:menu",
+                slots: 27,
+                data_slots: 0,
+                results: vec![2],
+                crafting: None,
+                links: None,
+            },
+        ));
+        let guests = &mut game.lan.as_mut().unwrap().hub.guests;
+        let index = guests.connection_index(1).unwrap();
+        guests.update(index, |g| {
+            g.menu.as_mut().unwrap().mod_type = Some(kind);
+        });
+        let host: &mut dyn ServerHost = game;
+        let menu = host.menu(123, window).unwrap();
+        let player = menu.fields().player;
+        let places = vec![
+            MenuSlotPlace::HeldItem {
+                hand: Hand::Main,
+                slot: 0,
+            },
+            MenuSlotPlace::HeldItem {
+                hand: Hand::Main,
+                slot: 1,
+            },
+            MenuSlotPlace::HeldItem {
+                hand: Hand::Main,
+                slot: 2,
+            },
+        ];
+        assert_eq!(
+            game.player_back_mod_menu_slots(player, window, places),
+            Ok(())
+        );
+        let stone_key = mod_api::__private::item_key("minecraft:stone").unwrap();
+        let host: &mut dyn ServerHost = game;
+        assert_eq!(
+            menu.slot_holds(host, 2, &mod_api::ItemStack::of(stone_key)),
+            Some(0),
+            "content-declared result slot reports 0 capacity"
+        );
+        assert_ne!(
+            menu.slot_holds(host, 0, &mod_api::ItemStack::of(stone_key)),
+            Some(0),
+            "plain input slot still holds"
+        );
+    });
+}

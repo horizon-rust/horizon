@@ -293,6 +293,25 @@ impl Game<'_> {
         backed.places.get(n).copied()
     }
 
+    /// Whether `menu`'s slot `slot` is take-only in its backing: a `MenuSlotPlace::Result`
+    /// or a slot `ModMenuType::results` declares, as clicks and the slot-change diff treat
+    /// it. False when no mod backed the menu.
+    pub(super) fn menu_slot_take_only(&self, menu: MenuRef, slot: usize) -> bool {
+        let Some(conn) = self.native_conn(menu.fields().player.uuid()) else {
+            return false;
+        };
+        let Some(backed) = self
+            .lan
+            .as_ref()
+            .and_then(|lan| lan.menus.get(&conn))
+            .and_then(|m| m.slot_places.as_ref())
+        else {
+            return false;
+        };
+        backed.window == menu.fields().window
+            && backed.take_only.get(slot).copied().unwrap_or(false)
+    }
+
     /// The backing of `conn`'s menu: its window, how many slots and the locked hotbar slot.
     fn menu_places_of(&self, conn: u32) -> Option<(i32, usize, Option<usize>)> {
         let backed = self.lan.as_ref()?.menus.get(&conn)?.slot_places.as_ref()?;

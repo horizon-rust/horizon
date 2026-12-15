@@ -455,6 +455,9 @@ impl Game<'_> {
         {
             return Some(0);
         }
+        if self.menu_slot_take_only(menu, slot) {
+            return Some(0);
+        }
         let rules = self.native_menu_rules(menu, slot)?;
         Some(rules.slot_holds(&self.menu_env(), slot, stack))
     }
