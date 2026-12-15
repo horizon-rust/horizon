@@ -1028,28 +1028,28 @@ mod tests {
 
         // Hidden survival guest closer than visible survival guest -> picks visible guest.
         let guests = vec![(7, hidden_near.clone()), (8, visible_far)];
-        assert_eq!(choose(MOB, false, false, None, &guests, None), Some(8));
+        assert_eq!(choose(MOB, false, false, false, None, &guests, None).0, Some(8));
 
         // Hidden survival guest closer than visible creative guest -> fallback picks creative, not hidden.
         let guests = vec![(7, hidden_near.clone()), (8, creative_far)];
-        assert_eq!(choose(MOB, false, false, None, &guests, None), Some(8));
+        assert_eq!(choose(MOB, false, false, false, None, &guests, None).0, Some(8));
 
         // Only hidden guest present on a server -> mob sees nobody.
         let guests = vec![(7, hidden_near.clone())];
-        assert_eq!(choose(MOB, false, false, None, &guests, None), None);
+        assert_eq!(choose(MOB, false, false, false, None, &guests, None).0, None);
 
         // Recently hurt by a guest who then vanished -> keeps bound to the hidden
         // attacker while revenge state remains so retaliation never transfers to a bystander.
         let host = view(10.0, false);
         assert_eq!(
-            choose(MOB, true, false, Some(&host), &guests, Some(7)),
+            choose(MOB, true, false, false, Some(&host), &guests, Some(7)).0,
             Some(7)
         );
 
         // Actively aimed at a guest who then vanished -> keeps bound for the drop tick so the
         // mob's own target validation clears `Who::Player` instead of handing it to a bystander.
         assert_eq!(
-            choose(MOB, true, true, Some(&host), &guests, Some(7)),
+            choose(MOB, true, true, false, Some(&host), &guests, Some(7)).0,
             Some(7)
         );
     }
@@ -1123,11 +1123,17 @@ mod tests {
         golem.ai.last_hurt_by = Some(Who::Player);
         golem.ai.last_hurt_by_time = 50;
         golem.ai.target = None;
-        assert_eq!(player_for(&golem, None, &guests, Some(7)), Some(7));
+        assert_eq!(player_for(&golem, None, &guests, Some(7)).0, Some(7));
 
         // Same if the host was the attacker (`bound = None`) and vanished: must not rebind to guest 8.
         assert_eq!(
-            player_for(&golem, Some(&hidden_attacker), &vec![(8, visible_bystander.clone())], None),
+            player_for(
+                &golem,
+                Some(&hidden_attacker),
+                &vec![(8, visible_bystander.clone())],
+                None
+            )
+            .0,
             None
         );
 
@@ -1135,17 +1141,17 @@ mod tests {
         // until anger clears, then resume nearest-visible-player selection.
         golem.age = 200;
         golem.extra.angry_at = Some(Who::Player);
-        assert_eq!(player_for(&golem, None, &guests, Some(7)), Some(7));
+        assert_eq!(player_for(&golem, None, &guests, Some(7)).0, Some(7));
         golem.extra.angry_at = None;
-        assert_eq!(player_for(&golem, None, &guests, Some(7)), Some(8));
+        assert_eq!(player_for(&golem, None, &guests, Some(7)).0, Some(8));
 
         // Same protection for a wolf whose anger outlasts `last_hurt_by`.
         let mut wolf = make_mob(Species::Wolf, "minecraft:wolf");
         wolf.age = 200;
         wolf.extra.angry_at = Some(Who::Player);
-        assert_eq!(player_for(&wolf, None, &guests, Some(7)), Some(7));
+        assert_eq!(player_for(&wolf, None, &guests, Some(7)).0, Some(7));
         wolf.extra.angry_at = None;
-        assert_eq!(player_for(&wolf, None, &guests, Some(7)), Some(8));
+        assert_eq!(player_for(&wolf, None, &guests, Some(7)).0, Some(8));
     }
 
     /// arismoko/horizon#3806 cases 1 to 3: a mob's player target, host or guest, is kept tick
