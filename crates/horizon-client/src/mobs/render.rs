@@ -674,6 +674,10 @@ pub fn body_color(m: &Mob, alpha: f32) -> u32 {
     match m.species() {
         Species::Wolf => super::tame::tint(m, alpha),
         Species::TropicalFish => abgr(dye(m.extra.variant2 as usize)),
+        // A mod axolotl variant's rainbow name (mobs::axolotl_variants): the body takes the `jeb_` sheep's colour cycle.
+        Species::Axolotl if super::axolotl_variants::rainbow(m.extra.variant, m.custom_name.as_deref()) => {
+            abgr(jeb_wool_rgb(m.age as f32 + alpha))
+        }
         // LivingEntityRenderer.submit: a spectator is invisible
         // (Player.updateInvisibilityStatus) but not to another spectator or
         // itself, so its body is forced translucent (654311423, alpha 38).
@@ -945,15 +949,9 @@ fn layers_into(m: &Mob, age: f32, worn: &WornArmor, v: &mut Vec<Layer>) {
             let eyes = super::copper_golem::eye_texture(m);
             push(v, m.kind.model_name(), eyes, white, true);
         }
-        // A mod's axolotl variant: its rainbow tint for the right custom name (a copy of the body in the
-        // `jeb_` sheep's colours) and its emissive layer (full bright, as the eyes render type).
+        // A mod's axolotl variant: its emissive layer (the rainbow name tints the body, `body_color`) (full bright, as the eyes render type).
         S::Axolotl => {
             let model = baby_or(m, "axolotl#main", "axolotl_baby#main");
-            if super::axolotl_variants::rainbow(m.extra.variant, m.custom_name.as_deref())
-                && let Some(texture) = super::axolotl_variants::texture(m.extra.variant, m.is_baby())
-            {
-                push(v, model.clone().into_owned(), texture, abgr(jeb_wool_rgb(age)), false);
-            }
             if let Some(glow) = super::axolotl_variants::glow_texture(m.extra.variant, m.is_baby()) {
                 push(v, model.into_owned(), glow, white, true);
             }
