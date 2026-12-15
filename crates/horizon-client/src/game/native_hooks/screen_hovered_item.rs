@@ -15,7 +15,8 @@ impl Game<'_> {
             .as_ref()
             .map(|r| [r.config.width, r.config.height])?;
         let batch = HudBatch::new(size, self.settings.gui_scale_inputs());
-        let slot = self.slot_at(&batch, self.cursor.0, self.cursor.1)?;
+        let (x, y) = self.cursor.pixel();
+        let slot = self.slot_at(&batch, x, y)?;
         mod_api::__private::item_key(&self.slot_view(slot)?.item)
     }
 }

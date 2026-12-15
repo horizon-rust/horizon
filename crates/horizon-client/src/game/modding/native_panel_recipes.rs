@@ -413,7 +413,7 @@ impl Game<'_> {
         let pages = self.panel.recipes.as_ref()?;
         let places = tab_places(pages, layout);
         places.iter().enumerate().find_map(|(i, &(x, y))| {
-            if !inside(self.cursor, [x, y, SLOT, SLOT]) {
+            if !inside(self.cursor.input(), [x, y, SLOT, SLOT]) {
                 return None;
             }
             let (sent, stack) = pages.tabs.get(i)?;
@@ -431,7 +431,9 @@ impl Game<'_> {
                 [(wells_in, &r.fluid_inputs), (wells_out, &r.fluid_outputs)]
                     .into_iter()
                     .flat_map(|(places, wells)| places.into_iter().zip(wells))
-                    .find(|&((sx, sy), _)| inside(self.cursor, [x + sx, y + sy, SLOT, SLOT]))
+                    .find(|&((sx, sy), _)| {
+                        inside(self.cursor.input(), [x + sx, y + sy, SLOT, SLOT])
+                    })
                     .map(|(_, well)| well.stack.clone())
             })
     }
@@ -446,7 +448,7 @@ impl Game<'_> {
             .find_map(|(i, (x, y))| {
                 let (at, _, _) = pages.recipes[i].places(layout.width());
                 at.iter().enumerate().find_map(|(k, &(sx, sy))| {
-                    if !inside(self.cursor, [x + sx, y + sy, SLOT, SLOT]) {
+                    if !inside(self.cursor.input(), [x + sx, y + sy, SLOT, SLOT]) {
                         return None;
                     }
                     let (mod_stack, stack) = self.recipe_slot_now(i, k)?.clone();
@@ -460,7 +462,7 @@ impl Game<'_> {
         let Some(pages) = &self.panel.recipes else {
             return;
         };
-        let cursor = self.cursor;
+        let cursor = self.cursor.pixel();
         let starts = Self::recipe_pages(pages, layout);
         let page = pages.page.min(starts.len() - 1);
         let (title, pages_n) = (pages.title.clone(), starts.len());
@@ -729,7 +731,7 @@ impl Game<'_> {
                 batch.fill(atlas, x - 1.0, y, 1.0, SLOT, white);
                 batch.fill(atlas, x + SLOT, y, 1.0, SLOT, white);
             }
-            if inside(self.cursor, [x, y, SLOT, SLOT]) {
+            if inside(self.cursor.pixel(), [x, y, SLOT, SLOT]) {
                 batch.fill(
                     &self.gui.atlas,
                     x + 1.0,
@@ -758,7 +760,7 @@ impl Game<'_> {
         let Some(pages) = &self.panel.recipes else {
             return false;
         };
-        let cursor = self.cursor;
+        let cursor = self.cursor.input();
         let starts = Self::recipe_pages(pages, layout);
         let page = pages.page.min(starts.len() - 1);
         let [back_arrow, forward] = layout.arrows();

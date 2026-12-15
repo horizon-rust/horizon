@@ -143,7 +143,7 @@ impl Game<'_> {
     fn inventory_menu_hovered_slot(&self, menu: MenuRef, batch: &super::HudBatch) -> Option<usize> {
         self.container_screen_visible().then_some(())?;
         let name = self.native_client_menu_name(menu)?;
-        let slot = self.slot_at(batch, self.cursor.0, self.cursor.1)?;
+        let slot = self.slot_at(batch, self.cursor.input().0, self.cursor.input().1)?;
         Self::menu_slot_index(name, slot)
     }
 
@@ -693,15 +693,15 @@ mod tests {
             let [x, y, _, _] =
                 game.inventory_menu_slot_boxes("inventory", &wide).unwrap()[0].unwrap();
             // The screen expands its hit box past the visible slot rectangle.
-            game.cursor = (x - 0.5, y + 8.0);
+            game.cursor = (x - 0.5, y + 8.0).into();
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), Some(0));
             game.level.recipe_book.open[0] = true;
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), None);
-            game.cursor.0 += game.recipe_book_shift(wide.width);
+            game.cursor.position.0 += f64::from(game.recipe_book_shift(wide.width));
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), Some(0));
             let (ox, oy) = game.inventory_origin(&narrow);
             let (sx, sy) = game.slot_position(200);
-            game.cursor = (ox + sx + 8.0, oy + sy + 8.0);
+            game.cursor = (ox + sx + 8.0, oy + sy + 8.0).into();
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &narrow), None);
 
             let mut stone = ItemStack::new("minecraft:stone", 1);
@@ -728,7 +728,7 @@ mod tests {
                 .inventory_menu_slot_boxes("minecraft:generic_9x3", &wide)
                 .unwrap()[0]
                 .unwrap();
-            game.cursor = (x + 8.0, y + 8.0);
+            game.cursor = (x + 8.0, y + 8.0).into();
             assert_eq!(game.inventory_menu_hovered_slot(chest, &wide), Some(0));
             assert_eq!(game.menu_slot_holds(chest, 0, &stone), Some(16));
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), None);

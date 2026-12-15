@@ -1064,8 +1064,12 @@ impl Game<'_> {
         // left down, right down, left up sends no drag while right is still held.
         self.drag_button = pressed.then_some(button);
     }
-    pub(super) fn screen_mouse_dragged(&self, previous: (f32, f32)) -> ScreenMousePre {
-        if !self.screen_mouse_hooks_input() || self.cursor == previous {
+    pub(super) fn screen_mouse_dragged(
+        &self,
+        previous: super::GuiPointer,
+        metrics: super::GuiMetrics,
+    ) -> ScreenMousePre {
+        if !self.screen_mouse_hooks_input() || self.cursor.position == previous.position {
             return ScreenMousePre::NotFired;
         }
         let button = if self.pad_synthetic_input() {
@@ -1087,7 +1091,7 @@ impl Game<'_> {
             return ScreenMousePre::NotFired;
         };
         let button = super::glfw_button(button);
-        let delta = [self.cursor.0 - previous.0, self.cursor.1 - previous.1];
+        let delta = metrics.drag_delta(previous, self.cursor);
         let mut canceled = false;
         self.native_screen_mouse_dragged_pre(
             &screen,
@@ -2053,7 +2057,13 @@ impl GameLevel<'_> {
             return false;
         }
         let b = self.behaviours;
-        b.neighbour_update(self, ticks, BlockPos::new(pos[0], pos[1], pos[2]), b.block(source), update);
+        b.neighbour_update(
+            self,
+            ticks,
+            BlockPos::new(pos[0], pos[1], pos[2]),
+            b.block(source),
+            update,
+        );
         true
     }
     /// `LevelWriteHost::neighbor_changed`: `Level.neighborChanged` at `pos` for `source`'s
@@ -2071,7 +2081,12 @@ impl GameLevel<'_> {
             return false;
         }
         let b = self.behaviours;
-        b.neighbor_changed_at(self, ticks, BlockPos::new(pos[0], pos[1], pos[2]), b.block(source));
+        b.neighbor_changed_at(
+            self,
+            ticks,
+            BlockPos::new(pos[0], pos[1], pos[2]),
+            b.block(source),
+        );
         true
     }
     pub(super) fn native_set_block(
@@ -3478,7 +3493,8 @@ impl Game<'_> {
             self.settings.gui_scale_inputs(),
         );
         let (ox, oy) = self.inventory_origin(&batch);
-        let at = [self.cursor.0 - ox, self.cursor.1 - oy];
+        let (x, y) = self.cursor.input();
+        let at = [x - ox, y - oy];
         Some((block.clone(), s.data.clone(), at))
     }
     /// A press on the open mod screen's own button (`native_screen_click`)
@@ -3505,7 +3521,8 @@ impl Game<'_> {
         // Over no item: an empty slot still gets the mod's hint (which fuel it takes).
         // A carried stack hides only slot tooltips, as AbstractContainerScreen's;
         // the screen's other parts keep theirs, as a vanilla widget's tooltip does.
-        let slot = self.slot_at(batch, self.cursor.0, self.cursor.1);
+        let (x, y) = self.cursor.pixel();
+        let slot = self.slot_at(batch, x, y);
         if slot.is_some_and(|i| self.slot_view(i).is_some()) {
             return;
         }
@@ -3518,7 +3535,7 @@ impl Game<'_> {
             .into_iter()
             .map(|l| (horizon_client::text::Text::literal(l), u32::MAX))
             .collect();
-        self.draw_tooltip_lines(batch, &lines, self.cursor.0, self.cursor.1);
+        self.draw_tooltip_lines(batch, &lines, x, y);
     }
     /// Options > Mods' rows for loaded code mods, after the content-only rows.
     pub(super) fn list_native_mods(&mut self) {

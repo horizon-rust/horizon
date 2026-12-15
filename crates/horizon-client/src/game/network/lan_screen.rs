@@ -876,13 +876,14 @@ impl Game<'_> {
     }
 
     pub(super) fn draw_world_options(&mut self, batch: &mut HudBatch) {
+        let cursor = self.cursor.pixel();
         let Some(view) = self.world_options.as_ref().map(|o| o.view) else {
             self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
             self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
             return;
         };
         match view {
-            View::Options => self.draw_options_view(batch, self.cursor, true),
+            View::Options => self.draw_options_view(batch, cursor, true),
             View::LockQuestion => {
                 // PopupScreen: the screen behind without the pointer, then the popup.
                 self.draw_options_view(batch, (-1.0, -1.0), false);
@@ -909,13 +910,13 @@ impl Game<'_> {
                         .rules
                         .as_mut()
                         .unwrap()
-                        .draw_contents(batch, &self.gui.atlas, self.cursor);
+                        .draw_contents(batch, &self.gui.atlas, cursor);
                     self.draw_screen_phase(
                         batch,
                         horizon_client::screen_draw::RenderPhase::Foreground,
                     );
                     if let Some(tooltip) = tooltip {
-                        ui::tooltip(batch, &self.gui.atlas, &tooltip, self.cursor);
+                        ui::tooltip(batch, &self.gui.atlas, &tooltip, cursor);
                     }
                 } else {
                     ui::menu_background(
@@ -984,7 +985,7 @@ impl Game<'_> {
         }
         for (i, ((bx, by), key)) in p.buttons.into_iter().zip(["gui.yes", "gui.no"]).enumerate() {
             let is_focused = o.popup_focus == Some(i);
-            let hover = ui::hovered(self.cursor, bx, by, POPUP_BUTTON, 20.0) || is_focused;
+            let hover = ui::hovered(self.cursor.pixel(), bx, by, POPUP_BUTTON, 20.0) || is_focused;
             let label = Text::translate(key, &[]);
             ui::button(
                 batch,
@@ -1002,6 +1003,7 @@ impl Game<'_> {
     }
 
     fn draw_restrictions(&self, batch: &mut HudBatch) {
+        let cursor = self.cursor.pixel();
         horizon_client::widgets::begin_screen(|| {
             horizon_client::widgets::ScreenInfo::new(
                 "restrictions",
@@ -1029,7 +1031,7 @@ impl Game<'_> {
         }
         if let Some((ax, ay)) = r.action {
             let is_focused = self.world_options.as_ref().and_then(|o| o.popup_focus) == Some(0);
-            let hover = ui::hovered(self.cursor, ax, ay, 200.0, 20.0) || is_focused;
+            let hover = ui::hovered(cursor, ax, ay, 200.0, 20.0) || is_focused;
             let label = Text::translate("chat_restriction.chat_disabled_by_options.action", &[]);
             ui::button(batch, atlas, ax, ay, 200.0, 20.0, &label, true, hover);
         }
@@ -1038,7 +1040,7 @@ impl Game<'_> {
         let is_focused = self.world_options.as_ref().is_some_and(|o| {
             o.popup_focus == Some(1) || (o.popup_focus == Some(0) && r.action.is_none())
         });
-        let hover = ui::hovered(self.cursor, dx, dy, 200.0, 20.0) || is_focused;
+        let hover = ui::hovered(cursor, dx, dy, 200.0, 20.0) || is_focused;
         let label = Text::translate("gui.done", &[]);
         ui::action_button(
             batch,
@@ -1258,7 +1260,7 @@ impl Game<'_> {
         let stick_scroll = self.pad_stick_scroll();
         match self.world_options.as_mut() {
             Some(o) if o.view == View::Options => {
-                let hit_btn = o.hit(self.cursor, (w, h)).or(o.focused_button);
+                let hit_btn = o.hit(self.cursor.input(), (w, h)).or(o.focused_button);
                 if let Some(btn) = hit_btn.filter(|_| !stick_scroll) {
                     let step = if delta > 0.0 { -1 } else { 1 };
                     match btn {
@@ -1324,7 +1326,7 @@ impl Game<'_> {
             && o.view == View::GameRules
             && let Some(rules) = o.rules.as_mut()
         {
-            rules.drag(self.cursor.1, h);
+            rules.drag(self.cursor.input().1, h);
         }
     }
 
@@ -1338,6 +1340,7 @@ impl Game<'_> {
     }
 
     pub(super) fn world_options_click(&mut self) {
+        let cursor = self.cursor.input();
         let Some(mut o) = self.world_options.take() else {
             return;
         };
@@ -1347,10 +1350,10 @@ impl Game<'_> {
             View::GameRules => {
                 let atlas = &self.gui.atlas;
                 let exit = o.rules.as_mut().and_then(|rules| {
-                    if rules.clicks_button(atlas, self.cursor, (w, h)) {
+                    if rules.clicks_button(atlas, cursor, (w, h)) {
                         self.audio.play_button_click();
                     }
-                    rules.click(atlas, self.cursor, (w, h))
+                    rules.click(atlas, cursor, (w, h))
                 });
                 self.world_options = Some(o);
                 if let Some(exit) = exit {
@@ -1363,7 +1366,7 @@ impl Game<'_> {
                 let hit = p
                     .buttons
                     .iter()
-                    .position(|&(bx, by)| ui::hovered(self.cursor, bx, by, POPUP_BUTTON, 20.0));
+                    .position(|&(bx, by)| ui::hovered(cursor, bx, by, POPUP_BUTTON, 20.0));
                 if hit.is_some() {
                     self.audio.play_button_click();
                 }
@@ -1379,12 +1382,12 @@ impl Game<'_> {
             View::Restrictions => {
                 let r =
                     Restrictions::new(&self.gui.atlas.font, self.settings.chat_visibility, (w, h));
-                let in_body = self.cursor.1 >= r.area.0 && self.cursor.1 < r.area.1;
-                let action = r.action.is_some_and(|(ax, ay)| {
-                    in_body && ui::hovered(self.cursor, ax, ay, 200.0, 20.0)
-                });
+                let in_body = cursor.1 >= r.area.0 && cursor.1 < r.area.1;
+                let action = r
+                    .action
+                    .is_some_and(|(ax, ay)| in_body && ui::hovered(cursor, ax, ay, 200.0, 20.0));
                 let (dx, dy) = Restrictions::done(w, h);
-                let done = ui::hovered(self.cursor, dx, dy, 200.0, 20.0);
+                let done = ui::hovered(cursor, dx, dy, 200.0, 20.0);
                 if action || done {
                     self.audio.play_button_click();
                     o.view = View::Options;
@@ -1399,17 +1402,17 @@ impl Game<'_> {
                 return;
             }
         }
-        let inside = self.cursor.1 >= HEADER && self.cursor.1 < h - FOOTER;
+        let inside = cursor.1 >= HEADER && cursor.1 < h - FOOTER;
         o.port.focused = !o.remote
             && inside
             && ui::hovered(
-                self.cursor,
+                cursor,
                 WorldOptions::left(w) + 158.0,
                 o.top() + PORT_TOP,
                 150.0,
                 20.0,
             );
-        let hit = o.hit(self.cursor, (w, h));
+        let hit = o.hit(cursor, (w, h));
         if let Some(b) = hit {
             o.focused_button = Some(b);
             self.audio.play_button_click();

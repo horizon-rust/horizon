@@ -18,7 +18,7 @@ pub(super) struct StartupMenu {
     /// The credits from Credits & Attribution, and their last frame.
     win: Option<(horizon_client::win_screen::WinScreen, Instant)>,
     root: PathBuf,
-    cursor: (f32, f32),
+    cursor: GuiPointer,
     pointer: (f64, f64),
     modifiers: ModifiersState,
     physical_keys: HashSet<KeyCode>,
@@ -213,12 +213,12 @@ impl StartupMenu {
             if let Some(now) = self.key_focus
                 && now.rect != focus.rect
             {
-                self.cursor = now.center();
+                self.cursor = now.center().into();
                 self.key_nudge = None;
             }
         }
         self.narration
-            .frame(gui, self.cursor, self.key_focus.map(|t| t.rect));
+            .frame(gui, self.cursor.pixel(), self.key_focus.map(|t| t.rect));
     }
 
     /// Which screen is open, as far as the keyboard's focus cares.
@@ -542,11 +542,8 @@ impl Loading {
     }
 
     fn update_menu_cursor(&mut self) {
-        let batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
-        self.menu.cursor = (
-            self.menu.pointer.0 as f32 / batch.scale,
-            self.menu.pointer.1 as f32 / batch.scale,
-        );
+        let metrics = Game::gui_metrics(self.menu_size(), self.settings.gui_scale_inputs());
+        self.menu.cursor = metrics.project(self.menu.pointer.into());
     }
 
     fn menu_size(&self) -> [u32; 2] {
@@ -837,8 +834,8 @@ impl Loading {
         let events = self.menu.options.click(
             &mut self.settings,
             &gui.atlas,
-            self.menu.cursor.0,
-            self.menu.cursor.1,
+            self.menu.cursor.input().0,
+            self.menu.cursor.input().1,
             (batch.width, batch.height),
             [size[0] as i32, size[1] as i32],
             drag,
@@ -913,7 +910,7 @@ impl Loading {
                     self.update_menu_cursor();
                 }
                 if *state == ElementState::Pressed && *button == MouseButton::Left {
-                    let (cx, cy) = self.menu.cursor;
+                    let (cx, cy) = self.menu.cursor.input();
                     self.menu.key_origin = self
                         .menu_key_targets()
                         .into_iter()
@@ -1067,7 +1064,7 @@ impl Loading {
         let left = self.menu.key_focus.replace(target);
         self.menu.key_nudge = None;
         self.menu.key_slider_edit = false;
-        self.menu.cursor = target.center();
+        self.menu.cursor = target.center().into();
         if left.is_some_and(|l| l.rect == target.rect) {
             return;
         }
@@ -1092,7 +1089,7 @@ impl Loading {
 
     /// A left click at `at` (GUI pixels), the pointer staying there.
     fn menu_key_click(&mut self, event_loop: &dyn EventLoopCtl, at: (f32, f32)) {
-        self.menu.cursor = at;
+        self.menu.cursor = at.into();
         let was = std::mem::replace(&mut self.menu.key_synthetic, true);
         for state in [ElementState::Pressed, ElementState::Released] {
             let click = WindowEvent::MouseInput {
@@ -1134,7 +1131,11 @@ impl Loading {
         let f11 = matches!(&event, WindowEvent::KeyboardInput { event, .. }
             if event.physical_key == PhysicalKey::Code(KeyCode::F11));
         if !f11 && !synthetic {
-            super::narrator::narrate_input(&mut self.menu.narration, &event, self.menu.cursor);
+            super::narrator::narrate_input(
+                &mut self.menu.narration,
+                &event,
+                self.menu.cursor.input(),
+            );
         }
         // Screen.keyPressed: Tab, the arrows and Enter move and press the
         // focus, unless the focused widget or the screen keeps them.
@@ -1224,8 +1225,11 @@ impl Loading {
                         .as_ref()
                         .map_or([1280, 720], |r| [r.config.width, r.config.height]);
                     let b = HudBatch::new(size, self.settings.gui_scale_inputs());
-                    title.drag(self.menu.cursor, (b.width, b.height));
-                    title.drag_field(&self.gui.as_ref().unwrap().atlas, self.menu.cursor.0);
+                    title.drag(self.menu.cursor.input(), (b.width, b.height));
+                    title.drag_field(
+                        &self.gui.as_ref().unwrap().atlas,
+                        self.menu.cursor.input().0,
+                    );
                 }
             }
             WindowEvent::MouseInput { state, button, .. } if self.menu.options_open => {
@@ -1256,19 +1260,19 @@ impl Loading {
                         title.release_field();
                     } else {
                         let (action, _) = title.click(
-                            self.menu.cursor.0,
-                            self.menu.cursor.1,
+                            self.menu.cursor.input().0,
+                            self.menu.cursor.input().1,
                             (batch.width, batch.height),
                         );
                         title.press_field(
                             &gui.atlas,
-                            self.menu.cursor,
+                            self.menu.cursor.input(),
                             (batch.width, batch.height),
                             self.menu.modifiers.shift_key(),
                         );
                         title.press_rules(
                             &gui.atlas,
-                            self.menu.cursor,
+                            self.menu.cursor.input(),
                             (batch.width, batch.height),
                         );
                         self.menu_action(event_loop, action);
@@ -1285,8 +1289,8 @@ impl Loading {
                 let batch = HudBatch::new(self.menu_size(), self.settings.gui_scale_inputs());
                 if let Some(title) = &mut self.menu.title {
                     title.select_world_at(
-                        self.menu.cursor.0,
-                        self.menu.cursor.1,
+                        self.menu.cursor.input().0,
+                        self.menu.cursor.input().1,
                         (batch.width, batch.height),
                     );
                 }
@@ -1307,13 +1311,17 @@ impl Loading {
                     let events = self.menu.options.wheel(
                         &mut self.settings,
                         (batch.width, batch.height),
-                        self.menu.cursor,
+                        self.menu.cursor.input(),
                         [size[0] as i32, size[1] as i32],
                         amount,
                     );
                     self.menu_option_events(events);
                 } else if let Some(title) = &mut self.menu.title {
-                    title.scroll_worlds(amount, self.menu.cursor, (batch.width, batch.height));
+                    title.scroll_worlds(
+                        amount,
+                        self.menu.cursor.input(),
+                        (batch.width, batch.height),
+                    );
                 }
             }
             WindowEvent::KeyboardInput { event, .. }
@@ -1421,12 +1429,15 @@ impl Loading {
             self.menu
                 .options
                 .draw_background(&self.settings, output, batch, &gui.atlas);
+            self.menu.options.draw_contents(
+                &self.settings,
+                batch,
+                &gui.atlas,
+                self.menu.cursor.pixel(),
+            );
             self.menu
                 .options
-                .draw_contents(&self.settings, batch, &gui.atlas, self.menu.cursor);
-            self.menu
-                .options
-                .draw_overlays(batch, &gui.atlas, self.menu.cursor);
+                .draw_overlays(batch, &gui.atlas, self.menu.cursor.pixel());
         } else if let Some(title) = &mut self.menu.title {
             title.mods = self.settings.mods.installed.len();
             title.poll_backup();
@@ -1450,7 +1461,7 @@ impl Loading {
                 &gui.atlas,
                 items,
                 batch,
-                self.menu.cursor,
+                self.menu.cursor.pixel(),
                 self.settings.file.bool("hideSplashTexts"),
                 self.settings.file.bool("hideServerAddress"),
                 &mut |_, _| {},
@@ -1863,7 +1874,7 @@ mod tests {
         first.menu.pointer = (400.0, 200.0);
         first.apply_menu_settings();
         assert_eq!(view(&first), (4.0, 240.0, 180.0));
-        assert_eq!(first.menu.cursor, (100.0, 50.0));
+        assert_eq!(first.menu.cursor.input(), (100.0, 50.0));
     }
 
     #[test]
