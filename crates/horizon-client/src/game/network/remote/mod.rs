@@ -322,6 +322,14 @@ pub(super) fn tracked_kind(kind: &str) -> TrackedKind {
 pub(super) fn passenger_set(passengers: &[i32]) -> std::collections::HashSet<i32> {
     passengers.iter().copied().collect()
 }
+/// One applied edge in the client's riding graph (`SetPassengers`): the
+/// vehicle entity id and the passenger's seat index in packet order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::game) struct PassengerSeat {
+    pub(in crate::game) vehicle: u32,
+    pub(in crate::game) index: usize,
+}
+
 /// Smooth an entity toward a new position over three ticks (InterpolationHandler).
 #[derive(Clone, Copy)]
 /// `LinearInterpolationHandler`'s target: a position and rotation (yRot,
@@ -447,13 +455,15 @@ impl CartLerp {
     }
 }
 
-/// `SteppedInterpolationHandler.doInterpolate`'s `setPos` and `setRot` on a
-/// mob: its yaw kept continuous (the same turn as vanilla's, without the
-/// wrap that would spin it in the frame between ticks), its pitch clamped.
+/// `SteppedInterpolationHandler.doInterpolate`: `setPos` and finite `setRot`.
 fn place_interpolated(m: &mut Mob, at: PosRot) {
     m.position = Vec3::new(at.position[0], at.position[1], at.position[2]);
-    m.yaw += wrap_degrees(at.yaw - m.yaw);
-    m.head_pitch = (at.pitch % 360.0).clamp(-90.0, 90.0);
+    let (y, p) = (
+        m.yaw + wrap_degrees(at.yaw - m.yaw),
+        (at.pitch % 360.0).clamp(-90.0, 90.0),
+    );
+    m.yaw = if y.is_finite() { y } else { m.yaw };
+    m.head_pitch = if p.is_finite() { p } else { m.head_pitch };
 }
 
 /// The packet a living entity's move came in.
@@ -616,8 +626,8 @@ pub(super) struct Remote {
     /// `Minecraft.cameraEntity` when the server put the view on another
     /// entity (ClientboundSetCameraPacket); None while it is the player.
     pub(super) camera: Option<i32>,
-    /// The item the player's use began with (`LivingEntity.useItem`).
-    pub(super) use_item: Option<Arc<str>>,
+    /// The stack the player's use began with (`LivingEntity.useItem`).
+    pub(super) use_item: Option<ItemStack>,
     pub(super) dimension: DimensionType,
     /// The level's key (`minecraft:overworld`): where its far terrain is kept.
     pub(in crate::game) level: String,
@@ -724,7 +734,7 @@ pub(super) struct Remote {
     tick_standings: Vec<Option<String>>,
     tick_water_fx: Vec<horizon_client::mobs::MobEvent>,
     /// Complete network riding graph, including invisible plugin seat entities.
-    pub(super) passenger_vehicles: HashMap<u32, u32>,
+    pub(super) passenger_vehicles: HashMap<u32, PassengerSeat>,
     pub(super) lerps: HashMap<i32, Lerp>,
     /// The minecarts the server moves with `ClientboundMoveMinecartPacket`
     /// (`NewMinecartBehavior`), which have no interpolation handler.

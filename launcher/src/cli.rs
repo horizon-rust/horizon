@@ -1210,12 +1210,21 @@ pub fn run() -> Option<i32> {
             definition = definition.mut_subcommand(name, |c| c.hide(true));
         }
     }
-    let cli = Cli::from_arg_matches(&definition.get_matches()).unwrap_or_else(|e| e.exit());
+    let cli = definition
+        .try_get_matches()
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+        .unwrap_or_else(|e| {
+            crate::startup::cleanup_updates();
+            e.exit()
+        });
     if let Err(e) = validate_cli(&cli) {
+        crate::startup::cleanup_updates();
         eprintln!("error: {e}");
         return Some(1);
     }
     let command = cli.command?;
+    // A command may return or exec before background work finishes; only the GUI defers this.
+    crate::startup::cleanup_updates();
     // Never log arguments (paths, credentials, etc.) or account activity.
     let step = match command {
         Cmd::Install { .. } => Some("CLI install"),
@@ -2954,47 +2963,9 @@ fn parse_window(text: &str) -> Result<Option<(u32, u32)>, String> {
 
 fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
     use instances::Icon;
-    let value = |i: &instances::Instance, selected: bool| {
-        serde_json::json!({
-            "id": i.id, "name": i.name, "kind": format!("{:?}", i.kind).to_lowercase(),
-            "home": i.home, "icon": i.icon, "group": i.group, "selected": selected,
-            "version": i.version, "version_label": i.version.as_deref().and_then(horizon_launcher::developer_install::label), "java": i.java, "played_secs": i.played.as_secs(),
-            "last_played_ms": i.last_played.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64),
-        })
-    };
+    let value = instance_json;
     let line = |i: &instances::Instance, selected: bool| {
-        let mark = if selected { "*" } else { " " };
-        let group = i
-            .group
-            .as_ref()
-            .map(|g| format!("  [{g}]"))
-            .unwrap_or_default();
-        let pinned = match (&i.java, &i.version) {
-            (Some(java), _) => match &java.loader {
-                Some(l) => format!(
-                    "  Minecraft {} (Java Edition) with {} {}",
-                    java.minecraft,
-                    l.kind.name(),
-                    l.version
-                ),
-                None => format!("  Minecraft {} (Java Edition)", java.minecraft),
-            },
-            (None, Some(v)) => format!(
-                "  {}",
-                horizon_launcher::developer_install::label(v).unwrap_or_else(|| v.clone())
-            ),
-            (None, None) => String::new(),
-        };
-        let played = match i.last_played {
-            Some(_) => format!("  {} played", instances::play_time(i.played)),
-            None => String::new(),
-        };
-        println!(
-            "{mark} {} ({}){pinned}{group}{played}\n    {}",
-            i.name,
-            i.id,
-            i.home.display()
-        );
+        println!("{}", instance_line(i, selected));
     };
     let changed = |i: instances::Instance| {
         let selected = i.id == instances::selected().id;
@@ -3339,6 +3310,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                             i.home.display(),
                             i.name
                         );
+                        println!("{}", instance_line(&i, false));
                     }
                 }
                 Dropped::Modpack => {
@@ -4563,6 +4535,9 @@ mod native_permission_impl;
 use native_permission_impl::{github_native, native_permission, registry_consent};
 
 mod developer_builds;
+
+mod instance_output;
+use instance_output::{instance_json, instance_line};
 
 mod settings_output;
 use settings_output::settings_json;

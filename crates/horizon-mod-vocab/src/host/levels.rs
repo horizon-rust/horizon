@@ -1279,6 +1279,22 @@ pub trait LevelsBackendMut {
         flags: BlockUpdateFlags,
     ) -> Result<bool, LevelWriteError>;
     /// Side: server.
+    /// Run `Block.setPlacedBy` for the block standing at `pos`, with no placer and an optional
+    /// read-only `stack`: runs vanilla's `setPlacedBy` work (such as companion blocks, scheduled
+    /// ticks, command-block defaults, the dried ghast place sound, or jukebox record state) and
+    /// then dispatches `BlockPart::set_placed_by` for the
+    /// block at `pos`. Does not notify `ItemPart::on_block_placed_by`. Writes the block part
+    /// makes through the `ServerHost` join the active transaction, if any. Returns `Ok(true)`
+    /// when `setPlacedBy` ran; `Ok(false)` for a stale or parked handle, a client, or an
+    /// unloaded or out-of-height position.
+    #[access(WorldOnly)]
+    fn level_set_placed_by(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        stack: Option<&ItemStack>,
+    ) -> Result<bool, StackWriteError>;
+    /// Side: server.
     /// Writes `state` at `pos` on the level in place with a placement's flags
     /// (`NEIGHBORS | CLIENTS`, plus `KNOWN_SHAPE` when `update_neighbour_shapes` is false;
     /// without it the neighbours' shapes update, so fences, walls and stairs connect) and then
@@ -1548,6 +1564,21 @@ pub trait LevelsBackendMut {
     /// live. False for a stale handle, a request already released and another mod's request.
     #[access(WorldOnly)]
     fn chunk_request_ticket_release(&mut self, chunk_request_ticket: ChunkRequestTicket) -> bool;
+    /// Side: server.
+    /// **Blocks the server tick until the chunk `pos` (`[cx, cz]`) is loaded or generated to
+    /// `FULL` status (resident and lit)** (`Level.getChunk(x, z)` /
+    /// `ServerChunkCache.getChunk(x, z, ChunkStatus.FULL, true)`). Works in any open server
+    /// level, in place or parked, without switching the acting level. Places a short-lived
+    /// `UNKNOWN` ticket (timeout 1 tick) so the column stays resident through the next chunk
+    /// tick before unloading if nothing else holds it; no forced chunk is created and nothing
+    /// is saved. Fires `chunk_load` for any newly loaded columns while they are resident and
+    /// before returning. To light the column, its 3x3 neighbours finish too; only `pos` keeps
+    /// the ticket and the 8 neighbours unload on the next sweep. Returns `true` once the
+    /// column is resident and lit (at once if already `FULL`), or `false` for a stale handle,
+    /// a client, an unopened level, a chunk past `ChunkPos.isValid` (`±2_097_061`), or a
+    /// column that cannot finish while streaming is paused or generation is aborted or failed.
+    #[access(WorldOnly)]
+    fn level_load_chunk(&mut self, level: LevelRef, pos: [i32; 2]) -> bool;
     /// Side: server.
     /// The state the block at `pos` takes when its neighbour in `direction` becomes `neighbour`
     /// (`BlockState.updateShape` with the neighbour's position, as `Level.setBlock` runs it): fences
