@@ -815,6 +815,13 @@ pub(super) struct StagedPack {
     pub language: lang::Language,
 }
 
+/// The worker's named checkpoints. The in-game overlay draws only their fraction.
+const RELOAD_LINES: [&str; 4] = [
+    "Preparing resources",
+    "Loading assets",
+    "Loading pack tables",
+    "Applying resources",
+];
 /// Whether a reload asked for now waits: for the world's resources, or for
 /// the reload already under its overlay (`Minecraft.reloadResourcePacks`
 /// hands back `pendingReload` while a `LoadingOverlay` is up).
@@ -844,8 +851,7 @@ impl PackReload {
         kind: ReloadKind,
         stage: impl FnOnce(&super::Progress) -> StageResult + Send + 'static,
     ) -> std::io::Result<Self> {
-        // Four checkpoints (0..=3) like the startup loader, but no stage labels.
-        let progress = super::Progress::with(&[""; 4]);
+        let progress = super::Progress::with(&RELOAD_LINES);
         let worker = progress.clone();
         let handle = horizon_guest_stack::builder()
             .name("pack-reload".into())
@@ -1183,12 +1189,14 @@ mod tests {
         .unwrap();
         assert!(reload.finished(None).is_none(), "still staging");
         assert_eq!(reload.progress.fraction(), 0.0);
+        assert_eq!(reload.progress.line(), "Preparing resources");
         release.send(()).unwrap();
         wait_for_worker(&reload);
         let (kind, staged) = reload.finished(None).unwrap();
         assert_eq!(kind, ReloadKind::Selection);
         assert_eq!(staged.err().as_deref(), Some("staged"));
         assert_eq!(reload.progress.fraction(), 2.0 / 3.0);
+        assert_eq!(reload.progress.line(), "Loading pack tables");
         assert_eq!(ran_on.recv().unwrap().as_deref(), Some("pack-reload"));
         assert!(reload.finished(None).is_none(), "the outcome is taken once");
     }

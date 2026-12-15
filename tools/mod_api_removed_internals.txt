@@ -256,3 +256,11 @@ horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
 horizon_client::game::native_entity_invulnerable::Game<'_>::saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_invulnerable::Game<'_>::set_saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_state::Body::Other::0  #22673
+# ReloadOverlay now owns the one-second minimum as part of the fade timing.
+horizon_client::game::packs::OVERLAY_HOLD  kind=const  #23982
+# A worker no longer carries an independent wait duration.
+horizon_client::game::packs::PackReload::hold  kind=field  #23982
+# Tests advance the frame clock instead of spawning a worker with a different delay.
+horizon_client::game::packs::PackReload::spawn_holding  kind=method  #23982
+# The first rendered frame starts the animation, not the worker's launch.
+horizon_client::game::packs::PackReload::started  kind=field  #23982
