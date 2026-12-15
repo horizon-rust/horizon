@@ -135,7 +135,22 @@ fn provider(
     let Some(kind) = value.get("type") else {
         return state_of(value, registry).map(Provider::State);
     };
+    // BlockStateProvider.DIRECT_CODEC is an xor with BlockState.FULL_CODEC.
+    if value.get("id").is_some() && state_of(value, registry).is_some() {
+        return None;
+    }
     match parse_identifier(kind.as_str()?)?.as_str() {
+        // SimpleStateProvider uses BlockState.CODEC, which also accepts a
+        // bare block id for its default state (not another provider holder).
+        "minecraft:simple" => {
+            let state = &value["state"];
+            if let Some(id) = state.as_str() {
+                let default = registry.default_state(&parse_identifier(id)?)?;
+                Some(Provider::State(registry.state(default)?.clone()))
+            } else {
+                state_of(state, registry).map(Provider::State)
+            }
+        }
         "minecraft:rule_based" => {
             let mut rules = Vec::new();
             for rule in value["rules"].as_array()? {

@@ -177,7 +177,7 @@ fn red(key: &str, args: &[Text]) -> Text {
 
 #[derive(Clone, Default)]
 pub(super) struct Tests {
-    pub(super) environments: HashMap<String, super::test_environments::Environment>,
+    pub(super) environments: HashMap<String, std::sync::Arc<super::test_environments::Environment>>,
     instances: HashMap<String, TestDef>,
 }
 
@@ -189,21 +189,20 @@ impl Tests {
         rules: &horizon_client::gamerules::GameRules,
     ) -> crate::Result<Self> {
         let raw: HashMap<_, _> = files.entries("test_environment").collect();
-        let load = |id: &str| raw.get(id).map(|v| (*v).clone());
+        let load = |id: &str| raw.get(id).copied().map(std::borrow::Cow::Borrowed);
+        let mut resolver = super::test_environments::Resolver::new(&load, rules, Some(files));
         let mut tests = Self::default();
-        for (id, json) in &raw {
-            let env = super::test_environments::parse(json, &load, 0, rules)
-                .filter(|env| env.bound(files))
-                .ok_or_else(|| {
-                    format!("test_environment {id}: malformed definition or unresolved holder")
-                })?;
+        for id in raw.keys() {
+            let env = resolver.holder(id, 0).ok_or_else(|| {
+                format!("test_environment {id}: malformed definition or unresolved holder")
+            })?;
             tests.environments.insert((*id).to_owned(), env);
         }
         for (id, json) in files.entries("test_instance") {
             let def = if json["environment"].is_object() {
-                let env = super::test_environments::parse(&json["environment"], &load, 0, rules)
-                    .filter(|env| env.bound(files))
-                    .ok_or_else(|| format!("test_instance {id}: invalid inline environment"))?;
+                let env =
+                    super::test_environments::parse(&json["environment"], &mut resolver, 0)
+                        .ok_or_else(|| format!("test_instance {id}: invalid inline environment"))?;
                 let mut inline = json.clone();
                 inline["environment"] = id.into();
                 parse_test_def(&inline).map(|mut def| {
@@ -323,7 +322,14 @@ impl Game<'_> {
                 "dimension": definition.dimension, "max_ticks": definition.max_ticks,
                 "setup_ticks": definition.setup_ticks, "max_attempts": definition.max_attempts,
                 "required_successes": definition.required_successes, "required": definition.required,
-            })).expect("validated registered test definition");
+            })).ok_or_else(|| format!("test_instance {id}: invalid registered TestData"))?;
+            if !tests.environments.contains_key(&def.environment) {
+                return Err(format!(
+                    "test_instance {id}: unknown test_environment {}",
+                    def.environment
+                )
+                .into());
+            }
             def.callback = def.function.as_deref().and_then(|id| functions.resolve(id));
             tests.instances.entry(id.to_owned()).or_insert(def);
         }

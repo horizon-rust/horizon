@@ -2,9 +2,7 @@
 use super::{ARCHETYPE_ATTRIBUTES, Archetype, Damage, DamageKind, Mob, Modifier, Operation};
 use crate::{items::Items, lan::data::world::Definitions, mobs::NamedDamage};
 use horizon_client_core::identifier::parse_identifier;
-use horizon_world::{
-    attributes::entity::Catalog, damage_source, worldgen::value_provider::FloatProvider,
-};
+use horizon_world::{attributes::entity::Catalog, worldgen::value_provider::FloatProvider};
 use serde_json::Value;
 use std::{
     cell::RefCell,
@@ -67,7 +65,7 @@ fn decode(
     v: &Value,
     items: &Items,
     catalog: &Catalog,
-    damage: &damage_source::Catalog,
+    damage: &dyn Fn(&str) -> Option<NamedDamage>,
 ) -> Option<Entry> {
     let mut modifiers = Vec::new();
     for value in v["attribute_modifiers"].as_array()? {
@@ -98,7 +96,7 @@ fn decode(
     let contact = match v.get("contact_damage") {
         Some(value) => {
             let id = parse_identifier(value["damage_type"].as_str()?)?;
-            let kind = NamedDamage::registered(damage, &id)?;
+            let kind = damage(&id)?;
             let amount = FloatProvider::from_json(&value["amount"].to_string()).ok()?;
             if amount.bounds()[0] < 0.0 {
                 return None;
@@ -145,7 +143,7 @@ impl Archetypes {
         files: &Definitions,
         items: &Items,
         catalog: &Catalog,
-        damage: &damage_source::Catalog,
+        damage: &dyn Fn(&str) -> Option<NamedDamage>,
     ) -> Result<Self, String> {
         let mut result = Self::default();
         for (id, value) in files.entries("sulfur_cube_archetype") {

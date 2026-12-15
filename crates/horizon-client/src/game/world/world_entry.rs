@@ -54,7 +54,7 @@ impl Game<'_> {
             &files,
             items,
             &self.res.motion().attributes,
-            damage,
+            &|name| horizon_client::mobs::NamedDamage::registered(damage, name),
         )?);
         let mut environments = HashMap::new();
         for (name, json, _) in Definitions::dimensions(root, overlay)? {

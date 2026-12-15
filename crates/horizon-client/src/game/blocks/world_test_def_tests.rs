@@ -204,8 +204,16 @@ fn enabled_world_registries_bind_consumers_and_travel_in_configuration() {
         json!({"asset_id":"fixture:fish"}),
     );
     write(
+        "fixture/worldgen/block_state_provider/gold",
+        json!({"type":"minecraft:simple","state":{"id":"minecraft:gold_block"}}),
+    );
+    write(
         "minecraft/block_transformer/axe",
-        json!([{"block_state_provider":{"id":"minecraft:gold_block"}}]),
+        json!([{"block_state_provider":"fixture:gold"}]),
+    );
+    write(
+        "fixture/damage_type/acid",
+        json!({"message_id":"acid","exhaustion":0.0,"scaling":"never"}),
     );
     write(
         "fixture/trial_spawner/wave",
@@ -213,6 +221,14 @@ fn enabled_world_registries_bind_consumers_and_travel_in_configuration() {
     );
     let mut resources = None;
     let mut game = game(&mut resources, &world);
+    write(
+        "fixture/tags/damage_type/acid",
+        json!({"values":["fixture:acid"]}),
+    );
+    write(
+        "minecraft/tags/damage_type/is_fire",
+        json!({"values":["#fixture:acid"]}),
+    );
     let prepared = |file: &str| {
         serde_json::from_slice::<serde_json::Value>(
             &std::fs::read(game.options.resources.join("data/minecraft").join(file)).unwrap(),
@@ -230,6 +246,7 @@ fn enabled_world_registries_bind_consumers_and_travel_in_configuration() {
     let mut cube = prepared("sulfur_cube_archetype/hot.json");
     cube["items"] = json!(["minecraft:diamond"]);
     cube["contact_damage"]["amount"] = json!(4.0);
+    cube["contact_damage"]["damage_type"] = json!("fixture:acid");
     let features = game.level.enabled_features.clone();
     let mut invalid = cube.clone();
     invalid["contact_damage"]["damage_type"] = json!("fixture:missing");
@@ -272,6 +289,38 @@ fn enabled_world_registries_bind_consumers_and_travel_in_configuration() {
             unreachable!()
         }
     }
+    // BlockStateProvider.DIRECT_CODEC selects exactly one of FULL_CODEC
+    // and the typed provider. Simple's state accepts the default block id.
+    let from_provider = |provider: serde_json::Value| {
+        let entry = json!([{"block_state_provider":provider}]);
+        horizon_client::block_transform::Transformers::from_entries(
+            game.pack.assets.registry,
+            [("fixture:tool", &entry)].into_iter(),
+            std::iter::empty(),
+        )
+    };
+    let simple =
+        from_provider(json!({"type":"minecraft:simple","state":"minecraft:stone"})).unwrap();
+    assert_eq!(
+        simple
+            .apply(
+                game.items(),
+                game.pack.assets.registry,
+                "fixture:tool",
+                "up",
+                &Block
+            )
+            .unwrap()
+            .2
+            .name,
+        "minecraft:stone"
+    );
+    assert!(
+        from_provider(
+            json!({"type":"minecraft:simple","state":"minecraft:stone","id":"minecraft:gold_block"})
+        )
+        .is_err()
+    );
     let (_, _, transformed) = game
         .transformers()
         .apply(
@@ -297,6 +346,8 @@ fn enabled_world_registries_bind_consumers_and_travel_in_configuration() {
         ("test_environment", "fixture:batch"),
         ("test_instance", "fixture:sample"),
         ("block_transformer", "minecraft:axe"),
+        ("worldgen/block_state_provider", "fixture:gold"),
+        ("damage_type", "fixture:acid"),
         ("decorated_pot_pattern", "minecraft:angler"),
         ("sulfur_cube_archetype", "fixture:fire"),
     ] {
@@ -322,6 +373,8 @@ fn enabled_world_registries_bind_consumers_and_travel_in_configuration() {
         network.try_add(packet).unwrap();
     }
     network.add_tags(&sync.tags);
+    let acid = horizon_client::mobs::NamedDamage::received(&network, "fixture:acid").unwrap();
+    assert!(acid.has(horizon_client::mobs::NamedDamage::IS_FIRE));
     let received = Definitions::received(&network).unwrap();
     let light = &received.timelines["fixture:light"];
     assert_eq!(light.tracks.len(), 1, "server-only patrol rule is not sent");
@@ -372,7 +425,30 @@ fn enabled_world_registries_bind_consumers_and_travel_in_configuration() {
     guest.options.execution_role = execution_role::ExecutionRole::Client;
     let (client, _server) = horizon_protocol::connection::Pipe::pair();
     guest.connect_local(client, "RegistryGuest").unwrap();
-    guest.set_registries(Arc::new(network));
+    assert!(guest.health_resources.damage.id("fixture:acid").is_none());
+    guest.set_registries(Arc::new(network)).unwrap();
+    assert_eq!(
+        sulfur_cube::archetype_of("minecraft:diamond")
+            .unwrap()
+            .contact_damage,
+        Some(4.0)
+    );
+    assert!(guest.health_resources.damage.id("fixture:acid").is_none());
+    assert_eq!(
+        guest
+            .transformers()
+            .apply(
+                guest.items(),
+                guest.pack.assets.registry,
+                "minecraft:axe",
+                "up",
+                &Block
+            )
+            .unwrap()
+            .2
+            .name,
+        "minecraft:gold_block"
+    );
     let spawn = horizon_protocol::packets::play::SpawnInfo {
         dimension_type,
         dimension: "minecraft:overworld".into(),

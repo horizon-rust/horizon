@@ -1064,10 +1064,7 @@ fn a_demo_server_opens_the_intro_and_adds_its_help_lines() {
 #[ignore = "daily"]
 fn a_rejected_open_screen_retires_the_previous_menu_but_a_rejected_mount_does_not() {
     use super::super::{Screen, native_entity_refs::tests::with_game};
-    use horizon_client::{
-        items::ItemStack,
-        mobs::Mob,
-    };
+    use horizon_client::{items::ItemStack, mobs::Mob};
     use horizon_core::{geometry::Vec3, nbt::Tag};
     use horizon_protocol::packets::play::{self, Clientbound as C, MountScreenOpen, OpenScreen};
 
@@ -1232,7 +1229,11 @@ fn a_remote_mount_screen_with_zero_negative_or_absurd_columns_opens_safely() {
                 entity: 40,
             }))
             .unwrap();
-            assert_eq!(game.mount_menu_columns(), Some(expected), "columns {columns}");
+            assert_eq!(
+                game.mount_menu_columns(),
+                Some(expected),
+                "columns {columns}"
+            );
             // A donkey's saddle is the one extra slot past the player's 36.
             assert_eq!(game.mount_slot_count(), Some(37 + expected * 3));
             if expected == 0 {
@@ -1240,9 +1241,7 @@ fn a_remote_mount_screen_with_zero_negative_or_absurd_columns_opens_safely() {
                 assert!(!game.mount_slots().unwrap().contains(&CHEST));
             } else {
                 assert_eq!(game.mount_slot_position(CHEST), Some((80.0, 18.0)));
-                assert!(game
-                    .mount_slot_position(CHEST + expected * 3 - 1)
-                    .is_some());
+                assert!(game.mount_slot_position(CHEST + expected * 3 - 1).is_some());
                 assert_eq!(game.mount_slot_position(CHEST + expected * 3), None);
             }
             // Reads and writes past the chest storage fall to the scratch
@@ -2459,6 +2458,50 @@ fn a_server_container_close_takes_down_any_screen() {
     });
 }
 
+#[test]
+#[ignore = "daily"]
+fn broken_registry_configuration_stops_join_and_reconfiguration() {
+    use super::{Dynamic, Event, Received};
+    use std::{sync::Arc, time::Instant};
+    super::super::native_entity_refs::tests::with_client_game(|game| {
+        let mut broken = Dynamic::default();
+        broken.registries.insert(
+            "minecraft:timeline".into(),
+            vec![(
+                "example:day".into(),
+                Some(horizon_client::scoreboard::json_to_tag(
+                    &serde_json::json!({"clock":"example:absent"}),
+                )),
+            )],
+        );
+        let broken = Arc::new(broken);
+        for event in [
+            Event::Joined {
+                registries: broken.clone(),
+                uuid: 1,
+                name: "Player".into(),
+            },
+            Event::Reconfigured(2, broken.clone()),
+        ] {
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "BrokenRegistries").unwrap();
+            let previous = game.remote.as_ref().unwrap().registries.clone();
+            let why = game.set_registries(broken.clone()).unwrap_err();
+            assert!(why.to_string().contains("example:absent"), "{why}");
+            let remote = game.remote.as_mut().unwrap();
+            assert!(Arc::ptr_eq(&previous, &remote.registries));
+            remote
+                .backlog
+                .push_back((Received::Event(event, None), Instant::now()));
+            game.poll_remote_events().unwrap();
+            assert!(
+                game.remote.is_none(),
+                "a refused registry must end the session"
+            );
+        }
+    });
+}
+
 /// A client names the level it shows by the server's key, even where `Dim` has
 /// no name for it.
 #[test]
@@ -2491,7 +2534,7 @@ fn client_handles_reach_a_custom_level() {
                 Some(horizon_client::scoreboard::json_to_tag(&json)),
             )],
         );
-        game.set_registries(Arc::new(registries));
+        game.set_registries(Arc::new(registries)).unwrap();
         let spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "test:pocket".into(),
@@ -2527,7 +2570,7 @@ fn client_handles_reach_a_custom_level() {
             .get_mut("minecraft:dimension_type")
             .unwrap()[0]
             .0 = "test:renamed".into();
-        game.set_registries(Arc::new(renamed));
+        game.set_registries(Arc::new(renamed)).unwrap();
         game.enter_remote_dimension(&spawn, false, Reason::Other);
         assert_eq!(game.dimension_type().id, "test:renamed");
         // Reject invalid server numbers and enums without failing the join.
@@ -2551,7 +2594,7 @@ fn client_handles_reach_a_custom_level() {
                     Some(horizon_client::scoreboard::json_to_tag(&invalid)),
                 )],
             );
-            game.set_registries(Arc::new(registries));
+            game.set_registries(Arc::new(registries)).unwrap();
             game.enter_remote_dimension(&spawn, false, Reason::Other);
             assert_eq!(game.dimension_type().coordinate_scale, 8.0, "{field}");
             assert!(game.dimension_type().fast_lava);
@@ -2579,7 +2622,7 @@ fn client_handles_reach_a_custom_level() {
                     Some(horizon_client::scoreboard::json_to_tag(&boundary)),
                 )],
             );
-            game.set_registries(Arc::new(registries));
+            game.set_registries(Arc::new(registries)).unwrap();
             game.enter_remote_dimension(&spawn, false, Reason::Other);
             assert_eq!(
                 game.dimension_type().coordinate_scale,
@@ -2602,7 +2645,7 @@ fn client_handles_reach_a_custom_level() {
                     Some(horizon_client::scoreboard::json_to_tag(&legal)),
                 )],
             );
-            game.set_registries(Arc::new(registries));
+            game.set_registries(Arc::new(registries)).unwrap();
             game.enter_remote_dimension(&spawn, false, Reason::Other);
             assert_eq!(game.dimension_type().coordinate_scale, 4.0);
             assert_eq!(game.dimension_type().ambient_light, ambient);
@@ -2795,7 +2838,8 @@ fn client_handle_reads_answer_from_the_clients_copy() {
                 vec![("minecraft:overworld".into(), None)],
             );
             Arc::new(registries)
-        });
+        })
+        .unwrap();
         game.handle_packet(C::SetTime(play::SetTime {
             game_time: 100,
             clocks: vec![play::ClockState {
@@ -2889,7 +2933,7 @@ fn client_day_time_reads_overworld_clock_across_packets_and_levels() {
             .registries
             .insert("minecraft:dimension_type".into(), dimensions);
         let registries = Arc::new(registries);
-        game.set_registries(registries.clone());
+        game.set_registries(registries.clone()).unwrap();
         let mut spawn = play::SpawnInfo {
             dimension_type: 1,
             dimension: "minecraft:the_end".into(),
@@ -3078,7 +3122,7 @@ fn client_day_time_reads_overworld_clock_across_packets_and_levels() {
         let (client, _server) = Pipe::pair();
         game.connect_local(client, "ClockReadTest").unwrap();
         assert_eq!(fresh.day_time(game), None);
-        game.set_registries(registries);
+        game.set_registries(registries).unwrap();
         game.handle_packet(login(spawn)).unwrap();
         let reconnected = game.level("minecraft:the_nether").unwrap();
         assert_eq!(fresh.day_time(game), None);
@@ -4064,7 +4108,13 @@ fn tracking_emitters_follow_the_packet_target() {
     ];
     let target = 40;
     let start = [5.0, 64.0, 7.0];
-    game.spawn_entity(target, u128::from(target as u32), "minecraft:player", start, [0.0; 3]);
+    game.spawn_entity(
+        target,
+        u128::from(target as u32),
+        "minecraft:player",
+        start,
+        [0.0; 3],
+    );
     game.particles.requested = Some(Vec::new());
     for action in [1, 2] {
         game.handle_packet(C::Animate(play::Animate { id: target, action }))
@@ -4114,7 +4164,13 @@ fn tracking_emitters_follow_the_packet_target() {
         ids: vec![target],
     }))
     .unwrap();
-    game.spawn_entity(target, u128::from(target as u32), "minecraft:player", [28.0, 67.0, 1.0], [0.0; 3]);
+    game.spawn_entity(
+        target,
+        u128::from(target as u32),
+        "minecraft:player",
+        [28.0, 67.0, 1.0],
+        [0.0; 3],
+    );
     game.tick_particles();
     for ty in types {
         check(&game, ty, last, 1.5);

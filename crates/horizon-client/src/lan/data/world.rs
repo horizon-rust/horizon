@@ -204,21 +204,34 @@ impl Definitions {
                 .collect::<Vec<_>>();
             files.insert(kind, entries);
         }
-        let mut timeline_tags = HashMap::new();
-        for (name, ids) in dynamic.tags.get("minecraft:timeline").into_iter().flatten() {
-            timeline_tags.insert(
-                name.clone(),
-                ids.iter()
-                    .filter_map(|&i| dynamic.name("minecraft:timeline", i).map(str::to_owned))
-                    .collect(),
-            );
-        }
         let mut result = Self {
             files,
             timelines: HashMap::new(),
-            timeline_tags,
+            timeline_tags: HashMap::new(),
         };
         result.bind_clocks(true)?;
+        for (name, ids) in dynamic.tags.get("minecraft:timeline").into_iter().flatten() {
+            let mut members = Vec::with_capacity(ids.len());
+            for &i in ids {
+                let id = dynamic
+                    .name("minecraft:timeline", i)
+                    .ok_or_else(|| format!("timeline tag #{name}: unknown index {i}"))?;
+                if !result.timelines.contains_key(id) {
+                    return Err(format!("timeline tag #{name}: missing definition {id}"));
+                }
+                members.push(id.to_owned());
+            }
+            result.timeline_tags.insert(name.clone(), members);
+        }
+        if dynamic.registries.contains_key("minecraft:timeline") {
+            for index in 0..dynamic.len("minecraft:dimension_type") {
+                if let Some((name, json)) = dynamic.dimension_json(index as i32) {
+                    result
+                        .bind_dimension(&json)
+                        .map_err(|why| format!("dimension_type {name}: {why}"))?;
+                }
+            }
+        }
         Ok(result)
     }
 
@@ -309,6 +322,25 @@ impl Definitions {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_timeline_tag_needs_a_bound_entry_not_just_a_network_name() {
+        let mut dynamic = horizon_protocol::registry::Dynamic::default();
+        dynamic.registries.insert(
+            "minecraft:timeline".into(),
+            vec![("demo:lost".into(), None)],
+        );
+        dynamic
+            .tags
+            .entry("minecraft:timeline".into())
+            .or_default()
+            .insert("demo:day".into(), vec![0]);
+        let why = Definitions::received(&dynamic).err().unwrap();
+        assert!(
+            why.contains("#demo:day") && why.contains("demo:lost"),
+            "{why}"
+        );
+    }
 
     #[test]
     fn markers_must_be_unique_per_clock_not_per_pack() {

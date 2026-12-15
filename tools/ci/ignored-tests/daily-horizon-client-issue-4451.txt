@@ -2728,7 +2728,6 @@ horizon-client game::world_loading::unused_feature_preservation_tests::startup_l
 horizon-client game::world_loading::unused_feature_startup_tests::actual_world_prepare_rejects_unused_invalid_feature lib daily resources
 horizon-client game::world_test_def_tests::a_test_instance_from_an_enabled_world_pack_is_found_and_runs lib daily resources
 horizon-client game::world_test_def_tests::a_world_keeps_the_test_instances_it_opened_with lib daily resources
-horizon-client game::world_test_def_tests::enabled_world_registries_bind_consumers_and_travel_in_configuration lib daily resources
 horizon-client game::xp_orb_targeting::tests::a_mod_chooses_whom_each_orb_follows lib daily resources
 horizon-client game::xp_repair_ratio_tests::a_data_packs_mending_arrives_as_the_ratio lib daily resources
 horizon-client game::xp_repair_ratio_tests::bad_ratios_never_break_the_repair lib daily resources

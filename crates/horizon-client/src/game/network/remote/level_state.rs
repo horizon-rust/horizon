@@ -3,7 +3,7 @@
 use super::*;
 
 impl Game<'_> {
-    pub(super) fn set_registries_body(&mut self, registries: Arc<Dynamic>) {
+    pub(super) fn set_registries_body(&mut self, registries: Arc<Dynamic>) -> Result<()> {
         let entries: Vec<(&str, serde_json::Value)> = registries
             .registries
             .get("minecraft:enchantment")
@@ -16,17 +16,40 @@ impl Game<'_> {
                 ))
             })
             .collect();
-        let enchantments = match self
+        let enchantments = self
             .stations()
             .enchantments
             .with_entries(entries.iter().map(|(n, v)| (*n, v)))
-        {
-            Ok(table) => table.map(Arc::new),
-            Err(error) => {
-                log::warn!("Horizon: refused enchantment registry: {error}");
-                return;
-            }
-        };
+            .map_err(|why| format!("enchantment registry: {why}"))?
+            .map(Arc::new);
+        let items = self.server_items(&registries);
+        let files = horizon_client::lan::data::world::Definitions::received(&registries)?;
+        let has = |key: &str| registries.registries.contains_key(key);
+        let tests = has("minecraft:test_instance")
+            .then(|| crate::game::test_instances::Tests::bind(&files, &self.ui.rules))
+            .transpose()?;
+        let transformers = has("minecraft:block_transformer")
+            .then(|| {
+                horizon_client::block_transform::Transformers::from_entries(
+                    self.pack.assets.registry,
+                    files.entries("block_transformer"),
+                    files.entries("worldgen/block_state_provider"),
+                )
+            })
+            .transpose()?;
+        let sulfur = has("minecraft:sulfur_cube_archetype")
+            .then(|| {
+                horizon_client::mobs::sulfur_cube::Archetypes::bind(
+                    &files,
+                    items.as_deref().unwrap_or_else(|| self.items()),
+                    &self.res.motion().attributes,
+                    &|name| horizon_client::mobs::NamedDamage::received(&registries, name),
+                )
+            })
+            .transpose()?
+            .map(Arc::new);
+
+        // No table becomes visible until every registry above has bound.
         // The server's biomes the game lacks (a world data pack's) join the
         // game's table, from the data it sent: colours, meshing and the
         // chunk format all go through that table. The window's own server
@@ -53,56 +76,6 @@ impl Game<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        let items = self.server_items(&registries);
-        let bind = || -> horizon_client::Result<_> {
-            let files = horizon_client::lan::data::world::Definitions::received(&registries)?;
-            let tests = if registries
-                .registries
-                .contains_key("minecraft:test_instance")
-            {
-                Some(crate::game::test_instances::Tests::bind(
-                    &files,
-                    &self.ui.rules,
-                )?)
-            } else {
-                None
-            };
-            let transformers = if registries
-                .registries
-                .contains_key("minecraft:block_transformer")
-            {
-                Some(horizon_client::block_transform::Transformers::from_entries(
-                    self.pack.assets.registry,
-                    files.entries("block_transformer"),
-                    files.entries("worldgen/block_state_provider"),
-                )?)
-            } else {
-                None
-            };
-            let sulfur = if registries
-                .registries
-                .contains_key("minecraft:sulfur_cube_archetype")
-            {
-                Some(Arc::new(
-                    horizon_client::mobs::sulfur_cube::Archetypes::bind(
-                        &files,
-                        items.as_deref().unwrap_or_else(|| self.items()),
-                        &self.res.motion().attributes,
-                        &self.health_resources.damage,
-                    )?,
-                ))
-            } else {
-                None
-            };
-            Ok((files, transformers, sulfur, tests))
-        };
-        let (files, transformers, sulfur, tests) = match bind() {
-            Ok(result) => result,
-            Err(why) => {
-                log::warn!("Horizon: refused world registries: {why}");
-                return;
-            }
-        };
         self.set_server_items(items);
         if registries
             .registries
@@ -131,6 +104,7 @@ impl Game<'_> {
         }
         self.sync_enchantment_registries();
         self.invalidate_tagged_shader_ids();
+        Ok(())
     }
     /// Switch to a (possibly new) dimension: a fresh client level.
     pub(super) fn enter_remote_dimension_body(
