@@ -63,7 +63,15 @@ impl OverworldGenerator {
             .iter()
             .find(|d| d.id == dimension)
             .and_then(|d| d.sea_level);
-        Self::flat_of_type(data, seed, &flat, with_structures, &stem["type"], sea_level, dimension)
+        Self::flat_of_type(
+            data,
+            seed,
+            &flat,
+            with_structures,
+            &stem["type"],
+            sea_level,
+            dimension,
+        )
     }
     /// A flat level of dimension type `level_type` (a level stem's `type`, a name or inline),
     /// built over that type's build range. An explicit `sea_level` (for example from a mod's
