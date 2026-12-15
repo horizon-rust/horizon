@@ -1192,8 +1192,17 @@ pub(in crate::game) fn register_iterated_registries(
     let path = Builtin::find(root).ok_or("registries.json not found")?;
     let builtin = Builtin::load(&path)?;
     if let Some(ids) = builtin.get("minecraft:entity_type") {
-        mod_api::__private::resolve_entity_types(ids.names.iter().map(String::as_str))
-            .map_err(|errors| errors.join("\n"))?;
+        // The mods' general entity types follow the built-in ones, so they resolve to keys too.
+        let general = mod_api::__private::general_entity_type_declarations();
+        mod_api::__private::resolve_entity_types(
+            ids.names.iter().map(String::as_str).chain(
+                general
+                    .iter()
+                    .map(|declaration| declaration.id.as_str())
+                    .filter(|id| !ids.names.iter().any(|name| name == id)),
+            ),
+        )
+        .map_err(|errors| errors.join("\n"))?;
     }
     if let Some(ids) = builtin.get("minecraft:game_event") {
         mod_api::__private::resolve_game_events(ids.names.iter().map(String::as_str))

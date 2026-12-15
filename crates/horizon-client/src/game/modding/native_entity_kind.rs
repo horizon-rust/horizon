@@ -15,7 +15,13 @@ impl Game<'_> {
                 .find(|p| p.id == id)?
                 .entity_type(),
             Target::Stand(_) => "minecraft:armor_stand",
-            Target::General(_) => return None,
+            Target::General(id) => {
+                // A mod's general entity type is in the registry with the built-in ones (register_iterated_registries), so its
+                // kind() and its entity capabilities (ENTITY_ITEMS, ...) resolve as any entity type's do.
+                let row = self.resident_entities.general.rows.iter().find(|row| row.id == id)?;
+                let key = crate::game::general::general_type_catalog().key(row.type_slot);
+                return mod_api::__private::resolved_entity_type_key(key);
+            }
             Target::Frame(id) => {
                 if self
                     .item_frames
