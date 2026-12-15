@@ -867,7 +867,14 @@ impl ConnWriter {
                     IoSlice::new(&head[head_at..head_len]),
                     IoSlice::new(&contents[body_at..]),
                 ];
-                let n = self.stream.write_vectored(&bufs)?;
+                let n = match self.stream.write_vectored(&bufs) {
+                    Ok(n) => n,
+                    // As `write_all` does: an interrupted write wrote
+                    // nothing, so retry with the same offsets instead of
+                    // failing the send.
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                };
                 if n == 0 {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::WriteZero,
