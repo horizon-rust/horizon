@@ -1307,6 +1307,12 @@ impl PlacementContext for World<'_> {
         }
         self.set_block_entity(position, super::tree::beehive_occupants(ticks_in_hive))
     }
+    fn in_structure_piece(&mut self, position: [i32; 3]) -> Result<bool, PlacementQueryError> {
+        Ok(self
+            .starts
+            .iter()
+            .any(|s| s.pieces.iter().any(|p| p.bounding_box().is_inside(position))))
+    }
     /// SpawnerBlockEntity.setEntityId: the next spawn data and no potentials.
     fn configure_spawner(
         &mut self,

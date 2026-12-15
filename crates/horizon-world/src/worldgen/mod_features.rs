@@ -66,6 +66,15 @@ pub trait ModFeatureWorld {
     fn set_block_entity(&mut self, _position: [i32; 3], _nbt: horizon_core::nbt::Compound) -> bool {
         false
     }
+    /// Whether `position` lies in a piece of a structure the decorated chunk knows; `false`
+    /// where the world has no structure data.
+    fn in_structure_piece(&mut self, _position: [i32; 3]) -> bool {
+        false
+    }
+    /// Worldgen occupants (ticks in hive, one per bee) for the hive at `position`.
+    fn store_beehive_occupants(&mut self, _position: [i32; 3], _ticks_in_hive: &[i32]) -> bool {
+        false
+    }
 }
 
 /// The placed feature's random, in vanilla's draws.
@@ -279,6 +288,20 @@ impl<W: FeatureWorld + PlacementContext> ModFeatureWorld for Access<'_, W> {
         }
         let result = self.world.set_block_entity(position, nbt);
         self.query(result).is_some()
+    }
+    fn in_structure_piece(&mut self, position: [i32; 3]) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        let result = self.world.in_structure_piece(position);
+        self.optional(result).unwrap_or(false)
+    }
+    fn store_beehive_occupants(&mut self, position: [i32; 3], ticks_in_hive: &[i32]) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        let result = self.world.store_beehive_occupants(position, ticks_in_hive);
+        self.optional(result).is_some()
     }
 }
 

@@ -136,6 +136,20 @@ pub trait FeatureContext {
     fn schedule_fluid_tick(&mut self, _pos: [i32; 3], _fluid: &str, _delay: i32) -> bool {
         false
     }
+    /// Whether `pos` lies inside the bounding box of a piece of a structure the decorated chunk
+    /// knows (the structure starts it holds or references), as a mod feature asks to keep out of
+    /// villages and the like. Answers `false` when this world has no structures to ask (a feature
+    /// placed in the live world).
+    fn in_structure_piece(&mut self, _pos: [i32; 3]) -> bool {
+        false
+    }
+    /// Store worldgen occupants in the bee nest or beehive at `pos`: one bee per entry, with that
+    /// many ticks in the hive (`BeehiveBlockEntity.storeBee`, as the vanilla beehive decorator
+    /// does). Answers whether the occupants were stored; `false` where this world keeps no block
+    /// entities or the block is no hive.
+    fn store_beehive_occupants(&mut self, _pos: [i32; 3], _ticks_in_hive: &[i32]) -> bool {
+        false
+    }
 }
 
 /// A registered feature type.

@@ -125,6 +125,12 @@ pub trait PlacementContext {
     ) -> Result<(), PlacementQueryError> {
         Ok(())
     }
+    /// Whether `position` lies inside a piece of a structure start the decorated chunk knows
+    /// (the bounding boxes of the pieces of its starts and references), the check mods make
+    /// before they place into a structure. Worlds with no structure data answer `false`.
+    fn in_structure_piece(&mut self, _position: [i32; 3]) -> Result<bool, PlacementQueryError> {
+        Ok(false)
+    }
     /// Test the already-read state's collision shape in an empty entity context.
     fn state_collision_empty(
         &mut self,

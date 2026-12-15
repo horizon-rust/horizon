@@ -195,6 +195,12 @@ impl FeatureContext for Placing<'_> {
     fn schedule_fluid_tick(&mut self, pos: [i32; 3], fluid: &str, delay: i32) -> bool {
         self.world.schedule_fluid_tick(pos, fluid, delay)
     }
+    fn in_structure_piece(&mut self, pos: [i32; 3]) -> bool {
+        self.world.in_structure_piece(pos)
+    }
+    fn store_beehive_occupants(&mut self, pos: [i32; 3], ticks_in_hive: &[i32]) -> bool {
+        self.world.store_beehive_occupants(pos, ticks_in_hive)
+    }
 }
 
 fn installed_feature_types() -> ModFeatureTypes {
