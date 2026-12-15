@@ -31,6 +31,8 @@ pub const API: &str = "0.2";
 /// Namespaces no mod may claim: vanilla's, the convention tags' (mods add
 /// to those, docs/modding/src/how-to/content-mods.md) and the game's own.
 const RESERVED_NAMESPACES: [&str; 3] = ["minecraft", "c", "horizon"];
+/// Kinds of data a mod may replace under data/minecraft/ (manifest vanilla_data).
+pub const VANILLA_DATA_KINDS: [&str; 6] = ["loot_table", "advancement", "recipe", "function", "predicate", "item_modifier"];
 /// A mod's saved settings, shared by native mods and modpack overrides.
 pub const STORAGE_DIR: &str = ".horizon-mod-data";
 /// wasm32's whole address space in MiB (4 GiB): the most a mod may declare in `wasm_memory_mib`,
@@ -84,6 +86,12 @@ pub struct Manifest {
     /// that are on may share one (`content::clash`).
     #[serde(default)]
     pub namespaces: Vec<String>,
+    /// Kinds of data a mod may ship under `data/minecraft/` (replacing vanilla's file of the same path, as a
+    /// data pack does): `loot_table`, `advancement`, `recipe`, `function`, `predicate`, `item_modifier`.
+    /// A datapack port (Incendium: ghast and wither drops, functions) needs it; the game's own files are
+    /// replaced only for the kinds a mod lists, and a world's data packs still sit above the mod.
+    #[serde(default)]
+    pub vanilla_data: Vec<String>,
     /// Other native mods whose hooks must be available before this one.
     #[serde(default)]
     pub dependencies: std::collections::BTreeMap<String, Dependency>,
@@ -694,6 +702,13 @@ impl Manifest {
             {
                 return Err(format!(
                     "{MANIFEST}: ported_from url is an http(s) link of at most 2048 characters"
+                ));
+            }
+        }
+        for kind in &m.vanilla_data {
+            if !VANILLA_DATA_KINDS.contains(&kind.as_str()) {
+                return Err(format!(
+                    "{MANIFEST}: vanilla_data {kind:?} is not one of {VANILLA_DATA_KINDS:?}"
                 ));
             }
         }

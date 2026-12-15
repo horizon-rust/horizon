@@ -26,6 +26,7 @@ impl PackStack {
         let packs = self
             .builtin
             .iter()
+            .chain(std::iter::once(&self.content))
             .chain(self.enabled_packs())
             .collect::<Vec<_>>();
         match registry_graph::check(&packs) {

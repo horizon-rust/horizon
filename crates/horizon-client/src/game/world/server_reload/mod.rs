@@ -29,7 +29,7 @@ fn functions_store(
     stack: &PackStack,
     conditions: &horizon_world::conditions::LoadConditions,
 ) -> DataStore {
-    let packs: Vec<_> = stack.builtin.iter().chain(stack.enabled_packs()).collect();
+    let packs: Vec<_> = stack.builtin.iter().chain(std::iter::once(&stack.content)).chain(stack.enabled_packs()).collect();
     let store = DataStore::load_with_conditions(&packs, conditions);
     for (id, e) in &store.errors {
         log::warn!("Horizon: failed to load function {id}: {e}");
@@ -43,7 +43,7 @@ impl PackStack {
         listener: &Identifier,
         converter: &FileToIdConverter,
     ) -> ServerReloadContext {
-        let packs: Vec<_> = self.builtin.iter().chain(self.enabled_packs()).collect();
+        let packs: Vec<_> = self.builtin.iter().chain(std::iter::once(&self.content)).chain(self.enabled_packs()).collect();
         ServerReloadContext::new(reload_files("data", &packs, listener, converter))
     }
 }

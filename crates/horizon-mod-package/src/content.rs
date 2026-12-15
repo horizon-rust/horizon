@@ -105,8 +105,16 @@ pub(crate) fn check_namespace(name: &str, manifest: &Manifest) -> Result<(), Str
                         .bytes()
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             });
+    // `vanilla_data` in the manifest: the kinds a mod may replace under `data/minecraft/`.
+    let vanilla_data = top == "data"
+        && namespace == "minecraft"
+        && manifest
+            .vanilla_data
+            .iter()
+            .any(|kind| rest.strip_prefix(kind.as_str()).is_some_and(|r| r.starts_with('/')));
     let allowed =
         owned
+        || vanilla_data
         || (top == "data" && shared && rest.starts_with("tags/"))
         || atlas
         || item_definition
