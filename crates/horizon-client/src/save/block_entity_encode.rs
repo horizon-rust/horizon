@@ -118,10 +118,7 @@ pub fn encode(p: (i32, i32, i32), e: &crate::containers::BlockEntity, block: &st
         BlockEntity::Campfire(c) => {
             map.insert("Items".into(), encode_items(&c.items));
             map.insert("CookingTimes".into(), Tag::IntArray(c.progress.to_vec()));
-            map.insert(
-                "CookingTotalTimes".into(),
-                Tag::IntArray(c.total.to_vec()),
-            );
+            map.insert("CookingTotalTimes".into(), Tag::IntArray(c.total.to_vec()));
         }
         BlockEntity::Crafter(c) => {
             map.insert("Items".into(), encode_items(&c.items));
@@ -142,10 +139,7 @@ pub fn encode(p: (i32, i32, i32), e: &crate::containers::BlockEntity, block: &st
         }
         BlockEntity::Banner(b) => {
             if !b.layers.is_empty() {
-                map.insert(
-                    "patterns".into(),
-                    crate::banner::layers_to_nbt(&b.layers),
-                );
+                map.insert("patterns".into(), crate::banner::layers_to_nbt(&b.layers));
             }
             if let Some(name) = &b.name {
                 map.insert("CustomName".into(), name.clone());
