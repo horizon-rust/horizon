@@ -969,8 +969,8 @@ impl Mob {
         if self.spares_players(w) {
             return false;
         }
-        // TargetingConditions.isCombat: never an ally.
-        if p.creative || p.allies.contains(&self.id) {
+        // TargetingConditions.isCombat: never an ally or a hidden player.
+        if p.creative || p.hidden || p.allies.contains(&self.id) {
             return false;
         }
         self.player_in_range(w, range, check_sight, true)
@@ -995,7 +995,7 @@ impl Mob {
         if self.spares_players(w) {
             return false;
         }
-        if p.creative || p.allies.contains(&self.id) {
+        if p.creative || p.hidden || p.allies.contains(&self.id) {
             return false;
         }
         self.player_in_range(w, range, check_sight, false)
@@ -1028,7 +1028,7 @@ impl Mob {
         let Some(p) = w.selected_player() else {
             return false;
         };
-        if !p.alive || p.spectator {
+        if !p.alive || p.spectator || p.hidden {
             return false;
         }
         // LivingEntity.getVisibilityPercent
@@ -1462,7 +1462,13 @@ impl Goal for MeleeAttack {
         ];
         m.ai.home
             .is_none_or(|(center, radius)| within_home(center, radius, target_block))
-            && !(t.is_player && (t.creative || cx.w.selected_player().is_some_and(|p| p.spectator)))
+            && !(t.is_player
+                && (t.creative
+                    || !t.can_be_seen_as_enemy
+                    || cx
+                        .w
+                        .selected_player()
+                        .is_some_and(|p| p.spectator || p.hidden)))
     }
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
         let path = m.ai.pending_path.take();
@@ -1475,7 +1481,7 @@ impl Goal for MeleeAttack {
     fn stop(&mut self, m: &mut Mob, cx: &mut Cx) {
         if let Some(t) = m.target_info(cx.w)
             && t.is_player
-            && t.creative
+            && (t.creative || !t.can_be_seen_as_enemy)
         {
             m.set_ai_target(cx.w, None);
         }

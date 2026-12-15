@@ -191,7 +191,10 @@ impl Goal for CopyOwnerTarget {
 /// leaves out the dead and spectators.
 fn copyable(w: &crate::mobs::MobWorld, t: Who) -> bool {
     match t {
-        Who::Player => w.player.as_ref().is_some_and(|p| p.alive && !p.spectator),
+        Who::Player => w
+            .player
+            .as_ref()
+            .is_some_and(|p| p.alive && !p.spectator && !p.hidden),
         Who::Mob(id) => w.seen(id).is_some_and(|s| s.alive),
     }
 }

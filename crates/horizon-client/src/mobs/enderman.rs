@@ -53,7 +53,7 @@ pub fn stared_at(m: &Mob, w: &MobWorld) -> bool {
     let Some(p) = w.selected_player() else {
         return false;
     };
-    if !p.alive || super::ai::wears_gaze_disguise(p.head.as_deref(), w) {
+    if !p.alive || p.hidden || super::ai::wears_gaze_disguise(p.head.as_deref(), w) {
         return false;
     }
     let look = p.look;
@@ -419,6 +419,7 @@ impl Goal for LookForPlayer {
         self.pending = p.alive
             && !p.creative
             && !p.spectator
+            && !p.hidden
             && m.distance_sqr(p.position) <= m.attrs.follow_range.powi(2)
             && anger_inducing(m, cx.w)
             // startAggroTargetConditions is forCombat(): in sight (a stare is).
@@ -449,7 +450,7 @@ impl Goal for LookForPlayer {
         }
         // continueAggroTargetConditions: forCombat().ignoreLineOfSight(),
         // which has no range: the target is kept however far it goes.
-        p.alive && !p.creative && !p.spectator && m.ai.target == Some(Who::Player)
+        p.alive && !p.creative && !p.spectator && !p.hidden && m.ai.target == Some(Who::Player)
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
         let Some(p) = cx.w.selected_player().cloned() else {

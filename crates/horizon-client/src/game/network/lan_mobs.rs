@@ -91,7 +91,7 @@ fn choose(
     guests: &GuestViews,
     bound: Option<u32>,
 ) -> Option<u32> {
-    let targetable = |v: &PlayerView| v.alive && !v.creative && !v.spectator;
+    let targetable = |v: &PlayerView| v.alive && !v.creative && !v.spectator && !v.hidden;
     if aimed {
         match bound {
             Some(conn) if guests.iter().any(|(c, _)| *c == conn) => return Some(conn),
@@ -116,7 +116,7 @@ fn choose(
         best
     };
     nearest(&targetable)
-        .or_else(|| nearest(&|v: &PlayerView| v.alive && !v.spectator))
+        .or_else(|| nearest(&|v: &PlayerView| v.alive && !v.spectator && !v.hidden))
         .and_then(|(conn, _)| conn)
 }
 
@@ -167,12 +167,13 @@ pub(super) fn acts_on_player(e: &MobEvent) -> bool {
 /// them. Their last attacker and last victim stay: a tamed wolf defends and
 /// helps whoever owns it (`OwnerHurtByTargetGoal`, `OwnerHurtTargetGoal`), and
 /// the window's own player is a guest of its server thread.
-fn guest_view(mut v: PlayerView, uuid: u128, moved: [f64; 3]) -> PlayerView {
+fn guest_view(mut v: PlayerView, uuid: u128, moved: [f64; 3], hidden: bool) -> PlayerView {
     v.hero = false;
     v.velocity = Vec3::new(moved[0], moved[1], moved[2]);
     v.uuid = horizon_client::lan::playerdata::uuid_ints(uuid);
     v.allies = Default::default();
     v.remote = true;
+    v.hidden = hidden;
     v
 }
 
@@ -183,14 +184,15 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return Vec::new();
         };
-        let conns: Vec<(u32, u128, [f64; 3])> = host
+        let conns: Vec<(u32, u128, [f64; 3], bool)> = host
             .hub
             .guests
             .iter()
             .filter(|g| host.hub.here(g) && g.loaded && !g.dead && !g.is_fake())
             .map(|g| {
                 let moved = [0, 1, 2].map(|k| g.position[k] - g.previous_position[k]);
-                (g.conn, g.uuid, moved)
+                let hidden = host.hub.hidden.contains_key(&g.uuid);
+                (g.conn, g.uuid, moved, hidden)
             })
             .collect();
         // The host's identity, for the views below: while a guest is swapped
@@ -206,13 +208,13 @@ impl Game<'_> {
             None
         };
         let mut views = Vec::new();
-        for (conn, uuid, moved) in conns {
+        for (conn, uuid, moved, hidden) in conns {
             let previous_host = self.guest_view_host;
             self.guest_view_host = host_identity;
             let view = self.guest_player_view(conn, Self::player_view);
             self.guest_view_host = previous_host;
             if let Some(Some(v)) = view {
-                let mut v = guest_view(v, uuid, moved);
+                let mut v = guest_view(v, uuid, moved, hidden);
                 // The light guest view reads the acting player's team; name
                 // the guest's own, as `player_may_harm` asks it, so a pet's
                 // `canHarmPlayer` sees the guest owner's team.
@@ -773,7 +775,7 @@ mod tests {
         let mut v = view(0.0, false);
         v.hurt_by = Some((horizon_client::mobs::HurtWho::Mob(7), 90));
         v.last_hurt = Some((horizon_client::mobs::HurtWho::Mob(8), 95));
-        let seen = guest_view(v, 5, [1.0, 0.0, 0.0]);
+        let seen = guest_view(v, 5, [1.0, 0.0, 0.0], false);
         assert_eq!(
             seen.hurt_by,
             Some((horizon_client::mobs::HurtWho::Mob(7), 90))
@@ -807,6 +809,7 @@ mod tests {
             armor_cover: 0.0,
             invisible: false,
             spectator: false,
+            hidden: false,
             on_climbable: false,
             gold_armor: false,
             hurt_by: None,
@@ -901,6 +904,37 @@ mod tests {
         assert_eq!(
             choose(MOB, true, true, Some(&view(2.0, false)), &guests, Some(9)),
             None
+        );
+    }
+
+    #[test]
+    fn hidden_guests_are_skipped_by_mob_player_selection() {
+        let mut hidden_near = view(2.0, false);
+        hidden_near.hidden = true;
+        let visible_far = view(12.0, false);
+        let creative_far = view(12.0, true);
+
+        // Hidden survival guest closer than visible survival guest -> picks visible guest.
+        let guests = vec![(7, hidden_near.clone()), (8, visible_far)];
+        assert_eq!(choose(MOB, false, false, None, &guests, None), Some(8));
+
+        // Hidden survival guest closer than visible creative guest -> fallback picks creative, not hidden.
+        let guests = vec![(7, hidden_near.clone()), (8, creative_far)];
+        assert_eq!(choose(MOB, false, false, None, &guests, None), Some(8));
+
+        // Only hidden guest present on a server -> mob sees nobody.
+        let guests = vec![(7, hidden_near.clone())];
+        assert_eq!(choose(MOB, false, false, None, &guests, None), None);
+
+        // Recently hurt by a guest who then vanished -> mob stops sticking to them and looks again.
+        let host = view(10.0, false);
+        assert_eq!(choose(MOB, true, false, Some(&host), &guests, Some(7)), None);
+
+        // Actively aimed at a guest who then vanished -> keeps bound for the drop tick so the
+        // mob's own target validation clears `Who::Player` instead of handing it to a bystander.
+        assert_eq!(
+            choose(MOB, true, true, Some(&host), &guests, Some(7)),
+            Some(7)
         );
     }
 

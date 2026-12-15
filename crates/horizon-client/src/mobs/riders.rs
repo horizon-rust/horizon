@@ -718,7 +718,7 @@ pub fn drive(m: &mut Mob, w: &MobWorld) {
     let Some((seen, t)) = rider.and_then(|r| {
         r.target
             .and_then(|target| w.target_info(target))
-            .filter(|t| t.alive && !(t.is_player && t.creative))
+            .filter(|t| t.alive && !(t.is_player && (t.creative || !t.can_be_seen_as_enemy)))
             .map(|t| (r, t))
     }) else {
         return;
