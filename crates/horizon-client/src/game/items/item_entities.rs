@@ -112,6 +112,7 @@ impl Game<'_> {
     }
 
     pub(super) fn tick_items(&mut self) -> FxHashMap<u32, Option<Vec3>> {
+        self.native_item_sizes();
         let mut round = self.item_update_round();
         let original_moves = self.tick_dropped_items(&mut round);
         horizon_threads::work::clear_work();
@@ -812,6 +813,7 @@ impl Game<'_> {
             air: 300,
             following: None,
             fire_ticks: 0,
+            size_answer: None,
         });
         // ServerLevel.addFreshEntity.
         self.native_joins_flush(false, 0);
@@ -1112,6 +1114,26 @@ impl Game<'_> {
         };
         self.player_drop(thrown);
         false
+    }
+
+    /// `Player#dropItem` for a mod's call: the selected stack thrown as the drop key throws it,
+    /// through `drop_held`'s checks. True when a stack was thrown; false for a spectator, no
+    /// eye position, a stack a part or listener kept, and an empty hand.
+    pub(in crate::game) fn drop_selected_stack(&mut self, all: bool) -> bool {
+        if self.spectator() || self.eye_position().is_none() {
+            return false;
+        }
+        if self.native_dropped_by_player_event(all) {
+            return false;
+        }
+        let Some(thrown) = horizon_client::items::take_held_drop(
+            &mut self.inventory[self.selected],
+            all,
+            false,
+        ) else {
+            return false;
+        };
+        self.player_drop(thrown).is_some()
     }
 
     /// A guest's drop key. A drop the held item's Part refused sends the

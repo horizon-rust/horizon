@@ -1252,6 +1252,7 @@ pub(super) fn preflight(options: &mut Options) -> Result<bool> {
     let started = Instant::now();
     let settings = PathBuf::from("server.properties");
     let props = ServerProperties::from_file(&settings, &mut SystemEntropy::default())?;
+    horizon_world::region::set_sync_chunk_writes(props.sync_chunk_writes);
     for w in &props.warnings {
         log("WARN", w);
     }
@@ -3497,6 +3498,9 @@ impl Game<'_> {
                 "WARN",
                 &format!("Can't ban {name} ({reason}): no ban list; kicked"),
             );
+            let check = reason
+                .strip_prefix("Horizon anticheat: ")
+                .and_then(horizon_anticheat::Check::from_name);
             let conns: Vec<u32> = hub
                 .guests
                 .iter()
@@ -3504,7 +3508,7 @@ impl Game<'_> {
                 .map(|g| g.conn)
                 .collect();
             for conn in conns {
-                hub.anticheat_kick(conn);
+                hub.anticheat_kick(conn, check);
             }
             return;
         };
