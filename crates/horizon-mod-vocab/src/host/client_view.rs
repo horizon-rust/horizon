@@ -219,6 +219,13 @@ pub trait ClientViewClientHost {
     #[access(WorldOnly)]
     fn set_camera_entity(&mut self, entity: EntityRef) -> bool;
     /// Side: client.
+    /// Whether vanilla's crosshair attack indicator sees a living, alive entity in the current
+    /// main-hand attack reach. `Some(true)` is the target state; `None` means the crosshair is
+    /// not over an attackable living target, there is no client world, or no local player.
+    /// This is the same target check the HUD uses for the full attack indicator.
+    #[access(ClientSetup)]
+    fn crosshair_living(&self) -> Option<bool>;
+    /// Side: client.
     /// The ordinary block-or-entity pick (Minecraft.hitResult), using the
     /// game's targeting ray, reach and occlusion. None without a client world
     /// or on a miss. Entity hits carry this client level's epoch. Unlike

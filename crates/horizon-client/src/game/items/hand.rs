@@ -826,7 +826,12 @@ impl Game<'_> {
 
     /// `Minecraft.crosshairPickEntity` when it is a `LivingEntity`: whether
     /// it is alive (the nearest entity under the crosshair, before any block).
+    /// Outside a logged-in client world it is absent.
     pub(super) fn crosshair_living(&self) -> Option<bool> {
+        if !self.native_window() || self.title.is_some() {
+            return None;
+        }
+        self.player.as_ref()?;
         let nearest = |hits: &[Option<f64>]| hits.iter().flatten().copied().reduce(f64::min);
         let other = nearest(&[
             self.painting_hit().map(|h| h.1),
