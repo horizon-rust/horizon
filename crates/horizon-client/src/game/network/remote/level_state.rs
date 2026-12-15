@@ -112,11 +112,15 @@ impl Game<'_> {
         let (dimension, shape) = (format.dimension, format.shape);
         r.chunk_format = format.chunk_format;
         r.level_facts = format.facts;
-        let packed = self.pack.environment_of(&dimension.name);
+        let packed = self.pack.environment_of(&spawn.dimension);
         r.level_environment = format
             .environment
             .zip(format.type_data)
-            .map(|(base, data)| level_format::LevelEnvironment::new(base, data, packed));
+            .map(|(base, data)| {
+                level_format::LevelEnvironment::new(base, data, &spawn.dimension, packed)
+            });
+        // A same-level respawn may replace the type without changing the clock or rain.
+        self.sky_darken_memo.set(None);
         r.dimension = dimension;
         r.resolve_clocks();
         self.world.day_time = r.clock_time(r.default_clock);

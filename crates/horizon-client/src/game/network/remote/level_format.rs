@@ -35,18 +35,22 @@ impl LevelEnvironment {
     pub(super) fn new(
         base: Environment,
         type_data: serde_json::Value,
+        level: &str,
         packed: Option<&Environment>,
     ) -> Self {
-        let packed = packed.and_then(|env| Environment::with_type(env, &type_data));
-        Self {
+        let mut env = Self {
             base,
-            packed,
+            packed: None,
             type_data,
-        }
+        };
+        env.reload_packs(level, packed);
+        env
     }
 
-    pub(in crate::game) fn reload_packs(&mut self, packed: Option<&Environment>) {
-        self.packed = packed.and_then(|env| Environment::with_type(env, &self.type_data));
+    pub(in crate::game) fn reload_packs(&mut self, level: &str, packed: Option<&Environment>) {
+        self.packed = packed.and_then(|pack| {
+            Environment::with_level_type(&self.base, &self.type_data, Some(level), Some(pack))
+        });
     }
 
     pub(in crate::game) fn view(&self) -> &Environment {
@@ -179,9 +183,9 @@ fn level_format_from(
         });
         type_data = Some(json);
     }
-    let environment = base
-        .zip(type_data.as_ref())
-        .and_then(|(base, data)| Environment::with_type(base, data));
+    let environment = base.zip(type_data.as_ref()).and_then(|(base, data)| {
+        Environment::with_level_type(base, data, Some(&spawn.dimension), None)
+    });
     LevelFormat {
         dimension,
         shape,
@@ -325,7 +329,12 @@ mod tests {
                 .unwrap();
         let base = format.environment.unwrap();
         let sky = base.sample(&Sample::default());
-        let mut env = LevelEnvironment::new(base, format.type_data.unwrap(), Some(&packed));
+        let mut env = LevelEnvironment::new(
+            base,
+            format.type_data.unwrap(),
+            &spawn.dimension,
+            Some(&packed),
+        );
         assert_eq!(sky.cloud_height, 120.5);
         assert!(sky.cloud_color[3] > 0.0);
         // A post-process sees the synced base, not the local default, and uses the
@@ -336,7 +345,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(env.view().sample(&Sample::default()).cloud_height, 124.25);
-        env.reload_packs(None);
+        env.reload_packs(&spawn.dimension, None);
         assert_eq!(env.view().sample(&Sample::default()).cloud_height, 120.5);
 
         let nether_spawn = SpawnInfo {
@@ -351,8 +360,74 @@ mod tests {
             &nether_spawn,
             Some(&nether_base),
         );
-        let env =
-            LevelEnvironment::new(format.environment.unwrap(), format.type_data.unwrap(), None);
+        let env = LevelEnvironment::new(
+            format.environment.unwrap(),
+            format.type_data.unwrap(),
+            &nether_spawn.dimension,
+            None,
+        );
         assert_eq!(env.view().sample(&Sample::default()).cloud_color[3], 0.0);
+
+        // A Nether type on an Overworld level can opt in to weather. Use the level's
+        // post-process on entry and reload without inheriting the Overworld's clouds.
+        let data = serde_json::json!({
+            "has_skylight": true, "has_ceiling": false,
+            "attributes": {"minecraft:visual/cloud_height": 112.0,
+                           "minecraft:visual/fog_color": "#ffffff"}
+        });
+        let level = "minecraft:overworld";
+        let base = Environment::with_level_type(&nether_base, &data, Some(level), None).unwrap();
+        let mut env = LevelEnvironment::new(base, data, level, Some(&packed));
+        let wet = Sample {
+            rain: 1.0,
+            ..Default::default()
+        };
+        assert_ne!(env.base.sample(&wet).fog_color, [1.0; 3]);
+        let check = |env: &LevelEnvironment| {
+            let sky = env.view().sample(&wet);
+            assert_eq!(sky.cloud_height, 56.0);
+            assert_eq!(sky.cloud_color[3], 0.0);
+            assert_eq!(sky.fog_color, env.base.sample(&wet).fog_color);
+        };
+        check(&env);
+        env.reload_packs(level, Some(&packed));
+        check(&env);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn same_level_respawn_changes_sky_without_advancing_the_clock() {
+        use crate::game::viewed_worlds::tests::{client, spawn};
+        use horizon_protocol::{packets::play, registry::Dynamic};
+        use std::sync::Arc;
+
+        let mut resources = None;
+        let mut game = client(&mut resources);
+        let mut registries = Dynamic::default();
+        let types = [("test:day", 15), ("test:night", 0)].map(|(name, light)| {
+            let data = serde_json::json!({
+                "attributes": {"minecraft:gameplay/sky_light_level": light},
+                "timelines": []
+            });
+            (
+                name.into(),
+                Some(horizon_client::scoreboard::json_to_tag(&data)),
+            )
+        });
+        registries
+            .registries
+            .insert("minecraft:dimension_type".into(), types.into());
+        game.remote.as_mut().unwrap().registries = Arc::new(registries);
+        for (dimension_type, darken) in [(0, 0), (1, 15), (0, 0)] {
+            game.handle_packet(play::Clientbound::Respawn(play::Respawn {
+                spawn: play::SpawnInfo {
+                    dimension_type,
+                    ..spawn("minecraft:overworld")
+                },
+                keep: 3,
+            }))
+            .unwrap();
+            assert_eq!(game.sky_darken(), darken);
+        }
     }
 }

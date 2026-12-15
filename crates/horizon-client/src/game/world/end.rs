@@ -443,10 +443,9 @@ impl Game<'_> {
         {
             return own.view();
         }
-        let id = &self.dimension_type().id;
         self.pack
-            .environment_of(id)
-            .unwrap_or_else(|| self.res.environment_of(id))
+            .environment_of(self.dim.id())
+            .unwrap_or_else(|| self.dim_environment())
     }
 
     /// The environment attributes of the current dimension.

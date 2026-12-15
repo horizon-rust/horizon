@@ -546,7 +546,7 @@ impl Game<'_> {
         if let Some(remote) = &mut self.remote
             && let Some(env) = &mut remote.level_environment
         {
-            env.reload_packs(self.pack.environment_of(&remote.dimension.name));
+            env.reload_packs(&remote.level, self.pack.environment_of(&remote.level));
         }
         self.settings.packs_override_leaves = Some(self.pack.packs_override_leaves);
         let skip = self
