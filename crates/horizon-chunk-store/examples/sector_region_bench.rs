@@ -6,9 +6,14 @@
 //! Run: `cargo run --release -p horizon-chunk-store --example sector_region_bench
 //! -- --json --small --scratch <dir>` (`--small` shrinks every dimension).
 //! The printed `sha256` covers the whole region file and `readback_digest`
-//! every record read back; both arms of a base/branch comparison must agree
-//! or the bench exits 3. Timings cover only `Region::write`, `Region::read`,
-//! `Region::load` and one file sync; record generation is untimed.
+//! every record read back. The bench itself exits 3 only when a record read
+//! back differs from the record generated for it; it does not compare runs —
+//! callers comparing a base/branch pair must check that both arms print the
+//! same digests. Timings cover only `Region::write`, `Region::read` and
+//! `Region::load`; record generation is untimed. The VFS runs with
+//! `SyncMode::None` by design (this bench measures CPU paths, not durability
+//! flushes), so `sync_noop_ns` — reported separately and excluded from
+//! `total_ns` — only measures one no-op sync dispatch, never a file sync.
 
 use horizon_chunk_store::{
     KIND_CHUNK, KIND_ENTITIES, KIND_POI, Key,
@@ -272,6 +277,27 @@ fn fail(message: &str) -> ! {
     std::process::exit(3);
 }
 
+fn arg_fail(message: &str) -> ! {
+    eprintln!("sector_region_bench: {message}");
+    eprintln!(
+        "usage: sector_region_bench [--json] [--small] [--chunks N] [--rounds N] \
+         [--loads N] [--batch N] [--scratch DIR]"
+    );
+    std::process::exit(2);
+}
+
+/// The value after the option at `*i`, advancing `*i` to it. Missing or
+/// non-numeric values are usage errors, never silently defaulted.
+fn numeric_arg(args: &[String], i: &mut usize, name: &str) -> usize {
+    *i += 1;
+    let Some(value) = args.get(*i) else {
+        arg_fail(&format!("{name} requires a numeric value"));
+    };
+    value
+        .parse()
+        .unwrap_or_else(|_| arg_fail(&format!("invalid value for {name}: {value:?}")))
+}
+
 fn run() -> io::Result<String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut small = false;
@@ -285,31 +311,25 @@ fn run() -> io::Result<String> {
         match args[i].as_str() {
             "--json" => {}
             "--small" => small = true,
-            "--chunks" => {
-                i += 1;
-                chunks = args.get(i).and_then(|s| s.parse().ok());
-            }
-            "--rounds" => {
-                i += 1;
-                rounds = args.get(i).and_then(|s| s.parse().ok());
-            }
-            "--loads" => {
-                i += 1;
-                loads = args.get(i).and_then(|s| s.parse().ok());
-            }
-            "--batch" => {
-                i += 1;
-                batch = args.get(i).and_then(|s| s.parse().ok());
-            }
+            "--chunks" => chunks = Some(numeric_arg(&args, &mut i, "--chunks")),
+            "--rounds" => rounds = Some(numeric_arg(&args, &mut i, "--rounds")),
+            "--loads" => loads = Some(numeric_arg(&args, &mut i, "--loads")),
+            "--batch" => batch = Some(numeric_arg(&args, &mut i, "--batch")),
             "--scratch" => {
                 i += 1;
-                scratch = args.get(i).map(PathBuf::from);
+                let Some(dir) = args.get(i) else {
+                    arg_fail("--scratch requires a directory value");
+                };
+                scratch = Some(PathBuf::from(dir));
             }
-            other => fail(&format!("unknown argument {other}")),
+            other => arg_fail(&format!("unknown argument {other}")),
         }
         i += 1;
     }
     let chunks = chunks.unwrap_or(if small { 64 } else { 512 }).min(1024);
+    if chunks == 0 {
+        arg_fail("--chunks must be at least 1");
+    }
     let rounds = rounds.unwrap_or(if small { 2 } else { 4 });
     let loads = loads.unwrap_or(if small { 3 } else { 10 });
     let batch_positions = batch.unwrap_or(if small { 16 } else { 32 }).max(1);
@@ -377,9 +397,11 @@ fn run() -> io::Result<String> {
         .collect();
     write_batch(&delete_batch)?;
 
+    // SyncMode::None: this dispatch returns immediately and measures no file
+    // sync. Reported as sync_noop_ns, excluded from total_ns (see header).
     let sync_started = Instant::now();
     region.file.sync()?;
-    let sync_elapsed = sync_started.elapsed();
+    let sync_noop_elapsed = sync_started.elapsed();
 
     // Read phase: timed reads, untimed verification.
     let mut read_elapsed = Duration::ZERO;
@@ -425,12 +447,12 @@ fn run() -> io::Result<String> {
     let file_bytes = fs::metadata(&path)?.len();
     let region_sha = sha256_hex(&fs::read(&path)?);
     let readback_sha = format!("{readback_digest:016x}");
-    let total = write_elapsed + read_elapsed + load_elapsed + sync_elapsed;
+    let total = write_elapsed + read_elapsed + load_elapsed;
     let per = |d: Duration| d.as_nanos() as f64 / chunks as f64;
     Ok(format!(
         "{{\"chunks\":{chunks},\"records\":{},\"rounds\":{rounds},\"bytes\":{live_bytes},\
          \"file_bytes\":{file_bytes},\"total_ns\":{},\"ns_per_chunk\":{:.1},\
-         \"write_ns\":{},\"read_ns\":{},\"load_ns\":{},\"sync_ns\":{},\
+         \"write_ns\":{},\"read_ns\":{},\"load_ns\":{},\"sync_noop_ns\":{},\
          \"write_ns_per_chunk\":{:.1},\"read_ns_per_chunk\":{:.1},\
          \"load_ns_per_chunk\":{:.1},\"sha256\":\"{region_sha}\",\
          \"readback_digest\":\"{readback_sha}\"}}",
@@ -440,7 +462,7 @@ fn run() -> io::Result<String> {
         write_elapsed.as_nanos(),
         read_elapsed.as_nanos(),
         load_elapsed.as_nanos(),
-        sync_elapsed.as_nanos(),
+        sync_noop_elapsed.as_nanos(),
         per(write_elapsed),
         per(read_elapsed),
         per(load_elapsed),
