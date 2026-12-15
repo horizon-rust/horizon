@@ -163,14 +163,19 @@ impl Game<'_> {
     /// its bed. Other mobs never sleep. None for an armor stand or the
     /// dragon.
     pub(super) fn living_is_sleeping(&self, living: LivingRef) -> Option<bool> {
-        match self.native_living_read_target(living)? {
+        match self.native_living_view_target(living)? {
             Target::Player => Some(self.sleeping.is_some()),
             Target::Guest(conn) => Some(self.command_guest(conn)?.sleeping),
+            // A remote player on a client sleeps in the pose the server synced.
             Target::Mob(id) => Some(
                 self.mobs
                     .iter()
                     .find(|m| m.id == id && !m.removed)
-                    .map(villager::sleeping)
+                    .map(|m| {
+                        villager::sleeping(m)
+                            || (&*m.kind.id == "minecraft:player"
+                                && m.pose() == mod_api::Pose::Sleeping)
+                    })
                     .unwrap_or(false),
             ),
             _ => None,
@@ -325,7 +330,7 @@ impl Game<'_> {
     /// jump controller in the game's own AI, so both read false. None for
     /// an armor stand or the dragon.
     pub(super) fn living_is_jumping(&self, living: LivingRef) -> Option<bool> {
-        match self.native_living_read_target(living)? {
+        match self.native_living_view_target(living)? {
             Target::Player => Some(self.player.as_ref()?.jumping),
             Target::Guest(_) => Some(false),
             Target::Mob(_) => Some(false),
@@ -355,7 +360,7 @@ impl Game<'_> {
     /// ignores blocks tagged to glide through, such as vines. None for an
     /// armor stand or the dragon.
     pub(super) fn living_is_climbing(&self, living: LivingRef) -> Option<bool> {
-        let target = self.native_living_read_target(living)?;
+        let target = self.native_living_view_target(living)?;
         let (position, spectator, gliding) = match target {
             Target::Player => {
                 let p = self.player.as_ref()?;
@@ -371,7 +376,7 @@ impl Game<'_> {
             }
             Target::Mob(id) => {
                 let m = self.mobs.iter().find(|m| m.id == id && !m.removed)?;
-                (m.position, false, m.extra.fall_flying)
+                (m.position, m.extra.spectator, m.extra.fall_flying)
             }
             _ => return None,
         };
@@ -419,11 +424,30 @@ impl Game<'_> {
         climbing::on_climbable(&mut world, self.world_climbing()).unwrap_or(false)
     }
 
+    /// Whether the entity is in spectator mode (`Player.isSpectator`): the
+    /// player in place, a guest, or on a client a remote player the client
+    /// draws as a spectator (from the player list's game mode). Every other
+    /// living entity is not.
+    pub(super) fn living_is_spectator(&self, living: LivingRef) -> Option<bool> {
+        match self.native_living_view_target(living)? {
+            Target::Player => Some(self.player.as_ref()?.spectator),
+            Target::Guest(conn) => Some(self.command_guest(conn)?.spectator()),
+            Target::Mob(id) => Some(
+                self.mobs
+                    .iter()
+                    .find(|m| m.id == id && !m.removed)
+                    .is_some_and(|m| &*m.kind.id == "minecraft:player" && m.extra.spectator),
+            ),
+            Target::Stand(_) | Target::Dragon(_) => Some(false),
+            _ => None,
+        }
+    }
+
     /// Whether the entity is a baby (`LivingEntity.isBaby`): a mob answers
     /// from its age, negative until it grows up. A player, an armor stand
     /// and the dragon are never babies.
     pub(super) fn living_baby(&self, living: LivingRef) -> Option<bool> {
-        match self.native_living_read_target(living)? {
+        match self.native_living_view_target(living)? {
             Target::Mob(id) => Some(
                 self.mobs
                     .iter()

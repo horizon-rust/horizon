@@ -128,11 +128,33 @@ impl Game<'_> {
     /// player, an armor stand or the dragon), or None for another kind or a
     /// stale handle.
     ///
-    /// On a client, only the local player is one: the client keeps the others'
-    /// equipment, effects and health only as far as it draws them. API 382.
+    /// On a client, the local player is one, and so is any mob or player the
+    /// client tracks, for the reads it can answer from what it draws:
+    /// equipment, baby, sleeping, spectator, climbing (see
+    /// `native_living_view_target`). The rest (attributes, health, effects)
+    /// stay `None` for anyone but the local player. API 382.
     pub(super) fn living(&self, entity: EntityRef) -> Option<LivingRef> {
         let living = LivingRef::new(entity);
-        self.native_living_read_target(living).map(|_| living)
+        self.native_living_view_target(living).map(|_| living)
+    }
+    /// [`Self::native_living_read_target`], widened on a client to the mobs and
+    /// remote players it tracks: for the reads that only need what the client
+    /// draws from (synced equipment, age, pose, game mode). Everything that
+    /// needs the entity's own state (attributes, health, effects) keeps
+    /// `native_living_read_target`.
+    pub(super) fn native_living_view_target(&self, living: LivingRef) -> Option<Target> {
+        if self.is_logical_server() {
+            return self.native_living_target(living);
+        }
+        match self.native_client_entity_target(living.entity())? {
+            Target::Player => Some(Target::Player),
+            Target::Mob(id) => self
+                .mobs
+                .iter()
+                .any(|m| m.id == id && !m.removed)
+                .then_some(Target::Mob(id)),
+            _ => None,
+        }
     }
     /// What a living handle names for a read that works on both sides: the
     /// server's entity, or on a client the local player (`Minecraft.player`),
@@ -782,7 +804,7 @@ impl Game<'_> {
         living: LivingRef,
         slot: EquipmentSlot,
     ) -> Option<ItemStack> {
-        match self.native_living_read_target(living)? {
+        match self.native_living_view_target(living)? {
             Target::Player => player_slot(
                 &self.inventory,
                 self.selected,
@@ -2381,11 +2403,20 @@ mod tests {
         use horizon_client::mobs::Mob;
         use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
-            let kind = game.res.mob_types().get("minecraft:zombie").unwrap().clone();
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
             game.mobs.push(Mob::new(31, kind, Vec3::ZERO, 0.0));
             let zombie = game.living(game.entity(31).unwrap()).unwrap();
             assert_eq!(
-                game.living_enchantment_level(zombie, EquipmentSlot::Feet, "minecraft:frost_walker"),
+                game.living_enchantment_level(
+                    zombie,
+                    EquipmentSlot::Feet,
+                    "minecraft:frost_walker"
+                ),
                 Some(0),
                 "an empty slot reads 0"
             );
@@ -2401,7 +2432,11 @@ mod tests {
                 Some(0)
             );
             assert_eq!(
-                game.living_enchantment_level(zombie, EquipmentSlot::Head, "minecraft:frost_walker"),
+                game.living_enchantment_level(
+                    zombie,
+                    EquipmentSlot::Head,
+                    "minecraft:frost_walker"
+                ),
                 Some(0)
             );
         });

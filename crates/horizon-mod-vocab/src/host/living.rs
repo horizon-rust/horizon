@@ -94,6 +94,12 @@ pub trait LivingBackend {
     #[access(WorldOnly)]
     fn living_baby(&self, living: LivingRef) -> Option<bool>;
     /// Side: both.
+    /// Whether the entity is a player in spectator mode (`Player.isSpectator`). Every other
+    /// living entity is not. On a client, a remote player answers from the game mode the
+    /// player list gave, as the client draws it (spectators show only their head).
+    #[access(WorldOnly)]
+    fn living_is_spectator(&self, living: LivingRef) -> Option<bool>;
+    /// Side: both.
     /// The entity's health (`LivingEntity.getHealth`; Paper's
     /// `Damageable#getHealth`). During a player's turn only that player
     /// resolves: the hub is out for their action, and other players'
