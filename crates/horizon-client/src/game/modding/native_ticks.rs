@@ -1129,6 +1129,7 @@ mod tests {
             random: horizon_core::random::EntityRandom::own(
                 horizon_core::random::LegacyRandom::new(0),
             ),
+            size_answer: None,
         };
         let make_painting = |id: u32, check_interval: u32| Painting {
             attachment_lifetime: Default::default(),
@@ -1140,6 +1141,7 @@ mod tests {
             width: 1,
             height: 1,
             check_interval,
+            size_answer: None,
         };
 
         let log = Arc::new(Mutex::new(Vec::new()));
