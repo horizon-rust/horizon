@@ -303,13 +303,25 @@ fn install_rechecks_the_pin_after_download_before_publishing() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
         assert!(std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "browser::horizon::fit::tests::install_rechecks_the_pin_after_download_before_publishing"])
+            .args([
+                "--include-ignored",
+                "--exact",
+                "browser::horizon::fit::tests::install_rechecks_the_pin_after_download_before_publishing",
+            ])
             .env(CHILD, root)
             .env("HORIZON_HOME", root.join("game"))
             .env("HORIZON_LAUNCHER_HOME", root.join("launcher"))
             .env("HORIZON_LAUNCHER_LOCATION_FILE", root.join("location.json"))
             .env("HORIZON_MOD_INDEX", root.join("registry.json"))
-            .status().unwrap().success());
+            .status()
+            .unwrap()
+            .success());
+        // Libtest also exits successfully when an exact filter selects no test.
+        assert!(root
+            .join("game")
+            .join(crate::native_mods::INSTALLED)
+            .join("coords_hud.hmod")
+            .is_file());
         return;
     };
     let mut index = native(&root, "5.1.0", "unused");
