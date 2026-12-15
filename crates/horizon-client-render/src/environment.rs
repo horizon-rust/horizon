@@ -40,6 +40,13 @@ pub struct Sky {
     pub sky_color: [f32; 3],
     pub fog_color: [f32; 3],
     pub sky_light_factor: f32,
+    /// Light palette inputs independent of the vanilla formula. Older scene captures omit them.
+    #[serde(default)]
+    pub lightmap_world: i32,
+    #[serde(default)]
+    pub lightmap_weather: (f32, f32),
+    #[serde(default)]
+    pub lightning_flash: bool,
     pub sky_light_color: [f32; 3],
     pub block_light_tint: [f32; 3],
     pub ambient_light_color: [f32; 3],
@@ -921,7 +928,7 @@ impl Environment {
         dimension: &str,
         packs: &PackModifiers,
     ) -> Result<Self> {
-        Self::load_dimension_attributes(root, dimension, packs, &Json::Null, None, &[])
+        Self::load_dimension_attributes(root, dimension, packs, &Json::Null, None, None, &[])
     }
 
     /// Builds the data attributes first, then applies the selected resource packs.
@@ -930,6 +937,7 @@ impl Environment {
         dimension: &str,
         packs: &PackModifiers,
         extra: &Json,
+        level: Option<&str>,
         bound: Option<&[&Timeline]>,
         test_layers: &[&Timeline],
     ) -> Result<Self> {
@@ -947,14 +955,22 @@ impl Environment {
         if !extra["timelines"].is_null() {
             json["timelines"] = extra["timelines"].clone();
         }
-        let id = format!("minecraft:{dimension}");
+        // Pack targets and the End weather exception follow the level, which may use
+        // another dimension type's base file.
+        let default_id;
+        let id = if let Some(level) = level {
+            level
+        } else {
+            default_id = format!("minecraft:{dimension}");
+            &default_id
+        };
         let tags = crate::pack_tags::Tags::new(root);
         let mine: Vec<_> = packs
             .dimensions
             .iter()
             .filter(|m| {
                 m.targets
-                    .matches(&id, |tag| tags.contains("dimension_type", tag, &id))
+                    .matches(id, |tag| tags.contains("dimension_type", tag, id))
             })
             .collect();
         let frame = Arc::new(RwLock::new(Frame::default()));
@@ -1073,9 +1089,11 @@ impl Environment {
                 Err(e) => log::warn!("timeline {id}: {e}"),
             }
         }
-        let weather = json["has_skylight"].as_bool() == Some(true)
-            && json["has_ceiling"].as_bool() != Some(true)
-            && dimension != "the_end";
+        // Level.canHaveWeather uses the synced type's flags, not the local file's.
+        let flag = |key: &str| extra[key].as_bool().or_else(|| json[key].as_bool());
+        let weather = flag("has_skylight") == Some(true)
+            && flag("has_ceiling") != Some(true)
+            && id != "minecraft:the_end";
         if weather {
             builder.weather_layers_with(&rain, &thunder);
         }
@@ -1148,6 +1166,7 @@ impl Environment {
                 &base.packs,
                 attributes,
                 None,
+                None,
                 &[],
             )
             .map_err(|e| log::warn!("dimension {level}: attributes refused: {e}"))
@@ -1162,11 +1181,24 @@ impl Environment {
     /// client has no file for is skipped with a warning. None when the type's attributes are
     /// refused.
     pub fn with_type(base: &Environment, extra: &Json) -> Option<Environment> {
+        Self::with_level_type(base, extra, None, None)
+    }
+
+    /// The server's type supplies the base data. The level key selects pack modifiers
+    /// and controls the End weather exception, even when it differs from the type id.
+    pub fn with_level_type(
+        base: &Environment,
+        extra: &Json,
+        level: Option<&str>,
+        packed: Option<&Environment>,
+    ) -> Option<Environment> {
+        let resources = packed.unwrap_or(base);
         Self::load_dimension_attributes(
-            &base.source,
+            &resources.source,
             &base.dimension,
-            &base.packs,
+            &resources.packs,
             extra,
+            level,
             None,
             &[],
         )
@@ -1182,11 +1214,25 @@ impl Environment {
         timelines: &[&Timeline],
         test_layers: &[&Timeline],
     ) -> Result<Self> {
+        self.with_level_timelines(dimension, None, None, timelines, test_layers)
+    }
+
+    /// `with_timelines` with an optional level key and resource-pack overlay.
+    pub fn with_level_timelines(
+        &self,
+        dimension: &Json,
+        level: Option<&str>,
+        packed: Option<&Environment>,
+        timelines: &[&Timeline],
+        test_layers: &[&Timeline],
+    ) -> Result<Self> {
+        let resources = packed.unwrap_or(self);
         Self::load_dimension_attributes(
-            &self.source,
+            &resources.source,
             &self.dimension,
-            &self.packs,
+            &resources.packs,
             dimension,
+            level,
             Some(timelines),
             test_layers,
         )
@@ -1267,6 +1313,9 @@ impl Environment {
             sky_color: rgb("visual/sky_color"),
             fog_color: rgb("visual/fog_color"),
             sky_light_factor: float("visual/sky_light_factor"),
+            lightmap_world: 0,
+            lightmap_weather: (at.rain, at.thunder),
+            lightning_flash: false,
             sky_light_color: rgb("visual/sky_light_color"),
             block_light_tint: rgb("visual/block_light_tint"),
             ambient_light_color: rgb("visual/ambient_light_color"),

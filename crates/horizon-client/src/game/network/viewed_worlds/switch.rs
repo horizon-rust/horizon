@@ -63,11 +63,7 @@ impl Game<'_> {
         let opened = r.viewed.get_mut(slot)?.world.shape;
         // A level whose dimension type changed since its `open` (a server's error) is entered
         // afresh: its columns would not fit.
-        let dimension = r.registries.dimension(p.spawn.dimension_type);
-        if r.level_format(&p.spawn, self.res.environment_of(&dimension.name))
-            .shape
-            != opened
-        {
+        if r.terrain_format(&p.spawn).shape != opened {
             return None;
         }
         let entered = r.viewed.take(slot)?;

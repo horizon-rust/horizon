@@ -103,8 +103,10 @@ pub fn client_biomes(
 /// KnownPack.vanilla("core") for this version.
 pub const CORE_PACK: (&str, &str, &str) = ("minecraft", "core", horizon_protocol::GAME_VERSION);
 
-/// Pack registries loaded directly for the wire, in addition to the gameplay
-/// snapshot in `world::Definitions` and the damage catalog.
+/// Synchronized registries a world's data packs add entries to (or replace
+/// them in), loaded directly for the wire in addition to the gameplay snapshot
+/// in `world::Definitions` and the damage catalog. Item stacks carry banner
+/// patterns, enchantments, and trim holders by the ids in these registries.
 const PACK_REGISTRIES: &[&str] = &[
     "minecraft:banner_pattern",
     "minecraft:dialog",
@@ -630,10 +632,13 @@ impl SyncData {
         )
     }
 
-    /// First lazy load after world entry, even after `/reload` before the first hub.
+    /// First lazy load after world entry: damage definitions are the same
+    /// snapshot gameplay uses, even if `/reload` happened before the first hub,
+    /// and the biome registry is the world's (`biomes`, when its packs add some).
     pub fn load_with_frozen_damage(
         resources: &Path,
         overlay: &horizon_world::loot::PackOverlay,
+        biomes: Option<&crate::biome::Biomes>,
         frozen: &FrozenDamage,
         defaults: &horizon_world::item_defaults::ItemDefaults,
         sources: &crate::crafting::ResolvedSources,
@@ -641,7 +646,7 @@ impl SyncData {
         Self::load_with_frozen(
             resources,
             overlay,
-            None,
+            biomes,
             None,
             Some(frozen),
             false,
@@ -1050,8 +1055,10 @@ impl SyncData {
         {
             return Some(id);
         }
-        if let Some(ids) = self.builtin.get(registry) {
-            return ids.id(name);
+        if let Some(ids) = self.builtin.get(registry)
+            && let Some(id) = ids.id(name)
+        {
+            return Some(id);
         }
         self.dynamic
             .registries
