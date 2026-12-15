@@ -433,7 +433,7 @@ fn main() -> Result<(), Error> {
         .enumerate()
         .map(|(phase, name)| {
             (
-                *name,
+                (*name).to_string(),
                 json!({
                     "ops_per_repeat": repeats[0].ops[phase],
                     "unloaded_per_repeat": repeats[0].unloaded[phase],
