@@ -179,11 +179,12 @@ pub fn traverse_blocks_in_height<T>(
                 // A tie crosses Z before Y, but X after Y. On an integer
                 // plane choose the cell on the appropriate side of it.
                 let y = dda.y_origin + dda.y_delta * dda.boundary[axis];
-                dda.position[1] = if (axis == 2 && dda.sign[1] > 0) || (axis == 0 && dda.sign[1] < 0) {
-                    (y.ceil() - 1.0) as i32
-                } else {
-                    floor_i32(y)
-                };
+                dda.position[1] =
+                    if (axis == 2 && dda.sign[1] > 0) || (axis == 0 && dda.sign[1] < 0) {
+                        (y.ceil() - 1.0) as i32
+                    } else {
+                        floor_i32(y)
+                    };
             }
             dda.position[axis] = dda.position[axis].wrapping_add(dda.sign[axis]);
         }
