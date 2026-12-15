@@ -110,7 +110,8 @@ mod item_no_physics;
 pub mod nameplate;
 mod obstacles;
 pub use fluids::{
-    fall_reset_hit, fluid_flow, update_entity_fluids, update_entity_water, water_clip,
+    fall_reset_hit, fluid_flow, update_entity_fluids, update_entity_fluids_with_budget,
+    update_entity_water, water_clip,
 };
 pub use item_merge::{ItemCells, merge_with_neighbours};
 pub use obstacles::ObstacleGrid;
@@ -996,7 +997,8 @@ pub struct ExperienceOrb {
     /// `ExperienceOrb.DATA_VALUE`: an int that a save or command can leave at
     /// 0 or below, which a pickup turns into no experience.
     pub value: i32,
-    pub age: u32,
+    /// `ExperienceOrb.age`: a negative saved age extends the time until 6000.
+    pub age: i32,
     pub on_ground: bool,
     /// `ExperienceOrb.count`: orbs merged into this one; each pickup gives
     /// `value` once and takes one off.
@@ -2006,6 +2008,11 @@ pub struct ArmorStand {
     pub first_tick: bool,
     /// `Entity.mainSupportingBlockPos` after the last move.
     pub support: horizon_world::ground_support::GroundState,
+    /// `LivingEntity.activeEffects`: effects a command or a save gave the
+    /// stand, saved as `active_effects` and counted down in its tick.
+    pub effects: Vec<crate::mobs::StoredEffect>,
+    /// Active effects saved with `show_particles` off.
+    pub hidden_effects: Vec<&'static str>,
     /// Its `AttributeMap` holds a `movement_speed` instance, which
     /// `AttributeMap.pack` saves. `LivingEntity.aiStep`'s `removeFrost` makes it
     /// (`getAttribute`) on the stand's first server tick, and a save that lists
@@ -2290,6 +2297,8 @@ impl ArmorStand {
             stuck: Vec3::ZERO,
             enchantment_equipment: Default::default(),
             live: Default::default(),
+            effects: Vec::new(),
+            hidden_effects: Vec::new(),
             first_tick: true,
             support: Default::default(),
             speed_instance: false,
@@ -2298,6 +2307,46 @@ impl ArmorStand {
             nameplate: Default::default(),
             powder_snow_walkable: false,
         }
+    }
+    /// `LivingEntity.addEffect` for a stand: the incoming instance updates
+    /// the active one by vanilla's comparison. (Mobs keep a weaker beaten
+    /// instance as a hidden chain; stands model no chain, so it is dropped.)
+    pub fn add_effect(
+        &mut self,
+        effect: &'static str,
+        incoming: crate::effects::EffectInstance,
+    ) -> bool {
+        let effect = horizon_client_core::potions::namespaced(effect);
+        let index = self.effects.iter().position(|e| e.id == effect);
+        let (active, changed) = if let Some(i) = index {
+            let stored = &self.effects[i];
+            let mut active = crate::effects::EffectInstance {
+                id: stored.id,
+                registry_index: stored.registry_index,
+                duration: stored.duration,
+                amplifier: stored.amplifier,
+                ambient: false,
+                visible: !self.hidden_effects.contains(&effect),
+                show_icon: stored.show_icon,
+                client_blend: (false, false),
+                hidden: None,
+            };
+            let changed = active.update(&incoming);
+            (active, changed)
+        } else {
+            (incoming.clone(), true)
+        };
+        let stored = crate::mobs::StoredEffect::from_instance(effect, &active);
+        if let Some(i) = index {
+            self.effects[i] = stored;
+        } else {
+            self.effects.push(stored);
+        }
+        self.hidden_effects.retain(|h| *h != effect);
+        if !active.visible {
+            self.hidden_effects.push(effect);
+        }
+        changed
     }
     /// The cells [`Self::on_pos_legacy`] answers one of, whatever `tall` says: the supporting
     /// block and the cell 0.2 below the feet in its column, or the cell the feet are in.
@@ -5698,6 +5747,11 @@ impl crate::join_seq::Joined for ItemEntity {
         self.join = join;
         self.enter_section();
     }
+    /// Dropped items are found by box through their list's cell grid (`join_seq/grid.rs`): a blast's drops can
+    /// number in the tens of thousands.
+    fn grid_point(&self) -> Option<[f64; 3]> {
+        Some([self.position.x, self.position.y, self.position.z])
+    }
 }
 horizon_mod_runtime::impl_attachment_lifetime!(
     ItemEntity,
@@ -6618,5 +6672,92 @@ mod orb_lava_shape_tests {
             }),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod lava_cauldron_probe_tests {
+    use super::*;
+    use horizon_core::nbt::{Compound, JavaString, Tag};
+
+    fn probe_registry() -> horizon_world::registry::BlockRegistry {
+        let state = |name: &str| {
+            let mut map = Compound::new();
+            map.insert(JavaString::from("id"), Tag::String(name.into()));
+            Tag::Compound(map)
+        };
+        horizon_world::registry::BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+            (
+                "states",
+                Tag::List(
+                    [
+                        state("minecraft:air"),
+                        state("minecraft:stone"),
+                        state("minecraft:lava_cauldron"),
+                    ]
+                    .into(),
+                ),
+            ),
+            (
+                "defaults",
+                Tag::compound([
+                    ("minecraft:air", Tag::Int(0)),
+                    ("minecraft:stone", Tag::Int(1)),
+                    ("minecraft:lava_cauldron", Tag::Int(2)),
+                ]),
+            ),
+        ]))
+        .unwrap()
+    }
+
+    fn probe_world(registry: &horizon_world::registry::BlockRegistry) -> World {
+        let mut world = World::new(registry.default_state("minecraft:air").unwrap(), 3);
+        world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+        );
+        world
+            .set(
+                0,
+                64,
+                0,
+                registry.default_state("minecraft:lava_cauldron").unwrap(),
+            )
+            .unwrap();
+        world
+    }
+
+    fn entity_box(center_x: f64, feet_y: f64, center_z: f64, w: f64, h: f64) -> Aabb {
+        Aabb::new(
+            Vec3::new(center_x - w / 2.0, feet_y, center_z - w / 2.0),
+            Vec3::new(center_x + w / 2.0, feet_y + h, center_z + w / 2.0),
+        )
+    }
+
+    #[test]
+    fn probe_chicken_positions() {
+        let registry = probe_registry();
+        let world = probe_world(&registry);
+        let chicken = |cx: f64, fy: f64, cz: f64| entity_box(cx, fy, cz, 0.3, 0.7);
+        let cases = [
+            ("golem inside", entity_box(0.5, 64.0, 0.5, 1.4, 2.7), 1),
+            ("chicken inside", chicken(0.5, 64.25, 0.5), 1),
+            ("chicken at bottom", chicken(0.5, 64.0, 0.5), 1),
+            ("chicken on top", chicken(0.5, 65.0, 0.5), 0),
+            ("chicken above", chicken(0.5, 65.5, 0.5), 0),
+            ("touching east", chicken(1.15, 64.0, 0.5), 0),
+            ("overlapping east", chicken(1.14, 64.0, 0.5), 1),
+            ("outside east", chicken(1.20, 64.0, 0.5), 0),
+            ("touching west", chicken(-0.15, 64.0, 0.5), 0),
+            ("item inside", entity_box(0.5, 64.5, 0.5, 0.25, 0.25), 1),
+        ];
+        for (name, bounds, expected) in cases {
+            assert_eq!(
+                lava_cauldron_contacts(&world, &registry, bounds),
+                expected,
+                "{name}"
+            );
+        }
     }
 }
