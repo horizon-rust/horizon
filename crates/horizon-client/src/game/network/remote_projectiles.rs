@@ -103,6 +103,11 @@ fn projectile_kind(kind: &str) -> Option<ProjectileKind> {
             critical: false,
             effect: None,
         },
+        id if horizon_client::projectiles::arrow_type(id).is_some() => ProjectileKind::Arrow {
+            base_damage: 2.0,
+            critical: false,
+            effect: None,
+        },
         "minecraft:snowball" => ProjectileKind::Snowball,
         "minecraft:egg" => ProjectileKind::Egg,
         "minecraft:ender_pearl" => ProjectileKind::EnderPearl,
@@ -529,6 +534,13 @@ impl Game<'_> {
                     && let Some(a) = p.arrow.as_mut()
                 {
                     a.pickup_item = ItemStack::new("minecraft:spectral_arrow", 1);
+                }
+                // A content mod's arrow: its own type and pickup item.
+                if let Some(t) = horizon_client::projectiles::arrow_type(kind)
+                    && let Some(a) = p.arrow.as_mut()
+                {
+                    a.mod_type = Some(t);
+                    a.pickup_item = ItemStack::new(t.item, 1);
                 }
                 p.id = id;
                 p.velocity = velocity;

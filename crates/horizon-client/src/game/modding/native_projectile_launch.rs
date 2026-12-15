@@ -38,6 +38,9 @@ impl Game<'_> {
         }
         let mut carried = stack.clone();
         carried.count = 1;
+        // A content mod's arrow type is an `AbstractArrow`, not a thrown item: it keeps the
+        // stack it was shot as to be picked up, and its type id in every event.
+        let arrow_type = horizon_client::projectiles::arrow_type(&entity_type.to_string());
         let kind = match entity_type.to_string().as_str() {
             "minecraft:snowball" => ProjectileKind::Snowball,
             "minecraft:egg" => ProjectileKind::Egg,
@@ -46,6 +49,11 @@ impl Game<'_> {
             "minecraft:wind_charge" => ProjectileKind::WindCharge,
             "minecraft:splash_potion" => ProjectileKind::Potion(Box::new(carried.clone()), false),
             "minecraft:lingering_potion" => ProjectileKind::Potion(Box::new(carried.clone()), true),
+            _ if arrow_type.is_some() => ProjectileKind::Arrow {
+                base_damage: f64::from(arrow_type?.damage),
+                critical: false,
+                effect: None,
+            },
             id => ProjectileKind::Thrown(horizon_client::projectiles::thrown_type(id)?),
         };
         let entity = owner.entity();
@@ -64,7 +72,17 @@ impl Game<'_> {
         let mut shot = Projectile::new(kind, Vec3::new(x, start_y, z), who);
         (shot.owner_uuid, shot.guest, shot.owner_vehicle) = (uuid, guest, vehicle);
         shot.shoot_from_rotation(pitch, yaw, offset, power, inaccuracy, motion, on_ground);
-        shot.item = Some(carried);
+        if let (Some(t), Some(a)) = (arrow_type, shot.arrow.as_mut()) {
+            a.mod_type = Some(t);
+            a.set_item(&if &*carried.item == t.item {
+                carried
+            } else {
+                ItemStack::new(t.item, 1)
+            });
+            a.set_owner(who);
+        } else {
+            shot.item = Some(carried);
+        }
         self.next_entity += 1;
         shot.id = self.next_entity;
         let id = shot.id;

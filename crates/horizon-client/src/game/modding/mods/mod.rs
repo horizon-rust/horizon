@@ -1551,7 +1551,18 @@ fn register_entity_types(mods: &[horizon_client::mod_content::ContentMod]) {
             .iter()
             .copied()
             .ne(types.iter().map(|t| (t.id.as_str(), t.template.as_str())));
-    types.retain(|t| t.item.is_some());
+    let arrows = projectiles::register_arrow_types(
+        types
+            .iter()
+            .filter(|t| t.is_arrow())
+            .filter_map(|t| Some((t.id.clone(), t.item.clone()?, t.damage, t.texture.clone()))),
+    );
+    let arrows_changed = !arrows
+        && projectiles::arrow_types()
+            .iter()
+            .map(|t| t.id)
+            .ne(types.iter().filter(|t| t.is_arrow()).map(|t| t.id.as_str()));
+    types.retain(|t| t.item.is_some() && !t.is_arrow());
     let set = projectiles::register_thrown_types(
         types
             .iter()
@@ -1562,7 +1573,7 @@ fn register_entity_types(mods: &[horizon_client::mod_content::ContentMod]) {
             .iter()
             .map(|t| t.id)
             .ne(types.iter().map(|t| t.id.as_str()));
-    if templates_changed || thrown_changed {
+    if templates_changed || thrown_changed || arrows_changed {
         log::warn!("Horizon: the mods' entity types changed; restart the game to use them");
     }
 }

@@ -133,6 +133,59 @@ pub fn register_thrown_types(types: impl IntoIterator<Item = (String, String, f3
 pub fn thrown_types() -> &'static [ThrownType] {
     THROWN_TYPES.get().map_or(&[], Vec::as_slice)
 }
+/// a content mod's arrow type (`template: minecraft:arrow`): an `AbstractArrow` flown, stuck,
+/// picked up and saved as vanilla's arrow is, with its own entity type id, base damage, pickup
+/// item and texture.
+#[derive(Debug, PartialEq)]
+pub struct ArrowType {
+    /// `<mod id>:<path>`.
+    pub id: &'static str,
+    /// The mod's arrow item: the ammo that shoots it, and what picking it up gives.
+    pub item: &'static str,
+    /// `AbstractArrow.baseDamage` before a bow's power and Power enchantment.
+    pub damage: f32,
+    /// The atlas sprite `ArrowRenderer` draws it with.
+    pub texture: &'static str,
+}
+/// the arrow types content mods declare, in registry order.
+static ARROW_TYPES: std::sync::OnceLock<Vec<ArrowType>> = std::sync::OnceLock::new();
+/// The sprite an arrow type that names none is drawn with.
+pub const ARROW_TEXTURE: &str = "entity/projectiles/arrow";
+/// registers the content mods' arrow types, `(id, item, damage, texture)`, a list set once per
+/// process (false when it already was).
+pub fn register_arrow_types(
+    types: impl IntoIterator<Item = (String, String, f32, Option<String>)>,
+) -> bool {
+    if ARROW_TYPES.get().is_some() {
+        return false;
+    }
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let types = types
+        .into_iter()
+        .map(|(id, item, damage, texture)| ArrowType {
+            id: leak(id),
+            item: leak(item),
+            damage,
+            texture: texture.map_or(ARROW_TEXTURE, leak),
+        });
+    ARROW_TYPES.set(types.collect()).is_ok()
+}
+/// the content mods' arrow types, in registry order.
+pub fn arrow_types() -> &'static [ArrowType] {
+    ARROW_TYPES.get().map_or(&[], Vec::as_slice)
+}
+/// the arrow type with entity type id `id`.
+#[cold]
+#[inline(never)]
+pub fn arrow_type(id: &str) -> Option<&'static ArrowType> {
+    arrow_types().iter().find(|t| t.id == id)
+}
+/// the arrow type `item` shoots (the first in registry order).
+#[cold]
+#[inline(never)]
+pub fn arrow_type_by_item(item: &str) -> Option<&'static ArrowType> {
+    arrow_types().iter().find(|t| t.item == item)
+}
 /// the lib's tests' mod types, `ruby:bolt` thrown from `ruby:gem` and the
 /// tameable `ruby:hound`, `ruby:tabby` and `ruby:macaw` (a wolf, a cat and a
 /// parrot): the registries are set once per process, so every test registers
@@ -140,6 +193,12 @@ pub fn thrown_types() -> &'static [ThrownType] {
 #[cfg(test)]
 pub(crate) fn register_test_types() {
     let _ = register_thrown_types([("ruby:bolt".into(), "ruby:gem".into(), 2.0)]);
+    let _ = register_arrow_types([(
+        "ruby:thorn_arrow".into(),
+        "ruby:thorn_arrow".into(),
+        3.5,
+        Some("ruby:entity/projectiles/thorn_arrow".into()),
+    )]);
     let _ = crate::lan::tracking::register_templates([
         ("ruby:bolt".into(), "minecraft:snowball".into()),
         ("ruby:hound".into(), "minecraft:wolf".into()),
@@ -1162,11 +1221,13 @@ impl Projectile {
                 .as_ref()
                 .is_some_and(|a| a.spectral || &*a.pickup_item.item == "minecraft:spectral_arrow")
     }
-    /// Its entity type id (`minecraft:spectral_arrow` for a spectral arrow,
-    /// else its kind's id).
+    /// Its entity type id (`minecraft:spectral_arrow` for a spectral arrow, a content mod
+    /// arrow's own id, else its kind's id).
     pub fn entity_type(&self) -> &'static str {
         if self.is_spectral_arrow() {
             "minecraft:spectral_arrow"
+        } else if let Some(t) = self.arrow.as_ref().and_then(|a| a.mod_type) {
+            t.id
         } else {
             self.kind.id()
         }
@@ -4060,6 +4121,45 @@ mod render_light_tests {
         assert_eq!(snowball.block_light_override(), None);
         snowball.ignite_for_ticks(1);
         assert_eq!(snowball.block_light_override(), Some(15));
+    }
+
+    /// A content mod's arrow type (`template: minecraft:arrow`) is an arrow with its own entity
+    /// type id: the id its events, tracking and save carry, with its own default pickup item
+    /// and base damage when the save names neither.
+    #[test]
+    fn a_mod_arrow_type_is_its_own_entity_type_and_saves_under_its_id() {
+        use crate::{entity_nbt, items::ItemStack};
+        use horizon_core::nbt::Tag;
+        register_test_types();
+        let thorn = arrow_type("ruby:thorn_arrow").expect("registered");
+        assert_eq!(arrow_type_by_item("ruby:thorn_arrow"), Some(thorn));
+        assert_eq!((thorn.damage, thorn.texture), (3.5, "ruby:entity/projectiles/thorn_arrow"));
+        assert!(arrow_type("minecraft:arrow").is_none());
+        let mut arrow = shot(ProjectileKind::Arrow {
+            base_damage: 3.5,
+            critical: false,
+            effect: None,
+        });
+        assert_eq!(arrow.entity_type(), "minecraft:arrow");
+        let state = arrow.arrow.as_mut().unwrap();
+        state.mod_type = Some(thorn);
+        state.set_item(&ItemStack::new("ruby:thorn_arrow", 1));
+        assert_eq!(arrow.entity_type(), "ruby:thorn_arrow");
+        let mut saved = entity_nbt::arrow_to_nbt(&arrow, [0, 0, 0, 1], None, None, None).unwrap();
+        assert_eq!(saved.get("id"), Some(&Tag::String("ruby:thorn_arrow".into())));
+        let none = |_: &ItemStack| None;
+        let (loaded, _) = entity_nbt::arrow_from_nbt(&saved, None, none).unwrap();
+        assert_eq!(loaded.entity_type(), "ruby:thorn_arrow");
+        let a = loaded.arrow.as_ref().unwrap();
+        assert_eq!(&*a.pickup_item.item, "ruby:thorn_arrow");
+        assert!(matches!(loaded.kind, ProjectileKind::Arrow { base_damage, .. } if base_damage == 3.5));
+        // A save with no `item` or `damage`: the type's, not vanilla's arrow's.
+        let Tag::Compound(map) = &mut saved else { panic!("a compound") };
+        map.remove(&"item".into());
+        map.remove(&"damage".into());
+        let (loaded, _) = entity_nbt::arrow_from_nbt(&saved, None, none).unwrap();
+        assert_eq!(&*loaded.arrow.as_ref().unwrap().pickup_item.item, "ruby:thorn_arrow");
+        assert!(matches!(loaded.kind, ProjectileKind::Arrow { base_damage, .. } if base_damage == 3.5));
     }
 
     /// `Entity.getLightProbePosition` is the eye position, so an arrow lying

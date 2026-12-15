@@ -595,12 +595,18 @@ An item whose template is `minecraft:fishing_rod` (and no `block`) is a fishing 
 `new FishingRodItem(...)` is: it casts, floats, bites, reels in and wears as vanilla's rod, its item model's
 `minecraft:fishing_rod/cast` is true while its bobber is out, and `player_fish` hears it. List it in
 `#minecraft:enchantable/fishing` for Lure and Luck of the Sea, as vanilla's rod is. Other behaviour that vanilla ties
-to an item's class, such as a bow's draw or a shield's block, belongs to vanilla's item alone; components
+to an item's class, such as a shield's block, belongs to vanilla's item alone; components
 (`minecraft:tool`, `minecraft:consumable`, `minecraft:equippable` and the others) carry over for every template.
 
 ```json
 { "template": "minecraft:fishing_rod", "components": { "minecraft:max_damage": 128 } }
 ```
+
+An item whose template is `minecraft:bow` is a bow, as a NeoForge mod's `new BowItem(...)` is: using it nocks (the
+`arrow_nock` event, and nothing without ammunition), the draw animates and narrows the field of view, the trigger
+feels the draw, and letting go fires `living_get_projectile` and `arrow_loose` and shoots the arrows as vanilla's bow
+does, with its Power, Flame, Punch and Infinity enchantments. Its pulling item model is the mod's own (a `using_item`
+condition in its item model file). A bow takes the items of `#minecraft:arrows`; list a mod's arrow in it.
 
 Code mods register component types through the `component_types` hook before content loads.
 A content item can set a registered type with a JSON value, such as `"sample:charge": {"charge": 42}`.
@@ -780,6 +786,21 @@ damage, explosions, particles, summons, functions, item damage) is refused befor
 Owner launch also refuses unsupported requirement contexts (including entity flags),
 and invalid clamped level-value ranges before insertion. Supported requirements
 are entity type predicates, random chance, and their boolean combinations.
+
+A mod arrow is an entity type with `"template": "minecraft:arrow"`: an `AbstractArrow` that flies, sticks in blocks,
+is picked up, saves and is hit-reported as vanilla's arrow is, under its own type id. `item` is the mod's arrow item
+(ammo for a bow with the template above, and what picking the arrow up gives), `damage` is its base damage
+(`AbstractArrow.baseDamage`, 2 for vanilla's arrow; above 0, and a bow's power and Power enchantment add to it) and the
+optional `texture` is the atlas sprite `ArrowRenderer` draws it with, `<namespace>:<path>`
+(`entity/projectiles/arrow` when omitted):
+
+```json
+{ "template": "minecraft:arrow", "item": "ruby:thorn_arrow", "damage": 3.0,
+  "texture": "ruby:entity/projectiles/thorn_arrow" }
+```
+
+A bow shoots the arrow type of the arrow item it draws from. `spawn_projectile_from_rotation` with the type's id
+shoots one without a bow, and `projectile_impact` hears it under the type id.
 
 A living type may set optional `shadow_radius` and `shadow_strength` next to `template`:
 `{ "template": "minecraft:zombie", "shadow_radius": 0.2, "shadow_strength": 0.6 }`.

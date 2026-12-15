@@ -362,7 +362,7 @@ impl Game<'_> {
     /// `LivingEntity.isUsingItem`, by what letting go does.
     fn pad_guide_active(&self) -> Option<Active> {
         let (slot, _) = self.using?;
-        Some(match self.stack_in(slot).map(|s| &*s.item) {
+        Some(match self.stack_in(slot).map(|s| self.bow_class(&s.item)) {
             Some("minecraft:bow") => Active::Shoot,
             Some("minecraft:trident") => Active::Throw,
             _ => Active::Stop,

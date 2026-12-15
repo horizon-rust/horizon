@@ -178,6 +178,9 @@ pub struct ArrowState {
     pub spectral: bool,
     /// `SpectralArrow` saved duration; its constructor default is 200.
     pub spectral_duration: i32,
+    /// Its entity type is a content mod's (`template: minecraft:arrow`), whose id it is saved,
+    /// tracked and reported under and whose texture it is drawn with.
+    pub mod_type: Option<&'static crate::projectiles::ArrowType>,
     /// `pickupItemStack`: what picking the arrow up gives.
     pub pickup_item: crate::items::ItemStack,
     /// `AbstractArrow.firedFromWeapon`: the crossbow or bow it was shot from.
@@ -288,6 +291,7 @@ impl ArrowState {
             last_state: None,
             pickup: Pickup::Disallowed,
             spectral: false,
+            mod_type: None,
             spectral_duration: 200,
             pickup_item: crate::items::ItemStack::new("minecraft:arrow", 1),
             fired_from_weapon: None,

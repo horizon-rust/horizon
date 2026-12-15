@@ -979,10 +979,11 @@ pub const DYE_COLORS: [&str; 16] = [
     "black",
 ];
 
-/// the vanilla entity types a mod's type may copy: thrown item
-/// projectiles (`ThrowableItemProjectile`), then living mobs
+/// the vanilla entity types a mod's type may copy: the arrow
+/// (`AbstractArrow`), thrown item projectiles (`ThrowableItemProjectile`), then living mobs
 /// ([`LIVING_TEMPLATES`]).
-pub const ENTITY_TEMPLATES: [&str; 17] = [
+pub const ENTITY_TEMPLATES: [&str; 18] = [
+    "minecraft:arrow",
     "minecraft:snowball",
     "minecraft:blaze",
     "minecraft:cat",
@@ -1765,6 +1766,12 @@ impl Content {
                         return Err(format!("{name}: passenger attachments are finite numbers"));
                     }
                 }
+                if file.texture.is_some() {
+                    return Err(format!(
+                        "{name}: only an arrow type has a texture (its template is {})",
+                        file.template
+                    ));
+                }
                 file.validate_box(&name)?;
                 self.entity_types.push(EntityType { id: kind, ..file });
                 continue;
@@ -1798,6 +1805,25 @@ impl Content {
             }
             if !(file.damage.is_finite() && file.damage >= 0.0) {
                 return Err(format!("{name}: damage is 0 or more"));
+            }
+            if file.is_arrow() {
+                if file.damage <= 0.0 {
+                    return Err(format!(
+                        "{name}: an arrow type names its base damage, above 0 (vanilla's arrow has 2)"
+                    ));
+                }
+                if let Some(texture) = &file.texture
+                    && !valid_sprite_id(texture)
+                {
+                    return Err(format!(
+                        "{name}: texture {texture:?} is no sprite id (<namespace>:<path>)"
+                    ));
+                }
+            } else if file.texture.is_some() {
+                return Err(format!(
+                    "{name}: only an arrow type has a texture (its template is {})",
+                    file.template
+                ));
             }
             self.entity_types.push(EntityType { id: kind, ..file });
         }
@@ -2019,6 +2045,15 @@ fn piece_entity_id(id: &str) -> bool {
             && ns.bytes().all(ok)
             && path.bytes().all(|b| ok(b) || b == b'/')
     })
+}
+/// An atlas sprite id: `<path>` or `<namespace>:<path>` of lowercase ASCII, digits and `_.-/`.
+fn valid_sprite_id(id: &str) -> bool {
+    let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b);
+    let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    !namespace.is_empty()
+        && !path.is_empty()
+        && namespace.bytes().all(ok)
+        && path.bytes().all(|b| ok(b) || b == b'/')
 }
 
 fn check_item(item: &Item) -> Result<(), String> {
@@ -3420,6 +3455,72 @@ capabilities = ["registries"]
         ];
         let e = hmod("type-shared", MANIFEST_TEXT, files).unwrap_err();
         assert!(e.contains("already throws another entity type"), "{e}");
+    }
+
+    #[test]
+    fn arrow_entity_types_copy_the_arrow_with_a_damage_a_texture_and_an_item() {
+        let files: &[(&str, &[u8])] = &[
+            ("data/ruby/horizon/item/thorn_arrow.json", ITEM),
+            (
+                "data/ruby/horizon/entity_type/thorn_arrow.json",
+                br#"{"template": "minecraft:arrow", "item": "ruby:thorn_arrow", "damage": 3.5,
+                     "texture": "ruby:entity/projectiles/thorn_arrow"}"#,
+            ),
+            ("data/ruby/horizon/item/plain_arrow.json", ITEM),
+            (
+                "data/ruby/horizon/entity_type/plain_arrow.json",
+                br#"{"template": "minecraft:arrow", "item": "ruby:plain_arrow", "damage": 2}"#,
+            ),
+        ];
+        let content = hmod("arrows", MANIFEST_TEXT, files).unwrap();
+        let types: Vec<_> = content
+            .entity_types
+            .iter()
+            .map(|t| (t.id.as_str(), t.is_arrow(), t.damage, t.texture.as_deref()))
+            .collect();
+        assert_eq!(
+            types,
+            [
+                ("ruby:plain_arrow", true, 2.0, None),
+                ("ruby:thorn_arrow", true, 3.5, Some("ruby:entity/projectiles/thorn_arrow")),
+            ]
+        );
+        let arrow = |rest: &str| {
+            format!(r#"{{"template": "minecraft:arrow", "item": "ruby:gem"{rest}}}"#)
+        };
+        for (case, file, why) in [
+            ("arrow-no-damage", arrow(""), "names its base damage"),
+            ("arrow-zero-damage", arrow(r#", "damage": 0"#), "names its base damage"),
+            (
+                "arrow-texture",
+                arrow(r#", "damage": 2, "texture": "Ruby Arrow""#),
+                "is no sprite id",
+            ),
+            (
+                "arrow-vanilla-item",
+                r#"{"template": "minecraft:arrow", "item": "minecraft:arrow", "damage": 2}"#
+                    .to_owned(),
+                "is not one of this mod's items",
+            ),
+            (
+                "snowball-texture",
+                r#"{"template": "minecraft:snowball", "item": "ruby:gem", "texture": "a:b"}"#
+                    .to_owned(),
+                "only an arrow type has a texture",
+            ),
+            (
+                "living-texture",
+                r#"{"template": "minecraft:zombie", "texture": "a:b"}"#.to_owned(),
+                "only an arrow type has a texture",
+            ),
+        ] {
+            let files: &[(&str, &[u8])] = &[
+                ("data/ruby/horizon/item/gem.json", ITEM),
+                ("data/ruby/horizon/entity_type/a.json", file.as_bytes()),
+            ];
+            let e = hmod(case, MANIFEST_TEXT, files).unwrap_err();
+            assert!(e.contains(why), "{case}: {e}");
+        }
     }
 
     #[test]

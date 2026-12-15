@@ -200,7 +200,8 @@ impl Game<'_> {
                 | "minecraft:trident"
                 | "minecraft:end_crystal"
                 | "minecraft:ender_dragon"
-        ) || horizon_client::projectiles::thrown_type(&kind).is_some())
+        ) || horizon_client::projectiles::thrown_type(&kind).is_some()
+            || horizon_client::projectiles::arrow_type(&kind).is_some())
             && let Some(at) = entity_nbt::position(&tag)
         {
             let key = anon_key(&kind, at);

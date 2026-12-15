@@ -46,6 +46,17 @@ pub(super) fn interact_vibrations(stack: &ItemStack, default: Option<bool>) -> b
 }
 
 impl Game<'_> {
+    /// The item id the bow code runs on: `minecraft:bow` for a content mod's item copied from it
+    /// (`"template": "minecraft:bow"`, what vanilla's `instanceof BowItem` answers for a mod's
+    /// `new BowItem(...)`), else `id` itself. Nocking, drawing, the FOV pull, the release and
+    /// the trigger feel all key on it.
+    pub(in crate::game) fn bow_class<'a>(&self, id: &'a str) -> &'a str {
+        if id != "minecraft:bow" && self.items().get(id).is_some_and(|i| i.is("minecraft:bow")) {
+            "minecraft:bow"
+        } else {
+            id
+        }
+    }
     /// Resolve an item's animation once for the caller's rendering decision.
     pub(super) fn item_use_animation(&self, stack: &ItemStack) -> UseAnimation {
         self.item_use_state(stack).animation()
@@ -57,7 +68,7 @@ impl Game<'_> {
         let info = self.items().get(&stack.item);
         let kinetic =
             horizon_client::spear::UseTiming::of_stack(stack, info.and_then(|i| i.kinetic_timing));
-        let fixed = match &*stack.item {
+        let fixed = match self.bow_class(&stack.item) {
             "minecraft:bow" => Some(UseAnimation::Bow),
             "minecraft:crossbow" => Some(UseAnimation::Crossbow),
             "minecraft:trident" => Some(UseAnimation::Trident),
@@ -132,7 +143,7 @@ impl Game<'_> {
     pub(super) fn use_duration(&self, stack: &ItemStack) -> i32 {
         let info = self.items().get(&stack.item);
         let (patched_ticks, patched_blocks) = horizon_client::item_sync::patched_use(stack);
-        let mut duration = match &*stack.item {
+        let mut duration = match self.bow_class(&stack.item) {
             "minecraft:bow" | "minecraft:crossbow" | "minecraft:trident" => 72_000,
             "minecraft:spyglass" => 1200,
             "minecraft:brush" => 200,
@@ -353,7 +364,7 @@ impl Game<'_> {
             });
             if let Some((uuid, name)) = &player
                 && !hand_changed
-                && &*stack.item == "minecraft:bow"
+                && game.bow_class(&stack.item) == "minecraft:bow"
                 && let Some(arrow) = game
                     .projectile_slot("minecraft:bow")
                     .and_then(|slot| game.stack_in(slot).map(|s| s.item.clone()))

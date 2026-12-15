@@ -1048,12 +1048,14 @@ impl Game<'_> {
     pub(super) fn hands_to_render(&self) -> [bool; 2] {
         let held = |slot| {
             self.stack_in(slot)
-                .map(|s: &ItemStack| (&*s.item, s.data().is_some_and(|d| !d.charged.is_empty())))
+                .map(|s: &ItemStack| {
+                    (self.bow_class(&s.item), s.data().is_some_and(|d| !d.charged.is_empty()))
+                })
         };
         let using = self.used_hand().zip(
             self.using
                 .and_then(|(slot, _)| self.stack_in(slot))
-                .map(|s| &*s.item),
+                .map(|s| self.bow_class(&s.item)),
         );
         horizon_client::first_person::hands_to_render(
             [held(self.selected), held(super::shield::OFFHAND_SLOT)],

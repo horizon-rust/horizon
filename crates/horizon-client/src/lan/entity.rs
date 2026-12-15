@@ -208,7 +208,7 @@ fn is_arrow(kind: &str) -> bool {
     matches!(
         kind,
         "minecraft:arrow" | "minecraft:spectral_arrow" | "minecraft:trident"
-    )
+    ) || super::tracking::template(kind) == Some("minecraft:arrow")
 }
 
 /// `LivingEntity.isFallFlying`: bit 7 of `DATA_SHARED_FLAGS_ID`, which only

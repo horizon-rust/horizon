@@ -9245,7 +9245,10 @@ impl Game<'_> {
                     continue;
                 };
                 // SpectralArrowRenderer, and TippableArrowRenderer's `getColor() > 0`.
-                let texture = if a.is_spectral_arrow() {
+                let texture = if let Some(t) = a.arrow.as_ref().and_then(|s| s.mod_type) {
+                    // A content mod's arrow type draws with its own texture.
+                    t.texture
+                } else if a.is_spectral_arrow() {
                     "entity/projectiles/arrow_spectral"
                 } else if a.arrow.as_ref().is_some_and(|s| s.effect_color > 0) {
                     "entity/projectiles/arrow_tipped"

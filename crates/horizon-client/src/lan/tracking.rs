@@ -197,7 +197,7 @@ pub fn templates() -> &'static [(&'static str, &'static str)] {
 /// types never ask.
 #[cold]
 #[inline(never)]
-fn template(kind: &str) -> Option<&'static str> {
+pub(crate) fn template(kind: &str) -> Option<&'static str> {
     let types = templates();
     let i = types.binary_search_by(|t| t.0.cmp(kind)).ok()?;
     Some(types[i].1)

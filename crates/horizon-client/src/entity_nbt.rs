@@ -3111,8 +3111,10 @@ pub fn arrow_to_nbt(
         return None;
     };
     let base = Base {
-        // A spectral arrow is its own entity type.
-        id: if a.is_spectral_type() {
+        // A spectral arrow and a content mod's arrow are their own entity types.
+        id: if let Some(t) = a.mod_type {
+            t.id
+        } else if a.is_spectral_type() {
             "minecraft:spectral_arrow"
         } else {
             "minecraft:arrow"
@@ -3189,7 +3191,11 @@ pub fn arrow_from_nbt(
     let from_player = player.is_some() && owner == player;
     // `getDefaultPickupItem`: a `SpectralArrow` is picked up as its own item.
     let spectral = kind(tag).as_deref() == Some("minecraft:spectral_arrow");
-    let default_item = if spectral {
+    // A content mod's arrow type is its own entity type, with its own default pickup item.
+    let mod_type = kind(tag).and_then(|id| crate::projectiles::arrow_type(&id));
+    let default_item = if let Some(t) = mod_type {
+        t.item
+    } else if spectral {
         "minecraft:spectral_arrow"
     } else {
         "minecraft:arrow"
@@ -3199,7 +3205,7 @@ pub fn arrow_from_nbt(
         .and_then(item_from_nbt)
         .unwrap_or_else(|| crate::items::ItemStack::new(default_item, 1));
     let kind = ProjectileKind::Arrow {
-        base_damage: float(tag.get("damage")).unwrap_or(2.0),
+        base_damage: float(tag.get("damage")).unwrap_or(mod_type.map_or(2.0, |t| f64::from(t.damage))),
         critical: flag(tag, "crit"),
         effect: effect(&item),
     };
@@ -3231,6 +3237,7 @@ pub fn arrow_from_nbt(
         })
         .cloned();
     a.spectral = spectral;
+    a.mod_type = mod_type;
     // `SpectralArrow.readAdditionalSaveData`: absent Duration defaults to 200.
     if spectral {
         a.read_spectral_duration(tag);

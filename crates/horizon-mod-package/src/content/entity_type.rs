@@ -19,13 +19,20 @@ pub struct EntityType {
     pub shadow_radius: Option<f32>,
     #[serde(default, deserialize_with = "deserialize_shadow")]
     pub shadow_strength: Option<f32>,
-    /// a thrown type's: one of the mod's own items, which throws it. A
+    /// a thrown type's: one of the mod's own items, which throws it. An
+    /// arrow type's: its arrow item, the ammo that shoots it and what picking it up gives. A
     /// living type has none.
     #[serde(default)]
     pub item: Option<String>,
-    /// a thrown type's: what a hit deals to an entity, as `thrown` damage.
+    /// a thrown type's: what a hit deals to an entity, as `thrown` damage. An arrow type's:
+    /// its base damage (`AbstractArrow.baseDamage`, 2 for vanilla's arrow), above 0.
     #[serde(default)]
     pub damage: f32,
+    /// an arrow type's (`template: minecraft:arrow`): the atlas sprite `ArrowRenderer` draws it
+    /// with, `<namespace>:<path>` (`minecraft:` is left out), as `entity/projectiles/arrow` is
+    /// for vanilla's. The vanilla arrow's when omitted.
+    #[serde(default)]
+    pub texture: Option<String>,
     /// a living type's default attribute values that differ from its
     /// template's, by attribute id (`minecraft:max_health`): the template's
     /// own attributes only, checked against its row in `entity-types.json`
@@ -96,6 +103,11 @@ impl EntityType {
     /// whether the type copies a living mob ([`LIVING_TEMPLATES`]).
     pub fn is_living(&self) -> bool {
         LIVING_TEMPLATES.contains(&self.template.as_str())
+    }
+    /// whether the type copies the vanilla arrow (`AbstractArrow`): shot from a bow, sticks in
+    /// blocks and is picked up, rather than thrown like a snowball.
+    pub fn is_arrow(&self) -> bool {
+        self.template == "minecraft:arrow"
     }
 }
 

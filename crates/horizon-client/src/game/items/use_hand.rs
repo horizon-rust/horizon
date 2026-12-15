@@ -545,7 +545,7 @@ impl Game<'_> {
             self.use_instrument(&stack);
             return Ok(true);
         }
-        if !on_block && &*stack.item == "minecraft:bow" {
+        if !on_block && self.bow_class(&stack.item) == "minecraft:bow" {
             // BowItem.use: ArrowNockEvent, then FAIL without ammunition.
             let found_projectile = self.get_projectile(&stack).is_some();
             let has_ammo = found_projectile || self.creative;
@@ -904,8 +904,11 @@ impl Game<'_> {
         let effect = dispenser::tipped_effect(&ammo).or_else(|| {
             (&*ammo.item == "minecraft:spectral_arrow").then_some(("minecraft:glowing", 200))
         });
+        // A content mod's arrow item shoots its arrow type (`template: minecraft:arrow`), with its
+        // own base damage.
+        let mod_arrow = horizon_client::projectiles::arrow_type_by_item(&ammo.item);
         let kind = horizon_client::projectiles::ProjectileKind::Arrow {
-            base_damage: 2.0 + power_bonus,
+            base_damage: mod_arrow.map_or(2.0, |t| f64::from(t.damage)) + power_bonus,
             critical: power >= 1.0,
             effect,
         };
@@ -946,6 +949,7 @@ impl Game<'_> {
                     self.creative || infinity || index > 0,
                 ));
                 a.set_owner(Some(horizon_client::mobs::Who::Player));
+                a.mod_type = mod_arrow;
                 a.fired_from_weapon = weapon.clone();
                 a.pierce = pierce;
             }
@@ -986,7 +990,7 @@ impl Game<'_> {
             .map_or(eye, |pl| [pl.position.x, pl.position.y, pl.position.z]);
         self.audio
             .play("minecraft:entity.arrow.shoot", Some(feet), 1.0, pitch);
-        self.award_stat("used", "minecraft:bow", 1);
+        self.award_stat("used", &stack.item, 1);
         // useAmmo takes one arrow for the first drawn projectile and none for
         // the rest, and none at all when the weapon draws none.
         if count > 0
