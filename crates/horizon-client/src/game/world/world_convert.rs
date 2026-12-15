@@ -60,8 +60,10 @@ pub(super) fn run(vanilla_root: &Path, options: &Options, convert: &ConvertOptio
         mods.jar_side,
     )?;
 
-    let enabled_features = Level::read(&convert.world)
-        .map(|level| level.enabled_features)
+    let level = Level::read(&convert.world);
+    let enabled_features = level
+        .as_ref()
+        .map(|level| level.enabled_features.clone())
         .unwrap_or_default();
     if let Some(staged) =
         mods.stage_condition_inventory(content_root.prepared(), vanilla_root, &enabled_features)?
@@ -93,7 +95,15 @@ pub(super) fn run(vanilla_root: &Path, options: &Options, convert: &ConvertOptio
         &enabled_features,
         &additional_data,
     );
-    let shapes = world_loading::level_shapes(&convert.world, root, &biomes, &additional_data);
+    let shapes = world_loading::level_shapes(
+        &convert.world,
+        root,
+        &biomes,
+        &additional_data,
+        level
+            .as_ref()
+            .and_then(|level| level.world_gen_settings.as_ref()),
+    );
 
     let item_data = mods::load_item_data(
         root,
