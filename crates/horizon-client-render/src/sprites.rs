@@ -792,13 +792,7 @@ impl Sprites {
         self.size = size;
         self.normals.clear();
         self.specular.clear();
-        let largest_map = self
-            .pbr
-            .values()
-            .flat_map(|maps| maps.iter())
-            .flatten()
-            .map(|m| m.0)
-            .max();
+        let largest_map = self.pbr.values().flatten().flatten().map(|m| m.0).max();
         self.pbr_size = largest_map.map_or(SPRITE_SIZE, |l| {
             pbr_side(
                 l,
@@ -818,7 +812,7 @@ impl Sprites {
             self.normals.reserve_exact(layer_count * map_layer_bytes);
             self.specular.reserve_exact(layer_count * map_layer_bytes);
             let no_maps: [Option<(u32, Arc<Vec<Vec<u8>>>)>; 2] = [None, None];
-            for layer in 0..layer_count {
+            for (layer, (_, _, initial)) in self.native.iter().enumerate() {
                 let maps = self.pbr.get(&(layer as u32)).unwrap_or(&no_maps);
                 for (map, (out, none)) in maps.iter().zip([
                     (&mut self.normals, FLAT_NORMAL),
@@ -826,7 +820,7 @@ impl Sprites {
                 ]) {
                     match map {
                         Some((from, frames)) => {
-                            let initial = self.native[layer].2 % frames.len();
+                            let initial = *initial % frames.len();
                             resample_into(&frames[initial], *from, pbr_size, out);
                         }
                         None => {
@@ -842,11 +836,12 @@ impl Sprites {
                 }
             }
             for animation in &mut self.animations {
-                if let Some(maps) = self.pbr.get(&animation.layer) {
-                    animation.materials = maps
+                animation.materials = match self.pbr.get(&animation.layer) {
+                    Some(maps) => maps
                         .each_ref()
-                        .map(|map| map.as_ref().map(|(_, frames)| Arc::clone(frames)));
-                }
+                        .map(|map| map.as_ref().map(|(_, frames)| Arc::clone(frames))),
+                    None => [None, None],
+                };
             }
         } else {
             for animation in &mut self.animations {
@@ -972,7 +967,6 @@ impl Sprites {
             let frame = vec![255u8; (SPRITE_SIZE * SPRITE_SIZE * 4) as usize];
             let layer = u32::try_from(self.native.len())?;
             self.opaque.push(true);
-            self.pbr.push([None, None]);
             self.translucent.push(false);
             self.mips.push(crate::mipmap::Settings::default());
             self.native.push((SPRITE_SIZE, Arc::new(vec![frame]), 0));
@@ -1290,13 +1284,10 @@ impl Sprites {
         self.opaque[l] = self.opaque[s];
         self.translucent[l] = self.translucent[s];
         self.mips[l] = self.mips[s];
-        match self.pbr.get(&source).cloned() {
-            Some(maps) => {
-                self.pbr.insert(layer, maps);
-            }
-            None => {
-                self.pbr.remove(&layer);
-            }
+        if let Some(maps) = self.pbr.get(&source).cloned() {
+            self.pbr.insert(layer, maps);
+        } else {
+            self.pbr.remove(&layer);
         }
         self.animations.retain(|a| a.layer != layer);
         if old_charge > 0 {
