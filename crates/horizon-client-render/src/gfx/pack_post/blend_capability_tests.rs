@@ -189,5 +189,50 @@ fn mixed_attachment_blends_fall_back_to_writes() {
         None,
         target(Some(wgpu::BlendState::ALPHA_BLENDING)),
     ];
-    assert!(blend_capability::disable_mixed_blends(&mut gap));
+    assert!(!blend_capability::disable_mixed_blends(&mut gap));
+    assert_eq!(
+        gap.iter()
+            .flatten()
+            .map(|target| target.blend)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        ]
+    );
+    let mut leading_none_uniform = [
+        None,
+        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+    ];
+    assert!(!blend_capability::disable_mixed_blends(
+        &mut leading_none_uniform
+    ));
+    assert_eq!(
+        leading_none_uniform
+            .iter()
+            .flatten()
+            .map(|target| target.blend)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        ]
+    );
+    let mut leading_none_mixed = [
+        None,
+        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+        target(None),
+    ];
+    assert!(blend_capability::disable_mixed_blends(
+        &mut leading_none_mixed
+    ));
+    assert!(
+        leading_none_mixed
+            .iter()
+            .flatten()
+            .all(|target| target.blend.is_none())
+    );
+    let mut absent_only = [None, None];
+    assert!(!blend_capability::disable_mixed_blends(&mut absent_only));
 }

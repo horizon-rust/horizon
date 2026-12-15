@@ -14,7 +14,8 @@ pub(super) fn check(required: bool, flags: wgpu::DownlevelFlags) -> Result<(), s
 pub(super) fn disable_mixed_blends(targets: &mut [Option<wgpu::ColorTargetState>]) -> bool {
     let mut blends = targets
         .iter()
-        .map(|target| target.as_ref().and_then(|target| target.blend));
+        .filter_map(Option::as_ref)
+        .map(|target| target.blend);
     let Some(first) = blends.next() else {
         return false;
     };
