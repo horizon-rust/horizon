@@ -14,17 +14,17 @@ pub(super) fn resolve(
     local: &HashMap<String, Song>,
     id: i32,
 ) -> Option<Song> {
-    let (name, data) = registries
-        .registries
-        .get("minecraft:jukebox_song")?
-        .get(usize::try_from(id).ok()?)?;
-    match data {
-        None => local.get(name).cloned(),
-        Some(tag) => decode(tag)
-            .inspect_err(|field| {
-                log::warn!("Ignoring synced jukebox song {name} ({id}): invalid {field}");
-            })
-            .ok(),
+    let Some(tag) = registries.data("minecraft:jukebox_song", id) else {
+        let name = super::jukebox_song_name(Some(registries), id)?;
+        return local.get(&name).cloned();
+    };
+    match decode(tag) {
+        Ok(song) => Some(song),
+        Err(field) => {
+            let name = super::jukebox_song_name(Some(registries), id)?;
+            log::warn!("Ignoring synced jukebox song {name} ({id}): invalid {field}");
+            None
+        }
     }
 }
 
@@ -65,8 +65,9 @@ fn decode(tag: &Tag) -> Result<Song, &'static str> {
     })
 }
 
-/// `ComponentSerialization.createCodec`: literal, nonempty component list,
-/// or typed contents with optional siblings. Keep style and translation data.
+/// Check the description shape accepted by `ComponentSerialization.CODEC`:
+/// literal, nonempty list or contents with optional siblings. The shared
+/// component renderer handles styling and translation at playback.
 fn component(value: &Value) -> bool {
     match value {
         Value::String(_) => true,

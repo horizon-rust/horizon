@@ -41,6 +41,8 @@ public final class VanillaSyncedJukeboxOracle {
         rows.add(entry("minecraft:cat", "{sound_event:'music_disc.13',description:'Remix',"
                 + "length_in_seconds:2.5d,comparator_output:0b}"));
         rows.add(entry("minecraft:cat", null));
+        rows.add(entry("pack:quiet", "{sound_event:{sound_id:'pack:unavailable'},"
+                + "description:'Quiet',length_in_seconds:0.11f,comparator_output:2}"));
         String valid = "{sound_event:'music_disc.cat',description:'Broken',length_in_seconds:1f,comparator_output:2}";
         rows.add(entry("minecraft:cat", valid.replace("1f", "0f")));
         rows.add(entry("minecraft:cat", valid.replace("output:2", "output:16")));

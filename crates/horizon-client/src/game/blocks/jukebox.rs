@@ -555,13 +555,18 @@ impl Game<'_> {
 
     /// Let go of songs that ended or whose jukebox stopped.
     pub(super) fn update_song_volumes(&mut self) {
+        let remote = self.remote.is_some();
         self.jukebox_sounds.retain(|k, song| {
-            let playing = matches!(self.world.block_entities.get(k), Some(BlockEntity::Jukebox(j)) if j.playing);
-            let keep = keeps_song(
-                self.audio.engine.is_active(song.id),
-                self.remote.is_some(),
-                playing,
-            );
+            // A missing sound file or muted channel must not cancel the
+            // remote countdown: its expiry also stops nearby parrots dancing.
+            let active = if remote {
+                song.ticks_left > 0
+            } else {
+                self.audio.engine.is_active(song.id)
+            };
+            let playing = !remote
+                && matches!(self.world.block_entities.get(k), Some(BlockEntity::Jukebox(j)) if j.playing);
+            let keep = keeps_song(active, remote, playing);
             if !keep {
                 self.audio.stop_and_release(song.id);
             }
@@ -569,6 +574,18 @@ impl Game<'_> {
         });
     }
 }
+/// The song a level event 1010's data names in the server's `jukebox_song`
+/// registry (`Registry.get(int)`). A known-pack entry uses this name to find
+/// its omitted definition. Unknown ids never select a local song.
+fn jukebox_song_name(
+    registries: Option<&horizon_protocol::registry::Dynamic>,
+    id: i32,
+) -> Option<String> {
+    registries?
+        .name("minecraft:jukebox_song", id)
+        .map(str::to_owned)
+}
+
 /// Whether a jukebox song keeps playing: until it ends, and, in a level that
 /// plays its own jukeboxes, while that jukebox plays. A server's client
 /// stops it at level event 1011 (`LevelEventHandler.playingJukeboxSongs`).
@@ -625,6 +642,11 @@ mod tests {
             ["minecraft:11", "minecraft:13", "minecraft:cat"]
                 .map(|n| (n.to_owned(), None))
                 .to_vec(),
+        );
+        assert_eq!(super::jukebox_song_name(None, 2), None);
+        assert_eq!(
+            super::jukebox_song_name(Some(&registries), 2).as_deref(),
+            Some("minecraft:cat")
         );
         let resolve = |id| synced::resolve(&registries, &local, id);
         assert_eq!(resolve(2).unwrap().sound, "minecraft:music_disc.cat");

@@ -30,8 +30,8 @@ def main():
         reference = Path(scratch) / 'reference.json'
         harness.java_run(build, classes, deps, ORACLE, [reference], 'client')
         rows = json.loads(reference.read_text())
-        if ['sound' in row for row in rows] != [True] * 3 + [False] * 5:
-            raise AssertionError('Expected custom, override, known pack and five refused definitions')
+        if ['sound' in row for row in rows] != [True] * 4 + [False] * 5:
+            raise AssertionError('Expected custom, override, known pack, missing audio and five refusals')
         env = integration_env.game_environment(os.environ, scratch)
         env.update(HORIZON_TEST_RESOURCES=os.environ.get('HORIZON_TEST_RESOURCES', str(lab.RESOURCES)),
                    HORIZON_JUKEBOX_REFERENCE=str(reference))
@@ -40,8 +40,8 @@ def main():
         if f'Matched {len(rows)} synced jukebox reference cases' not in (build / 'rust.log').read_text():
             raise AssertionError('Client fixture did not compare the oracle output')
     print(f'{len(rows)} synced jukebox cases match {lock["minecraft"]["version"]}: '
-          'custom song, override, known-pack fallback, 5 refusals; registry replacement, '
-          'sound, overlay, comparator, end tick and 1011 stop')
+          'custom song, override, known-pack fallback, missing audio, 5 refusals; registry replacement, '
+          'sound, overlay, comparator, end tick, parrot notifications and 1011 stop')
 
 
 if __name__ == '__main__':

@@ -6,8 +6,9 @@ use horizon_client::{
     chunk::Chunk,
     containers::{BlockEntity, Jukebox},
     items::ItemStack,
-    mobs::Who,
+    mobs::{Mob, Who},
 };
+use horizon_core::geometry::Vec3;
 use horizon_world::registry::BlockStateId;
 use std::sync::Arc;
 
@@ -143,6 +144,37 @@ fn a_client_plays_the_current_synced_song() {
         send(game, 1011, 0);
         assert!(!game.jukebox_sounds.contains_key(&pos));
 
+        // A server can define a song without providing the client sound.
+        // No audio channel starts, but the start and stop notifications still
+        // bracket the whole padded duration even without a 1011 packet.
+        let parrot = game
+            .res
+            .mob_types()
+            .get("minecraft:parrot")
+            .unwrap()
+            .clone();
+        game.mobs
+            .push(Mob::new(41, parrot, Vec3::new(0.5, 64.0, 1.5), 0.0));
+        replace_song(
+            game,
+            "pack:quiet",
+            Some(
+                "{sound_event:{sound_id:'pack:unavailable'},description:'Quiet',length_in_seconds:1,comparator_output:2}",
+            ),
+        );
+        send(game, 1010, 0);
+        let id = game.jukebox_sounds[&pos].id;
+        assert!(!game.audio.engine.is_active(id));
+        assert_eq!(game.mobs[0].extra.party_jukebox, Some([0, 64, 0]));
+        for _ in 0..39 {
+            game.tick_remote_songs();
+        }
+        assert_eq!(game.mobs[0].extra.party_jukebox, Some([0, 64, 0]));
+        game.tick_remote_songs();
+        assert_eq!(game.mobs[0].extra.party_jukebox, None);
+        assert!(!game.jukebox_sounds.contains_key(&pos));
+        assert!(game.audio.engine.instance(id).is_none());
+
         let Some(reference) = std::env::var_os("HORIZON_JUKEBOX_REFERENCE") else {
             return;
         };
@@ -160,6 +192,7 @@ fn a_client_plays_the_current_synced_song() {
             let id = game.jukebox_sounds[&pos].id;
             let instance = game.audio.engine.instance(id).unwrap();
             assert_eq!(instance.identifier, sound);
+            assert_eq!(game.mobs[0].extra.party_jukebox, Some([0, 64, 0]));
             assert_eq!(instance.position, AT);
             assert_eq!(
                 game.titles.overlay.as_ref().unwrap().plain(),
@@ -177,10 +210,13 @@ fn a_client_plays_the_current_synced_song() {
             assert_eq!(game.jukebox_sounds[&pos].id, id);
             game.tick_remote_songs();
             assert!(!game.jukebox_sounds.contains_key(&pos));
+            assert_eq!(game.mobs[0].extra.party_jukebox, None);
             send(game, 1010, 0);
             assert!(game.jukebox_sounds.contains_key(&pos));
+            assert_eq!(game.mobs[0].extra.party_jukebox, Some([0, 64, 0]));
             send(game, 1011, 0);
             assert!(!game.jukebox_sounds.contains_key(&pos));
+            assert_eq!(game.mobs[0].extra.party_jukebox, None);
         }
         println!("Matched {} synced jukebox reference cases", rows.len());
     });
