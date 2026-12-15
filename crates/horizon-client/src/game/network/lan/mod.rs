@@ -688,8 +688,8 @@ pub(super) fn mob_meta_sync(
         }
         // Bat.DATA_ID_FLAGS: resting in bit 0, flying by default.
         "minecraft:bat" => {
-            if e.flag {
-                meta.push((16, serializer::BYTE, Value::Byte(1)));
+            if e.bat_flags != 0 {
+                meta.push((16, serializer::BYTE, Value::Byte(e.bat_flags)));
             }
             defaults.push((16, serializer::BYTE, Value::Byte(0)));
         }
@@ -4281,6 +4281,15 @@ fn equipment_slot_name(slot: horizon_core::equipment_slot::EquipmentSlot) -> &'s
 #[cfg(test)]
 use level_event_targets::level_event_except;
 
+/// `HumanoidArm.BY_ID`: 1 is right, anything else (including 0) is left.
+pub(in crate::game) fn main_hand(id: i32) -> mod_api::MainHand {
+    if id == 1 {
+        mod_api::MainHand::Right
+    } else {
+        mod_api::MainHand::Left
+    }
+}
+
 /// A client's settings as the mod API names them.
 pub(in crate::game) fn client_info(
     i: &horizon_protocol::packets::configuration::ClientInformation,
@@ -4295,11 +4304,7 @@ pub(in crate::game) fn client_info(
         },
         chat_colors: i.chat_colors,
         model_customisation: i.model_customisation,
-        main_hand: if i.main_hand == 1 {
-            mod_api::MainHand::Right
-        } else {
-            mod_api::MainHand::Left
-        },
+        main_hand: main_hand(i.main_hand),
         text_filtering: i.text_filtering,
         allows_listing: i.allows_listing,
         particle_status: match i.particle_status.rem_euclid(3) {

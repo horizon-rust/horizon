@@ -451,6 +451,10 @@ impl Game<'_> {
                 } else {
                     Holder::Entity(p.id as u32)
                 };
+                let previous_kind = self
+                    .entity_initialization
+                    .constructing_kind
+                    .replace((p.id as u32, kind.clone()));
                 self.initialize_entity(holder, &kind);
                 let replace = self.tracks_remote_entity(p.id);
                 self.spawn_entity(p.id, p.uuid, &kind, p.position, rotation);
@@ -477,6 +481,7 @@ impl Game<'_> {
                 }
                 self.move_remote_text_display(p.id, p.position, Some((rotation[0], rotation[1])));
                 self.move_remote_interaction(p.id, p.position);
+                self.entity_initialization.constructing_kind = previous_kind;
             }
             C::RemoveEntities(p) => {
                 for &id in &p.ids {
@@ -800,7 +805,7 @@ impl Game<'_> {
                                         self.previous_position = at;
                                     }
                                     self.pitch = 0.0;
-                                    self.snap_player_model_pitch();
+                                    self.snap_player_model_rotation();
                                 }
                             }
                             // Entity.DATA_SHARED_FLAGS_ID's sprinting bit: the
@@ -1147,7 +1152,7 @@ impl Game<'_> {
                     });
                     let by = p
                         .cause
-                        .and_then(|id| u32::try_from(id).ok())
+                        .map(super::super::wire_entity_id_to_u32)
                         .and_then(|id| {
                             self.mob_index
                                 .get(&self.mobs, id)
@@ -1968,16 +1973,13 @@ impl Game<'_> {
                                         Signature::Unsigned,
                                         skins::texture_uris(),
                                     );
-                                    r.skin_textures
-                                        .entry(e.uuid)
-                                        .or_insert(super::StoredTextures {
+                                    r.skin_textures.entry(e.uuid).or_insert(
+                                        super::StoredTextures {
                                             textures,
-                                            property: Some((
-                                                t.value.clone(),
-                                                t.signature.clone(),
-                                            )),
+                                            property: Some((t.value.clone(), t.signature.clone())),
                                             verified: false,
-                                        });
+                                        },
+                                    );
                                 }
                             }
                         }
