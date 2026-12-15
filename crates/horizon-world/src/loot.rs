@@ -432,8 +432,8 @@ pub struct LootData {
     items: HashMap<String, ItemFacts>,
     /// Enchantments in registry (identifier) order.
     enchantments: Vec<Enchantment>,
-    /// Tag files' layers by (registry, tag id).
-    tags: HashMap<(String, String), crate::tag_layers::TagLayers>,
+    /// Bound members in insertion order, by registry and tag id.
+    tags: loot_tags::Bound,
     /// Smelting recipes in recipe id order: (ingredient, result, result count).
     smelting: Vec<(Value, String, i32)>,
 }
@@ -1013,39 +1013,8 @@ impl LootData {
                 }
             })
             .collect();
-        let mut tags = HashMap::new();
-        for registry in [
-            "item",
-            "block",
-            "fluid",
-            "enchantment",
-            "instrument",
-            "entity_type",
-            "damage_type",
-            // What `location_check`'s `biomes` names.
-            "worldgen/biome",
-            // What `location_check`'s `structures` names.
-            "worldgen/structure",
-        ] {
-            let mut raw = HashMap::new();
-            load_kind(&all, &format!("tags/{registry}"), &mut raw, overlay)?;
-            for (name, value) in raw {
-                let layers = crate::tag_layers::TagLayers::from_file(&value);
-                tags.insert((registry.to_owned(), name), layers);
-            }
-            // The packs' entries join the game's own, in pack order; a
-            // `replace` file drops what the lower sources put in and `remove`
-            // takes entries out (`TagLoader.load` walks the stack the same way).
-            for (id, files) in overlay.tag_kind(registry) {
-                for bytes in files {
-                    let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
-                        continue;
-                    };
-                    let slot = tags.entry((registry.to_owned(), id.clone())).or_default();
-                    slot.push(&v);
-                }
-            }
-        }
+        let binding = holder_sets::Binding::load(root, overlay, &items, &enchantments)?;
+        let tags = loot_tags::bind(root, overlay, &binding)?;
         let mut recipes = HashMap::new();
         load_kind(&all, "recipe", &mut recipes, overlay)?;
         overlay_map(overlay, "recipe", &mut recipes);
@@ -1061,7 +1030,6 @@ impl LootData {
                 Some((canonical_ingredient(&r["ingredient"]), result, count))
             })
             .collect();
-        let binding = holder_sets::Binding::load(root, overlay, &items, &enchantments)?;
         let mut loaded = Self {
             holder_sets: Default::default(),
             tables,
@@ -1119,7 +1087,9 @@ impl LootData {
     }
     /// Whether a registry tag (`entity_type`, `damage_type`, `item`...) holds `id`.
     pub fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
-        self.tag(registry, tag).iter().any(|m| m == id)
+        loot_tags::members(&self.tags, registry, tag)
+            .iter()
+            .any(|m| m == id)
     }
     /// `EnchantmentHelper.getEnchantmentLevel(enchantment, entity)`: the best
     /// level on the items in the enchantment's slots.
@@ -1189,16 +1159,14 @@ impl LootData {
     /// Tag members in tag order (nested tags expanded in place, duplicates
     /// dropped).
     fn tag(&self, registry: &str, name: &str) -> Vec<String> {
-        loot_tags::members(&self.tags, registry, name)
+        loot_tags::members(&self.tags, registry, name).to_vec()
     }
-    /// The tag names of `registry` the tag files declare, sorted.
+    /// The successfully bound tag names of `registry`, sorted.
     fn tag_names_of(&self, registry: &str) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .tags
-            .keys()
-            .filter(|(r, _)| r == registry)
-            .map(|(_, name)| name.clone())
-            .collect();
+        let Some(tags) = self.tags.get(registry) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = tags.keys().cloned().collect();
         names.sort_unstable();
         names
     }
@@ -2882,15 +2850,11 @@ mod namespace_tests {
         fs::write(root.join("items.json"), "{}").unwrap();
         let defaults = crate::item_defaults::read(&root).unwrap();
         let loot = LootData::load(&root, &off, &defaults).unwrap();
-        assert_eq!(
-            loot.tags[&("item".into(), "demo:food".into())],
-            crate::tag_layers::TagLayers::from_file(
-                &serde_json::json!({"values": ["minecraft:stone"]})
-            )
-        );
+        assert_eq!(loot.tag("item", "demo:food"), ["minecraft:stone"]);
         assert!(
-            loot.tags
-                .contains_key(&("item".into(), "demo:absent".into()))
+            loot.tag_names_of("item")
+                .iter()
+                .any(|name| name == "demo:absent")
         );
         fs::remove_dir_all(root).unwrap();
     }

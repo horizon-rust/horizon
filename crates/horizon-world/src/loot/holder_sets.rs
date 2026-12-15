@@ -3,7 +3,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Binding {
-    universes: HashMap<&'static str, Vec<String>>,
+    pub(super) universes: HashMap<&'static str, Vec<String>>,
 }
 impl Binding {
     pub(super) fn load(
@@ -69,13 +69,13 @@ impl Binding {
         owner: &str,
         registry: &str,
         value: &mut Value,
-        tags: &HashMap<(String, String), crate::tag_layers::TagLayers>,
+        tags: &loot_tags::Bound,
     ) -> io::Result<bool> {
         if !value.is_object() {
             return Ok(false);
         }
         let universe = || self.universes[registry].clone();
-        let tag = |tag: &str| Ok(loot_tags::members(tags, registry, tag));
+        let tag = |tag: &str| Ok(loot_tags::members(tags, registry, tag).to_vec());
         let entry = |id: &str| Ok(vec![id.to_owned()]);
         let lookup = crate::holder_set::StringLookup {
             what: registry,
@@ -92,12 +92,7 @@ impl Binding {
         *value = Value::Array(ids.into_iter().map(Value::String).collect());
         Ok(true)
     }
-    fn item(
-        &self,
-        owner: &str,
-        value: &mut Value,
-        tags: &HashMap<(String, String), crate::tag_layers::TagLayers>,
-    ) -> io::Result<bool> {
+    fn item(&self, owner: &str, value: &mut Value, tags: &loot_tags::Bound) -> io::Result<bool> {
         let mut changed = false;
         if let Some(items) = value.get_mut("items") {
             changed |= self.field(&format!("{owner}.items"), "item", items, tags)?;
@@ -119,12 +114,7 @@ impl Binding {
         }
         Ok(changed)
     }
-    fn entity(
-        &self,
-        owner: &str,
-        value: &mut Value,
-        tags: &HashMap<(String, String), crate::tag_layers::TagLayers>,
-    ) -> io::Result<bool> {
+    fn entity(&self, owner: &str, value: &mut Value, tags: &loot_tags::Bound) -> io::Result<bool> {
         let mut changed = false;
         if let Some(equipment) = value
             .get_mut("minecraft:equipment")
@@ -144,7 +134,7 @@ impl Binding {
         &self,
         owner: &str,
         value: &mut Value,
-        tags: &HashMap<(String, String), crate::tag_layers::TagLayers>,
+        tags: &loot_tags::Bound,
     ) -> io::Result<bool> {
         if let Value::Array(values) = value {
             let mut changed = false;

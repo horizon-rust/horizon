@@ -18,7 +18,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
 
 mod loot_conditions;
@@ -786,7 +786,7 @@ pub enum TagRegistry {
 }
 /// Every tag's contents in `TagLoader.tryBuildTag` order (a `LinkedHashSet`).
 /// `overlay` adds a world's data packs over the game's own tag files.
-pub(crate) fn load_tag_lists(
+pub fn load_tag_lists(
     root: &Path,
     kind: &str,
     overlay: &PackOverlay,
@@ -858,97 +858,18 @@ pub(crate) fn load_tag_lists(
             walk(&dir, &namespace, kind, overlay, &mut raw)?;
         }
     }
-    // The packs' entries join the game's own, in pack order; a `replace`
-    // file drops what the lower sources put in and `remove` takes entries
-    // out (`TagLoader.load` walks the resource stack the same way).
-    // `tag_kind` reads the packs' keys
-    // (`tags/<ns>:<registry>/<path>`) and yields the `ns:path` ids the raw
-    // map is keyed by.
-    for (id, files) in overlay.tag_kind(kind) {
-        for bytes in files {
-            // A malformed pack file is skipped with a warning naming its
-            // tag, as in vanilla's `TagLoader.load`.
-            match serde_json::from_slice::<Value>(bytes) {
-                Ok(v) => {
-                    raw.entry(id.to_owned()).or_default().push(&v);
-                }
-                Err(e) => {
-                    log::warn!("Horizon: tag {id} from a data pack skipped: {e}");
-                }
-            }
+    let known = match kind {
+        "block" | "item" | "fluid" | "entity_type" | "potion" | "game_event" => {
+            horizon_world::tag_layers::frozen_registry_ids(root, &[kind]).remove(kind)
         }
-    }
-    let known = frozen_registry_ids(root, kind);
-    Ok(TagLayers::resolve_all(raw, |id| {
-        known.as_ref().is_none_or(|ids| ids.contains(id))
-    }))
-}
-/// The fluids the loaded mods declared with `declare_fluid`, plugged in by
-/// the game layer at startup (an engine crate cannot depend on the mod
-/// vocabulary): a tank-only fluid is in no registry export, but vanilla
-/// registers every declared fluid, so a fluid tag may name it.
-static DECLARED_FLUIDS: OnceLock<fn() -> Vec<String>> = OnceLock::new();
-
-/// Install the declared-fluids source once; a second installation keeps
-/// the first.
-pub fn install_declared_fluids(source: fn() -> Vec<String>) {
-    let _ = DECLARED_FLUIDS.set(source);
-}
-
-fn declared_fluid_ids() -> Vec<String> {
-    DECLARED_FLUIDS
-        .get()
-        .map_or_else(Vec::new, |source| source())
-}
-
-/// The ids of the built-in registry `kind`'s tags name, which a tag's
-/// elements are checked against (`ElementLookup.fromFrozenRegistry`): the
-/// blocks, items and fluids of `command-registries.json`, which content mods'
-/// join, and the entity types of `entity-types.json`, which holds the mods'
-/// too. None for a data-driven registry, or a root without the export: then
-/// every element is taken.
-fn frozen_registry_ids(root: &Path, kind: &str) -> Option<HashSet<String>> {
-    let qualify = |id: &str| {
-        if id.contains(':') {
-            id.to_owned()
-        } else {
-            format!("minecraft:{id}")
-        }
+        _ => None,
     };
-    if kind == "entity_type"
-        && let Ok(bytes) = fs::read(root.join("entity-types.json"))
-    {
-        let rows: HashMap<String, serde::de::IgnoredAny> = serde_json::from_slice(&bytes)
-            .inspect_err(|e| log::warn!("Horizon: entity-types.json is unreadable: {e}"))
-            .ok()?;
-        return Some(rows.keys().map(|id| qualify(id)).collect());
-    }
-    if !matches!(kind, "block" | "item" | "fluid" | "entity_type") {
-        return None;
-    }
-    #[derive(serde::Deserialize)]
-    struct Export<'a> {
-        #[serde(borrow, default)]
-        by_registry: HashMap<String, &'a serde_json::value::RawValue>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Ids {
-        ids: Vec<String>,
-    }
-    let bytes = fs::read(root.join("command-registries.json")).ok()?;
-    let export: Export = serde_json::from_slice(&bytes)
-        .inspect_err(|e| log::warn!("Horizon: command-registries.json is unreadable: {e}"))
-        .ok()?;
-    let ids: Ids =
-        serde_json::from_str(export.by_registry.get(&format!("minecraft:{kind}"))?.get()).ok()?;
-    let mut known: HashSet<String> = ids.ids.iter().map(|id| qualify(id)).collect();
-    if kind == "fluid" {
-        // A tank-only fluid a mod declared with `declare_fluid` is in no
-        // export, but vanilla registers every declared fluid, so a tag may
-        // name it (`c:steam` and its kin).
-        known.extend(declared_fluid_ids());
-    }
-    Some(known)
+    Ok(horizon_world::tag_layers::resolve_with_overlay(
+        raw,
+        kind,
+        overlay,
+        |id| known.as_ref().is_none_or(|ids| ids.contains(id)),
+    ))
 }
 /// An entity type id or `#tag` as the set of entity type ids it names.
 fn entity_spec(tags: &HashMap<String, HashSet<String>>, spec: &str) -> HashSet<String> {
