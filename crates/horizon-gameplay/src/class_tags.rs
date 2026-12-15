@@ -9,7 +9,7 @@ const PREFIX: &str = "horizon:class/";
 
 /// A recipe can read generated membership through a block-tag ingredient.
 /// Keep any such recipe on the world build path, including nested ingredients.
-pub(super) fn used_by_recipes(sources: &ResolvedSources) -> bool {
+pub fn used_by_recipes(sources: &ResolvedSources) -> bool {
     fn refers_to_class(value: &Value) -> bool {
         match value {
             Value::String(text) => text.trim_start_matches('#').starts_with(PREFIX),
@@ -24,7 +24,7 @@ pub(super) fn used_by_recipes(sources: &ResolvedSources) -> bool {
         .any(|recipe| refers_to_class(&recipe.resolved))
 }
 
-pub(super) fn prepare(
+fn prepare(
     datapack: &HashMap<String, HashSet<String>>,
     facts: &BlockFacts,
 ) -> HashMap<String, HashSet<String>> {
@@ -39,7 +39,7 @@ pub(super) fn prepare(
     )
 }
 
-pub(super) fn merge<'a>(
+pub fn merge<'a>(
     datapack: &HashMap<String, HashSet<String>>,
     states: impl IntoIterator<Item = (&'a str, impl IntoIterator<Item = &'a str>)>,
 ) -> HashMap<String, HashSet<String>> {
@@ -70,7 +70,7 @@ pub(super) fn merge<'a>(
 }
 
 /// Install generated membership into both views of the same tag table.
-pub(super) fn install(items: &mut horizon_items::items::Items, facts: &BlockFacts) {
+pub fn install(items: &mut horizon_items::items::Items, facts: &BlockFacts) {
     let generated = prepare(&items.block_tags, facts);
     items
         .block_tag_order
@@ -83,4 +83,43 @@ pub(super) fn install(items: &mut horizon_items::items::Items, facts: &BlockFact
         }
     }
     items.block_tags = generated;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn class_tags_include_mod_blocks_ancestors_and_deduplicate_states() {
+        let datapack = HashMap::from([
+            (
+                "minecraft:fences".into(),
+                HashSet::from(["minecraft:oak_fence".into()]),
+            ),
+            (
+                "horizon:class/fence".into(),
+                HashSet::from(["demo:stone".into()]),
+            ),
+        ]);
+        let mut states = vec![("minecraft:oak_fence", vec!["FenceBlock", "Block"])];
+        states.extend((0..4).map(|_| ("demo:rail", vec!["FenceBlock", "Block"])));
+        states.push(("demo:stone", vec!["Block"]));
+        let tags = merge(&datapack, states.clone());
+        assert_eq!(
+            tags["horizon:class/fence"],
+            HashSet::from(["minecraft:oak_fence".into(), "demo:rail".into()])
+        );
+        assert_eq!(tags["horizon:class/fence"].len(), 2);
+        assert!(tags["horizon:class/block"].contains("demo:rail"));
+        assert!(!tags["horizon:class/wall"].contains("demo:rail"));
+        assert!(!tags["minecraft:fences"].contains("demo:rail"));
+        let reloaded = merge(
+            &HashMap::from([("minecraft:fences".into(), HashSet::new())]),
+            states,
+        );
+        assert_eq!(reloaded["horizon:class/fence"], tags["horizon:class/fence"]);
+        assert!(reloaded["minecraft:fences"].is_empty());
+        let second = merge(&HashMap::new(), [("demo:stone", ["Block"])]);
+        assert_eq!(second["horizon:class/fence"].len(), 0);
+    }
 }

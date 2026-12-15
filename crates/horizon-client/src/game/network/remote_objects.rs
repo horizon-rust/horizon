@@ -167,7 +167,7 @@ impl Game<'_> {
     }
 
     /// A `painting_variant` by its network id, from the server's registry.
-    fn remote_painting_variant(&self, id: i32) -> Option<super::paintings::Variant> {
+    fn remote_painting_variant(&self, id: i32) -> Option<horizon_gameplay::paintings::Variant> {
         let r = self.remote.as_ref()?;
         let name = r.registries.name("minecraft:painting_variant", id)?;
         self.painting_variants.get(name).cloned()

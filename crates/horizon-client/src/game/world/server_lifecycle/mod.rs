@@ -2,6 +2,7 @@
 
 use super::Game;
 use horizon_client::Result;
+use horizon_gameplay::server_lifecycle::{panic_message, remember_shutdown, shutdown_panic};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 impl Game<'_> {
@@ -25,7 +26,7 @@ impl Game<'_> {
         let result = match run {
             Ok(result) => result,
             Err(payload) => {
-                let message = super::dedicated::panic_message(payload.as_ref());
+                let message = panic_message(payload.as_ref());
                 log::error!("The server thread panicked: {message}");
                 self.settle_interrupted_players();
                 Err(format!("the server thread panicked: {message}").into())
@@ -334,20 +335,6 @@ impl Game<'_> {
         self.clear_world_parts();
         self.world_adopted = false;
         result
-    }
-}
-
-fn shutdown_panic(payload: &(dyn std::any::Any + Send)) -> String {
-    format!(
-        "the server shutdown panicked: {}",
-        super::dedicated::panic_message(payload)
-    )
-}
-
-fn remember_shutdown(failure: &mut Option<String>, message: String) {
-    log::error!("{message}");
-    if failure.is_none() {
-        *failure = Some(message);
     }
 }
 

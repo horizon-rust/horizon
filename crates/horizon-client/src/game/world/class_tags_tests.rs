@@ -1,39 +1,5 @@
-use super::class_tags::merge;
+use horizon_gameplay::class_tags::merge;
 use std::collections::{HashMap, HashSet};
-
-#[test]
-fn class_tags_include_mod_blocks_ancestors_and_deduplicate_states() {
-    let datapack = HashMap::from([
-        (
-            "minecraft:fences".into(),
-            HashSet::from(["minecraft:oak_fence".into()]),
-        ),
-        (
-            "horizon:class/fence".into(),
-            HashSet::from(["demo:stone".into()]),
-        ),
-    ]);
-    let mut states = vec![("minecraft:oak_fence", vec!["FenceBlock", "Block"])];
-    states.extend((0..4).map(|_| ("demo:rail", vec!["FenceBlock", "Block"])));
-    states.push(("demo:stone", vec!["Block"]));
-    let tags = merge(&datapack, states.clone());
-    assert_eq!(
-        tags["horizon:class/fence"],
-        HashSet::from(["minecraft:oak_fence".into(), "demo:rail".into()])
-    );
-    assert_eq!(tags["horizon:class/fence"].len(), 2);
-    assert!(tags["horizon:class/block"].contains("demo:rail"));
-    assert!(!tags["horizon:class/wall"].contains("demo:rail"));
-    assert!(!tags["minecraft:fences"].contains("demo:rail"));
-    let reloaded = merge(
-        &HashMap::from([("minecraft:fences".into(), HashSet::new())]),
-        states,
-    );
-    assert_eq!(reloaded["horizon:class/fence"], tags["horizon:class/fence"]);
-    assert!(reloaded["minecraft:fences"].is_empty());
-    let second = merge(&HashMap::new(), [("demo:stone", ["Block"])]);
-    assert_eq!(second["horizon:class/fence"].len(), 0);
-}
 
 #[test]
 fn class_tags_dispatch_and_failed_preparation_preserve_installed_snapshot() {

@@ -461,7 +461,7 @@ impl Game<'_> {
                     self.res.item_defaults(),
                 )?
             };
-            class_tags::install(&mut items, self.res.facts());
+            horizon_gameplay::class_tags::install(&mut items, self.res.facts());
             api_values::resolve_enchantment_registry(&items)?;
             let names_match =
                 shared.is_some() && same_component_damage_registry(&items, &health.damage);

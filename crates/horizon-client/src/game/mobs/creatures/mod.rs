@@ -7205,8 +7205,8 @@ impl Game<'_> {
             let used = self.held().cloned();
             if let Some(context) = self.interact_leash_with_item_context(index, &item) {
                 let used = match context {
-                    super::leads::LeashInteraction::WithItem => used,
-                    super::leads::LeashInteraction::WithoutItem => {
+                    horizon_gameplay::leads::LeashInteraction::WithItem => used,
+                    horizon_gameplay::leads::LeashInteraction::WithoutItem => {
                         Some(ItemStack::new("minecraft:air", 0))
                     }
                 };

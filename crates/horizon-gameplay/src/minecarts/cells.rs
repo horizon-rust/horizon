@@ -1,7 +1,28 @@
 //! A coarse bitmap of where the carts are ([`CartCells`]), to turn most mobs away from a cart
 //! push without a lookup in the carts' grid.
-use super::*;
-use horizon_core::geometry::Axis;
+use horizon_client::mobs::seen_grid::SeenGrid;
+use horizon_core::geometry::{Aabb, Axis, Vec3};
+
+/// With more carts than this the players are not prefiltered (`player_may_meet_a_cart` asks each cart):
+/// the walk over every player is the way it was.
+pub const CART_PREFILTER_MAX: usize = 32;
+
+/// Whether a player standing at `at` could have a cart among the candidates of its box
+/// (`SeenGrid::candidates`): a box as wide as the widest a player can have (0.6 blocks at the largest scale
+/// of 16 is under 10, so under 5 each side) round the place stands for it, and a cart is a candidate of a box
+/// when its column is among those that box's columns hold, which the bigger box's columns include. True when
+/// the grid cannot say (a place that is no number, a box over more columns than the grid indexes).
+pub fn player_may_meet_a_cart(cells: &SeenGrid, carts: u32, at: [f64; 3]) -> bool {
+    const REACH: f64 = 5.0;
+    let wide = Aabb::new(
+        Vec3::new(at[0] - REACH, at[1], at[2] - REACH),
+        Vec3::new(at[0] + REACH, at[1] + 2.0, at[2] + REACH),
+    );
+    match cells.admission(wide) {
+        None => true,
+        Some(columns) => (0..carts).any(|cart| cells.in_columns(cart, columns)),
+    }
+}
 
 /// Blocks along a side of a coarse cell.
 const SIDE: f64 = 4.0;
@@ -13,7 +34,7 @@ const MAX_SPAN: i64 = 64;
 /// The coarse cells that any cart's box touches, hashed into a small bitmap. A false "maybe"
 /// (a hash collision, a neighbouring box) costs only the lookup it was meant to save; a "no"
 /// is always right.
-pub(in crate::game) struct CartCells {
+pub struct CartCells {
     bits: Vec<u64>,
     all: bool,
 }
@@ -41,7 +62,7 @@ fn slot(x: i32, y: i32, z: i32) -> usize {
 }
 
 impl CartCells {
-    pub(in crate::game) fn of(boxes: impl Iterator<Item = Aabb>) -> Self {
+    pub fn of(boxes: impl Iterator<Item = Aabb>) -> Self {
         let mut cells = Self {
             bits: vec![0; BITS / 64],
             all: false,
@@ -63,7 +84,7 @@ impl CartCells {
         cells
     }
     /// Whether a cart's box may meet `area`. False: none does.
-    pub(in crate::game) fn may_meet(&self, area: Aabb) -> bool {
+    pub fn may_meet(&self, area: Aabb) -> bool {
         if self.all {
             return true;
         }
@@ -83,8 +104,8 @@ impl CartCells {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{CartIndex, CartKind, Minecart, NEAR_CARTS_REACH};
     use super::*;
-    use horizon_core::geometry::Vec3;
 
     fn at(x: f64, z: f64) -> Aabb {
         Aabb::new(Vec3::new(x, 64.0, z), Vec3::new(x + 1.0, 65.0, z + 1.0))

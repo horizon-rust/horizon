@@ -726,7 +726,7 @@ impl Game<'_> {
                 .lan
                 .as_ref()
                 .is_some_and(|host| host.hub.provenance_on())
-            && super::storage::is_shulker_box(&stack.item)
+            && horizon_client::containers::is_shulker_block(&stack.item)
             && let Some(held) = self
                 .held()
                 .filter(|held| held.count == 1 && held.item == stack.item)

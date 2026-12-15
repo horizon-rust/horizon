@@ -24,6 +24,7 @@ use horizon_client::{
     text::Text,
 };
 use horizon_core::nbt::{JavaString, Tag};
+use horizon_gameplay::server_lifecycle::panic_message;
 use horizon_perf_format::v1::{StopReason, Trigger};
 use horizon_protocol::text::translatable;
 use mod_api::PermissionLevel;
@@ -3701,15 +3702,6 @@ pub(in crate::game) static TEST_CRASH_FIXTURE_ANY_THREAD: std::sync::Mutex<
     Option<(&'static str, u32)>,
 > = std::sync::Mutex::new(None);
 
-/// The text of a panic payload (`panic!("..")` is a `&str`, a formatted one a `String`).
-pub(super) fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|s| (*s).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "unknown panic".to_owned())
-}
-
 /// The width and height of a PNG (its IHDR chunk).
 fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
@@ -4016,7 +4008,7 @@ mod tests {
     }
 
     use super::{
-        Options, StartupControl, capture_log, log, log_from, overload_warning, panic_message,
+        Options, StartupControl, capture_log, log, log_from, overload_warning,
         parse_whitelist_bypass,
     };
     use std::{
@@ -4389,19 +4381,6 @@ mod tests {
         assert!(due(1, 30));
         assert!(!due(2, 3600));
         assert!(!super::give_back_due(None, 0, at(3600)));
-    }
-
-    /// A `panic!("literal")` carries a `&str`, a formatted one a `String`; anything else is
-    /// named as unknown, so the crash line is never empty.
-    #[test]
-    fn a_panic_payload_is_read_as_text() {
-        let literal = std::panic::catch_unwind(|| panic!("a literal")).unwrap_err();
-        assert_eq!(panic_message(literal.as_ref()), "a literal");
-        let n = 3;
-        let formatted = std::panic::catch_unwind(|| panic!("tick {n}")).unwrap_err();
-        assert_eq!(panic_message(formatted.as_ref()), "tick 3");
-        let other = std::panic::catch_unwind(|| std::panic::panic_any(7_u8)).unwrap_err();
-        assert_eq!(panic_message(other.as_ref()), "unknown panic");
     }
 
     const LOGIN: &str = "Player[/127.0.0.1:0] logged in with entity id 2 at (0.5, 115.0, 0.5)";

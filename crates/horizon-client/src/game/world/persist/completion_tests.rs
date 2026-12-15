@@ -489,7 +489,7 @@ fn nested_tree_transfer_keeps_uuid_order_and_clears_source_level() {
                 [8.5, 200.0, 8.5],
                 None,
                 false,
-                crate::game::vehicle_teleport::TeleportMotion::Stop,
+                horizon_gameplay::vehicle_teleport::TeleportMotion::Stop,
             )
             .unwrap()
         );
@@ -530,7 +530,7 @@ fn nosave_riders_transfer_live_without_becoming_saved() {
                     [8.5, 200.0, 8.5],
                     None,
                     false,
-                    crate::game::vehicle_teleport::TeleportMotion::Stop,
+                    horizon_gameplay::vehicle_teleport::TeleportMotion::Stop,
                 )
                 .unwrap()
             );
@@ -563,7 +563,7 @@ fn nosave_riders_transfer_live_without_becoming_saved() {
                         [9.5, 200.0, 9.5],
                         None,
                         false,
-                        crate::game::vehicle_teleport::TeleportMotion::Stop,
+                        horizon_gameplay::vehicle_teleport::TeleportMotion::Stop,
                     )
                     .unwrap()
                 );
@@ -723,7 +723,7 @@ fn mixed_transfer_pairs_runtime_state_with_exact_objects_not_uuid_or_mob_vec_ord
                 [8.5, 200.0, 8.5],
                 None,
                 false,
-                crate::game::vehicle_teleport::TeleportMotion::Stop,
+                horizon_gameplay::vehicle_teleport::TeleportMotion::Stop,
             )
             .unwrap()
         );
@@ -856,7 +856,7 @@ fn saved_nonmob_slot_takes_destination_admission_without_moving_its_uuid_owner()
                 [8.5, 200.0, 8.5],
                 None,
                 false,
-                crate::game::vehicle_teleport::TeleportMotion::Stop,
+                horizon_gameplay::vehicle_teleport::TeleportMotion::Stop,
             )
             .unwrap()
         );

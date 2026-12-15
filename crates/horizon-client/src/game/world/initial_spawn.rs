@@ -5,98 +5,21 @@
 use super::Game;
 use horizon_client::{
     Result,
-    assets::Properties,
     collisions::{SceneCollisions, no_collision_or_liquid},
-    world::World,
     world_spawn::{
         PlayerSpawnFinder, SpawnCandidate, SpawnLevel, level_respawn_pos, spawn_pos_in_chunk,
     },
 };
 use horizon_core::{
-    geometry::{Aabb, Direction, ShapeOp, Vec3, VoxelShape},
-    nbt::Tag,
+    geometry::{Aabb, Vec3},
     position::{BlockPos, ChunkPos},
     random::RandomSource,
 };
+use horizon_gameplay::initial_spawn::{Columns, bottom_center, preset_spawn_chunk};
 use horizon_world::{
-    block_collision::BlockCollisionRegistry, collision_context::CollisionContext,
-    heightmap::HeightmapType, level::flags::UPDATE_CLIENTS, registry::BlockStateId,
-    worldgen::terrain::TerrainBlockStates,
+    collision_context::CollisionContext, heightmap::HeightmapType, level::flags::UPDATE_CLIENTS,
+    registry::BlockStateId,
 };
-
-/// The loaded world as the spawn searches query it.
-struct Columns<'a, 'r> {
-    world: &'a World,
-    properties: &'a Properties,
-    binding: &'a BlockCollisionRegistry<'r>,
-    has_ceiling: bool,
-    /// `ChunkGenerator.getSpawnHeight` (64 for the vanilla generators).
-    spawn_height: i32,
-}
-impl SpawnLevel for Columns<'_, '_> {
-    fn min_y(&self) -> i32 {
-        self.world.bottom_y()
-    }
-    fn height(&self, kind: HeightmapType, x: i32, z: i32) -> i32 {
-        (self.world.bottom_y()..self.world.top_y())
-            .rev()
-            .find(|&y| kind.is_opaque(self.properties.heightmap_state(self.world.block(x, y, z))))
-            .map_or(self.world.bottom_y(), |y| y + 1)
-    }
-    fn has_fluid(&self, x: i32, y: i32, z: i32) -> bool {
-        use horizon_world::heightmap::HeightmapState;
-        self.properties
-            .heightmap_state(self.world.block(x, y, z))
-            .has_fluid()
-    }
-    fn top_face_full(&self, x: i32, y: i32, z: i32) -> bool {
-        let mut scene = SceneCollisions {
-            world: self.world,
-            binding: self.binding,
-            subject: None,
-        };
-        let state = self.world.block(x, y, z);
-        let Ok(shape) = self.binding.collision_shape_with_context(
-            &mut scene,
-            state,
-            BlockPos::new(x, y, z),
-            &CollisionContext::empty(false),
-        ) else {
-            return false;
-        };
-        shape.face_shape(Direction::Up).is_ok_and(|face| {
-            VoxelShape::block()
-                .join_is_not_empty(&face, ShapeOp::XOR)
-                .is_ok_and(|differs| !differs)
-        })
-    }
-    fn has_ceiling(&self) -> bool {
-        self.has_ceiling
-    }
-    fn spawn_height(&self) -> i32 {
-        self.spawn_height
-    }
-}
-
-/// A preset can move the first chunk of the search, never the final player
-/// position. The preset id and its edited stem come from the same saved world.
-fn preset_spawn_chunk(
-    settings: &Tag,
-    seed: i64,
-    border: &horizon_client::worldborder::WorldBorder,
-) -> Option<ChunkPos> {
-    let Tag::String(preset) = settings.get("horizon:world_preset")? else {
-        return None;
-    };
-    let provider = mod_api::__private::preset_spawn_center(&preset.to_string().ok()?)?;
-    let Tag::Compound(stem) = settings.get("dimensions")?.get("minecraft:overworld")? else {
-        return None;
-    };
-    let [x, z] = provider.center(seed, stem)?;
-    border
-        .contains(f64::from(x) + 0.5, f64::from(z) + 0.5)
-        .then(|| BlockPos::new(x, 0, z).chunk())
-}
 
 impl Game<'_> {
     fn spawn_columns(&self) -> Columns<'_, '_> {
@@ -453,19 +376,11 @@ impl Game<'_> {
     }
 }
 
-/// Vec3.atBottomCenterOf.
-fn bottom_center(pos: [i32; 3]) -> Vec3 {
-    Vec3::new(
-        f64::from(pos[0]) + 0.5,
-        f64::from(pos[1]),
-        f64::from(pos[2]) + 0.5,
-    )
-}
-
 #[cfg(test)]
 mod preset_spawn_tests {
     use super::*;
     use crate::game::api_values::install_parts;
+    use horizon_core::nbt::Tag;
     use mod_api::{
         CreateSpawnPositionEvent, Flow, Hooks, ModEntry, PresetSpawnCenter, Registrar,
         RegistrationContext, ServerHost,

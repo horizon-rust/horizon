@@ -6,7 +6,7 @@ use horizon_world::registry::BlockRegistry;
 use std::sync::{Arc, LazyLock, RwLock};
 
 /// The empty cauldron: what a drained content leaves, and what a fill of any content takes.
-pub(in crate::game) const EMPTY_CAULDRON: &str = "minecraft:cauldron";
+pub const EMPTY_CAULDRON: &str = "minecraft:cauldron";
 
 /// The same vanilla content definitions seed runtime tables and registration coverage.
 const VANILLA_CONTENTS: [(&str, &str, Option<(&str, u32)>); 2] = [
@@ -19,14 +19,14 @@ const VANILLA_CONTENTS: [(&str, &str, Option<(&str, u32)>); 2] = [
 ];
 
 /// Type coverage only: the empty cauldron or a vanilla content's block.
-pub(in crate::game) fn vanilla_block_has_fluids(block: &str) -> bool {
+pub fn vanilla_block_has_fluids(block: &str) -> bool {
     block == EMPTY_CAULDRON || VANILLA_CONTENTS.iter().any(|&(name, _, _)| name == block)
 }
 
 /// A cauldron block's content: `total` millibuckets of `fluid` when full, over the levels of
 /// the block's integer property `level`, or only ever full when it has none (lava).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::game) struct CauldronContent {
+pub struct CauldronContent {
     /// The block's registry name.
     pub block: String,
     /// The fluid's registry name.
@@ -149,7 +149,7 @@ impl CauldronContent {
 
 /// Every cauldron content: one per block, and one per fluid.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in crate::game) struct CauldronContents {
+pub struct CauldronContents {
     contents: Vec<CauldronContent>,
 }
 
@@ -213,14 +213,14 @@ static CONTENTS: LazyLock<RwLock<Arc<CauldronContents>>> =
 static BUILT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The published table, absent until resource registration has built it.
-pub(in crate::game) fn current_if_built() -> Option<Arc<CauldronContents>> {
+pub fn current_if_built() -> Option<Arc<CauldronContents>> {
     BUILT
         .load(std::sync::atomic::Ordering::Acquire)
         .then(current)
 }
 
-#[cfg(test)]
-pub(in crate::game) fn without_built_table(test: impl FnOnce()) {
+#[cfg(feature = "test-support")]
+pub fn without_built_table(test: impl FnOnce()) {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -232,7 +232,7 @@ pub(in crate::game) fn without_built_table(test: impl FnOnce()) {
 }
 
 /// The table in place.
-pub(in crate::game) fn current() -> Arc<CauldronContents> {
+pub fn current() -> Arc<CauldronContents> {
     CONTENTS
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -240,7 +240,7 @@ pub(in crate::game) fn current() -> Arc<CauldronContents> {
 }
 
 /// Puts `contents`, a resource load's whole table, in place of the one there.
-pub(in crate::game) fn install(contents: CauldronContents) {
+pub fn install(contents: CauldronContents) {
     *CONTENTS
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Arc::new(contents);

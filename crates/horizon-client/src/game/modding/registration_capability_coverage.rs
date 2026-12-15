@@ -2,10 +2,9 @@
 //!
 //! These queries share the factories/catalogs used by the runtime defaults, not a
 //! second inventory of vanilla types. They never need a world, position or stack.
-use super::{
-    armor_stands, boats, composter::is_composter, machines::cauldron_contents, minecarts::CartKind,
-};
+use super::{armor_stands, boats, composter::is_composter, minecarts::CartKind};
 use horizon_client::{containers::BlockEntity, mobs::species};
+use horizon_gameplay::cauldron_contents;
 use mod_api::ProvidedBy;
 
 /// Coverage of a built-in provider, independent of whether a particular runtime

@@ -38,33 +38,13 @@ use horizon_core::{
     position::BlockPos,
     random::RandomSource,
 };
+use horizon_gameplay::minecarts::cells::{CART_PREFILTER_MAX, CartCells, player_may_meet_a_cart};
 use horizon_world::registry::BlockStateId;
-
-/// With more carts than this the players are not prefiltered (`player_may_meet_a_cart` asks each cart):
-/// the walk over every player is the way it was.
-const CART_PREFILTER_MAX: usize = 32;
 
 #[cfg(test)]
 thread_local! {
     /// A test sets this to push the carts without the prefilter, the reference it is compared with.
     static CART_PREFILTER_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether a player standing at `at` could have a cart among the candidates of its box
-/// (`SeenGrid::candidates`): a box as wide as the widest a player can have (0.6 blocks at the largest scale
-/// of 16 is under 10, so under 5 each side) round the place stands for it, and a cart is a candidate of a box
-/// when its column is among those that box's columns hold, which the bigger box's columns include. True when
-/// the grid cannot say (a place that is no number, a box over more columns than the grid indexes).
-fn player_may_meet_a_cart(cells: &SeenGrid, carts: u32, at: [f64; 3]) -> bool {
-    const REACH: f64 = 5.0;
-    let wide = Aabb::new(
-        Vec3::new(at[0] - REACH, at[1], at[2] - REACH),
-        Vec3::new(at[0] + REACH, at[1] + 2.0, at[2] + REACH),
-    );
-    match cells.admission(wide) {
-        None => true,
-        Some(columns) => (0..carts).any(|cart| cells.in_columns(cart, columns)),
-    }
 }
 
 #[path = "minecarts/fire.rs"]
@@ -73,8 +53,6 @@ mod fire;
 use std::sync::Arc;
 #[path = "minecarts/block_effects.rs"]
 mod block_effects;
-#[path = "minecarts/cells.rs"]
-mod cells;
 #[path = "minecarts/hit.rs"]
 mod hit;
 #[cfg(test)]
@@ -1259,7 +1237,7 @@ impl Game<'_> {
         // Every mob, each asked which carts it is near: a mob far from all of them is turned
         // away by a bitmap of the carts' coarse cells, without a lookup or a grid of the mobs.
         let reach = self.vehicle_mob_reach();
-        let coarse = reach.map(|_| cells::CartCells::of(self.carts.iter().map(Minecart::bounds)));
+        let coarse = reach.map(|_| CartCells::of(self.carts.iter().map(Minecart::bounds)));
         // (mob index, feet, box)
         let pushers: Vec<(usize, Vec3, Aabb)> = (0..self.mobs.len() as u32)
             .into_iter()

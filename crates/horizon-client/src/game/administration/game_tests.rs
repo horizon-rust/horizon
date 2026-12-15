@@ -1163,7 +1163,9 @@ impl Game<'_> {
                 callback.run(self, &context)
             }))
             .map_err(|payload| {
-                TestError::Unknown(super::dedicated::panic_message(payload.as_ref()))
+                TestError::Unknown(horizon_gameplay::server_lifecycle::panic_message(
+                    payload.as_ref(),
+                ))
             })?;
             return match result {
                 mod_api::GameTestResult::Pass => {

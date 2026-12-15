@@ -44,7 +44,7 @@ mod text_commands;
 mod tp_motion;
 mod world_cmds;
 
-use super::{Dim, Game, Screen, chat::PLAYER_NAME, vehicle_teleport::TeleportMotion};
+use super::{Dim, Game, Screen, chat::PLAYER_NAME};
 use horizon_client::{
     command::{
         Arg, CommandError, Context, Reader,
@@ -56,6 +56,7 @@ use horizon_client::{
     text::{self, Style, Text},
 };
 use horizon_core::{geometry::Vec3, java_number::float_to_string};
+use horizon_gameplay::vehicle_teleport::TeleportMotion;
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use horizon_world::registry::BlockStateId;
 
@@ -1944,7 +1945,7 @@ impl Game<'_> {
         // once, by the offset it took and the turn it was given.
         if let (Some(from), Some(to)) = (from, self.target_position(t)) {
             let placed = requested.filter(|_| turn_riders).map(|after| {
-                super::vehicle_teleport::PlacedRotation {
+                horizon_gameplay::vehicle_teleport::PlacedRotation {
                     before: from_rotation,
                     after,
                 }
@@ -4856,7 +4857,7 @@ mod fake_travel_tests {
                         [0.0, 64.0, 0.0],
                         None,
                         false,
-                        super::super::vehicle_teleport::TeleportMotion::Stop,
+                        horizon_gameplay::vehicle_teleport::TeleportMotion::Stop,
                     )
                 })
             };

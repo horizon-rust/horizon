@@ -3,10 +3,12 @@
 //! side, filled and drained in millibuckets. They act where the world is simulated, never on a
 //! client's copy, and only on the level in place.
 use super::Game;
-use super::cauldron_contents::{self, CauldronContent, CauldronContents, EMPTY_CAULDRON};
 use horizon_client::containers::{BlockEntity, ModFluidTanks};
 use horizon_core::geometry::Direction;
 use horizon_core::nbt::{Compound, JavaString, Tag};
+use horizon_gameplay::cauldron_contents::{
+    self, CauldronContent, CauldronContents, EMPTY_CAULDRON,
+};
 use mod_api::{BlockSide, FluidStack, Transaction};
 use std::sync::Arc;
 

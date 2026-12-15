@@ -830,7 +830,9 @@ fn a_stops_player_phase_writes_each_file_once_and_never_a_displaced_one() {
     for row in &ROWS {
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_row(row)));
         let row_failures = run.unwrap_or_else(|payload| {
-            vec![crate::game::dedicated::panic_message(payload.as_ref())]
+            vec![horizon_gameplay::server_lifecycle::panic_message(
+                payload.as_ref(),
+            )]
         });
         for failure in row_failures {
             failures.push(format!(

@@ -1798,7 +1798,7 @@ impl Game<'_> {
             }
         } else if is_cart {
             // `PositionMoveRotation.of(this)` takes the cart's `getKnownMovement`.
-            let m = super::vehicle_teleport::cart_known_movement(
+            let m = horizon_gameplay::vehicle_teleport::cart_known_movement(
                 horizon_client::entity_nbt::motion(&tag),
             );
             if let Tag::Compound(c) = &mut tag {

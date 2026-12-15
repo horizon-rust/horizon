@@ -2133,7 +2133,7 @@ pub(super) fn register_cauldron_fluid_contents(registry: &horizon_world::registr
     for refusal in refusals {
         log::warn!("Horizon: cauldron fluid content refused: {refusal}");
     }
-    crate::game::machines::cauldron_contents::install(contents);
+    horizon_gameplay::cauldron_contents::install(contents);
 }
 
 /// Ask the mods, then resolve each registration against `registry` into the table after
@@ -2143,10 +2143,10 @@ pub(super) fn register_cauldron_fluid_contents(registry: &horizon_world::registr
 pub(in crate::game) fn collect_cauldron_fluid_contents(
     registry: &horizon_world::registry::BlockRegistry,
 ) -> (
-    crate::game::machines::cauldron_contents::CauldronContents,
+    horizon_gameplay::cauldron_contents::CauldronContents,
     Vec<String>,
 ) {
-    use crate::game::machines::cauldron_contents::{CauldronContent, CauldronContents};
+    use horizon_gameplay::cauldron_contents::{CauldronContent, CauldronContents};
     let mut registrations = mod_api::CauldronFluidContentRegistry::default();
     Game::native_register_cauldron_fluid_content(&RegistrationContext::new(), &mut registrations);
     let mut contents = CauldronContents::vanilla();
