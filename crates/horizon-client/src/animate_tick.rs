@@ -2017,6 +2017,7 @@ pub fn campfire_particles<'a>(
     ctx: &AnimateContext,
     blocks: impl Iterator<Item = &'a ([i32; 3], u32)>,
     cooking: &dyn Fn([i32; 3]) -> [bool; 4],
+    smoke: &dyn Fn([i32; 3]) -> bool,
 ) {
     for &(pos, state) in blocks {
         if !tables.is_lit_campfire(state) {
@@ -2046,7 +2047,11 @@ pub fn campfire_particles<'a>(
                 if made >= count {
                     break;
                 }
-                make_campfire_smoke(engine, pos, signal, false);
+                // A mod's `campfire_smoke` answer cancels `makeParticles` at its
+                // head: the loop still draws its bounds, the puff draws nothing.
+                if smoke(pos) {
+                    make_campfire_smoke(engine, pos, signal, false);
+                }
                 made += 1;
             }
         }

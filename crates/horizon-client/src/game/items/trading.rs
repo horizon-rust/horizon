@@ -391,6 +391,21 @@ impl Game<'_> {
         }
         // startTrading: updateSpecialPrices, then the screen opens.
         session.update_special_prices();
+        if villager && mod_api::__private::listened(mod_api::HookId::VillagerSpecialPrices) {
+            // Mods change the prices updateSpecialPrices worked out (a Java mod's
+            // mixin at its tail); the change is kept for the session's refreshes.
+            let mut offers = session.offers.clone();
+            self.native_villager_special_prices(self.mobs[index].id, &mut offers);
+            session.mod_price_diff = offers
+                .iter()
+                .zip(&session.offers)
+                .map(|(new, old)| {
+                    new.special_price_diff
+                        .saturating_sub(old.special_price_diff)
+                })
+                .collect();
+            session.update_special_prices();
+        }
         // The mob owns the live offers even while a menu is open.
         {
             let trade = self.mobs[index].extra.trade.get_or_insert_default();

@@ -870,6 +870,19 @@ impl Game<'_> {
             }
         }
         if let Some(r) = &self.renderer {
+            // The lit campfires a mod's `campfire_smoke` keeps from smoking this tick,
+            // asked before the particle engine is borrowed.
+            let quiet: Vec<[i32; 3]> =
+                if mod_api::__private::listened(mod_api::HookId::CampfireSmoke) {
+                    let tables = self.res.animate();
+                    r.block_entities()
+                        .filter(|entry| tables.is_lit_campfire(entry.1))
+                        .map(|entry| entry.0)
+                        .filter(|pos| !self.campfire_makes_smoke(*pos))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
             campfire_particles(
                 self.res.animate(),
                 &mut self.particles,
@@ -879,6 +892,7 @@ impl Game<'_> {
                     Some(BlockEntity::Campfire(c)) => c.items.each_ref().map(Option::is_some),
                     _ => [false; 4],
                 },
+                &|pos| !quiet.contains(&pos),
             );
         }
         laps.lap("tp_rain_campfire");

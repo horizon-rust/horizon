@@ -1,0 +1,2 @@
+# campfire_smoke: a mod's answer on a client game; needs the prepared resources.
+horizon-client game::native_hooks::campfire_smoke::tests::a_mod_stops_one_campfires_smoke lib daily resources

@@ -203,6 +203,10 @@ pub struct Session {
     /// The trading player's reputation and Hero of the Village amplifier.
     pub reputation: i32,
     pub hero: Option<i32>,
+    /// What the mods changed each offer's `special_price_diff` by in the
+    /// `villager_special_prices` hook when trading started, by offer index;
+    /// added after every vanilla recompute so a refresh keeps it.
+    pub mod_price_diff: Vec<i32>,
     /// Trade set sequences the session may draw from (the next levels'), lent
     /// by the world's `RandomSequences` and given back when it closes.
     pub sequences: std::collections::BTreeMap<String, XoroshiroRandom>,
@@ -231,6 +235,7 @@ impl Session {
             origin: [0.0; 3],
             reputation: 0,
             hero: None,
+            mod_price_diff: Vec::new(),
             sequences: Default::default(),
             selection_hint: 0,
             active: None,
@@ -261,6 +266,9 @@ impl Session {
     pub fn update_special_prices(&mut self) {
         if self.villager {
             update_special_prices(&mut self.offers, self.reputation, self.hero);
+            for (offer, diff) in self.offers.iter_mut().zip(&self.mod_price_diff) {
+                offer.special_price_diff += diff;
+            }
         }
     }
     /// `AbstractVillager.notifyTrade`: the offer's use, then `rewardTradeXp`
@@ -978,6 +986,33 @@ mod tests {
             .collect();
         assert_eq!(seen, [(1, 1, 2), (1, 2, 2), (0, 1, 4)]);
         assert_eq!((s.offers[0].uses, s.offers[1].uses), (1, 2));
+    }
+
+    /// A mod's `villager_special_prices` change stays on top of each vanilla recompute: 5
+    /// reputation at a 0.2 multiplier is floor(1.0) = 1 emerald off, 10 is 2 off, and the
+    /// mod's 3 off comes on top of both.
+    #[test]
+    fn a_mods_price_change_survives_a_recompute() {
+        let mut s = Session::new(vec![offer(10, None), offer(4, None)], true);
+        s.reputation = 5;
+        s.mod_price_diff = vec![-3];
+        s.update_special_prices();
+        assert_eq!(
+            (
+                s.offers[0].special_price_diff,
+                s.offers[1].special_price_diff
+            ),
+            (-4, -1)
+        );
+        s.reputation = 10;
+        s.update_special_prices();
+        assert_eq!(
+            (
+                s.offers[0].special_price_diff,
+                s.offers[1].special_price_diff
+            ),
+            (-5, -2)
+        );
     }
 
     #[test]

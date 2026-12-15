@@ -1,0 +1,3 @@
+ids = ["hook:villager_special_prices", "type:VillagerSpecialPricesEvent"]
+why = "Adds a server hook after Villager.updateSpecialPrices when a player starts trading, so a mod can give its own discount (Brewery Pint Charisma) through special_price_diff; the change is kept for the session's later vanilla recomputes."
+migrate = "Additive. Listen on the server and change special_price_diff of the offers."

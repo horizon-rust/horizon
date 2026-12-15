@@ -1,0 +1,3 @@
+ids = ["hook:campfire_smoke", "type:CampfireSmokeEvent"]
+why = "Adds a client hook asked before a lit campfire makes its smoke (CampfireBlock.makeParticles: the cosy or signal column and the doused puffs), with the block state on top of it, so a mod can stop the smoke under its own blocks (Farm & Charm cooking pots)."
+migrate = "Additive. Listen on the client and set smoke to false to make none."

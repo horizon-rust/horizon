@@ -48,8 +48,10 @@ impl Game<'_> {
             return false;
         };
         let signal = state.properties.get("signal_fire").map(String::as_str) == Some("true");
-        for _ in 0..20 {
-            make_campfire_smoke(&mut self.particles, pos, signal, true);
+        if self.campfire_makes_smoke(pos) {
+            for _ in 0..20 {
+                make_campfire_smoke(&mut self.particles, pos, signal, true);
+            }
         }
         let at = BlockPos::new(pos[0], pos[1], pos[2]);
         self.predict_blocks(&vec![(at, unlit)], seq);
@@ -111,8 +113,10 @@ impl Game<'_> {
         // then the block change game event from the player.
         if self.lan_acting.is_none() {
             let signal = state.properties.get("signal_fire").map(String::as_str) == Some("true");
-            for _ in 0..20 {
-                make_campfire_smoke(&mut self.particles, pos, signal, true);
+            if self.campfire_makes_smoke(pos) {
+                for _ in 0..20 {
+                    make_campfire_smoke(&mut self.particles, pos, signal, true);
+                }
             }
         }
         self.post_block_game_event("minecraft:block_change", pos, self.sculk_actor(), None);
