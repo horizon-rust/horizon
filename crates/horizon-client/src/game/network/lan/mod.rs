@@ -1587,6 +1587,7 @@ impl Game<'_> {
             idle_states: Default::default(),
             ender_pearls: Vec::new(),
         });
+        self.sync_hub_clocks();
         self.audio.capture = Some(Vec::new());
         Ok(())
     }
@@ -1695,8 +1696,14 @@ impl Game<'_> {
         if let Err(e) = self.enter_level(back) {
             log::error!("could not reopen {}: {e}", back.id());
         }
-        self.save_leaving_pass(false, &mut panic);
-        self.save_leaving_pass(true, &mut panic);
+        // These are shutdown saves, not individual HostEvent::Left disconnects.
+        // Do not advance player inventories past a failed world save on shutdown.
+        if self.save.storage_failure().is_none() {
+            self.save_leaving_pass(false, &mut panic);
+        }
+        if self.save.storage_failure().is_none() {
+            self.save_leaving_pass(true, &mut panic);
+        }
         if let Some(host) = self.lan.as_ref() {
             for guest in host.hub.guests.iter() {
                 if matches!(self.stop_save(guest.uuid), StopSave::Failed { .. }) {
@@ -1720,6 +1727,9 @@ impl Game<'_> {
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let count = self.lan.as_ref().map_or(0, |host| host.hub.guests.len());
         for i in 0..count {
+            if self.save.storage_failure().is_some() {
+                break;
+            }
             let Some(guest) = (self.lan.as_ref()).and_then(|host| host.hub.guests.get(i)) else {
                 break;
             };
@@ -2392,6 +2402,7 @@ impl Game<'_> {
             e.idle = idle_at(o.position);
             e.on_ground = o.on_ground;
             e.velocity = [o.velocity.x, o.velocity.y, o.velocity.z];
+            (e.yaw, e.pitch, e.head_yaw) = (o.rotation[0], o.rotation[1], o.rotation[0]);
             // ExperienceOrb.DATA_VALUE.
             e.meta.push((8, serializer::INT, Value::Int(o.value)));
         }
