@@ -78,6 +78,7 @@ impl PartRegistrar {
             biome_mapper_types,
             density_function_types,
             feature_types,
+            tree_decorator_types,
             refused
         )
     }

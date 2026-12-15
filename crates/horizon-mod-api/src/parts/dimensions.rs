@@ -303,6 +303,59 @@ const VANILLA_DIMENSIONS: [&str; 3] = [
 
 /// Worldgen feature types: the vocab's [`FeaturesRegistrar`], authored beside density functions.
 impl FeaturesRegistrar for PartRegistrar {
+    fn add_tree_decorator_type(
+        &mut self,
+        name: &str,
+        mut config: Vec<crate::DatapackField>,
+        ty: Arc<dyn crate::TreeDecoratorType>,
+    ) {
+        let id = match self.owned_declaration_id(name) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return;
+            }
+        };
+        let schema = mod_vocab::canonicalize_datapack_defaults(&mut config).and_then(|()| {
+            mod_vocab::__private::parts_installation::validate_datapack_schema(&config)
+        });
+        let refusal = if !valid_level_id(&id) {
+            Some(format!(
+                "{} registered tree decorator type {id:?}, whose name must be lowercase letters, \
+                 digits and _ . - with / between segments, none empty, `.` or `..`",
+                self.mod_id
+            ))
+        } else if self.tree_decorator_types.iter().any(|t| *t.id == *id) {
+            Some(format!(
+                "{} registered tree decorator type {id} twice",
+                self.mod_id
+            ))
+        } else if let Err(error) = schema {
+            Some(format!(
+                "{} registered tree decorator type {id} with an invalid config schema: {error:?}",
+                self.mod_id
+            ))
+        } else if config.iter().any(|field| field.name == "type") {
+            Some(format!(
+                "{} registered tree decorator type {id} with a config field named \"type\", \
+                 which the decorator JSON uses for the type's own id",
+                self.mod_id
+            ))
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            self.refused.push(refusal);
+            return;
+        }
+        self.tree_decorator_types.push(TreeDecoratorTypeInfo {
+            id: id.into(),
+            mod_id: self.mod_id,
+            config: config.into(),
+            decorator_type: ty,
+        });
+    }
+
     fn add_feature_type(
         &mut self,
         name: &str,

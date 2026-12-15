@@ -8,6 +8,9 @@ use crate::native_worldgen_hooks::{
     self, AlterGroundTree, GroundAccess, ModGroundProvider, WorldgenRandom,
 };
 use crate::registry::BlockStateId;
+use crate::worldgen::mod_features::{
+    ModFeatureRandom, ModTreeDecoratorDefinition, ModTreeDecoratorWorld,
+};
 use crate::worldgen::{
     DecodeError, Object,
     feature::FeatureWorld,
@@ -96,6 +99,8 @@ pub(crate) enum TreeDecorator {
         provider: BlockStateProvider,
     },
     ShelfMushroom(f32),
+    /// A decorator type a mod registered (`TreeDecoratorType`).
+    Mod(ModTreeDecoratorDefinition),
 }
 
 fn directions(raw: &RawValue) -> Result<Vec<Direction>, DecodeError> {
@@ -201,7 +206,11 @@ impl TreeDecorator {
                     .unwrap_or(1),
                 provider: decoder.provider(required(&object, "block_state_provider")?)?,
             },
-            _ => return Err(DecodeError::Field("tree decorator type")),
+            other => match ModTreeDecoratorDefinition::decode(other, raw.get()) {
+                Some(Ok(decorator)) => Self::Mod(decorator),
+                Some(Err(error)) => return Err(error),
+                None => return Err(DecodeError::Field("tree decorator type")),
+            },
         })
     }
 
@@ -214,6 +223,25 @@ impl TreeDecorator {
     ) -> TreeResult<(), W::Error> {
         let mut d = Decorate { run, blocks };
         match self {
+            Self::Mod(decorator) => {
+                let mut access = ModDecorate {
+                    d: &mut d,
+                    failed: None,
+                };
+                let placed = decorator.place(&mut access, &lists.logs, &lists.leaves, &lists.roots);
+                match (access.failed, placed) {
+                    (Some(error), _) => return Err(error),
+                    (None, Ok(())) => {}
+                    (None, Err(reason)) => {
+                        return Err(FeatureExecutionError::Query(
+                            crate::worldgen::placement::PlacementQueryError::Failed(format!(
+                                "tree decorator type {}: {reason}",
+                                decorator.id()
+                            )),
+                        ));
+                    }
+                }
+            }
             Self::TrunkVine => {
                 for &pos in &lists.logs {
                     for (direction, face) in [
@@ -524,6 +552,79 @@ impl<W: FeatureWorld, R: RandomSource> WorldgenRandom for GroundRun<'_, '_, W, R
     }
     fn next_boolean(&mut self) -> bool {
         self.run.random.next_boolean()
+    }
+}
+
+/// The tree's decorate context behind the object-safe [`ModTreeDecoratorWorld`]: the first
+/// failed read or write ends the tree.
+struct ModDecorate<'x, 'a, 'b, 'w, W: FeatureWorld, R> {
+    d: &'x mut Decorate<'a, 'b, 'w, W, R>,
+    failed: Option<FeatureExecutionError<W::Error>>,
+}
+impl<W: FeatureWorld + PlacementContext, R: RandomSource> ModTreeDecoratorWorld
+    for ModDecorate<'_, '_, '_, '_, W, R>
+{
+    fn registry(&self) -> Option<&crate::registry::BlockRegistry> {
+        self.d.run.world.block_registry()
+    }
+    fn block(&mut self, position: [i32; 3]) -> Option<BlockStateId> {
+        if self.failed.is_some() {
+            return None;
+        }
+        match read(self.d.run.world, position) {
+            Ok(state) => Some(state),
+            Err(error) => {
+                self.failed = Some(error);
+                None
+            }
+        }
+    }
+    fn is_air(&mut self, position: [i32; 3]) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        match self.d.is_air(position) {
+            Ok(air) => air,
+            Err(error) => {
+                self.failed = Some(error);
+                false
+            }
+        }
+    }
+    fn set_block(&mut self, position: [i32; 3], state: BlockStateId) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        match self.d.set(position, state) {
+            Ok(()) => true,
+            Err(error) => {
+                self.failed = Some(error);
+                false
+            }
+        }
+    }
+}
+impl<W: FeatureWorld, R: RandomSource> ModFeatureRandom for ModDecorate<'_, '_, '_, '_, W, R> {
+    fn next_int(&mut self) -> i32 {
+        self.d.run.random.next_int()
+    }
+    fn next_int_bound(&mut self, bound: i32) -> i32 {
+        self.d.run.random.next_int_bound(bound).unwrap_or(0)
+    }
+    fn next_long(&mut self) -> i64 {
+        self.d.run.random.next_long()
+    }
+    fn next_float(&mut self) -> f32 {
+        self.d.run.random.next_float()
+    }
+    fn next_double(&mut self) -> f64 {
+        self.d.run.random.next_double()
+    }
+    fn next_boolean(&mut self) -> bool {
+        self.d.run.random.next_boolean()
+    }
+    fn next_gaussian(&mut self) -> f64 {
+        self.d.run.random.next_gaussian()
     }
 }
 
@@ -862,6 +963,9 @@ mod tests {
         }
     }
     impl PlacementContext for Meadow {
+        fn block_registry(&self) -> Option<&BlockRegistry> {
+            Some(registry())
+        }
         fn block_state(&mut self, pos: [i32; 3]) -> Result<BlockStateId, PlacementQueryError> {
             Ok(self.at(pos))
         }
@@ -1009,6 +1113,67 @@ mod tests {
             expected.next_int_bound(64).unwrap();
         }
         assert_eq!(next, expected.next_long());
+    }
+
+    /// A mod decorator: the tree's lists reach it sorted by Y, it reads and writes through the
+    /// tree's setter and draws from the tree's random in call order.
+    #[test]
+    fn a_mod_decorator_places_over_the_logs_and_draws_from_the_trees_random() {
+        use crate::worldgen::mod_features::ModTreeDecorator;
+        use std::sync::Arc;
+        struct Caps;
+        impl ModTreeDecorator for Caps {
+            fn place(
+                &self,
+                world: &mut dyn ModTreeDecoratorWorld,
+                logs: &[[i32; 3]],
+                leaves: &[[i32; 3]],
+                roots: &[[i32; 3]],
+            ) -> Result<(), String> {
+                assert_eq!((leaves.len(), roots.len()), (0, 0));
+                let stone = world.registry().and_then(|r| r.default_state("minecraft:stone"));
+                let stone = stone.ok_or("no stone")?;
+                // The first (lowest) log gets a stone cap when the draw says so.
+                let first = logs.first().copied().ok_or("no logs")?;
+                if world.next_int_bound(2) == 0 {
+                    return Ok(());
+                }
+                let above = [first[0], first[1] + 5, first[2]];
+                if world.is_air(above) && world.set_block(above, stone) {
+                    return Ok(());
+                }
+                Err("not placed".into())
+            }
+        }
+        let blocks = TreeBlocks::air_only(registry(), bindings().properties().unwrap());
+        let decorator = TreeDecorator::Mod(ModTreeDecoratorDefinition::new("mod:caps", Arc::new(Caps)));
+        let run_with = |seed: i64| {
+            let mut world = Meadow::new();
+            let mut random = LegacyRandom::new(seed);
+            let mut run = Run {
+                world: &mut world,
+                random: &mut random,
+                sets: Sets::default(),
+                track: true,
+            };
+            let lists = Lists::new(vec![[0, 2, 0], [0, 1, 0]], vec![], vec![]);
+            let mut nested = |_: &FeatureDefinition, _: &mut Meadow, _: &mut LegacyRandom, _: [i32; 3]| {
+                Ok(false)
+            };
+            let placed = decorator.place(&mut run, &blocks, &lists, &mut nested);
+            (placed.map_err(|e| format!("{e:?}")), world)
+        };
+        let mut capped_seeds = 0;
+        for seed in [1i64, 12_345, -7, 99_999_999, 424_242, 1 << 40, 31_337, 777] {
+            let mut expected = LegacyRandom::new(seed);
+            let draws_cap = expected.next_int_bound(2).unwrap() != 0;
+            let (ok, world) = run_with(seed);
+            assert!(ok.is_ok(), "seed {seed}: {ok:?}");
+            let capped = world.at([0, 6, 0]) == state("minecraft:stone");
+            assert_eq!(capped, draws_cap, "the cap follows the tree's own first draw, seed {seed}");
+            capped_seeds += usize::from(capped);
+        }
+        assert!((1..8).contains(&capped_seeds), "both outcomes happen: {capped_seeds}");
     }
 
     #[test]

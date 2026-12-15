@@ -128,6 +128,112 @@ pub(crate) fn with_test_types<T>(types: &ModFeatureTypes, with: impl FnOnce() ->
     out
 }
 
+/// A tree decorator type's engine side, as the executable's adapter sees it.
+pub trait ModTreeDecoratorType: Send + Sync {
+    /// One decorator object (`{"type": "modid:catkin", ...}`) as JSON text, into its decorator;
+    /// `Err` leaves the tree JSON that holds it undecoded. Must not depend on the world it will
+    /// place in.
+    fn decode(&self, json: &str) -> Result<Arc<dyn ModTreeDecorator>, String>;
+}
+
+/// A decoded tree decorator (`TreeDecorator.place(Context)`).
+pub trait ModTreeDecorator: Send + Sync {
+    /// Decorate the tree whose placed `logs`, `leaves` and `roots` are given (each sorted by Y,
+    /// as vanilla's `TreeDecorator.Context` lists them).
+    fn place(
+        &self,
+        world: &mut dyn ModTreeDecoratorWorld,
+        logs: &[[i32; 3]],
+        leaves: &[[i32; 3]],
+        roots: &[[i32; 3]],
+    ) -> Result<(), String>;
+}
+
+/// The tree a mod decorator decorates, with the tree's decorator random (the draws come in call
+/// order). Once a read or write fails, reads answer `None` and writes `false`; the failure is the
+/// tree's result.
+pub trait ModTreeDecoratorWorld: ModFeatureRandom {
+    /// The block registry the world's state ids belong to; `None` where the world has none.
+    fn registry(&self) -> Option<&BlockRegistry>;
+    fn block(&mut self, position: [i32; 3]) -> Option<BlockStateId>;
+    /// `TreeDecorator.Context.isAir`.
+    fn is_air(&mut self, position: [i32; 3]) -> bool;
+    /// `TreeDecorator.Context.setBlock`: through the tree's own setter, so the block is one of
+    /// the tree's decorations.
+    fn set_block(&mut self, position: [i32; 3], state: BlockStateId) -> bool;
+}
+
+/// The installed tree decorator types, `modid:catkin` → type. Set once, before any world opens.
+pub type ModTreeDecoratorTypes = BTreeMap<String, Arc<dyn ModTreeDecoratorType>>;
+
+static MOD_TREE_DECORATOR_TYPES: OnceLock<ModTreeDecoratorTypes> = OnceLock::new();
+static EMPTY_DECORATORS: ModTreeDecoratorTypes = BTreeMap::new();
+
+/// Install the process-wide table once; a second installation keeps the first.
+pub fn install_mod_tree_decorator_types(
+    types: ModTreeDecoratorTypes,
+) -> Result<(), ModTreeDecoratorTypes> {
+    MOD_TREE_DECORATOR_TYPES.set(types)
+}
+
+/// The installed tree decorator types: empty until the executable installs the mods'.
+pub fn mod_tree_decorator_types() -> &'static ModTreeDecoratorTypes {
+    MOD_TREE_DECORATOR_TYPES.get().unwrap_or(&EMPTY_DECORATORS)
+}
+
+/// A decoded mod tree decorator in a tree's `decorators` list.
+#[derive(Clone)]
+pub struct ModTreeDecoratorDefinition {
+    id: String,
+    decorator: Arc<dyn ModTreeDecorator>,
+}
+impl std::fmt::Debug for ModTreeDecoratorDefinition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModTreeDecoratorDefinition")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+impl ModTreeDecoratorDefinition {
+    /// A decorator already decoded (for tests and adapters that hold their own).
+    pub fn new(id: impl Into<String>, decorator: Arc<dyn ModTreeDecorator>) -> Self {
+        Self {
+            id: id.into(),
+            decorator,
+        }
+    }
+    /// The installed type `id`'s decoding of `json`, or `None` when no mod registered `id`.
+    /// Vanilla's namespace is never a mod's.
+    pub(crate) fn decode(id: &str, json: &str) -> Option<Result<Self, super::DecodeError>> {
+        if id.starts_with("minecraft:") {
+            return None;
+        }
+        let ty = mod_tree_decorator_types().get(id)?;
+        Some(
+            ty.decode(json)
+                .map(|decorator| Self {
+                    id: id.to_owned(),
+                    decorator,
+                })
+                .map_err(|e| super::DecodeError::Registry(format!("tree decorator type {id}: {e}"))),
+        )
+    }
+    /// The decorator's id, for a failure to name.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    /// Place through `world`.
+    pub fn place(
+        &self,
+        world: &mut dyn ModTreeDecoratorWorld,
+        logs: &[[i32; 3]],
+        leaves: &[[i32; 3]],
+        roots: &[[i32; 3]],
+    ) -> Result<(), String> {
+        self.decorator.place(world, logs, leaves, roots)
+    }
+}
+
 /// A decoded mod feature in the feature graph.
 #[derive(Clone)]
 pub struct ModFeatureDefinition {
