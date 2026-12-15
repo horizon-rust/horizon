@@ -122,7 +122,7 @@ impl Game<'_> {
                 self.sync_block_entity(pos, None, state);
             }
         }
-        for key in columns {
+        for &key in &columns {
             if let Some(infos) = sent.remove(&key) {
                 self.load_block_entities(key, &infos);
             }
@@ -130,6 +130,7 @@ impl Game<'_> {
             self.client_chunk_load(key.0, key.1);
         }
         if let Some(r) = self.remote.as_mut() {
+            r.chunk_slots.rebuild(r.view_distance, &columns);
             r.level_load.finish();
         }
         self.send(S::PlayerLoaded(Empty));

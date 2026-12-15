@@ -3802,6 +3802,88 @@ fn connection_and_dimension_replacement_clear_every_particle_group() {
 
 #[test]
 #[ignore = "daily"]
+fn transient_old_cache_center_keeps_the_destination_column() {
+    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use horizon_protocol::{
+        chunk::{ChunkData, LightData, Paletted, Section, Strategy},
+        connection::Pipe,
+        packets::play::{self, Clientbound as C},
+    };
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "ProxySwitch").unwrap();
+        let air = game.res.facts().air.0 as i32;
+        let sections: Vec<_> = (0..24)
+            .map(|_| Section {
+                non_empty: 0,
+                fluids: 0,
+                states: Paletted::from_values(&vec![air; 4096], Strategy::Blocks, 16),
+                biomes: Paletted::from_values(&[0; 64], Strategy::Biomes, 2),
+            })
+            .collect();
+        let chunk_pkt = |x, z| {
+            C::LevelChunkWithLight(play::LevelChunkWithLight {
+                x,
+                z,
+                chunk: ChunkData {
+                    heightmaps: Vec::new(),
+                    buffer: ChunkData::from_sections(&sections),
+                    block_entities: Vec::new(),
+                },
+                light: LightData {
+                    sky_mask: Vec::new(),
+                    block_mask: Vec::new(),
+                    empty_sky_mask: Vec::new(),
+                    empty_block_mask: Vec::new(),
+                    sky: Vec::new(),
+                    block: Vec::new(),
+                },
+            })
+        };
+        let center = |x, z| C::SetChunkCacheCenter(play::SetChunkCacheCenter { x, z });
+        let radius = |distance| C::SetChunkCacheRadius(play::Distance { distance });
+        let forget = |x, z| C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [x, z] });
+
+        // Spawn backend at (0, -4) with radius 12 (view_range 31), holding (9, 1) and (0, -4).
+        game.handle_packet(radius(12)).unwrap();
+        game.handle_packet(center(0, -4)).unwrap();
+        game.handle_packet(chunk_pkt(9, 1)).unwrap();
+        game.handle_packet(chunk_pkt(0, -4)).unwrap();
+
+        // /rtp transition: destination center & chunk (-6687, -2727) (shares ring slot with (9, 1)),
+        // followed by a transient old center (0, -4), old forgets, then destination center again.
+        game.handle_packet(radius(12)).unwrap();
+        game.handle_packet(center(-6687, -2727)).unwrap();
+        game.handle_packet(chunk_pkt(-6687, -2727)).unwrap();
+        assert!(
+            !game.world.chunks.contains_key(&(9, 1)),
+            "slot collision must evict the old spawn column"
+        );
+        game.handle_packet(center(0, -4)).unwrap();
+        game.handle_packet(forget(9, 1)).unwrap();
+        game.handle_packet(forget(0, -4)).unwrap();
+        game.handle_packet(center(-6687, -2727)).unwrap();
+
+        assert!(
+            game.world.chunks.contains_key(&(-6687, -2727)),
+            "the destination column must survive the temporary old center"
+        );
+        assert!(game.streaming.is_lit(-6687, -2727));
+
+        // Moving back without ForgetLevelChunk evicts distant un-forgotten columns on slot reuse,
+        // while shrinking the cache radius drops columns outside the smaller storage.
+        game.handle_packet(center(-6680, -2727)).unwrap();
+        game.handle_packet(chunk_pkt(-6680, -2727)).unwrap();
+        game.handle_packet(radius(2)).unwrap();
+        assert!(game.world.chunks.contains_key(&(-6680, -2727)));
+        assert!(!game.world.chunks.contains_key(&(-6687, -2727)));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn forgetting_and_closing_remote_columns_clear_their_data() {
     use super::super::native_entity_refs::tests::with_game;
     use horizon_client::{chunk::Chunk, containers::BlockEntity};
@@ -3834,7 +3916,7 @@ fn forgetting_and_closing_remote_columns_clear_their_data() {
                 .block_entities
                 .insert((x * 16, 64, 0), BlockEntity::Chest(vec![]));
         }
-        // Cache-centre packet: move to (15, 0), at radius 10.
+        // Out-of-range drop around (15, 0) at radius 10.
         game.drop_remote_chunks_out_of_range((15, 0), 10);
         assert!(!game.world.chunks.contains_key(&(1, 0)));
         assert!(game.world.chunks.contains_key(&(7, 0)));
@@ -3853,9 +3935,9 @@ fn forgetting_and_closing_remote_columns_clear_their_data() {
 }
 
 /// The client chunk seam (game/network/remote_chunks.rs) across every free
-/// route, as the freed set each route returns: a forget packet, the
-/// eager centre-move drop (a cache-centre packet), the radius-shrink
-/// drop (a cache-radius packet) and the client level going. One freed
+/// route, as the freed set each route returns: a forget packet, an
+/// out-of-range storage drop, a radius-shrink drop (a cache-radius
+/// packet) and the client level going. One freed
 /// entry per column, in the order the routes free them, and a repeat
 /// forget for an already-freed column frees nothing: adopting a column
 /// is a chunk packet's doing (`remote_chunk`), not the streaming

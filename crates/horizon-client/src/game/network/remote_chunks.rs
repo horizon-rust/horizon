@@ -1109,6 +1109,15 @@ impl Game<'_> {
                 self.streaming.replace_remote(&mut self.world, chunk)
             });
         } else {
+            if !self.replay.playing()
+                && let Some(old_pos) = self
+                    .remote
+                    .as_mut()
+                    .and_then(|r| r.chunk_slots.insert(r.view_distance, (x, z)))
+            {
+                let mut gone = [old_pos].into_iter().collect();
+                self.forget_remote_columns(&mut gone, true);
+            }
             self.streaming.insert_remote(&mut self.world, chunk);
         }
         // LevelChunk.replaceWithPacketData: `clearAllBlockEntities` first, so a resident column's
