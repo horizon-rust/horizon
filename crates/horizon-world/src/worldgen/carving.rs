@@ -237,7 +237,12 @@ fn evaluate_repairs<R, S, B>(
     z: i32,
     repairs: &mut Vec<(i32, bool)>,
     top_worker: &mut Option<(MaterialConditions<R, MaterialDensitySources<S>>, usize)>,
-    top_inputs: &mut Option<(WorldGenerationContext, R::Positional, S, Arc<dyn DensitySampler>)>,
+    top_inputs: &mut Option<(
+        WorldGenerationContext,
+        R::Positional,
+        S,
+        Arc<dyn DensitySampler>,
+    )>,
     rule: &MaterialRule,
     shared: &mut Option<CompiledSurfaceRule<R>>,
 ) -> Result<(), SurfaceError>
@@ -267,15 +272,21 @@ where
                     preliminary_surface,
                     SamplerContext::default(),
                 )?;
-                let mut worker =
-                    MaterialConditions::<R, _>::with_possible_biomes(generation, root, sources, None);
+                let mut worker = MaterialConditions::<R, _>::with_possible_biomes(
+                    generation, root, sources, None,
+                );
                 let rule_id = worker.add_shared_rule(rule, shared)?;
                 let (worker, rule_id) = top_worker.insert((worker, rule_id));
                 (worker, *rule_id)
             }
         };
-        let replacement =
-            top_material_cell(worker, chunk, rule_id, BlockPos::new(x, below, z), submerged)?;
+        let replacement = top_material_cell(
+            worker,
+            chunk,
+            rule_id,
+            BlockPos::new(x, below, z),
+            submerged,
+        )?;
         if let Some(replacement) = replacement {
             chunk.set_block_worldgen(x, below, z, replacement)?;
             if chunk.block_properties(replacement).has_fluid() {
