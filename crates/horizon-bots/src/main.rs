@@ -572,7 +572,6 @@ fn options() -> Result<Options, String> {
 #[derive(Default)]
 struct Bot {
     fixture_tick: AtomicU64,
-    fixture_done: AtomicBool,
     explore_complete: AtomicBool,
     server_time: Mutex<Option<i64>>,
     online: AtomicBool,
@@ -1304,10 +1303,12 @@ fn read(
                 if bot.online.swap(false, Ordering::SeqCst) {
                     *lock(&bot.error) = Some(e.to_string());
                 } else if let Some(Recording::Fixture(log)) = capture {
-                    if !bot.fixture_done.load(Ordering::SeqCst)
-                        || !e.is_end_of_stream()
-                        || !reader.at_frame_boundary()
-                    {
+                    // Only the writer can take this reader offline while it
+                    // waits for a packet. A failed write must never seal.
+                    if lock(&bot.error).is_some() {
+                        return;
+                    }
+                    if !e.is_end_of_stream() || !reader.at_frame_boundary() {
                         *lock(&bot.error) = Some("incomplete fixture".into());
                     } else if let Err(e) = log.finish(bot.fixture_tick.load(Ordering::Relaxed), 0) {
                         *lock(&bot.error) = Some(format!("sealing fixture: {e}"));
@@ -1565,6 +1566,25 @@ fn read(
     }
 }
 
+/// Play writes and the configuration acknowledgement share the writer
+/// lock. Count a tick only at a successful write, including scripted packets.
+fn send_play(bot: &Bot, writer: &Mutex<ConnWriter>, body: &[u8], fixture: bool) -> bool {
+    let mut writer = lock(writer);
+    if bot.configuring.load(Ordering::SeqCst) {
+        return true;
+    }
+    if let Err(e) = writer.send(body) {
+        if fixture {
+            *lock(&bot.error) = Some(format!("writing play packet: {e}"));
+        }
+        return false;
+    }
+    if fixture && Reader::new(body).varint().ok() == Some(ids::play::serverbound::CLIENT_TICK_END) {
+        bot.fixture_tick.fetch_add(1, Ordering::Relaxed);
+    }
+    true
+}
+
 /// One bot: join, then move every 50 ms until `until`.
 fn run_bot(
     o: Arc<Options>,
@@ -1638,17 +1658,7 @@ fn run_bot(
         // Where the bots gather, for a client that comes to watch them (tools/perf_bench.py --server-bots).
         println!("{}", json!({ "spawn": spawn }));
     }
-    // Nothing of the play state goes out while a proxy has the connection in configuration again.
-    // The flag is read under the writer's lock: the acknowledgement takes that lock too, so a packet
-    // either goes out in play before it, or is dropped here instead of landing in configuration.
-    let send = |body: Vec<u8>| {
-        let mut writer = lock(&writer);
-        if bot.configuring.load(Ordering::SeqCst) {
-            true
-        } else {
-            writer.send(&body).is_ok()
-        }
-    };
+    let send = |body: Vec<u8>| send_play(&bot, &writer, &body, fixture);
     if !o.no_loaded {
         send(raw(sb::PLAYER_LOADED, |_| {}));
     }
@@ -2014,9 +2024,6 @@ fn run_bot(
             })
             .encode(),
         ) && send(raw(sb::CLIENT_TICK_END, |_| {}));
-        if fixture && ok && !bot.configuring.load(Ordering::SeqCst) {
-            bot.fixture_tick.fetch_add(1, Ordering::Relaxed);
-        }
         if ok && survival_move {
             lock(bot.survival.as_ref().unwrap()).counts.sent[survive::Action::Move as usize] += 1;
         }
@@ -2032,10 +2039,9 @@ fn run_bot(
             next = now;
         }
     }
-    // Offline first, so the reader doesn't count the closed connection as a failure.
-    if bot.online.swap(false, Ordering::SeqCst) && fixture {
-        bot.fixture_done.store(true, Ordering::SeqCst);
-    }
+    // A single transition races the reader's swap: an earlier peer EOF
+    // fails, an EOF after this stop seals a complete fixture.
+    bot.online.store(false, Ordering::SeqCst);
     lock(&writer).shutdown();
     if fixture && reading.join().is_err() {
         *lock(&bot.error) = Some("fixture reader panicked".into());
@@ -2325,6 +2331,66 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn fixture_ticks_follow_written_play_packets() {
+        use horizon_protocol::connection::Pipe;
+        use ids::play::serverbound as sb;
+        let (client, server) = Pipe::pair();
+        let writer = Mutex::new(Connection::local(client).writer);
+        let mut server = Connection::local(server);
+        let bot = Bot::default();
+        let tick = raw(sb::CLIENT_TICK_END, |_| {});
+        let loaded = raw(sb::PLAYER_LOADED, |_| {});
+        assert!(send_play(&bot, &writer, &tick, true));
+        bot.configuring.store(true, Ordering::SeqCst);
+        assert!(send_play(&bot, &writer, &tick, true));
+        bot.configuring.store(false, Ordering::SeqCst);
+        assert!(send_play(&bot, &writer, &loaded, true));
+        assert_eq!(server.recv().unwrap().0, sb::CLIENT_TICK_END);
+        assert_eq!(server.recv().unwrap().0, sb::PLAYER_LOADED);
+        assert_eq!(bot.fixture_tick.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn only_a_clean_local_stop_seals_the_fixture() {
+        use horizon_protocol::{connection::Pipe, fixture::Transcript};
+        let path = std::env::temp_dir().join(format!("bot-stop-{}.jsonl", std::process::id()));
+        for (local_stop, write_fails) in [(true, false), (false, false), (true, true)] {
+            let (client, server) = Pipe::pair();
+            let (reader, writer) = Connection::local(client).split();
+            let writer = Arc::new(Mutex::new(writer));
+            let bot = Arc::new(Bot::default());
+            bot.online.store(true, Ordering::SeqCst);
+            let log = Transcript::create(&path, 1).unwrap();
+            server.shutdown();
+            if write_fails {
+                let tick = raw(ids::play::serverbound::CLIENT_TICK_END, |_| {});
+                assert!(!send_play(&bot, &writer, &tick, true));
+                assert_eq!(bot.fixture_tick.load(Ordering::Relaxed), 0);
+            }
+            // Deliver the EOF on either side of the stop transition.
+            if local_stop {
+                bot.online.store(false, Ordering::SeqCst);
+            }
+            read(
+                reader,
+                writer,
+                bot.clone(),
+                false,
+                None,
+                Some(Recording::Fixture(log)),
+                None,
+            );
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let sealed = text.lines().any(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()["complete"] == true
+            });
+            assert_eq!(sealed, local_stop && !write_fails);
+            assert_eq!(lock(&bot.error).is_none(), sealed);
+        }
     }
 
     /// Exercise the production reader over framed connections. Pings are barriers

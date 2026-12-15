@@ -505,8 +505,8 @@ fn self_pose_wire_lifecycle_preserves_existing_publishers() {
     hub.sync_player_state(0);
     assert_eq!(
         drain(&rx).0,
-        [pose(Pose::Crouching)],
-        "KEEP_NONE reset makes the actual crouch dirty again"
+        [flags(2), pose(Pose::Crouching)],
+        "KEEP_NONE reset makes the actual flags and crouch dirty again"
     );
     hub.sync_player_state(0);
     assert!(drain(&rx).0.is_empty());
@@ -1461,6 +1461,82 @@ fn a_shared_flag_cleared_after_a_level_change_reaches_the_player() {
     hub.guests.update(0, |g| g.sneaking = false);
     hub.sync_player_state(0);
     assert_eq!(shared_flags_sent(&rx), [0]);
+}
+
+#[test]
+fn a_delayed_credits_respawn_republishes_data_and_starts_fresh_grace() {
+    use crate::lan::guest::{ARRIVAL_GRACE, LOADING_GRACE};
+    let (mut hub, rx) = hub_with_a_guest();
+    hub.guests.update(0, |g| {
+        g.score = 10;
+        g.sneaking = true;
+        g.stuck = (3, 1);
+    });
+    let published = || {
+        rx.try_iter()
+            .filter_map(|out| {
+                let crate::lan::Out::Packet(body) = out else {
+                    return None;
+                };
+                let mut r = horizon_protocol::buf::Reader::new(&body);
+                let C::SetEntityData(p) = C::decode(r.varint().unwrap(), r.rest()).ok()? else {
+                    return None;
+                };
+                Some(p.values)
+            })
+            .flatten()
+            .filter(|(index, _, _)| matches!(index, 0 | 12 | 13 | 18))
+            .collect::<Vec<_>>()
+    };
+    hub.sync_player_state(0);
+    let initial = published();
+    assert_eq!(
+        initial,
+        [
+            (0, serializer::BYTE, Value::Byte(2)),
+            (12, serializer::INT, Value::Int(3)),
+            (13, serializer::INT, Value::Int(1)),
+            (18, serializer::INT, Value::Int(10)),
+        ]
+    );
+    let at = [0.5, 125.0, 0.5];
+    hub.begin_credits_respawn(0, at);
+    hub.ticks += 400;
+    let landed = hub.ticks;
+    let ctx = TickCtx {
+        sea_level: 63,
+        world: &mut floor_at(0),
+        entities: &[],
+        next_entity: &mut 2,
+        spawn: at,
+        spawn_angle: [0.0; 2],
+        spawn_dimension: "minecraft:overworld",
+        difficulty: 2,
+        difficulty_locked: false,
+        clock_rate: 1.0,
+        tick_rate: 20.0,
+        tick_frozen: false,
+        tick_steps: Default::default(),
+        collision: None,
+        border: &crate::worldborder::WorldBorder::default(),
+        streaming: None,
+    };
+    hub.respawn(0, at, None, &ctx);
+    hub.sync_player_state(0);
+    assert_eq!(published(), initial);
+    hub.sync_player_state(0);
+    assert!(published().is_empty());
+    // Isolate each deadline: first the unsent chunk, then loading alone.
+    hub.guests.update(0, |g| g.loading = false);
+    hub.ticks = landed + ARRIVAL_GRACE - 1;
+    assert!(hub.hover_excused(&hub.guests[0], at));
+    hub.ticks += 1;
+    assert!(!hub.hover_excused(&hub.guests[0], at));
+    hub.guests.update(0, |g| g.loading = true);
+    hub.ticks = landed + LOADING_GRACE - 1;
+    assert!(hub.hover_excused(&hub.guests[0], at));
+    hub.ticks += 1;
+    assert!(!hub.hover_excused(&hub.guests[0], at));
 }
 
 /// A mod menu whose part keeps it open (`menu_still_valid`) still closes
@@ -3764,6 +3840,31 @@ fn memory_connection_first_view_sends_every_ready_column() {
         "an empty queue sends nothing"
     );
 }
+#[test]
+fn a_late_teleport_accept_cannot_interrupt_the_credits_landing() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    hub.teleport(0, Some([5.0, 70.0, 5.0]));
+    let id = hub.guests[0].teleport_counter;
+    let at = [10.5, 140.0, 11.5];
+    hub.begin_credits_respawn(0, at);
+    tick_packet(
+        &mut hub,
+        &mut floor_at(0),
+        S::AcceptTeleportation(play::AcceptTeleportation {
+            id,
+            x: 5.0,
+            y: 70.0,
+            z: 5.0,
+            yaw: 0.0,
+            pitch: 0.0,
+        }),
+    );
+    let g = &hub.guests[0];
+    assert!(g.left_reason.is_empty());
+    assert_eq!(g.position, at);
+    assert!(g.credits_pending && g.awaiting_teleport.is_none());
+}
+
 /// `ServerGamePacketListenerImpl.handleAcceptTeleportPacket`: an accept whose id is
 /// the last teleport's (`awaitingTeleport`) while none is awaited any more
 /// (`awaitingPositionFromClient` is null) disconnects with

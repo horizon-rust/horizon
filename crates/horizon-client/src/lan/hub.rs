@@ -3084,11 +3084,16 @@ impl Hub {
                 g.position = p;
                 (g.previous_position, g.first_good) = (p, p); // connection.resetPosition
             }
+            // A command replacing a staged credits landing updates the
+            // destination, but the client is still in the old level.
+            if g.credits_pending {
+                return;
+            }
             g.last_reported = (g.position, [g.yaw, g.pitch]);
             // A launch's path starts where its release found the player: after a teleport the
             // hub has none to follow (the replay judges what is left of the spin).
             g.riptide_launch = None;
-            g.teleport_counter = (g.teleport_counter + 1) & 0x7FFF_FFFF;
+            g.teleport_counter = g.teleport_counter.wrapping_add(1) & 0x7FFF_FFFF;
             let id = g.teleport_counter;
             g.awaiting_teleport = Some((id, g.position));
             use play::relative::{DELTA_X, DELTA_Y, DELTA_Z};
@@ -6992,6 +6997,14 @@ impl Hub {
         self.respawn_with(i, at, rotation, ctx, true);
     }
 
+    // A late acceptance from the old level must neither move the player
+    // back nor be mistaken for a second acceptance of the current id.
+    fn begin_landing(g: &mut Guest) {
+        g.landing = true;
+        g.awaiting_teleport = None;
+        g.teleport_counter = g.teleport_counter.wrapping_add(1) & 0x7FFF_FFFF;
+    }
+
     /// Stage the credits return while the spawn chunks load. Move the tickets
     /// now, but keep the respawn packets together until the search has a final point.
     pub fn begin_credits_respawn(&mut self, i: usize, at: [f64; 3]) {
@@ -6999,8 +7012,7 @@ impl Hub {
         self.guests.update(i, |g| {
             g.level_entered = self.ticks;
             g.place(at);
-            g.landing = true;
-            g.awaiting_teleport = None;
+            Self::begin_landing(g);
             g.credits_pending = true;
         });
     }
@@ -7034,8 +7046,6 @@ impl Hub {
             g.client_is_floating = false;
             g.hover_excused = false;
             g.above_ground_ticks = 0;
-            g.loading_exempt_until = self.ticks + super::guest::LOADING_GRACE;
-            g.unsent_exempt_until = self.ticks + super::guest::ARRIVAL_GRACE;
             // The client's new player uses nothing (ClientPacketListener.handleRespawn): a Riptide
             // charge, its launch and the use the hub heard were the dead one's.
             (g.riptide_charge, g.riptide_launch, g.heard_use) = (None, None, None);
@@ -7092,15 +7102,23 @@ impl Hub {
                 g.sent_health = None;
                 g.sent_effects.clear();
             }
+            // The client's loading and chunk grace start with the Respawn,
+            // not with a possibly long server-side spawn search.
+            g.loading_exempt_until = self.ticks + super::guest::LOADING_GRACE;
+            g.unsent_exempt_until = self.ticks + super::guest::ARRIVAL_GRACE;
+            // ClientPacketListener.handleRespawn: neither KEEP_ATTRIBUTES nor
+            // KEEP_NONE copies entity data. Compare against a fresh player,
+            // not the last values published to the previous one (#17123).
+            g.sent_bed = None;
+            g.sent_air = (300, 0.0);
+            g.sent_frozen = 0;
+            g.sent_shared = 0;
             g.sent_pose = crate::pose::Pose::Standing;
-            // PlayerList.respawn: the new tracker sends the hand again
-            // (ServerEntity.java:311-312); the default is what a fresh one holds.
             g.sent_main_hand = 1;
-            // ClientPacketListener.handleRespawn without KEEP_ENTITY_DATA: the client's new player is
-            // built from zero data, so the skin parts its dead one held are gone too. Pairing this
-            // reset with the pose's keeps the outer layer sent again on the next tick; without it the
-            // mask counted as sent and the layer stayed missing until the skin screen (#17123).
             g.sent_skin = 0;
+            g.sent_shoulders = [None; 2];
+            g.sent_stuck = (0, 0);
+            g.sent_score = 0;
             // ServerPlayer.restoreFrom: the game mode again (onUpdateAbilities).
             g.send(&g.abilities_packet());
         });
@@ -7316,13 +7334,7 @@ impl Hub {
             self.send_level_event(i);
         }
         if portal {
-            // A teleport still pending from the old level is void: its late
-            // acceptance must not move the player back there.
-            self.guests.update(i, |g| {
-                g.landing = true;
-                g.awaiting_teleport = None;
-                g.teleport_counter = (g.teleport_counter + 1) & 0x7FFF_FFFF;
-            });
+            self.guests.update(i, Self::begin_landing);
         } else {
             self.resend_teleport(i, None);
         }

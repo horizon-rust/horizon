@@ -297,7 +297,15 @@ impl Game<'_> {
             (target.x.floor() as i32) >> 4,
             (target.z.floor() as i32) >> 4,
         );
-        if (-2..=2).all(|dz| (-2..=2).all(|dx| self.streaming.is_lit(cx + dx, cz + dz))) {
+        // A command can replace the landing point, but not the credits
+        // Respawn owed to the client. Even a lit point needs that arrival.
+        if (-2..=2).all(|dz| (-2..=2).all(|dx| self.streaming.is_lit(cx + dx, cz + dz)))
+            && !self
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guest(conn))
+                .is_some_and(|g| g.credits_pending)
+        {
             return;
         }
         self.server_trips.push(Trip {
