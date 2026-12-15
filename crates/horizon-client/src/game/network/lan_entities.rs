@@ -364,6 +364,7 @@ impl Game<'_> {
                 a.on_ground,
             );
             e.head_yaw = a.yaw;
+            e.pitch = a.pitch;
             e.velocity = [a.velocity.x, a.velocity.y, a.velocity.z];
             let mut flags = 0i8;
             if a.fire_ticks > 0 {
@@ -1108,6 +1109,10 @@ impl Game<'_> {
             }
             if r.angled {
                 e.meta.push((10, serializer::BOOLEAN, Value::Bool(true)));
+            }
+            // Entity.DATA_SHARED_FLAGS_ID: FLAG_ONFIRE while the rocket burns.
+            if r.fire_ticks > 0 {
+                e.meta.push((0, serializer::BYTE, Value::Byte(1)));
             }
         }
         for c in self.crystals.iter().filter(|c| c.id > after) {

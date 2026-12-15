@@ -23,6 +23,31 @@ impl Game<'_> {
         .then_some(radius)
     }
 
+    /// The acting player's spawn square as its motion body carries it: the
+    /// radius `spawn_protection_for` precomputed for this turn (dedicated
+    /// server, a radius, a non-operator), kept only in the world spawn's
+    /// own dimension, as `may_interact_at`'s spawn arm tests it
+    /// (`spawn_protects`). Landing reads it through the motion world,
+    /// which knows neither this game nor its hub.
+    pub(in crate::game) fn acting_spawn_protection(
+        &self,
+    ) -> Option<horizon_client::motion::SpawnProtection> {
+        self.spawn_protection_area(self.lan_acting_spawn_protection)
+    }
+
+    /// [`Self::acting_spawn_protection`] for a radius known before the
+    /// turn installs it (a guest turn's entry, where the hub is borrowed).
+    pub(in crate::game) fn spawn_protection_area(
+        &self,
+        radius: Option<i32>,
+    ) -> Option<horizon_client::motion::SpawnProtection> {
+        let radius = radius?;
+        let spawn = self.level.world_spawn?;
+        (self.dim.id() == self.level.spawn_dimension()).then_some(
+            horizon_client::motion::SpawnProtection { spawn, radius },
+        )
+    }
+
     pub(in crate::game) fn spawn_protects(
         &self,
         radius: i32,
@@ -984,6 +1009,10 @@ impl Game<'_> {
                     // survives the reopen, so it follows the change.
                     self.level.set_difficulty(self.ui.difficulty);
                     self.sync_rules();
+                    // In a region: the global tick takes it, and every other region tells its players.
+                    self.global_change(crate::game::global_tick::Change::Difficulty {
+                        difficulty: self.ui.difficulty,
+                    });
                     if self.ui.difficulty == 0 {
                         self.mobs.retain(|m| !m.hostile());
                     }
@@ -999,6 +1028,9 @@ impl Game<'_> {
             }
             S::LockDifficulty(p) if permission >= 2 => {
                 self.level.difficulty_locked = p.locked;
+                self.global_change(crate::game::global_tick::Change::DifficultyLocked {
+                    locked: p.locked,
+                });
                 let Some(host) = self.lan.as_mut() else {
                     return;
                 };
@@ -1421,6 +1453,8 @@ impl Game<'_> {
             .find(|g| g.placed && g.conn != own && g.uuid == uuid)
             .map(|g| (g.position, g.yaw, g.pitch, Dim::from_name(g.dimension)));
         let Some((at, yaw, pitch, dim)) = target else {
+            // A player another game holds (another region, another level).
+            self.spectate_remote(own, uuid);
             return;
         };
         if Dim::from_name(host.hub.guests[gi].dimension) != dim {

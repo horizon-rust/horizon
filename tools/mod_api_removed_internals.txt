@@ -47,6 +47,7 @@ horizon_client_render::ui::draw_sprite  #13220
 horizon_client_render::ui::nine_slice_metadata  #13220
 horizon_client::game::interactions::Game<'_>::interaction_hit  #15412
 horizon_client_render::font::TrueType::ids  kind=field  #20187
+horizon_client_render::audio::Stream  #16268
 horizon_client::game::Game<'_>::hud  #20196
 horizon_client::game::Game<'_>::hud_layers  #20196
 horizon_client::game::reused_hud_vertices  #20196
@@ -139,6 +140,7 @@ horizon_client_lib::lan::hub::HostEvent::ChatFiltered::place  #21255
 horizon_client_lib::lan::hub::HostEvent::ChatFiltered::sender  #21255
 horizon_client_lib::lan::hub::HostEvent::ChatFiltered::text  #21255
 horizon_client_lib::lan::hub::chat_filter  #21255
+horizon_client::game::dedicated::ban_date  #20865
 horizon_client::game::dedicated::Lists::can_login  #21259
 horizon_client::game::dedicated::ip_ban_key  #21259
 horizon_client::game::dedicated::load_mutes  #21268
@@ -246,7 +248,6 @@ horizon_client::game::lan_actions::attack_checks::arrow_attackable  #22416
 horizon_client::game::creatures::pickable_projectile_hitboxes_into  #22416
 horizon_client::game::armor_stands::Game<'_>::first_shulker_join  #22986
 horizon_client::game::remote_camera::CameraEntities<'_>::holds  #23269
-horizon_client::game::lightning::Game<'_>::tick_thunder  #11375
 horizon_client::game::campfire::Game<'_>::campfire_result_enabled  kind=method  #23371
 horizon_client::game::dragon::Dragon::hurt_part_from  cfg=  #22721
 horizon_client_render::gfx::MeshFacts<'_>::translucent  kind=field  #20493
@@ -256,3 +257,4 @@ horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
 horizon_client::game::native_entity_invulnerable::Game<'_>::saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_invulnerable::Game<'_>::set_saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_state::Body::Other::0  #22673
+horizon_client::game::levels::Game<'_>::wait_for_ticket_chunks  #24140

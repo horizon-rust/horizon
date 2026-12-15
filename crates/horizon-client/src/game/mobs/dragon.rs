@@ -161,6 +161,9 @@ pub(super) struct Fight {
     /// whether a player was behind it.
     last_blow: Option<(DamageKind, bool)>,
     pub(super) dirty: bool,
+    /// With regions on (game/runtime/region_level_data.rs): another game of the server holds the End's fight (the
+    /// region that owns the island, or the server's), so this one neither reads, ticks nor writes one.
+    elsewhere: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Respawn {
@@ -258,6 +261,22 @@ fn respawn_crystals_to_nbt(list: &[RespawnCrystal]) -> Vec<(&'static str, Tag)> 
     out
 }
 impl Fight {
+    /// The fight of a game that does not hold the End's: another game of the server does.
+    pub(super) fn elsewhere() -> Self {
+        Self {
+            loaded: true,
+            elsewhere: true,
+            ..Self::default()
+        }
+    }
+    /// Another game of the server holds the End's fight.
+    pub(super) fn is_elsewhere(&self) -> bool {
+        self.elsewhere
+    }
+    /// Whether the fight needs its arena whole in one region: the dragon is alive, or a respawn is under way.
+    pub(super) fn keeps_arena_whole(&self) -> bool {
+        self.loaded && !self.elsewhere && (!self.killed || self.respawn.is_some())
+    }
     /// `EnderDragonFight.tick`'s ticket condition: the fight's boss bar has a
     /// player (`dragonEvent.getPlayers()` is not empty), which holds the
     /// arena's `TicketType.DRAGON` ticket. The bar is scanned every 20 ticks,
@@ -1498,7 +1517,7 @@ impl Game<'_> {
         })
     }
     pub(super) fn save_fight(&mut self) {
-        if !self.fight.loaded || !self.fight.dirty {
+        if !self.fight.loaded || !self.fight.dirty || self.fight.elsewhere {
             return;
         }
         // A crystal found where an older file put one is saved by its UUID.
@@ -1675,6 +1694,10 @@ impl Game<'_> {
         // null there, but `EnderDragon.aiStep` still flies it.
         if !self.dimension_type().has_ender_dragon_fight {
             self.tick_dragon();
+            return;
+        }
+        // Another game holds the End's fight (regions on): the region that owns the island ticks it.
+        if self.fight.elsewhere {
             return;
         }
         self.load_fight();
@@ -3624,20 +3647,24 @@ impl Game<'_> {
             self.retain_breath_clouds(|c| !c.from_dragon);
         }
     }
+    /// `AreaEffectCloud.tick` for dragon breath. Lingering potions tick separately.
     pub(super) fn tick_breath(&mut self) {
+        self.end_dragon_flame();
+        // `ServerLevel.tick`: a cloud created during the entity pass (by
+        // a fireball impact or a flaming dragon) first ticks next pass.
+        let born = self.ordered.born;
+        let due = |c: &Breath| c.potion.is_none() && c.join < born;
+        if !self.breath_clouds.iter().any(due) {
+            return;
+        }
         // What instant damage reaches: neither creative nor spectator players.
         let players: Vec<FightPlayer> = self
             .fight_players()
             .into_iter()
             .filter(|p| p.alive && !p.creative && !p.spectator)
             .collect();
-        // AreaEffectCloud.serverTick: every living entity, the mobs that
-        // instant damage can affect (`canBeAffected`) too; only while a
-        // breath cloud is there (lingering potions' clouds tick elsewhere).
-        let no_breath = self.breath_clouds.iter().all(|c| c.potion.is_some());
-        let mobs: Vec<(u32, Aabb, Vec3)> = if no_breath {
-            Vec::new()
-        } else {
+        // `AreaEffectCloud.serverTick`: the mobs instant damage can affect too.
+        let mobs: Vec<(u32, Aabb, Vec3)> = {
             let tags = &self.stations().enchantments.entity_tags;
             self.mobs
                 .iter()
@@ -3646,19 +3673,18 @@ impl Game<'_> {
                 .collect()
         };
         let mut harmed: Vec<(FightWho, f32)> = Vec::new();
-        self.end_dragon_flame();
         let mut harmed_mobs: Vec<(u32, i32, [f64; 3])> = Vec::new();
         let ticking = self.entity_ticking_area();
         let mut clouds = self.breath_clouds.lift();
         #[cfg(test)]
         super::entity::taken_pass_tests::after_take(self);
         clouds.retain_mut(|c| {
-            // Lingering potions' clouds tick with the potions.
-            if c.potion.is_some() {
+            if !due(c) || !ticking(c.at[0].floor() as i32, c.at[2].floor() as i32) {
                 return true;
             }
-            if !ticking(c.at[0].floor() as i32, c.at[2].floor() as i32) {
-                return true;
+            // `Entity.baseTick`: fire-immune even when `/data` set Fire.
+            if let Some(raw) = self.persist.raw.get_mut(&c.id) {
+                horizon_client::entity_nbt::clear_positive_fire(raw);
             }
             c.age += 1;
             if breath_expired(c.age, c.duration) {

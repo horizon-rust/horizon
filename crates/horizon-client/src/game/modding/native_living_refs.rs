@@ -132,7 +132,11 @@ impl Game<'_> {
     /// equipment, effects and health only as far as it draws them. API 382.
     pub(super) fn living(&self, entity: EntityRef) -> Option<LivingRef> {
         let living = LivingRef::new(entity);
-        self.native_living_read_target(living).map(|_| living)
+        match self.native_living_read_target(living) {
+            Some(_) => Some(living),
+            // A player another region holds: their health reads from the roster.
+            None => self.far_entity(entity).map(|_| living),
+        }
     }
     /// What a living handle names for a read that works on both sides: the
     /// server's entity, or on a client the local player (`Minecraft.player`),
@@ -555,7 +559,10 @@ impl Game<'_> {
     /// resolves: the hub is out for their action, and other players'
     /// handles read `None` until it is back.
     pub(super) fn living_health(&self, living: LivingRef) -> Option<f32> {
-        match self.native_living_read_target(living)? {
+        let Some(target) = self.native_living_read_target(living) else {
+            return Some(self.far_entity(living.entity())?.place?.health);
+        };
+        match target {
             Target::Player => Some(self.player.as_ref()?.health.health()),
             Target::Guest(conn) => Some(self.command_guest(conn)?.health),
             Target::Mob(id) => self
@@ -3192,6 +3199,71 @@ mod set_tamed_tests {
             assert_eq!(game.living_owner(wolf), None);
             assert!(game.living_set_tamed(wolf, false));
             assert_eq!(game.living_is_tamed(wolf), Some(false));
+        });
+    }
+}
+
+#[cfg(test)]
+mod entity_type_default_attribute_tests {
+    use mod_api::Host;
+
+    #[test]
+    #[ignore = "daily"]
+    fn entity_type_default_attribute_reads_vanilla_mod_and_unknown_entries() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let host: &dyn Host = game;
+            assert_eq!(
+                host.entity_type_default_attribute("minecraft:zombie", "minecraft:max_health"),
+                Some(20.0)
+            );
+            assert_eq!(
+                host.entity_type_default_attribute("zombie", "armor"),
+                Some(2.0)
+            );
+            assert_eq!(
+                host.entity_type_default_attribute(":zombie", ":attack_damage"),
+                Some(3.0)
+            );
+            assert_eq!(
+                host.entity_type_default_attribute("minecraft:item", "minecraft:max_health"),
+                None
+            );
+            assert_eq!(
+                host.entity_type_default_attribute("missing:mob", "minecraft:max_health"),
+                None
+            );
+            assert_eq!(
+                host.entity_type_default_attribute("minecraft:zombie", "missing:attr"),
+                None
+            );
+            // Mod-declared entity row (including clamped out-of-range base) and mod addition
+            // on the game's live catalog.
+            let extended = game
+                .motion
+                .attributes
+                .with_entity_row(
+                    "ruby:boss",
+                    "minecraft:zombie",
+                    &[("minecraft:max_health".into(), 5000.0)],
+                )
+                .unwrap()
+                .with_entity_additions(
+                    "minecraft:skeleton",
+                    &[("minecraft:luck".into(), Some(1.5))],
+                )
+                .unwrap();
+            assert_eq!(
+                extended.type_default("ruby:boss", "minecraft:max_health"),
+                Some(1024.0)
+            );
+            assert_eq!(
+                extended.type_default("ruby:boss", "minecraft:armor"),
+                Some(2.0)
+            );
+            assert_eq!(
+                extended.type_default("minecraft:skeleton", "minecraft:luck"),
+                Some(1.5)
+            );
         });
     }
 }

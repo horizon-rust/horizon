@@ -113,10 +113,7 @@ pub struct EntityState {
 }
 
 impl EntityState {
-    /// The entity `id` of type `kind` as a fresh state has it: at the origin,
-    /// at rest, with no data, equipment or attributes. Keeps the allocations
-    /// of the strings and vectors it held.
-    pub fn reset(&mut self, id: i32, uuid: u128, kind: &str) {
+    fn reset_fields(&mut self, id: i32, uuid: u128, kind: &str) {
         self.id = id;
         self.uuid = uuid;
         self.kind.clear();
@@ -128,11 +125,7 @@ impl EntityState {
         self.acceleration_power = None;
         self.minecart_steps = None;
         self.data = 0;
-        self.meta.clear();
         self.forced_meta = [0; 4];
-        self.defaults.clear();
-        self.equipment.clear();
-        self.attributes.clear();
         self.precise = false;
         self.vertical_collision = false;
         self.horizontal_collision = false;
@@ -146,6 +139,30 @@ impl EntityState {
         self.watching = false;
         self.hidden = None;
         self.tracking_range = None;
+    }
+
+    /// The entity `id` of type `kind` as a fresh state has it: at the origin,
+    /// at rest, with no data, equipment or attributes. Keeps the allocations
+    /// of the strings and vectors it held.
+    pub fn reset(&mut self, id: i32, uuid: u128, kind: &str) {
+        self.reset_fields(id, uuid, kind);
+        self.meta.clear();
+        self.defaults.clear();
+        self.equipment.clear();
+        self.attributes.clear();
+    }
+
+    /// Reset a state whose equipment and attributes will be overwritten in place.
+    /// Their existing entries stay alive so their nested allocations can be reused.
+    pub(crate) fn reset_reusing_equipment_and_attributes(
+        &mut self,
+        id: i32,
+        uuid: u128,
+        kind: &str,
+    ) {
+        self.reset_fields(id, uuid, kind);
+        self.meta.clear();
+        self.defaults.clear();
     }
 }
 
@@ -172,6 +189,22 @@ impl States {
         let e = &mut self.list[self.len];
         self.len += 1;
         e.reset(id, uuid, kind);
+        e
+    }
+    /// The next state, retaining equipment and attribute entries for in-place replacement.
+    #[allow(dead_code)]
+    pub(crate) fn add_reusing_equipment_and_attributes(
+        &mut self,
+        id: i32,
+        uuid: u128,
+        kind: &str,
+    ) -> &mut EntityState {
+        if self.len == self.list.len() {
+            self.list.push(EntityState::default());
+        }
+        let e = &mut self.list[self.len];
+        self.len += 1;
+        e.reset_reusing_equipment_and_attributes(id, uuid, kind);
         e
     }
     pub fn push(&mut self, e: EntityState) {
@@ -1087,6 +1120,8 @@ pub struct Entities {
     /// vanilla's waits for the next tick.
     pub synced: Vec<(i32, i32)>,
     states: slab::ServerEntities,
+    /// The states a region's tracker gave back, until the server's pass takes them in ([`Entities::unpark`]).
+    parked: Vec<(i32, ServerEntity)>,
     /// The level tick, stamped on every entity still in the level.
     tick: u32,
     /// This tick's entities as the range checks read them, the chunks they
@@ -1122,6 +1157,9 @@ pub struct Entities {
     /// Tests: force the send strategy.
     #[cfg(test)]
     send_apart_always: Option<bool>,
+    /// Tests: one body for each packet, not ranges of shared chunks.
+    #[cfg(test)]
+    runs_off: bool,
 }
 
 /// The isolated send benchmark regresses at 120 viewers, but consistently improves
@@ -1168,7 +1206,14 @@ fn vanilla_body(packet: &play::Clientbound) -> Vec<u8> {
 /// (replacing the same index), and a pairing that sent none gets one after its `AddEntity`.
 fn apply_watches(v: &mut Viewer, from: usize) {
     use horizon_protocol::{buf::Reader, ids::play::clientbound as ids};
-    let tail: Vec<super::Body> = v.out.split_off(from.min(v.out.len()));
+    // A run is several packets: the watches below rule on one packet at a time, so this
+    // client's tail (almost no client has watches) takes its packets as bodies of their own.
+    let tail: Vec<super::Body> = v
+        .out
+        .split_off(from.min(v.out.len()))
+        .into_iter()
+        .flat_map(|b| b.unpack())
+        .collect();
     let mut pending: Option<(i32, u128)> = None;
     let flush = |v: &mut Viewer, pending: &mut Option<(i32, u128)>| {
         if let Some((id, uuid)) = pending.take() {
@@ -1343,6 +1388,48 @@ impl Entities {
     }
     pub fn is_empty(&self) -> bool {
         self.states.len() == 0
+    }
+
+    /// One tracker for each of `regions`, holding the states of the entities last seen in its chunks
+    /// (`region_of` a chunk's region); what no region owns stays.
+    pub fn lend(
+        &mut self,
+        regions: usize,
+        region_of: impl Fn((i32, i32)) -> Option<usize>,
+    ) -> Vec<Entities> {
+        let mut out: Vec<Entities> = (0..regions)
+            .map(|_| Entities {
+                range_percent: self.range_percent,
+                tick: self.tick,
+                ..Default::default()
+            })
+            .collect();
+        let chunk = |s: &ServerEntity| (s.section[0], s.section[2]);
+        for (id, s) in std::mem::take(&mut self.parked) {
+            match region_of(chunk(&s)) {
+                Some(r) => out[r].states.set(id, s),
+                None => self.states.set(id, s),
+            }
+        }
+        for (id, s) in self.states.extract_if(|s| region_of(chunk(s)).is_some()) {
+            if let Some(r) = region_of(chunk(&s)) {
+                out[r].states.set(id, s);
+            }
+        }
+        out
+    }
+
+    /// A region's tracker back: its states parked, its pass count kept.
+    pub fn park(&mut self, mut region: Entities) {
+        self.tick = self.tick.max(region.tick);
+        self.parked.extend(region.states.extract_if(|_| true));
+    }
+
+    /// The parked states among this tracker's own again: they are the newer.
+    pub fn unpark(&mut self) {
+        for (id, s) in std::mem::take(&mut self.parked) {
+            self.states.set(id, s);
+        }
     }
 
     /// How many passes the level's tracking has run.
@@ -1761,8 +1848,11 @@ impl Entities {
         let active: Vec<usize> = (0..entities.len())
             .filter(|&index| !self.quiet[index] || self.pairs[index])
             .collect();
-        if self.send_apart(viewers.len(), active.len()) {
-            self.send_on_threads(entities, riding, viewers, &active);
+        let apart = self.send_apart(viewers.len(), active.len());
+        if self.send_runs() {
+            self.send_two_phase(entities, riding, viewers, &active, apart, true);
+        } else if apart {
+            self.send_two_phase(entities, riding, viewers, &active, true, false);
         } else {
             self.send_in_order(entities, riding, viewers, &active);
         }
@@ -1866,119 +1956,14 @@ impl Entities {
             }
         }
     }
-
-    /// [`Self::send_in_order`] in two steps on several threads, the same bytes in the same
-    /// order for each client: each entity's packets made and encoded once (an entity's state
-    /// is its own), then each client's packets, entity by entity (a client's list and tracker
-    /// are its own).
-    fn send_on_threads(
-        &mut self,
-        entities: &[&EntityState],
-        riding: &Riding,
-        viewers: &mut [Viewer],
-        active: &[usize],
-    ) {
-        /// One entity's part of the tick: its changes and its pairing, encoded.
-        struct Made<'s> {
-            index: usize,
-            state: &'s mut ServerEntity,
-            changes: Bodies,
-            pairing: Option<Bodies>,
-            synced: bool,
-        }
-        let Self {
-            states,
-            pairs,
-            is_moved,
-            synced: synced_ranges,
-            flags,
-            ..
-        } = self;
-        let mut made: Vec<Made> = states
-            .of_indices_mut(active)
-            .into_iter()
-            .zip(active)
-            .map(|(state, &index)| Made {
-                index,
-                state,
-                changes: Bodies::default(),
-                pairing: None,
-                synced: false,
-            })
-            .collect();
-        let (pairs, is_moved, synced_ranges) = (&*pairs, &*is_moved, &*synced_ranges);
-        let lanes = crate::parallel::worker_lanes();
-        crate::parallel::par_chunks_mut_on(&mut made, 64, lanes, |part| {
-            let mut packets = Vec::new();
-            for m in part {
-                let (s, e) = (&mut *m.state, entities[m.index]);
-                packets.clear();
-                // As in `send_in_order`: paired as it joined, its first changes go out with
-                // the pairing; an idle one sends only its leash.
-                m.synced = s.added
-                    && e.kind != "minecraft:player"
-                    && !s.arrow
-                    && synced_ranges
-                        .iter()
-                        .any(|&(after, through)| e.id > after && e.id <= through);
-                if !s.added || m.synced {
-                    if e.idle && !is_moved[m.index] && !e.needs_sync {
-                        s.send_leash(e, &mut packets);
-                    } else {
-                        s.send_changes(e, riding, &mut packets);
-                    }
-                }
-                s.added = false;
-                m.changes.encode(&packets);
-                if pairs[m.index]
-                    && !e.bare
-                    && let Some(kind) = s.kind
-                {
-                    packets.clear();
-                    s.pairing(e, kind, riding, &mut packets);
-                    m.pairing = Some(Bodies::of(&packets));
-                }
-            }
-        });
-        // Nothing to send and nobody to pair with.
-        made.retain(|m| !m.changes.all.is_empty() || m.pairing.is_some());
-        let made = &made;
-        let mut clients: Vec<(&mut Viewer, &Vec<u8>)> = viewers.iter_mut().zip(&*flags).collect();
-        crate::parallel::par_chunks_mut_on(&mut clients, 4, lanes, |part| {
-            for (v, flags) in part {
-                for m in made {
-                    let f = flags[m.index];
-                    if f & TRACKS != 0 {
-                        v.out.extend(m.changes.to(v).iter().cloned());
-                    } else if f & SEES != 0
-                        && let Some(pairing) = &m.pairing
-                    {
-                        v.out.extend(pairing.to(v).iter().cloned());
-                        if m.synced {
-                            v.out.extend(m.changes.to(v).iter().cloned());
-                        }
-                        let id = entities[m.index].id;
-                        if v.tracker
-                            .seen
-                            .insert(id, Arc::clone(&m.state.tracked))
-                            .is_none()
-                        {
-                            v.tracker.events.push(TrackEvent {
-                                start: true,
-                                entity: id,
-                                tracked: Arc::clone(&m.state.tracked),
-                            });
-                        }
-                    }
-                }
-            }
-        });
-    }
 }
 
 mod cells;
 #[cfg(test)]
 mod late_pair_tests;
+mod runs;
+#[cfg(test)]
+mod runs_tests;
 use cells::sees;
 #[cfg(test)]
 mod cells_tests;
@@ -2185,6 +2170,50 @@ mod tests {
         assert_eq!(states.as_slice(), std::slice::from_ref(&fresh));
         states.extend([state(5.0), state(6.0)]);
         assert_eq!(states.as_slice(), [fresh, state(5.0), state(6.0)]);
+    }
+
+    /// `add_reusing_equipment_and_attributes`: the slot's equipment and attribute entries stay
+    /// alive for the next guest's in-place rewrite (and their allocations with them), while its
+    /// meta and everything else is reset; the plain `add` still clears them.
+    #[test]
+    fn reusing_reset_keeps_equipment_and_attributes_for_the_next_guest() {
+        let mut states = States::default();
+        let e = states.add(1, 1, "minecraft:player");
+        e.equipment.push((0, None));
+        e.attributes.push(AttributeSnapshot {
+            attribute: 1,
+            base: 20.0,
+            modifiers: Vec::new(),
+        });
+        e.meta.push((9, serializer::FLOAT, Value::Float(20.0)));
+        let (equipment, attributes) = (e.equipment.as_ptr(), e.attributes.as_ptr());
+        states.clear();
+        let e = states.add_reusing_equipment_and_attributes(2, 7, "minecraft:player");
+        assert_eq!((e.id, e.uuid, e.kind.as_str()), (2, 7, "minecraft:player"));
+        assert_eq!(
+            e.equipment,
+            [(0, None)],
+            "the entries the next fill rewrites in place"
+        );
+        assert_eq!(e.attributes.len(), 1);
+        assert_eq!(e.attributes[0].attribute, 1);
+        assert!(e.meta.is_empty(), "meta is still reset");
+        assert_eq!(
+            (e.equipment.as_ptr(), e.attributes.as_ptr()),
+            (equipment, attributes),
+            "their allocations are kept"
+        );
+        states.clear();
+        let e = states.add(3, 3, "minecraft:zombie");
+        assert!(
+            e.equipment.is_empty() && e.attributes.is_empty(),
+            "the plain reset clears them"
+        );
+        assert_eq!(
+            e.equipment.as_ptr(),
+            equipment,
+            "clearing keeps the allocation"
+        );
     }
 
     /// The entity as added this tick, then its updates (one a tick).
@@ -2853,7 +2882,7 @@ mod tests {
             ];
             level.tick(entities, &Riding::default(), &mut viewers, |_| Some(100));
             for (out, sent) in self.out.iter_mut().zip(&self.sent) {
-                *out = sent.iter().map(|b| b.to_vec()).collect();
+                *out = super::super::Body::flatten(sent);
             }
         }
     }
@@ -2990,9 +3019,15 @@ mod tests {
     fn clients_share_the_bytes_of_what_they_are_both_sent() {
         let shared = |c: &Clients| {
             assert_eq!(c.sent[0].len(), c.sent[1].len());
-            c.sent[0].iter().zip(&c.sent[1]).all(|pair| {
-                matches!(pair, (super::super::Body::Shared(a), super::super::Body::Shared(b))
-                    if Arc::ptr_eq(a, b))
+            // One copy: the same allocation (a body for a packet), or ranges of the same
+            // chunk, the same packets of it (`Body::Run`).
+            c.sent[0].iter().zip(&c.sent[1]).all(|pair| match pair {
+                (super::super::Body::Shared(a), super::super::Body::Shared(b)) => Arc::ptr_eq(a, b),
+                (super::super::Body::Run(a), super::super::Body::Run(b)) => {
+                    let ((x, from, to), (y, from2, to2)) = (a.parts(), b.parts());
+                    Arc::ptr_eq(x, y) && (from, to) == (from2, to2)
+                }
+                _ => false,
             })
         };
         let mut level = Entities::default();

@@ -30,6 +30,7 @@ mod profiles;
 pub(in crate::game) use profiles::save_all_command_tests::{server_with_two_operators, world};
 pub(in crate::game) mod provenance;
 mod raid;
+pub(in crate::game) mod region_scatter;
 mod say;
 mod selector_bounds;
 mod summon;
@@ -659,6 +660,13 @@ impl Game<'_> {
     }
     /// EntitySelector.findEntities.
     pub(super) fn select(&mut self, s: &Selector) -> Vec<Target> {
+        // Picked among every region's players (region_scatter.rs): the ones of them this game holds.
+        if let Some(uuids) = self.pinned(s) {
+            return uuids
+                .into_iter()
+                .filter_map(|u| self.target_by_uuid(u))
+                .collect();
+        }
         if let Some(name) = &s.player_name {
             return self.player_named(name).into_iter().collect();
         }
@@ -910,7 +918,7 @@ impl Game<'_> {
         ordered
     }
 
-    /// The entities of the level in place a selector can find: one walk over
+    /// `EntitySelector.addEntities`: candidates in the level in place. One walk over
     /// the entity lists (a kind added there joins `@e` once it names its
     /// `Target`), then the kinds that are not on the walk. An
     /// unsorted selector lists them in that order.
@@ -937,6 +945,13 @@ impl Game<'_> {
                 .iter()
                 .filter(|c| c.id != 0)
                 .map(|c| Target::Cloud(c.id)),
+        );
+        // Cast hooks live with their players. The acting player's slot survives
+        // a level switch, so only include its hook in its resident level.
+        candidates.extend(
+            self.fishing_hooks_here()
+                .map(|(hook, _)| Target::Hook(hook.id()))
+                .filter(|&target| self.level_holds(target)),
         );
         candidates.extend(self.natural_knot_ids().into_iter().map(Target::Knot));
         // `isRemoved` from a mod's call on, though the sweep has not taken it out.
@@ -1132,6 +1147,8 @@ impl Game<'_> {
             "advancement" => self.cmd_advancement(ctx),
             "gamerule" => self.cmd_gamerule(ctx),
             "difficulty" => self.cmd_difficulty(ctx),
+            "tps" => self.cmd_tps(),
+            "mspt" => self.cmd_mspt(),
             "seed" => {
                 let seed = self.level.seed.to_string();
                 let value = Text::copyable(seed);
@@ -1714,11 +1731,11 @@ impl Game<'_> {
                 }
             }
             Target::Mob(id) => {
-                // Entity.teleport: stopRiding() before the entity is placed,
-                // which a command's transition always does (a command's
-                // transition is never asPassenger). A rider moved without this
-                // is seated again by the next sync, so nothing moves.
+                // Entity.teleport: stopRiding() before the entity is placed (a
+                // command's transition is never asPassenger; a rider moved without
+                // it is seated again by the next sync), and no distance is walked.
                 self.dismount_mob(id);
+                self.sculk_mob_teleported(id, v);
                 if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
                     m.ai.nav.stop();
                     m.velocity = teleport_velocity(m.velocity, relative, m.extra.fall_flying);
@@ -1957,6 +1974,39 @@ impl Game<'_> {
         turn_riders: bool,
         motion: TeleportMotion,
     ) -> R<bool> {
+        // A region's player is moved by their own region at its next tick, as a task, when the place is not in
+        // this region's part of its level: another region's, nobody's, or another level's (game/runtime/
+        // region_tasks.rs). No region comes home for it.
+        if let Some(uuid) = self.guest_uuid_of(t)
+            && let Some(link) = self.regions.link.as_ref()
+        {
+            let chunk = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
+            let here = level == self.dim
+                && link
+                    .shared
+                    .map
+                    .owner_of_chunk(chunk)
+                    .is_some_and(|o| o.id == link.id)
+                && self.world.chunks.contains_key(&chunk);
+            if !here {
+                self.regions.tasks.entity(
+                    uuid,
+                    move |owner| {
+                        owner.teleport_player_task(
+                            uuid,
+                            super::region_tasks::Arrival {
+                                dim: level,
+                                position: pos,
+                                rotation,
+                                keep_motion: false,
+                            },
+                        );
+                    },
+                    None,
+                );
+                return Ok(true);
+            }
+        }
         match self.teleport_target_across(t, level, pos, rotation, turn_riders, motion) {
             Ok(Some(moved)) => return Ok(moved),
             Ok(None) => {}
@@ -1998,6 +2048,18 @@ impl Game<'_> {
                 hurt: None,
             });
         Ok(true)
+    }
+    /// The UUID of the player a target is, when it is one held by a hub of this game.
+    pub(in crate::game) fn guest_uuid_of(&self, t: Target) -> Option<u128> {
+        let host = self.lan.as_ref()?;
+        match t {
+            Target::Guest(conn) => host.hub.guest(conn).map(|g| g.uuid),
+            Target::Player => self
+                .lan_acting
+                .and_then(|c| host.hub.guest(c))
+                .map(|g| g.uuid),
+            _ => None,
+        }
     }
     /// `ServerPlayer.lookAt`: besides turning the player, tell their client
     /// with a `ClientboundPlayerLookAtPacket` (`from` anchor, the point, and
@@ -2073,19 +2135,17 @@ impl Game<'_> {
             pos
         })
     }
-    fn cmd_teleport(&mut self, id: &str, ctx: &Context) -> R<i32> {
-        let targets = if id.starts_with("teleport.targets") {
-            without_knots(self.entities(ctx, "targets", false)?)?
-        } else {
-            vec![
-                self.source_entity()
-                    .ok_or_else(|| err("permissions.requires.entity", &[]))?,
-            ]
-        };
-        if id.ends_with("destination") {
-            let dest = self.entities(ctx, "destination", false)?[0];
-            let (pos, level, rotation, destination_name) = self
-                .in_target_level(dest, |game| {
+    /// Where `/tp <targets> <destination>` goes: the destination entity's place, level, rotation and name. A
+    /// player in another region is asked of that region first (game/runtime/region_tasks.rs): the command is held
+    /// and run again once it has answered.
+    fn teleport_destination(
+        &mut self,
+        ctx: &Context,
+    ) -> R<([f64; 3], Dim, Option<[f32; 2]>, Text)> {
+        match self.entities(ctx, "destination", false) {
+            Ok(found) => {
+                let dest = found[0];
+                self.in_target_level(dest, |game| {
                     (
                         game.target_position(dest).unwrap_or(game.source_position()),
                         game.target_level(dest),
@@ -2093,7 +2153,103 @@ impl Game<'_> {
                         game.target_name(dest),
                     )
                 })
-                .ok_or_else(|| err("argument.entity.notfound.entity", &[]))?;
+                .ok_or_else(|| err("argument.entity.notfound.entity", &[]))
+            }
+            Err(notfound) => {
+                let place = self.remote_destination(ctx)?.ok_or(notfound)?;
+                Ok((
+                    place.position,
+                    place.dim,
+                    Some(place.rotation.map(wrap_degrees)),
+                    Text::literal(place.name),
+                ))
+            }
+        }
+    }
+    /// The place of the player a `destination` argument names when they are in another region, asked of it:
+    /// None when the argument names nobody there (or the answer never came).
+    fn remote_destination(&mut self, ctx: &Context) -> R<Option<super::region_tasks::Place>> {
+        use super::region_tasks::Answer;
+        let Some(Arg::Entity(selector)) = ctx.get("destination") else {
+            return Ok(None);
+        };
+        // A player another hub holds stands where their hub last said, at most a tick ago: no question to ask,
+        // so a function or an `execute` chain finds them too.
+        if let Some((_, name, place)) = self.lan.as_ref().and_then(|h| {
+            h.hub
+                .roster_other_place(selector.player_name.as_deref(), selector.uuid)
+        }) {
+            return Ok(Some(super::region_tasks::Place {
+                name,
+                dim: Dim::from_id(&place.dimension),
+                position: place.position,
+                rotation: place.rotation,
+            }));
+        }
+        let Some((uuid, _)) = self.remote_player_of(selector) else {
+            return Ok(None);
+        };
+        // Only a command that can be run again from the start asks: a function's lines or an `execute` chain
+        // would repeat what they did before the teleport.
+        if !self.regions.deferrable {
+            return Ok(None);
+        }
+        match self.place_of_remote(uuid) {
+            Answer::Ready(place) => Ok(Some(place)),
+            Answer::Asked => {
+                self.defer_command();
+                Err(err("command.deferred", &[]))
+            }
+            Answer::Gone => Ok(None),
+        }
+    }
+    /// `/tp <player in another region> <destination>`: the player's own region moves them, at its next tick.
+    fn teleport_remote_subject(&mut self, ctx: &Context, notfound: CommandError) -> R<i32> {
+        let Some(Arg::Entity(selector)) = ctx.get("targets") else {
+            return Err(notfound);
+        };
+        let Some((uuid, name)) = self.remote_player_of(selector) else {
+            return Err(notfound);
+        };
+        let (position, dim, rotation, destination_name) = self.teleport_destination(ctx)?;
+        self.regions.tasks.entity(
+            uuid,
+            move |owner| {
+                owner.teleport_player_task(
+                    uuid,
+                    super::region_tasks::Arrival {
+                        dim,
+                        position,
+                        rotation,
+                        keep_motion: false,
+                    },
+                );
+            },
+            None,
+        );
+        self.feedback(Text::translate(
+            "commands.teleport.success.entity.single",
+            &[Text::literal(name), destination_name],
+        ));
+        Ok(1)
+    }
+    fn cmd_teleport(&mut self, id: &str, ctx: &Context) -> R<i32> {
+        let targets = if id.starts_with("teleport.targets") {
+            match self.entities(ctx, "targets", false) {
+                Ok(found) => without_knots(found)?,
+                Err(notfound) if id.ends_with("destination") => {
+                    return self.teleport_remote_subject(ctx, notfound);
+                }
+                Err(notfound) => return Err(notfound),
+            }
+        } else {
+            vec![
+                self.source_entity()
+                    .ok_or_else(|| err("permissions.requires.entity", &[]))?,
+            ]
+        };
+        if id.ends_with("destination") {
+            let (pos, level, rotation, destination_name) = self.teleport_destination(ctx)?;
             let target_name = (targets.len() == 1).then(|| {
                 self.in_target_level(targets[0], |game| game.target_name(targets[0]))
                     .unwrap_or_else(Text::empty)
@@ -2370,11 +2526,7 @@ impl Game<'_> {
                     self.remove_dropped(i);
                 }
             }
-            Target::Orb(id) => {
-                if let Some(o) = self.orbs.iter_mut().find(|o| o.id == id) {
-                    o.age = u32::MAX / 2;
-                }
-            }
+            Target::Orb(id) => self.orbs.retain(|o| o.id != id),
             Target::Projectile(id) => self.remove_projectile(id),
             Target::Stand(id) => self.armor_stands.retain(|a| a.id != id),
             Target::Frame(id) => {
@@ -2409,8 +2561,6 @@ impl Game<'_> {
             // No command names a part, and `kill` on one would not stop its dragon.
             Target::DragonPart(_) => {}
         }
-        // The orbs marked for removal are gone (Entity.kill removes them).
-        self.orbs.retain(|o| o.age < u32::MAX / 2);
         if let Some(at) = died {
             self.post_game_event("minecraft:entity_die", at, context);
         }
@@ -3572,6 +3722,17 @@ impl Game<'_> {
         value: Value,
         actor: Option<&mod_api::GameRuleActor<'_>>,
     ) {
+        // A region's `/gamerule`: the rules are the global tick's. The region changes its copy and sends the
+        // change, which the global tick applies once, with the mods' hooks and the dedicated server's events.
+        if self.region_id().is_some() && mod_api::__private::mods().is_empty() {
+            let change = crate::game::global_tick::Change::Rule {
+                name: rule.name.clone(),
+                value,
+            };
+            change.apply(self);
+            self.global_change(change);
+            return;
+        }
         if self.ui.rules.set(&rule.name, value) {
             self.game_rule_changed(&rule.name, value, actor);
         }
@@ -3668,6 +3829,8 @@ impl Game<'_> {
         let old = self.level.world_spawn.replace(pos);
         self.level.world_spawn_angle = rot;
         self.level.world_spawn_dimension = Some(level.id().to_string());
+        // The acting body's spawn square follows the spawn it just moved.
+        self.player_spawn_protection();
         // MinecraftServer.setRespawnData compares the whole RespawnData, its
         // dimension too.
         if previous_point != pos
@@ -4198,6 +4361,32 @@ impl Game<'_> {
         ));
         Ok(count as i32)
     }
+    /// The player UUID for `chat_recipient` on a command source's broadcast:
+    /// the executing player's UUID when the source is a player (guest or host),
+    /// or `0` (nil) when the source is not a player (console, command block, function).
+    fn source_chat_sender(&mut self) -> u128 {
+        match self.command_source {
+            Some(source) => match source.entity {
+                Some(Target::Guest(conn)) => {
+                    self.command_guest(conn).map_or(0, |guest| guest.uuid)
+                }
+                Some(Target::Player) => self.acting_chat_sender(),
+                _ => 0,
+            },
+            None => self.acting_chat_sender(),
+        }
+    }
+
+    fn acting_chat_sender(&mut self) -> u128 {
+        if let Some(uuid) = self.lan_acting_uuid {
+            uuid
+        } else if self.player.is_some() {
+            horizon_client::lan::playerdata::ints_uuid(self.level.ensure_player_uuid())
+        } else {
+            0
+        }
+    }
+
     /// `SayCommand.register`: resolve the source name and broadcast unsigned announcements.
     /// `/me` and `/msg` go through it too; `say.rs` has the lines they send.
     fn cmd_say(&mut self, id: &str, ctx: &Context) -> R<i32> {
@@ -4355,6 +4544,8 @@ mod untranslated_item_name_tests;
 mod air_filter_tests;
 #[cfg(test)]
 mod enchant_player_tests;
+#[cfg(test)]
+mod fishing_bobber_selector_tests;
 #[cfg(test)]
 mod teleport_pitch_tests {
     #[test]

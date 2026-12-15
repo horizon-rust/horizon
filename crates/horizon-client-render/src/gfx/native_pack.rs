@@ -718,6 +718,8 @@ impl NativePack {
         );
         labels.extend(weather_label);
         labels.extend(post.labels().into_iter().map(str::to_owned));
+        frame.shadow_keepable =
+            displacement.is_none() && shadow.as_ref().is_some_and(|s| !s.moving);
         let pack = Self {
             traces: report.manifest.ray_tracing.is_some(),
             looks: terrain.looks.is_some(),
@@ -883,6 +885,7 @@ impl NativePack {
             // GPU culling doesn't list the sections `[displacement]`'s grid takes quads from.
             displacement: self.displacement.is_some(),
             material: self.material.is_some(),
+            mesh_terrain: self.material.as_ref().is_some_and(NativeMaterial::has_mesh),
             replaces_sky: self.sky.is_some(),
             hides_clouds: !self.vanilla_clouds,
             // `[sky]`'s sun, moon and stars are left out only where its stage draws its own.
@@ -1552,6 +1555,7 @@ file = \"material.wgsl\"
             weather_groups: [empty, empty],
             pbr: None,
             looks: None,
+            mesh: None,
         }
     }
 
@@ -2169,6 +2173,7 @@ file = \"material.wgsl\"
             weather_groups: [&empty, &empty],
             pbr: None,
             looks: None,
+            mesh: None,
         };
         let build = |entity: &str| {
             let manifest = "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
