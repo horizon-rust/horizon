@@ -210,7 +210,13 @@ impl GbuffersInputs {
         let mut attributes = VertexAttributes::default();
         for &(name, ty, value) in &self.attributes {
             if !vertex.attributes.iter().any(|a| a.0 == name) {
-                if vertex.globals.contains(name) || !vertex.tokens.contains(&name) {
+                if vertex.globals.contains(name)
+                    || !vertex
+                        .tokens
+                        .iter()
+                        .enumerate()
+                        .any(|(i, &t)| t == name && vertex.attribute_reference(i))
+                {
                     continue;
                 }
                 attributes.implicit.push((name, ty, value));
@@ -2659,6 +2665,34 @@ in VertexData {{ {member} }} vIn;
             // With `out` variables the pack tests alpha itself.
             assert_eq!(kill, kills, "{fsh}");
         }
+    }
+
+    #[test]
+    fn uninstanced_buffer_members_are_not_game_attributes() {
+        let inputs = GbuffersInputs {
+            attributes: vec![
+                ("vaPosition", "vec3", "hz_Vertex.xyz"),
+                ("at_velocity", "vec3", "gbufferPreviousModelView[3].xyz"),
+            ],
+            ..Default::default()
+        };
+        let pp = |code: &str| Preprocessed {
+            code: code.into(),
+            ..Default::default()
+        };
+        let vertex = pp(
+            "layout(std430, binding=0) readonly buffer B { vec3 vaPosition; float at_velocity[2]; };\n\
+             void main() { gl_Position = vec4(vaPosition, at_velocity[1]); }",
+        );
+        let fragment = pp("void main() { gl_FragColor = vec4(1.0); }");
+        let p = translate_gbuffers(&vertex, &fragment, Target::Buffers, &inputs).unwrap();
+        assert_eq!(p.interface.buffers, [0]);
+        assert!(
+            !p.interface
+                .uniforms
+                .iter()
+                .any(|u| u.name == "gbufferPreviousModelView")
+        );
     }
 
     /// Only game-provided velocity needs the previous frame, not a pack's own variable.

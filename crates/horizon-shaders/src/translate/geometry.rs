@@ -255,11 +255,16 @@ fn combine(
     let gs_code = super::interface_blocks::flatten_as(&geometry.code, "in_");
     let vs_code = super::interface_blocks::flatten(&vertex.code);
     let gs_tokens = lex(gs_code.as_deref().unwrap_or(&geometry.code));
-    let stage = super::Stage::scan(vertex, naga::ShaderStage::Vertex);
+    // Keep field declarations and references indexed against the same tokens we rename.
+    let stage = super::Stage::scan_code(
+        vertex,
+        naga::ShaderStage::Vertex,
+        vs_code.as_deref().unwrap_or(&vertex.code),
+    );
     let attributes = inputs.inputs.vertex_attributes(&stage);
-    let vs_tokens = vs_code.as_deref().map_or(stage.tokens, lex);
+    let vs_tokens = &stage.tokens;
     let gs = statements(&gs_tokens);
-    let vs = statements(&vs_tokens);
+    let vs = statements(vs_tokens);
 
     // The geometry stage's interface.
     let mut gs_ins: Vec<(String, String)> = Vec::new();
@@ -335,7 +340,7 @@ fn combine(
     let mut vs_text: Vec<String> = vs_tokens.iter().map(|t| t.to_string()).collect();
     for s in &vs {
         // As in the geometry stage: an unflattened block with braces stays as authored.
-        let block = contains_brace(&vs_tokens, s.range.clone());
+        let block = contains_brace(vs_tokens, s.range.clone());
         match &s.kind {
             Kind::Defines(names) => defined.extend(names.iter().cloned()),
             Kind::Interface("out" | "varying", vars) if !block => {
@@ -345,7 +350,7 @@ fn combine(
             }
             Kind::Interface("in" | "attribute", vars) if !block => {
                 vs_attributes.extend(vars.iter().cloned());
-                strip_storage(&mut vs_text, &vs_tokens, s.range.clone());
+                strip_storage(&mut vs_text, vs_tokens, s.range.clone());
             }
             Kind::Buffer(name) if gs_buffers.contains(name) => blank(&mut vs_text, s.range.clone()),
             Kind::Layout(_) => blank(&mut vs_text, s.range.clone()),
@@ -356,7 +361,6 @@ fn combine(
         .iter()
         .map(String::as_str)
         .chain(vs_outs.iter().map(|(n, _)| n.as_str()))
-        .chain(attributes.implicit.iter().map(|a| a.0))
         .collect();
     for (i, t) in vs_tokens.iter().enumerate() {
         if vs_text[i] != *t {
@@ -374,13 +378,15 @@ fn combine(
         } else if matches!(*t, "gl_InstanceID" | "gl_InstanceIndex") {
             // The game draws terrain uninstanced; this invocation's instance is a triangle.
             vs_text[i] = "0".into();
-        } else if renamed.contains(t) {
+        } else if renamed.contains(t)
+            || (attributes.implicit.iter().any(|a| a.0 == *t) && stage.attribute_reference(i))
+        {
             vs_text[i] = format!("hz_vs_{t}");
         }
     }
 
     once(&mut gs_text, &gs_tokens);
-    once(&mut vs_text, &vs_tokens);
+    once(&mut vs_text, vs_tokens);
 
     // Ours: before the geometry stage, its emission; after the vertex stage, `main`.
     let mut head = String::from(
@@ -799,6 +805,38 @@ mod tests {
     fn fold(vsh: &str, gsh: &str, fsh: &str) -> Result<(Program, u32), Vec<Error>> {
         let (vertex, geometry, fragment) = stages(vsh, gsh, fsh);
         translate_geometry(&vertex, &geometry, &fragment, &inputs())
+    }
+
+    #[test]
+    fn pulled_attributes_coexist_with_fields_of_the_same_name() {
+        let mut inputs = inputs();
+        inputs.inputs.attributes = vec![
+            ("vaPosition", "vec3", "hz_Vertex.xyz"),
+            ("at_velocity", "vec3", "gbufferPreviousModelView[3].xyz"),
+        ];
+        for fields in [
+            "struct S { float vaPosition; float at_velocity; }; S s = S(1.0, 0.5);",
+            "layout(std430, binding=0) readonly buffer B { float vaPosition; float at_velocity; } s;",
+        ] {
+            let (vertex, geometry, fragment) = stages(
+                &format!(
+                    "#version 430\n{fields}\nvoid main() {{\n\
+                     gl_Position = vec4(vaPosition * s.vaPosition, s.at_velocity); }}\n"
+                ),
+                "#version 430\nlayout(triangles) in;\nlayout(triangle_strip, max_vertices=3) out;\n\
+                 void main() { for (int i=0; i<3; ++i) { gl_Position = gl_in[i].gl_Position;\n\
+                 EmitVertex(); } EndPrimitive(); }\n",
+                "#version 430\nout vec4 c; void main() { c = vec4(1.0); }\n",
+            );
+            let (p, _) = translate_geometry(&vertex, &geometry, &fragment, &inputs).unwrap();
+            assert!(
+                !p.interface
+                    .uniforms
+                    .iter()
+                    .any(|u| u.name == "gbufferPreviousModelView"),
+                "{fields}"
+            );
+        }
     }
 
     #[test]
