@@ -469,7 +469,10 @@ struct GameLevel<'w> {
     /// `Level.isClientSide`: a client's copy of the level (a guest of a LAN
     /// world, a window on its server thread, a dedicated server's client).
     client_side: bool,
-    /// Only the integrated or dedicated server dispatches native observations.
+    /// Writes from client-side block behaviour (e.g. piston replay). The
+    /// client host can read the level again once the adapter releases it.
+    client_block_changes: Vec<(BlockPos, BlockStateId, BlockStateId)>,
+    /// Only the integrated or dedicated server dispatches server observations.
     native_authoritative: bool,
     native_player: Option<u128>,
     /// The acting player's entity id, beside `native_player`.
@@ -1720,7 +1723,7 @@ struct Game<'a> {
     /// The boats and minecarts `native_vehicle_moved` follows (lan_vehicles.rs).
     watched_vehicles: Vec<lan_vehicles::WatchedVehicle>,
     /// Songs playing from jukeboxes (tracked sound handles).
-    jukebox_sounds: HashMap<(i32, i32, i32), u64>,
+    jukebox_sounds: HashMap<(i32, i32, i32), jukebox::PlayingSong>,
     bolts: Vec<lightning::Bolt>,
     maps: maps::Maps,
     /// The ender dragon fight (game/mobs/dragon.rs).
@@ -1734,6 +1737,9 @@ struct Game<'a> {
     /// Client mods' dynamic textures (`native_dynamic_textures`): their places in the GUI atlas's
     /// page and their last pixels, kept through resource reloads.
     dynamic_textures: horizon_client::hud::dynamic_textures::DynamicTextures,
+    /// Client mods' kept models (`native_kept_models`): `ModelPart` trees drawn by handle. They
+    /// hold no texture, so they outlive resource reloads, renderers and worlds.
+    kept_models: kept_models::KeptModels,
     name_tag_layouts: names::NameTagLayouts,
     text_displays: std::collections::HashMap<i32, text_displays::RemoteTextDisplay>,
     interactions: std::collections::HashMap<i32, interactions::RemoteInteraction>,
@@ -1895,6 +1901,8 @@ struct Game<'a> {
     native_input: native_claimed_items::ModInput,
     /// The native lifecycle bookkeeping.
     native_lifecycle: native_lifecycle::NativeLifecycle,
+    /// The cell a deferred client block notification is currently showing to mods.
+    client_block_notice: Cell<Option<([i32; 3], BlockStateId)>>,
     resident_entities: resident_state::ResidentEntities,
     /// The mobs lent to the hook calls running now, before they join a level
     /// (game/modding/native_unspawned_mob.rs).
@@ -3413,6 +3421,7 @@ impl Game<'_> {
             open_containers: &open_containers,
             golem_chests: &golem_chests,
             client_side: self.remote.is_some(),
+            client_block_changes: Vec::new(),
             native_authoritative,
             native_player: self.lan_acting_uuid,
             native_player_entity: self.lan_acting_entity.map(|id| id as i32),
@@ -3427,6 +3436,9 @@ impl Game<'_> {
             drop_into: None,
         };
         let result = f(self.res.behaviours(), &mut level, &mut self.block_ticks);
+        for (pos, old, new) in level.client_block_changes {
+            self.deferred_client_block_changed(pos, old, new);
+        }
         self.flush_spill();
         if self.lan.is_some() {
             self.flush_lan_particles();
@@ -5343,10 +5355,11 @@ impl Game<'_> {
         self.regions.prof.add(region_profile::Step::Late, after_lan);
         Ok(())
     }
-    /// The title remains the no-level sentinel while debug options covers it.
+    /// The title remains the no-level sentinel while a screen of the game's own
+    /// covers it: debug options, or a link confirmation asked from the options.
     /// Only UI dispatch ignores it; world loading and simulation still see it.
     fn title_input_active(&self) -> bool {
-        self.title.is_some() && self.screen != Screen::DebugOptions
+        self.title.is_some() && !matches!(self.screen, Screen::DebugOptions | Screen::ConfirmLink)
     }
     fn gui_metrics(size: [u32; 2], inputs: horizon_client_render::hud::GuiScale) -> GuiMetrics {
         let gui =
@@ -5477,6 +5490,22 @@ impl Game<'_> {
             let drawn = self.draw_screen_with_pre_hook(batch);
             if drawn {
                 self.draw_debug_options(batch);
+            }
+            self.draw_screen_with_post_hook(batch);
+            self.draw_toasts(batch, false);
+            self.draw_tutorial_toasts(batch, false);
+            self.draw_pack_toasts(batch, false);
+            self.draw_music_toast(batch, false);
+            return;
+        }
+        // A link confirmation asked from Options over the title (the Mods
+        // screen's Homepage, Issues and License links, Accessibility Help and
+        // Browse Mods' Open project page) replaces the title for the frame,
+        // with its own render hooks and then the toasts as over the title (#23695).
+        if !dialog && self.screen == Screen::ConfirmLink && self.title.is_some() {
+            let drawn = self.draw_screen_with_pre_hook(batch);
+            if drawn {
+                self.draw_confirm_link(batch);
             }
             self.draw_screen_with_post_hook(batch);
             self.draw_toasts(batch, false);
@@ -8613,6 +8642,9 @@ impl Game<'_> {
                 map.insert("attributes".into(), p.saved_attributes());
             }
             level.fall_distance = p.fall_distance;
+            // Entity.saveWithoutId: `putBoolean("OnGround", onGround())`, the live flag (a
+            // server sets it from every move packet), not the value the world was loaded with.
+            level.on_ground = p.ground.on_ground;
             // LivingEntity.addAdditionalSaveData: `putBoolean("FallFlying",
             // isFallFlying())` reads the live glide flag, so `/data get`
             // and `nbt=` selectors see a gliding player as 1b.
@@ -10770,19 +10802,18 @@ impl Game<'_> {
                         ) {
                             return Ok(());
                         }
-                        if scroll.is_none() {
+                        let Some((wheel, _)) = scroll else {
                             return Ok(());
-                        }
+                        };
                         // MC-266429, off by default: on macOS with Shift held,
                         // the wheel arrived horizontal and vanilla's negated
-                        // value runs the hotbar backwards. The fix keeps its
-                        // sign. Disabled, this is vanilla's wheel value.
-                        let wheel = horizon_client::mouse::hotbar_wheel(
+                        // value runs the hotbar backwards.
+                        #[cfg(all(target_os = "macos", feature = "horizon-extras"))]
+                        let wheel = macos_shift_hotbar_scroll::adjusted_wheel(
                             horizontal_steps,
                             vertical_steps,
                             self.has_shift_down(),
                             self.settings.extras.macos_shift_hotbar_scroll_fix,
-                            cfg!(target_os = "macos"),
                         );
                         self.hotbar_wheel_step(wheel, vertical_steps);
                     }
@@ -12264,6 +12295,7 @@ impl<'a> Game<'a> {
             dragon_model: prepared.dragon_model,
             map_patches: Vec::new(),
             dynamic_textures: Default::default(),
+            kept_models: Default::default(),
             name_tag_layouts: Default::default(),
             text_displays: Default::default(),
             interactions: Default::default(),
@@ -12368,6 +12400,7 @@ impl<'a> Game<'a> {
             native_shaders: Default::default(),
             native_input: Default::default(),
             native_lifecycle: Default::default(),
+            client_block_notice: Cell::new(None),
             resident_entities: Default::default(),
             lent_mobs: Default::default(),
             held_out: Vec::with_capacity(4),

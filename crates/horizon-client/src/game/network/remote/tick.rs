@@ -106,6 +106,7 @@ impl Game<'_> {
         if running {
             self.tick_block_entity_anims();
             self.tick_remote_spawners();
+            self.tick_remote_songs();
             self.client_tick_beacons();
             self.tick_remote_potent_sulfur();
             self.with_level(|b, level, ticks| {
@@ -142,9 +143,13 @@ impl Game<'_> {
         // Those added before it tick before it: their pushes reach this move.
         let pushed = pushed_after.add_vector(self.remote_pushes(true));
         let sprint_window = self.settings.sprint_window;
-        if self.player.is_none() || !self.remote.as_ref().is_some_and(|r| r.loaded_sent) {
+        let Some(remote) = self.remote.as_mut().filter(|r| r.loaded_sent) else {
+            return Ok(());
+        };
+        if self.player.is_none() {
             return Ok(());
         }
+        remote.creative_drops = remote.creative_drops.saturating_sub(1);
         // LocalPlayer.tick reaches Player.tick once the client has loaded
         // (`ClientPacketListener.hasClientLoaded`), wherever the player is; its
         // endpoints bracket that work alone, also on the death screen, not the
