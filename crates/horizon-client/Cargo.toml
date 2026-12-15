@@ -138,6 +138,10 @@ testing = []
 # The deterministic mob-tick microbenchmark harness (game/mobs/mob_tick_bench.rs):
 # off in every shipped build, on only for the mob_tick_bench example.
 mob-tick-bench = []
+# The deterministic commands microbenchmark harness
+# (game/administration/commands_bench.rs): off in every shipped build, on
+# only for the commands_bench example.
+commands-bench = []
 # Per-level-tick state digest for determinism checks (game/state_digest.rs).
 state-digest = []
 # Sound output. Without it (and `controllers`) the program links neither libasound nor libudev on
@@ -184,6 +188,11 @@ path = "tests/it/main.rs"
 name = "mob_tick_bench"
 path = "examples/mob_tick_bench.rs"
 required-features = ["mob-tick-bench"]
+
+[[example]]
+name = "commands_bench"
+path = "examples/commands_bench.rs"
+required-features = ["commands-bench"]
 
 [lints]
 workspace = true
