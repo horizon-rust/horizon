@@ -573,9 +573,7 @@ impl Component {
                     && matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.count_first_templates)
                 {
                     write_legacy_container(bytes).ok()
-                } else if kind == component::DAMAGE_RESISTANT
-                    && matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.either_holders_and_tag_resistance && !ids.quirks.components_before_1_21_2)
-                {
+                } else if kind == component::DAMAGE_RESISTANT && bare_tag_resistance_down() {
                     write_tag_resistance(bytes).ok()
                 } else if kind == component::INSTRUMENT {
                     write_instrument_down(bytes)
@@ -916,8 +914,33 @@ fn write_instrument_down(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(w.data)
 }
 
-/// A pinned damage_resistant naming a tag (a 0, then the tag) as a client before 26.1 reads it: the bare tag
-/// (TagKey.streamCodec). Any other holder set is refused and kept as it is.
+/// Whether `damage_resistant` is being written down as a bare `TagKey` string (1.21.2–1.21.11).
+fn bare_tag_resistance_down() -> bool {
+    matches!(
+        ids::active(),
+        Some((ids, ids::Way::Down))
+            if ids.quirks.either_holders_and_tag_resistance && !ids.quirks.components_before_1_21_2
+    )
+}
+
+/// Whether an added component can be represented on the wire for the version currently being
+/// written. Components the older client lacks (`ids::component < 0`) or whose pinned value has
+/// no wire representation in that version (such as a direct-list `damage_resistant` HolderSet
+/// for 1.21.2–1.21.11 bare-tag clients) are dropped before the patch count is written rather
+/// than emitted verbatim.
+pub(crate) fn sendable_added(kind: i32, c: &Component) -> bool {
+    if ids::component(kind) < 0 {
+        return false;
+    }
+    if kind == component::DAMAGE_RESISTANT && bare_tag_resistance_down() {
+        return matches!(c, Component::Raw(bytes) if write_tag_resistance(bytes).is_ok());
+    }
+    true
+}
+
+/// A pinned damage_resistant naming a tag (a 0, then the tag) as a 1.21.2–1.21.11 client reads it:
+/// the bare tag (TagKey.streamCodec). Direct-list holder sets have no bare-tag form and are dropped
+/// by [`sendable_added`] before the patch is written.
 fn write_tag_resistance(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut r = Reader::new(bytes);
     if r.varint()? != 0 {
@@ -1083,6 +1106,44 @@ fn older_layout(kind: i32, r: &mut Reader) -> Result<Older> {
             }
             Older::Rewritten(w.data)
         }
+        // Adventure predicates and tool rules: their block holder sets are kept as these bytes, so
+        // their blocks (and partial matchers' component types) take their pinned ids here
+        // (properties and NBT pass through).
+        CAN_PLACE_ON | CAN_BREAK
+            if ids::reading_older() && !ids::quirks().components_before_1_21_5 =>
+        {
+            let n = r.count(r.remaining())?;
+            let mut w = Writer::new();
+            w.varint(n as i32);
+            for _ in 0..n {
+                rewrite_block_predicate(r, &mut w)?;
+            }
+            Older::Rewritten(w.data)
+        }
+        TOOL if ids::reading_older() && !ids::quirks().components_before_1_21_5 => {
+            let n = r.count(r.remaining())?;
+            let mut w = Writer::new();
+            w.varint(n as i32);
+            for _ in 0..n {
+                renumber_block_holder_set(r, &mut w)?;
+                if r.bool()? {
+                    w.bool(true);
+                    w.f32(r.f32()?);
+                } else {
+                    w.bool(false);
+                }
+                if r.bool()? {
+                    w.bool(true);
+                    w.bool(r.bool()?);
+                } else {
+                    w.bool(false);
+                }
+            }
+            w.f32(r.f32()?);
+            w.varint(r.varint()?);
+            w.bool(r.bool()?);
+            Older::Rewritten(w.data)
+        }
         // A value holding item stacks is kept as its bytes and sent on as they are: written again, its
         // items take their pinned ids and layout.
         USE_REMAINDER | SULFUR_CUBE_CONTENT if ids::reading_older() => {
@@ -1124,6 +1185,120 @@ fn older_layout(kind: i32, r: &mut Reader) -> Result<Older> {
         }
         _ => Older::Pinned,
     })
+}
+
+/// A `HolderSet<Block>` value renumbered to the pinned numbering, written to `w` as it is read: a
+/// named tag passes through, a block with no pinned counterpart drops out of the set.
+fn renumber_block_holder_set(r: &mut Reader, w: &mut Writer) -> Result<()> {
+    match r.varint()? {
+        0 => {
+            w.varint(0);
+            w.string(&r.string(32767)?);
+        }
+        first => {
+            let n = usize::try_from(first)
+                .map_err(|_| crate::Error::new("negative holder set size"))?
+                - 1;
+            if n > r.remaining() {
+                return Err(crate::Error::new("holder set past the end"));
+            }
+            let mut blocks: Vec<i32> = r.vec_for(n)?;
+            for _ in 0..n {
+                Reader::grow_charged(&mut blocks, n);
+                let id = r.varint()?;
+                let mapped = match ids::active() {
+                    Some((ids, ids::Way::Up)) => ids.block.up(id),
+                    _ => Some(id),
+                };
+                if let Some(block) = mapped {
+                    blocks.push(block);
+                }
+            }
+            w.varint(blocks.len() as i32 + 1);
+            for block in blocks {
+                w.varint(block);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One adventure-mode predicate (`BlockPredicate`) rewritten with pinned block ids: the blocks
+/// holder set renumbered, properties and NBT copied byte-identical, exact matchers read through
+/// `read_added` (a matcher for a component the pinned version dropped is left out), and partial
+/// matchers' component-type ids renumbered to the pinned numbering (their NBT payload copied
+/// byte-identical; a matcher for a dropped component is left out). Predicate-type ids have no
+/// remap table, so they pass through unchanged.
+fn rewrite_block_predicate(r: &mut Reader, w: &mut Writer) -> Result<()> {
+    if r.bool()? {
+        w.bool(true);
+        renumber_block_holder_set(r, w)?;
+    } else {
+        w.bool(false);
+    }
+    let start = r.position();
+    skip::block_properties_and_nbt(r)?;
+    w.bytes(r.since(start));
+    let n = r.count(r.remaining())?;
+    let mut entries: Vec<(i32, Vec<u8>)> = r.vec_for(n)?;
+    for _ in 0..n {
+        Reader::grow_charged(&mut entries, n);
+        // Both guards stay: `read_added`'s frame alone overflows the network
+        // stack before the depth limit on deeply nested matchers (CI
+        // overflowed at one level per matcher; two levels refuse cleanly).
+        let _nested = Nested::enter()?;
+        let raw = r.varint()?;
+        if let Some((kind, value, _bytes)) = read_added(raw, r)? {
+            // Serialize the normalized value: read_added's bytes are the
+            // sender's where the pinned layout gained fields (a pre-1.21.6
+            // attribute modifier gains its Display.Default here).
+            let mut bytes = Writer::new();
+            {
+                let _pinned = ids::pinned();
+                write_value(kind, &value, &mut bytes);
+            }
+            let bytes = bytes.data;
+            r.charge(bytes.len())?;
+            entries.push((kind, bytes));
+        }
+    }
+    w.varint(entries.len() as i32);
+    for (kind, bytes) in entries {
+        w.varint(kind);
+        w.bytes(&bytes);
+    }
+    // Partial matchers: a predicate type (true) or a component type (false), then the
+    // predicate as NBT. Component-type ids keep the sender's numbering in pinned Raw
+    // bytes and are read back as pinned ids by the hasher, so renumber them like exact
+    // matchers (dropping ones the pinned version lacks) while copying the NBT.
+    let n = r.count(r.remaining())?;
+    let mut partials: Vec<(bool, i32, Vec<u8>)> = r.vec_for(n)?;
+    for _ in 0..n {
+        Reader::grow_charged(&mut partials, n);
+        let is_predicate = r.bool()?;
+        let raw = r.varint()?;
+        let tag_start = r.position();
+        r.nbt()?;
+        if is_predicate {
+            let bytes = r.since(tag_start).to_vec();
+            r.charge(bytes.len())?;
+            partials.push((true, raw, bytes));
+        } else if ids::dropped_component(raw).is_none() {
+            let kind = ids::component(raw);
+            if kind >= 0 {
+                let bytes = r.since(tag_start).to_vec();
+                r.charge(bytes.len())?;
+                partials.push((false, kind, bytes));
+            }
+        }
+    }
+    w.varint(partials.len() as i32);
+    for (is_predicate, kind, bytes) in partials {
+        w.bool(is_predicate);
+        w.varint(kind);
+        w.bytes(&bytes);
+    }
+    Ok(())
 }
 
 /// Reads past the value of `name`, a data component an older server sent that the pinned version lacks
@@ -1271,6 +1446,18 @@ pub(crate) fn write_value(kind: i32, c: &Component, w: &mut Writer) {
     if renumbered && either && quirks.either_holders_and_tag_resistance {
         w.bool(true);
     }
+    // A direct TrimMaterial is a MaterialAssetGroup for these clients, as the trim component's is
+    // (`Component::TrimDirect`): the 26.3 palette form fails their decoder.
+    if kind == PROVIDES_TRIM_MATERIAL
+        && renumbered
+        && quirks.trim_material_asset_group
+        && let Component::Raw(bytes) = c
+        && let Some(material) = direct_trim_material(bytes)
+    {
+        w.varint(0);
+        material.write_asset_group(w);
+        return;
+    }
     // Before 1.21.2 a potion has no custom name, which the generic writer below adds (see v1_21_1::write_potion).
     if kind == POTION_CONTENTS && v1_21_1::writing() {
         let mut potion = Writer::new();
@@ -1292,6 +1479,17 @@ pub(crate) fn write_value(kind: i32, c: &Component, w: &mut Writer) {
         Ok(bytes) => w.bytes(&bytes),
         Err(_) => w.bytes(&pinned),
     }
+}
+
+/// The material of a pinned `provides_trim_material` holder that is direct (a 0, the palette id, the description);
+/// None for a registry id or anything longer.
+fn direct_trim_material(bytes: &[u8]) -> Option<TrimMaterial> {
+    let mut r = Reader::new(bytes);
+    if r.varint().ok()? != 0 {
+        return None;
+    }
+    let material = TrimMaterial::read(&mut r).ok()?;
+    (r.remaining() == 0).then_some(material)
 }
 
 /// A stack template as the pinned version wrote it.
@@ -1368,12 +1566,17 @@ fn value_down(kind: i32, quirks: ids::Quirks, pinned: &[u8]) -> Result<Vec<u8>> 
     Ok(w.data)
 }
 
-/// A stack's components, without those an older client being written for lacks.
+/// A stack's components, without those an older client being written for lacks or cannot represent.
 fn write_patch(s: &Stack, w: &mut Writer) {
     let has = |kind: i32| ids::component(kind) >= 0;
-    w.varint(s.added.iter().filter(|(k, _)| has(*k)).count() as i32);
+    let added: Vec<_> = s
+        .added
+        .iter()
+        .filter(|(k, c)| sendable_added(*k, c))
+        .collect();
+    w.varint(added.len() as i32);
     w.varint(s.removed.iter().filter(|k| has(**k)).count() as i32);
-    for (kind, c) in s.added.iter().filter(|(k, _)| has(*k)) {
+    for (kind, c) in added {
         w.varint(ids::component(*kind));
         write_value(*kind, c, w);
     }
@@ -1488,7 +1691,11 @@ impl Codec<Option<Stack>> for DelimitedSlot {
             return;
         }
         let has = |kind: i32| ids::component(kind) >= 0;
-        let added: Vec<_> = s.added.iter().filter(|(k, _)| has(*k)).collect();
+        let added: Vec<_> = s
+            .added
+            .iter()
+            .filter(|(k, c)| sendable_added(*k, c))
+            .collect();
         let removed: Vec<_> = s.removed.iter().filter(|k| has(**k)).collect();
         w.varint(added.len() as i32);
         w.varint(removed.len() as i32);
@@ -2024,6 +2231,127 @@ mod tests {
     }
 
     #[test]
+    fn an_older_servers_predicate_blocks_take_pinned_ids() {
+        use crate::adapter::{
+            ServerVersion,
+            ids::{self, Way},
+        };
+        let old = ServerVersion::V1_21_11.ids().unwrap();
+        // can_place_on with bamboo_planks (23 in 1.21.11, 24 pinned) as its only block.
+        let mut place = Writer::new();
+        place.varint(1); // one predicate
+        place.bool(true);
+        place.varint(2);
+        place.varint(23);
+        place.bool(false); // no properties
+        place.bool(false); // no NBT
+        place.varint(0); // no exact matchers
+        place.varint(0); // no partial matchers
+        // tool with one rule over the same block.
+        let mut tool = Writer::new();
+        tool.varint(1);
+        tool.varint(2);
+        tool.varint(23);
+        tool.bool(false); // no speed
+        tool.bool(true);
+        tool.bool(true); // correct for drops
+        tool.f32(1.0);
+        tool.varint(1);
+        tool.bool(true);
+        let mut stack = Stack::new(1, 1);
+        stack
+            .added
+            .push((component::CAN_PLACE_ON, Component::Raw(place.data.clone())));
+        stack
+            .added
+            .push((component::TOOL, Component::Raw(tool.data)));
+        let mut wire = Writer::new();
+        Template::write(&stack, &mut wire);
+        let _up = ids::renumbering(old, Way::Up);
+        let read = Template::read(&mut Reader::new(&wire.data)).unwrap();
+        let mut want_place = Writer::new();
+        want_place.varint(1);
+        want_place.bool(true);
+        want_place.varint(2);
+        want_place.varint(24);
+        want_place.bool(false);
+        want_place.bool(false);
+        want_place.varint(0);
+        want_place.varint(0);
+        assert_eq!(
+            read.added[0],
+            (component::CAN_PLACE_ON, Component::Raw(want_place.data))
+        );
+        let mut want_tool = Writer::new();
+        want_tool.varint(1);
+        want_tool.varint(2);
+        want_tool.varint(24);
+        want_tool.bool(false);
+        want_tool.bool(true);
+        want_tool.bool(true);
+        want_tool.f32(1.0);
+        want_tool.varint(1);
+        want_tool.bool(true);
+        assert_eq!(
+            read.added[1],
+            (component::TOOL, Component::Raw(want_tool.data))
+        );
+    }
+
+    #[test]
+    fn an_older_servers_partial_matchers_take_pinned_component_ids() {
+        use crate::adapter::{
+            ServerVersion,
+            ids::{self, Way},
+        };
+        let old = ServerVersion::V1_21_11.ids().unwrap();
+        // can_place_on with one predicate and three partial matchers: dyed_color
+        // (42 in 1.21.11, 47 pinned), a predicate-type entry (0, unchanged), and
+        // map_color (43 in 1.21.11, dropped by the pinned version).
+        let mut place = Writer::new();
+        place.varint(1); // one predicate
+        place.bool(false); // no blocks holder set
+        place.bool(false); // no properties
+        place.bool(false); // no NBT
+        place.varint(0); // no exact matchers
+        place.varint(3); // three partial matchers
+        place.bool(false);
+        place.varint(42);
+        place.nbt(&Tag::Compound(Default::default()));
+        place.bool(true);
+        place.varint(0);
+        place.nbt(&Tag::Compound(Default::default()));
+        place.bool(false);
+        place.varint(43);
+        place.nbt(&Tag::Compound(Default::default()));
+        let mut stack = Stack::new(1, 1);
+        stack
+            .added
+            .push((component::CAN_PLACE_ON, Component::Raw(place.data)));
+        let mut wire = Writer::new();
+        Template::write(&stack, &mut wire);
+        let _up = ids::renumbering(old, Way::Up);
+        let read = Template::read(&mut Reader::new(&wire.data)).unwrap();
+        let mut want = Writer::new();
+        want.varint(1);
+        want.bool(false);
+        want.bool(false);
+        want.bool(false);
+        want.varint(0);
+        want.varint(2); // the dropped map_color matcher is left out
+        want.bool(false);
+        want.varint(47);
+        want.nbt(&Tag::Compound(Default::default()));
+        want.bool(true);
+        want.varint(0);
+        want.nbt(&Tag::Compound(Default::default()));
+        assert_eq!(
+            read.added[0],
+            (component::CAN_PLACE_ON, Component::Raw(want.data))
+        );
+    }
+
+    #[test]
     fn stew_effects_written_down_drop_the_pinned_only_effect() {
         use crate::adapter::{
             ServerVersion,
@@ -2528,6 +2856,57 @@ mod tests {
     }
 
     #[test]
+    fn a_direct_provides_trim_material_is_an_asset_group_for_1_21_5_to_26_2() {
+        use crate::adapter::{ServerVersion, ids::Way};
+        let mut pinned = Writer::new();
+        pinned.varint(0);
+        TrimMaterial {
+            palette_id: "minecraft:gold".into(),
+            description: Tag::String("Inline material".into()),
+        }
+        .write(&mut pinned);
+        let written = |version: ServerVersion| {
+            let mut stack = Stack::new(1012, 1);
+            stack.added = vec![(
+                component::PROVIDES_TRIM_MATERIAL,
+                Component::Raw(pinned.data.clone()),
+            )];
+            let mut w = Writer::new();
+            let _down = ids::renumbering(version.ids().unwrap(), Way::Down);
+            Slot::write(&Some(stack), &mut w);
+            w.data
+        };
+        let contains = |bytes: &[u8], needle: &[u8]| {
+            bytes.windows(needle.len()).any(|window| window == needle)
+        };
+        for version in [
+            ServerVersion::V1_21_5,
+            ServerVersion::V1_21_11,
+            ServerVersion::V26_2,
+        ] {
+            let bytes = written(version);
+            assert!(
+                contains(
+                    &bytes,
+                    b"\x00\x04gold\x01\x0eminecraft:gold\x0bgold_darker\x08\x00\x0fInline material"
+                ),
+                "{version:?}"
+            );
+            assert!(!contains(
+                &bytes,
+                b"\x0eminecraft:gold\x08\x00\x0fInline material"
+            ));
+        }
+        // 1.21.4 has no asset group (the quirk is off): the change leaves its bytes as they were, not pinned here.
+        assert!(!contains(
+            &written(ServerVersion::V1_21_4),
+            b"\x04gold\x01\x0eminecraft:gold\x0bgold_darker"
+        ));
+        // A registry id stays an id.
+        assert_eq!(direct_trim_material(&[7]), None);
+    }
+
+    #[test]
     fn a_palette_id_without_a_namespace_gets_its_darker_variant() {
         let mut bare = Writer::new();
         TrimMaterial {
@@ -2837,6 +3216,178 @@ mod tests {
         let mut bare = vec![1, 0x82, 0x07, 1, 0, resistant_id, 17];
         bare.extend(b"minecraft:is_fire");
         assert_eq!(w.data, bare);
+    }
+
+    /// For 1.21.2–1.21.11 bare-tag clients, tag-form `damage_resistant` strips the HolderSet 0
+    /// and round-trips, while direct-list HolderSets (and trailing-byte values) are dropped from
+    /// Slot, DelimitedSlot, Template, and merchant costs instead of emitting malformed bytes.
+    #[test]
+    fn damage_resistant_down_roundtrips_tags_and_drops_direct_holder_sets_before_26_1() {
+        use crate::adapter::{ServerVersion, ids::Way};
+        use crate::packets::play::{NetCost, NetOffer, Offers};
+
+        let mut pinned_tag: Vec<u8> = vec![0, 17];
+        pinned_tag.extend(b"minecraft:is_fire");
+        let mut trailing_tag = pinned_tag.clone();
+        trailing_tag.push(0x01);
+
+        // Tag-form round-trips through Slot and DelimitedSlot across the whole 1.21.2–1.21.11 range.
+        for version in [
+            ServerVersion::V1_21_11,
+            ServerVersion::V1_21_5,
+            ServerVersion::V1_21_4,
+            ServerVersion::V1_21_3,
+        ] {
+            let old = version.ids().unwrap();
+            let mut stack = Stack::new(1, 1);
+            stack.added = vec![
+                (
+                    component::DAMAGE_RESISTANT,
+                    Component::Raw(pinned_tag.clone()),
+                ),
+                (component::DAMAGE, Component::Int(7)),
+            ];
+            let mut slot_wire = Writer::new();
+            let mut delimited_wire = Writer::new();
+            let resistant_id = {
+                let _down = ids::renumbering(old, Way::Down);
+                Slot::write(&Some(stack.clone()), &mut slot_wire);
+                DelimitedSlot::write(&Some(stack.clone()), &mut delimited_wire);
+                ids::component(component::DAMAGE_RESISTANT) as u8
+            };
+            // Exact bare tag bytes (no leading HolderSet 0) right after the component kind id.
+            let mut expected_prefix = vec![1, 1, 2, 0, resistant_id, 17];
+            expected_prefix.extend(b"minecraft:is_fire");
+            assert!(
+                slot_wire.data.starts_with(&expected_prefix),
+                "{version:?}: slot wire did not write bare tag"
+            );
+            {
+                let _up = ids::renumbering(old, Way::Up);
+                let mut r = Reader::new(&slot_wire.data);
+                let back = Slot::read(&mut r).unwrap().unwrap();
+                assert_eq!(r.remaining(), 0, "{version:?}: slot trailing bytes");
+                assert_eq!(back.added, stack.added, "{version:?}: slot round-trip");
+
+                let mut r = Reader::new(&delimited_wire.data);
+                let back = DelimitedSlot::read(&mut r).unwrap().unwrap();
+                assert_eq!(r.remaining(), 0, "{version:?}: delimited trailing bytes");
+                assert_eq!(back.added, stack.added, "{version:?}: delimited round-trip");
+            }
+        }
+
+        // Direct-list HolderSets (e.g. [2, 5] for one damage type, [1] for empty direct set)
+        // and malformed trailing bytes are dropped so sibling components stay synchronized.
+        for bad in [vec![2, 5], vec![1], trailing_tag] {
+            for version in [
+                ServerVersion::V1_21_11,
+                ServerVersion::V1_21_5,
+                ServerVersion::V1_21_4,
+                ServerVersion::V1_21_3,
+            ] {
+                let old = version.ids().unwrap();
+                let mut stack = Stack::new(1, 1);
+                stack.added = vec![
+                    (component::DAMAGE_RESISTANT, Component::Raw(bad.clone())),
+                    (component::DAMAGE, Component::Int(7)),
+                ];
+                let expected_added = vec![(component::DAMAGE, Component::Int(7))];
+
+                let mut slot_wire = Writer::new();
+                let mut delimited_wire = Writer::new();
+                let mut template_wire = Writer::new();
+                {
+                    let _down = ids::renumbering(old, Way::Down);
+                    Slot::write(&Some(stack.clone()), &mut slot_wire);
+                    DelimitedSlot::write(&Some(stack.clone()), &mut delimited_wire);
+                    Template::write(&stack, &mut template_wire);
+                }
+                let _up = ids::renumbering(old, Way::Up);
+                let mut r = Reader::new(&slot_wire.data);
+                let back = Slot::read(&mut r).unwrap().unwrap();
+                assert_eq!(r.remaining(), 0, "{version:?} bad={bad:?}: slot desync");
+                assert_eq!(back.added, expected_added);
+
+                let mut r = Reader::new(&delimited_wire.data);
+                let back = DelimitedSlot::read(&mut r).unwrap().unwrap();
+                assert_eq!(
+                    r.remaining(),
+                    0,
+                    "{version:?} bad={bad:?}: delimited desync"
+                );
+                assert_eq!(back.added, expected_added);
+
+                let mut r = Reader::new(&template_wire.data);
+                let back = Template::read(&mut r).unwrap();
+                assert_eq!(r.remaining(), 0, "{version:?} bad={bad:?}: template desync");
+                assert_eq!(back.added, expected_added);
+            }
+        }
+
+        // Merchant trade costs follow the same bare-tag / direct-set-drop rules.
+        let v1_21_11 = ServerVersion::V1_21_11.ids().unwrap();
+        let offer = NetOffer {
+            cost_a: NetCost {
+                item: 1,
+                count: 1,
+                components: vec![
+                    (component::DAMAGE_RESISTANT, Component::Raw(vec![2, 5])),
+                    (component::DAMAGE, Component::Int(3)),
+                ],
+            },
+            result: Stack::new(1, 1),
+            cost_b: Some(NetCost {
+                item: 1,
+                count: 1,
+                components: vec![(
+                    component::DAMAGE_RESISTANT,
+                    Component::Raw(pinned_tag.clone()),
+                )],
+            }),
+            out_of_stock: false,
+            uses: 0,
+            max_uses: 10,
+            xp: 1,
+            special_price: 0,
+            price_multiplier: 0.0,
+            demand: 0,
+        };
+        let mut offers_wire = Writer::new();
+        let offers = vec![offer];
+        {
+            let _down = ids::renumbering(v1_21_11, Way::Down);
+            Offers::write(&offers, &mut offers_wire);
+        }
+        {
+            let _up = ids::renumbering(v1_21_11, Way::Up);
+            let mut r = Reader::new(&offers_wire.data);
+            let offers = Offers::read(&mut r).unwrap();
+            assert_eq!(r.remaining(), 0);
+            assert_eq!(
+                offers[0].cost_a.components,
+                vec![(component::DAMAGE, Component::Int(3))]
+            );
+            assert_eq!(
+                offers[0].cost_b.as_ref().unwrap().components,
+                vec![(component::DAMAGE_RESISTANT, Component::Raw(pinned_tag))]
+            );
+        }
+
+        // 26.2 and pinned 26.3 keep direct-list HolderSets intact.
+        let mut direct_stack = Stack::new(1, 1);
+        direct_stack.added = vec![(component::DAMAGE_RESISTANT, Component::Raw(vec![2, 5]))];
+        for ids_opt in [None, ServerVersion::V26_2.ids()] {
+            let mut w = Writer::new();
+            {
+                let _down = ids_opt.map(|old| ids::renumbering(old, Way::Down));
+                Slot::write(&Some(direct_stack.clone()), &mut w);
+            }
+            let _up = ids_opt.map(|old| ids::renumbering(old, Way::Up));
+            let mut r = Reader::new(&w.data);
+            let back = Slot::read(&mut r).unwrap().unwrap();
+            assert_eq!(r.remaining(), 0);
+            assert_eq!(back.added, direct_stack.added);
+        }
     }
 
     /// A direct instrument's durability_damage VarInt is 26.3's alone: an older side gets the bytes without it.
