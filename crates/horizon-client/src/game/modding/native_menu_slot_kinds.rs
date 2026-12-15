@@ -45,6 +45,8 @@ fn layout_kinds(
                 .is_some_and(|c| c.grid_slots().contains(&slot))
             {
                 CraftingGrid
+            } else if content.inputs.contains(&slot) {
+                Input
             } else if slot < content.slots {
                 Storage
             } else {
@@ -81,8 +83,9 @@ fn layout_kinds(
                     }
                 }
                 "minecraft:furnace" | "minecraft:blast_furnace" | "minecraft:smoker" => {
-                    if slot == 2 { Result } else { Storage }
+                    if slot == 2 { Result } else { Input }
                 }
+                "minecraft:brewing_stand" => Input,
                 "minecraft:crafter_3x3" => CraftingGrid,
                 "minecraft:generic_9x1"
                 | "minecraft:generic_9x2"
@@ -92,8 +95,7 @@ fn layout_kinds(
                 | "minecraft:generic_9x6"
                 | "minecraft:generic_3x3"
                 | "minecraft:shulker_box"
-                | "minecraft:hopper"
-                | "minecraft:brewing_stand" => Storage,
+                | "minecraft:hopper" => Storage,
                 m if m.starts_with("horizon:mount") => {
                     if slot < 2 {
                         Equipment
@@ -185,7 +187,13 @@ mod tests {
                     CraftingGrid,
                 ],
             ),
-            ("minecraft:furnace", vec![Storage, Storage, Result]),
+            ("minecraft:furnace", vec![Input, Input, Result]),
+            ("minecraft:blast_furnace", vec![Input, Input, Result]),
+            ("minecraft:smoker", vec![Input, Input, Result]),
+            (
+                "minecraft:brewing_stand",
+                vec![Input, Input, Input, Input, Input],
+            ),
             (
                 "minecraft:generic_9x3",
                 vec![
@@ -221,15 +229,16 @@ mod tests {
         use horizon_client::containers::{ModCrafting, ModLinks};
         let content = ModMenuType {
             id: "test:roles",
-            slots: 8,
+            slots: 9,
             data_slots: 0,
-            results: vec![7],
+            results: vec![8],
+            inputs: vec![5, 7],
             crafting: Some(ModCrafting {
                 grid: 0,
                 size: 2,
                 result: 4,
             }),
-            links: Some(ModLinks { from: 5, count: 2 }),
+            links: Some(ModLinks { from: 6, count: 2 }),
             player_equipment: false,
         };
         let mut expected = vec![
@@ -238,8 +247,9 @@ mod tests {
             CraftingGrid,
             CraftingGrid,
             Result,
+            Input,
             Storage,
-            Storage,
+            Input,
             Result,
         ];
         expected.extend(PLAYER);
@@ -264,6 +274,7 @@ mod tests {
             slots: 2,
             data_slots: 0,
             results: vec![],
+            inputs: vec![],
             crafting: None,
             links: None,
             player_equipment: true,

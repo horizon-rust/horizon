@@ -1474,6 +1474,7 @@ fn a_menu_kept_open_by_its_part_closes_on_level_change_and_respawn() {
             slots: 27,
             data_slots: 0,
             results: vec![],
+            inputs: vec![],
             links: None,
             crafting: None,
             player_equipment: false,
@@ -1522,6 +1523,7 @@ fn a_menu_kept_open_by_its_part_closes_on_level_change_and_respawn() {
                 craft: None,
                 links: Vec::new(),
                 asks_still_valid: true,
+                block_entity_generation: None,
             });
         });
     };
@@ -1541,6 +1543,7 @@ fn a_mod_menus_equipment_slots_show_the_guests_armour_and_off_hand() {
             slots: 2,
             data_slots: 0,
             results: vec![],
+            inputs: vec![],
             links: None,
             crafting: None,
             player_equipment: true,
