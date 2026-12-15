@@ -1097,11 +1097,20 @@ impl crate::CommandEncoder for super::CommandEncoder {
             .unwrap();
         let render_encoder = self.state.render.clone();
         let compute_encoder = self.state.compute.clone();
+        // `create_bind_group` fills the flat buffer, texture and sampler lists in
+        // `MultiStageData` order (vs, fs, cs, ts, ms), so each stage's slice starts after the
+        // stages that come before it in that order.
+        let offset_after = |preceding: &[&super::ResourceData<u32>]| super::ResourceData {
+            buffers: preceding.iter().map(|data| data.buffers).sum(),
+            textures: preceding.iter().map(|data| data.textures).sum(),
+            samplers: preceding.iter().map(|data| data.samplers).sum(),
+        };
+        let counters = &group.counters;
         if let Some(encoder) = render_encoder {
             self.update_bind_group_state(
                 Encoder::Vertex(&encoder),
                 // All zeros, as vs comes first
-                super::ResourceData::default(),
+                offset_after(&[]),
                 bg_info,
                 dynamic_offsets,
                 group_index,
@@ -1109,8 +1118,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             );
             self.update_bind_group_state(
                 Encoder::Task(&encoder),
-                // All zeros, as ts comes first
-                super::ResourceData::default(),
+                offset_after(&[&counters.vs, &counters.fs, &counters.cs]),
                 bg_info,
                 dynamic_offsets,
                 group_index,
@@ -1118,7 +1126,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             );
             self.update_bind_group_state(
                 Encoder::Mesh(&encoder),
-                group.counters.ts.clone(),
+                offset_after(&[&counters.vs, &counters.fs, &counters.cs, &counters.ts]),
                 bg_info,
                 dynamic_offsets,
                 group_index,
@@ -1126,17 +1134,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             );
             self.update_bind_group_state(
                 Encoder::Fragment(&encoder),
-                super::ResourceData {
-                    buffers: group.counters.vs.buffers
-                        + group.counters.ts.buffers
-                        + group.counters.ms.buffers,
-                    textures: group.counters.vs.textures
-                        + group.counters.ts.textures
-                        + group.counters.ms.textures,
-                    samplers: group.counters.vs.samplers
-                        + group.counters.ts.samplers
-                        + group.counters.ms.samplers,
-                },
+                offset_after(&[&counters.vs]),
                 bg_info,
                 dynamic_offsets,
                 group_index,
@@ -1154,20 +1152,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         if let Some(encoder) = compute_encoder {
             self.update_bind_group_state(
                 Encoder::Compute(&encoder),
-                super::ResourceData {
-                    buffers: group.counters.vs.buffers
-                        + group.counters.ts.buffers
-                        + group.counters.ms.buffers
-                        + group.counters.fs.buffers,
-                    textures: group.counters.vs.textures
-                        + group.counters.ts.textures
-                        + group.counters.ms.textures
-                        + group.counters.fs.textures,
-                    samplers: group.counters.vs.samplers
-                        + group.counters.ts.samplers
-                        + group.counters.ms.samplers
-                        + group.counters.fs.samplers,
-                },
+                offset_after(&[&counters.vs, &counters.fs]),
                 bg_info,
                 dynamic_offsets,
                 group_index,

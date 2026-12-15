@@ -116,6 +116,9 @@ large_enum_variant = "allow"
 # where the wait cost frames and stuttered with VSync off (#20616). Its DirectX 12
 # backend also gives an intermediate texture-copy buffer's allocation back when the
 # encoder is reset, where only the resource was dropped (#20012).
+# And its Metal backend's per-stage offsets into a bind group's resources: it filled them in
+# vs, fs, cs, ts, ms order but set them with the offsets of vs, ts, ms, fs, cs, so on Apple GPUs
+# the mesh and compute stages of a bind group visible to mesh stages read the wrong buffers (#24141).
 # Drop this and the folder once a wgpu release has these fixes.
 [patch.crates-io]
 wgpu-hal = { path = "third_party/wgpu-hal" }
