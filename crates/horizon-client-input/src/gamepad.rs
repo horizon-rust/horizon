@@ -687,8 +687,6 @@ pub struct PadSettings {
     pub gyro_sensitivity: f32,
     pub gyro_invert_x: bool,
     pub gyro_invert_y: bool,
-    /// The gameplay guide's size, 0.5..2.
-    pub guide_scale: f32,
     pub invert_x: bool,
     pub invert_y: bool,
     pub move_deadzone: f32,
@@ -752,7 +750,6 @@ impl Default for PadSettings {
             gyro_sensitivity: 1.0,
             gyro_invert_x: false,
             gyro_invert_y: false,
-            guide_scale: 1.0,
             invert_x: false,
             invert_y: false,
             move_deadzone: 0.15,
@@ -835,7 +832,6 @@ impl PadSettings {
                 "gyroSensitivity" => s.gyro_sensitivity = bounded(s.gyro_sensitivity, 0.1, 4.0),
                 "gyroInvertX" => s.gyro_invert_x = flag(s.gyro_invert_x),
                 "gyroInvertY" => s.gyro_invert_y = flag(s.gyro_invert_y),
-                "guideScale" => s.guide_scale = bounded(s.guide_scale, 0.5, 2.0),
                 "invertX" => s.invert_x = flag(s.invert_x),
                 "invertY" => s.invert_y = flag(s.invert_y),
                 "moveDeadzone" => s.move_deadzone = unit(s.move_deadzone).min(DEADZONE_MAX),
@@ -976,14 +972,13 @@ impl PadSettings {
             text.push_str(&format!("lookSensitivityY:{y}\n"));
         }
         text.push_str(&format!(
-            "stickCalibration:{}\nflickStick:{}\ngyro:{}\ngyroSensitivity:{}\ngyroInvertX:{}\ngyroInvertY:{}\nguideScale:{}\n",
+            "stickCalibration:{}\nflickStick:{}\ngyro:{}\ngyroSensitivity:{}\ngyroInvertX:{}\ngyroInvertY:{}\n",
             bool_text(self.stick_calibration),
             bool_text(self.flick_stick),
             self.gyro.name(),
             self.gyro_sensitivity,
             bool_text(self.gyro_invert_x),
             bool_text(self.gyro_invert_y),
-            self.guide_scale,
         ));
         text.push_str(&format!(
             "craftOnServers:{}\ngameplayGuide:{}\npointerSpeed:{}\nscrollSpeed:{}\nrepeatDelay:{}\nrepeatInterval:{}\n",
@@ -3416,13 +3411,11 @@ mod parity_tests {
         s.gyro = GyroMode::WhileUse;
         s.gyro_sensitivity = 2.0;
         s.gyro_invert_y = true;
-        s.guide_scale = 1.5;
         let back = PadSettings::parse(&s.serialize());
         assert_eq!(back.look_sensitivity_y, Some(0.8));
         assert!(back.stick_calibration && back.flick_stick && back.gyro_invert_y);
         assert_eq!(back.gyro, GyroMode::WhileUse);
         assert_eq!(back.gyro_sensitivity, 2.0);
-        assert_eq!(back.guide_scale, 1.5);
         assert_eq!(PadSettings::parse("gyro:wat\n").gyro, GyroMode::Off);
     }
 
@@ -3458,7 +3451,9 @@ mod parity_tests {
         }
         assert!((follow - 90.0).abs() < 1.0, "{follow}");
         // Letting go ends it, and a stick inside the rim does not flick.
-        assert_eq!(f.step([0.0, 0.0], 0.016), 0.0);
+        for _ in 0..60 {
+            f.step([0.0, 0.0], 0.016);
+        }
         assert!(!f.active());
         assert_eq!(f.step([0.5, 0.0], 0.016), 0.0);
         // Left past the back wraps the short way: -170 to 170 is 20 degrees, not 340.

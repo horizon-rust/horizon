@@ -1430,6 +1430,9 @@ impl Game<'_> {
         let Some(s) = self.station.as_mut() else {
             return;
         };
+        // A pad reaches the name box like a slot: A clicks its middle (`anvil_name_click`), which
+        // brings the on-screen keyboard up.
+        crate::widgets::target_as([ox + 62.0, oy + 24.0, 103.0, 12.0], crate::widgets::Kind::Field);
         let edit = &mut s.rename;
         edit.x = ox + 62.0;
         edit.y = oy + 24.0;
