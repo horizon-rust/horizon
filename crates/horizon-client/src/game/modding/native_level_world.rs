@@ -427,6 +427,11 @@ impl Game<'_> {
             raining: self.level_is_raining(level)?,
             random: LegacyRandom::new(0),
         };
+        let dimension = view.dimension.key().id();
+        if let Some(answer) = horizon_client::rain::mod_rain_at(&self.loop_context, dimension, pos)
+        {
+            return Some(answer);
+        }
         Some(
             self.res
                 .behaviours()

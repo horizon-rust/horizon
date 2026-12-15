@@ -125,7 +125,10 @@ impl Behaviours {
     }
     /// `Level.isRainingAt(pos)`.
     pub fn is_raining_at<L: LevelAccess + ?Sized>(&self, level: &L, pos: BlockPos) -> bool {
-        if !level.is_raining() || level.sky_light(pos) < 15 {
+        if let Some(answer) = level.mod_rain_at(pos) {
+            return answer;
+        }
+        if !level.is_raining() || level.sky_light(pos) < 15 || !level.mod_sees_sky(pos) {
             return false;
         }
         if self.motion_blocking_top(level, pos).y > pos.y {

@@ -657,6 +657,7 @@ impl MobWorld<'_> {
             return false;
         }
         self.world.light(x, y, z) >> 4 == 15
+            && crate::rain::mod_sees_sky(self.loop_context, self.level.id(), [x, y, z])
     }
     /// Level.precipitationAt: raining, open to the sky, nothing motion
     /// blocking above, then the biome's precipitation at the position:
@@ -690,6 +691,10 @@ impl MobWorld<'_> {
     /// Level.isRainingAt: the precipitation at the position is rain, not snow
     /// or none.
     pub fn raining_at(&self, x: i32, y: i32, z: i32) -> bool {
+        if let Some(answer) = crate::rain::mod_rain_at(self.loop_context, self.level.id(), [x, y, z])
+        {
+            return answer;
+        }
         self.precipitation_at(x, y, z) == Some(true)
     }
     /// Level.getLightLevelDependentMagicValue: the dimension's brightness curve

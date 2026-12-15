@@ -792,6 +792,20 @@ impl LevelAccess for GameLevel<'_> {
     fn is_raining_at(&self, pos: BlockPos) -> bool {
         self.behaviours.is_raining_at(self, pos)
     }
+    fn mod_rain_at(&self, pos: BlockPos) -> Option<bool> {
+        horizon_client::rain::mod_rain_at(
+            self.loop_context,
+            self.dimension.key().id(),
+            [pos.x, pos.y, pos.z],
+        )
+    }
+    fn mod_sees_sky(&self, pos: BlockPos) -> bool {
+        horizon_client::rain::mod_sees_sky(
+            self.loop_context,
+            self.dimension.key().id(),
+            [pos.x, pos.y, pos.z],
+        )
+    }
     /// `getEntitiesWithContainerOpen` is not empty: a player or guest has the
     /// container open, or a copper golem has the chest open
     /// (`CopperGolem.hasContainerOpen`).

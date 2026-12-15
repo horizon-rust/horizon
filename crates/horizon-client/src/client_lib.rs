@@ -145,6 +145,7 @@ pub mod motion;
 pub mod multiplayer;
 pub mod music;
 pub mod native_client_hooks;
+pub mod rain;
 pub mod native_stack_hooks;
 pub mod neoforge_mob_maps;
 pub mod net;

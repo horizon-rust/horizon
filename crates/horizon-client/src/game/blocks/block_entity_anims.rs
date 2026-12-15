@@ -687,11 +687,27 @@ impl Game<'_> {
         let up = BlockPos::new(p.x, top.floor() as i32, p.z);
         // A server's client has no live biome features to ask: it answers from
         // the chunks and the weather it was sent.
-        if self.remote.is_some() {
-            return self.raining_at(p) || self.raining_at(up);
-        }
-        // The rain at a block is the level's (weather, biome, height map): no guest list is needed.
-        self.with_level_alone(|b, level, _| b.is_raining_at(level, p) || b.is_raining_at(level, up))
+        let vanilla = if self.remote.is_some() {
+            self.raining_at(p) || self.raining_at(up)
+        } else {
+            // The rain at a block is the level's (weather, biome, height map): no guest list is needed.
+            self.with_level_alone(|b, level, _| {
+                b.is_raining_at(level, p) || b.is_raining_at(level, up)
+            })
+        };
+        self.mod_in_rain(at, vanilla)
+    }
+    /// `Entity.isInRain` as mods answer it (`entity_in_rain`): `vanilla` unless a mod decides.
+    /// The callers have no entity at hand, so the hook hears entity 0 of an empty kind.
+    pub(super) fn mod_in_rain(&self, at: Vec3, vanilla: bool) -> bool {
+        horizon_client::rain::entity_in_rain(
+            &self.loop_context,
+            self.level_key().id(),
+            0,
+            "",
+            [at.x, at.y, at.z],
+            vanilla,
+        )
     }
     /// `ConduitBlockEntity.updateAndAttackTarget`: while the conduit hunts
     /// (42 frame blocks) its target stays until it dies or leaves the 8

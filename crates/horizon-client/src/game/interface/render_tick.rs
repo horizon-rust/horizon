@@ -83,8 +83,13 @@ pub(super) fn motion_blocking_height(
 /// `ClientLevel.tickWeatherEffects`: the MOTION_BLOCKING height of the column
 /// `x`, `z` when a rain splash may land on it for a camera in block row `y`,
 /// that is above the world's bottom and within 10 blocks of the camera.
+#[cfg(test)]
 fn splash_height(world: &World, properties: &Properties, x: i32, y: i32, z: i32) -> Option<i32> {
-    let top = motion_blocking_height(world, properties, x, z);
+    splash_within_reach(world, motion_blocking_height(world, properties, x, z), y)
+}
+/// `splash_height` for a column whose rain height `top` is already known (a mod may have
+/// raised it, `precipitation_height`).
+fn splash_within_reach(world: &World, top: i32, y: i32) -> Option<i32> {
     (top > world.bottom_y() && (y - 10..=y + 10).contains(&top)).then_some(top)
 }
 /// The first block at or below `from` that blocks motion (leaves only when
@@ -804,7 +809,9 @@ impl Game<'_> {
                 for _ in 0..count {
                     let x = block[0] + random.next_int_bound(diameter).unwrap_or(0) - radius;
                     let z = block[2] + random.next_int_bound(diameter).unwrap_or(0) - radius;
-                    let Some(top) = splash_height(world, properties, x, block[1], z) else {
+                    let mut column = motion_blocking_height(world, properties, x, z);
+                    self.native_precipitation_height(x, z, &mut column);
+                    let Some(top) = splash_within_reach(world, column, block[1]) else {
                         continue;
                     };
                     if !rains_at(world, biomes, x, top, z) {

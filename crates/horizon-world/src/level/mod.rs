@@ -1029,6 +1029,16 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn is_raining_at(&self, _pos: BlockPos) -> bool {
         false
     }
+    /// A mod's answer to `Level.isRainingAt(pos)` (the `is_raining_at` hook), asked before
+    /// the weather, sky light and biome rules: `Some` wins, `None` leaves vanilla's answer.
+    fn mod_rain_at(&self, _pos: BlockPos) -> Option<bool> {
+        None
+    }
+    /// Whether a mod leaves `pos` under the open sky once vanilla's sky light says it is
+    /// (the `can_see_sky` hook: an umbrella or awning shelters it).
+    fn mod_sees_sky(&self, _pos: BlockPos) -> bool {
+        true
+    }
     fn dimension(&self) -> Dimension {
         Dimension::Overworld
     }

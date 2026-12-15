@@ -1,0 +1,3 @@
+ids = ["hook:is_raining_at", "hook:entity_in_rain", "hook:can_see_sky", "hook:precipitation_height", "type:IsRainingAtEvent", "type:EntityInRainEvent", "type:CanSeeSkyEvent", "type:PrecipitationHeightEvent"]
+why = "Adds the hooks a mod needs to change where it rains: is_raining_at (a sprinkler's wet air), entity_in_rain (a leaking pipe), can_see_sky (an umbrella shelter) and, on the client, precipitation_height (the rain column stops at the shelter)."
+migrate = "Additive. Listen on the side that ticks and keep the answer a pure function of the event and the mod's own index."

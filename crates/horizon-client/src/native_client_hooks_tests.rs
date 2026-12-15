@@ -198,6 +198,9 @@ pub(crate) fn install() {
             makes_open_trapdoor_above_climbable: |context, _, _, _, climbable| {
                 *climbable |= context.setting("rules_mod", "stack").is_some();
             },
+            is_raining_at: |_, _, _, _| {},
+            entity_in_rain: |_, _, _, _, _, _, _| {},
+            can_see_sky: |_, _, _, _| {},
             friction: |context, _, kind, _, _, friction| {
                 if context.setting("rules_mod", "stack").is_some() {
                     *friction = match kind {

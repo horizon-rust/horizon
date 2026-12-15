@@ -51,6 +51,9 @@ pub struct NativeClientHooks {
     pub makes_open_trapdoor_above_climbable:
         fn(&LoopContext, BlockStateId, BlockPos, BlockStateId, &mut bool),
     pub friction: fn(&LoopContext, u32, &str, BlockPos, BlockStateId, &mut f32),
+    pub is_raining_at: fn(&LoopContext, &str, [i32; 3], &mut Option<bool>),
+    pub entity_in_rain: fn(&LoopContext, &str, u32, &str, [f64; 3], bool, &mut Option<bool>),
+    pub can_see_sky: fn(&LoopContext, &str, [i32; 3], &mut bool),
     pub player_stays_on_ground_surface: fn(&LoopContext, u32, &mut bool),
     pub ender_entity_teleport: fn(&LoopContext, u32, &str, [f64; 3], &mut [f64; 3], &mut bool),
     pub fluid_flow: fn(&LoopContext, &str, BlockPos, &mut [f64; 3]),
@@ -368,6 +371,42 @@ pub(crate) fn makes_open_trapdoor_above_climbable(
 ) {
     if let Some(hooks) = HOOKS.get() {
         (hooks.makes_open_trapdoor_above_climbable)(context, state, pos, trapdoor, climbable);
+    }
+}
+
+pub(crate) fn is_raining_at(
+    context: &LoopContext,
+    dimension: &str,
+    pos: [i32; 3],
+    raining: &mut Option<bool>,
+) {
+    if let Some(hooks) = HOOKS.get() {
+        (hooks.is_raining_at)(context, dimension, pos, raining);
+    }
+}
+
+pub(crate) fn entity_in_rain(
+    context: &LoopContext,
+    dimension: &str,
+    entity: u32,
+    kind: &str,
+    pos: [f64; 3],
+    vanilla: bool,
+    in_rain: &mut Option<bool>,
+) {
+    if let Some(hooks) = HOOKS.get() {
+        (hooks.entity_in_rain)(context, dimension, entity, kind, pos, vanilla, in_rain);
+    }
+}
+
+pub(crate) fn can_see_sky(
+    context: &LoopContext,
+    dimension: &str,
+    pos: [i32; 3],
+    sees: &mut bool,
+) {
+    if let Some(hooks) = HOOKS.get() {
+        (hooks.can_see_sky)(context, dimension, pos, sees);
     }
 }
 

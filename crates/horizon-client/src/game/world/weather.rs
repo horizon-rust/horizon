@@ -71,8 +71,15 @@ impl Game<'_> {
     /// `Level.isRainingAt`: it rains, the sky light is 15, nothing that stops
     /// motion is above, and the biome's precipitation there is rain.
     pub(super) fn raining_at(&self, p: BlockPos) -> bool {
+        let level = self.level_key();
+        if let Some(answer) =
+            horizon_client::rain::mod_rain_at(&self.loop_context, level.id(), [p.x, p.y, p.z])
+        {
+            return answer;
+        }
         self.weather_levels(1.0).0 > 0.2
             && self.world.light(p.x, p.y, p.z) >> 4 == 15
+            && horizon_client::rain::mod_sees_sky(&self.loop_context, level.id(), [p.x, p.y, p.z])
             && self.rain_height(p.x, p.z) <= p.y
             && self.precipitation(p.x, p.y, p.z) == Some(false)
     }
@@ -80,7 +87,10 @@ impl Game<'_> {
     /// `getHeight(Heightmap.Types.MOTION_BLOCKING, x, z)`: one above the
     /// highest block in `blocks_motion_in_heightmap` or holding a fluid.
     pub(super) fn rain_height(&self, x: i32, z: i32) -> i32 {
-        render_tick::motion_blocking_height(&self.world, &self.pack.assets.properties, x, z)
+        let mut height =
+            render_tick::motion_blocking_height(&self.world, &self.pack.assets.properties, x, z);
+        self.native_precipitation_height(x, z, &mut height);
+        height
     }
 
     pub(super) fn tick_weather_effects(&mut self) {

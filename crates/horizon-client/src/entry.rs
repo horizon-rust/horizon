@@ -476,6 +476,35 @@ pub(crate) fn install_client_hooks() {
         },
         makes_open_trapdoor_above_climbable:
             crate::game::native_trapdoor_ladder::makes_open_trapdoor_above_climbable,
+        is_raining_at: |context, dimension, pos, raining| {
+            if !mod_api::__private::listened(mod_api::HookId::IsRainingAt) {
+                return;
+            }
+            let reader = horizon_client_render::api_context::LoopReader(context);
+            mod_api::dispatch_is_raining_at(&reader.context(), dimension, pos, raining);
+        },
+        entity_in_rain: |context, dimension, entity, kind, pos, vanilla, in_rain| {
+            if !mod_api::__private::listened(mod_api::HookId::EntityInRain) {
+                return;
+            }
+            let reader = horizon_client_render::api_context::LoopReader(context);
+            mod_api::dispatch_entity_in_rain(
+                &reader.context(),
+                dimension,
+                entity,
+                kind,
+                pos,
+                vanilla,
+                in_rain,
+            );
+        },
+        can_see_sky: |context, dimension, pos, sees| {
+            if !mod_api::__private::listened(mod_api::HookId::CanSeeSky) {
+                return;
+            }
+            let reader = horizon_client_render::api_context::LoopReader(context);
+            mod_api::dispatch_can_see_sky(&reader.context(), dimension, pos, sees);
+        },
         friction: |context, entity, kind, pos, state, friction| {
             crate::game::native_surface::friction(context, entity, kind, pos, state, friction);
         },

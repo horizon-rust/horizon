@@ -2134,7 +2134,15 @@ pub(super) fn in_rain(m: &Mob, w: &MobWorld) -> bool {
         m.position.z.floor_i32(),
     );
     let top = (m.position.y + f64::from(m.height())).floor_i32();
-    w.raining_at(x, y, z) || w.raining_at(x, top, z)
+    let vanilla = w.raining_at(x, y, z) || w.raining_at(x, top, z);
+    crate::rain::entity_in_rain(
+        w.loop_context,
+        w.level.id(),
+        m.id,
+        &m.kind.id,
+        [m.position.x, m.position.y, m.position.z],
+        vanilla,
+    )
 }
 /// `LivingEntity.baseTick`'s refill (`increaseAirSupply`) for a mob whose
 /// own air handler a NoAI tick skips: four air a tick, up to the maximum,
