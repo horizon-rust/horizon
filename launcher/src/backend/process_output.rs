@@ -125,15 +125,33 @@ fn exited(child: &Child) -> io::Result<bool> {
     }
 }
 
+/// Windows counterpart of the Unix `exited` probe: reports whether `child` has exited
+/// via its still-open process handle, without reaping it (so its PID stays reserved and
+/// cannot be reused while we may still need to kill its tree).
+#[cfg(windows)]
+fn exited(child: &Child) -> io::Result<bool> {
+    use std::os::windows::io::AsHandle;
+    use windows_sys::Win32::Foundation::STILL_ACTIVE;
+    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+    let mut code = 0u32;
+    // SAFETY: the handle is borrowed from `child` and outlives the call; `code` is
+    // valid storage for the duration of the call.
+    let ok = unsafe { GetExitCodeProcess(child.as_handle().as_raw_handle(), &mut code) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(code != STILL_ACTIVE)
+}
+
 /// Kills `child` and its process tree (process group on Unix, `taskkill /T /F` on Windows)
 /// without signalling an already-reaped PID.
 fn kill_child_tree(child: &Arc<Mutex<Child>>) {
     let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if exited(&child).is_err() {
         return;
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     if !matches!(child.try_wait(), Ok(None)) {
         return;
     }
@@ -383,16 +401,25 @@ pub(crate) fn monitor_process(
     } = config;
     let (reader_tx, reader_rx) = mpsc::channel();
     let mut pending_readers = streams.len();
+    // Serializes line forwarding with terminal publication: once the waiter sets this
+    // under the lock and sends `Msg::Exit`, no reader may send further lines, so a late
+    // line from a drained/blocked reader can never land after `Exit` and be mistaken
+    // for the next run's output.
+    let published = Arc::new(Mutex::new(false));
     for stream in streams {
         let tx = tx.clone();
         let reader_tx = reader_tx.clone();
+        let published = published.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stream);
             let mut buf = Vec::new();
             loop {
                 match read_capped_line(&mut reader, MAX_LINE_BYTES, &mut buf) {
                     Ok(Some(line)) => {
-                        let _ = tx.send(Msg::Line(job, line));
+                        let published = published.lock().unwrap_or_else(|e| e.into_inner());
+                        if !*published {
+                            let _ = tx.send(Msg::Line(job, line));
+                        }
                     }
                     Ok(None) => {
                         let _ = reader_tx.send(ReaderEvent::Done);
@@ -425,7 +452,7 @@ pub(crate) fn monitor_process(
                 break None;
             }
 
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if pending_readers > 0 {
                 let guard = child.lock().unwrap_or_else(|e| e.into_inner());
                 match exited(&guard) {
@@ -434,7 +461,7 @@ pub(crate) fn monitor_process(
                     Err(err) => break Some(Err(err)),
                 }
             }
-            if pending_readers == 0 || !cfg!(unix) {
+            if pending_readers == 0 || !cfg!(any(unix, windows)) {
                 let mut guard = child.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(s) = guard.try_wait().transpose() {
                     break Some(s);
@@ -508,6 +535,8 @@ pub(crate) fn monitor_process(
             }
         };
         drop(runtime);
+        let mut published = published.lock().unwrap_or_else(|e| e.into_inner());
+        *published = true;
         let _ = tx.send(Msg::Exit(job, result));
     });
 }
@@ -807,6 +836,75 @@ mod tests {
 
         // Release the blocked reader thread cleanly.
         let _ = release_tx.send(());
+    }
+
+    struct EarlyThenLateStream {
+        release: mpsc::Receiver<()>,
+        stage: u8,
+    }
+
+    impl Read for EarlyThenLateStream {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let data: &[u8] = match self.stage {
+                0 => b"early\n",
+                1 => {
+                    let _ = self.release.recv();
+                    b"late\n"
+                }
+                _ => return Ok(0),
+            };
+            self.stage += 1;
+            let n = out.len().min(data.len());
+            out[..n].copy_from_slice(&data[..n]);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn line_read_after_exit_is_not_forwarded() {
+        let child = Arc::new(Mutex::new(spawn_helper_child("exit")));
+        let (tx, rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        monitor_process(
+            child,
+            vec![Box::new(EarlyThenLateStream {
+                release: release_rx,
+                stage: 0,
+            })],
+            MonitorConfig {
+                job: Job::Prepare,
+                direct: false,
+                refused: Arc::new(AtomicBool::new(false)),
+                runtime: None,
+                tx,
+                reaper: Arc::new(Reaper::new()),
+                // Long enough that the reader certainly forwards `early` before the
+                // drain deadline publishes the exit.
+                reader_drain_grace: Duration::from_secs(2),
+                kill_reap_grace: Duration::from_secs(1),
+            },
+        );
+
+        let mut saw_early = false;
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Msg::Line(Job::Prepare, line)) => saw_early |= line == "early",
+                Ok(Msg::Exit(Job::Prepare, res)) => {
+                    assert_eq!(res, Ok(()));
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => panic!("timed out waiting for Msg::Exit: {e}"),
+            }
+        }
+        assert!(saw_early, "lines before the exit must still be forwarded");
+
+        // The reader now produces its late line after `Exit` was published.
+        let _ = release_tx.send(());
+        if rx.recv_timeout(Duration::from_millis(500)).is_ok() {
+            panic!("message forwarded after Msg::Exit");
+        }
     }
 
     #[test]
