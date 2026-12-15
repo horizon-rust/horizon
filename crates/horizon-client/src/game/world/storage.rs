@@ -567,7 +567,6 @@ impl Game<'_> {
         ox: f32,
         oy: f32,
     ) {
-        use horizon_client::hud::rgba;
         let atlas = &self.gui.atlas;
         let grey = self.legacy_label();
         if self

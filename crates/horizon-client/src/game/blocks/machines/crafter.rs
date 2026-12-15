@@ -6,7 +6,7 @@ use super::*;
 use horizon_client::{
     advancements as adv,
     containers::Crafter,
-    hud::{HudBatch, rgba},
+    hud::HudBatch,
     menu::{Maps as _, Menu},
 };
 use horizon_protocol::packets::play::{self, Serverbound as S};

@@ -9,7 +9,7 @@
 //! from game/network/lan_mount_menu.rs.
 use super::{Game, Screen};
 use horizon_client::{
-    hud::{HudBatch, rgba},
+    hud::HudBatch,
     items::ItemStack,
     mobs::{Mob, Species, equine, llama, nautilus},
 };
