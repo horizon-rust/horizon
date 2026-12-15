@@ -1028,7 +1028,11 @@ def main(argv=None):
         for name in ("run.log", "status.log", "build-base.log", "build-branch.log"):
             run(["rsync", "-a", "-e", shlex.join(ssh[:-1]), f"{host}:{job}/{name}",
                  str(out_dir / name)], timeout=600, check=False)
-        collection_ok = dl.returncode == 0 and bin_dl.returncode == 0 and (out_dir / "binaries.sha256").exists()
+        # binaries.sha256 is required only on the DONE path (a job that
+        # failed before/during the builds legitimately never writes it, and
+        # its logs are already collected above).
+        collection_ok = dl.returncode == 0 and (status != "DONE" or (
+            bin_dl.returncode == 0 and (out_dir / "binaries.sha256").exists()))
         if not collection_ok:
             preserve_box = True
             print(f"FAIL: could not collect results from box {box_id} (results rsync exit {dl.returncode}, "
