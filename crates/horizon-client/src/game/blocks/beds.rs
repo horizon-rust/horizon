@@ -145,7 +145,7 @@ impl Game<'_> {
     /// player does not lie down at all.
     pub(super) fn sleep_height(&self, head: [i32; 3]) -> Option<f64> {
         let state = self.world.block(head[0], head[1], head[2]);
-        if !self.is_bed(state) {
+        if !self.is_sleep_spot(state) {
             return None;
         }
         let name = &self.res.facts().get(state).name;

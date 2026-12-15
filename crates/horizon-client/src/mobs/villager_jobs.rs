@@ -241,7 +241,7 @@ pub(super) fn validate_poi(
     }
     if !poi_exists(m, cx.w, p, filter) {
         which.clear(m);
-    } else if cx.w.block_name(p[0], p[1], p[2]).ends_with("_bed")
+    } else if cx.w.is_bed(p[0], p[1], p[2])
         && cx.w.prop(p[0], p[1], p[2], "occupied") == Some("true")
         && !crate::mobs::villager::sleeping(m)
     {

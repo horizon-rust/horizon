@@ -189,7 +189,7 @@ pub fn stop_sleeping(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         .as_deref_mut()
         .and_then(|e| e.sleeping_pos.take());
     let Some(p) = bed else { return };
-    if !w.block_name(p[0], p[1], p[2]).ends_with("_bed") {
+    if !w.is_bed(p[0], p[1], p[2]) {
         return;
     }
     events.push(MobEvent::BedOccupied {
@@ -284,7 +284,7 @@ pub fn tick(m: &mut Mob, now: i64) {
 #[horizon_mod_api_macros::replaceable]
 pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     if sleeping(m) {
-        let bed = sleeping_pos(m).filter(|p| w.block_name(p[0], p[1], p[2]).ends_with("_bed"));
+        let bed = sleeping_pos(m).filter(|p| w.is_bed(p[0], p[1], p[2]));
         if let Some(p) = bed {
             m.extra.ints[1] = bed_facing_code(w.prop(p[0], p[1], p[2], "facing"));
         }

@@ -1165,7 +1165,7 @@ pub fn tick_until_consumption(
     if super::villager::sleeping(m)
         && !sleep_answer.unwrap_or_else(|| {
             super::villager::sleeping_pos(m)
-                .is_some_and(|p| w.block_name(p[0], p[1], p[2]).ends_with("_bed"))
+                .is_some_and(|p| w.is_bed(p[0], p[1], p[2]))
         })
     {
         super::villager::stop_sleeping(m, w, events);

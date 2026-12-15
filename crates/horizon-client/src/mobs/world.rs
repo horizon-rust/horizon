@@ -387,6 +387,13 @@ impl MobWorld<'_> {
     pub fn block_name(&self, x: i32, y: i32, z: i32) -> &str {
         &self.facts.get(self.world.block(x, y, z)).name
     }
+    /// Whether the block is a bed: any `AbstractBedBlock` (vanilla's and a mod's bed
+    /// template) or a block of `#minecraft:beds`, whatever its id.
+    pub fn is_bed(&self, x: i32, y: i32, z: i32) -> bool {
+        crate::bed_geometry::is_bed(self.facts.get(self.world.block(x, y, z)), |tag, block| {
+            self.has_tag(tag, block)
+        })
+    }
     /// A block state property's value.
     pub fn prop(&self, x: i32, y: i32, z: i32, key: &str) -> Option<&str> {
         self.registry

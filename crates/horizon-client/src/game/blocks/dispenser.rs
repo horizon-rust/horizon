@@ -322,7 +322,7 @@ impl Game<'_> {
     fn dispenser_block_name(&self, p: Pos) -> std::sync::Arc<str> {
         self.res.facts().get(self.block_at(p)).name.clone()
     }
-    fn in_block_tag(&self, tag: &str, block: &str) -> bool {
+    pub(in crate::game) fn in_block_tag(&self, tag: &str, block: &str) -> bool {
         self.res
             .items()
             .block_tags

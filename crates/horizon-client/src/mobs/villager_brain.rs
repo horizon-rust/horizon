@@ -2233,7 +2233,7 @@ impl B {
                 }
                 let w = cx.w;
                 if !(closer_to_center(home, m.position, 2.0)
-                    && w.block_name(home[0], home[1], home[2]).ends_with("_bed")
+                    && w.is_bed(home[0], home[1], home[2])
                     && w.prop(home[0], home[1], home[2], "occupied") != Some("true"))
                 {
                     return false;
@@ -2791,7 +2791,7 @@ impl B {
             } => {
                 let w = cx.w;
                 let here = block_of(m.position);
-                let jumpable = |p: [i32; 3]| w.block_name(p[0], p[1], p[2]).ends_with("_bed");
+                let jumpable = |p: [i32; 3]| w.is_bed(p[0], p[1], p[2]);
                 let on_or_over = jumpable(here) || jumpable([here[0], here[1] - 1, here[2]]);
                 let still = m.is_baby()
                     && bed.is_some_and(jumpable)

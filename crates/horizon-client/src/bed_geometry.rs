@@ -1,5 +1,27 @@
 //! Existing pure bed geometry shared by gameplay and the reusable Mob layer.
+use crate::blocks::StateFacts;
 use horizon_core::geometry::Vec3;
+
+/// The class every bed block has (`AbstractBedBlock`): a vanilla bed, and any block a mod
+/// builds on a bed template (`minecraft:white_bed`), whatever its id.
+pub const BED_CLASS: &str = "AbstractBedBlock";
+/// `BlockTags.BEDS`.
+pub const BEDS_TAG: &str = "minecraft:beds";
+/// A block tag mods fill with blocks that are no beds but a sleeper may lie on (furniture put
+/// to bed with `start_sleeping`).
+pub const SLEEPABLE_TAG: &str = "horizon:sleepable";
+
+/// Whether the block is a bed: `instanceof AbstractBedBlock` or listed in `#minecraft:beds`.
+/// `in_tag(tag, block)` answers tag membership. Never goes by the block's id: a mod's beds
+/// are not named `*_bed` (beach party's sun lounger).
+pub fn is_bed(facts: &StateFacts, in_tag: impl Fn(&str, &str) -> bool) -> bool {
+    facts.has_class(BED_CLASS) || in_tag(BEDS_TAG, &facts.name)
+}
+
+/// Whether a sleeper can lie on the block: a bed, or a block of `#horizon:sleepable`.
+pub fn is_sleep_spot(facts: &StateFacts, in_tag: impl Fn(&str, &str) -> bool) -> bool {
+    is_bed(facts, &in_tag) || in_tag(SLEEPABLE_TAG, &facts.name)
+}
 
 /// The part of a bed a sleeper lies on: `AbstractBedBlock.getSleepHeight`
 /// answers with the shape of the block it is given, and `StrawBedBlock`
@@ -58,7 +80,106 @@ pub fn pos_to_bed(head: [i32; 3], height: f64) -> Vec3 {
 
 #[cfg(test)]
 mod tests {
-    use super::{SleepOn, pos_to_bed, shape_top, slept_on};
+    use super::{SleepOn, is_bed, is_sleep_spot, pos_to_bed, shape_top, slept_on};
+    use crate::blocks::StateFacts;
+    use std::sync::Arc;
+
+    /// A block's facts with a class chain and nothing else.
+    fn block(name: &str, classes: &[&str]) -> StateFacts {
+        let sound: Arc<str> = Arc::from("");
+        StateFacts {
+            name: Arc::from(name),
+            emission: 0,
+            dynamic_light: false,
+            dampening: 0,
+            skylight_down: false,
+            shape_occlusion: false,
+            can_occlude: false,
+            solid_render: false,
+            hardness: 1.0,
+            requires_tool: false,
+            replaceable: false,
+            random_ticks: false,
+            block_entity: false,
+            render_shape: crate::blocks::RenderShape::Model,
+            destroy_overlay: true,
+            full_collision: false,
+            friction: 0.6,
+            explosion_resistance: 1.0,
+            item: Arc::from(name),
+            pick_item: Arc::from(name),
+            sounds: crate::blocks::Sounds {
+                volume: 1.0,
+                pitch: 1.0,
+                break_sound: sound.clone(),
+                step: sound.clone(),
+                place: sound.clone(),
+                hit: sound.clone(),
+                fall: sound,
+            },
+            fluid: crate::blocks::Fluid::None,
+            fluid_level: 0,
+            fluid_falling: false,
+            waterlogged: false,
+            random_offset: false,
+            outline_offset: false,
+            legacy_solid: false,
+            sturdy_full: 0,
+            classes: classes.iter().map(|c| Arc::from(*c)).collect(),
+            outline: Arc::from([]),
+            outline_edges: Arc::from([]),
+            map_color: 0,
+        }
+    }
+
+    /// The tags a test world lists: `(tag, block)` pairs.
+    fn tags<'a>(listed: &'a [(&'a str, &'a str)]) -> impl Fn(&str, &str) -> bool + 'a {
+        move |tag, block| listed.contains(&(tag, block))
+    }
+
+    /// A mod's bed is a bed by its class chain (`BedBlock`, `AbstractBedBlock`, `Block`) as the
+    /// bed template gives it, not by an id ending in `_bed`: beach party's `beach_sun_lounger`
+    /// sleeps, sets the spawn and explodes like any bed, with no tag entry needed.
+    #[test]
+    fn a_mod_block_on_a_bed_template_is_a_bed_whatever_its_id() {
+        let lounger = block(
+            "beachparty:beach_sun_lounger",
+            &["BedBlock", "AbstractBedBlock", "Block"],
+        );
+        assert!(is_bed(&lounger, tags(&[])));
+        assert!(is_sleep_spot(&lounger, tags(&[])));
+        // A look-alike id is no bed without the class.
+        let fake = block("beachparty:fake_bed", &["Block"]);
+        assert!(!is_bed(&fake, tags(&[])));
+        assert!(!is_sleep_spot(&fake, tags(&[])));
+    }
+
+    /// `#minecraft:beds` still makes a bed (`getBedOrientation`, the villagers' POI), also for a
+    /// block with no bed class.
+    #[test]
+    fn the_beds_tag_makes_a_bed() {
+        let towel = block("beachparty:beach_towel", &["Block"]);
+        let listed = [("minecraft:beds", "beachparty:beach_towel")];
+        assert!(is_bed(&towel, tags(&listed)));
+        assert!(!is_bed(&towel, tags(&[("minecraft:beds", "other:bed")])));
+    }
+
+    /// A block of `#horizon:sleepable` is slept on but is no bed: villagers, spawn rules and the
+    /// beds' rules do not see it (`is_bed` stays false).
+    #[test]
+    fn a_sleepable_block_is_a_spot_not_a_bed() {
+        let chair = block(
+            "immersive_furniture:furniture",
+            &["BaseEntityBlock", "Block"],
+        );
+        let listed = [("horizon:sleepable", "immersive_furniture:furniture")];
+        assert!(is_sleep_spot(&chair, tags(&listed)));
+        assert!(!is_bed(&chair, tags(&listed)));
+        assert!(!is_sleep_spot(&chair, tags(&[])));
+        // A tag of another name does not count.
+        let other = [("minecraft:sleepable", "immersive_furniture:furniture")];
+        assert!(!is_sleep_spot(&chair, tags(&other)));
+    }
 
     /// `StrawBedBlock.getSleepHeight`: a straw bed's head is slept on at its
     /// foot, and one whose foot is gone - or is not a straw bed's foot any

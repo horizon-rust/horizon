@@ -6,6 +6,7 @@
 use super::{Dim, Game};
 use horizon_client::{
     Result,
+    bed_geometry,
     blocks::Fluid,
     collisions::{SceneCollisions, no_collision_empty},
     items::ItemStack,
@@ -495,8 +496,21 @@ impl Game<'_> {
         self.stand_up_level()
             .bed_stand_up(StandUpType::PLAYER, pos, forward, yaw)
     }
+    /// Whether the state is a bed: `instanceof AbstractBedBlock` (every block built on a bed
+    /// template, vanilla's or a mod's, whatever its id) or a block of `#minecraft:beds`.
     pub(super) fn is_bed(&self, state: BlockStateId) -> bool {
-        self.res.facts().get(state).name.ends_with("_bed")
+        bed_geometry::is_bed(self.res.facts().get(state), |tag, block| {
+            self.in_block_tag(tag, block)
+        })
+    }
+    /// Whether a player or villager can lie on the state: a bed, or a block a mod listed in
+    /// `#horizon:sleepable` (a piece of furniture it puts a sleeper on with `start_sleeping`).
+    /// Such a block has no `part`/`facing`/`occupied`: its own position is the sleeping
+    /// position, and it is not a bed for anything else (spawn rules, villagers, the bed rule).
+    pub(super) fn is_sleep_spot(&self, state: BlockStateId) -> bool {
+        bed_geometry::is_sleep_spot(self.res.facts().get(state), |tag, block| {
+            self.in_block_tag(tag, block)
+        })
     }
     /// `LivingEntity.stopSleeping`: when the block at `head` is still a bed,
     /// stand at `AbstractBedBlock.findStandUpPosition` (else 0.1 above the
@@ -504,7 +518,7 @@ impl Game<'_> {
     /// level pitch.
     pub(super) fn bed_wake_pose(&self, head: [i32; 3], yaw: f32) -> Option<(Vec3, f32)> {
         let state = self.world.block(head[0], head[1], head[2]);
-        if !self.is_bed(state) {
+        if !self.is_sleep_spot(state) {
             return None;
         }
         let facing = self.bed_forward(state);
@@ -559,7 +573,7 @@ impl Game<'_> {
             && self.anchor_works())
         {
             // A bed where its bed rule lets it set the spawn.
-            if self.is_bed(state) && self.bed_sets_spawn(state) {
+            if self.is_sleep_spot(state) && self.bed_sets_spawn(state) {
                 let facing = self.bed_forward(state);
                 let stand = self.bed_stand_up(c.pos, facing, c.yaw);
                 let found = stand.map(|p| (p, look_at_yaw(p, c.pos), 0.0));
