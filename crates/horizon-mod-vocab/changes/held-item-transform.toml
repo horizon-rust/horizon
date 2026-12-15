@@ -1,0 +1,3 @@
+ids = ["hook:held_item_transform"]
+why = "Lets a mod move or turn the item a humanoid holds in third person, after the hand translation and before the item is drawn: ItemInHandLayer.renderArmWithItem, where Umbrellas' ItemInHandLayerMixin calls ArmsUtil.adjustArm (a 200 degree turn about x and a translate) so a raised umbrella stands upright. get_arm_pose and arm_pose_transform can pose the arm but nothing reached the item."
+migrate = "Additive. Register held_item_transform and write the row-major 3x4 transform for the held stack; with no listener nothing changes."

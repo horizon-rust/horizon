@@ -139,6 +139,20 @@ fn antenna_block_matrix(head: glam::Mat4, flowerbed_shift: bool) -> glam::Mat4 {
     }
 }
 
+/// The identity as a row-major 3x4.
+const IDENTITY_3X4: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+
+/// A row-major 3x4 as a matrix; `None` for an identity or a matrix with a non-finite entry.
+fn matrix_of_3x4(m: &[f32; 12]) -> Option<glam::Mat4> {
+    if *m == IDENTITY_3X4 || m.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    Some(glam::Mat4::from_cols_array(&[
+        m[0], m[4], m[8], 0.0, m[1], m[5], m[9], 0.0, m[2], m[6], m[10], 0.0, m[3], m[7], m[11],
+        1.0,
+    ]))
+}
+
 impl Game<'_> {
     /// `ElderGuardianParticleGroup`: the ghostly elder guardian that swings
     /// up in front of the camera while the curse is laid, fading in and out.
@@ -376,6 +390,7 @@ impl Game<'_> {
         out: &mut Vec<Vertex>,
     ) {
         use glam::{Mat4, Vec3};
+
         if mob.species() != Species::IronGolem || mob.extra.counter <= 0 {
             return;
         }
@@ -613,6 +628,7 @@ impl Game<'_> {
             } else {
                 horizon_client::cit::Hand::Main
             };
+            let t = self.held_item_transformed(mob, off_hand, !left, &stack, t);
             let mut state = self.resolve_item_in_hand(&stack, context, Some(&owner), seed, hand);
             if shown.hides(worn_hand, Drawn::Glint) {
                 for layer in &mut state.layers {
@@ -636,6 +652,60 @@ impl Game<'_> {
             }
             render::tint_vertices(&mut out[start..], tint);
         }
+    }
+    /// `t`, the pose at the hand, after the mods' `held_item_transform` turned it (`t` itself with
+    /// no listener or no change). `right_arm` is the arm that holds `stack`.
+    fn held_item_transformed(
+        &self,
+        mob: &Mob,
+        off_hand: bool,
+        right_arm: bool,
+        stack: &ItemStack,
+        t: glam::Mat4,
+    ) -> glam::Mat4 {
+        use crate::game::api_values::TryIntoApi;
+        if !mod_api::__private::listened(mod_api::HookId::HeldItemTransform) {
+            return t;
+        }
+        let Ok(api) = stack.try_into_api() else {
+            return t;
+        };
+        let other = mob
+            .extra
+            .slot_stack(if off_hand {
+                horizon_items::equipment::MAINHAND
+            } else {
+                horizon_items::equipment::OFFHAND
+            })
+            .filter(|s| s.count > 0 && &*s.item != "minecraft:air")
+            .and_then(|s| s.try_into_api().ok());
+        let [main, off] = if off_hand {
+            [other.as_ref(), Some(&api)]
+        } else {
+            [Some(&api), other.as_ref()]
+        };
+        let [main_arm_pose, off_arm_pose] = horizon_client::mobs::anim::humanoid_arm_poses(
+            mob,
+            mob.extra.held_arm_pose,
+            mob.anim.attack_anim,
+        );
+        let humanoid = mod_api::HumanoidRenderState {
+            main_hand: main,
+            off_hand: off,
+            main_arm_left: mob.main_arm_left(),
+            use_hand: (mob.extra.using_item > 0).then_some(if mob.extra.using_off_hand {
+                mod_api::Hand::Off
+            } else {
+                mod_api::Hand::Main
+            }),
+            ticks_using_item: mob.extra.using_item,
+            use_animation: mob.extra.use_animation,
+            main_arm_pose: main_arm_pose.try_into_api().unwrap(),
+            off_arm_pose: off_arm_pose.try_into_api().unwrap(),
+        };
+        let mut transform = IDENTITY_3X4;
+        self.native_held_item_transform(mob.id as u32, right_arm, &api, &humanoid, &mut transform);
+        matrix_of_3x4(&transform).map_or(t, |m| t * m)
     }
     /// `CustomHeadLayer.submit` up to the worn item: the renderer's `Transforms`, and the pose
     /// after its scale, `root().translateAndRotate` and `translateToHead` (the sulfur cube's
@@ -837,6 +907,27 @@ fn worn_head_animation(wearer: &Mob, mount: Option<u32>, mobs: &[Mob], alpha: f3
 mod tests {
     use super::*;
     use glam::{Mat4, Vec3};
+
+    #[test]
+    fn a_3x4_is_read_row_major_and_the_identity_changes_nothing() {
+        assert!(matrix_of_3x4(&IDENTITY_3X4).is_none());
+        let mut m = IDENTITY_3X4;
+        m[3] = 2.0; // x translation
+        m[7] = 3.0;
+        m[11] = 4.0;
+        let got = matrix_of_3x4(&m).unwrap();
+        assert_eq!(
+            got.transform_point3(glam::Vec3::ZERO),
+            glam::Vec3::new(2.0, 3.0, 4.0)
+        );
+        // A quarter turn about x: y maps to z (row 1 = [0, 0, -1], row 2 = [0, 1, 0]).
+        let turn = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        let got = matrix_of_3x4(&turn).unwrap();
+        assert_eq!(got.transform_vector3(glam::Vec3::Y), glam::Vec3::Z);
+        let mut bad = IDENTITY_3X4;
+        bad[5] = f32::NAN;
+        assert!(matrix_of_3x4(&bad).is_none());
+    }
 
     /// A mob of the prepared resources' type `kind` (None without them).
     fn mob(id: u32, kind: &str) -> Option<horizon_client::mobs::Mob> {
