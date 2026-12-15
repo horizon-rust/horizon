@@ -44,12 +44,7 @@ impl Game<'_> {
     pub(in crate::game) fn candidate_slot_source_registries(
         &self,
         store: &DataStore,
-    ) -> Result<Registries, String> {
-        let mut errors: Vec<_> = store
-            .slot_source_errors
-            .iter()
-            .map(|(id, error)| format!("slot_source {id}: {error}"))
-            .collect();
+    ) -> Registries {
         let item_tags = self.candidate_item_tags(store);
         let mut registries = self.ui.registries.clone();
         // `Registries::tags` reads an exported registry's entry first (sync_pack_tag_ids).
@@ -68,38 +63,6 @@ impl Game<'_> {
             .filter(|id| store.slot_source_tag(id).is_ok())
             .cloned()
             .collect();
-        // Ids and tags already walked: shared by every source, so the check stays linear.
-        let mut checked = std::collections::BTreeSet::new();
-        for (id, value) in &store.slot_sources {
-            let tag = horizon_client::lan::data::json_to_nbt(value);
-            // RegistryDataLoader reads a slot_source file with
-            // SlotSources.TYPED_CODEC: only an object with a `type` loads, not a
-            // holder id or an inline list (which the holder codec would accept).
-            if !value.is_object() {
-                errors.push(format!(
-                    "slot_source {id}: {}",
-                    horizon_client::command::codec::not_map(&tag)
-                ));
-                continue;
-            }
-            if let Err(error) =
-                horizon_client::command::codec::decode("minecraft:slot_source", &tag, &registries)
-                    .and_then(|_| {
-                        super::super::commands::items::slot_sources::check_references(
-                            store,
-                            &serde_json::Value::String(id.clone()),
-                            &mut std::collections::BTreeSet::new(),
-                            &mut checked,
-                        )
-                    })
-            {
-                errors.push(format!("slot_source {id}: {error}"));
-            }
-        }
-        if errors.is_empty() {
-            Ok(registries)
-        } else {
-            Err(errors.join("\n"))
-        }
+        registries
     }
 }

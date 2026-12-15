@@ -2369,7 +2369,7 @@ impl CraftingRemainder for crate::items::Items {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     fn serialized<'a>(
         recipes: &'a super::Recipes,
         serializer: &str,
@@ -2389,7 +2389,7 @@ mod tests {
     use crate::banner::BannerLayer;
     use std::fs;
 
-    pub(super) fn registry(names: &[&str]) -> Items {
+    pub(crate) fn registry(names: &[&str]) -> Items {
         let mut items = Items::empty();
         items.items = Arc::new(
             names

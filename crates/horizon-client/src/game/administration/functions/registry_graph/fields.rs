@@ -14,33 +14,39 @@ fn value_kind(value: &Value) -> &str {
         .unwrap_or("")
 }
 
-pub(super) fn references(
+pub(super) fn references<'a>(
     value: &Value,
     registry: Registry,
-    registries: Option<&Registries>,
-) -> Result<Vec<Reference>, Vec<String>> {
-    let mut visitor = Fields {
-        registries,
-        references: Vec::new(),
-        errors: Vec::new(),
-        follow: true,
-    };
+    visitor: &'a mut Fields,
+) -> Result<std::vec::Drain<'a, Reference>, Vec<String>> {
+    visitor.follow = true;
     visitor.value(value, registry, "");
     if visitor.errors.is_empty() {
-        Ok(visitor.references)
+        Ok(visitor.references.drain(..))
     } else {
-        Err(visitor.errors)
+        visitor.references.clear();
+        Err(std::mem::take(&mut visitor.errors))
     }
 }
 
-struct Fields<'a> {
-    registries: Option<&'a Registries>,
+/// One visitor per candidate, owning the checked slot-source registries
+/// and reusing its reference buffer across entries.
+#[derive(Default)]
+pub(super) struct Fields {
+    registries: Option<Registries>,
     references: Vec<Reference>,
     errors: Vec<String>,
     follow: bool,
 }
 
-impl Fields<'_> {
+impl Fields {
+    pub(super) fn new(registries: Registries) -> Self {
+        Self {
+            registries: Some(registries),
+            ..Self::default()
+        }
+    }
+
     fn registered(&mut self, value: &Value, key: &str, registry: &str, path: &str) -> bool {
         let Some(name) = value.get(key).and_then(Value::as_str) else {
             self.errors
@@ -52,7 +58,7 @@ impl Fields<'_> {
                 .push(format!("{path}.{key}: Invalid identifier {name}"));
             return false;
         };
-        if let Some(registries) = self.registries {
+        if let Some(registries) = &self.registries {
             let ids = registries.ids(registry);
             if !ids.is_empty() && ids.binary_search(&id).is_err() {
                 self.errors
@@ -372,7 +378,7 @@ impl Fields<'_> {
     }
 
     fn number(&mut self, value: &Value, registry: Registry, path: &str) {
-        if let Some(registries) = self.registries {
+        if let Some(registries) = &self.registries {
             let name = if registry == Registry::Int {
                 "minecraft:context_int_provider"
             } else {

@@ -245,7 +245,7 @@ pub(super) struct PackStack {
     pub packs: Vec<Arc<DataPack>>,
     pub enabled: Vec<String>,
     pub(super) feature_flags: Box<[String]>,
-    /// The predicate tags `Game::check_registries` bound (loading.rs).
+    /// The predicate tags `PackStack::validate` bound (loading.rs).
     tags: std::sync::OnceLock<registry_graph::BoundTags>,
 }
 impl PackStack {
@@ -605,13 +605,14 @@ impl Game<'_> {
         self.sync_damage_type_registry();
         // The same candidate the prepare step checked: on a world's first open its item tags
         // are not in the live tables yet.
-        let mut registries = match self.candidate_slot_source_registries(&store) {
-            Ok(registries) => registries,
-            Err(error) => {
-                log::error!("Horizon: slot sources changed after their check: {error}");
-                return;
-            }
-        };
+        let (mut registries, errors) = self.check_slot_sources(&store);
+        if !errors.is_empty() {
+            log::error!(
+                "Horizon: slot sources changed after their check: {}",
+                errors.join("\n")
+            );
+            return;
+        }
         registries.permission = self.fns.command_level();
         registries.functions = store.functions.keys().cloned().collect();
         registries.function_tags = store.function_tags.keys().cloned().collect();

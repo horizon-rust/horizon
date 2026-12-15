@@ -16,34 +16,30 @@ fn report_failure(error: &registry_graph::Error) {
     }
 }
 
-impl Game<'_> {
+impl PackStack {
     /// `ReloadableServerRegistries.reload`: bind the selected resources before
     /// publishing the library or running any listener's apply step.
-    pub(in crate::game) fn check_registries(
+    pub(in crate::game) fn validate(
         &self,
-        stack: &PackStack,
+        game: &Game<'_>,
         store: &DataStore,
         conditions: &LoadConditions,
         root: &std::path::Path,
     ) -> Result<(), ReloadStageError> {
-        let packs = stack
+        let packs = self
             .builtin
             .iter()
-            .chain(stack.enabled_packs())
+            .chain(self.enabled_packs())
             .collect::<Vec<_>>();
-        let mut errors = Vec::new();
-        match registry_graph::check(&packs, &self.ui.registries, conditions) {
+        let (registries, mut errors) = game.check_slot_sources(store);
+        match registry_graph::check(&packs, registries, conditions) {
             Ok(tags) => {
-                stack.tags.get_or_init(|| tags);
+                self.tags.get_or_init(|| tags);
             }
             Err(error) => {
                 report_failure(&error);
                 errors.extend(error.lines);
             }
-        }
-        if let Err(error) = self.candidate_slot_source_registries(store) {
-            log::error!("{error}");
-            errors.push(error);
         }
         if errors.is_empty() {
             return Ok(());
@@ -52,7 +48,7 @@ impl Game<'_> {
         // Recipes normally bind while staging the world tables, after native
         // listeners have applied. Here the load is already refused: diagnose
         // the selected files too, without firing any of the mod recipe hooks.
-        let files = super::content_overlay(stack);
+        let files = super::content_overlay(self);
         let overlay = PackOverlay {
             files: &files,
             hidden: &store.filters,
@@ -72,7 +68,7 @@ impl Game<'_> {
                         Err(error) => errors.push(error),
                         Ok(_) if kind.starts_with("minecraft:") => {
                             if let Err(error) =
-                                Ingredient::validate_recipe(&value, self.res.items(), &name)
+                                Ingredient::validate_recipe(&value, game.res.items(), &name)
                             {
                                 errors.push(error);
                             }

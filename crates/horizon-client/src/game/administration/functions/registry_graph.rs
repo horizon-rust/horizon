@@ -151,8 +151,8 @@ impl BoundTags {
 }
 
 #[derive(Default)]
-struct Graph<'a> {
-    registries: Option<&'a Registries>,
+struct Graph {
+    fields: fields::Fields,
     errors: BTreeMap<Key, String>,
     values: BTreeMap<Key, Value>,
     tags: BTreeMap<Key, Vec<(String, bool)>>,
@@ -199,11 +199,11 @@ fn tag_entries(value: &Value) -> Option<Vec<(String, bool)>> {
 /// Includes the same built-in registries as the candidate function library.
 pub(super) fn check(
     packs: &[&DataPack],
-    registries: &Registries,
+    registries: Registries,
     conditions: &LoadConditions,
 ) -> Result<BoundTags, Error> {
     let mut graph = Graph {
-        registries: Some(registries),
+        fields: fields::Fields::new(registries),
         ..Graph::default()
     };
     for pack in packs {
@@ -289,7 +289,7 @@ pub(super) fn check(
     graph.validate()
 }
 
-impl Graph<'_> {
+impl Graph {
     /// `TagLoader.build`: resolve nested tags; missing optional entries contribute no holders.
     fn resolve_tag(
         &self,
@@ -344,7 +344,7 @@ impl Graph<'_> {
     }
 
     /// `ReloadableServerRegistries.validateLootRegistries`: check the fully bound holder graph.
-    fn validate(&self) -> Result<BoundTags, Error> {
+    fn validate(&mut self) -> Result<BoundTags, Error> {
         let mut resolved_tags = BTreeMap::new();
         for key in self.tags.keys() {
             let _ = self.resolve_tag(key, &mut BTreeSet::new(), &mut resolved_tags);
@@ -375,7 +375,7 @@ impl Graph<'_> {
         }
         for (key, value) in &self.values {
             let mut edges = Vec::new();
-            let references = match fields::references(value, key.registry, self.registries) {
+            let references = match fields::references(value, key.registry, &mut self.fields) {
                 Ok(references) => references,
                 Err(problems) => {
                     errors.extend(problems.into_iter().map(|problem| {
