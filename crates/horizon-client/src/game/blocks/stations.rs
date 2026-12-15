@@ -696,6 +696,27 @@ impl Game<'_> {
             }
         }
     }
+    /// `prepare_smithing` for the player's own smithing table (singleplayer, the LAN host): the
+    /// mods change the result the recipes made, as they do for a LAN guest's
+    /// (`lan_stations`).
+    fn prepare_smithing_answer(&mut self, s: &mut Station) {
+        let api = |stack: &Option<ItemStack>| stack.as_ref().and_then(|s| s.try_into_api().ok());
+        let (template, base, addition) = (api(&s.inputs[0]), api(&s.inputs[1]), api(&s.inputs[2]));
+        let mut result = api(&s.result);
+        let (player, name) = (self.own_uuid(), self.own_profile_name());
+        self.native_prepare_smithing(mod_api::__private::PrepareSmithingCall {
+            player,
+            name: &name,
+            pos: s.pos,
+            template: template.as_ref(),
+            base: base.as_ref(),
+            addition: addition.as_ref(),
+            result: &mut result,
+        });
+        if let Some(replaced) = result.and_then(|r| r.try_into_engine(self.items()).ok()) {
+            s.result = Some(replaced);
+        }
+    }
     /// `slotsChanged` / `createResult` for the open station.
     pub(super) fn station_changed(&mut self) {
         let Some(mut s) = self.station.take() else {
@@ -778,6 +799,9 @@ impl Game<'_> {
             // The menu engine keeps the cartography table's, the loom's and
             // the stonecutter's state (Game::menu_session).
             Kind::Cartography | Kind::Loom | Kind::Stonecutter => {}
+        }
+        if s.kind == Kind::Smithing {
+            self.prepare_smithing_answer(&mut s);
         }
         self.station = Some(s);
     }
