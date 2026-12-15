@@ -774,7 +774,10 @@ item, then sits, follows and teleports to its owner, and fights for it, as its t
 and its template's own fields (a wolf's collar, a cat's or a parrot's variant) save and load under the type's id. A
 tamed wolf type's hits are its owner's, as a wolf's are. A parrot type rides a player's shoulder and comes back off
 as itself; drawing it there is its mod's (an [entity layer](client/entity-layers.md)), as vanilla draws only its own
-parrot there. The farm animals `minecraft:cow` and `minecraft:sheep` breed, follow their template's food and are
+parrot there. An illager type copies `minecraft:evoker`, `minecraft:illusioner`, `minecraft:pillager` or
+`minecraft:vindicator` and is a raider as its template is: it joins the raids and patrols the engine builds from vanilla's
+raiders, and saves its raid id, wave and patrol fields under its own id. (A raid wave table of its own is not yet data:
+a mod that adds a raid member still adds it with `raid_spawn_wave`.) The farm animals `minecraft:cow` and `minecraft:sheep` breed, follow their template's food and are
 milked or sheared and eat grass as their template is; `minecraft:mule` is the chested horse (tamed by riding, saddle,
 chest, leash); `minecraft:blaze` hovers, falls slowly and shoots its small fireballs. A mod that wants another shot
 removes the template's attack goal (`GoalRegistrar::remove_goals`) and adds its own, which shoots with

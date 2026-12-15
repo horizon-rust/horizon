@@ -2010,7 +2010,7 @@ impl Game<'_> {
 /// skeleton with 30 health), `ruby:kelpie` (a drowned with 26 health),
 /// `ruby:settler` (a villager as it is), `ruby:merchant` (a wandering trader),
 /// the tameable `ruby:hound`, `ruby:tabby` and `ruby:macaw` (a wolf, a cat and
-/// a parrot) and `ruby:bolt` (a thrown snowball, not a mob).
+/// a parrot), `ruby:cryomancer` (an evoker) and `ruby:bolt` (a thrown snowball, not a mob).
 #[cfg(test)]
 pub(super) fn living_mod_types()
 -> std::collections::HashMap<String, std::sync::Arc<horizon_client::mobs::MobType>> {
@@ -2030,6 +2030,8 @@ pub(super) fn living_mod_types()
         r#""width":0.6,"height":0.7,"eye_height":0.35,"category":"creature","fire_immune":false"#;
     let parrot =
         r#""width":0.5,"height":0.9,"eye_height":0.54,"category":"creature","fire_immune":false"#;
+    let evoker =
+        r#""width":0.6,"height":1.95,"eye_height":1.62,"category":"monster","fire_immune":false"#;
     let table = format!(
         r#"{{"minecraft:zombie":{{{zombie},"attributes":{{"minecraft:max_health":20.0,"minecraft:movement_speed":0.23000000417232513}}}},
         "minecraft:skeleton":{{{skeleton},"attributes":{{"minecraft:max_health":20.0,"minecraft:movement_speed":0.25}}}},
@@ -2039,6 +2041,7 @@ pub(super) fn living_mod_types()
         "minecraft:wolf":{{{wolf},"attributes":{{"minecraft:max_health":8.0,"minecraft:movement_speed":0.30000001192092896}}}},
         "minecraft:cat":{{{cat},"attributes":{{"minecraft:max_health":10.0,"minecraft:movement_speed":0.30000001192092896}}}},
         "minecraft:parrot":{{{parrot},"attributes":{{"minecraft:max_health":6.0,"minecraft:movement_speed":0.20000000298023224}}}},
+        "minecraft:evoker":{{{evoker},"attributes":{{"minecraft:max_health":24.0,"minecraft:movement_speed":0.5}}}},
         "minecraft:snowball":{{"width":0.25,"height":0.25,"eye_height":0.0,"category":"misc","fire_immune":false}},
         "ruby:ghoul":{{{zombie},"attributes":{{"minecraft:max_health":40.0,"minecraft:movement_speed":0.23000000417232513}},"template":"minecraft:zombie"}},
         "ruby:archer":{{{skeleton},"attributes":{{"minecraft:max_health":30.0,"minecraft:movement_speed":0.25}},"template":"minecraft:skeleton"}},
@@ -2048,6 +2051,7 @@ pub(super) fn living_mod_types()
         "ruby:hound":{{{wolf},"attributes":{{"minecraft:max_health":8.0,"minecraft:movement_speed":0.30000001192092896}},"template":"minecraft:wolf"}},
         "ruby:tabby":{{{cat},"attributes":{{"minecraft:max_health":10.0,"minecraft:movement_speed":0.30000001192092896}},"template":"minecraft:cat"}},
         "ruby:macaw":{{{parrot},"attributes":{{"minecraft:max_health":6.0,"minecraft:movement_speed":0.20000000298023224}},"template":"minecraft:parrot"}},
+        "ruby:cryomancer":{{{evoker},"attributes":{{"minecraft:max_health":24.0,"minecraft:movement_speed":0.5}},"template":"minecraft:evoker"}},
         "ruby:bolt":{{"width":0.25,"height":0.25,"eye_height":0.0,"category":"misc","fire_immune":false,"template":"minecraft:snowball"}}}}"#
     );
     // A folder per call: tests run in parallel in one process, and each removes its own.
@@ -2465,6 +2469,52 @@ mod tests {
                 Some(expected_loot.as_str())
             );
         }
+    }
+
+    /// A content mod's illager type is a raider of its template's species (an evoker here): it
+    /// saves and loads its raid id, wave and patrol fields under its own id, as a vanilla evoker
+    /// does, and the raid and patrol code that tests `Species::is_raider` counts it.
+    #[test]
+    fn a_mod_illager_type_is_a_raider_that_saves_its_raid_state() {
+        use horizon_client::mobs::{Mob, Species, raider};
+        use horizon_core::geometry::Vec3;
+        use horizon_core::nbt::Tag;
+        let types = living_mod_types();
+        let kind = types["ruby:cryomancer"].clone();
+        assert_eq!(kind.species, Species::Evoker);
+        assert_eq!(kind.class_id(), "minecraft:evoker");
+        assert!(raider::is_raider(kind.species) && raider::can_be_leader(kind.species));
+        let mut mob = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+        {
+            let s = raider::state_mut(&mut mob);
+            s.raid_id = Some(7);
+            s.wave = 4;
+            s.can_join_raid = true;
+            s.patrol_leader = true;
+        }
+        let saved =
+            |m: &Mob| horizon_client::entity_nbt::mob_to_nbt(m, [0, 0, 0, 1], None, None, |_| None);
+        let tag = saved(&mob);
+        assert_eq!(tag.get("id"), Some(&Tag::String("ruby:cryomancer".into())));
+        let mut vanilla = Mob::new(2, types["minecraft:evoker"].clone(), Vec3::ZERO, 0.0);
+        raider::state_mut(&mut vanilla).raid_id = Some(7);
+        let keys = |tag: &Tag| -> Vec<String> {
+            let Tag::Compound(map) = tag else {
+                panic!("a mob saves a compound");
+            };
+            map.keys().map(|k| k.to_string_lossy()).collect()
+        };
+        assert_eq!(keys(&tag), keys(&saved(&vanilla)), "it saves what an evoker saves");
+        for key in ["Wave", "CanJoinRaid", "PatrolLeader", "Patrolling"] {
+            assert!(keys(&tag).iter().any(|k| k == key), "{key}");
+        }
+        assert_eq!(tag.get("Wave"), Some(&Tag::Int(4)));
+        assert_eq!(tag.get("PatrolLeader"), Some(&Tag::Byte(1)));
+        let loaded = horizon_client::entity_nbt::mob_from_nbt(&tag, &types, 3, None)
+            .expect("it loads back");
+        assert_eq!(loaded.kind.id, "ruby:cryomancer");
+        let s = raider::state(&loaded).expect("a raider's state");
+        assert_eq!((s.raid_id, s.wave, s.can_join_raid, s.patrol_leader), (Some(7), 4, true, true));
     }
 
     /// A content mod's tameable type (arismoko/horizon#4031) is its template's mob: a wolf, a

@@ -933,17 +933,21 @@ pub const DYE_COLORS: [&str; 16] = [
 /// the vanilla entity types a mod's type may copy: thrown item
 /// projectiles (`ThrowableItemProjectile`), then living mobs
 /// ([`LIVING_TEMPLATES`]).
-pub const ENTITY_TEMPLATES: [&str; 13] = [
+pub const ENTITY_TEMPLATES: [&str; 17] = [
     "minecraft:snowball",
     "minecraft:blaze",
     "minecraft:cat",
     "minecraft:cow",
     "minecraft:drowned",
+    "minecraft:evoker",
+    "minecraft:illusioner",
     "minecraft:mule",
     "minecraft:parrot",
+    "minecraft:pillager",
     "minecraft:sheep",
     "minecraft:skeleton",
     "minecraft:villager",
+    "minecraft:vindicator",
     "minecraft:wandering_trader",
     "minecraft:wolf",
     "minecraft:zombie",
@@ -961,17 +965,24 @@ pub const ENTITY_TEMPLATES: [&str; 13] = [
 /// the mule is the chested horse (`AbstractChestedHorse`: tamed by riding,
 /// saddle, chest, leash); the blaze is the hovering ranged mob (slow fall,
 /// `BlazeAttackGoal`, which a mod may replace with its own goal shooting its
-/// own thrown type through `GoalContext::shoot`).
-pub const LIVING_TEMPLATES: [&str; 12] = [
+/// own thrown type through `GoalContext::shoot`). The evoker, the illusioner,
+/// the pillager and the vindicator are the illagers (`Raider`): a type copying
+/// one is a raider with its raid, wave and patrol state, which counts toward
+/// a raid's bar when it joins one, and which the other illagers do not hurt.
+pub const LIVING_TEMPLATES: [&str; 16] = [
     "minecraft:blaze",
     "minecraft:cat",
     "minecraft:cow",
     "minecraft:drowned",
+    "minecraft:evoker",
+    "minecraft:illusioner",
     "minecraft:mule",
     "minecraft:parrot",
+    "minecraft:pillager",
     "minecraft:sheep",
     "minecraft:skeleton",
     "minecraft:villager",
+    "minecraft:vindicator",
     "minecraft:wandering_trader",
     "minecraft:wolf",
     "minecraft:zombie",
@@ -3303,6 +3314,23 @@ capabilities = ["registries"]
                 "data/ruby/horizon/entity_type/tabby.json",
                 br#"{"template": "minecraft:cat"}"#,
             ),
+            // The illagers.
+            (
+                "data/ruby/horizon/entity_type/cryomancer.json",
+                br#"{"template": "minecraft:evoker"}"#,
+            ),
+            (
+                "data/ruby/horizon/entity_type/marauder.json",
+                br#"{"template": "minecraft:pillager"}"#,
+            ),
+            (
+                "data/ruby/horizon/entity_type/enforcer.json",
+                br#"{"template": "minecraft:vindicator"}"#,
+            ),
+            (
+                "data/ruby/horizon/entity_type/mirage.json",
+                br#"{"template": "minecraft:illusioner"}"#,
+            ),
             // The farm animals, the chested horse and the hovering shooter.
             (
                 "data/ruby/horizon/entity_type/buffalo.json",
@@ -3352,6 +3380,8 @@ capabilities = ["registries"]
                     true,
                     vec![("minecraft:max_health", 20.0)]
                 ),
+                ("ruby:cryomancer", "minecraft:evoker", true, vec![]),
+                ("ruby:enforcer", "minecraft:vindicator", true, vec![]),
                 ("ruby:fleece", "minecraft:sheep", true, vec![]),
                 (
                     "ruby:ghoul",
@@ -3375,7 +3405,9 @@ capabilities = ["registries"]
                     vec![("minecraft:max_health", 26.0)]
                 ),
                 ("ruby:macaw", "minecraft:parrot", true, vec![]),
+                ("ruby:marauder", "minecraft:pillager", true, vec![]),
                 ("ruby:merchant", "minecraft:wandering_trader", true, vec![]),
+                ("ruby:mirage", "minecraft:illusioner", true, vec![]),
                 ("ruby:packer", "minecraft:mule", true, vec![]),
                 ("ruby:settler", "minecraft:villager", true, vec![]),
                 ("ruby:tabby", "minecraft:cat", true, vec![]),
