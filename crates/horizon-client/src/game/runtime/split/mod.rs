@@ -529,6 +529,7 @@ impl<'a> Split<'a> {
                 Err(e) => {
                     self.restore_given_up_pad(pad);
                     log::warn!("Horizon: splitscreen: a player could not join: {e}");
+                    self.join_failed(&e);
                 }
             }
         }
@@ -546,6 +547,7 @@ impl<'a> Split<'a> {
                     // One player failing doesn't stop the others: P1 keeps playing.
                     log::warn!("Horizon: splitscreen player couldn't join: {e}");
                     self.test_players = 0;
+                    self.join_failed(&e);
                 }
             }
         }
@@ -847,7 +849,11 @@ impl ApplicationHandler for Split<'_> {
             self.guests[i].game.audio.master = master;
             let device = self.host.audio.device();
             self.guests[i].game.audio.follow_device(device);
-            self.guests[i].game.ui.options.set_split_output(device);
+            self.guests[i]
+                .game
+                .ui
+                .options
+                .set_split_output(device, self.host.settings.directional_audio());
             let before = self.guests[i].game.frames;
             self.guests[i].game.about_to_wait(event_loop);
             drawn[i + 1] = self.guests[i].game.frames != before;

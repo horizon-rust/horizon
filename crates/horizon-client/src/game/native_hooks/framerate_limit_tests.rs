@@ -71,7 +71,7 @@ fn a_mods_frame_rate_takes_the_games_place() {
     // A `0` answer skips rendering, and the draw's kept answer is what pacing and the debug
     // overlay read back: the listener is not asked again (it would answer 120 here).
     let seen = with_limiter(Some(120), |game| {
-        game.framerate_limit_answer = Some(0);
+        game.framerate_limit_answer = Some(crate::game::options::FrameLimit::plain(0));
         assert_eq!(game.frame_limit_answer(), 0);
         assert!(game.skips_render(game.frame_limit_answer()));
     });
