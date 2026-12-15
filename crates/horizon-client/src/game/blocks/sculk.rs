@@ -95,6 +95,7 @@ pub(super) fn sensor_signal(
 struct VehicleMotion {
     id: u32,
     at: Vec3,
+    bounds: Aabb,
     support: Option<BlockPos>,
     on_ground: bool,
     /// `Entity.isOnRails`: only a minecart's `onRails`.
@@ -2724,6 +2725,12 @@ impl Game<'_> {
         ctx.player = owner == Some(Who::Player);
         self.post_game_event(event, at, ctx);
     }
+    /// `Entity.checkFallDamage` for a landing reported by its footprint
+    /// (armor stands). Movers that recorded a support use it directly.
+    pub(super) fn landing_pos(&self, position: Vec3, bounds: Aabb) -> BlockPos {
+        self.supporting_block(position, bounds)
+            .unwrap_or_else(|| self.legacy_on_pos(position, None))
+    }
     /// `Entity.checkFallDamage` uses the actual support for HIT_GROUND,
     /// which can be different from the legacy cell used by `Block.fallOn`.
     pub(super) fn landing_state(&self, position: Vec3, support: Option<BlockPos>) -> BlockStateId {
@@ -3314,6 +3321,7 @@ impl Game<'_> {
         let carts = self.carts.iter().map(|c| VehicleMotion {
             id: c.id,
             at: c.position,
+            bounds: c.bounds(),
             support: c.support.supporting_block,
             on_ground: c.on_ground,
             on_rails: c.on_rails,
@@ -3322,6 +3330,7 @@ impl Game<'_> {
         let boats = self.boats.iter().map(|b| VehicleMotion {
             id: b.id,
             at: b.position,
+            bounds: b.bounds(),
             support: b.support.supporting_block,
             on_ground: b.on_ground,
             on_rails: false,
@@ -3364,11 +3373,13 @@ impl Game<'_> {
         self.sculk_prepare();
         // Entity.getOnPos: mainSupportingBlockPos on the ground, else the
         // block 1.0E-5 below the feet.
-        let on_pos = v.support.map(|p| [p.x, p.y, p.z]).unwrap_or([
-            at[0].floor() as i32,
-            (at[1] - f64::from(1.0e-5_f32)).floor() as i32,
-            at[2].floor() as i32,
-        ]);
+        let on_pos = v.support.map(|p| [p.x, p.y, p.z]).unwrap_or_else(|| {
+            [
+                at[0].floor() as i32,
+                (v.bounds.min_position().y - f64::from(1.0e-5_f32)).floor() as i32,
+                at[2].floor() as i32,
+            ]
+        });
         let state = self.world.block(on_pos[0], on_pos[1], on_pos[2]);
         let climbable = self.state_is(&self.sculk.tables.climbable, state);
         let travelled = if climbable {
