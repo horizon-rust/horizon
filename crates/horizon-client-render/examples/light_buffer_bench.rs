@@ -243,6 +243,7 @@ fn main() {
         });
     // Filled in from the base measurement; base and branch must agree.
     const EXPECTED: u64 = 0x32bf_5854_5c16_31b3;
+    const EXPECTED_SMALL: u64 = 0x51a7_e998_1107_85dc;
 
     let scales: &[(usize, usize)] = if small {
         &[(600, 1), (6000, 2)]
@@ -326,8 +327,12 @@ fn main() {
         drop(retained);
         drop(tables);
     }
-    println!("combined_hash={combined:016x}");
-    let wanted = expect.unwrap_or(EXPECTED);
+    if json {
+        println!("{{\"combined_hash\":\"{combined:016x}\"}}");
+    } else {
+        println!("combined_hash={combined:016x}");
+    }
+    let wanted = expect.unwrap_or(if small { EXPECTED_SMALL } else { EXPECTED });
     if wanted != 0 && wanted != combined {
         eprintln!("hash mismatch: got {combined:016x} want {wanted:016x}");
         std::process::exit(1);
