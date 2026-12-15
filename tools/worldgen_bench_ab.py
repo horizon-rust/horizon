@@ -49,6 +49,7 @@ Exit codes: 0 = ran, oracle holds (when the bench has one), table printed;
 
 import argparse
 import datetime
+import os
 import json
 import re
 import shlex
@@ -60,9 +61,34 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_RESOURCES = "/home/bob/Documents/horizon/.local/horizon-client/26.3"
-BOX_HOME = ".local/horizon-client/26.3"  # on the box, under $HOME
-JOB_DIR = "worldgen-ab"  # on the box, under $HOME
+JOB_DIR = "worldgen-ab"  # on the box, under $HOME; made unique per invocation in main()
+
+
+def lab_module():
+    """tools/lab.py, imported lazily: this file is also copied onto the box to
+    run --parse-callgrind standalone, where lab.py is not importable. The
+    pinned Minecraft version and resource paths always come from lab (which
+    reads research-lock.json) -- never written by hand here."""
+    tools_dir = str(ROOT / "tools")
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import lab  # noqa: E402
+    return lab
+
+
+def default_resources():
+    """Prepared game files: $HORIZON_TEST_RESOURCES, else lab.RESOURCES when
+    it exists in this checkout (a bare worktree may not have .local/)."""
+    env = os.environ.get("HORIZON_TEST_RESOURCES")
+    if env:
+        return env
+    res = lab_module().RESOURCES
+    return str(res)
+
+
+def box_resources_rel():
+    """Resources path on the box, relative to $HOME (derived from pinned version)."""
+    return f".local/horizon-client/{lab_module().VERSION}"
 
 # bench name -> (cargo package, needs game resources, oracle kind)
 PROFILES = {
@@ -129,8 +155,10 @@ def parse_callgrind(path, label, tool):
     """Parse a callgrind/cachegrind outfile into {binary, ir_total, ir_by_function_top20}.
 
     Self Ir is summed per function from the cost lines directly under each
-    `fn=` block (cost lines after a `cfn=`/`calls=` pair are the callee's
-    inclusive call cost, not the caller's self cost, so they are skipped).
+    `fn=` block. Only the single cost line following a `calls=` line is the
+    callee's inclusive call cost and is skipped; later cost lines in the same
+    block are self cost again (position compression means they may start with
+    `+N`/`-N` instead of an absolute line number).
     `ir_total` comes from the `totals:`/`summary:` line when present.
     Names are demangled with c++filt when available (best effort).
     """
@@ -138,7 +166,7 @@ def parse_callgrind(path, label, tool):
     names = {}
     ir_by_fn = {}
     current = None
-    in_call = False
+    skip_next_cost = False
     total = None
     summary = None
     for line in text.splitlines():
@@ -152,17 +180,19 @@ def parse_callgrind(path, label, tool):
                 summary = int(m.group(1))
         elif line.startswith("fn="):
             current = _resolve_fn(line[3:], names)
-            in_call = False
+            skip_next_cost = False
         elif line.startswith("cfn="):
             _resolve_fn(line[4:], names)  # register the callee's name for later fn=(id) refs
-            in_call = True
-        elif line.startswith("cob="):
-            in_call = True
-        elif line.startswith(("fl=", "fi=", "fe=", "calls=", "jump=", "jcnd=")):
+        elif line.startswith("calls="):
+            skip_next_cost = True
+        elif line.startswith(("cob=", "fl=", "fi=", "fe=", "jump=", "jcnd=")):
             continue
-        elif current is not None and not in_call:
-            m = re.match(r"(?:\d+|\*)\s+(\d+)\b", line)
+        elif current is not None:
+            m = re.match(r"(?:\d+|\*|[+-]\d+)\s+(\d+)\b", line)
             if m:
+                if skip_next_cost:
+                    skip_next_cost = False
+                    continue
                 ir_by_fn[current] = ir_by_fn.get(current, 0) + int(m.group(1))
     if total is None:
         total = summary if summary is not None else sum(ir_by_fn.values())
@@ -252,7 +282,7 @@ wall_args() {  # $1=snapshot-base $2=scratch-dir
 }
 small_args() {  # $1=work-dir (scratch is $1/scratch, snapshot base $1/snap)
   case "__BENCH__" in
-    chunkgen_bench) echo "$RESOURCES --seed $SEED --size 3 --threads 1 --json --no-map --snapshot $1/snap" ;;
+    chunkgen_bench) echo "$RESOURCES --seed $SEED --size 3 --threads 1 --center $CX $CZ --dimension $DIM --json --no-map --snapshot $1/snap" ;;
     gen_light_bench) echo "$RESOURCES --seed $SEED --radius 3 --threads 1 --repeat 1 --json" ;;
     palette_bench) echo "--json --repeats 1" ;;
     region_write_bench) echo "$1/scratch" ;;
@@ -260,14 +290,36 @@ small_args() {  # $1=work-dir (scratch is $1/scratch, snapshot base $1/snap)
     perlin_volume_bench) echo "" ;;
   esac
 }
+json_field() {  # $1=file $2=field-name: print the field's JSON string value from the first parseable line
+  python3 - "$1" "$2" <<'PYEOF'
+import json, sys
+path, field = sys.argv[1], sys.argv[2]
+try:
+    lines = open(path, errors="replace").read().splitlines()
+except OSError:
+    lines = []
+for line in lines:
+    text = line[len("BENCH "):] if line.startswith("BENCH ") else line
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        continue
+    if isinstance(obj, dict) and isinstance(obj.get(field), str) and obj[field]:
+        print(obj[field])
+        break
+PYEOF
+}
 output_hash() {  # $1=profile-hash-kind $2=stdout-file $3=snapshot-base
   case "$1" in
     # Missing/empty snapshot payloads must yield an EMPTY hash (the local
     # oracle check then fails), never sha256("") -- hashing an empty stream
     # would give both arms the same e3b0... "hash" and pass silently.
     snapshot-sha256) if [ -s "$3-terrain.bin" ] && [ -s "$3-decorated.bin" ]; then cat "$3-terrain.bin" "$3-decorated.bin" | sha256sum | cut -d' ' -f1; else echo ""; fi ;;
-    bench-checksum) grep -o '"checksum": "[0-9a-f]*"' "$2" | head -n1 | grep -o '[0-9a-f]*' ;;
-    bench-sha256) grep -o '"sha256": "[0-9a-f]*"' "$2" | head -n1 | grep -o '[0-9a-f]*' ;;
+    # Parse the actual JSON (compact, via serde_json {}) -- never grep the
+    # key+value text, which also matches hex letters inside the key name.
+    # Handles the optional "BENCH " prefix and any colon spacing.
+    bench-checksum) json_field "$2" checksum ;;
+    bench-sha256) json_field "$2" sha256 ;;
     *) echo "" ;;
   esac
 }
@@ -348,11 +400,11 @@ echo "job done $(date -Is)"
 """
 
 
-def remote_script(args, checkout, base_sha, base_fetch, branch_sha, branch_fetch, seq):
+def remote_script(args, checkout, base_sha, base_fetch, branch_sha, branch_fetch, seq, box_home, job_dir):
     pkg, _needs, hash_kind = PROFILES[args.bench]
     extra = " ".join(shlex.quote(a) for a in args.bench_arg)
     repl = {
-        "__JOB_DIR__": JOB_DIR, "__BOX_HOME__": BOX_HOME, "__CHECKOUT__": checkout,
+        "__JOB_DIR__": job_dir, "__BOX_HOME__": box_home, "__CHECKOUT__": checkout,
         "__BENCH__": args.bench, "__MODE__": args.mode, "__TOOL__": args.tool,
         "__PACKAGE__": pkg, "__EXAMPLE__": args.bench,
         "__BASE_SHA__": base_sha, "__BASE_FETCH__": base_fetch or "main",
@@ -414,6 +466,101 @@ def parse_bench_lines(stdout_path):
     return rows
 
 
+def _json_lines(path):
+    """Every line of a bench stdout file that parses as a JSON object."""
+    if not Path(path).exists():
+        return []
+    out = []
+    for line in Path(path).read_text(errors="replace").splitlines():
+        text = line[len("BENCH "):] if line.startswith("BENCH ") else line
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+    return out
+
+
+def _duration_ns(text):
+    """Rust `Duration` Debug text (e.g. `1.234µs`, `2.5ms`, `3s`) -> ns, or None.
+
+    std prints a single largest unit with a fractional part; sum all groups
+    so a compound rendering would still parse.
+    """
+    factors = {"ns": 1.0, "us": 1e3, "µs": 1e3, "μs": 1e3, "ms": 1e6, "s": 1e9}
+    parts = re.findall(r"([0-9]*\.?[0-9]+)(ns|µs|μs|us|ms|s)", text)
+    if not parts:
+        return None
+    return sum(float(v) * factors[u] for v, u in parts)
+
+
+def read_measurements(stdout_path, stderr_path, profile):
+    """Per-bench wall measurements from one run's captured output.
+
+    Each bench has a different output format/stream (verified against the
+    bench sources): chunkgen/gen_light emit `BENCH {json}` rows on stdout,
+    region_write a plain JSON line, palette nested JSON, deco_order a timing
+    line on **stderr**, perlin text lines `label: X ns/vol`. Returns a list
+    of {phase, unit, value_ns, wall_s, stages}; empty means "nothing parsed".
+    """
+    out = []
+    if profile in ("chunkgen_bench", "gen_light_bench"):
+        for row in parse_bench_lines(stdout_path):
+            wall = row.get("wall_s")
+            chunks = row.get("chunks") or row.get("columns")
+            if wall is None and "ns_per_chunk" in row:
+                wall, chunks = row["ns_per_chunk"] * 1e-9, 1
+            if wall is None or not chunks:
+                continue
+            phase = row.get("phase") or (f"workers={row['workers']}" if "workers" in row else profile)
+            stages = {k: v for k, v in row.items()
+                      if isinstance(v, (int, float)) and k not in ("wall_s", "chunks", "columns")}
+            out.append({"phase": phase, "unit": "ns/chunk",
+                        "value_ns": wall * 1e9 / chunks, "wall_s": wall, "stages": stages})
+    elif profile == "region_write_bench":
+        for row in _json_lines(stdout_path):
+            if "ns_per_chunk" not in row:
+                continue
+            stages = {k: row[k] for k in ("finish_ns", "total_ns") if isinstance(row.get(k), (int, float))}
+            out.append({"phase": "region_write", "unit": "ns/chunk",
+                        "value_ns": float(row["ns_per_chunk"]),
+                        "wall_s": (row["total_ns"] * 1e-9 if "total_ns" in stages else None),
+                        "stages": stages})
+    elif profile == "palette_bench":
+        for row in _json_lines(stdout_path):
+            for base in row.get("baselines", []):
+                size = base.get("palette_size")
+                for op in ("set", "compact", "to_nbt"):
+                    stats = base.get(op, {})
+                    if not isinstance(stats.get("median"), (int, float)):
+                        continue
+                    stages = {k: stats[k] for k in ("mad", "mad_over_median")
+                              if isinstance(stats.get(k), (int, float))}
+                    out.append({"phase": f"P{size} {op}", "unit": "ns/op",
+                                "value_ns": float(stats["median"]), "wall_s": None,
+                                "stages": stages})
+    elif profile == "deco_order_bench":
+        if Path(stderr_path).exists():
+            for line in Path(stderr_path).read_text(errors="replace").splitlines():
+                m = re.match(r"(\d+) calls at radius (-?\d+):\s*(\S+)/call", line.strip())
+                if m:
+                    ns = _duration_ns(m.group(3))
+                    if ns is not None:
+                        out.append({"phase": f"radius={m.group(2)}", "unit": "ns/call",
+                                    "value_ns": ns, "wall_s": None, "stages": {}})
+    elif profile == "perlin_volume_bench":
+        if Path(stdout_path).exists():
+            for line in Path(stdout_path).read_text(errors="replace").splitlines():
+                m = re.match(r"(.+?):\s*([0-9]*\.?[0-9]+)\s+ns/vol\s*$", line)
+                if m:
+                    out.append({"phase": m.group(1).strip(), "unit": "ns/vol",
+                                "value_ns": float(m.group(2)), "wall_s": None, "stages": {}})
+    else:  # unknown profile: no reader, never silently claim measurements
+        raise ValueError(f"no wall-measurement reader for bench profile {profile!r}")
+    return out
+
+
 def check_hashes(runs, profile, where="wall"):
     """Oracle: (hashes by arm, ok, notes) for a list of per-run meta dicts.
 
@@ -462,44 +609,58 @@ def analyze_wall(results_dir, profile):
     hashes, oracle_ok, notes = check_hashes(runs, profile, where="wall")
     for r in runs:
         r["_stdout"] = results_dir / f"{r['seq']}-{r['arm']}.stdout"
-    # Per-phase wall times from BENCH lines.
+        r["_stderr"] = results_dir / f"{r['seq']}-{r['arm']}.stderr"
+    # Per-phase wall measurements via the profile's own output reader. An arm
+    # with no parsed measurements at all fails the comparison: success with
+    # no timing data must never look like a measured result.
     phases = {}
+    phase_unit = {}
+    arm_measured = {"base": 0, "branch": 0}
     for r in runs:
-        if not r["_stdout"].exists():
-            continue
-        for row in parse_bench_lines(r["_stdout"]):
-            phase = row.get("phase", profile)
-            wall = row.get("wall_s")
-            chunks = row.get("chunks") or row.get("columns")
-            if wall is None:
-                if "ns_per_chunk" in row:
-                    wall = row["ns_per_chunk"] * 1e-9
-                    chunks = 1
-                else:
-                    continue
-            phases.setdefault(phase, {}).setdefault(r["arm"], []).append(
-                {"ns_per_chunk": (wall * 1e9 / chunks) if chunks else None,
-                 "wall_s": wall, **{k: v for k, v in row.items()
-                                    if isinstance(v, (int, float)) and k not in ("wall_s",)}})
+        try:
+            measurements = read_measurements(r["_stdout"], r["_stderr"], profile)
+        except ValueError as exc:
+            oracle_ok = False
+            notes.append(str(exc))
+            measurements = []
+        arm_measured[r["arm"]] = arm_measured.get(r["arm"], 0) + len(measurements)
+        for m in measurements:
+            phases.setdefault(m["phase"], {}).setdefault(r["arm"], []).append(m)
+            phase_unit[m["phase"]] = m["unit"]
+    for arm in ("base", "branch"):
+        if not arm_measured.get(arm):
+            oracle_ok = False
+            notes.append(f"no wall measurements parsed for arm={arm} (bench {profile}); "
+                         "refusing to pass an unmeasured comparison")
     summary = {"arms": {}, "phases": {}}
     for arm, h in hashes.items():
         summary["arms"][arm] = {"output_sha256": h}
     for phase, by_arm in phases.items():
-        entry = {}
+        entry = {"unit": phase_unit.get(phase, "ns/chunk")}
         for arm in ("base", "branch"):
+            if not by_arm.get(arm):
+                oracle_ok = False
+                notes.append(f"phase {phase!r} has no measurements for arm={arm} (bench {profile})")
             rows = by_arm.get(arm, [])
-            ns = [r["ns_per_chunk"] for r in rows if r.get("ns_per_chunk") is not None]
+            ns = [r["value_ns"] for r in rows if r.get("value_ns") is not None]
             entry[arm] = {"runs": len(rows),
                           "median_ns_per_chunk": median_or_none(ns),
                           "mad_over_median_ns_per_chunk": mad_over_median(ns),
-                          "median_wall_s": median_or_none([r["wall_s"] for r in rows])}
-            # per-stage medians (chunkgen StageTimings fields, *_ms_chunk)
+                          "median_wall_s": median_or_none(
+                              [r["wall_s"] for r in rows if r.get("wall_s") is not None])}
+            # per-stage medians (chunkgen StageTimings *_ms_chunk, region
+            # finish/total_ns, palette mad fields, ...)
+            stage_keys = []
+            for r in rows:
+                for k in r.get("stages", {}):
+                    if k not in stage_keys:
+                        stage_keys.append(k)
             stages = {}
-            for key in rows[0] if rows else []:
-                if key.endswith(("_ms_chunk", "_s")) and key != "wall_s":
-                    vals = [r[key] for r in rows if isinstance(r.get(key), (int, float))]
-                    if vals:
-                        stages[key] = median_or_none(vals)
+            for key in stage_keys:
+                vals = [r["stages"][key] for r in rows
+                        if isinstance(r.get("stages", {}).get(key), (int, float))]
+                if vals:
+                    stages[key] = median_or_none(vals)
             entry[arm]["stages_median"] = stages
         b, t = entry["base"]["median_ns_per_chunk"], entry["branch"]["median_ns_per_chunk"]
         entry["delta_pct"] = ((t - b) / b * 100.0) if (b and t) else None
@@ -523,19 +684,22 @@ def print_report(wall, callgrind, notes):
     for n in notes:
         print(f"note: {n}")
     if wall and wall.get("phases"):
-        print("| phase | arm | runs | median ns/chunk | MAD/median | median wall s |")
+        print("| phase | arm | runs | median | MAD/median | median wall s |")
         print("|---|---|---|---|---|---|")
         for phase, entry in wall["phases"].items():
+            unit = entry.get("unit", "ns/chunk")
             for arm in ("base", "branch"):
                 a = entry[arm]
                 ns = a["median_ns_per_chunk"]
                 print(f"| {phase} | {arm} | {a['runs']} | "
-                      f"{ns:,.0f} |" if ns is not None else f"| {phase} | {arm} | {a['runs']} | - |", end="")
+                      f"{ns:,.0f} {unit} |" if ns is not None else f"| {phase} | {arm} | {a['runs']} | - |", end="")
                 mad = a["mad_over_median_ns_per_chunk"]
-                print(f" {mad:.3f} | {a['median_wall_s']:.3f} |" if mad is not None and a["median_wall_s"] else " - | - |")
+                wall_s = a["median_wall_s"]
+                print(f" {mad:.3f} | {wall_s:.3f} |" if mad is not None and wall_s else
+                      (f" - | {wall_s:.3f} |" if wall_s else " - | - |"))
             d = entry.get("delta_pct")
             if d is not None:
-                print(f"\nphase `{phase}`: branch vs base median ns/chunk delta {d:+.2f}%")
+                print(f"\nphase `{phase}`: branch vs base median {unit} delta {d:+.2f}%")
             for arm in ("base", "branch"):
                 for k, v in entry[arm].get("stages_median", {}).items():
                     print(f"  {phase} {arm} {k}: {v:.4g}")
@@ -557,9 +721,15 @@ def print_report(wall, callgrind, notes):
                 by_fn.setdefault(e["function"], {})[arm] = e["ir"]
         print("\n| function (top by base Ir) | base Ir | branch Ir | delta |")
         print("|---|---|---|---|")
+        # Each arm's list is truncated to its own top-20 independently, so a
+        # function absent from one arm is UNKNOWN there (below that arm's
+        # cut-off), never zero: show `?` and suppress the delta.
         for fn, arms in sorted(by_fn.items(), key=lambda kv: -kv[1].get("base", 0))[:20]:
-            bv, tv = arms.get("base", 0), arms.get("branch", 0)
-            print(f"| `{fn}` | {bv:,} | {tv:,} | {tv-bv:+,} |")
+            bv, tv = arms.get("base"), arms.get("branch")
+            b_s = f"{bv:,}" if bv is not None else "?"
+            t_s = f"{tv:,}" if tv is not None else "?"
+            d_s = f"{tv-bv:+,}" if bv is not None and tv is not None else "-"
+            print(f"| `{fn}` | {b_s} | {t_s} | {d_s} |")
 
 
 # --------------------------------------------------------------------------
@@ -621,7 +791,8 @@ def main(argv=None):
     ap.add_argument("--radius", type=int, default=12, help="gen_light_bench --radius")
     ap.add_argument("--bench-arg", action="append", default=[], dest="bench_arg")
     ap.add_argument("--cargo-extra", default="")
-    ap.add_argument("--resources", default=DEFAULT_RESOURCES)
+    ap.add_argument("--resources", default=None,
+                    help="prepared game files (default: $HORIZON_TEST_RESOURCES or lab.RESOURCES)")
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--box-id", default=None)
     ap.add_argument("--keep-box", action="store_true")
@@ -645,6 +816,16 @@ def main(argv=None):
         args.size = 3
         args.mode = "both"
         log("self-test: base==branch==HEAD (worktree), mode=both, pairs=2, size=3")
+        # The branch arm builds the synced worktree but the base arm builds
+        # committed HEAD; with uncommitted edits the arms are NOT the same
+        # code, so a "self-test" pass would be meaningless. Refuse a dirty
+        # tree instead of claiming identical arms.
+        dirty = git_out("status", "--porcelain")
+        if dirty:
+            print("self-test requires a clean worktree (base builds committed HEAD, "
+                  "branch builds the synced worktree); uncommitted changes:\n" + dirty,
+                  file=sys.stderr)
+            return 2
 
     if args.parse_callgrind:
         print(json.dumps(parse_callgrind(args.parse_callgrind, args.binary_label,
@@ -691,6 +872,8 @@ def main(argv=None):
         print(f"local checkout mismatch: git rev-parse --show-toplevel = {local_top}, "
               f"script root = {ROOT}; refusing to run", file=sys.stderr)
         return 2
+    if args.resources is None:
+        args.resources = default_resources()
     _pkg, needs_resources, _hk = PROFILES[args.bench]
     if needs_resources and not args.skip_data_sync and not Path(args.resources, "facts.json").exists():
         print(f"resources not found at {args.resources} (facts.json missing); "
@@ -703,7 +886,18 @@ def main(argv=None):
         branch_fetch = branch_sha  # fetch by sha on the box
     seq = alternating_seq(args.pairs)
     ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    # Unique remote job dir per invocation: reusing a box must never let a
+    # previous run's results leak into this run's analysis.
+    job_dir = f"{JOB_DIR}-{ts}-{os.getpid()}"
     out_dir = Path(args.out_dir) if args.out_dir else ROOT / ".local" / "worldgen-bench-ab" / f"{ts}-{args.bench}-{args.mode}"
+    # A reused --out-dir must not retain stale results either (rsync --delete
+    # on download is the second line of defence).
+    if (out_dir / "results").exists():
+        for stale in (out_dir / "results").iterdir():
+            if stale.is_dir():
+                shutil.rmtree(stale)
+            else:
+                stale.unlink()
     (out_dir / "results").mkdir(parents=True, exist_ok=True)
     log(f"base={args.base} ({base_sha[:12]}, fetch={base_fetch}) "
         f"branch={args.branch} ({branch_sha[:12]}, fetch={branch_fetch}) seq={' '.join(seq)}")
@@ -712,6 +906,7 @@ def main(argv=None):
     box_id = args.box_id
     own_box = box_id is None
     ssh = None
+    preserve_box = False  # set when results could not be collected: keep the only copy alive
     started = time.monotonic()
     try:
         if own_box:
@@ -775,17 +970,18 @@ def main(argv=None):
                                "refusing to build in an unverified tree")
         log(f"box checkout (verified: git -C rev-parse --show-toplevel == {checkout}, .github/workflows/testbox.yml present): {checkout}")
 
-        job = f"{JOB_DIR}"
+        job = job_dir
+        box_home = box_resources_rel()
         if needs_resources and not args.skip_data_sync:
-            remote(f"mkdir -p ~/.local/horizon-client")
-            log("rsyncing game resources to ~/.local/horizon-client/26.3 on the box ...")
-            rsync_cmd = ["rsync", "-aL", "-e", shlex.join(ssh[:-1]), f"{args.resources.rstrip('/')}/", f"{host}:.local/horizon-client/26.3/"]
+            remote(f"mkdir -p ~/{box_home.rsplit('/', 1)[0]}")
+            log(f"rsyncing game resources to ~/{box_home} on the box ...")
+            rsync_cmd = ["rsync", "-aL", "-e", shlex.join(ssh[:-1]), f"{args.resources.rstrip('/')}/", f"{host}:{box_home}/"]
             run(rsync_cmd, timeout=1200)
-        remote(f"mkdir -p ~/{job} && rm -f ~/{job}/DONE ~/{job}/FAIL")
+        remote(f"rm -rf ~/{job}; mkdir -p ~/{job} && rm -f ~/{job}/DONE ~/{job}/FAIL")
         # Ship the helper (for --parse-callgrind on the box) and the remote script.
         run(["rsync", "-a", "-e", shlex.join(ssh[:-1]), str(Path(__file__).resolve()),
              f"{host}:{job}/worldgen_bench_ab.py"], timeout=300)
-        script = remote_script(args, checkout, base_sha, base_fetch, branch_sha, branch_fetch, seq)
+        script = remote_script(args, checkout, base_sha, base_fetch, branch_sha, branch_fetch, seq, box_home, job_dir)
         (out_dir / "remote_run.sh").write_text(script)
         run(["rsync", "-a", "-e", shlex.join(ssh[:-1]), str(out_dir / "remote_run.sh"),
              f"{host}:{job}/run.sh"], timeout=300)
@@ -817,21 +1013,52 @@ def main(argv=None):
                 testbox_run(box_id, "true", timeout=600)  # keepalive vs 15-min idle death
                 last_keepalive = time.monotonic()
             time.sleep(args.poll_seconds)
-        if status is None:
-            raise RuntimeError(f"remote job did not finish within {args.timeout_minutes} min; "
-                               f"box {box_id} left running (see --keep-box)")
+        timed_out = status is None
+        if timed_out:
+            status = "TIMEOUT"
         log(f"remote job status: {status}")
-        # Copy results back immediately, whatever happened.
-        run(["rsync", "-a", "-e", shlex.join(ssh[:-1]),
-             f"{host}:{job}/results/", str(out_dir / "results") + "/"], timeout=1200, check=False)
-        for name in ("binaries.sha256", "run.log", "status.log", "build-base.log", "build-branch.log"):
+        # Copy results back immediately, whatever happened -- including a
+        # timeout, where partial results are the only evidence. Required
+        # transfers (results/, binaries.sha256) are checked; a failed
+        # collection preserves the box instead of stopping the only copy.
+        dl = run(["rsync", "-a", "--delete", "-e", shlex.join(ssh[:-1]),
+                  f"{host}:{job}/results/", str(out_dir / "results") + "/"], timeout=1200, check=False)
+        bin_dl = run(["rsync", "-a", "-e", shlex.join(ssh[:-1]), f"{host}:{job}/binaries.sha256",
+                      str(out_dir / "binaries.sha256")], timeout=600, check=False)
+        for name in ("run.log", "status.log", "build-base.log", "build-branch.log"):
             run(["rsync", "-a", "-e", shlex.join(ssh[:-1]), f"{host}:{job}/{name}",
                  str(out_dir / name)], timeout=600, check=False)
+        collection_ok = dl.returncode == 0 and bin_dl.returncode == 0 and (out_dir / "binaries.sha256").exists()
+        if not collection_ok:
+            preserve_box = True
+            print(f"FAIL: could not collect results from box {box_id} (results rsync exit {dl.returncode}, "
+                  f"binaries.sha256 rsync exit {bin_dl.returncode}); box PRESERVED at {host} ~/{job} -- "
+                  "fetch manually before it idles out", file=sys.stderr)
+            return 1
+        if timed_out:
+            print(f"FAIL: remote job did not finish within {args.timeout_minutes} min; "
+                  f"partial results collected into {out_dir} (box {box_id} will be stopped unless --keep-box)",
+                  file=sys.stderr)
+            return 1
         if status != "DONE":
             tail = (out_dir / "run.log")
             print(((tail.read_text(errors="replace")[-4000:] if tail.exists() else "(no run.log)")), file=sys.stderr)
             print(f"remote job FAILED; logs in {out_dir} (box {box_id})", file=sys.stderr)
             return 1
+        # Validate the expected result set before reporting success: a
+        # partial copy that happens to contain one valid pair must not pass.
+        expected_missing = []
+        if args.mode in ("wall", "both"):
+            for token in seq:
+                s, arm = token.split(":")
+                for suffix in ("meta.json", "stdout", "stderr"):
+                    if not (out_dir / "results" / f"{s}-{arm}.{suffix}").exists():
+                        expected_missing.append(f"{s}-{arm}.{suffix}")
+        if args.mode in ("callgrind", "both"):
+            for arm in ("base", "branch"):
+                for name in (f"callgrind-{arm}.json", f"callgrind-{arm}.meta.json"):
+                    if not (out_dir / "results" / name).exists():
+                        expected_missing.append(name)
 
         differ = binaries_differ(out_dir)
         summary = {"bench": args.bench, "mode": args.mode, "base": args.base, "base_sha": base_sha,
@@ -846,7 +1073,13 @@ def main(argv=None):
             rc = 1
         elif differ is False:
             print("note: binaries are byte-identical (--allow-identical); hashes/Ir must match exactly.")
+        elif differ is None:
+            print("FAIL: binaries.sha256 missing or unparseable; refusing to compare", file=sys.stderr)
+            rc = 1
         notes = []
+        if expected_missing:
+            notes.append(f"missing expected result files: {', '.join(expected_missing)}")
+            rc = 1
         wall_summary, oracle_ok, wall_notes = ({}, True, [])
         if args.mode in ("wall", "both"):
             wall_summary, oracle_ok, wall_notes = analyze_wall(out_dir / "results", args.bench)
@@ -858,8 +1091,8 @@ def main(argv=None):
             if set(callgrind) != {"base", "branch"}:
                 notes.append("callgrind JSON missing for an arm")
                 rc = 1
-            elif differ is False or args.allow_identical:
-                # Same code on both arms: Ir totals must agree -- but not
+            elif differ is False:
+                # Byte-identical binaries: Ir totals must agree -- but not
                 # bit-exactly. Two runs of the identical binary vary by
                 # ~0.004% (allocator/ASLR) in practice, so allow 0.1%.
                 b_ir = callgrind["base"]["ir_total"]
@@ -889,7 +1122,9 @@ def main(argv=None):
         print(f"\nsummary: {out_dir / 'summary.json'}")
         return rc
     finally:
-        if own_box and box_id and not args.keep_box:
+        if preserve_box and box_id:
+            log(f"box {box_id} PRESERVED (results not collected; fetch before it idles out)")
+        elif own_box and box_id and not args.keep_box:
             log(f"stopping testbox {box_id}")
             run(["blacksmith", "testbox", "stop", "--id", box_id], timeout=300, check=False)
         elif box_id:

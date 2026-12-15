@@ -3,6 +3,10 @@
 How to A/B a worldgen change on a Blacksmith testbox and prove the generated
 chunks did not change. The helper is [`tools/worldgen_bench_ab.py`](../tools/worldgen_bench_ab.py);
 this page is the bench inventory it wraps and the gaps it works around.
+Resource paths come from `tools/lab.py` (the pinned version in
+`research-lock.json`); each invocation uses a unique remote job directory
+and clears stale local results, so a reused box/`--out-dir` cannot leak a
+previous run's numbers into the next report.
 
 ## Oracle
 
@@ -32,7 +36,7 @@ All are `--example` binaries (never `#[test]` benches). Wall-clock runs use
 | `chunkgen_bench` | `horizon-world` | proto generation + decoration throughput for an N×N chunk region; per-stage times (`biomes`, `noise`, `structures`, `surface`, `carvers` from `StageTimings`, ms/chunk) | `<resources> --seed S --size N --threads T --center X Z --dimension D --warmup --json --no-map --snapshot PATH --datapack PATH...`; JSON is one `BENCH {...}` line per phase (`proto`, `decorate`) with `wall_s`, `cpu_s`, `chunks`, `threads` |
 | `gen_light_bench` | `horizon-client-lib` | full client pipeline (proto → decorate → finish/light) throughput vs worker count, coordinator share, per-job-kind CPU | `<resources> --seed --radius --threads 1,2,4,8 --period-ms --repeat --json`; prints `checksum` (must match across builds/worker counts) |
 | `deco_order_bench` | `horizon-world` | `decoration_order::vanilla_order` only; a few calls per run **so Callgrind can divide its instruction count by the call count** (its header says so) | positional `[calls] [radius]`, timing to stderr; the cleanest small Callgrind target |
-| `perlin_volume_bench` | `horizon-core` | `PerlinNoise::add_to_volume`/`add_to_needed` full+sparse; `HORIZON_SIMD=scalar|sse2|sse41|avx2|avx512|auto` selects ISA | no args; human-readable stdout |
+| `perlin_volume_bench` | `horizon-core` | `PerlinNoise::add_to_volume`/`add_to_needed` full+sparse; `HORIZON_SIMD` (scalar, sse2, sse41, avx2, avx512, auto) selects ISA | no args; human-readable stdout |
 | `palette_bench` | `horizon-world` | block-section `PalettedContainer` baseline (headless engine baselines in [benchmark.md](benchmark.md)) | `--json --repeats 7` (median/MAD via `support/bench_support.rs`) |
 | `region_write_bench` | `horizon-world` | region-file write throughput (512 chunk records), `ns_per_chunk`, `finish_ns` | `<scratch-dir>`; one JSON line incl. `sha256` of the published region |
 
@@ -57,7 +61,10 @@ through client requests, not for these examples.
    branch" wall numbers on a shared VM are drift-dominated. The helper
    alternates AB/BA pairs and reports medians with MAD/median.
 4. `palette_bench`/`perlin_volume_bench`/`deco_order_bench` print no output
-   hash, so for them the oracle cannot be enforced by the helper.
+   hash, so for them the oracle cannot be enforced by the helper. (Their
+   wall measurements *are* read — nested JSON, stderr timing line, and
+   `ns/vol` text lines respectively — and an arm with no parsed
+   measurements fails the run rather than passing unmeasured.)
 
 ## Using the helper
 
