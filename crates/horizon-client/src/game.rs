@@ -390,6 +390,7 @@ struct GameLevel<'w> {
     world: &'w mut World,
     command_block_transition: Option<command_blocks::CommandBlockTransition>,
     redstone_experiments: bool,
+    exploits: horizon_server_files::exploits::Exploits,
     facts: &'w BlockFacts,
     collision: &'w BlockCollisionRegistry<'w>,
     events: &'w mut Vec<LevelEvent>,
@@ -1003,6 +1004,8 @@ impl FallingVertexCache {
 struct Game<'a> {
     /// What ticking by regions keeps (`regions.rs`).
     regions: regions::RegionState,
+    /// Opt-in `[exploits]` toggles from `server.toml` (all `true` by default for 1:1 vanilla parity).
+    pub(in crate::game) exploits: horizon_server_files::exploits::Exploits,
     /// Shared with an integrated server; `collision` and `motion` borrow from it.
     res: Arc<Resources>,
     rest_loader: Option<WorldRestLoader>,
@@ -3496,6 +3499,7 @@ impl Game<'_> {
                 .enabled_features
                 .iter()
                 .any(|feature| feature == "minecraft:redstone_experiments"),
+            exploits: self.exploits,
             cart_boxes,
             item_frames: &self.item_frames,
             carts: &mut self.carts,
@@ -11368,6 +11372,7 @@ impl<'a> Game<'a> {
         );
         let resource_source = pack.source.clone();
         let mut game = Game {
+            exploits: Default::default(),
             structure_spawns: horizon_client::mobs::spawn_selection::StructureSpawns::load(
                 &options.resources,
             ),
