@@ -4361,7 +4361,7 @@ mod target_priority_tests {
             let mut brute = mob(1, Species::PiglinBrute, Vec3::new(0.0, 64.0, 0.0));
             register_brute(&mut brute);
             assert_eq!(acquire(&mut brute, &w), Some(Who::Player));
-            set_anger_target(&mut brute, Who::Mob(9), Some(Species::ZombifiedPiglin));
+            set_anger_target(&mut brute, Who::Mob(9), None);
             assert!(!brute.sees(&w, Who::Mob(9)), "the wall hides the angry mob");
             step_once(&mut brute, &w);
             assert_eq!(
