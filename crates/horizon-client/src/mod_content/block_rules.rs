@@ -170,55 +170,75 @@ fn water_fluid_ordinal() -> u64 {
         .expect("FluidKind::Water in FluidKind::ALL") as u64
 }
 
-pub(super) fn patch_facts(blocks: &[NewBlock<'_>], doc: &mut J) {
-    let Some(J::Arr(list)) = doc.at("states") else {
+/// The rules a block's rows get in the tables that list every state, applied
+/// as the row is built: they only read the block and the row.
+#[derive(Clone, Copy)]
+pub(super) enum RowPatch {
+    None,
+    /// `facts.json`: a declared waterlogged state holds water.
+    Facts,
+    /// `block-behaviours.json`: declared shapes set solidity, waterlogged states hold water.
+    Behaviours,
+    /// `mob-data.json`: a waterlogged state is a water spawn.
+    MobData,
+    /// `worldgen/block_flags.json`: a waterlogged state is wet.
+    BlockFlags,
+}
+
+/// Applies `patch` to the row of `b`'s state `index`, whose combination is `combo`.
+pub(super) fn patch_row(
+    patch: RowPatch,
+    b: &NewBlock<'_>,
+    index: usize,
+    combo: &[(String, String)],
+    row: &mut J,
+) {
+    let wet = b.declared_waterlogged && is_wet_combo(combo);
+    let J::Arr(row) = row else {
         return;
     };
-    for b in blocks {
-        if !b.declared_waterlogged {
-            continue;
-        }
-        for (index, (_, combo)) in b.state_combinations().enumerate() {
-            if is_wet_combo(combo)
-                && let Some(J::Arr(row)) = list.get_mut(b.rename.first as usize + index)
-                && matches!(row.get(2), Some(J::Bool(_)))
-            {
+    match patch {
+        RowPatch::None => {}
+        RowPatch::Facts => {
+            if wet && matches!(row.get(2), Some(J::Bool(_))) {
                 row[2] = J::Bool(true);
             }
         }
-    }
-}
-
-pub(super) fn patch_behaviours_states(blocks: &[NewBlock<'_>], doc: &mut J) {
-    let Some(J::Arr(state_rows)) = doc.at("states") else {
-        return;
-    };
-    let water_ord = water_fluid_ordinal();
-    let water_amount = u64::from(horizon_world::fluid::FluidState::WATER.amount());
-    let water_falling = horizon_world::fluid::FluidState::WATER.falling();
-    for b in blocks {
-        if let Some(shapes) = b.collision_shapes.as_ref().or(b.shapes.as_ref()) {
-            for (index, shape) in shapes.iter().enumerate() {
-                if let Some(J::Arr(row)) = state_rows.get_mut(b.rename.first as usize + index)
-                    && let Some(J::Num(flags)) = row.get_mut(1)
+        RowPatch::Behaviours => {
+            if let Some(shape) = b
+                .collision_shapes
+                .as_ref()
+                .or(b.shapes.as_ref())
+                .and_then(|shapes| shapes.get(index))
+                && let Some(J::Num(flags)) = row.get_mut(1)
+                && let Some(bits) = flags.as_u64()
+            {
+                let solid = declared_solid(b.force_solid_on, b.force_solid_off, shape);
+                let updated = if solid { bits | 1 } else { bits & !1 };
+                *flags = updated.into();
+            }
+            if wet && row.len() >= 5 {
+                row[2] = J::Num(water_fluid_ordinal().into());
+                row[3] = J::Num(u64::from(horizon_world::fluid::FluidState::WATER.amount()).into());
+                row[4] = J::Bool(horizon_world::fluid::FluidState::WATER.falling());
+            }
+        }
+        RowPatch::MobData => {
+            if wet {
+                if row.first().and_then(J::as_str) == Some("OPEN") {
+                    row[0] = J::Str("WATER".into());
+                }
+                if let Some(J::Num(flags)) = row.get_mut(1)
                     && let Some(bits) = flags.as_u64()
                 {
-                    let solid = declared_solid(b.force_solid_on, b.force_solid_off, shape);
-                    let updated = if solid { bits | 1 } else { bits & !1 };
-                    *flags = updated.into();
+                    // Set WATER (2) and clear VALID_EMPTY_SPAWN (128).
+                    *flags = ((bits | 2) & !128).into();
                 }
             }
         }
-        if b.declared_waterlogged {
-            for (index, (_, combo)) in b.state_combinations().enumerate() {
-                if is_wet_combo(combo)
-                    && let Some(J::Arr(row)) = state_rows.get_mut(b.rename.first as usize + index)
-                    && row.len() >= 5
-                {
-                    row[2] = J::Num(water_ord.into());
-                    row[3] = J::Num(water_amount.into());
-                    row[4] = J::Bool(water_falling);
-                }
+        RowPatch::BlockFlags => {
+            if wet && matches!(row.get(1), Some(J::Bool(_))) {
+                row[1] = J::Bool(true);
             }
         }
     }
@@ -250,49 +270,4 @@ pub(super) fn patch_behaviours_block(b: &NewBlock<'_>, v: &mut J) {
         .unwrap_or(J::Obj(Default::default()));
     fields.set("declaredWaterlogged", J::Bool(true));
     v.set("fields", fields);
-}
-
-pub(super) fn patch_mob_data(blocks: &[NewBlock<'_>], doc: &mut J) {
-    let Some(J::Arr(list)) = doc.at("states") else {
-        return;
-    };
-    for b in blocks {
-        if !b.declared_waterlogged {
-            continue;
-        }
-        for (index, (_, combo)) in b.state_combinations().enumerate() {
-            if is_wet_combo(combo)
-                && let Some(J::Arr(row)) = list.get_mut(b.rename.first as usize + index)
-            {
-                if row.first().and_then(J::as_str) == Some("OPEN") {
-                    row[0] = J::Str("WATER".into());
-                }
-                if let Some(J::Num(flags)) = row.get_mut(1)
-                    && let Some(bits) = flags.as_u64()
-                {
-                    // Set WATER (2) and clear VALID_EMPTY_SPAWN (128).
-                    *flags = ((bits | 2) & !128).into();
-                }
-            }
-        }
-    }
-}
-
-pub(super) fn patch_block_flags(blocks: &[NewBlock<'_>], doc: &mut J) {
-    let Some(J::Arr(list)) = doc.at("") else {
-        return;
-    };
-    for b in blocks {
-        if !b.declared_waterlogged {
-            continue;
-        }
-        for (index, (_, combo)) in b.state_combinations().enumerate() {
-            if is_wet_combo(combo)
-                && let Some(J::Arr(row)) = list.get_mut(b.rename.first as usize + index)
-                && matches!(row.get(1), Some(J::Bool(_)))
-            {
-                row[1] = J::Bool(true);
-            }
-        }
-    }
 }

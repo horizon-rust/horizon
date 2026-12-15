@@ -1393,6 +1393,8 @@ mod block_rules;
 /// Content entity rows preserve template numbers and carry sound selections.
 mod entity_sounds;
 mod light_rows;
+mod streamed_json;
+mod streamed_nbt;
 use entity_sounds::mod_entity_row;
 
 impl<'a> Plan<'a> {
@@ -1886,7 +1888,13 @@ impl<'a> Plan<'a> {
 
     /// Appends each new block's copies of the template's states to `list`;
     /// `gameplay` rows get their index and the declared overrides.
-    fn states(&self, list: &mut Vec<J>, ids: bool, gameplay: bool) -> Result<()> {
+    fn states(
+        &self,
+        list: &mut Vec<J>,
+        ids: bool,
+        gameplay: bool,
+        patch: block_rules::RowPatch,
+    ) -> Result<()> {
         if list.len() != self.states {
             return Err(format!("{} states, not {}", list.len(), self.states).into());
         }
@@ -1894,97 +1902,125 @@ impl<'a> Plan<'a> {
             let renames = self.renames(b);
             // One row per template state per combination the block declares,
             // so its states stay one run in registry order.
-            for (next, (id, combo)) in (b.rename.first..).zip(b.state_combinations()) {
-                let state_index = (next - b.rename.first) as usize;
-                let mut row = list[id as usize].clone();
-                for r in &renames {
-                    row.rename(r, ids);
-                }
-                if !combo.is_empty() {
-                    set_state_properties(&mut row, combo);
-                }
-                if gameplay {
-                    row.set("id", J::Num(next.into()));
-                    if let Some(item) = b.item_row() {
-                        row.set("item", J::Str(item.into()));
-                    }
-                    if let Some(item) = &b.decl.pick_item {
-                        row.set("pick_item", J::Str(item.clone()));
-                    }
-                    self.override_gameplay(b, state_index, combo, &mut row);
-                    if let Some(shapes) = &b.shapes {
-                        let shape = &shapes[state_index];
-                        let boxes = shape
-                            .boxes()
-                            .iter()
-                            .map(|b| {
-                                J::Arr(
-                                    [
-                                        b.min(Axis::X),
-                                        b.min(Axis::Y),
-                                        b.min(Axis::Z),
-                                        b.max(Axis::X),
-                                        b.max(Axis::Y),
-                                        b.max(Axis::Z),
-                                    ]
-                                    .into_iter()
-                                    .map(J::f64)
-                                    .collect(),
-                                )
-                            })
-                            .collect();
-                        // BlockState.initCache and BlockBehaviour.getLightDampening:
-                        // the declared outline is the block's occlusion shape.
-                        let full = !shape.join_is_not_empty(&VoxelShape::block(), ShapeOp::XOR)?;
-                        let can_occlude = matches!(row.get("can_occlude"), Some(J::Bool(true)));
-                        let solid = can_occlude && full;
-                        let down = match b.skylight {
-                            SkylightRule::Shape => !full && !b.has_fluid[state_index],
-                            SkylightRule::Fluid => !b.has_fluid[state_index],
-                            SkylightRule::Template => {
-                                matches!(row.get("skylight_down"), Some(J::Bool(true)))
-                            }
-                        };
-                        // A partial outline needs directional light occlusion even
-                        // when its full-cube template bypasses shape checks. Keep
-                        // the template's participation for special full shapes.
-                        let shape_occlusion = can_occlude
-                            && (!full || matches!(row.get("shape_occlusion"), Some(J::Bool(true))));
-                        row.set("shape_occlusion", J::Bool(shape_occlusion));
-                        row.set("solid_render", J::Bool(solid));
-                        row.set("skylight_down", J::Bool(down));
-                        if !b.custom_dampening {
-                            row.set(
-                                "dampening",
-                                J::Num(
-                                    (if solid {
-                                        15
-                                    } else if down {
-                                        0
-                                    } else {
-                                        1
-                                    })
-                                    .into(),
-                                ),
-                            );
-                        }
-                        row.set("outline", J::Arr(boxes));
-                        row.set("outline_edges", J::Arr(shape_edges(shape)));
-                    }
-                    if b.decl.scaffolding_collision {
-                        row.set("full_collision", J::Bool(false));
-                    } else if let Some(shapes) = b.collision_shapes.as_ref().or(b.shapes.as_ref()) {
-                        let shape = &shapes[state_index];
-                        row.set(
-                            "full_collision",
-                            J::Bool(!shape.join_is_not_empty(&VoxelShape::block(), ShapeOp::XOR)?),
-                        );
-                    }
-                }
+            for (index, (id, combo)) in b.state_combinations().enumerate() {
+                let row = self.state_row(
+                    b,
+                    &renames,
+                    &list[id as usize],
+                    index,
+                    combo,
+                    ids,
+                    gameplay,
+                    patch,
+                )?;
                 list.push(row);
             }
         }
         Ok(())
+    }
+
+    /// The row of `b`'s state `state_index`, a copy of `template`'s with
+    /// the block's names, its declared properties and (`gameplay`) its overrides.
+    #[allow(clippy::too_many_arguments)]
+    fn state_row(
+        &self,
+        b: &NewBlock,
+        renames: &[Rename],
+        template: &J,
+        state_index: usize,
+        combo: &[(String, String)],
+        ids: bool,
+        gameplay: bool,
+        patch: block_rules::RowPatch,
+    ) -> Result<J> {
+        let next = b.rename.first + state_index as u32;
+        let mut row = template.clone();
+        for r in renames {
+            row.rename(r, ids);
+        }
+        if !combo.is_empty() {
+            set_state_properties(&mut row, combo);
+        }
+        if gameplay {
+            row.set("id", J::Num(next.into()));
+            if let Some(item) = b.item_row() {
+                row.set("item", J::Str(item.into()));
+            }
+            if let Some(item) = &b.decl.pick_item {
+                row.set("pick_item", J::Str(item.clone()));
+            }
+            self.override_gameplay(b, state_index, combo, &mut row);
+            if let Some(shapes) = &b.shapes {
+                let shape = &shapes[state_index];
+                let boxes = shape
+                    .boxes()
+                    .iter()
+                    .map(|b| {
+                        J::Arr(
+                            [
+                                b.min(Axis::X),
+                                b.min(Axis::Y),
+                                b.min(Axis::Z),
+                                b.max(Axis::X),
+                                b.max(Axis::Y),
+                                b.max(Axis::Z),
+                            ]
+                            .into_iter()
+                            .map(J::f64)
+                            .collect(),
+                        )
+                    })
+                    .collect();
+                // BlockState.initCache and BlockBehaviour.getLightDampening:
+                // the declared outline is the block's occlusion shape.
+                let full = !shape.join_is_not_empty(&VoxelShape::block(), ShapeOp::XOR)?;
+                let can_occlude = matches!(row.get("can_occlude"), Some(J::Bool(true)));
+                let solid = can_occlude && full;
+                let down = match b.skylight {
+                    SkylightRule::Shape => !full && !b.has_fluid[state_index],
+                    SkylightRule::Fluid => !b.has_fluid[state_index],
+                    SkylightRule::Template => {
+                        matches!(row.get("skylight_down"), Some(J::Bool(true)))
+                    }
+                };
+                // A partial outline needs directional light occlusion even
+                // when its full-cube template bypasses shape checks. Keep
+                // the template's participation for special full shapes.
+                let shape_occlusion = can_occlude
+                    && (!full || matches!(row.get("shape_occlusion"), Some(J::Bool(true))));
+                row.set("shape_occlusion", J::Bool(shape_occlusion));
+                row.set("solid_render", J::Bool(solid));
+                row.set("skylight_down", J::Bool(down));
+                if !b.custom_dampening {
+                    row.set(
+                        "dampening",
+                        J::Num(
+                            (if solid {
+                                15
+                            } else if down {
+                                0
+                            } else {
+                                1
+                            })
+                            .into(),
+                        ),
+                    );
+                }
+                row.set("outline", J::Arr(boxes));
+                row.set("outline_edges", J::Arr(shape_edges(shape)));
+            }
+            if b.decl.scaffolding_collision {
+                row.set("full_collision", J::Bool(false));
+            } else if let Some(shapes) = b.collision_shapes.as_ref().or(b.shapes.as_ref()) {
+                let shape = &shapes[state_index];
+                row.set(
+                    "full_collision",
+                    J::Bool(!shape.join_is_not_empty(&VoxelShape::block(), ShapeOp::XOR)?),
+                );
+            }
+        }
+    block_rules::patch_row(patch, b, state_index, combo, &mut row);
+        Ok(row)
     }
 
     /// The declared properties, on a gameplay row.
@@ -2166,16 +2202,50 @@ impl<'a> Plan<'a> {
 
     /// One JSON table, rewritten.
     fn json(&self, name: &str, doc: &mut J) -> Result<()> {
-        let states = |doc: &mut J, path: &str, ids: bool, gameplay: bool| -> Result<()> {
-            match doc.at(path) {
-                Some(J::Arr(a)) => self.states(a, ids, gameplay),
+        self.json_with(name, doc, None)
+    }
+
+    /// [`Self::json`] without the rows the mods' states add to the per-state lists:
+    /// those are recorded in `deferred` and built as [`streamed_json::write`] writes them.
+    fn json_streamed(
+        &self,
+        name: &str,
+        doc: &mut J,
+        deferred: &mut Vec<streamed_json::Deferred>,
+    ) -> Result<()> {
+        self.json_with(name, doc, Some(deferred))
+    }
+
+    fn json_with(
+        &self,
+        name: &str,
+        doc: &mut J,
+        mut deferred: Option<&mut Vec<streamed_json::Deferred>>,
+    ) -> Result<()> {
+        let mut states = |doc: &mut J,
+                          path: &str,
+                          ids: bool,
+                          gameplay: bool,
+                          patch: block_rules::RowPatch|
+         -> Result<()> {
+            match (doc.at(path), deferred.as_deref_mut()) {
+                (Some(J::Arr(a)), None) => self.states(a, ids, gameplay, patch),
+                (Some(J::Arr(a)), Some(deferred)) => {
+                    if a.len() != self.states {
+                        return Err(format!("{} states, not {}", a.len(), self.states).into());
+                    }
+                    deferred.push(streamed_json::Deferred::appending(
+                        path, ids, gameplay, patch,
+                    ));
+                    Ok(())
+                }
                 _ => Err(format!("no list at /{path}").into()),
             }
         };
+        use block_rules::RowPatch;
         match name {
             "facts.json" => {
-                states(doc, "states", false, false)?;
-                block_rules::patch_facts(&self.blocks, doc);
+                states(doc, "states", false, false, RowPatch::Facts)?;
                 let defaults = doc.at("defaults").ok_or("no defaults")?;
                 for b in &self.blocks {
                     let default = b.default;
@@ -2183,11 +2253,10 @@ impl<'a> Plan<'a> {
                     defaults.set(&b.decl.id, J::Num(id.into()));
                 }
             }
-            "gameplay-facts.json" => states(doc, "states", false, true)?,
+            "gameplay-facts.json" => states(doc, "states", false, true, RowPatch::None)?,
             "creative-inventory.json" => self.creative_tabs(doc)?,
             "block-behaviours.json" => {
-                states(doc, "states", false, false)?;
-                block_rules::patch_behaviours_states(&self.blocks, doc);
+                states(doc, "states", false, false, RowPatch::Behaviours)?;
                 let Some(J::Arr(blocks)) = doc.at("blocks") else {
                     return Err("no blocks".into());
                 };
@@ -2288,7 +2357,7 @@ impl<'a> Plan<'a> {
             "model-states.json" | "render-definitions.json" => {
                 let model = name == "model-states.json";
                 self.names(doc, !model);
-                for b in &self.blocks {
+                for (at, b) in self.blocks.iter().enumerate() {
                     let Some(entry) = doc.get_mut(&b.decl.id) else {
                         continue;
                     };
@@ -2314,6 +2383,10 @@ impl<'a> Plan<'a> {
                         }
                     }
                     if let Some(J::Arr(states)) = entry.get_mut("states") {
+                        if let Some(deferred) = deferred.as_deref_mut() {
+                            deferred.push(streamed_json::Deferred::replacing(&b.decl.id, at, model));
+                            continue;
+                        }
                         let template = states.clone();
                         let mut expanded = Vec::new();
                         for (index, (id, combo)) in b.state_combinations().enumerate() {
@@ -2485,16 +2558,14 @@ impl<'a> Plan<'a> {
                 }
             }
             "mob-data.json" => {
-                states(doc, "states", false, false)?;
-                block_rules::patch_mob_data(&self.blocks, doc);
+                states(doc, "states", false, false, RowPatch::MobData)?;
             }
             "worldgen/block_flags.json" => {
-                states(doc, "", false, false)?;
-                block_rules::patch_block_flags(&self.blocks, doc);
+                states(doc, "", false, false, RowPatch::BlockFlags)?;
             }
             "worldgen/blocks/structure-blocks.json" => {
                 for key in ["rotate", "mirror", "full_block"] {
-                    states(doc, key, true, false)?;
+                    states(doc, key, true, false, RowPatch::None)?;
                 }
                 let added: usize = self
                     .blocks
@@ -2666,12 +2737,25 @@ impl<'a> Plan<'a> {
     /// One NBT table: `states` lists, `cached_shapes` arrays and `blocks`
     /// compounds, wherever they are.
     fn nbt(&self, tag: &mut Tag) {
+        self.grow_nbt(tag, true);
+    }
+
+    /// [`Self::nbt`] without growing the `states` lists: [`streamed_nbt`] writes
+    /// their new rows as it encodes the table, so they are never tags.
+    fn nbt_keeping_states(&self, tag: &mut Tag) {
+        self.grow_nbt(tag, false);
+    }
+
+    fn grow_nbt(&self, tag: &mut Tag, states: bool) {
         let Tag::Compound(c) = tag else {
             return;
         };
         for (key, value) in c.iter_mut() {
             match (key.to_string_lossy().as_str(), value) {
                 ("states", Tag::List(list)) if list.len() == self.states => {
+                    if !states {
+                        continue;
+                    }
                     for b in &self.blocks {
                         // One row per template state per combination, the same
                         // order `states` numbers them in (`Rename::id`): a
@@ -2722,7 +2806,7 @@ impl<'a> Plan<'a> {
                         map.insert(b.decl.id.as_str().into(), v);
                     }
                 }
-                (_, inner @ Tag::Compound(_)) => self.nbt(inner),
+                (_, inner @ Tag::Compound(_)) => self.grow_nbt(inner, states),
                 _ => {}
             }
         }
@@ -3373,6 +3457,15 @@ impl Overlay<'_> {
         Ok(())
     }
     fn write(&self, rel: &str, bytes: &[u8]) -> Result<()> {
+        self.write_with(rel, |out| Ok(std::io::Write::write_all(out, bytes)?))
+    }
+
+    /// Writes `rel` as `fill` produces it, so a table too big to hold is never in memory.
+    fn write_with(
+        &self,
+        rel: &str,
+        fill: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> Result<()>,
+    ) -> Result<()> {
         let name = rel;
         let rel = Path::new(rel);
         if let Some(parent) = rel.parent() {
@@ -3382,7 +3475,9 @@ impl Overlay<'_> {
         if fs::symlink_metadata(&path).is_ok() {
             fs::remove_file(&path)?;
         }
-        fs::write(path, bytes)?;
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, fs::File::create(path)?);
+        fill(&mut out)?;
+        std::io::Write::flush(&mut out)?;
         self.written
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3556,10 +3651,15 @@ fn tag_paths(dir: &Path, prefix: &str, out: &mut std::collections::BTreeSet<Stri
     Ok(())
 }
 
-/// Threads rewriting the tables at once. Each holds a whole table as a tree
-/// (gameplay-facts.json's is over a gigabyte with ATM10's mods), so more
-/// would mostly add memory.
+/// Threads rewriting the tables at once. Each holds the base table as a tree
+/// (gameplay-facts.json's 35,723 states are about 150 MB); the rows the mods
+/// add are written as they are built, so a thread's memory does not grow with
+/// the mods' states. A phone has a third of the memory and slower storage:
+/// one at a time.
+#[cfg(not(target_os = "android"))]
 const TABLE_THREADS: usize = 3;
+#[cfg(target_os = "android")]
+const TABLE_THREADS: usize = 1;
 
 /// The base's per-state tables, the largest first, with their directories
 /// made real in the overlay: [`tables`]' threads then only write files.
@@ -3589,13 +3689,27 @@ fn tables(base: &Path, plan: &Plan, overlay: &Overlay<'_>, jobs: &[(&str, u64)])
                 .map_err(|e| format!("{name}: {e}"))?
         } else if JSON_TABLES.contains(&name) {
             let mut doc = read_json(&path)?;
-            plan.json(name, &mut doc)
+            let mut deferred = Vec::new();
+            plan.json_streamed(name, &mut doc, &mut deferred)
                 .map_err(|e| format!("{name}: {e}"))?;
+            if !deferred.is_empty() {
+                // The per-state lists are written row by row, never held.
+                return overlay.write_with(name, |file| {
+                    streamed_json::write(plan, &doc, &deferred, file)
+                        .map_err(|e| format!("{name}: {e}").into())
+                });
+            }
             serde_json::to_vec(&doc)?
         } else {
             let (mut named, _) = nbt::read_named(&fs::read(&path)?, Limits::tables())
                 .map_err(|e| format!("{name}: {e}"))?;
-            plan.nbt(&mut named.tag);
+            // A table whose rows are all compounds is written as it is encoded; any other is a tree.
+            let streamed = streamed_nbt::can_stream(plan, &named.tag);
+            if streamed {
+                plan.nbt_keeping_states(&mut named.tag);
+            } else {
+                plan.nbt(&mut named.tag);
+            }
             if name == "cached-collision.nbt" || name == "worldgen/blocks/cached-collision.nbt" {
                 plan.declared_shapes(&mut named.tag, true)?;
             } else if name == "occlusion.nbt" {
@@ -3606,6 +3720,14 @@ fn tables(base: &Path, plan: &Plan, overlay: &Overlay<'_>, jobs: &[(&str, u64)])
                     .get_mut("occlusion")
                     .ok_or("block properties have no occlusion")?;
                 plan.declared_shapes(occlusion, false)?;
+            }
+            if streamed {
+                return overlay.write_with(name, |file| {
+                    let mut sink = streamed_nbt::Sink::new(file);
+                    streamed_nbt::write_named(plan, named, &mut sink)
+                        .map_err(|e| format!("{name}: {e}"))?;
+                    sink.finish()
+                });
             }
             nbt::write_named(&named, Limits::tables()).map_err(|e| format!("{name}: {e}"))?
         };

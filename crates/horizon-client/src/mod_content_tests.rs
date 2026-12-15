@@ -24,6 +24,8 @@ mod jar_tests;
 mod shapes_tests;
 #[path = "mod_content_structure_modifier_tests.rs"]
 mod structure_modifier_tests;
+#[path = "mod_content_tables_memory_tests.rs"]
+mod tables_memory_tests;
 #[path = "mod_content_tuple_shapes_tests.rs"]
 mod tuple_shapes_tests;
 #[path = "mod_content_worldgen_tests.rs"]
