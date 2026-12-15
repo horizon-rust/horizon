@@ -399,7 +399,10 @@ impl Settings {
                 deserializer.deserialize_map(PresenceMap)
             }
         }
-        let legacy = matches!(serde_json::from_str::<Following>(text), Ok(Following::Missing));
+        let legacy = matches!(
+            serde_json::from_str::<Following>(text),
+            Ok(Following::Missing)
+        );
         if legacy
             && settings
                 .selected
