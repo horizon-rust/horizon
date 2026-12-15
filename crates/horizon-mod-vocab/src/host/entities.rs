@@ -521,6 +521,16 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_is_crouching(&self, entity: EntityRef) -> Option<bool>;
     /// Side: both.
+    /// Whether the entity sits, by its own vanilla test: `Panda.isSitting`
+    /// (`DATA_ID_FLAGS`), `Camel.isCamelSitting` (camel and camel husk),
+    /// `Fox.isSitting` (`DATA_FLAGS_ID`), and `TamableAnimal.isInSittingPose`
+    /// (wolf, cat, parrot, nautilus, zombie nautilus). Mod entities answer by
+    /// their template's test. On a client, answers from the flags the server
+    /// synced. `None` for any other kind (players included) and for a stale
+    /// handle.
+    #[access(WorldOnly)]
+    fn entity_is_sitting(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: both.
     /// Whether the entity sprints (`Entity.isSprinting`): a player, or a
     /// cat or ocelot dashing after its target (their shared sprinting flag);
     /// false for the other kinds.
@@ -632,13 +642,17 @@ pub trait EntitiesBackend {
     /// None for a stale handle.
     #[access(WorldOnly)]
     fn entity_no_gravity(&self, entity: EntityRef) -> Option<bool>;
-    /// Side: server.
-    /// Returns the entity's frozen ticks (`Entity.getTicksFrozen`).
+    /// Side: both.
+    /// Returns the entity's frozen ticks (`Entity.getTicksFrozen`): players and mobs;
+    /// `None` for other kinds or stale handles. On a client, reads the client's current
+    /// value (the local player and tracked mobs, as synced and, for the local player,
+    /// locally ticked between packets), so the answer can lag or differ from the
+    /// server's authoritative count.
     #[access(WorldOnly)]
     fn entity_ticks_frozen(&self, entity: EntityRef) -> Option<i32>;
     /// Side: server.
-    /// Ticks the entity has lived (`Entity.tickCount`): mobs, item entities,
-    /// experience orbs and minecarts. Wraps as vanilla's `int` does.
+    /// Ticks the entity has lived (`Entity.tickCount`): players, mobs, item
+    /// entities, experience orbs and minecarts. Wraps as vanilla's `int` does.
     #[access(WorldOnly)]
     fn entity_tick_count(&self, entity: EntityRef) -> Option<i32>;
     /// Side: server.
@@ -1009,6 +1023,23 @@ pub trait EntitiesBackendMut {
         line: &str,
         level: PermissionLevel,
     ) -> CommandResult;
+    /// Side: server.
+    /// Runs the command `line` (a leading slash allowed) as `EntityRef::run_command`
+    /// does, at the supplied `level`, with its source silenced
+    /// (`CommandSourceStack.withSuppressedOutput`). A player's command still runs
+    /// from their position and rotation with `@s` selecting them and mod-registered
+    /// commands still hear `CommandSource::Player` at `level`, but neither the player
+    /// nor operators receive command feedback or failures. Explicit command effects
+    /// (such as `/say` broadcasts) are not suppressed. Non-player entities already
+    /// use a silent source. Returns whether the command ran; false for a line that
+    /// fails to parse or to run, a stale, removed or unavailable entity, or on a client.
+    #[access(WorldOnly)]
+    fn entity_run_command_silent(
+        &mut self,
+        entity: EntityRef,
+        line: &str,
+        level: PermissionLevel,
+    ) -> bool;
     /// Side: server.
     /// Turns the entity to `yaw` and `pitch` in degrees (`Entity.setYRot`,
     /// `setXRot`): the pitch wraps and is clamped to -90..90. False for kinds
