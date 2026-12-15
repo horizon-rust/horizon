@@ -263,6 +263,7 @@ impl Game<'_> {
                 except,
                 entity: None,
             },
+            None,
         )
     }
     /// `level_play_sound`, leaving out `binding.except` (`Level.playSound(except, ...)`)
