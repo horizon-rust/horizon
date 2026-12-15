@@ -197,9 +197,8 @@ mod tests {
             "shaders/gbuffers_terrain.fsh",
             "#version 120\nvoid main() { gl_FragData[0] = vec4(1.0); }\n",
         )];
-        let pack =
-            Pack::from_zip_bytes("mod-prev-conflict-test", crate::pack::tests::zip(&files))
-                .unwrap();
+        let pack = Pack::from_zip_bytes("mod-prev-conflict-test", crate::pack::tests::zip(&files))
+            .unwrap();
         let mut macros = Macros::standard();
         let (properties, _) = crate::read_properties(&pack, &mut macros);
         let request = |slot: usize, uniforms: Vec<(String, Option<String>)>| ModProgramRequest {
