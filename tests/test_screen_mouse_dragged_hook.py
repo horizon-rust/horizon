@@ -7,7 +7,7 @@ import unittest
 
 from native_hook_sources import native_hook_sources
 
-from test_world_input_capture import method
+from test_world_input_capture import gui_pointer_source, method
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,7 +17,6 @@ class ScreenMouseDraggedHookTests(unittest.TestCase):
     def test_drag_lifecycle_delta_and_cancelled_cursor(self):
         source = (ROOT / "crates/horizon-client/src/game.rs").read_text(encoding="utf-8")
         hooks = native_hook_sources()
-        hooks = hooks.replace("pub(super) fn", "fn").replace("super::glfw_", "glfw_")
         track = method(hooks, "track_drag_button")
         dispatch = method(hooks, "screen_mouse_dragged")
         start = source.index("                        let previous = self.cursor;", source.index("WindowEvent::CursorMoved { position"))
@@ -28,17 +27,19 @@ class ScreenMouseDraggedHookTests(unittest.TestCase):
         fixture = r"""
 use std::{cell::RefCell, collections::HashSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] enum MouseButton { Left, Right }
-mod winit {
-    pub mod keyboard {
-        #[derive(Clone, Copy)]
-        pub struct ModifiersState(pub u32);
-        impl ModifiersState {
-            pub fn empty() -> Self { Self(0) }
-        }
+pub mod keyboard {
+    #[derive(Clone, Copy)]
+    pub struct ModifiersState(pub u32);
+    impl ModifiersState {
+        pub fn empty() -> Self { Self(0) }
     }
 }
 use winit::keyboard::ModifiersState;
 mod native_hooks {
+    use super::{Game, MouseButton};
+    impl Game {
+        pub(super) DISPATCH
+    }
     pub enum ScreenMousePost { Drag { button: i32, delta: [f32; 2] } }
     pub enum ScreenMousePre { NotFired, Canceled, Passed(ScreenMousePost) }
 }
@@ -46,14 +47,13 @@ use native_hooks::{ScreenMousePost, ScreenMousePre};
 fn glfw_button(button: MouseButton) -> i32 { match button { MouseButton::Left => 0, MouseButton::Right => 1 } }
 fn glfw_modifiers(state: ModifiersState) -> u32 { state.0 }
 struct View { mouse: (f32, f32) }
-struct Point { x: f64, y: f64 }
-struct Batch { scale: f32, width: f32 }
+type Point = winit::dpi::PhysicalPosition<f64>;
 enum WindowEvent { Focused(bool) }
 struct Pad { menu: PadMenu }
 struct PadMenu { held: [bool; 2] }
 struct Game { drag_button: Option<MouseButton>, physical_buttons: HashSet<MouseButton>, physical_keys: HashSet<i32>,
     pad: Pad,
-    cursor: (f32, f32), modifiers: ModifiersState, synthetic: bool, open: bool, cancel: bool, handled: usize, posts: usize,
+    cursor: GuiPointer, modifiers: ModifiersState, synthetic: bool, open: bool, cancel: bool, handled: usize, posts: usize,
     calls: RefCell<Vec<(i32, [f32; 2], (f32, f32))>> }
 impl Game {
     fn pad_synthetic_input(&self) -> bool { self.synthetic }
@@ -61,15 +61,14 @@ impl Game {
     fn studio_mouse_dragged(&mut self, _: f32) -> bool { false }
     fn screen_mouse_hooks_input(&self) -> bool { !self.pad_synthetic_input() }
     fn container_mouse_input_pre(&mut self, _: &ScreenMousePost) -> bool { false }
-    fn screen_view_now(&self) -> Option<View> { self.open.then_some(View { mouse: self.cursor }) }
+    fn screen_view_now(&self) -> Option<View> { self.open.then_some(View { mouse: self.cursor.input() }) }
     fn native_screen_mouse_dragged_pre(&self, view: &View, button: i32, delta: [f32; 2], modifiers: u32, canceled: &mut bool) {
         assert_eq!(modifiers, 5);
         self.calls.borrow_mut().push((button, delta, view.mouse)); *canceled = self.cancel;
     }
     TRACK
-    DISPATCH
     fn pointer(&mut self, position: Point) -> Result<(), ()> {
-        let b = Batch { scale: 2.0, width: 640.0 };
+        let b = Self::gui_metrics([1280, 720], GuiScale { requested: 2, unicode: false });
         let mut mouse_post = None;
         CURSOR
         self.posts += usize::from(mouse_post.is_some());
@@ -83,7 +82,7 @@ fn lifecycle_and_cancellation() {
     for cancel in [false, true] {
         let mut game = Game { drag_button: None, physical_buttons: HashSet::from([Left, Right]),
             pad: Pad { menu: PadMenu { held: [false, false] } },
-            physical_keys: HashSet::from([10]), cursor: (10.0, 10.0), modifiers: ModifiersState(5), synthetic: false,
+            physical_keys: HashSet::from([10]), cursor: (10.0, 10.0).into(), modifiers: ModifiersState(5), synthetic: false,
             open: true, cancel, handled: 0, posts: 0, calls: RefCell::new(vec![]) };
         game.track_drag_button(Left, true);
         game.track_drag_button(Right, true);
@@ -93,10 +92,15 @@ fn lifecycle_and_cancellation() {
         game.track_drag_button(Right, true);
         game.pointer(Point { x: 50.0, y: 30.0 }).unwrap();
         game.pointer(Point { x: 54.0, y: 34.0 }).unwrap();
-        assert_eq!(game.cursor, (27.0, 17.0));
+        assert_eq!(game.cursor.position, (27.0, 17.0));
         assert_eq!(game.handled, if cancel { 0 } else { 2 });
         assert_eq!(game.posts, if cancel { 0 } else { 2 });
         assert_eq!(*game.calls.borrow(), [(1, [15.0, 5.0], (25.0, 15.0)), (1, [2.0, 2.0], (27.0, 17.0))]);
+        // Both positions round to the same f32 hook point. The drag still carries its motion.
+        game.calls.borrow_mut().clear();
+        game.pointer(Point { x: 54.0 + 1.0 / 1048576.0, y: 34.0 }).unwrap();
+        assert_eq!(*game.calls.borrow(), [(1, [1.0 / 2097152.0, 0.0], (27.0, 17.0))]);
+        game.pointer(Point { x: 54.0, y: 34.0 }).unwrap();
         game.calls.borrow_mut().clear();
         game.pointer(Point { x: 54.0, y: 34.0 }).unwrap();
         game.synthetic = true;
@@ -121,6 +125,6 @@ fn lifecycle_and_cancellation() {
 """.replace("TRACK", track).replace("DISPATCH", dispatch).replace("CURSOR", cursor).replace("FOCUS", focus)
         with tempfile.TemporaryDirectory() as folder:
             src, exe = Path(folder) / "drag.rs", Path(folder) / "drag.exe"
-            src.write_text(fixture, encoding="utf-8")
+            src.write_text(fixture + gui_pointer_source(), encoding="utf-8")
             subprocess.run(["rustc", "--edition=2024", "--test", str(src), "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
