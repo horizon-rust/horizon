@@ -1053,7 +1053,13 @@ impl Game<'_> {
                 }
             }
         }
-        for vehicle in self.riding.into_iter().chain(
+        let general = self
+            .resident_entities
+            .general
+            .rows
+            .iter()
+            .filter_map(|r| r.mount);
+        for vehicle in self.riding.into_iter().chain(general).chain(
             self.lan
                 .iter()
                 .flat_map(|host| host.hub.guests.iter().filter_map(|guest| guest.vehicle)),

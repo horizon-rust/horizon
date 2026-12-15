@@ -789,11 +789,13 @@ impl Game<'_> {
             let (lo, hi, origin) = self.object_target(id)?;
             let middle = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
             let Some(l) = location else {
-                // A boat's mobs sit over its middle: aim low at its near
-                // side, so the ray meets the boat before them (the server
-                // attacks the entity it is sent).
+                // Non-player passengers sit over the boat's middle. Aim low
+                // at its near side so the ray meets the boat before them.
                 let carries = u32::try_from(id).is_ok_and(|v| {
-                    self.boats.iter().any(|b| b.id == v) && !self.boat_mobs(v).is_empty()
+                    self.boats.iter().any(|b| b.id == v) && {
+                        let (total, players) = self.seat_counts(v);
+                        total > players
+                    }
                 });
                 if carries {
                     let near = |k: usize| eye[k].clamp(lo[k] + 0.01, hi[k] - 0.01);
@@ -910,6 +912,11 @@ impl Game<'_> {
         }
         if let Some(b) = self.tracked_special_box(id) {
             return Some(b);
+        }
+        if !self.resident_entities.general.rows.is_empty()
+            && let Some(target @ crate::game::commands::Target::General(_)) = self.level_entity(id)
+        {
+            return self.selector_target_bounds(target);
         }
         if let Some(knot) = self.knot_at_id(id) {
             let knot = horizon_client::mobs::leash::knot_state(knot);
@@ -1234,7 +1241,7 @@ impl Game<'_> {
         Ok(used.is_some_and(|u| u.1))
     }
 
-    /// `ServerGamePacketListenerImpl.handleInteract`'s ATTACK for guest `conn` (at `gi`) hitting
+    /// `ServerGamePacketListenerImpl.handleAttack` for guest `conn` (at `gi`) hitting
     /// entity `id`: the border and the attack range, the native mods' `attack_entity`, then
     /// `Player.attack` for a player, a mob or another entity, and the deflection of a fireball,
     /// a wind charge or a shulker bullet. True when the blow landed. A fake player's
@@ -1287,18 +1294,14 @@ impl Game<'_> {
             self.level_entity(id)
                 .filter(|t| !matches!(t, crate::game::commands::Target::Knot(_)))
                 .map(|t| {
-                    let primed_tnt = match t {
-                        crate::game::commands::Target::Tnt(id) => Some(id),
-                        _ => None,
-                    };
                     (
                         self.target_type(t),
                         self.target_position(t).unwrap_or_default(),
-                        primed_tnt,
+                        Some(t),
                     )
                 })
         };
-        if let Some((kind, at, primed_tnt)) = aimed {
+        if let Some((kind, at, target)) = aimed {
             if self.as_guest_at(gi, conn, |g| {
                 let mut canceled = false;
                 let dimension = g.dim.id();
@@ -1308,10 +1311,15 @@ impl Game<'_> {
             {
                 return Ok(false);
             }
-            if let Some(tnt) = primed_tnt {
-                // The packet names the TNT. Its refused hit must never be
-                // redirected to a mob intersecting the server's recomputed ray.
-                let _ = self.as_guest_at(gi, conn, |g| g.attack_primed_tnt(tnt));
+            // ServerGamePacketListenerImpl.handleAttack names the entity.
+            // Revalidate after hooks, never pick a different target by ray.
+            use crate::game::commands::Target;
+            if let Some(named @ (Target::Tnt(_) | Target::General(_))) = target {
+                if self.level_entity(id) == Some(named) {
+                    let _ = self.as_guest_at(gi, conn, |g| {
+                        g.attack_nonliving_without_damage(id as u32, &kind);
+                    });
+                }
                 return Ok(false);
             }
         }

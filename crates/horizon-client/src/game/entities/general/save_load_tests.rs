@@ -44,11 +44,18 @@ impl mod_api::Hooks for Declare {
 /// declared while that phase is current. The runtime initializes first: a
 /// scope entered before the platform installs its instrumentation writes a
 /// fallback nobody reads, and the declaration then refuses as frozen.
-fn with_types(test: impl FnOnce(&mut Game<'_>)) {
+pub(in crate::game) fn with_types(test: impl FnOnce(&mut Game<'_>)) {
+    with_types_and(Vec::new(), test);
+}
+
+pub(in crate::game) fn with_types_and(
+    mut mods: Vec<mod_api::ModEntry>,
+    test: impl FnOnce(&mut Game<'_>),
+) {
     mod_platform::__private::initialize().expect("test registration requires the mod API runtime");
     let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::Registration);
-    let mods: mod_api::Mods = vec![mod_api::ModEntry::new("mymod", Box::new(Declare))].into();
-    mod_platform::testing::with_mods(mods, || with_game(test));
+    mods.push(mod_api::ModEntry::new("mymod", Box::new(Declare)));
+    mod_platform::testing::with_mods(mods.into(), || with_game(test));
 }
 
 /// One record's save tag, the format `to_tag` writes.
@@ -85,6 +92,213 @@ fn saved_chunk(game: &mut Game<'_>, key: ChunkKey) -> Vec<Tag> {
         .into_iter()
         .map(|(_, _, tag)| tag)
         .collect()
+}
+
+#[test]
+#[ignore = "daily"]
+fn general_rider_selector_and_mixed_boat_save_keep_boarding_order() {
+    use crate::game::boats::Boat;
+    use horizon_client::{chunk::Chunk, command, mobs::Mob};
+    with_types(|game| {
+        game.options.dedicated = Some(Vec::new());
+        game.build_registries();
+        game.world
+            .chunks
+            .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
+        let at = Vec3::new(1.0, 64.0, 1.0);
+        let boat_id = game.take_entity_id();
+        game.boats.push(Boat::new(boat_id, "oak".into(), at, 0.0));
+        let pig_id = game.take_entity_id();
+        let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+        game.mobs.push(Mob::new(pig_id, kind, at, 0.0));
+        let robot = record_tag("mymod:robot", [1, 2, 3, 4], b"cargo", Vec::new());
+        game.load_listed("mymod:robot", None, None, robot).unwrap();
+        let id = game.resident_entities.general.rows[0].id;
+        let selector = command::selector::parse(
+            &mut command::Reader::new("@e[type=mymod:robot]"),
+            &game.ui.registries,
+            true,
+        )
+        .unwrap();
+        assert_eq!(game.select(&selector), [Target::General(id)]);
+        let boat = game.entity(boat_id).unwrap();
+        let pig = game.entity(pig_id).unwrap();
+        let row = game.entity(id).unwrap();
+        game.set_allow_commands(true);
+        assert!(
+            game.run_command("ride @e[type=mymod:robot,limit=1] mount @e[type=oak_boat,limit=1]")
+        );
+        assert!(game.entity_start_riding(pig, boat, false));
+        assert_eq!(game.entity_passengers(boat).unwrap(), [row, pig]);
+        assert!(!game.boat_has_room(0));
+        game.tickets.update(None);
+        game.begin_ordered_ticks();
+        game.tick_general().unwrap();
+        assert_eq!(game.entity_passengers(boat).unwrap(), [row, pig]);
+        let mut chunks = game.entity_chunks(&HashSet::from([(0, 0)]), true);
+        assert!(game.resident_entities.general.rows.is_empty());
+        let (_, records) = chunks.pop().unwrap();
+        assert_eq!(records.len(), 1);
+        let boat_tag = records.into_iter().next().unwrap();
+        let Some(Tag::List(children)) = boat_tag.get("Passengers") else {
+            panic!("the boat must save its passengers");
+        };
+        assert_eq!(children.len(), 2);
+        assert_eq!(
+            children[0].get(format::PAYLOAD),
+            Some(&Tag::ByteArray(b"cargo".to_vec()))
+        );
+        game.load_listed("minecraft:oak_boat", None, None, boat_tag)
+            .unwrap();
+        let boat = game.entity(game.boats[0].id).unwrap();
+        let passengers = game.entity_passengers(boat).unwrap();
+        assert_eq!(passengers.len(), 2);
+        assert_eq!(game.entity_vehicle(passengers[0]), Some(boat));
+        assert_eq!(
+            game.general_row(passengers[0].id()).unwrap().uuid,
+            [1, 2, 3, 4]
+        );
+        assert_eq!(
+            game.native_entity_target(passengers[1]),
+            Some(Target::Mob(game.mobs[0].id))
+        );
+        assert!(game.run_command("ride @e[type=mymod:robot,limit=1] dismount"));
+        assert!(game.boat_has_room(0));
+        assert_eq!(game.entity_passengers(boat).unwrap(), [passengers[1]]);
+        assert!(!game.entity_start_riding(passengers[0], boat, false));
+        assert!(game.entity_start_riding(passengers[0], boat, true));
+        assert_eq!(
+            game.entity_passengers(boat).unwrap(),
+            [passengers[1], passengers[0]]
+        );
+    });
+}
+#[test]
+#[ignore = "daily"]
+fn general_rider_nested_discard_cannot_override_the_inflight_dismount_veto() {
+    use crate::game::boats::Boat;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct DiscardOnLeave(Arc<AtomicUsize>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for DiscardOnLeave {
+        fn entity_mount(
+            &self,
+            host: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::EntityMountEvent<'_>,
+        ) -> mod_api::Flow {
+            if !event.mounting && self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+                assert!(host.entity(event.vehicle).unwrap().discard(host));
+                return mod_api::Flow::Cancel;
+            }
+            mod_api::Flow::Continue
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hook = mod_api::ModEntry::new("observer", Box::new(DiscardOnLeave(calls.clone())));
+    with_types_and(vec![hook], |game| {
+        game.options.dedicated = Some(Vec::new());
+        let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        game.boats
+            .push(Boat::new(71, "oak".into(), Vec3::ZERO, 0.0));
+        let tag = record_tag("mymod:robot", [1, 2, 3, 4], b"", Vec::new());
+        game.load_listed("mymod:robot", None, None, tag).unwrap();
+        let row = game
+            .entity(game.resident_entities.general.rows[0].id)
+            .unwrap();
+        let boat = game.entity(71).unwrap();
+        assert!(game.entity_start_riding(row, boat, false));
+        assert!(!game.entity_stop_riding(row));
+        game.native_removals_flush();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(game.entity_is_passenger(row), Some(true));
+        game.tickets.update(None);
+        game.begin_ordered_ticks();
+        game.tick_general().unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(game.entity_is_passenger(row), Some(false));
+        assert!(!game.persist.removed_vehicles.contains_key(&71));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn general_rider_discard_rechecks_later_edges_and_keeps_vetoes() {
+    use crate::game::{
+        boats::Boat,
+        minecarts::{CartKind, Minecart},
+    };
+    use horizon_client::mobs::Mob;
+    use std::sync::{Arc, Mutex};
+    struct Reparent(Arc<Mutex<Vec<(u32, String)>>>);
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Reparent {
+        fn entity_mount(
+            &self,
+            host: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::EntityMountEvent<'_>,
+        ) -> mod_api::Flow {
+            if !event.mounting && event.vehicle == 71 {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((event.entity, event.kind.to_string()));
+                if event.entity == 75 {
+                    let later = host.entity(72).unwrap();
+                    let replacement = host.entity(73).unwrap();
+                    assert!(later.start_riding(host, replacement, true));
+                    return mod_api::Flow::Cancel;
+                }
+            }
+            mod_api::Flow::Continue
+        }
+    }
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let hook = mod_api::ModEntry::new("observer", Box::new(Reparent(trace.clone())));
+    with_types_and(vec![hook], |game| {
+        game.options.dedicated = Some(Vec::new());
+        let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        game.boats
+            .push(Boat::new(71, "oak".into(), Vec3::ZERO, 0.0));
+        let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+        game.mobs.push(Mob::new(72, pig, Vec3::ZERO, 0.0));
+        game.carts
+            .push(Minecart::new(73, CartKind::Rideable, Vec3::ZERO));
+        game.next_entity = 74;
+        for n in 1..=2 {
+            let tag = record_tag("mymod:robot", [1, 2, 3, n], b"", Vec::new());
+            game.load_listed("mymod:robot", None, None, tag).unwrap();
+        }
+        let boat = game.entity(71).unwrap();
+        let pig = game.entity(72).unwrap();
+        let cart = game.entity(73).unwrap();
+        let first = game.entity(75).unwrap();
+        let second = game.entity(76).unwrap();
+        assert!(game.entity_start_riding(first, boat, false));
+        assert!(game.entity_start_riding(pig, boat, false));
+        assert!(!game.entity_start_riding(second, boat, true));
+        assert!(game.entity_discard(boat));
+        assert_eq!(game.entity_is_passenger(first), Some(true));
+        assert_eq!(game.entity_vehicle(pig), Some(cart));
+        game.native_removals_flush();
+        assert_eq!(
+            *trace.lock().unwrap(),
+            [(75, "mymod:robot".into()), (72, "minecraft:pig".into())]
+        );
+        assert_eq!(game.entity_vehicle(pig), Some(cart));
+        assert_eq!(game.entity_is_passenger(first), Some(true));
+        game.prune_entity_memory();
+        assert!(game.persist.removed_vehicles.contains_key(&71));
+        assert!(!game.entity_start_riding(second, cart, true));
+        assert!(game.entity_stop_riding(pig));
+        assert!(game.entity_start_riding(second, cart, false));
+        assert!(!game.entity_start_riding(pig, cart, true));
+        assert_eq!(game.entity_passengers(cart).unwrap(), [second]);
+        assert!(game.entity_start_riding(second, pig, true));
+        assert_eq!(game.entity_passengers(pig).unwrap(), [second]);
+        assert!(game.entity_discard(pig));
+        assert_eq!(game.entity_is_passenger(second), Some(false));
+    });
 }
 
 /// A loaded tree publishes its rows through the same join boundary a fresh

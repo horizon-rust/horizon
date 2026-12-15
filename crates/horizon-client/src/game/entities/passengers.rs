@@ -36,6 +36,7 @@ impl Game<'_> {
         if self.riding == Some(id)
             || self.ridden_by_guest(id)
             || self.mob_objects().any(|mob| mob.extra.mount == Some(id))
+            || self.general_riders(id).next().is_some()
         {
             vehicle.retire_attachment_registration();
             self.persist.removed_vehicles.insert(id, vehicle);
@@ -48,6 +49,7 @@ impl Game<'_> {
             && self.riding != Some(id)
             && !self.ridden_by_guest(id)
             && !self.mob_objects().any(|mob| mob.extra.mount == Some(id))
+            && self.general_riders(id).next().is_none()
         {
             self.persist.removed_vehicles.remove(&id);
             self.forget_entity(id);
@@ -906,7 +908,7 @@ impl Game<'_> {
             return Some(glam::DVec3::new(at.x, at.y, at.z));
         }
         if let Some(b) = self.boats.iter().find(|b| b.id == vehicle) {
-            let count = self.boat_players(vehicle).max(1) + self.boat_mobs(vehicle).len();
+            let count = self.boat_passengers(vehicle).max(1);
             let at = b.seat(0, count, false, 0.0, false);
             return Some(glam::DVec3::new(at.x, at.y, at.z));
         }
@@ -2761,6 +2763,8 @@ mod nested_vehicle_discard_tests {
                     later.extra.vehicle_order = 2;
                     let kind = game.res.mob_types().get("minecraft:cow").unwrap().clone();
                     game.mobs.push(Mob::new(74, kind, Vec3::ZERO, 0.0));
+                    // A broken boat/cart spawns an item after the replacement.
+                    game.next_entity = game.next_entity.max(74);
                     match mode {
                         0 => game.kill_target_in_level(super::super::commands::Target::Boat(71)),
                         1 => {
@@ -2950,28 +2954,6 @@ mod nested_vehicle_discard_tests {
                 assert_eq!(game.mob_object(72).unwrap().extra.mount, None);
             })
         });
-    }
-}
-
-impl Game<'_> {
-    pub(super) fn dismount_killed_boat(&mut self, id: u32) {
-        if let Some(y) = self.boats.iter().find(|b| b.id == id).map(|b| b.position.y) {
-            self.dismount_destroyed_vehicle_mobs(id, y);
-        }
-    }
-}
-
-impl Game<'_> {
-    pub(super) fn dismount_killed_cart(&mut self, id: u32) {
-        if let Some(y) = self.carts.iter().find(|c| c.id == id).map(|c| c.position.y) {
-            self.dismount_destroyed_vehicle_mobs(id, y);
-        }
-    }
-}
-
-impl Game<'_> {
-    pub(super) fn dismount_cart_mob_at(&mut self, rider: u32, y: f64) {
-        self.dismount_mob_from_removed_vehicle(rider, y);
     }
 }
 

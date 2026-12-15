@@ -1051,10 +1051,21 @@ fn five_hundred_part_free_trees_walk_each_edge_once_and_allocate_nothing() {
         // The second pass over unchanged rows reuses the index buffers:
         // their capacity does not grow, which is the allocation the walk
         // itself would have to make.
-        let capacity = game.resident_entities.general.riders.first_child.capacity();
+        let capacity = game
+            .resident_entities
+            .general
+            .riders
+            .borrow()
+            .first_child
+            .capacity();
         tick(game);
         assert_eq!(
-            game.resident_entities.general.riders.first_child.capacity(),
+            game.resident_entities
+                .general
+                .riders
+                .borrow()
+                .first_child
+                .capacity(),
             capacity,
             "a stable pass allocates nothing"
         );

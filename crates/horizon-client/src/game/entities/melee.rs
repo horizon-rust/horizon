@@ -188,7 +188,7 @@ impl Game<'_> {
             if !self.held_range_allows(distance) {
                 return false;
             }
-            self.attack_primed_tnt(id as u32);
+            self.attack_nonliving_without_damage(id as u32, "minecraft:tnt");
             self.swing_arm();
             return true;
         }

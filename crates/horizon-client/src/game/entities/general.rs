@@ -628,9 +628,11 @@ pub struct GeneralRow {
     pub payload_version: u16,
     /// The record's payload bytes, held as loaded and written back unchanged.
     pub payload_bytes: Vec<u8>,
-    /// The row whose vehicle this one rides (`None` for a root): a rider
-    /// saves inside its root's record, never as its own.
+    /// The vehicle's network id, including vehicles outside the general store.
     pub mount: Option<u32>,
+    /// `Entity.addPassenger` order among all riders of this vehicle.
+    pub vehicle_order: i64,
+    pub boarding_cooldown: i32,
     /// The entity-owned attachment registration lifetime (arismoko/horizon#796: the sole
     /// Part-data store; there is no parallel entity data map).
     pub attachment_lifetime: horizon_mod_runtime::attachments::AttachmentLifetime,
@@ -652,12 +654,10 @@ pub type GeneralRows = JoinList<GeneralRow, true>;
 pub struct GeneralStore {
     /// The level's general rows, in join order.
     pub rows: GeneralRows,
-    /// The rows' rider adjacency, reused across the level's entity passes
-    /// (`tick.rs` refreshes it).
-    pub riders: RiderIndex,
-    /// How many times a live row's mount was rewritten (`entity_stop_riding`,
-    /// or its vehicle's removal sweep): each change retires the rider adjacency, which the
-    /// rows' own write stamp does not see.
+    /// Shared by the tick walk, passenger queries and persistence.
+    pub riders: std::cell::RefCell<RiderIndex>,
+    /// Topology changes during the tick walk. Ordinary row bookkeeping also
+    /// changes the list stamp, but must not rebuild the index per passenger.
     pub mount_writes: u64,
     /// The level's tick walk is running: it reads rows by place, so a
     /// removal sweep from inside one of its callbacks leaves discarded rows
@@ -675,29 +675,20 @@ pub struct GeneralStore {
 /// Root-to-rider adjacency of the general rows, as a first-child and
 /// next-sibling index over the rows' places: rebuilt in place, and only
 /// when the rows' storage changed or a mount was rewritten, so a stable
-/// world's pass allocates nothing and visits each edge once. The sibling
-/// chains keep the storage's own order, which is the join order — a
-/// vehicle's riders ride in the order their tree loaded, as
-/// `addPassenger`'s list does.
+/// world's pass allocates nothing and visits each edge once. Sibling chains
+/// keep `Entity.addPassenger` order, even after reboarding.
 #[derive(Default)]
 pub struct RiderIndex {
     stamp: Option<horizon_client::join_seq::ListStamp>,
     length: usize,
     mounts: u64,
-    /// Each row's first rider's place; `None` carries none.
-    pub(super) first_child: Vec<Option<usize>>,
-    /// Each rider's next sibling's place on the same vehicle.
-    pub(super) next_sibling: Vec<Option<usize>>,
-    /// Each vehicle's latest rider of the ongoing rebuild.
-    last_child: Vec<Option<usize>>,
-    /// Each row's place by id, for the rebuild's edge pass.
-    places: FxHashMap<u32, usize>,
+    /// The parent need not itself have a row (boat, cart or mob).
+    pub(super) first_child: FxHashMap<u32, usize>,
+    next_sibling: Vec<Option<usize>>,
 }
 
 impl RiderIndex {
-    /// Re-derive the adjacency unless nothing changed since the last pass:
-    /// one pass over the rows, each edge written once, no allocation while
-    /// the row count and the mounts hold still.
+    /// `Entity.getPassengers`: re-derive the adjacency in place.
     pub fn refresh(&mut self, rows: &GeneralRows, mounts: u64) {
         let stamp = rows.stamp();
         if self.stamp == Some(stamp) && self.length == rows.len() && self.mounts == mounts {
@@ -706,38 +697,87 @@ impl RiderIndex {
         self.stamp = Some(stamp);
         self.length = rows.len();
         self.mounts = mounts;
-        // The buffers are reused — clear first and resize back, keeping the
-        // capacity: a plain resize keeps the surviving slots' old links too,
-        // so a row list that shrank leaves links to places that no longer
-        // exist, and the next pass would walk off the end.
         self.first_child.clear();
-        self.first_child.resize(rows.len(), None);
         self.next_sibling.clear();
         self.next_sibling.resize(rows.len(), None);
-        self.last_child.clear();
-        self.last_child.resize(rows.len(), None);
-        self.places.clear();
-        for (place, row) in rows.iter().enumerate() {
-            self.places.insert(row.id, place);
-        }
-        for (place, row) in rows.iter().enumerate() {
-            let Some(vehicle) = row.mount else {
+        // Loaded siblings are already in passenger order: prepend backwards.
+        // A live reboarding can instead put an earlier join behind a later one.
+        for place in (0..rows.len()).rev() {
+            let Some(vehicle) = rows[place].mount else {
                 continue;
             };
-            let Some(&vehicle_place) = self.places.get(&vehicle) else {
+            let Some(mut before) = self.first_child.insert(vehicle, place) else {
                 continue;
             };
-            match self.last_child[vehicle_place] {
-                // The chain's tail takes the new rider; the head opens it.
-                Some(tail) => self.next_sibling[tail] = Some(place),
-                None => self.first_child[vehicle_place] = Some(place),
+            let order = rows[place].vehicle_order;
+            if rows[before].vehicle_order >= order {
+                self.next_sibling[place] = Some(before);
+                continue;
             }
-            self.last_child[vehicle_place] = Some(place);
+            self.first_child.insert(vehicle, before);
+            while let Some(next) = self.next_sibling[before]
+                && rows[next].vehicle_order < order
+            {
+                before = next;
+            }
+            self.next_sibling[place] = self.next_sibling[before].replace(place);
         }
     }
 }
 
+impl GeneralStore {
+    fn index(&self) -> std::cell::Ref<'_, RiderIndex> {
+        let index = self.riders.borrow();
+        // The walk forbids removal/reordering; it can append or relink.
+        if (self.walking || index.stamp == Some(self.rows.stamp()))
+            && index.length == self.rows.len()
+            && index.mounts == self.mount_writes
+        {
+            return index;
+        }
+        drop(index);
+        self.riders
+            .borrow_mut()
+            .refresh(&self.rows, self.mount_writes);
+        self.riders.borrow()
+    }
+}
+
 impl Game<'_> {
+    pub(in crate::game) fn general_row(&self, id: u32) -> Option<&GeneralRow> {
+        self.find_listed(
+            &self.resident_entities.general.rows,
+            horizon_client::join_seq::residency::Kind::General,
+            id,
+            |row| row.id,
+        )
+    }
+
+    /// `Entity.getPassengers`: the general rows in this vehicle's chain.
+    pub(in crate::game) fn general_riders(
+        &self,
+        vehicle: u32,
+    ) -> impl Iterator<Item = &GeneralRow> {
+        let store = &self.resident_entities.general;
+        let index = store.index();
+        let mut next = index.first_child.get(&vehicle).copied();
+        std::iter::from_fn(move || {
+            let place = next?;
+            next = index.next_sibling[place];
+            Some(&store.rows[place])
+        })
+        .filter(|row| !self.persist.removals.contains(&Target::General(row.id)))
+    }
+
+    /// `Entity.saveWithoutId`: a general passenger of a vanilla vehicle
+    /// needs its own attachments too; the root save walk never visits it.
+    pub(in crate::game) fn general_passenger_tag(&self, id: u32) -> Option<Tag> {
+        let mut tag = self.general_row_record(id, &mut HashSet::new())?.to_tag();
+        crate::game::persist::write_attachments(&mut tag, id, &self.entity_attachments);
+        self.write_general_rider_attachments(&mut tag, id);
+        Some(tag)
+    }
+
     /// One general row as a record: its own state, and its riders' records
     /// collected from their mount links — a rider is a row like its root and
     /// saves inside the root's record, never on its own. `visited` keeps a
@@ -747,8 +787,7 @@ impl Game<'_> {
         id: u32,
         visited: &mut HashSet<u32>,
     ) -> Option<GeneralEntityRecord> {
-        let rows = &self.resident_entities.general.rows;
-        let row = rows.iter().find(|row| row.id == id)?;
+        let row = self.general_row(id)?;
         let no_save =
             general_type_catalog().save_policy(row.type_slot) == mod_api::GeneralSavePolicy::NoSave;
         if no_save || self.persist.unsaved.contains(&row.id) || !visited.insert(row.id) {
@@ -767,7 +806,7 @@ impl Game<'_> {
             passengers: Vec::new(),
             base: row.base,
         };
-        for rider in rows.iter().filter(|row| row.mount == Some(id)) {
+        for rider in self.general_riders(id) {
             if let Some(rider_record) = self.general_row_record(rider.id, visited) {
                 record.passengers.push(rider_record);
             }
@@ -779,7 +818,6 @@ impl Game<'_> {
     /// saved tree (`save_lists!` writes the root's): a rider's identity
     /// travels with its record, matched by UUID inside `Passengers`.
     fn write_general_rider_attachments(&self, tag: &mut Tag, root: u32) {
-        let rows = &self.resident_entities.general.rows;
         let Some(Tag::List(riders)) = tag.get_mut(format::PASSENGERS) else {
             return;
         };
@@ -791,10 +829,7 @@ impl Game<'_> {
                 continue;
             }
             let uuid = [words[0], words[1], words[2], words[3]];
-            let Some(row) = rows
-                .iter()
-                .find(|row| row.uuid == uuid && row.mount == Some(root))
-            else {
+            let Some(row) = self.general_riders(root).find(|row| row.uuid == uuid) else {
                 continue;
             };
             crate::game::persist::write_attachments(rider, row.id, &self.entity_attachments);
@@ -1058,6 +1093,8 @@ impl Game<'_> {
             payload_version: catalog.payload_version(slot),
             payload_bytes: Vec::new(),
             mount: None,
+            vehicle_order: 0,
+            boarding_cooldown: 0,
             attachment_lifetime: Default::default(),
             base: Default::default(),
         });
@@ -1101,6 +1138,8 @@ impl Game<'_> {
             payload_version: record.envelope.payload_version,
             payload_bytes: record.envelope.payload_bytes,
             mount,
+            vehicle_order: i64::from(id),
+            boarding_cooldown: 0,
             attachment_lifetime: Default::default(),
             base: record.base,
         };
@@ -1191,8 +1230,7 @@ impl Entity for GeneralRow {
         )
     }
     fn selector_target(&self) -> Option<Target> {
-        // Stage 2 rows never join a world; a selector cannot name one yet.
-        None
+        Some(Target::General(self.id))
     }
     fn native_type(&self) -> Cow<'static, str> {
         Cow::Owned(general_type_catalog().key(self.type_slot).to_owned())
@@ -1252,7 +1290,7 @@ mod category_tests;
 
 #[cfg(test)]
 #[path = "general/save_load_tests.rs"]
-mod save_load_tests;
+pub(in crate::game) mod save_load_tests;
 
 #[cfg(test)]
 #[path = "general/tick_tests.rs"]
@@ -1538,6 +1576,8 @@ mod tests {
             payload_version: 1,
             payload_bytes: Vec::new(),
             mount: None,
+            vehicle_order: 0,
+            boarding_cooldown: 0,
             attachment_lifetime: Default::default(),
             base: Default::default(),
         });
