@@ -36,6 +36,16 @@ fn absolute(from: PosRot, p: &play::TeleportEntity) -> PosRot {
 }
 
 impl Remote {
+    /// `ClientLevel.addEntity` replaces the entity, not just its position.
+    /// No step or travel delta belongs to a later occupant of this ID.
+    pub(in crate::game) fn forget_interpolation(&mut self, id: i32) {
+        self.stepped.remove(&id);
+        self.lerps.remove(&id);
+        if self.vehicle_step.is_some_and(|(vehicle, _)| vehicle == id) {
+            self.vehicle_step = None;
+        }
+    }
+
     /// `Entity.getClientPositionAndRotation`: use the active handler's target.
     fn vehicle_heading(&self, id: i32, at: PosRot) -> PosRot {
         if let Some(h) = self.stepped.get(&id) {
@@ -55,25 +65,17 @@ impl Remote {
 
 impl Game<'_> {
     /// `ServerboundMoveVehiclePacket.fromEntity`: the destination until the last step.
-    pub(in crate::game) fn vehicle_move(
-        &self,
-        id: u32,
-        at: Vec3,
-        yaw: f32,
-        pitch: f32,
-        on_ground: bool,
-    ) -> S {
-        let at = pose(at, yaw, pitch);
-        let to = self
-            .remote
-            .as_ref()
-            .map_or(at, |r| r.vehicle_heading(id as i32, at));
-        S::MoveVehicle(play::MoveVehicleRequest {
-            position: to.position,
-            yaw: to.yaw,
-            pitch: to.pitch,
-            on_ground,
-        })
+    pub(in crate::game) fn vehicle_move(&self, id: u32, mut packet: S) -> S {
+        if let (Some(r), S::MoveVehicle(p)) = (&self.remote, &mut packet) {
+            let at = PosRot {
+                position: p.position,
+                yaw: p.yaw,
+                pitch: p.pitch,
+            };
+            let to = r.vehicle_heading(id as i32, at);
+            (p.position, p.yaw, p.pitch) = (to.position, to.yaw, to.pitch);
+        }
+        packet
     }
 
     /// `ClientPacketListener.handleMoveVehicle`: only a correction away from
@@ -84,7 +86,7 @@ impl Game<'_> {
             .remote
             .as_ref()
             .map_or(at, |r| point(r.vehicle_heading(id, pose(at, 0.0, 0.0))));
-        if to.distance(current) <= f64::from(1.0e-5_f32) {
+        if !crate::game::remote_vehicles::snap_needed(current, to) {
             return false;
         }
         if let Some(r) = self.remote.as_mut() {
@@ -97,26 +99,22 @@ impl Game<'_> {
         true
     }
 
-    /// `ClientPacketListener.handleTeleportEntity` and `setValuesFromPositionPacket`.
-    /// A teleport, unlike a tracking update, applies to the driver too. Only
-    /// the non-interpolated path seats the rider and sends an immediate reply.
-    pub(super) fn teleport_driven_vehicle(&mut self, p: &play::TeleportEntity) -> bool {
+    /// `ClientPacketListener.setValuesFromPositionPacket`: true for a snap,
+    /// when the caller must immediately seat the rider and answer. A snap
+    /// does not cancel an in-flight interpolation; the reply keeps its target.
+    pub(in crate::game) fn teleport_driven_vehicle(
+        &mut self,
+        p: &play::TeleportEntity,
+        boat: Option<usize>,
+    ) -> bool {
         use play::relative::{X, Y, Z};
         let id = p.id as u32;
-        if self.riding != Some(id) {
-            return false;
-        }
-        let boat = self
-            .controls_boat(id)
-            .then(|| self.boats.iter().position(|b| b.id == id))
-            .flatten();
         let at = if let Some(i) = boat {
             let b = &self.boats[i];
             pose(b.position, b.yaw, b.pitch)
-        } else if let Some(m) = self.driven_mount() {
-            pose(m.position, m.yaw, m.head_pitch)
         } else {
-            return false;
+            let m = self.mob_index.get(&self.mobs, id).unwrap();
+            pose(m.position, m.yaw, m.head_pitch)
         };
         let r = self.remote.as_mut().unwrap();
         let from = r.vehicle_heading(p.id, at);
@@ -188,23 +186,7 @@ impl Game<'_> {
                 (m.head_pitch, m.previous_head_pitch) = (to.pitch, old.pitch);
             }
         }
-        if !interpolate {
-            // setPos does not cancel an in-flight interpolation. fromEntity
-            // still reports its target, even on this immediate response.
-            if let Some(i) = boat {
-                let seat = self.player_boat_seat(i);
-                if let Some(pl) = self.player.as_mut() {
-                    pl.position = seat;
-                }
-            } else {
-                self.position_rider();
-            }
-            if let Some(pl) = &self.player {
-                self.previous_position = pl.position;
-            }
-            self.send(self.vehicle_move(id, point(to), to.yaw, to.pitch, p.on_ground));
-        }
-        true
+        !interpolate
     }
 
     /// `AbstractInterpolationHandler.adjustInterpolationTargetFromDeltas`:

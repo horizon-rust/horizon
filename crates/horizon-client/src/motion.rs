@@ -2327,14 +2327,9 @@ impl MotionWorld<'_, '_, '_> {
         }
         Ok(())
     }
-    /// `Entity.rideTick`: clear motion, run the local passenger's own travel
-    /// and block contacts, then let the vehicle seat it. The next walking
-    /// tick uses the resulting velocity, collision flags and sneak input.
-    pub fn passenger_movement_tick(
-        &mut self,
-        keys: crate::sprint::Keys,
-        vehicle_jumpable: bool,
-    ) -> Result<()> {
+    /// `Entity.rideTick`: clear motion and run the passenger's base tick
+    /// before the local player's flight toggle and travel.
+    pub fn begin_passenger_tick(&mut self, keys: crate::sprint::Keys) -> Result<()> {
         self.player.is_passenger = true;
         self.player.velocity = Vec3::ZERO;
         self.player.old_position = self.player.position;
@@ -2343,9 +2338,12 @@ impl MotionWorld<'_, '_, '_> {
         self.player.in_powder_snow = false;
         self.player.shift_key_down = keys.shift;
         self.player.local_crouching = false;
-        self.passenger_pose_tick()?;
-        self.player
-            .creative_flight_toggle(keys.jump, vehicle_jumpable);
+        self.passenger_pose_tick()
+    }
+
+    /// `LivingEntity.aiStep`: travel before seating. The first walking tick
+    /// inherits the resulting velocity, collision flags and sneak input.
+    pub fn passenger_movement_tick(&mut self, keys: crate::sprint::Keys) -> Result<()> {
         if self.player.flying {
             let up = i32::from(keys.jump) - i32::from(keys.shift);
             self.player.velocity.y += f64::from(up as f32 * self.player.flying_speed * 3.0);
@@ -2366,6 +2364,12 @@ impl MotionWorld<'_, '_, '_> {
             &mut MoveGate::new(),
             Vec3::new(f64::from(x), 0.0, f64::from(z)),
         )?;
+        self.passenger_block_effects_tick()
+    }
+
+    /// `LivingEntity.aiStep`: apply block contacts along the passenger's
+    /// move, including powder snow, before the vehicle replaces its position.
+    pub fn passenger_block_effects_tick(&mut self) -> Result<()> {
         if self.player.block_effects {
             self.apply_effects_from_blocks()?;
         }

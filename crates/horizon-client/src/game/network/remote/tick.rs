@@ -261,7 +261,15 @@ impl Game<'_> {
         let was_flying = self.player.as_ref().is_some_and(|p| p.flying);
         self.sync_player_body();
         // Entity.rideTick runs the player's travel before seating it.
+        let had_vehicle = self.riding.is_some();
         let riding = self.screen != Screen::Dead && self.remote_ride(keys, sprint_window)?;
+        // An unavailable seat makes remote_ride detach and walk this tick.
+        // We skipped collecting walking obstacles while still mounted.
+        let entity_collisions = if had_vehicle && self.riding.is_none() {
+            self.player_entity_collisions()
+        } else {
+            entity_collisions
+        };
         // The server sends no passenger's position: they sit where their
         // vehicles are now.
         self.position_riders();

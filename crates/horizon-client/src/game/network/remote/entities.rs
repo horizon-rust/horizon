@@ -78,9 +78,7 @@ impl Game<'_> {
             self.mobs.push(mob);
         }
         if let Some(r) = self.remote.as_mut() {
-            // A new entity has a new interpolation handler (a mob's or an
-            // armor stand's), even under an id the server used before.
-            r.stepped.remove(&id);
+            r.forget_interpolation(id);
             if kind == "minecraft:item" {
                 r.pending_items.insert(id, (position, Vec3::ZERO));
             }

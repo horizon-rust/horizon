@@ -284,6 +284,39 @@ fn driven_mount_tracks_relative_targets_through_corrections() {
 
 #[test]
 #[ignore = "daily"]
+fn a_reused_mount_id_does_not_inherit_the_previous_riders_travel() {
+    with_driven_horse(|game, _| {
+        game.handle_packet(C::TeleportEntity(play::TeleportEntity {
+            id: 7,
+            position: [3.5, 64.0, 0.5],
+            delta: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            relatives: 0,
+            on_ground: false,
+        }))
+        .unwrap();
+        // AddEntity can replace the old vehicle without a separate removal.
+        game.riding = None;
+        game.spawn_entity(7, 42, "minecraft:horse", [9.5, 64.0, 0.5], [0.0; 3]);
+        game.handle_packet(C::EntityPositionSync(play::EntityPositionSync {
+            id: 7,
+            path: play::PositionPath::Linear([12.5, 64.0, 0.5]),
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+        }))
+        .unwrap();
+        for x in [10.5, 11.5, 12.5] {
+            game.tick_remote().unwrap();
+            let at = game.mobs[0].position.x;
+            assert!((at - x).abs() < 1.0e-6, "replacement at {at}, expected {x}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn driven_boat_eases_while_reporting_the_destination() {
     with_driven_horse(|game, reader| {
         game.mobs.clear();

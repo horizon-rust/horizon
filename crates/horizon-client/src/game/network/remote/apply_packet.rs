@@ -548,7 +548,7 @@ impl Game<'_> {
                 }
                 self.remote_position_sync_and_file(p.id, path, p.yaw, p.pitch, p.on_ground);
             }
-            C::TeleportEntity(p) if self.teleport_driven_vehicle(&p) => {
+            C::TeleportEntity(p) if self.remote_teleport_vehicle(&p) => {
                 self.entity_section_moved_id(p.id as u32);
             }
             C::TeleportEntity(p) => {

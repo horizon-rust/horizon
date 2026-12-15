@@ -56,6 +56,33 @@ fn vehicle_tick_groups_boat_pushes_and_preserves_the_drivers_codec() {
 
 #[test]
 #[ignore = "daily"]
+fn vehicle_tick_missing_seat_still_collides_with_a_boat() {
+    use super::*;
+    use crate::game::{boats::Boat, native_entity_refs::tests::with_client_game};
+
+    with_client_game(|game| {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "MissingSeat").unwrap();
+        game.remote.as_mut().unwrap().level_load.finish();
+        game.screen = Screen::Playing;
+        game.streaming
+            .insert_remote(&mut game.world, Chunk::empty(0, 0));
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+        game.boats
+            .push(Boat::new(9, "oak".into(), Vec3::new(0.5, 64.0, 1.625), 0.0));
+        let me = game.remote.as_ref().unwrap().entity_id;
+        game.remote_set_passengers(42, &[me]);
+        game.tick_local_player(Vec::new(), Vec3::new(0.0, 0.0, 0.6), 7, None)
+            .unwrap();
+        let player = game.player.as_ref().unwrap();
+        assert_eq!(game.riding, None);
+        assert!(player.collision.horizontal);
+        assert!((player.position.z - 0.6375).abs() < 1.0e-6);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn vehicle_tick_travels_before_seating_and_crouches_after_dismount() {
     use super::*;
     use crate::game::{boats::Boat, native_entity_refs::tests::with_client_game};
