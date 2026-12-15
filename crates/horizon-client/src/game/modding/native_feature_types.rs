@@ -180,6 +180,12 @@ impl FeatureContext for Placing<'_> {
         let name = self.world.biome(pos)?;
         self.biome_keys.as_deref()?.key(name)
     }
+    fn noise_biome_is(&mut self, quart: [i32; 3], id: &str) -> Option<bool> {
+        self.world.noise_biome_is(quart, id)
+    }
+    fn sea_level(&mut self) -> Option<i32> {
+        self.world.sea_level()
+    }
     fn ensure_can_write(&mut self, pos: [i32; 3]) -> bool {
         self.world.ensure_can_write(pos)
     }
