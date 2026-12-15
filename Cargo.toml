@@ -130,6 +130,14 @@ libmimalloc-sys = { path = "third_party/libmimalloc-sys" }
 [profile.dev]
 debug = "line-tables-only"
 
+# Test builds compile every unit with this profile (dependencies included),
+# and CI rebuilds workspace test binaries on every run, so debuginfo costs
+# codegen and link time there on every job. Panic locations in test failure
+# output are not debuginfo and stay intact; backtraces still name every
+# frame, just without file:line. Dev builds keep line tables above.
+[profile.test]
+debug = 0
+
 # The 512 MiB jar-boundary test still hashes every byte; run the hash kernel optimized.
 # Likewise, the API generator repeatedly parses the game's sources with syn.
 # These dependencies stay cached in CI, unlike workspace test binaries.
