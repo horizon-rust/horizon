@@ -1296,11 +1296,8 @@ impl Bodies {
         self.all
             .extend(packets.iter().map(|p| super::Body::shared(p.encode())));
         if packets.iter().any(names_mod_particle) {
-            self.vanilla.extend(
-                packets
-                    .iter()
-                    .map(|p| super::Body::shared(vanilla_body(p))),
-            );
+            self.vanilla
+                .extend(packets.iter().map(|p| super::Body::shared(vanilla_body(p))));
         }
     }
 
