@@ -12,6 +12,7 @@ fn data(tables: Vec<(&str, Value)>) -> LootData {
         support_answers: Default::default(),
         primary_answers: Default::default(),
         tags: HashMap::new(),
+        damage_types: Default::default(),
         smelting: vec![],
     }
 }
