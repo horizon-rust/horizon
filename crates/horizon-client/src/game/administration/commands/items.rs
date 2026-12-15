@@ -227,9 +227,22 @@ impl Game<'_> {
                 }
             }
             // A stand and the dragon hold the shared `Equipment`: every slot.
+            // Vanilla range order (SlotRanges): weapon.mainhand/offhand,
+            // then armor.* as HEAD, CHEST, LEGS, FEET, BODY — the head is
+            // unrestricted, so a wildcard replace reaches it first.
             Owner::Entity(target @ (Target::Stand(id) | Target::Dragon(id))) => {
-                for (i, key) in horizon_items::equipment::SLOT_NAMES.iter().enumerate() {
-                    let aliases: &[&str] = match *key {
+                for i in [
+                    horizon_items::equipment::MAINHAND,
+                    horizon_items::equipment::OFFHAND,
+                    horizon_items::equipment::HEAD,
+                    horizon_items::equipment::CHEST,
+                    horizon_items::equipment::LEGS,
+                    horizon_items::equipment::FEET,
+                    horizon_items::equipment::BODY,
+                    horizon_items::equipment::SADDLE,
+                ] {
+                    let key = horizon_items::equipment::SLOT_NAMES[i];
+                    let aliases: &[&str] = match key {
                         "mainhand" => &["weapon", "weapon.mainhand"],
                         "offhand" => &["weapon.offhand"],
                         "feet" => &["armor.feet"],
@@ -1393,6 +1406,24 @@ impl Game<'_> {
     /// one being vanilla's default of 1), else the item's.
     pub(in crate::game) fn stack_max_size(&self, s: &ItemStack) -> u32 {
         s.max_stack_size(self.items())
+    }
+    /// `ItemStack.getMaxStackSize` for an item and the components on it,
+    /// without a stack to read them from (`ItemInput.createItemStack(1)`,
+    /// the prototype `/give` limits and splits by).
+    pub(in crate::game) fn stack_max_size_of(
+        &self,
+        item: &str,
+        data: Option<&horizon_client::item_data::StackData>,
+    ) -> u32 {
+        // The prototype stack the limit and the split read their size from.
+        let prototype = ItemStack {
+            stack_id: horizon_core::provenance::StackId::NONE,
+            item: item.into(),
+            count: 1,
+            damage: 0,
+            extra: data.cloned().map(std::sync::Arc::new),
+        };
+        self.stack_max_size(&prototype)
     }
     /// `ResourceOrIdArgument.getLootModifier`: an inline modifier (SNBT) or
     /// a registered one.

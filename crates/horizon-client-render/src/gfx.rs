@@ -1750,6 +1750,10 @@ struct SkyDeferral {
     skybox: bool,
     end_sky: bool,
     custom_sky_drawing: bool,
+    /// A mod's `celestial_sky` draw is installed and this is an Overworld-style sky, the only
+    /// sky it draws in. Its triangles go in the main sky pass's order (over the disc and
+    /// sunrise, under the sun, moon and stars), which only the undeferred route draws.
+    mod_celestial: bool,
     /// `!pack_post` already gates `pack_draws_sky`, `pack_draws_celestial`, and
     /// non-default `pack_sky_visibility`; loosening this check must also gate
     /// all three so the sky and celestial bodies are never drawn twice or when
@@ -1773,6 +1777,7 @@ fn should_defer_sky(s: SkyDeferral) -> bool {
         && s.sky_visible
         && (s.skybox || s.end_sky)
         && !s.custom_sky_drawing
+        && !s.mod_celestial
         && !s.pack_post
         && !s.external_pack
         && !s.executor_active
@@ -2145,7 +2150,7 @@ pub struct Renderer {
     /// skipped until it does.
     depth: Option<wgpu::TextureView>,
     sections: resident::Resident<SectionGpu>,
-    lods: FxHashMap<crate::lod::TileKey, lod::Tile>,
+    lods: lod::Tiles,
     /// Far tiles' occlusion culling slots (`lod::Tile::cull_slot`): those
     /// free, and the next never used.
     lod_cull_free: Vec<u32>,
@@ -2229,7 +2234,7 @@ pub struct Renderer {
     /// change. Empty-section tombstones remain until that section unloads so
     /// the static cache can remove deleted models without a global flush.
     block_entity_membership_revisions: FxHashMap<SectionKey, u64>,
-    /// Each section's block-entity marks (`visible_block_entities_in_frustum`) put together,
+    /// Each section's block-entity marks (`block_entity_sections`) put together,
     /// by the section's membership revision and the marks table they were worked out for.
     /// A frame asks this of every section within 256 blocks, and the lists hardly change.
     block_entity_marks: std::cell::RefCell<BlockEntityMarks>,
@@ -3086,6 +3091,10 @@ impl Renderer {
         if device_lost.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("the graphics device was lost".into());
         }
+        // The shared atlas is laid out for this device's texture limit from
+        // now on, noted before the adapter wait below wakes a load beside
+        // this renderer, so that load reads it.
+        crate::hud::note_atlas_limit(device.limits().max_texture_dimension_2d);
         // The next resource load plans its block textures for this adapter's arrays.
         note_adapter_sprite_arrays(&adapter.limits());
         // Computed once: the sprite arrays, the shaders' constants and the
@@ -3987,14 +3996,10 @@ impl Renderer {
             &lightmap_sampler,
             &emission_stats.view,
         );
-        let terrain_model_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Native cutout model (unmipped)"),
-            lod_max_clamp: 0.0,
-            ..fluid::SAMPLER
-        });
+        let terrain_model_sampler = device.create_sampler(&terrain_model::MOVING_BLOCK_SAMPLER);
         let terrain_model_group = terrain_group(
             &device,
-            "Native cutout model resources",
+            "Native terrain model resources",
             &bindings,
             &globals,
             &sprite_views,
@@ -5563,7 +5568,7 @@ impl Renderer {
             outline,
             depth: Some(depth),
             sections: resident::Resident::default(),
-            lods: FxHashMap::default(),
+            lods: lod::Tiles::default(),
             lod_cull_free: Vec::new(),
             lod_cull_next: 0,
             lod_cutout: Default::default(),
@@ -5905,6 +5910,13 @@ impl Renderer {
     /// After a frame given up whose uploads never reached the GPU (#13624): what frames upload
     /// only when it changes is uploaded again.
     fn upload_again(&mut self) {
+        // The kept terrain shadow was saved by commands that never ran.
+        if let Some(native) = &mut self.external {
+            native.forget_kept_shadow();
+        }
+        if let Some((_, Some(pack))) = &mut self.pack_post {
+            external::ExternalPipeline::forget_kept_shadow(pack);
+        }
         self.lightmap_uploaded = false;
         self.lightmap_key = None;
         self.lightmap_from_cpu = false;
@@ -6968,6 +6980,32 @@ impl Renderer {
         frustum: Option<JoinedFrusta>,
         marks: Option<&'a Arc<[u8]>>,
     ) -> impl Iterator<Item = (&'a ([i32; 3], u32), bool)> + 'a {
+        self.block_entity_sections(fade_seconds, camera, frustum, marks, false)
+            .flat_map(camera_section_blocks)
+    }
+
+    /// The GPU cache warms nearby sections even behind the camera. Long-range
+    /// renderers can draw beyond that radius without warming their sections.
+    pub fn block_entities_for_gpu_cache<'a>(
+        &'a self,
+        fade_seconds: f32,
+        camera: DVec3,
+        frustum: Option<JoinedFrusta>,
+        marks: &'a Arc<[u8]>,
+        live: impl Fn([i32; 3], u32) -> bool,
+    ) -> (Vec<&'a BlockEntityBlock>, Vec<&'a BlockEntityBlock>) {
+        let sections = self.block_entity_sections(fade_seconds, camera, frustum, Some(marks), true);
+        collect_block_entities(sections, camera, frustum.as_ref(), marks, live)
+    }
+
+    fn block_entity_sections<'a>(
+        &'a self,
+        fade_seconds: f32,
+        camera: DVec3,
+        frustum: Option<JoinedFrusta>,
+        marks: Option<&'a Arc<[u8]>>,
+        warm_cache: bool,
+    ) -> impl Iterator<Item = (&'a [BlockEntityBlock], bool, SectionVisibility)> + 'a {
         let section_count = self.block_entities.len();
         let marks_cache = &self.block_entity_marks;
         let revisions = &self.block_entity_membership_revisions;
@@ -6978,41 +7016,21 @@ impl Renderer {
         let now = Instant::now();
         // No section uploaded within the fade: all are whole, none is looked up.
         let all = !self.sections_fading_in(fade, now);
-        let min_y = self.layout.min_y();
-        self.block_entities
-            .iter()
-            .filter(move |(key, _)| {
-                all || chunk_visibility(self.section_elapsed_ms(**key, now), fade)
-                    >= CHUNK_VISIBILITY_THRESHOLD
-            })
-            .filter_map(move |(key, blocks)| {
-                let origin = DVec3::new(
-                    f64::from(key.0 * 16 - 1),
-                    f64::from(min_y + key.1 * 16 - 1),
-                    f64::from(key.2 * 16 - 1),
-                ) - camera;
-                let min = origin.as_vec3();
-                // The last block's expanded bound ends at section_origin + 17.
-                let max = min + Vec3::splat(18.0);
-                let distance_squared = Vec3::ZERO.max(min).min(max).length_squared();
-                let in_range = distance_squared <= 64.0 * 64.0
-                    || (distance_squared <= 256.0 * 256.0 && section_marks(key, blocks) & 2 != 0);
-                if !in_range {
-                    return None;
-                }
-                let (intersects, fully_inside) = frustum.map_or((true, true), |view| {
-                    let fully_inside = view.contains(min, max);
-                    (fully_inside || view.intersects(min, max), fully_inside)
-                });
-                (intersects || section_marks(key, blocks) & 1 != 0)
-                    .then_some((blocks, fully_inside))
-            })
-            .flat_map(|(blocks, fully_inside)| {
-                blocks.iter().map(move |block| (block, fully_inside))
-            })
+        let sections = self.block_entities.iter().filter(move |(key, _)| {
+            all || chunk_visibility(self.section_elapsed_ms(**key, now), fade)
+                >= CHUNK_VISIBILITY_THRESHOLD
+        });
+        select_block_entity_sections(
+            sections,
+            self.layout.min_y(),
+            camera,
+            frustum,
+            section_marks,
+            warm_cache,
+        )
     }
     /// The block entities of the sections a shader pack's shadow pass drew in the last frame
-    /// (`shadow_visible`), within the 64 blocks `visible_block_entities_in_frustum` keeps.
+    /// (`shadow_visible`), within the normal 64-block reach.
     /// Our probe packs' Iris 1.11.7 shadow maps hold a block entity wherever the shadow pass
     /// draws its section's terrain, whether or not the camera's view takes it in (#8464).
     pub fn shadow_pass_block_entities(
@@ -7113,7 +7131,7 @@ impl Renderer {
         self.sections.clear();
         self.sections.shrink_to_fit();
         self.ray_clear();
-        self.lods.clear();
+        self.lods = lod::Tiles::default();
         self.lod_cutout.clear();
         self.lod_retiring.clear();
         self.lod_leaving.clear();
@@ -7190,7 +7208,6 @@ impl Renderer {
         self.uploads.release_world();
         self.section_uploads.release_world();
         // Far tiles' maps and sets kept the peak's room.
-        self.lods.shrink_to_fit();
         self.lod_cutout.shrink_to_fit();
         self.lod_retiring.shrink_to_fit();
         self.lod_leaving.shrink_to_fit();
@@ -8334,6 +8351,10 @@ impl Renderer {
             ],
             pbr: native_pbr,
             looks_layout: self.looks_layout.clone(),
+            mesh: self
+                .mesh_terrain
+                .as_ref()
+                .map(|m| m.mesh_shape(&self.device)),
         };
         let snapshot = self.native_build_snapshot();
         self.native_pack_loader
@@ -8500,6 +8521,10 @@ impl Renderer {
             self.looks_layout = Some(looks::layout(&self.device));
         }
         let native_pbr = self.native_pbr_maps();
+        let mesh_shape = self
+            .mesh_terrain
+            .as_ref()
+            .map(|m| m.mesh_shape(&self.device));
         let terrain = native_material::TerrainShape {
             globals: &self.terrain_layout,
             flat: self.flat.as_ref().map(|f| &f.draw_layout),
@@ -8515,6 +8540,7 @@ impl Renderer {
             weather_groups: [&self.weather.entity_layout, &self.weather.time_layout],
             pbr: native_pbr.as_ref(),
             looks: self.looks_layout.as_ref().filter(|_| terrain_looks),
+            mesh: mesh_shape.as_ref(),
         };
         let metadata = native_pack::Metadata::of(&report);
         let (pack, labels) = native_pack::NativePack::new(
@@ -8686,7 +8712,7 @@ impl Renderer {
         );
         self.terrain_model_group = terrain_group(
             &self.device,
-            "Native cutout model resources",
+            "Native terrain model resources",
             &self.terrain_layout,
             &self.globals,
             &self.sprite_views,
@@ -10166,12 +10192,8 @@ impl Renderer {
         visible_lods.clear();
         if frame.title {
             visible.clear();
-        } else {
-            visible_lods.extend(
-                self.lods
-                    .iter()
-                    .filter_map(|(&key, tile)| tile.visible(key, camera, &view, now)),
-            );
+        } else if !self.lod_tracker.waiting_for_batch(&self.lods) {
+            self.lods.visible(camera, &view, now, &mut visible_lods);
             visible_lods.sort_unstable_by_key(|v| (v.distance, v.key));
         }
         let mut shadow_visible = std::mem::take(&mut self.shadow_visible);
@@ -10436,28 +10458,31 @@ impl Renderer {
         } else {
             false
         };
-        let mesh_frame = self.mesh_terrain.is_some()
-            && !mesh_oom_backing_off
-            && self.flat.is_some()
-            && (self.visbuf.is_none()
-                || self
-                    .arena
-                    .page_buffers()
-                    .all(|(page, _)| page < visbuffer::MAX_PAGES))
-            && !gpu_frame
-            // Meshlet culling tests flat boxes and faces, as GPU culling does.
-            && frame.world_warp.is_none()
-            && !msaa_on
-            && !frame.title
-            && !pack_terrain
-            && !self.terrain_looks
-            && self.external.is_none()
-            && shadow_view.is_none()
-            // Honor explicit non-Hi-Z occlusion A/B modes (`HORIZON_GPU_CULL=shader|early`)
-            // by routing them through the legacy terrain path rather than skipping occlusion,
-            // while still allowing single-pass Mesh on automatic raster fallback.
-            && !(self.cull_on && self.cull_non_hiz_override)
-            && !self.own_timing.as_ref().is_some_and(|t| t.counters_frame());
+        let mesh_frame = surface_setup::mesh_shader::mesh_frame_allowed(
+            &surface_setup::mesh_shader::MeshGateInputs {
+                has_mesh_terrain: self.mesh_terrain.is_some(),
+                mesh_oom_backing_off,
+                has_flat: self.flat.is_some(),
+                visbuf_pages_fit: self.visbuf.is_none()
+                    || self
+                        .arena
+                        .page_buffers()
+                        .all(|(page, _)| page < visbuffer::MAX_PAGES),
+                gpu_frame,
+                world_warp: frame.world_warp.is_some(),
+                msaa_on,
+                title: frame.title,
+                pack_terrain,
+                terrain_looks: self.terrain_looks,
+                has_external: self.external.is_some(),
+                external_caps: self.executor,
+                has_mirror_plane: mirror_plane.is_some(),
+                has_shadow_view: shadow_view.is_some(),
+                has_lods: !self.lods.is_empty(),
+                cull_non_hiz_active: self.cull_on && self.cull_non_hiz_override,
+                counters_frame: self.own_timing.as_ref().is_some_and(|t| t.counters_frame()),
+            },
+        );
         let mut cull = self
             .cull
             .as_mut()
@@ -11828,6 +11853,7 @@ impl Renderer {
             skybox: frame.skybox,
             end_sky: frame.end_sky,
             custom_sky_drawing: self.custom_sky.is_drawing(),
+            mod_celestial: self.mod_celestial.is_some() && frame.skybox && !frame.end_sky,
             pack_post,
             external_pack: self.external.is_some(),
             executor_active: self.executor.is_some(),
@@ -12088,7 +12114,10 @@ impl Renderer {
                 }),
             );
             // No room to grow the origins (#13624): the mesh draws would read past them.
+            // Back off to the legacy solid path (matching the mesh-page OOM fallback below)
+            // so persistent VRAM pressure doesn't hit the consecutive-abandon panic limit.
             if !written {
+                self.mesh_oom_fallback_frames = 120;
                 return self.abandon_frame(frame_targets::Abandoned::grown(
                     encoder,
                     copies,
@@ -12400,6 +12429,12 @@ impl Renderer {
                     looks: self.look_groups.as_ref(),
                 },
                 flat_frame,
+                cache: frame.shadow_cache.then(|| external::ShadowScene {
+                    revision: frame.shadow_scene_revision,
+                    meshes: (self.sections.insertions(), self.sections.removals()),
+                    camera: frame.camera.to_array().map(f64::to_bits),
+                    ticks: frame.ticks,
+                }),
                 instances: &self.instances,
                 indirect: &self.indirect,
                 draws: [shadow_first, shadow_solid, shadow_translucent],
@@ -12410,6 +12445,7 @@ impl Renderer {
                 outline_base,
             });
             native.draw_shadow(external::ShadowDraws {
+                device: &self.device,
                 encoder: &mut encoder,
                 timing: self.own_timing.as_mut(),
                 lists,
@@ -12982,8 +13018,14 @@ impl Renderer {
                 }
                 Some(flat) if mesh_frame => {
                     let mesh_terrain = self.mesh_terrain.as_ref().expect("a mesh shader frame");
+                    let pack_mesh = material.and_then(|m| m.mesh);
                     pass.stage(self.own_timing.as_mut(), "solid terrain");
-                    mesh_terrain.draw_solid(&mut pass, flat, hdr);
+                    if let Some(pack_mesh) = pack_mesh {
+                        pack_frame(&mut pass);
+                        mesh_terrain.draw_pack_solid(&mut pass, flat, pack_mesh);
+                    } else {
+                        mesh_terrain.draw_solid(&mut pass, flat, hdr);
+                    }
                     if mesh_occluding && let Some(cull) = self.cull.as_ref() {
                         drop(pass);
                         cull.build_hiz(&mut encoder, self.own_timing.as_mut());
@@ -13016,7 +13058,11 @@ impl Renderer {
                         pass.set_bind_group(0, &self.group, &[]);
                         pack_frame(&mut pass);
                         pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
-                        mesh_terrain.draw_solid(&mut pass, flat, hdr);
+                        if let Some(pack_mesh) = pack_mesh {
+                            mesh_terrain.draw_pack_solid(&mut pass, flat, pack_mesh);
+                        } else {
+                            mesh_terrain.draw_solid(&mut pass, flat, hdr);
+                        }
                     }
                     // Far-terrain LOD solid draws run once after the near-section mesh pass(es):
                     // in two-phase Hi-Z frames this keeps LOD depth out of Phase 1's Hi-Z pyramid
@@ -13600,9 +13646,10 @@ impl Renderer {
                     pack_frame(&mut pass);
                 }
             }
-            // Native terrain models use the block sprite arrays with their own
-            // alpha/mipmap policies and ordinary opaque depth. Storage follows
-            // the existing materials without moving their indices or frame tails.
+            // Native terrain models use the block sprite arrays with vanilla's
+            // moving-block sampler, their own alpha cutoffs, and ordinary opaque
+            // depth. Storage follows the existing materials without moving their
+            // indices or frame tails.
             let mut first =
                 world_quads - native_solid_quads - native_cutout_quads - native_cutout_mipped_quads;
             for (i, count) in [
@@ -13616,15 +13663,7 @@ impl Renderer {
                 if count > 0 {
                     pass.stage(self.own_timing.as_mut(), "terrain models");
                     pass.set_pipeline(&self.terrain_model_pipelines[i]);
-                    pass.set_bind_group(
-                        0,
-                        if i == 1 {
-                            &self.terrain_model_group
-                        } else {
-                            &self.fluid_group
-                        },
-                        &[],
-                    );
+                    pass.set_bind_group(0, &self.terrain_model_group, &[]);
                     pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
                     pass.draw_indexed(0..count * 6, (first * 4) as i32, 0..1);
                 }
@@ -14039,7 +14078,16 @@ impl Renderer {
             // or water behind them.
             if translucent_particle_quads > 0 && !oit_on {
                 pass.stage(self.own_timing.as_mut(), "translucent particles");
-                pass.set_pipeline(&self.entity_pipeline);
+                // The entity stage draws them too, blended as Horizon's own pipeline for them,
+                // writing the colour alone.
+                let translucent_stage = entity_stage.map(external::EntityLayers::colour_only);
+                external::set_entity_pipeline(
+                    &mut pass,
+                    translucent_stage,
+                    &self.entity_pipeline,
+                    false,
+                    self.entity_quads.group(),
+                );
                 pass.set_bind_group(0, &self.entity_group, &[]);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
@@ -14049,6 +14097,9 @@ impl Renderer {
                     0..1,
                 );
                 pass.set_bind_group(0, &self.group, &[]);
+                if translucent_stage.is_some() {
+                    pack_frame(&mut pass);
+                }
             }
             // Additive particles (`ParticleBlend::Additive` and Polytone `additive_translucent`),
             // depth-tested without depth writes after translucent particles.
@@ -17661,6 +17712,7 @@ mod tests {
             skybox: true,
             end_sky: false,
             custom_sky_drawing: false,
+            mod_celestial: false,
             pack_post: false,
             external_pack: false,
             executor_active: false,
@@ -17725,6 +17777,13 @@ mod tests {
                 "custom_sky",
                 super::SkyDeferral {
                     custom_sky_drawing: true,
+                    ..base
+                },
+            ),
+            (
+                "mod_celestial",
+                super::SkyDeferral {
+                    mod_celestial: true,
                     ..base
                 },
             ),
@@ -18865,6 +18924,106 @@ impl Drop for CancelOnDrop {
     }
 }
 
+type BlockEntityBlock = ([i32; 3], u32);
+
+#[derive(Clone, Copy)]
+enum SectionVisibility {
+    Inside,
+    TestBlocks,
+    CacheOnly,
+}
+
+fn select_block_entity_sections<'a>(
+    sections: impl Iterator<Item = (&'a SectionKey, &'a Vec<BlockEntityBlock>)> + 'a,
+    min_y: i32,
+    camera: DVec3,
+    frustum: Option<JoinedFrusta>,
+    section_marks: impl Fn(&SectionKey, &[BlockEntityBlock]) -> u8 + 'a,
+    warm_cache: bool,
+) -> impl Iterator<Item = (&'a [BlockEntityBlock], bool, SectionVisibility)> + 'a {
+    sections.filter_map(move |(key, blocks)| {
+        // Include the same one-block margin as the per-block test.
+        let min = (DVec3::new(
+            f64::from(key.0 * 16 - 1),
+            f64::from(min_y + key.1 * 16 - 1),
+            f64::from(key.2 * 16 - 1),
+        ) - camera)
+            .as_vec3();
+        let max = min + Vec3::splat(18.0);
+        let distance_squared = Vec3::ZERO.max(min).min(max).length_squared();
+        let nearby = distance_squared <= 64.0 * 64.0;
+        let mut flags = None;
+        let mut flags = || *flags.get_or_insert_with(|| section_marks(key, blocks));
+        if !(nearby || (distance_squared <= 256.0 * 256.0 && flags() & 2 != 0)) {
+            return None;
+        }
+        let visibility = match &frustum {
+            None => SectionVisibility::Inside,
+            Some(v) if v.contains(min, max) => SectionVisibility::Inside,
+            Some(v) if v.intersects(min, max) || flags() & 1 != 0 => SectionVisibility::TestBlocks,
+            _ if warm_cache && nearby => SectionVisibility::CacheOnly,
+            _ => return None,
+        };
+        Some((blocks.as_slice(), nearby, visibility))
+    })
+}
+
+fn camera_section_blocks(
+    (blocks, _, visibility): (&[BlockEntityBlock], bool, SectionVisibility),
+) -> impl Iterator<Item = (&BlockEntityBlock, bool)> {
+    let inside = matches!(visibility, SectionVisibility::Inside);
+    blocks.iter().map(move |block| (block, inside))
+}
+
+/// A section on a frustum edge, or retained for an off-screen renderer,
+/// still needs the individual model bounds tested.
+pub fn block_entity_in_view(
+    (pos, state): BlockEntityBlock,
+    camera: DVec3,
+    frustum: Option<&JoinedFrusta>,
+    marks: &[u8],
+) -> bool {
+    marks
+        .get(state as usize)
+        .is_some_and(|flags| flags & 1 != 0)
+        || frustum.is_none_or(|v| {
+            let o = (DVec3::from_array(pos.map(f64::from)) - camera).as_vec3();
+            v.intersects(o - Vec3::ONE, o + Vec3::splat(2.0))
+        })
+}
+
+fn collect_block_entities<'a>(
+    sections: impl Iterator<Item = (&'a [BlockEntityBlock], bool, SectionVisibility)>,
+    camera: DVec3,
+    frustum: Option<&JoinedFrusta>,
+    marks: &[u8],
+    live: impl Fn([i32; 3], u32) -> bool,
+) -> (Vec<&'a BlockEntityBlock>, Vec<&'a BlockEntityBlock>) {
+    let mut candidates = Vec::new();
+    let mut visible = Vec::new();
+    for (blocks, nearby, visibility) in sections {
+        for block in blocks {
+            if !live(block.0, block.1) {
+                continue;
+            }
+            if nearby {
+                candidates.push(block);
+            }
+            let draw = match visibility {
+                SectionVisibility::Inside => true,
+                SectionVisibility::CacheOnly => false,
+                SectionVisibility::TestBlocks => {
+                    block_entity_in_view(*block, camera, frustum, marks)
+                }
+            };
+            if draw {
+                visible.push(block);
+            }
+        }
+    }
+    (visible, candidates)
+}
+
 /// `Renderer::block_entity_marks`: the immutable marks table they were worked out for and each
 /// section's (membership revision, marks). Keeping the allocation alive prevents address reuse.
 #[derive(Default)]
@@ -18928,6 +19087,58 @@ mod block_entity_mark_tests {
     }
 
     #[test]
+    fn camera_and_cache_keep_distinct_block_entity_reach() {
+        // Looking along +X from the middle of section zero. The first section
+        // straddles the frustum; the block at x=6 just touches its near plane.
+        let camera = DVec3::splat(8.0);
+        let view = JoinedFrusta::from(Frustum::boxed(
+            Vec3::new(0.0, -32.0, -32.0),
+            Vec3::splat(300.0),
+        ));
+        let marks = [0, 1, 3];
+        let sections = [
+            ((0, 4, 0), vec![([1, 8, 8], 0), ([6, 8, 8], 0)]),
+            ((1, 4, 0), vec![([16, 8, 8], 0), ([17, 8, 8], 0)]),
+            ((-2, 4, 0), vec![([-32, 8, 8], 0)]),
+            ((-3, 4, 0), vec![([-47, 8, 8], 1), ([-46, 8, 8], 0)]),
+            ((5, 4, 0), vec![([80, 8, 8], 1)]),
+            ((6, 4, 0), vec![([96, 8, 8], 2)]),
+            ((-7, 4, 0), vec![([-112, 8, 8], 2)]),
+            ((17, 4, 0), vec![([272, 8, 8], 2)]),
+        ];
+        for warm in [false, true] {
+            let selected = select_block_entity_sections(
+                sections.iter().map(|(key, blocks)| (key, blocks)),
+                -64,
+                camera,
+                Some(view),
+                |_, blocks| or_scan(blocks, &marks),
+                warm,
+            );
+            let live = |pos: [i32; 3], _| pos[0] != 17; // stale mesh entry
+            let drawn: Vec<_> = if warm {
+                let (visible, candidates) =
+                    collect_block_entities(selected, camera, Some(&view), &marks, live);
+                let cached: Vec<_> = candidates.iter().map(|(pos, _)| pos[0]).collect();
+                assert_eq!(cached, [1, 6, 16, -32, -47, -46]);
+                visible.iter().map(|(pos, _)| pos[0]).collect()
+            } else {
+                selected
+                    .flat_map(camera_section_blocks)
+                    .filter(|(block, inside)| {
+                        assert_eq!(*inside, matches!(block.0[0], 16 | 17 | 96));
+                        live(block.0, block.1)
+                            && (*inside
+                                || block_entity_in_view(**block, camera, Some(&view), &marks))
+                    })
+                    .map(|(block, _)| block.0[0])
+                    .collect()
+            };
+            assert_eq!(drawn, [6, 16, -47, 96, -112]);
+        }
+    }
+
+    #[test]
     fn a_sections_marks_are_remembered_until_its_revision_changes() {
         let cache = std::cell::RefCell::new(BlockEntityMarks::default());
         let mut revisions = FxHashMap::default();
@@ -18952,6 +19163,11 @@ mod block_entity_mark_tests {
         );
         assert_eq!(
             cached_section_mark(&cache, &revisions, 1, &key, &blocks, None),
+            0
+        );
+        let empty = Arc::from([]);
+        assert_eq!(
+            cached_section_mark(&cache, &revisions, 1, &key, &blocks, Some(&empty)),
             0
         );
     }

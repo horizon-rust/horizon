@@ -406,7 +406,7 @@ impl Game<'_> {
         reload: bool,
         root: &std::path::Path,
     ) -> Result<(
-        Option<WorldTables>,
+        Option<Arc<WorldTables>>,
         horizon_client::health::HealthResources,
         Option<mod_api::DatapackRegistrySet>,
     )> {
@@ -641,7 +641,7 @@ impl Game<'_> {
         drop(registries);
         conditions.check_errors()?;
         Ok((
-            Some(WorldTables {
+            Some(Arc::new(WorldTables {
                 conditions,
                 movement,
                 climbing,
@@ -654,7 +654,7 @@ impl Game<'_> {
                 reload_sources,
                 data_maps,
                 pack_tags,
-            }),
+            })),
             health,
             datapack_registries,
         ))
@@ -722,6 +722,7 @@ impl Game<'_> {
         horizon_client::living_attributes::LOAD_CLAMPS.begin_load();
         let (tables, health, registries) = self.stage_world_tables(stack, false, root)?;
         self.world_tables = tables;
+        self.publish_world_stations();
         self.health_resources = health;
         self.mods.datapack_registries = registries.map(Arc::new);
         self.data_map_registries = self
@@ -782,6 +783,7 @@ impl Game<'_> {
         self.mods.datapack_registries = datapack_registries.map(Arc::new);
         self.health_resources = health;
         self.world_tables = tables;
+        self.publish_world_stations();
         self.data_map_registries = self
             .world_tables
             .as_ref()

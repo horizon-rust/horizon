@@ -305,6 +305,16 @@ impl Game<'_> {
             }
         }
         follow_keymap(&mut event);
+        // The button as reported, before Ctrl-click emulation swaps it: the
+        // physical-input queries read this, and it is kept current even for
+        // events the loading-overlay preview then takes.
+        if let WindowEvent::MouseInput { state, button, .. } = &event {
+            if *state == ElementState::Pressed {
+                self.raw_physical_buttons.insert(*button);
+            } else {
+                self.raw_physical_buttons.remove(button);
+            }
+        }
         // MacosUtil.setCtrlClickEmulatesRightClick: Control + left click is a right click.
         if let WindowEvent::MouseInput { state, button, .. } = &mut event
             && *button == MouseButton::Left
@@ -455,7 +465,7 @@ impl Game<'_> {
         {
             // A mod hook or a signal requested the normal closing save.
             if let Err(error) = self.begin_closing_save(true) {
-                self.error = Some(error);
+                self.error = Some(error.into());
                 event_loop.exit();
                 return;
             }
@@ -484,7 +494,7 @@ impl Game<'_> {
                     ));
                 }
                 Err(error) => {
-                    self.error = Some(error);
+                    self.error = Some(error.into());
                     self.exit_on_error(event_loop);
                 }
             }
@@ -492,7 +502,7 @@ impl Game<'_> {
         }
         if let Err(error) = horizon_client::spans::time("world_entry", || self.resume_world_entry())
         {
-            self.error = Some(error);
+            self.error = Some(error.into());
             self.exit_on_error(event_loop);
             return;
         }
@@ -500,13 +510,13 @@ impl Game<'_> {
         if let Some(folder) = self.title.as_mut().and_then(|t| t.take_open_request())
             && let Err(error) = self.open_world(&folder, None, None, false, None)
         {
-            self.error = Some(error);
+            self.error = Some(error.into());
             event_loop.exit();
             return;
         }
         // A native mod's own title page asked for a button's work (`request_title`).
         if let Err(error) = self.drain_native_title_request(event_loop) {
-            self.error = Some(error);
+            self.error = Some(error.into());
             event_loop.exit();
             return;
         }
@@ -514,7 +524,7 @@ impl Game<'_> {
         if let Some(action) = self.title.as_mut().and_then(|t| t.take_connect_request())
             && let Err(error) = self.title_action(event_loop, action)
         {
-            self.error = Some(error);
+            self.error = Some(error.into());
             event_loop.exit();
             return;
         }
@@ -629,7 +639,7 @@ impl ApplicationHandler for Game<'_> {
         ) {
             Ok(w) => Arc::new(w),
             Err(e) => {
-                self.error = Some(e.into());
+                self.error = Some(e.to_string().into());
                 event_loop.exit();
                 return;
             }
@@ -647,7 +657,7 @@ impl ApplicationHandler for Game<'_> {
                 self.apply_first_launch_preset();
             }
             Err(e) => {
-                self.error = Some(e);
+                self.error = Some(e.into());
                 event_loop.exit();
                 return;
             }

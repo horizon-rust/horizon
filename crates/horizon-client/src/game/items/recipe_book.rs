@@ -16,7 +16,7 @@ use horizon_client::{
     containers::{BlockEntity, FurnaceKind},
     hud::{HudAtlas, HudBatch, Rect, rgba},
     items::ItemStack,
-    menu::place::{PostPlace, Stacked},
+    menu::place::{CraftScratch, PostPlace, Stacked},
     random_source,
     recipe_book::{Book, BookType, ClientBook, Collection, Entry, GhostTarget, Tab},
     recipe_book_screen::{
@@ -86,6 +86,9 @@ pub(super) struct RecipeUi {
     custom: mod_screen::ModRecipeUi,
     /// The last authoritative property-set and stonecutter generation.
     pub(super) server_properties: crate::recipe_book::ServerRecipeProperties,
+    /// Single player: the station tables of the server this window runs,
+    /// which its world's packs are part of (`Integrated::stations`).
+    pub(super) integrated_stations: Option<std::sync::Arc<horizon_client::stations::StationData>>,
     book: Option<Book>,
     tab: Option<Tab>,
     pub(super) search: Option<EditBox>,
@@ -461,6 +464,7 @@ impl Game<'_> {
                 can_equip: None,
                 known_recipes: Some(&self.level.recipe_book),
                 slot_rules: Some(self),
+                item_names: Some(self),
             };
             for i in 0..36 {
                 menu.set_player_item(i, self.inventory[i].clone());
@@ -559,19 +563,19 @@ impl Game<'_> {
                 .or_else(|| r.registries.name(registry, id))
                 .map(str::to_owned)
         };
-        let item = |id: i32| name_of("minecraft:item", id);
         let category = |id: i32| {
             name_of("minecraft:recipe_book_category", id).or_else(|| {
                 horizon_client::recipe_book::Category::from_id(id).map(|c| c.name().to_owned())
             })
         };
-        let tag = |name: &str| items.item_tag_order.get(name).cloned().unwrap_or_default();
         book.use_server_entries(
             entries,
             &horizon_client::recipe_book::PacketNames {
-                item: &item,
+                item: &|id| name_of("minecraft:item", id),
                 category: &category,
-                tag: &tag,
+                tag: &|name| items.item_tag_order.get(name).cloned().unwrap_or_default(),
+                dye: Some(&|id| items.get(id).and_then(|i| i.dye.as_deref())),
+                stack: Some(&|sent| self.to_stack(&Some(sent.clone()))),
             },
         );
     }
@@ -651,10 +655,10 @@ impl Game<'_> {
         };
         let filtering = self.book_filtering(book_type);
         let (gw, gh) = self.book_grid();
-        let available = self.book_available(book_type);
-        let shown = |e: &Entry| {
+        let (available, mut scratch) = (self.book_available(book_type), CraftScratch::default());
+        let mut shown = |e: &Entry| {
             (book_type != BookType::Crafting || e.fits(gw, gh))
-                && (!filtering || book.can_craft(e, &available))
+                && (!filtering || book.can_craft_with(e, &available, &mut scratch))
         };
         let new = |level: &Self, e: &Entry| level.level.recipe_book.to_be_displayed.contains(&e.id);
         let mut tabs = Vec::new();
@@ -708,13 +712,11 @@ impl Game<'_> {
         let Some(book) = ui.book.as_ref() else {
             return View::default();
         };
-        let available = self.book_available(book_type);
+        let (available, mut scratch) = (self.book_available(book_type), CraftScratch::default());
         let (gw, gh) = self.book_grid();
-        let selected = |e: &Entry| match book_type {
-            BookType::Crafting => e.fits(gw, gh),
-            _ => true,
-        };
-        let craftable = |e: &Entry| selected(e) && book.can_craft(e, &available);
+        let selected = |e: &Entry| book_type != BookType::Crafting || e.fits(gw, gh);
+        let mut craftable =
+            |e: &Entry| selected(e) && book.can_craft_with(e, &available, &mut scratch);
         let filtering = self.book_filtering(book_type);
         let mut tabs = Vec::new();
         for tab in book_type.tabs() {
@@ -1978,7 +1980,7 @@ impl Game<'_> {
                         .map(|e| vec![book.entries[e.0].result.clone()])
                         .collect();
                     let stack = screen::display_stack(&results, self.swap_index());
-                    let item = horizon_client::stations::hover_name(&self.pack.names, &stack);
+                    let item = self.stack_hover_name(&stack);
                     let (x, y) = Self::button_pos(xo, yo, n);
                     in_book(
                         Narratable::recipe(item, b.entries.len() > 1, [x, y, 25.0, 25.0]),

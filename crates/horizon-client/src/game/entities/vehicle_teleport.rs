@@ -549,9 +549,11 @@ impl Game<'_> {
                     .push(super::server_travel::LevelTeleport {
                         conn,
                         dim: destination,
+                        from: None,
                         at,
                         rotation: Some(rotation),
                         vehicle: restored_objects.by_source.get(&mount).copied(),
+                        hurt: None,
                     });
             }
             game.native_joins_flush(false, 0);
@@ -689,6 +691,8 @@ impl Game<'_> {
             // Each rider's `teleportSetPosition` is a position update of its own.
             if let Some((from, to)) = carried {
                 self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
+                // `Entity.teleport` walks no distance for a carried rider either.
+                self.sculk_mob_teleported(id, to);
             }
             self.move_riders(id, old, new, rotation);
         }
@@ -827,6 +831,9 @@ impl Game<'_> {
             Target::Stand(id) if yaw.is_finite() => {
                 if let Some(a) = self.armor_stands.iter_mut().find(|a| a.id == id) {
                     a.yaw = yaw;
+                    if let Some(pitch) = pitch {
+                        a.pitch = pitch;
+                    }
                 }
             }
             Target::Boat(id) if yaw.is_finite() => {
@@ -845,6 +852,18 @@ impl Game<'_> {
                         c.yaw = yaw;
                         if let Some(pitch) = pitch {
                             c.pitch = pitch;
+                        }
+                    });
+                }
+            }
+            Target::Item(id) if yaw.is_finite() => {
+                if let Some(i) = self.dropped.iter().position(|e| e.id == id) {
+                    self.dropped.update(i, |item| {
+                        if yaw.is_finite() {
+                            item.rotation[0] = yaw;
+                        }
+                        if let Some(pitch) = pitch {
+                            item.rotation[1] = pitch;
                         }
                     });
                 }
