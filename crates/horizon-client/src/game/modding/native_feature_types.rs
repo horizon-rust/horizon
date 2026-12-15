@@ -121,7 +121,6 @@ fn unbacked(warned: &AtomicBool, owner: Owner, what: &str) {
         );
     }
 }
-static DIMENSION_WARNED: AtomicBool = AtomicBool::new(false);
 static BLOCK_ENTITY_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// The engine's feature world, as a [`FeatureContext`].
@@ -153,8 +152,7 @@ impl FeatureContext for Placing<'_> {
         self.world.seed()
     }
     fn dimension(&mut self) -> Option<&str> {
-        unbacked(&DIMENSION_WARNED, self.owner, "the dimension id");
-        None
+        self.world.dimension()
     }
     fn state(&self, block: BlockKey) -> BlockState {
         self.worker.state(block)
