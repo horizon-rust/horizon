@@ -333,14 +333,14 @@ fn sort(solid: &mut Vec<TerrainVertex>) -> Sides {
 
 /// `sort`, moving each quad's tint in `tints` (one per quad, or none) with it.
 #[cfg(test)]
-pub fn sort_tinted(solid: &mut Vec<TerrainVertex>, tints: &mut Vec<u32>) -> Sides {
+pub fn sort_tinted(solid: &mut [TerrainVertex], tints: &mut [u32]) -> Sides {
     sort_sourced(solid, tints, &mut Vec::new(), &mut Vec::new())
 }
 
 /// `sort`, moving each quad's tint, source and look with it.
 pub(super) fn sort_sourced(
-    solid: &mut Vec<TerrainVertex>,
-    tints: &mut Vec<u32>,
+    solid: &mut [TerrainVertex],
+    tints: &mut [u32],
     sources: &mut Vec<TerrainSource>,
     looks: &mut Vec<QuadLook>,
 ) -> Sides {
@@ -357,7 +357,7 @@ pub(super) fn sort_sourced(
 
 /// `sort`, with all the opaque parts first when `grouped`.
 #[cfg(test)]
-pub(super) fn sort_parts(solid: &mut Vec<TerrainVertex>, grouped: bool) -> Sides {
+pub(super) fn sort_parts(solid: &mut [TerrainVertex], grouped: bool) -> Sides {
     SORT_SCRATCH.with_borrow_mut(|scratch| {
         sort_with(
             solid,
@@ -882,10 +882,10 @@ fn sort_order_full_width(
 }
 
 fn sort_with(
-    solid: &mut Vec<TerrainVertex>,
-    tints: &mut Vec<u32>,
-    sources: &mut Vec<TerrainSource>,
-    looks: &mut Vec<QuadLook>,
+    solid: &mut [TerrainVertex],
+    tints: &mut [u32],
+    sources: &mut [TerrainSource],
+    looks: &mut [QuadLook],
     grouped: bool,
     scratch: &mut SortScratch,
 ) -> Sides {
