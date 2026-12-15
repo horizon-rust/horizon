@@ -83,6 +83,12 @@ pub struct RideTarget {
 /// what it retreats from. Most have no codec; live guarded anger below is saved.
 #[derive(Clone, Debug, Default)]
 pub struct Memories {
+    /// Age at the last brain turn. The game's deferred wanted-item pass
+    /// must not start or advance admiration on a skipped turn.
+    pub brain_tick: u32,
+    /// `Sensor.timeToTick` for the species sensor and `HurtBySensor`.
+    sense_in: i32,
+    hurt_in: i32,
     /// The guarded-block event owns the saved ANGRY_AT entry once set.
     /// Outer None leaves unmodeled loaded memory alone; Some(None) has no
     /// authoritative actor identity and clears stale raw data instead of inventing one.
@@ -264,7 +270,8 @@ impl Memories {
 /// applies to every entity it lists. The range is scaled by the target's
 /// visibility, except for the body's current attack target (`ai.target`,
 /// the stand-in for the `ATTACK_TARGET` memory), which is tested with
-/// invisibility testing ignored.
+/// invisibility testing ignored. `Sensor.updateTargetingConditionRanges`
+/// is inlined: every sight test reads the current follow range.
 fn visible(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
     let range = m.attrs.follow_range;
     let current = m.ai.target == Some(who);
@@ -311,7 +318,7 @@ fn holds_loved(w: &MobWorld, p: &super::PlayerView) -> bool {
 }
 /// `HoglinSpecificSensor.doTick`: the adult piglins and hoglins in sight,
 /// counted, with the nearest piglin and the hoglins themselves. (The sensor
-/// also looks up the nearest repellent; `hoglin_repellent` does that.)
+/// also looks up the nearest repellent; `tick_sensors` does that.)
 fn hoglin_sense(m: &mut Mob, w: &MobWorld) {
     let mut piglins = 0;
     let mut nearest = None;
@@ -402,12 +409,7 @@ fn piglin_sense(m: &mut Mob, w: &MobWorld) {
             }
         }
     }
-    // `HurtBySensor.doTick`, on the piglin sensor's schedule: damage is
-    // forgotten 40 ticks after it was taken.
-    let age = i64::from(m.age);
-    let hurt = m.last_damage.as_ref().is_some_and(|(_, at)| age - at <= 40);
     let b = &mut m.extra.piglin;
-    b.hurt = hurt;
     b.piglins = adults.len() as i32;
     b.adults = adults;
     b.nearby_adults = nearby_adults;
@@ -459,12 +461,48 @@ pub fn activity(m: &Mob) -> Activity {
         Activity::Idle
     }
 }
-/// `Brain.forgetOutdatedMemories`: the avoid and ride targets expire (the
-/// avoid target keeps track of where it stands), then come the core
-/// activity's copies into the avoid target, the retreat activity's
-/// `EraseMemoryIf` and `updateActivity`, at the end of `customServerAiStep`'s
-/// brain.
-pub fn brain_step(m: &mut Mob, cx: &mut Cx) {
+/// `Brain.Provider.makeBrain`: `Sensor.randomlyDelayStart` draws from the
+/// entity in provider order, both at construction and when loading a Brain.
+pub(crate) fn delay_sensors(m: &mut Mob) {
+    // Nearest living, players, then items (nearest adult for hoglins).
+    for _ in 0..3 {
+        let _ = m.random.next_int_bound(20);
+    }
+    if m.species() != Species::Hoglin {
+        m.extra.piglin.hurt_in = m.random.next_int_bound(20).unwrap_or(0);
+    }
+    m.extra.piglin.sense_in = m.random.next_int_bound(20).unwrap_or(0);
+}
+
+/// Count brain turns, not entity age. Even an initial delay of zero fires
+/// just once on the first turn.
+fn sensor_due(delay: &mut i32) -> bool {
+    *delay -= 1;
+    if *delay > 0 {
+        return false;
+    }
+    *delay = 20;
+    true
+}
+
+fn tick_anger(m: &mut Mob) -> bool {
+    if m.extra.anger > 0 {
+        m.extra.anger -= 1;
+        if m.extra.anger == 0 {
+            m.extra.piglin.angry_at = None;
+            return true;
+        }
+    }
+    false
+}
+
+/// `Brain.forgetOutdatedMemories`: expire memories before sensors and
+/// behaviours. An expired anger can invalidate the held player target.
+fn forget_memories(m: &mut Mob) -> bool {
+    // HUNTED_RECENTLY on a piglin, PACIFIED on a hoglin.
+    if m.extra.ints[0] > 0 {
+        m.extra.ints[0] -= 1;
+    }
     let expired = match m.extra.piglin.avoid.as_mut() {
         Some(a) => {
             a.ttl.tick();
@@ -486,17 +524,72 @@ pub fn brain_step(m: &mut Mob, cx: &mut Cx) {
     if ride_expired {
         m.extra.piglin.ride = None;
     }
+    if m.species() != Species::Piglin {
+        return false;
+    }
+    let anger_ended = tick_anger(m);
+    let b = &mut m.extra.piglin;
+    b.admire_disabled = (b.admire_disabled - 1).max(0);
+    b.walk_off = (b.walk_off - 1).max(0);
+    b.seen_admire = (b.seen_admire - 1).max(0);
+    b.ate_recently = (b.ate_recently - 1).max(0);
+    let universal_ended = b.universal_anger == 1;
+    b.universal_anger = (b.universal_anger - 1).max(0);
+    anger_ended || universal_ended
+}
+
+/// `Brain.tickSensors`: `Sensor.tick` runs each due scan in provider order.
+fn tick_sensors(m: &mut Mob, w: &MobWorld) {
+    if m.species() == Species::Piglin && sensor_due(&mut m.extra.piglin.hurt_in) {
+        // `HurtBySensor.doTick`: damage is forgotten after 40 ticks.
+        m.extra.piglin.hurt = m
+            .last_damage
+            .as_ref()
+            .is_some_and(|(_, at)| i64::from(m.age) - at <= 40);
+    }
+    if sensor_due(&mut m.extra.piglin.sense_in) {
+        match m.species() {
+            Species::Piglin => {
+                m.extra.repellent = find_piglin_repellent(m, w);
+                piglin_sense(m, w);
+            }
+            Species::Hoglin => {
+                m.extra.repellent = find_hoglin_repellent(m, w);
+                hoglin_sense(m, w);
+            }
+            _ => sense_nearby_adults(m, w),
+        }
+    }
+}
+
+/// `Piglin.customServerAiStep` and `Hoglin.customServerAiStep`: `Brain.tick`
+/// after the selectors, then update the activity and finally check conversion.
+pub fn brain_step(m: &mut Mob, cx: &mut Cx) {
+    let anger_ended = forget_memories(m);
+    tick_sensors(m, cx.w);
     if let Some(a) = m.extra.piglin.avoid.as_mut()
         && let Some(p) = cx.w.target_info(a.who)
     {
         a.at = p.position;
     }
     if m.species() == Species::Piglin {
+        m.extra.piglin.brain_tick = m.age;
         copy_to_avoid(m, cx);
+        // `StopHoldingItemIfNoLongerAdmiring`: the admired item is in
+        // the off hand; a spear in use counts up instead.
+        if m.extra.using_item > 0 && m.extra.off_hand_id().is_some() {
+            m.extra.using_item -= 1;
+            if m.extra.using_item == 0 {
+                cx.events.push(MobEvent::FinishAdmiring { mob: m.id });
+            }
+        }
+        check_target(m, cx.w, anger_ended);
         // The idle activity's behaviours: `babySometimesRideBabyHoglin`.
         if m.extra.piglin.activity == Activity::Idle {
             baby_sometimes_ride_baby_hoglin(m, cx);
         }
+    } else {
+        hoglin_repellent(m, cx.w);
     }
     if m.extra.piglin.activity == Activity::Avoid && wants_to_stop_fleeing(m, cx.w) {
         m.extra.piglin.avoid = None;
@@ -507,6 +600,7 @@ pub fn brain_step(m: &mut Mob, cx: &mut Cx) {
         dismount_or_skip_mounting(m, cx.w);
     }
     update_activity(m, cx.w, cx.events);
+    tick_conversion(m, cx.w, cx.events);
 }
 /// `Zoglin.customServerAiStep` after the brain: `Zoglin.updateActivity` plays
 /// the angry grunt when the fight activity starts.
@@ -645,16 +739,19 @@ fn near_zombified(m: &Mob, w: &MobWorld) -> Option<(Who, Vec3)> {
 /// `PiglinAi.babyAvoidNemesis` and `PiglinAi.avoidZombified`: the core
 /// activity's `CopyMemoryWithExpiry` into `AVOID_TARGET`. A baby avoids a
 /// wither skeleton or wither it sees, anyone a zombified piglin or zoglin
-/// that is near. Each tick it applies draws its expiry from the level random.
+/// that is near. Both require the destination memory to be absent: only
+/// the first successful copy draws an expiry from the level random.
 fn copy_to_avoid(m: &mut Mob, cx: &mut Cx) {
+    if m.extra.piglin.avoid.is_some() {
+        return;
+    }
     if m.is_baby()
         && let Some(who) = m.extra.piglin.nemesis
         && let Some(p) = cx.w.target_info(who)
     {
         let ticks = avoid_duration(cx.level.random());
         remember_avoid(m, who, p.position, ticks);
-    }
-    if let Some((who, at)) = near_zombified(m, cx.w) {
+    } else if let Some((who, at)) = near_zombified(m, cx.w) {
         let ticks = avoid_duration(cx.level.random());
         remember_avoid(m, who, at, ticks);
     }
@@ -1486,7 +1583,7 @@ impl<G: Goal + Clone + 'static> Goal for NotRiding<G> {
 }
 
 /// Whether a player target still stands: `findNearestValidAttackTarget`
-/// picks one — `ai_step` asks it before dropping the target when the anger
+/// picks one — `check_target` asks it before dropping the target when the anger
 /// or universal anger runs out.
 fn hostile_to_player(m: &Mob, w: &MobWorld) -> bool {
     // `StartAttacking` is in the idle and celebrate activities, not in the retreat.
@@ -2091,8 +2188,7 @@ pub fn register_piglin(m: &mut Mob) {
     m.ai.targets
         .add(4, NearestTarget::player(true).when(piglin_gold_less_player));
     m.ai.targets.add(5, HuntHoglin::default());
-    // `PiglinAi.initMemories`: the first hunt waits too.
-    m.extra.ints[0] = time_between_hunts(m);
+    delay_sensors(m);
 }
 /// `PiglinAi.TIME_BETWEEN_HUNTS`: 30 to 120 seconds.
 fn time_between_hunts(m: &mut Mob) -> i32 {
@@ -2210,6 +2306,7 @@ impl Goal for HuntHoglin {
     }
 }
 pub fn register_brute(m: &mut Mob) {
+    delay_sensors(m);
     let g = &mut m.ai.goals;
     // `PiglinBruteAi` has no `FloatGoal`: a brute sinks in water.
     // `PiglinBruteAi.initFightActivity`: `MeleeAttack.create(20)` plain.
@@ -2304,6 +2401,7 @@ impl Goal for BruteStrollHome {
     }
 }
 pub fn register_hoglin(m: &mut Mob) {
+    delay_sensors(m);
     let g = &mut m.ai.goals;
     // `HoglinAi.initCoreActivity` has only the look and move sinks: no `FloatGoal`.
     // `HoglinAi.initRetreatActivity`: `SetWalkTargetAwayFrom.entity(AVOID_TARGET, 1.3, 15, false)`.
@@ -2611,16 +2709,8 @@ pub fn is_pacified(m: &Mob) -> bool {
 pub fn refuses_love(m: &Mob) -> bool {
     m.species() == Species::Hoglin && is_pacified(m)
 }
-/// The hoglin's repellent memories: the sensors (every 20 ticks), the end of
-/// `PACIFIED` (`ints[0]`) and `BecomePassiveIfMemoryPresent(NEAREST_REPELLENT, 200)`.
+/// `BecomePassiveIfMemoryPresent(NEAREST_REPELLENT, 200)`.
 fn hoglin_repellent(m: &mut Mob, w: &MobWorld) {
-    if m.extra.ints[0] > 0 {
-        m.extra.ints[0] -= 1;
-    }
-    if m.age.wrapping_add(m.id).is_multiple_of(20) {
-        m.extra.repellent = find_hoglin_repellent(m, w);
-        hoglin_sense(m, w);
-    }
     // `BecomePassiveIfMemoryPresent` is in the idle and fight activities.
     if !is_pacified(m) && m.extra.repellent.is_some() && m.extra.piglin.activity != Activity::Avoid
     {
@@ -2671,58 +2761,40 @@ pub fn celebrate(m: &mut Mob, w: &MobWorld) {
 pub fn client_converting(m: &mut Mob, nether: bool) {
     m.extra.counter2 = i32::from(!nether && !m.extra.flag2 && !m.no_ai);
 }
-/// Per-tick piglin, piglin brute and hoglin state: the brute's activity and
-/// growl, a piglin's admiring, anger and zombification, and the hoglin attack
-/// animation.
-pub fn ai_step(
+/// `PiglinBrute.customServerAiStep`: the brute uses its own goal set, not
+/// `brain_step`. Update its activity and roll its growl once, in that order.
+pub(super) fn brute_step(
     m: &mut Mob,
     w: &MobWorld,
     level_random: &mut LevelRandom,
     events: &mut Vec<MobEvent>,
 ) {
-    if m.extra.anim_ticks > 0 {
-        m.extra.anim_ticks -= 1;
+    tick_anger(m);
+    tick_sensors(m, w);
+    update_activity(m, w, events);
+    maybe_play_brute_sound(m, level_random, events);
+    tick_conversion(m, w, events);
+}
+
+fn check_target(m: &mut Mob, w: &MobWorld, anger_ended: bool) {
+    // `StopAttackingIfTargetInvalid`: a hoglin handed over by a hunt
+    // broadcast has no target goal of its own to drop it when it dies.
+    if let Some(who @ Who::Mob(_)) = m.ai.target
+        && w.target_info(who)
+            .is_none_or(|t| !t.alive || !t.can_be_seen_as_enemy)
+        && let super::TargetChange::Set(target) = w.change_target(m, true, None)
+    {
+        m.ai.target = target;
     }
-    if m.species() == Species::Hoglin && m.alive() {
-        hoglin_repellent(m, w);
-    }
-    if m.species() == Species::Piglin {
-        if m.extra.ints[0] > 0 {
-            m.extra.ints[0] -= 1;
-        }
-        // `StopAttackingIfTargetInvalid`: a hoglin handed over by a hunt
-        // broadcast has no target goal of its own to drop it when it dies.
-        if let Some(who @ Who::Mob(_)) = m.ai.target
-            && w.target_info(who)
-                .is_none_or(|t| !t.alive || !t.can_be_seen_as_enemy)
-            && let super::TargetChange::Set(target) = w.change_target(m, true, None)
-        {
-            m.ai.target = target;
-        }
-    }
-    // `PiglinBrute.customServerAiStep`: `updateActivity`, then
-    // `maybePlayActivitySound`, after the goals that pick the brute's target.
-    if m.alive() && m.species() == Species::PiglinBrute {
-        update_activity(m, w, events);
-        maybe_play_brute_sound(m, level_random, events);
-    }
-    if m.extra.anger > 0 {
-        m.extra.anger -= 1;
-        if m.extra.anger == 0 {
-            // The `ANGRY_AT` memory runs out with the counter.
-            m.extra.piglin.angry_at = None;
-        }
-        if m.extra.anger == 0
-            && m.ai.target == Some(Who::Player)
-            && !hostile_to_player(m, w)
-            && let super::TargetChange::Set(target) = w.change_target(m, true, None)
-        {
-            m.ai.target = target;
-        }
+    if anger_ended
+        && m.ai.target == Some(Who::Player)
+        && !hostile_to_player(m, w)
+        && let super::TargetChange::Set(target) = w.change_target(m, true, None)
+    {
+        m.ai.target = target;
     }
     // `PiglinAi.initFightActivity`: `EraseMemoryIf(isNearZombified, ATTACK_TARGET)`.
-    if m.species() == Species::Piglin
-        && activity(m) == Activity::Fight
+    if activity(m) == Activity::Fight
         && near_zombified(m, w).is_some()
         && m.ai.target.is_some()
         && let super::TargetChange::Set(target) = w.change_target(m, true, None)
@@ -2734,8 +2806,7 @@ pub fn ai_step(
     // `findNearestValidAttackTarget` no longer picks — a nemesis over the
     // gold-less player, a nearer nemesis, an `ANGRY_AT` mob or player over
     // both — for the target goals to re-pick in its order.
-    if m.species() == Species::Piglin
-        && !m.is_baby()
+    if !m.is_baby()
         && activity(m) == Activity::Fight
         && m.ai.target.is_some()
         && !piglin_is_nearest_valid_attack_target(m, w)
@@ -2743,91 +2814,53 @@ pub fn ai_step(
     {
         m.ai.target = target;
     }
-    // `Brain.forgetOutdatedMemories`: `ADMIRING_DISABLED`, `DISABLE_WALK_TO_ADMIRE_ITEM`
-    // and an `ADMIRING_ITEM` nothing is held for run out.
-    let b = &mut m.extra.piglin;
-    b.admire_disabled = (b.admire_disabled - 1).max(0);
-    b.walk_off = (b.walk_off - 1).max(0);
-    b.seen_admire = (b.seen_admire - 1).max(0);
-    b.ate_recently = (b.ate_recently - 1).max(0);
-    let universal_ended = b.universal_anger == 1;
-    b.universal_anger = (b.universal_anger - 1).max(0);
-    // `StopAttackingIfTargetInvalid` once `UNIVERSAL_ANGER` runs out: a player
-    // `findNearestValidAttackTarget` no longer picks (one wearing gold) is dropped,
-    // as the `anger` countdown above does.
-    if universal_ended
-        && m.ai.target == Some(Who::Player)
-        && !hostile_to_player(m, w)
-        && let super::TargetChange::Set(target) = w.change_target(m, true, None)
-    {
-        m.ai.target = target;
-    }
-    // The admired item is in the off hand; a spear in use counts up instead.
-    if m.extra.using_item > 0 && m.extra.off_hand_id().is_some() {
-        m.extra.using_item -= 1;
-        if m.extra.using_item == 0 {
-            events.push(MobEvent::FinishAdmiring { mob: m.id });
-        }
-    }
-    // Zombification outside the Nether (piglins without immunity, hoglins).
-    if w.dimension_type.piglins_zombify && !m.extra.flag2 && m.alive() {
-        m.extra.counter2 += 1;
-        if m.extra.counter2 > CONVERSION {
-            finish_conversion_drops(m, events);
-            // `Hoglin.finishConversion` is `ConversionParams.single(this, true,
-            // false)`, `AbstractPiglin.finishConversion` `(this, true, true)`;
-            // both leave the new mob nauseous (the game adds it).
-            let (kind, sound, params) = match m.species() {
-                Species::Hoglin => (
-                    "minecraft:zoglin",
-                    "entity.hoglin.converted_to_zombified",
-                    super::conversion::Params {
-                        keep_equipment: true,
-                        preserve_can_pick_up_loot: false,
-                    },
-                ),
-                Species::PiglinBrute => (
-                    "minecraft:zombified_piglin",
-                    "entity.piglin_brute.converted_to_zombified",
-                    super::conversion::Params::KEEP_ALL,
-                ),
-                _ => (
-                    "minecraft:zombified_piglin",
-                    "entity.piglin.converted_to_zombified",
-                    super::conversion::Params::KEEP_ALL,
-                ),
-            };
-            // `Piglin`/`PiglinBrute.playConvertedSound` and
-            // `Hoglin.customServerAiStep` are `Mob.makeSound`: the voice pitch
-            // (1.5 for a baby), nothing for a silent mob, at its feet.
-            m.voice(sound, events);
-            // `Hoglin.finishConversion` is `ConversionParams.single(this, true,
-            // false)`, `AbstractPiglin.finishConversion` `(this, true, true)`;
-            // both leave the new mob nauseous.
-            events.push(MobEvent::Convert {
-                from: Box::new(m.clone()),
-                kind,
-                params,
-                after: super::conversion::After::Nausea,
-            });
-            m.removed = true;
-        }
-    } else {
+}
+
+/// `AbstractPiglin.customServerAiStep` and `Hoglin.customServerAiStep`:
+/// count time outside a piglin-safe dimension only after updating activity.
+fn tick_conversion(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
+    if !converting(m, w) || !m.alive() {
         m.extra.counter2 = 0;
+        return;
     }
-    // PiglinSpecificSensor (every 20 ticks): the nearest repelling block.
-    if m.species() == Species::Piglin && m.alive() && m.age.wrapping_add(m.id).is_multiple_of(20) {
-        m.extra.repellent = find_piglin_repellent(m, w);
-        piglin_sense(m, w);
+    m.extra.counter2 = m.extra.counter2.wrapping_add(1);
+    if m.extra.counter2 <= CONVERSION {
+        return;
     }
-    // `PiglinBruteSpecificSensor` (every 20 ticks): a brute's
-    // `NEAREST_LIVING_ENTITIES` list, for its anger broadcast.
-    if m.species() == Species::PiglinBrute
-        && m.alive()
-        && m.age.wrapping_add(m.id).is_multiple_of(20)
-    {
-        sense_nearby_adults(m, w);
+    // `Hoglin.finishConversion` is `ConversionParams.single(this, true,
+    // false)`, `AbstractPiglin.finishConversion` `(this, true, true)`.
+    let (kind, sound, params) = match m.species() {
+        Species::Hoglin => (
+            "minecraft:zoglin",
+            "entity.hoglin.converted_to_zombified",
+            super::conversion::Params {
+                keep_equipment: true,
+                preserve_can_pick_up_loot: false,
+            },
+        ),
+        Species::PiglinBrute => (
+            "minecraft:zombified_piglin",
+            "entity.piglin_brute.converted_to_zombified",
+            super::conversion::Params::KEEP_ALL,
+        ),
+        _ => (
+            "minecraft:zombified_piglin",
+            "entity.piglin.converted_to_zombified",
+            super::conversion::Params::KEEP_ALL,
+        ),
+    };
+    // Only AbstractPiglin checks LevelAccessor.getDifficulty before the sound.
+    if m.species() == Species::Hoglin || w.difficulty.base != 0 {
+        m.voice(sound, events);
     }
+    finish_conversion_drops(m, events);
+    events.push(MobEvent::Convert {
+        from: Box::new(m.clone()),
+        kind,
+        params,
+        after: super::conversion::After::Nausea,
+    });
+    m.removed = true;
 }
 /// What `Piglin.finishConversion` does before converting: `PiglinAi.cancelAdmiring`
 /// (the item being admired leaves the off hand and lands where the piglin stands)
@@ -3659,10 +3692,9 @@ mod target_priority_tests {
         m.ai.targets = targets;
         taken
     }
-    /// Tick `ai_step` once, as the mob tick does after its goals.
+    /// Tick the brain once, as the mob tick does after its goals.
     fn step_piglin(m: &mut Mob, w: &MobWorld) {
-        let mut events = Vec::new();
-        ai_step(m, w, &mut crate::mobs::world::level_random(0), &mut events);
+        tick_brain(m, w, &mut Vec::new());
     }
     /// Tick the target goals until `want` is held, as in play.
     fn acquire_piglin_until(m: &mut Mob, w: &MobWorld, want: Who) -> Option<Who> {
@@ -4615,9 +4647,181 @@ mod crossbow_tests {
 }
 
 #[cfg(test)]
+fn tick_brain(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
+    let mut level = crate::health::TestLevel::new(0);
+    let mut cx = Cx {
+        w,
+        level: &mut level.level(),
+        events,
+    };
+    brain_step(m, &mut cx);
+}
+
+#[cfg(test)]
+mod brain_turn_tests {
+    use super::*;
+    use crate::mobs::{ai, world::with_test_world};
+    use horizon_core::random::EntityRandom;
+    use std::sync::Arc;
+
+    #[test]
+    #[ignore = "daily"]
+    fn skipped_turns_hold_sensing_admiration_and_conversion() {
+        let ran = with_test_world(&[], |w, types| {
+            for (name, sensors) in [("minecraft:piglin", 5), ("minecraft:hoglin", 4)] {
+                let mut m = Mob::with_random(
+                    1,
+                    Arc::new(types.types[name].clone()),
+                    Vec3::new(0.5, 64.0, 0.5),
+                    0.0,
+                    EntityRandom::own(LegacyRandom::new(0)),
+                );
+                let mut control = LegacyRandom::new(0);
+                let _ = control.next_float(); // LivingEntity's yaw precedes makeBrain.
+                let mut first_scan = 0;
+                for _ in 0..sensors {
+                    first_scan = control.next_int_bound(20).unwrap().max(1);
+                }
+                assert_eq!(
+                    m.random.next_int(),
+                    control.next_int(),
+                    "{name} sensor draws"
+                );
+                let piglin = m.species() == Species::Piglin;
+                m.persistent = true;
+                m.age = 18; // The former age + id schedule scans on the paused tick.
+                m.extra.repellent = Some([40, 64, 0]);
+                m.extra.ints[0] = 100;
+                m.extra.counter2 = CONVERSION - first_scan;
+                if piglin {
+                    hold_in_offhand(&mut m, crate::items::ItemStack::new(BARTERING_ITEM, 1));
+                    m.extra.using_item = first_scan;
+                    m.extra.piglin.admire_disabled = 40;
+                    m.extra.piglin.walk_off = 30;
+                    m.extra.piglin.ate_recently = 20;
+                    m.extra.piglin.activity = Activity::Admire;
+                } else {
+                    m.extra.anim_ticks = 3;
+                }
+                let mut level = crate::health::TestLevel::new(7);
+                let mut events = Vec::new();
+                // Pause once before the first turn and again just before
+                // the due scan. Neither pause may consume a sensor turn.
+                for turn in 0..=first_scan {
+                    if turn == 0 || turn == first_scan - 1 {
+                        m.ai.ai_paused = true;
+                        ai::tick(&mut m, w, &mut level.level(), &mut events);
+                        m.ai.ai_paused = false;
+                        if !piglin && turn == 0 {
+                            assert_eq!(m.extra.anim_ticks, 2, "animation is not brain work");
+                        }
+                    }
+                    assert_eq!(m.extra.ints[0], 100 - turn);
+                    assert_eq!(m.extra.counter2, CONVERSION - first_scan + turn);
+                    if piglin {
+                        assert_eq!(m.extra.using_item, first_scan - turn);
+                        assert_eq!(m.extra.piglin.admire_disabled, 40 - turn);
+                        assert_eq!(m.extra.piglin.walk_off, 30 - turn);
+                        assert_eq!(m.extra.piglin.ate_recently, 20 - turn);
+                    }
+                    assert_eq!(m.extra.repellent.is_none(), turn == first_scan, "{name}");
+                    assert_eq!(
+                        events
+                            .iter()
+                            .filter(|e| matches!(e, MobEvent::FinishAdmiring { .. }))
+                            .count(),
+                        usize::from(piglin && turn == first_scan)
+                    );
+                    assert!(!m.removed);
+                    if turn == first_scan {
+                        assert_eq!(m.extra.piglin.activity, Activity::Idle);
+                    }
+                    ai::tick(&mut m, w, &mut level.level(), &mut events);
+                }
+                assert!(m.removed);
+                let kind = if piglin {
+                    "minecraft:zombified_piglin"
+                } else {
+                    "minecraft:zoglin"
+                };
+                assert!(
+                    events
+                        .iter()
+                        .any(|e| matches!(e, MobEvent::Convert { kind: to, .. } if *to == kind))
+                );
+            }
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_fresh_scan_starts_one_retreat_before_activity_selection() {
+        let ran = with_test_world(&[], |w, types| {
+            let at = Vec3::new(0.5, 64.0, 0.5);
+            let mob =
+                |name: &str, id, pos| Mob::new(id, Arc::new(types.types[name].clone()), pos, 0.0);
+            let mut m = mob("minecraft:piglin", 1, at);
+            m.extra.age = -100;
+            m.extra.piglin.sense_in = 1;
+            let skeleton = mob("minecraft:wither_skeleton", 2, Vec3::new(4.5, 64.0, 0.5));
+            let zombie = mob("minecraft:zombified_piglin", 3, Vec3::new(2.5, 64.0, 0.5));
+            let items = w.items.unwrap();
+            let others = [skeleton.seen(None, items), zombie.seen(None, items)];
+            let mut w = w.clone();
+            w.others = &others;
+            let mut level = crate::health::TestLevel::new(7);
+            let mut control = level.random().clone();
+            let _ = control.next_int_bound(41).unwrap();
+            let mut events = Vec::new();
+            for _ in 0..2 {
+                let mut cx = Cx {
+                    w: &w,
+                    level: &mut level.level(),
+                    events: &mut events,
+                };
+                brain_step(&mut m, &mut cx);
+                assert_eq!(m.extra.piglin.activity, Activity::Avoid);
+                assert_eq!(avoid_target(&m), Some(Who::Mob(2)));
+            }
+            assert_eq!(level.random().next_int(), control.next_int());
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_brute_rolls_its_growl_once_before_converting() {
+        let ran = with_test_world(&[], |w, types| {
+            let mut m = Mob::new(
+                1,
+                Arc::new(types.types["minecraft:piglin_brute"].clone()),
+                Vec3::new(0.5, 64.0, 0.5),
+                0.0,
+            );
+            m.extra.counter2 = CONVERSION;
+            let mut level = crate::health::TestLevel::new(7);
+            let mut control = level.random().clone();
+            let _ = control.next_float();
+            let mut events = Vec::new();
+            ai::tick(&mut m, w, &mut level.level(), &mut events);
+            assert_eq!(level.random().next_int(), control.next_int());
+            assert!(events.iter().any(|e| matches!(
+                e,
+                MobEvent::Convert {
+                    kind: "minecraft:zombified_piglin",
+                    ..
+                }
+            )));
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+}
+
+#[cfg(test)]
 mod conversion_tests {
     use super::*;
-    use crate::mobs::world::{level_random, with_test_world};
+    use crate::mobs::world::with_test_world;
 
     #[test]
     #[ignore = "daily"]
@@ -4654,7 +4858,7 @@ mod conversion_tests {
             m.extra.using_item = 60;
             m.extra.counter2 = CONVERSION + 1;
             let mut events = Vec::new();
-            ai_step(&mut m, w, &mut level_random(0), &mut events);
+            tick_brain(&mut m, w, &mut events);
             let relevant: Vec<_> = events
                 .iter()
                 .filter(|e| {
@@ -4704,9 +4908,8 @@ mod conversion_tests {
             );
             m.extra.using_item = 60;
             m.extra.counter2 = CONVERSION + 1;
-            let mut lr = level_random(0);
             let mut events = Vec::new();
-            ai_step(&mut m, w, &mut lr, &mut events);
+            tick_brain(&mut m, w, &mut events);
             assert!(
                 events.iter().any(|e| matches!(
                     e,
@@ -4751,7 +4954,7 @@ mod conversion_tests {
                 m.silent = silent;
                 m.extra.counter2 = CONVERSION + 1;
                 let mut events = Vec::new();
-                ai_step(&mut m, w, &mut level_random(0), &mut events);
+                tick_brain(&mut m, w, &mut events);
                 assert!(
                     events.iter().any(|e| matches!(e, MobEvent::Convert { .. })),
                     "{id} converts"
@@ -5022,14 +5225,11 @@ mod hoglin_pacified_feeding_tests {
     fn pacified(m: &Mob) -> bool {
         m.extra.ints[0] > 0
     }
-    /// Ticks the hoglin's per-tick piglin state `n` times (`ai_step` calls
-    /// `hoglin_repellent` for a live hoglin): the sensor every 20 ticks, the
-    /// `PACIFIED` countdown every tick. Twenty ticks always hold one sensor
-    /// tick.
+    /// Twenty brain turns always hold one repellent scan.
     fn tick(m: &mut Mob, w: &MobWorld, n: usize) {
         for _ in 0..n {
             m.age += 1;
-            hoglin_repellent(m, w);
+            tick_brain(m, w, &mut Vec::new());
         }
     }
     /// Without any world (CI has no vanilla data): the `PACIFIED` memory alone

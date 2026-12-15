@@ -2414,6 +2414,9 @@ fn mob_from_nbt_at(
             | crate::mobs::Species::PiglinBrute
             | crate::mobs::Species::Hoglin
     ) {
+        if tag.get("Brain").is_some() {
+            crate::mobs::piglin::delay_sensors(&mut m);
+        }
         m.extra.flag2 = flag(tag, "IsImmuneToZombification");
         m.extra.counter2 = number(tag.get("TimeInOverworld")).unwrap_or(0) as i32;
         if m.species() == crate::mobs::Species::Piglin {
