@@ -828,7 +828,7 @@ fn reads_entity_materials_and_refuses_bad_ones() {
 
 #[test]
 fn biome_entries_are_bounded_and_need_nonempty_names() {
-    use horizon_shader_api::manifest::{MAX_BIOMES, MAX_BIOME_KEY};
+    use horizon_shader_api::manifest::{MAX_BIOME_KEY, MAX_BIOMES};
 
     let valid = Manifest::parse(&format!(
         "{SMALLEST}[[biomes]]\nkey = {MAX_BIOME_KEY}\nbiomes = [\"swamp\"]\n"

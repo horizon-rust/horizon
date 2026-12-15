@@ -227,8 +227,7 @@ biomes = ["swamp", "mangrove_swamp"]
 [[post]]
 file = "post.wgsl"
 "#;
-    let post =
-        "fn post(input: PostInput) -> vec4<f32> { return vec4<f32>(f32(frame.biome_key) / 255.0); }\n";
+    let post = "fn post(input: PostInput) -> vec4<f32> { return vec4<f32>(f32(frame.biome_key) / 255.0); }\n";
     let files = [(MANIFEST, manifest), ("post.wgsl", post)]
         .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
         .into();
@@ -240,7 +239,7 @@ file = "post.wgsl"
 
 #[test]
 fn biome_key_is_the_first_entry_naming_the_biome() {
-    use horizon_shader_api::manifest::{biome_key, BiomeEntry};
+    use horizon_shader_api::manifest::{BiomeEntry, biome_key};
 
     let entries = [
         BiomeEntry {
@@ -269,7 +268,10 @@ fn biome_key_is_the_first_entry_naming_the_biome() {
         key: 9,
         biomes: vec!["minecraft:*_old_*".into()],
     }];
-    assert_eq!(biome_key(&multiple_wildcards, "minecraft:super_old_growth"), 9);
+    assert_eq!(
+        biome_key(&multiple_wildcards, "minecraft:super_old_growth"),
+        9
+    );
 }
 
 #[test]
