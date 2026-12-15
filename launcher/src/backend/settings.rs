@@ -342,7 +342,6 @@ impl Settings {
     /// The settings saved as `text`, and whether it is a file from before `following`, whose
     /// selection is then judged against `installed` (read only for such a file).
     fn from_saved(text: &str, installed: impl FnOnce() -> Vec<String>) -> (Self, bool) {
-        use serde::Deserialize as _;
         let mut settings = Self::parse(text);
         if text.is_empty() {
             // A fresh launcher has no global pick to absorb.
