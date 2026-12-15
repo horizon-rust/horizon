@@ -174,9 +174,10 @@ underlying settings screen. A preview does not reload resources or save settings
 ## Drawing over the crosshair
 
 Use `gui_layer_post` with `event.layer == "minecraft:crosshair"` to draw above vanilla's crosshair
-sprite and attack indicator. The event's `DrawContext` uses GUI pixels. The hook runs only when that
-vanilla layer is drawn, so keep the same first-person, spectator and debug-crosshair gates as the
-indicator you are adding. `ClientHost::crosshair_living()` is `Some(true)` when vanilla sees an alive
+sprite and attack indicator. The event's `DrawContext` uses GUI pixels. The hook runs whenever the
+crosshair layer is dispatched, including when a mod cancels `gui_layer_pre` and the vanilla layer is
+skipped. Keep the same first-person, spectator and debug-crosshair gates as the indicator you are
+adding. `ClientHost::crosshair_living()` is `Some(true)` when vanilla sees an alive
 living target inside the current main-hand attack reach. `ClientHost::local_attack_strength_scale(0.0)`
 reads the predicted main-hand charge used by the HUD.
 
