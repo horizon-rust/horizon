@@ -1867,6 +1867,7 @@ macro_rules! nonliving_ground {
                 Entity::bounds(self),
                 self.on_ground,
                 movement,
+                None,
                 &mut self.support,
             );
         }

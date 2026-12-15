@@ -1226,7 +1226,10 @@ impl Game<'_> {
             let mut scene = SceneCollisions {
                 world: &self.world,
                 binding: self.collision,
-                subject: None,
+                subject: match handle {
+                    EntityHandle::Tnt(i) => Some(self.tnts[i].powder_snow_subject()),
+                    _ => None,
+                },
             };
             with_entity_mut!(self, handle, entity => {
                 entity.set_piston_on_ground(on_ground);
@@ -2668,6 +2671,7 @@ mod lid_push_tests {
                 game.res.facts(),
                 false,
                 step,
+                Some(game.world_movement()),
                 &game.loop_context,
             );
             orb.tick_among(
@@ -2733,19 +2737,29 @@ mod lid_push_tests {
             }
             // The body centres are in column 10, but only the edge of the
             // box in column 11 is supported. Exercise the public ground reads.
-            let check = |game: &Game<'_>, stage: &str, grounded, x, y| {
-                let mut seen = [false; 9];
+            let mut output = std::env::var_os("HORIZON_BODY_SUPPORT_OUTPUT")
+                .map(|path| std::fs::File::create(path).unwrap());
+            let mut check = |game: &Game<'_>, stage: &str, grounded, x, y| {
+                let mut samples = [None; 9];
                 for handle in game.entity_handles() {
                     let (id, p) = with_entity!(game, handle, e => (e.id(), e.position()));
                     let i = ((p.z - 4.5) / 2.0) as usize;
                     let name = kinds[i];
                     let e = game.entity(id).unwrap();
                     let on = [x, y, p.z.floor() as i32];
-                    assert_eq!(game.entity_on_ground(e), Some(grounded), "{stage}: {name}");
-                    assert_eq!(game.entity_on_block(e), Some(on), "{stage}: {name}");
-                    seen[i] = true;
+                    let ground = game.entity_on_ground(e).unwrap();
+                    let block = game.entity_on_block(e).unwrap();
+                    assert_eq!(ground, grounded, "{stage}: {name}");
+                    assert_eq!(block, on, "{stage}: {name}");
+                    samples[i] = Some((ground, block));
                 }
-                assert!(seen.into_iter().all(|present| present));
+                for sample in samples {
+                    let (ground, [x, y, z]) = sample.expect("body present");
+                    if let Some(file) = output.as_mut() {
+                        use std::io::Write;
+                        writeln!(file, "{stage} {ground} {x} {y} {z}").unwrap();
+                    }
+                }
             };
             let swept = area(9.0, 4.0, 12.0, 22.0);
             game.lid_push(Lid::Box, swept, Vec3::new(0.0, -0.1, 0.0));

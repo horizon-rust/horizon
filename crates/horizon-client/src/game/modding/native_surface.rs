@@ -126,6 +126,7 @@ mod tests {
             game.res.facts(),
             false,
             step,
+            Some(game.world_movement()),
             &game.loop_context
         ));
         let mut orb = ExperienceOrb::new(9, at, Vec3::new(0.2, 0.0, 0.0), 1);

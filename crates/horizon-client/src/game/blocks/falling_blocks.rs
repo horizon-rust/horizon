@@ -268,10 +268,11 @@ impl Game<'_> {
                 horizon_client::falling_block::bounds(f.position),
                 f.on_ground,
                 Some(movement),
+                None,
                 &mut f.support,
             );
         }
-        let on_ground = f.on_ground;
+        let on_ground = !gate.skipped() && f.on_ground;
         // Entity.move stops it on the axes it collided on.
         if movement.x != wanted.x {
             f.velocity.x = 0.0;
@@ -290,7 +291,8 @@ impl Game<'_> {
         // drags it. Entity.move records the move unless it was blocked short
         // of a tiny one.
         let moved = movement.length_squared();
-        let recorded = moved > 1.0e-7 || wanted.length_squared() - moved < 1.0e-7;
+        let recorded =
+            !gate.skipped() && (moved > 1.0e-7 || wanted.length_squared() - moved < 1.0e-7);
         let world = &self.world;
         let facts = self.res.facts();
         let (registry, collision) = (self.pack.assets.registry, self.collision);

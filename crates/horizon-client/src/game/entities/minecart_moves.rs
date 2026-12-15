@@ -38,6 +38,9 @@ impl Game<'_> {
             horizon_world::entity_move::MoverType::SelfMovement,
             delta,
         );
+        if gate.skipped() {
+            return (false, false);
+        }
         let mut delta = gate.delta();
         // Entity.move: a stuck multiplier scales this move and zeroes the velocity.
         if c.stuck.length_squared() > 1.0e-7 {
@@ -82,10 +85,8 @@ impl Game<'_> {
                     c.position.z + moved.z,
                 );
             }
-            if !gate.skipped()
-                && (delta.y != 0.0
-                    || self.loop_context.side()
-                        == horizon_world::native_load_context::LoopSide::Server)
+            if delta.y != 0.0
+                || self.loop_context.side() == horizon_world::native_load_context::LoopSide::Server
             {
                 c.on_ground = delta.y < 0.0 && moved.y > delta.y;
                 horizon_client::entities::check_body_support(
@@ -94,6 +95,7 @@ impl Game<'_> {
                     c.bounds(),
                     c.on_ground,
                     Some(moved),
+                    None,
                     &mut c.support,
                 );
             }

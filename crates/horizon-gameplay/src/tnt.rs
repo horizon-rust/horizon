@@ -116,6 +116,7 @@ impl PrimedTnt {
     /// snow and cobwebs it went through make it stuck, a bubble column lifts or
     /// drags it, and slime it stands on slows it, first. Returns the columns it
     /// is at the top of, which send their surface particles.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_effects_from_blocks(
         &mut self,
         world: &horizon_client::world::World,
@@ -124,12 +125,14 @@ impl PrimedTnt {
         collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
         from: Vec3,
         original: Option<Vec3>,
+        blocks: Option<&horizon_world::movement_properties::BoundMovementProperties>,
     ) -> Vec<BlockPos> {
         if self.on_ground {
             // SlimeBlock.stepOn, before the blocks it is inside.
             let p = horizon_client::entities::body_on_pos(
                 world,
                 facts,
+                blocks,
                 self.position,
                 self.support.supporting_block,
                 0.2,
@@ -254,7 +257,7 @@ impl PrimedTnt {
         )
         .unwrap_or(Vec3::ZERO);
         let from = self.position;
-        let recorded = horizon_client::entities::move_applies(wanted, moved);
+        let recorded = !gate.skipped() && horizon_client::entities::move_applies(wanted, moved);
         if recorded {
             self.position = Vec3::new(
                 self.position.x + moved.x,
@@ -273,10 +276,15 @@ impl PrimedTnt {
                 self.bounds(),
                 self.on_ground,
                 Some(moved),
+                Some(self.collision_context()),
                 &mut self.support,
             );
         }
-        let landed = self.check_fall_damage(moved.y);
+        let landed = if gate.skipped() {
+            None
+        } else {
+            self.check_fall_damage(moved.y)
+        };
         if moved.x != wanted.x {
             self.velocity.x = 0.0;
         }
@@ -288,6 +296,7 @@ impl PrimedTnt {
             let p = horizon_client::entities::body_on_pos(
                 world,
                 facts,
+                blocks,
                 self.position,
                 self.support.supporting_block,
                 0.2,
@@ -321,6 +330,7 @@ impl PrimedTnt {
             collision,
             from,
             recorded.then_some(wanted),
+            blocks,
         );
         // Entity.scale(getAirDrag()): 0.98F, widened before it scales motion.
         self.velocity = horizon_client::entity_rules::scale_air_drag(self.velocity);

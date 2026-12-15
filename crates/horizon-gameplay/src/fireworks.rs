@@ -297,6 +297,9 @@ impl Rocket {
             horizon_world::entity_move::MoverType::SelfMovement,
             wanted,
         );
+        if gate.skipped() {
+            return None;
+        }
         let wanted = gate.delta();
         let Ok(moved) =
             horizon_client::move_gate::scene_resolve(&mut gate, scene, bounds, wanted, 0.0, false)
@@ -310,9 +313,7 @@ impl Rocket {
             self.position.y + moved.y,
             self.position.z + moved.z,
         );
-        if !gate.skipped()
-            && (wanted.y != 0.0
-                || context.side() == horizon_world::native_load_context::LoopSide::Server)
+        if wanted.y != 0.0 || context.side() == horizon_world::native_load_context::LoopSide::Server
         {
             self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
             horizon_client::entities::check_body_support(
@@ -321,6 +322,7 @@ impl Rocket {
                 self.bounds(),
                 self.on_ground,
                 Some(moved),
+                None,
                 &mut self.support,
             );
         }

@@ -108,6 +108,16 @@ impl ItemEntity {
                 horizon_world::entity_move::MoverType::SelfMovement,
                 wanted,
             );
+            if gate.skipped() {
+                return ItemStep {
+                    old_velocity,
+                    prior_fall,
+                    vertical_contact: None,
+                    movement: None,
+                    landed: None,
+                    fall_move: None,
+                };
+            }
             let mut wanted = gate.delta();
             // Entity.move with noPhysics: straight through, the ground as it
             // was — and vanilla returns before the stuck multiplier, which
@@ -152,9 +162,8 @@ impl ItemEntity {
             let mut landed = None;
             let mut vertical_contact = None;
             if !no_physics {
-                if !gate.skipped()
-                    && (wanted.y != 0.0
-                        || context.side() == horizon_world::native_load_context::LoopSide::Server)
+                if wanted.y != 0.0
+                    || context.side() == horizon_world::native_load_context::LoopSide::Server
                 {
                     self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
                     check_body_support(
@@ -163,6 +172,7 @@ impl ItemEntity {
                         self.bounds(),
                         self.on_ground,
                         Some(moved),
+                        Some(self.collision_context()),
                         &mut self.support,
                     );
                 }
@@ -229,7 +239,7 @@ impl ItemEntity {
         }
         // applyEffectsFromBlocksForLastMovements: still lift/drag while idle.
         if !no_physics {
-            self.slime_step_on(world, facts);
+            self.slime_step_on(world, facts, blocks);
         }
         ItemStep {
             old_velocity,
@@ -248,13 +258,14 @@ impl ItemEntity {
         facts: &BlockFacts,
         blocks: Option<&BoundMovementProperties>,
     ) -> BlockPos {
-        let support = self.support.supporting_block;
-        match blocks {
-            Some(blocks) => {
-                crate::motion::legacy_block_support_at(world, blocks, self.position, support)
-            }
-            None => body_on_pos(world, facts, self.position, support, 0.2),
-        }
+        body_on_pos(
+            world,
+            facts,
+            blocks,
+            self.position,
+            self.support.supporting_block,
+            0.2,
+        )
     }
 
     /// Resume the normal block effects after the collision response.

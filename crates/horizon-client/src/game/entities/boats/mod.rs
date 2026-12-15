@@ -509,31 +509,32 @@ impl Game<'_> {
             movement,
         );
         let movement = gate.delta();
-        if let Ok(moved) = horizon_client::move_gate::entities_resolve(
-            &mut gate,
-            &mut scene,
-            b.bounds(),
-            movement,
-            0.0,
-            b.on_ground,
-        ) {
+        if !gate.skipped()
+            && let Ok(moved) = horizon_client::move_gate::entities_resolve(
+                &mut gate,
+                &mut scene,
+                b.bounds(),
+                movement,
+                0.0,
+                b.on_ground,
+            )
+        {
             // A step the collisions cut to under sqrt(1e-7) is dropped; the rest of the
             // move's effects still run.
             if horizon_client::entities::move_applies(movement, moved) {
                 b.fall_distance = self.vehicle_fall_reset(b.fall_distance, b.position, moved);
                 b.position = b.position.add_vector(moved);
             }
-            if !gate.skipped() {
-                b.on_ground = movement.y < 0.0 && moved.y > movement.y;
-                horizon_client::entities::check_body_support(
-                    &mut scene.blocks,
-                    b.position,
-                    b.bounds(),
-                    b.on_ground,
-                    Some(moved),
-                    &mut b.support,
-                );
-            }
+            b.on_ground = movement.y < 0.0 && moved.y > movement.y;
+            horizon_client::entities::check_body_support(
+                &mut scene.blocks,
+                b.position,
+                b.bounds(),
+                b.on_ground,
+                Some(moved),
+                None,
+                &mut b.support,
+            );
             // checkFallDamage saves lastYd before the collisions below zero it.
             b.last_yd = b.velocity.y;
             b.fall_distance = self.boat_fall(&b, moved.y);

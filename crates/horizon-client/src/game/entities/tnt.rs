@@ -187,6 +187,7 @@ impl Game<'_> {
             self.collision,
             from,
             None,
+            Some(world_movement!(self)),
         );
         let (to, bounds) = (t.position, t.bounds());
         self.entity_powder_snow_particles(from, to, bounds, known, false);
@@ -1255,7 +1256,9 @@ mod tests {
                 block_state: None,
             };
             let original = Some(to.subtract(from));
-            tnt.apply_effects_from_blocks(&world, &assets, &facts, &collision, from, original);
+            tnt.apply_effects_from_blocks(
+                &world, &assets, &facts, &collision, from, original, None,
+            );
             (tnt.velocity.y, tnt.fall_distance)
         };
         // Four blocks west in one move, through the column: its box ends

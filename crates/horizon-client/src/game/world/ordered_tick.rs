@@ -374,6 +374,7 @@ impl Game<'_> {
                             &self.loop_context,
                             &mut on_sound,
                             &nearby,
+                            Some(world_movement!(self)),
                             &mut |world, damage| {
                                 let (damage_type, vanilla) = if damage == "minecraft:on_fire" {
                                     ("minecraft:on_fire", refuses[1])
@@ -450,7 +451,7 @@ impl Game<'_> {
         if !step.in_water && step.moved.y < 0.0 {
             fall -= f64::from(step.moved.y as f32);
         }
-        if o.on_ground {
+        if !step.skipped && o.on_ground {
             if fall > 0.0 {
                 // Entity.checkFallDamage: the block's fallOn, then HIT_GROUND.
                 let (id, position, bounds) = (o.id, o.position, o.bounds());

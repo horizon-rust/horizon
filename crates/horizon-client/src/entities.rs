@@ -83,9 +83,11 @@ pub fn check_body_support(
     bounds: Aabb,
     on_ground: bool,
     movement: Option<Vec3>,
+    context: Option<horizon_world::collision_context::CollisionContext<'_>>,
     support: &mut horizon_world::ground_support::GroundState,
 ) {
-    let context = horizon_world::collision_context::CollisionContext::position(position.y);
+    let context =
+        context.unwrap_or_else(|| SceneCollisions::subject_context(scene.subject, position.y));
     let _ = support.check_support(on_ground, bounds, movement, |foot| {
         horizon_world::ground_support::find_supporting_block(
             scene, context, position, foot, 1_000_000,
@@ -93,15 +95,19 @@ pub fn check_body_support(
     });
 }
 
-/// `Entity.getOnPos` in the item, orb and TNT tick paths without a movement
-/// registry. The selected column can differ from the one under the centre.
+/// `Entity.getOnPos` for items, orbs and TNT. A live level provides its
+/// bound fence and wall tags; isolated ticks without a registry have no tags.
 pub fn body_on_pos(
     world: &World,
     facts: &BlockFacts,
+    blocks: Option<&BoundMovementProperties>,
     position: Vec3,
     support: Option<BlockPos>,
     offset: f32,
 ) -> BlockPos {
+    if let Some(blocks) = blocks {
+        return crate::motion::block_support_at(world, blocks, position, support, offset);
+    }
     let y = (position.y - f64::from(offset)).floor_i32();
     let Some(p) = support else {
         return BlockPos::new(position.x.floor_i32(), y, position.z.floor_i32());
@@ -110,10 +116,7 @@ pub fn body_on_pos(
         return p;
     }
     let state = facts.get(world.block(p.x, p.y, p.z));
-    if (offset <= 0.5 && state.has_class("FenceBlock"))
-        || state.has_class("WallBlock")
-        || state.has_class("FenceGateBlock")
-    {
+    if state.has_class("FenceGateBlock") {
         p
     } else {
         BlockPos::new(p.x, y, p.z)
@@ -609,7 +612,7 @@ impl ItemEntity {
             self.bounds(),
             &mut self.velocity,
         );
-        let alive = self.tick_settle(world, facts, no_physics, step, context);
+        let alive = self.tick_settle(world, facts, no_physics, step, blocks, context);
         let before = self.velocity;
         let (water, _) = self.update_fluids(world, fluids, context);
         self.water_entry(water > 0.0, false, before, &mut |_| {});
@@ -771,13 +774,14 @@ impl ItemEntity {
         facts: &BlockFacts,
         no_physics: bool,
         step: ItemStep,
+        blocks: Option<&BoundMovementProperties>,
         context: &horizon_world::native_load_context::LoopContext,
     ) -> bool {
         if step.movement.is_some() {
             // Entity.applyEffectsFromBlocks -> SlimeBlock.stepOn, with the
             // vertical speed the bounce just left (before the air drag).
             if !no_physics {
-                self.slime_step_on(world, facts);
+                self.slime_step_on(world, facts, blocks);
             }
             // `float friction = getAirDrag()` (0.98F); on the ground, times
             // the block's friction as a float, then widened for the scale.
@@ -786,6 +790,7 @@ impl ItemEntity {
                 let below = body_on_pos(
                     world,
                     facts,
+                    blocks,
                     self.position,
                     self.support.supporting_block,
                     0.999_999,
@@ -812,6 +817,7 @@ impl ItemEntity {
                 let p = body_on_pos(
                     world,
                     facts,
+                    blocks,
                     self.position,
                     self.support.supporting_block,
                     0.2,
@@ -864,13 +870,19 @@ impl ItemEntity {
     }
     /// `SlimeBlock.stepOn` for an item on the ground: slow vertical speed
     /// drags the horizontal speed, on idle ticks too.
-    fn slime_step_on(&mut self, world: &World, facts: &BlockFacts) {
+    fn slime_step_on(
+        &mut self,
+        world: &World,
+        facts: &BlockFacts,
+        blocks: Option<&BoundMovementProperties>,
+    ) {
         if !self.on_ground {
             return;
         }
         let p = body_on_pos(
             world,
             facts,
+            blocks,
             self.position,
             self.support.supporting_block,
             0.2,
@@ -1080,6 +1092,8 @@ pub struct ExperienceOrb {
 /// finishes (the long-move cast, `checkFallDamage`'s HIT_GROUND).
 #[derive(Clone, Copy, Debug)]
 pub struct OrbMove {
+    /// A canceled Entity.move has no checkFallDamage, even on a grounded orb.
+    pub skipped: bool,
     pub from: Vec3,
     pub moved: Vec3,
     /// `Entity.isInWater` from this tick's fluid step.
@@ -1299,6 +1313,7 @@ impl ExperienceOrb {
             context,
             on_sound,
             entities,
+            None,
             &mut |_, _| false,
         )
     }
@@ -1318,6 +1333,7 @@ impl ExperienceOrb {
         context: &horizon_world::native_load_context::LoopContext,
         on_sound: &mut dyn FnMut([f64; 3], f32),
         entities: &[Aabb],
+        blocks: Option<&BoundMovementProperties>,
         invulnerable: &mut dyn FnMut(&mut World, &str) -> bool,
     ) -> (bool, OrbMove) {
         self.tick_among_inner(
@@ -1332,6 +1348,7 @@ impl ExperienceOrb {
             context,
             on_sound,
             entities,
+            blocks,
             &mut |world, damage| invulnerable(world, damage),
         )
     }
@@ -1350,6 +1367,7 @@ impl ExperienceOrb {
         context: &horizon_world::native_load_context::LoopContext,
         on_sound: &mut dyn FnMut([f64; 3], f32),
         entities: &[Aabb],
+        blocks: Option<&BoundMovementProperties>,
         invulnerable: &mut dyn FnMut(&mut W, &str) -> bool,
     ) -> (bool, OrbMove) {
         self.ticks += 1;
@@ -1481,6 +1499,7 @@ impl ExperienceOrb {
                 self.bounds(),
                 self.on_ground,
                 Some(moved),
+                None,
                 &mut self.support,
             );
         }
@@ -1535,6 +1554,7 @@ impl ExperienceOrb {
             let below = body_on_pos(
                 world,
                 facts,
+                blocks,
                 self.position,
                 self.support.supporting_block,
                 0.999_999,
@@ -1558,6 +1578,7 @@ impl ExperienceOrb {
         }
         self.age += 1;
         let step = OrbMove {
+            skipped: gate.skipped(),
             from,
             moved,
             in_water,
@@ -4182,6 +4203,46 @@ mod slime_bounce_tests {
         assert!(stone <= 0.0, "stone does not: {stone}");
     }
 
+    /// `Entity.getOnPos` uses the reloadable wall tag, but fence gates
+    /// keep the support's height by block class, even with no tags.
+    #[test]
+    #[ignore = "daily"]
+    fn a_wall_removed_from_the_tag_no_longer_pins_the_step_height() {
+        let Some(v) = crate::test_fixtures::vanilla() else {
+            return;
+        };
+        let registry = v.assets.registry;
+        let file = horizon_world::registry::BlockTableFile::open(
+            &v.root.join("movement-properties.nbt"),
+            registry,
+        )
+        .unwrap();
+        let properties = horizon_world::movement_properties::MovementProperties::from_table(
+            file.table("movement").unwrap(),
+        )
+        .unwrap();
+        let blocks = properties.bind(&Default::default()).unwrap();
+        let mut world = World::new(registry.default_state("minecraft:air").unwrap(), 3);
+        world.chunks.insert(
+            (1, 1),
+            std::sync::Arc::new(crate::chunk::Chunk::empty(1, 1)),
+        );
+        let support = BlockPos::new(20, 3, 20);
+        let feet = Vec3::new(20.5, 4.5, 20.5);
+        for (block, y) in [
+            ("minecraft:cobblestone_wall", 4),
+            ("minecraft:oak_fence_gate", 3),
+        ] {
+            world
+                .set(20, 3, 20, registry.default_state(block).unwrap())
+                .unwrap();
+            for offset in [0.2, 0.999_999] {
+                let on = body_on_pos(&world, &v.facts, Some(&blocks), feet, Some(support), offset);
+                assert_eq!(on.y, if offset > 0.5 { 3 } else { y }, "{block}");
+            }
+        }
+    }
+
     /// `Entity.restituteMovementAfterCollisions`: a block in `minecraft:suppresses_bounce`
     /// gives no bounce, slime too when a datapack puts it there.
     #[test]
@@ -4374,6 +4435,7 @@ mod slime_bounce_tests {
                 prior_fall: item.fall_distance,
                 fall_move: None,
             },
+            None,
             crate::test_resources::server_loop_context(),
         );
         assert_eq!(item.velocity.x.to_bits(), 0x3fb9_1687_3333_3334);
@@ -4637,14 +4699,20 @@ mod entity_collision_tests {
                 None,
                 None,
             );
-            item.position.y
+            (item.position.y, item.support.supporting_block)
         };
-        let landed = drop(3.0);
+        let (landed, support) = drop(3.0);
+        assert_eq!(
+            support,
+            Some(horizon_core::position::BlockPos::new(20, 10, 20))
+        );
         assert!(
             (landed - top).abs() < 1.0e-9,
             "a fall over 2.5 blocks lands on the falling shape, y={landed}"
         );
-        assert!(drop(1.0) < top, "a short fall goes into the snow");
+        let (short, support) = drop(1.0);
+        assert!(short < top, "a short fall goes into the snow");
+        assert_eq!(support, None);
     }
 
     #[test]
@@ -6232,6 +6300,7 @@ mod orb_lava_tests {
                     crate::test_resources::server_loop_context(),
                     &mut |_, _| {},
                     &[],
+                    None,
                     &mut |_, damage| {
                         asked.push(damage.to_string());
                         refuses
@@ -6266,6 +6335,7 @@ mod orb_lava_tests {
                     crate::test_resources::server_loop_context(),
                     &mut |_, _| sounds += 1,
                     &[],
+                    None,
                     &mut |_, damage| {
                         assert_eq!(damage, "minecraft:lava");
                         calls += 1;
