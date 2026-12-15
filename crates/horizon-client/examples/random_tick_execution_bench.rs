@@ -67,10 +67,11 @@ const DEFAULT_SEED: i64 = 1234;
 
 /// In-memory level over `Chunk` storage, mirroring the game's storage
 /// answer: reads outside loaded chunks are air, writes go through
-/// `Chunk::set`. Block light is a constant 15 (a bright lab fixture:
-/// ice and snow melt, crops pace with sky light), and the
-/// precipitation answer is a snow biome whose column top is found by
-/// scanning the column — this bench level's heightmap.
+/// `Chunk::set`. Block light is 15 in the crop/ice band (ice and snow
+/// melt, crops pace with sky light) and 0 in the upper grass/fire band
+/// so that band's snow layer persists instead of melting on its first
+/// random tick. The precipitation answer is a snow biome whose column
+/// top is found by scanning the column — this bench level's heightmap.
 struct BenchLevel {
     chunks: FxHashMap<(i32, i32), Arc<Chunk>>,
     random: LegacyRandom,
@@ -119,8 +120,8 @@ impl LevelAccess for BenchLevel {
             ..Default::default()
         }
     }
-    fn block_light(&self, _pos: BlockPos) -> i32 {
-        15
+    fn block_light(&self, pos: BlockPos) -> i32 {
+        if pos.y >= 80 { 0 } else { 15 }
     }
     fn is_raining(&self) -> bool {
         true
@@ -260,9 +261,17 @@ fn build(
                         }
                     } else {
                         set(&mut chunk, lx, 80, lz, st.dirt);
-                        // lx == 8 is a bare dirt strip with air above: a
-                        // valid spread target for the lx == 9 grass (dirt
-                        // under grass never passes the top-face light test).
+                        // lx == 8 is a bare dirt strip: a valid spread
+                        // target for the lx == 9 grass (dirt under grass
+                        // never passes the top-face light test). A snow
+                        // layer over the whole band keeps the grass alive
+                        // (`snowy_can_stay_alive` accepts snow above) and
+                        // makes the strip a valid target; the band's zero
+                        // block light keeps that snow from melting.
+                        // Snow directly above the block it protects: the
+                        // dirt strip at 81, the grass rows at 82.
+                        set(&mut chunk, lx, if lx > 8 { 82 } else { 81 }, lz, st.snow);
+                        counts.ice_snow += 1;
                         if lx > 8 {
                             set(&mut chunk, lx, 81, lz, st.grass);
                             counts.grass += 1;
