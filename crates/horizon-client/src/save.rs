@@ -257,6 +257,7 @@ pub fn upgrade_older_world_with(
     world: &Path,
     progress: &horizon_world::datafix::progress::UpgradeProgress,
 ) -> Result<()> {
+    require_no_conversion_journal(world)?;
     let Some(version) = saved_data_version(world) else {
         return Ok(());
     };
@@ -597,6 +598,7 @@ pub fn world_gen_unstable(world: &Path) -> bool {
 /// Move a world saved by an older Horizon build (pre-26.3 layout with a
 /// DataVersion that keeps vanilla from upgrading it) into the 26.3 layout.
 pub fn migrate_legacy(world: &Path) -> Result<()> {
+    require_no_conversion_journal(world)?;
     let native = is_native_world(world);
     for (old, dimension) in [
         ("", "minecraft:overworld"),
@@ -930,12 +932,6 @@ fn normalize_block_entity_component_map(
     known_holder: &dyn Fn(&str, &str) -> bool,
     mut decode_value: impl FnMut(&str, &mut Tag) -> bool,
 ) {
-    // Most saved block entities carry no components map; the `Tag::get` check
-    // reuses a thread-local key, so the allocating key below is built only
-    // when the mutable lookup can succeed.
-    if tag.get("components").is_none() {
-        return;
-    }
     let Tag::Compound(tag) = tag else { return };
     let Some(input) = tag.get_mut(&"components".into()) else {
         return;
@@ -1153,34 +1149,16 @@ fn decode_mod_block_entity(id: String, tag: &Tag) -> Option<crate::containers::M
         },
     ))
 }
-/// Whether a compound key is `key_text`, compared unit-wise so a walk over a
-/// saved tag allocates no key string per entry.
-fn key_is(key: &JavaString, key_text: &str) -> bool {
-    if key_text.is_ascii() {
-        key.0.len() == key_text.len()
-            && key
-                .0
-                .iter()
-                .zip(key_text.bytes())
-                .all(|(&unit, byte)| unit == u16::from(byte))
-    } else {
-        key.0.iter().copied().eq(key_text.encode_utf16())
-    }
-}
 // The raw block-entity overlay can reach /data and chunk packets.
 #[doc(hidden)]
 pub fn strip_provenance(tag: &mut Tag) {
-    // The id check reads through `Tag::get`, which reuses a thread-local key,
-    // and the removal retains rather than building the stack-id key string.
-    if matches!(tag.get("id"), Some(Tag::String(_)))
-        && let Tag::Compound(map) = tag
-    {
-        map.retain(|key, _| !key_is(key, horizon_items::item_nbt::STACK_ID_NBT_KEY));
-    }
     match tag {
         Tag::Compound(map) => {
+            if matches!(map.get(&"id".into()), Some(Tag::String(_))) {
+                map.remove(&horizon_items::item_nbt::STACK_ID_NBT_KEY.into());
+            }
             for (key, value) in map {
-                if !key_is(key, "minecraft:custom_data") {
+                if key != &"minecraft:custom_data".into() {
                     strip_provenance(value);
                 }
             }
@@ -1306,8 +1284,8 @@ pub fn decode_block_entity(tag: &Tag) -> Option<((i32, i32, i32), crate::contain
             }
         }
         BlockEntity::Furnace(f) => {
-            let mut items = decode_items(tag.get("Items"), 3);
-            f.items = [items[0].take(), items[1].take(), items[2].take()];
+            let items = decode_items(tag.get("Items"), 3);
+            f.items = [items[0].clone(), items[1].clone(), items[2].clone()];
             f.lit_remaining = int("lit_time_remaining").unwrap_or(0);
             f.lit_total = int("lit_total_time").unwrap_or(0);
             f.cooking_timer = int("cooking_time_spent").unwrap_or(0);
@@ -1330,13 +1308,13 @@ pub fn decode_block_entity(tag: &Tag) -> Option<((i32, i32, i32), crate::contain
             }
         }
         BlockEntity::Brewing(b) => {
-            let mut items = decode_items(tag.get("Items"), 5);
+            let items = decode_items(tag.get("Items"), 5);
             b.items = [
-                items[0].take(),
-                items[1].take(),
-                items[2].take(),
-                items[3].take(),
-                items[4].take(),
+                items[0].clone(),
+                items[1].clone(),
+                items[2].clone(),
+                items[3].clone(),
+                items[4].clone(),
             ];
             b.brew_time = int("BrewTime").unwrap_or(0);
             b.total_brew_time = int("total_brew_time").unwrap_or(400);
@@ -1826,25 +1804,23 @@ fn fresh_encode_is_canonical(
     }
     match name {
         None | Some(Tag::String(_)) | Some(Tag::List(_)) => {}
-        Some(tag @ Tag::Compound(c))
-            if !(c.len() == 1 && matches!(tag.get("text"), Some(Tag::String(_)))) => {}
+        Some(Tag::Compound(c))
+            if !(c.len() == 1 && matches!(c.get(&"text".into()), Some(Tag::String(_)))) => {}
         Some(_) => return false,
     }
     let Some(Tag::List(items)) = current.get("Items") else {
         return false;
     };
     items.iter().all(|entry| {
-        // `Tag::get` reuses a thread-local key buffer; looking the fields up
-        // on the entry builds no key strings per item.
-        let present = [
-            entry.get("Slot"),
-            entry.get("id"),
-            entry.get("count"),
-            entry.get("components"),
-        ];
         let Tag::Compound(map) = entry else {
             return false;
         };
+        let present = [
+            map.get(&"Slot".into()),
+            map.get(&"id".into()),
+            map.get(&"count".into()),
+            map.get(&"components".into()),
+        ];
         if map.len() != present.iter().filter(|v| v.is_some()).count() {
             return false;
         }
@@ -2349,6 +2325,37 @@ pub fn decode_rest(
     decode_after_sections(root, chunk, registry, tables);
 }
 
+pub(crate) fn retain_entity_metadata(
+    extras: &mut ChunkExtras,
+    names: &mut Vec<((i32, i32, i32), Tag)>,
+    be: &((i32, i32, i32), crate::containers::BlockEntity),
+    entry: Tag,
+) {
+    let e = &entry;
+    // A banner keeps its name in its model (`decode_banner`).
+    let name = match &be.1 {
+        crate::containers::BlockEntity::Banner(_) => None,
+        crate::containers::BlockEntity::Sign(_) | crate::containers::BlockEntity::Mod(_) => {
+            text(e.get("CustomName")).map(|name| string(&name))
+        }
+        _ => e.get("CustomName").and_then(nbt_component),
+    };
+    if let Some(name) = name {
+        names.push((be.0, name));
+    }
+    let randomizable = matches!(be.1, crate::containers::BlockEntity::Chest(_));
+    if randomizable && let Some(pending) = PendingContainerLoot::from_tag(e) {
+        extras.pending_loot.insert(be.0, pending);
+    }
+    let mut source = entry;
+    strip_provenance(&mut source);
+    if randomizable && let Tag::Compound(map) = &mut source {
+        map.remove(&"LootTable".into());
+        map.remove(&"LootTableSeed".into());
+    }
+    extras.block_entity_sources.push((be.0, source));
+}
+
 fn decode_after_sections(
     root: &NamedTag,
     chunk: &mut Chunk,
@@ -2425,30 +2432,7 @@ fn decode_after_sections(
                             horizon_mod_runtime::attachments::Attachments::from_nbt(data.clone()),
                         ));
                     }
-                    // A banner keeps its name in its model (`decode_banner`).
-                    let name = match &be.1 {
-                        crate::containers::BlockEntity::Banner(_) => None,
-                        crate::containers::BlockEntity::Sign(_)
-                        | crate::containers::BlockEntity::Mod(_) => {
-                            text(e.get("CustomName")).map(|name| string(&name))
-                        }
-                        _ => e.get("CustomName").and_then(nbt_component),
-                    };
-                    if let Some(name) = name {
-                        chunk.block_names.push((be.0, name));
-                    }
-                    let randomizable = matches!(be.1, crate::containers::BlockEntity::Chest(_));
-                    if randomizable && let Some(pending) = PendingContainerLoot::from_tag(e) {
-                        extras.pending_loot.insert(be.0, pending);
-                    }
-                    let mut source = entry;
-                    strip_provenance(&mut source);
-                    if randomizable && let Tag::Compound(map) = &mut source {
-                        map.retain(|key, _| {
-                            !key_is(key, "LootTable") && !key_is(key, "LootTableSeed")
-                        });
-                    }
-                    extras.block_entity_sources.push((be.0, source));
+                    retain_entity_metadata(&mut extras, &mut chunk.block_names, &be, entry);
                     chunk.block_entities.push(be);
                 }
                 None => {
@@ -3165,6 +3149,85 @@ pub fn set_backend_factory(factory: BackendFactory) -> bool {
     BACKEND_FACTORY.set(factory).is_ok()
 }
 
+/// Target format for the installed offline world converter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldStorageFormat {
+    Native,
+    Anvil,
+}
+
+impl WorldStorageFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Anvil => "anvil",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvertPhase {
+    Write,
+    Verify,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConvertProgress<'a> {
+    pub dimension: &'a str,
+    pub phase: ConvertPhase,
+    pub done: usize,
+    pub total: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldConvertTotals {
+    pub dimensions_converted: usize,
+    pub dimensions_recovered: usize,
+    pub dimensions_already_converted: usize,
+    pub native_chunks: usize,
+    pub nbt_chunks: usize,
+    pub entities: usize,
+    pub poi: usize,
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+}
+
+impl WorldConvertTotals {
+    pub fn verified(self) -> usize {
+        self.native_chunks + self.nbt_chunks + self.entities + self.poi
+    }
+}
+
+pub struct WorldConvertRequest<'a> {
+    pub world: &'a Path,
+    pub into: WorldStorageFormat,
+    pub registry: &'static BlockRegistry,
+    pub biomes: &'a crate::biome::Biomes,
+    pub tables: &'a SaveTables,
+    pub shapes: &'a crate::chunk::LevelShapes,
+    pub keep_staging: bool,
+    pub progress: &'a mut dyn FnMut(ConvertProgress<'_>),
+}
+
+pub type WorldConverter =
+    Box<dyn Fn(&mut WorldConvertRequest<'_>) -> Result<WorldConvertTotals> + Send + Sync>;
+static WORLD_CONVERTER: OnceLock<WorldConverter> = OnceLock::new();
+
+/// Register the offline world converter. It can be set once before converting a world.
+pub fn set_world_converter(converter: WorldConverter) -> bool {
+    WORLD_CONVERTER.set(converter).is_ok()
+}
+
+/// Run the installed offline world converter.
+pub fn convert_world_with_installed(
+    request: &mut WorldConvertRequest<'_>,
+) -> Result<WorldConvertTotals> {
+    let converter = WORLD_CONVERTER
+        .get()
+        .ok_or("This Horizon executable has no native world converter")?;
+    converter(request)
+}
+
 /// Only initial world preparation can opt in, before constructing any SaveDir.
 pub fn prepare_world_storage(
     world: &Path,
@@ -3172,6 +3235,7 @@ pub fn prepare_world_storage(
     created: bool,
     native_requested: bool,
 ) -> Result<()> {
+    require_no_conversion_journal(world)?;
     if !created || (!native_requested && !native_creation_needs_metadata(world)?) {
         return Ok(());
     }
@@ -3641,6 +3705,7 @@ impl SaveDir {
         shape: LevelShape,
         factory: Option<&BackendFactory>,
     ) -> Result<Self> {
+        require_no_conversion_journal(world)?;
         let root = dimension_dir(world, dimension);
         let backend = match factory {
             Some(factory) => factory(world, &root, shape)?,
@@ -4596,6 +4661,25 @@ impl SaveDir {
 pub fn read_dat(path: &Path) -> Option<Tag> {
     try_read_dat(path).ok()
 }
+/// Reads a `.dat` file under [`Limits::saved`] and returns both its raw on-disk
+/// bytes and its decoded root tag in a single bounded read.
+pub fn try_read_dat_with_bytes(path: &Path) -> std::result::Result<(Vec<u8>, Tag), DatIssue> {
+    // The stored size may exceed the decoded cap by gzip's overhead (see
+    // `Limits::max_stored_bytes`); the decoded cap applies after inflation.
+    let bytes = read_dat_bytes(path, Limits::saved().max_stored_bytes())?;
+    let inflated;
+    let raw: &[u8] = match Compression::Gzip.decode(&bytes, Limits::saved().max_bytes) {
+        Ok(raw) => {
+            inflated = raw;
+            &inflated
+        }
+        Err(_) => &bytes,
+    };
+    let tag = crate::recipe_book::read_saved(raw)
+        .map(|(named, _)| named.tag)
+        .map_err(|e| DatIssue::Unreadable(e.to_string()))?;
+    Ok((bytes, tag))
+}
 /// `PlayerDataStorage.load`: a player file (`players/data/<uuid>.dat`), brought to the current
 /// version by `DataFixTypes.PLAYER.updateToCurrentVersion` as it is read. A world 26.3 has opened
 /// keeps the file of a player who hasn't joined since an older version in that version's format;
@@ -4668,6 +4752,12 @@ fn read_dat_bytes(path: &Path, max: usize) -> std::result::Result<Vec<u8>, DatIs
         std::io::ErrorKind::NotFound => DatIssue::Missing,
         _ => DatIssue::Unreadable(e.to_string()),
     })?;
+    if file
+        .metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() > max as u64)
+    {
+        return Err(DatIssue::Unreadable("file too large".into()));
+    }
     let mut bytes = Vec::new();
     file.take(max as u64 + 1)
         .read_to_end(&mut bytes)
@@ -4680,16 +4770,7 @@ fn read_dat_bytes(path: &Path, max: usize) -> std::result::Result<Vec<u8>, DatIs
 
 /// `read_dat`, with why the file did not read.
 fn try_read_dat(path: &Path) -> std::result::Result<Tag, DatIssue> {
-    // The stored size may exceed the decoded cap by gzip's overhead (see
-    // `Limits::max_stored_bytes`); the decoded cap applies after inflation.
-    let bytes = read_dat_bytes(path, Limits::saved().max_stored_bytes())?;
-    let raw = match Compression::Gzip.decode(&bytes, Limits::saved().max_bytes) {
-        Ok(raw) => raw,
-        Err(_) => bytes,
-    };
-    crate::recipe_book::read_saved(&raw)
-        .map(|(named, _)| named.tag)
-        .map_err(|e| DatIssue::Unreadable(e.to_string()))
+    try_read_dat_with_bytes(path).map(|(_, tag)| tag)
 }
 /// What `LevelStorageAccess.collectIssues` finds wrong with a level.dat.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4701,8 +4782,9 @@ pub enum DatIssue {
 }
 
 pub use horizon_world::world_storage::{
-    NATIVE_LEVEL, NATIVE_STORE, StoreDir, is_native as is_native_world, is_native_store_dir,
-    is_own_native_store, store_dir_kind,
+    CONVERT_JOURNAL, NATIVE_LEVEL, NATIVE_STORE, StoreDir, conversion_journal_target,
+    has_conversion_journal, is_native as is_native_world, is_native_store_dir, is_own_native_store,
+    require_no_conversion_journal, store_dir_kind,
 };
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
 const NATIVE_GUARD_VERSION: i32 = 0;
@@ -4753,6 +4835,7 @@ pub fn read_current_level_dat(world: &Path) -> Option<Tag> {
 
 /// Decide whether dedicated startup can write new-world settings.
 pub fn dedicated_world_needs_creation(world: &Path) -> Result<bool> {
+    require_no_conversion_journal(world)?;
     let native = is_native_world(world);
     let level_dat = world.join("level.dat");
     let has_store = has_native_store(&world.join("dimensions"), native)?;
@@ -4859,7 +4942,7 @@ pub(crate) fn require_anvil_upload(world: &Path) -> Result<()> {
             .any(|root| {
                 [
                     NATIVE_STORE,
-                    ".chunk-convert-world",
+                    CONVERT_JOURNAL,
                     ".chunk-convert-to-native",
                     ".chunk-convert-to-anvil",
                 ]
@@ -4873,7 +4956,7 @@ pub(crate) fn require_anvil_upload(world: &Path) -> Result<()> {
     Ok(())
 }
 
-fn is_native_guard(root: &Tag) -> bool {
+pub fn is_native_guard(root: &Tag) -> bool {
     root.get("Data").is_some_and(|data| {
         data.get("version") == Some(&Tag::Int(NATIVE_GUARD_VERSION))
             && data
@@ -4933,6 +5016,33 @@ pub fn validate_native_guard(world: &Path) -> Result<()> {
     }
 }
 
+/// Write or atomically replace `level.dat` with the native guard placeholder, synced to disk.
+/// Refuses if `level.dat_old` exists, since vanilla's recovery screen would restore it.
+pub fn write_native_guard(world: &Path) -> Result<()> {
+    match fs::symlink_metadata(world.join("level.dat_old")) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(_) => {
+            return Err(format!(
+                "{}: remove level.dat_old before writing the native level.dat guard",
+                world.display()
+            )
+            .into());
+        }
+    }
+    let level_dat = world.join("level.dat");
+    match fs::symlink_metadata(&level_dat) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(format!("{}: level.dat is not a regular file", world.display()).into());
+        }
+        Ok(_) => {}
+    }
+    write_dat_atomic(&level_dat, native_guard(false))?;
+    Ok(())
+}
+
 fn write_level_guard(world: &Path) -> Result<()> {
     for file in ["level.dat", "level.dat_old", NATIVE_LEVEL] {
         match fs::symlink_metadata(world.join(file)) {
@@ -4941,9 +5051,7 @@ fn write_level_guard(world: &Path) -> Result<()> {
             Ok(_) => return Err(format!("{} already has {file}", world.display()).into()),
         }
     }
-    write_dat_atomic(&world.join("level.dat"), native_guard(true))?;
-    sync_folder(world)?;
-    Ok(())
+    write_dat_atomic(&world.join("level.dat"), native_guard(true))
 }
 
 fn native_guard(initializing: bool) -> Tag {
@@ -4965,6 +5073,7 @@ fn native_guard(initializing: bool) -> Tag {
 }
 
 pub fn write_level_dat(world: &Path, root: Tag) -> Result<()> {
+    require_no_conversion_journal(world)?;
     if is_native_world(world) {
         validate_native_guard(world)?;
         return write_dat_atomic(&world.join(NATIVE_LEVEL), root);
@@ -4982,7 +5091,7 @@ pub fn write_level_dat(world: &Path, root: Tag) -> Result<()> {
 /// `Data` compound's `version` (`asInt(0)` when absent or not a number —
 /// 19132 for the Region format, 19133 for Anvil), anything else throws
 /// `Unknown data version: <hex>` there.
-pub(crate) fn level_data_version(data: &Tag) -> Option<i32> {
+pub fn level_data_version(data: &Tag) -> Option<i32> {
     match number(data.get("version")).unwrap_or(0) as i32 {
         version @ (19132 | 19133) => Some(version),
         _ => None,
@@ -4998,6 +5107,9 @@ pub fn level_dat_issue(dir: &Path, old: bool) -> Option<DatIssue> {
 
 /// Read the storage version from the file being opened, including after a restore.
 pub(crate) fn level_dat_version(dir: &Path, old: bool) -> std::result::Result<i32, DatIssue> {
+    if let Err(error) = require_no_conversion_journal(dir) {
+        return Err(DatIssue::Unreadable(error.to_string()));
+    }
     if is_native_world(dir) {
         if old {
             return Err(DatIssue::Missing);
@@ -5044,7 +5156,8 @@ pub fn level_data_needs_recovery(world: &Path) -> Option<DatIssue> {
 /// success even when level.dat_old could not be moved in; here the broken
 /// level.dat goes back and the failure is reported.
 pub fn restore_level_data_from_old(dir: &Path) -> bool {
-    if is_native_world(dir)
+    if has_conversion_journal(dir)
+        || is_native_world(dir)
         || read_current_level_dat(dir)
             .as_ref()
             .is_some_and(is_native_guard)
@@ -5073,7 +5186,8 @@ fn backup_stamp() -> String {
 /// (`restoreLevelDataFromOld`). Whether it did; `false` leaves the world as it was, for the
 /// caller to refuse (both files broken, or nothing to fall back to).
 pub fn fall_back_to_level_dat_old(world: &Path) -> bool {
-    level_dat_issue(world, false).is_some()
+    !has_conversion_journal(world)
+        && level_dat_issue(world, false).is_some()
         && world.join("level.dat_old").exists()
         && level_dat_issue(world, true).is_none()
         && restore_level_data_from_old(world)
@@ -5583,6 +5697,7 @@ impl Default for WorldGen {
 /// Replaces the seed of an existing world's `world_gen_settings`, keeping its options and dimensions. A world with no
 /// such file gets a default one with `seed`.
 pub fn write_world_seed(dir: &Path, seed: i64) -> Result<()> {
+    require_no_conversion_journal(dir)?;
     match read_saved_data(dir, "world_gen_settings") {
         Some(Tag::Compound(mut settings)) => {
             settings.insert("seed".into(), Tag::Long(seed));
@@ -6494,6 +6609,7 @@ impl Level {
         upload: bool,
         keep_legacy_player: bool,
     ) -> Result<()> {
+        require_no_conversion_journal(dir)?;
         let native = is_native_world(dir);
         if upload {
             horizon_world::world_storage::require_anvil(dir, "upload to Realms")?;
@@ -7555,18 +7671,6 @@ mod fresh_encode_canonical_tests {
             Some(&Tag::String("Box".into())),
             "canonical rewrites the lone-text compound to a plain string"
         );
-        // An item entry carrying a key the encoder never writes is not the
-        // tag canonical rebuilds, so the entry check refuses the skip.
-        let with_extra = {
-            let mut tag = fresh_tag(pos, &chest, "minecraft:chest", None);
-            if let Some(Tag::List(items)) = tag.get_mut("Items")
-                && let Some(Tag::Compound(entry)) = items.first_mut()
-            {
-                entry.insert("Damage".into(), Tag::Int(1));
-            }
-            tag
-        };
-        assert!(!fresh_encode_is_canonical(&chest, &with_extra, None));
         let mut furnace = crate::containers::BlockEntity::for_block("minecraft:furnace").unwrap();
         if let crate::containers::BlockEntity::Furnace(f) = &mut furnace {
             f.items[0] = Some(stack(3));

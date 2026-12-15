@@ -1446,8 +1446,8 @@ pub struct Frame<'a> {
     pub outline_after_terrain: bool,
     /// `BlockOutlineRenderState.highContrast`: a thick black outline under a bright one.
     pub outline_high_contrast: bool,
-    /// The PvP & HUD page's outline and hit colour (`pvp::Frame`; default: vanilla's).
-    pub pvp: crate::pvp::Frame,
+    /// The outline, hurt overlay and glint colours a crate above set (`horizon_hooks::look`).
+    pub look: horizon_hooks::look::Frame,
     /// `lines` with a colour and pixel width (`gizmos::camera_relative`):
     /// the fishing line and debug gizmos, depth tested, then gizmos drawn
     /// over everything.
@@ -5417,7 +5417,7 @@ impl Renderer {
             world_primitives::WorldPrimitives::new(&device, (frame_format, linear_light));
         world_primitives.reserve(
             &device,
-            &mut |buffer, bytes| queue.write_buffer(buffer, 0, bytes),
+            &mut |buffer, offset, bytes| queue.write_buffer(buffer, offset, bytes),
             world_primitives::DEFAULT_CAPACITY,
             world_primitives::DEFAULT_CAPACITY,
         );
@@ -5991,6 +5991,7 @@ impl Renderer {
     /// After a frame given up whose uploads never reached the GPU (#13624): what frames upload
     /// only when it changes is uploaded again.
     fn upload_again(&mut self) {
+        self.world_primitives.pipelines.forget();
         // The kept terrain shadow was saved by commands that never ran.
         if let Some(native) = &mut self.external {
             native.forget_kept_shadow();
@@ -6165,9 +6166,9 @@ impl Renderer {
         });
         self.depth.is_some()
     }
-    /// VSync on presents with Fifo, capped to the display's refresh rate in a
-    /// window and in fullscreen alike; Horizon's present-mode setting applies
-    /// only with VSync off (`window::chosen_present_mode`).
+    /// VSync on presents with Fifo first, capped to the display's refresh
+    /// rate in a window and in fullscreen alike; Horizon's present-mode
+    /// setting applies only with VSync off (`window::chosen_present_mode`).
     pub fn set_present_mode(&mut self, vsync: bool, mode: crate::graphics::PresentMode) {
         use crate::graphics::PresentMode as P;
         use crate::window::{PresentMode, chosen_present_mode};
@@ -6190,11 +6191,20 @@ impl Renderer {
         let mode = match chosen_present_mode(&supported, vsync, setting) {
             Some(PresentMode::Mailbox) => wgpu::PresentMode::Mailbox,
             Some(PresentMode::Immediate) => wgpu::PresentMode::Immediate,
-            _ => wgpu::PresentMode::Fifo,
+            Some(PresentMode::Fifo) => wgpu::PresentMode::Fifo,
+            // No known mode is offered (an offscreen renderer was given
+            // none): keep the configured mode instead of forcing a Fifo
+            // the surface may not offer (#21436).
+            None => return,
         };
-        if self.config.present_mode != mode && self.surface.is_some() {
+        if self.config.present_mode != mode {
             self.config.present_mode = mode;
-            self.configure_surface();
+            // With no surface yet the mode is kept in the config, so the
+            // surface takes it when one is made, instead of dropping the
+            // caller's choice until the settings next apply.
+            if self.surface.is_some() {
+                self.configure_surface();
+            }
         }
     }
     /// Follows the window to `width` x `height`. A size the swapchain can't take
@@ -8519,6 +8529,7 @@ impl Renderer {
                 self.weather.time_layout.clone(),
             ],
             pbr: native_pbr,
+            entity_maps: self.shared_material_maps.clone(),
             looks_layout: self.looks_layout.clone(),
             mesh: self
                 .mesh_terrain
@@ -8708,6 +8719,7 @@ impl Renderer {
             retained_entities: &self.static_entity_pipeline.get_bind_group_layout(1),
             weather_groups: [&self.weather.entity_layout, &self.weather.time_layout],
             pbr: native_pbr.as_ref(),
+            entity_maps: self.shared_material_maps.each_ref().map(Option::as_ref),
             looks: self.looks_layout.as_ref().filter(|_| terrain_looks),
             mesh: mesh_shape.as_ref(),
         };
@@ -10140,9 +10152,9 @@ impl Renderer {
             colored_count: [
                 frame.colored_lights.len().min(crate::dynamic_light::MAX) as u32,
                 // PvP & HUD's hit colour: entity.wgsl's hurt texel, 0 for vanilla's.
-                frame.pvp.hurt_texel,
+                frame.look.hurt_texel,
                 // PvP & HUD's glint colour: entity.wgsl's `tinted_glint`, 0 for vanilla's.
-                frame.pvp.glint,
+                frame.look.glint,
                 0,
             ],
             emissive_layers: {
@@ -11422,7 +11434,7 @@ impl Renderer {
                 .set_world_warp(WorldWarp::uniform(frame.world_warp));
             self.world_primitives.prepare(
                 &self.device,
-                &mut |buffer, bytes| uploads.buffer(encoder, buffer, 0, bytes),
+                &mut |buffer, offset, bytes| uploads.buffer(encoder, buffer, offset, bytes),
                 &frame.world_primitives,
                 jittered,
                 [self.config.width, self.config.height],
@@ -11454,7 +11466,7 @@ impl Renderer {
                 }
             };
             // A custom outline (PvP & HUD) takes the bright stroke's colour, scales both widths.
-            let (custom, scale) = frame.pvp.outline.map_or((None, 1.0), |(c, s)| (Some(c), s));
+            let (custom, scale) = frame.look.outline.map_or((None, 1.0), |o| (Some(o.0), o.1));
             if frame.outline_high_contrast {
                 stroke(0xff00_0000, 7.0 * scale, lines);
                 stroke(custom.unwrap_or(0xff57_ffe1), width * scale, lines);
@@ -13065,7 +13077,12 @@ impl Renderer {
         });
         // A material stage's translucent pass reads a copy of the depth the solid terrain
         // left: it is stored across the pass that ends before the copy.
-        let keep_depth = keep_depth || material.is_some() || msaa_on;
+        // So does a mod pipeline that reads the scene depth: its copy is taken where
+        // `AfterOpaqueBlocks` draws.
+        let scene_depth = world_primitives
+            && !pack_draws_terrain
+            && self.world_primitives.pipelines.wants_scene_depth();
+        let keep_depth = keep_depth || material.is_some() || msaa_on || scene_depth;
         let pack_frame = |pass: &mut wgpu::RenderPass<'_>| {
             if let Some(m) = material {
                 m.bind(pass);
@@ -13316,7 +13333,7 @@ impl Renderer {
             };
             if let Some(msaa) = msaa {
                 drop(pass);
-                msaa.seed(&self.device, &mut encoder, world_view);
+                msaa.seed(&self.device, &mut encoder, world_view, world_depth);
                 let mut multisampled = msaa.begin(&mut encoder).forget_lifetime();
                 multisampled.set_bind_group(0, &self.group, &[]);
                 pack_frame(&mut multisampled);
@@ -13896,6 +13913,27 @@ impl Renderer {
             // RenderLevelStageEvent.AfterOpaqueBlocks: after solid and cutout terrain, before
             // entities.
             if pass_primitives && !pack_draws_terrain {
+                // The opaque world's depth for the mods' pipelines that read it: the pass ends,
+                // the depth is copied, and a pass that loads both targets carries on.
+                if scene_depth {
+                    drop(pass);
+                    self.world_primitives.pipelines.copy_scene_depth(
+                        &self.device,
+                        &mut encoder,
+                        world_depth.texture(),
+                    );
+                    pass = world_pass_after_culling(
+                        &mut encoder,
+                        world_view,
+                        world_depth,
+                        keep_depth,
+                        self.own_timing.as_mut(),
+                        "World after scene depth",
+                        world_pixels,
+                    );
+                    pass.set_bind_group(0, &self.group, &[]);
+                    pack_frame(&mut pass);
+                }
                 self.world_primitives
                     .draw_through(&mut pass, &mut primitive_stage, 1);
                 pass.set_bind_group(0, &self.group, &[]);
