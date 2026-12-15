@@ -911,7 +911,8 @@ pub trait EntitiesBackendMut {
     /// `/tp` does: a player is placed there and told, a rider gets off. With
     /// `rotation` (yaw, pitch in degrees) it also turns. False for a position
     /// outside the world's bounds, for wall-mounted entities or dragon parts, or when the
-    /// requested rotation cannot be stored.
+    /// requested rotation cannot be stored. A declared general entity (it has no physics) is placed
+    /// and turned by this call and by `entity_set_rotation`; clients see it on its next tracking update.
     #[access(WorldOnly)]
     fn entity_teleport_to(
         &mut self,
@@ -1007,7 +1008,7 @@ pub trait EntitiesBackendMut {
     ) -> CommandResult;
     /// Side: server.
     /// Turns the entity to `yaw` and `pitch` in degrees (`Entity.setYRot`,
-    /// `setXRot`): the pitch wraps and is clamped to -90..90. False for kinds
+    /// `setXRot`): the pitch wraps and is clamped to -90..90. A declared general entity turns too. False for kinds
     /// whose rotation Horizon does not fully store, or an unavailable player.
     /// Does not teleport or dismount.
     #[access(WorldOnly)]

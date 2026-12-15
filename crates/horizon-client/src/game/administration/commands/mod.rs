@@ -1646,8 +1646,19 @@ impl Game<'_> {
         // PositionMoveRotation.calculateAbsolute clamps pitch before setXRot.
         let rotation = rotation.map(|[yaw, pitch]| [yaw, pitch.clamp(-90.0, 90.0)]);
         match t {
-            // Stage 3's insertion joins live rows; there is nothing to place.
-            Target::General(_) => {}
+            // A general row has no physics: a mod places it (and turns it) with `entity_teleport_to`.
+            Target::General(id) => {
+                if let Some(row) = self.resident_entities.general.rows.iter_mut().find(|r| r.id == id) {
+                    row.position = Vec3::new(
+                        if relative[0] { row.position.x + v.x } else { v.x },
+                        if relative[1] { row.position.y + v.y } else { v.y },
+                        if relative[2] { row.position.z + v.z } else { v.z },
+                    );
+                    if let Some([yaw, pitch]) = rotation {
+                        row.rotation = [yaw, pitch];
+                    }
+                }
+            }
             Target::Guest(_) => {
                 self.for_player(t, |g| {
                     g.teleport_to_relative(Target::Player, pos, rotation, relative, turn_riders)
