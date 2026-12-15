@@ -273,7 +273,7 @@ impl Game<'_> {
             let p = tnt.position;
             hits.push((tnt.id as i32, distance, [p.x, p.y, p.z]));
         }
-        if let Some((falling, distance)) = self.falling_block_hit(self.entity_reach) {
+        if let Some((falling, distance)) = self.falling_block_hit(self.entity_interaction_range()) {
             let p = falling.position;
             hits.push((falling.id as i32, distance, [p.x, p.y, p.z]));
         }

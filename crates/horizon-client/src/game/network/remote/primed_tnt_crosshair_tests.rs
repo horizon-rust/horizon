@@ -568,8 +568,6 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
                 r.entity_id = 7;
             }
             game.set_mode_id(0);
-            game.entity_reach = 3.0;
-            game.block_reach = 4.5;
             game.yaw = 0.0;
             game.pitch = 0.0;
 
@@ -679,7 +677,7 @@ fn check_falling_blocks_and_camera_vehicle_chain() {
             game.carts.clear();
             game.world.set(0, 65, 7, barrel).unwrap();
             game.falling.update(0, |f| f.position.z = 7.1);
-            assert!(game.falling_block_hit(game.entity_reach).is_none());
+            assert!(game.falling_block_hit(game.entity_interaction_range()).is_none());
             assert!(
                 !game.spectator_crosshair(),
                 "out-of-entity-reach falling block still hides barrel behind it"
