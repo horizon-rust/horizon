@@ -2139,23 +2139,10 @@ pub fn render_skinned_with_packs(
     parts: Option<&mut Option<mod_api::PosedParts>>,
     out: &mut Vec<Vertex>,
     skin: &mut super::skin::Skin,
-    mut hands: Option<&mut HeldTransforms>,
+    hands: Option<&mut HeldTransforms>,
 ) {
     render_skinned_with_packs_and_modifier(
-        m,
-        alpha,
-        camera,
-        atlas,
-        light,
-        data,
-        packs,
-        worn,
-        hidden,
-        parts,
-        out,
-        skin,
-        None,
-        hands,
+        m, alpha, camera, atlas, light, data, packs, worn, hidden, parts, out, skin, None, hands,
     );
 }
 
