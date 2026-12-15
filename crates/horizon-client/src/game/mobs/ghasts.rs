@@ -48,6 +48,7 @@ impl Game<'_> {
                     .filter(|b| Some(b.id) != self.riding)
                     .map(super::boats::Boat::bounds),
             )
+            .chain(self.general_entity_collisions())
             .collect()
     }
     /// `EntityGetter.getEntityCollisions` for a mover that is neither a player nor a
@@ -63,6 +64,18 @@ impl Game<'_> {
             .filter(|m| stops_movers(m))
             .map(|m| m.bounds())
             .chain(self.boats.iter().map(super::boats::Boat::bounds))
+            .chain(self.general_entity_collisions())
+            .collect()
+    }
+    /// The boxes of the general entities that block movers: the rows of a type its mod made pickable
+    /// (`set_general_entity_pickable`: a cart, a platform), as `canBeCollidedWith` does for a boat.
+    pub(super) fn general_entity_collisions(&self) -> Vec<Aabb> {
+        self.resident_entities
+            .general
+            .rows
+            .iter()
+            .filter(|row| row.pickable())
+            .map(|row| row.pick_bounds())
             .collect()
     }
     /// Server `EntityGetter.getEntityCollisions` for a guest's move
@@ -78,7 +91,8 @@ impl Game<'_> {
                 .iter()
                 .filter(|m| stops_movers(m))
                 .map(|m| m.bounds())
-                .chain(self.boats.iter().map(super::boats::Boat::bounds)),
+                .chain(self.boats.iter().map(super::boats::Boat::bounds))
+                .chain(self.general_entity_collisions()),
         );
     }
     /// [`Self::item_entity_collisions`] for an armor stand, which mobs can ride
