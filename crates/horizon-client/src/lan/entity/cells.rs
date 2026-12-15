@@ -75,17 +75,19 @@ pub(super) fn sees(
             p.range,
         ),
     };
-    near && broadcast_to_player(v, p) && !v.tracker.hidden.contains(&p.uuid) && {
-        let idx = p.chunk as usize;
-        let slot = &mut held[idx];
-        if *slot == 0 {
-            *slot = 1 + u8::from(v.chunks.contains(&chunks[idx]));
-            if let Some(touched) = touched {
-                touched.push(idx);
+    near && ((!p.spectator && !p.watching && p.hidden.is_none()) || broadcast_to_player(v, p))
+        && (v.tracker.hidden.is_empty() || !v.tracker.hidden.contains(&p.uuid))
+        && {
+            let idx = p.chunk as usize;
+            let slot = &mut held[idx];
+            if *slot == 0 {
+                *slot = 1 + u8::from(v.chunks.contains(&chunks[idx]));
+                if let Some(touched) = touched {
+                    touched.push(idx);
+                }
             }
+            *slot == 2
         }
-        *slot == 2
-    }
 }
 
 /// A cell as the sweep reads it this tick.
