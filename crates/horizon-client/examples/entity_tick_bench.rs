@@ -12,7 +12,7 @@
 //! byte-identical check.
 extern crate horizon_client_lib as horizon_client;
 use horizon_client::{
-    entities::{merge_with_neighbours, ItemCells, ItemEntity},
+    entities::{ItemCells, ItemEntity, merge_with_neighbours},
     fast_hash::FxHashMap,
     items::ItemStack,
 };
