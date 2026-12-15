@@ -135,7 +135,10 @@ fn scene_vanilla_block_entity(
         })
         .collect::<Vec<_>>();
     if !entity.fields.items.is_empty() {
-        tag.insert("Items".into(), horizon_items::item_nbt::encode_items(&items));
+        tag.insert(
+            "Items".into(),
+            horizon_items::item_nbt::encode_items(&items),
+        );
     }
     let tag = Tag::Compound(tag);
     crate::save::decode_block_entity_for_block(&tag, block)
@@ -146,12 +149,10 @@ fn scene_vanilla_block_entity(
 /// Read the four decoration item ids used by the built-in decorated-pot renderer.
 fn scene_pot_sherds(entity: &mod_api::SceneBlockEntity) -> [Option<String>; 4] {
     let sherds = entity.fields.nbt.get(&"sherds".into());
-    ["back", "left", "right", "front"].map(|side| {
-        match sherds.and_then(|s| s.get(side)) {
-            Some(Tag::String(id)) => Some(id.to_string_lossy()),
-            Some(stack) => crate::save::item_from_nbt(stack).map(|stack| stack.item.to_string()),
-            None => None,
-        }
+    ["back", "left", "right", "front"].map(|side| match sherds.and_then(|s| s.get(side)) {
+        Some(Tag::String(id)) => Some(id.to_string_lossy()),
+        Some(stack) => crate::save::item_from_nbt(stack).map(|stack| stack.item.to_string()),
+        None => None,
     })
 }
 
@@ -538,11 +539,7 @@ impl Game<'_> {
                     return;
                 };
                 let section = std::sync::Arc::make_mut(&mut chunk.sections[section_index]);
-                let index = horizon_client::chunk::index(
-                    block.pos[0],
-                    block.pos[1],
-                    block.pos[2],
-                );
+                let index = horizon_client::chunk::index(block.pos[0], block.pos[1], block.pos[2]);
                 if let horizon_client::chunk::Light::Full(lights) = &mut section.light {
                     lights[index] = scene_light;
                 } else {
@@ -568,7 +565,10 @@ impl Game<'_> {
                 }
             }
         }
-        let anim = |pos, kind| {
+        let anim = |
+            pos: [i32; 3],
+            kind: horizon_client::block_entity_render::AnimKind,
+        | {
             let sherds = if kind == horizon_client::block_entity_render::AnimKind::DecoratedPot {
                 pot_sherds
                     .get(&(pos[0], pos[1], pos[2]))
@@ -627,14 +627,13 @@ impl Game<'_> {
             }
             let download = skin.download.clone().or_else(|| {
                 let key = skin.dynamic.as_ref()?;
-                let horizon_client::skins::Resolve::Done(Some(profile)) = self
-                    .skin_profiles
-                    .borrow_mut()
-                    .state_for_game(key)
+                let horizon_client::skins::Resolve::Done(Some(profile)) =
+                    self.skin_profiles.borrow_mut().state_for_game(key)
                 else {
                     return None;
                 };
-                let (value, signature) = profile.textures(horizon_client::skins::profile_property_keys())?;
+                let (value, signature) =
+                    profile.textures(horizon_client::skins::profile_property_keys())?;
                 let url = horizon_client::skins::unpack(
                     &value,
                     signature,
@@ -753,40 +752,33 @@ impl Game<'_> {
                         packed,
                         &mut vertices,
                     );
-                    append_entity_quads(
-                        &mut quads,
-                        &vertices,
-                        Vec3::ZERO,
-                        &point,
-                        &direction,
-                    );
+                    append_entity_quads(&mut quads, &vertices, Vec3::ZERO, &point, &direction);
                 } else {
                     let original;
-                    let (entity, partial, game_time, animation_time) =
-                        if let Some((_, entity)) = ticking {
-                            (
-                                entity,
-                                partial,
-                                i64::try_from(tick).unwrap_or(i64::MAX),
-                                tick as f64 + f64::from(partial),
-                            )
-                        } else {
-                            original = mod_api::ModBlockEntity::new(
-                                seed.id.to_string(),
-                                seed.fields.clone(),
-                            );
-                            (
-                                &original,
-                                self.clock.fraction() as f32,
-                                self.world.game_time,
-                                self.animation_time(),
-                            )
-                        };
+                    let (entity, partial, game_time, animation_time) = if let Some((_, entity)) =
+                        ticking
+                    {
+                        (
+                            entity,
+                            partial,
+                            i64::try_from(tick).unwrap_or(i64::MAX),
+                            tick as f64 + f64::from(partial),
+                        )
+                    } else {
+                        original =
+                            mod_api::ModBlockEntity::new(seed.id.to_string(), seed.fields.clone());
+                        (
+                            &original,
+                            self.clock.fraction() as f32,
+                            self.world.game_time,
+                            self.animation_time(),
+                        )
+                    };
                     let mut draw = BlockEntityDraw::posed(
                         partial,
                         game_time,
                         block.light.map_or(240 | 240 << 8, |[sky, block]| {
-                            u32::from(sky) * 16 | (u32::from(block) * 16) << 8
+                            (u32::from(sky) * 16) | ((u32::from(block) * 16) << 8)
                         }),
                         block.pos,
                         Mat4::IDENTITY,
@@ -807,13 +799,7 @@ impl Game<'_> {
                     let (drawn, spins) = draw.into_turning();
                     let mut placed: Vec<Vertex> = Vec::with_capacity(drawn.len());
                     place_turning(&drawn, &spins, time, at, &mut placed);
-                    append_entity_quads(
-                        &mut quads,
-                        &placed,
-                        Vec3::ZERO,
-                        &point,
-                        &direction,
-                    );
+                    append_entity_quads(&mut quads, &placed, Vec3::ZERO, &point, &direction);
                 }
             }
             if let (Some(light), Some(lightmap)) = (block.light, lightmap) {
