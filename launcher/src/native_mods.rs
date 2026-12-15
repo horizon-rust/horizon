@@ -5272,6 +5272,7 @@ mod tests {
                 Asked {
                     caller: Caller::Window,
                     back_up: false,
+                    diagnostics: Diagnostics::default(),
                 },
                 |_| {},
                 |_| false,
