@@ -61,6 +61,7 @@ fn open_blockless(game: &mut Game<'_>, menu_id: &'static str, pos: Option<(i32, 
         slots: 2,
         data_slots: 0,
         results: vec![],
+        inputs: vec![],
         crafting: None,
         links: None,
     }));
@@ -84,6 +85,7 @@ fn open_blockless(game: &mut Game<'_>, menu_id: &'static str, pos: Option<(i32, 
             craft: None,
             links: vec![],
             asks_still_valid: false,
+            block_entity_generation: None,
         });
     });
 }
