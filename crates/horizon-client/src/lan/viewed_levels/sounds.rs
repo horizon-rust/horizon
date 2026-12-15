@@ -17,9 +17,9 @@ impl Hub {
     /// each player whose client hears that level's sounds, holds the sound's chunk, and has an
     /// area in the level whose centre chunk is within `range` + 16 blocks of it: the Chebyshev
     /// distance between the two chunks, times 16. A sound bound to entity `emitter` goes only to
-    /// a view that tracks that entity. The connection `except` is left out, as
-    /// `Level.playSound(except, ...)` leaves it out in its own level. `body` encodes the sound
-    /// packet, once, for the first such player: with none, nothing is built.
+    /// a view that tracks that entity. `except`, when given, leaves that player's connection out,
+    /// as in the level it broadcasts in. `body` encodes the sound packet, once, for the first such
+    /// player: with none, nothing is built.
     pub fn send_viewed_sound(
         &self,
         dimension: &str,
@@ -35,10 +35,10 @@ impl Hub {
         let chunk = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);
         let mut encoded = None;
         for g in self.guests.iter() {
-            if Some(g.conn) == except
-                || !g.sender.viewed_levels.sounds()
-                || !g.views_level(dimension)
-            {
+            if Some(g.conn) == except {
+                continue;
+            }
+            if !g.sender.viewed_levels.sounds() || !g.views_level(dimension) {
                 continue;
             }
             let Some(view) = g.viewed.view(dimension) else {

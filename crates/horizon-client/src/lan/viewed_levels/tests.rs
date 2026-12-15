@@ -969,6 +969,13 @@ fn a_viewed_sound_reaches_a_viewer_holding_its_chunk_within_its_distance() {
         None,
     );
     assert_eq!(got(&rx[0]), []);
+    // The excluded viewer (connection 1) gets no wrapped copy either, though it holds the chunk.
+    hub.sound("minecraft:block.anvil.land", at, 2.0, 1.25, 4, Some(1));
+    assert_eq!(
+        got(&rx[0]),
+        [],
+        "the excluded viewer is left out of the wrapped copy"
+    );
 }
 
 /// With no client viewing a level, or none holding a sound's chunk, no wrapped copy of the sound
