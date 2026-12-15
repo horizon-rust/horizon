@@ -6,8 +6,10 @@
 //! during the sort window, live bytes after it, alloc count/bytes).
 //! The output-mesh bytes are hashed (FNV-1a over solid vertex fields,
 //! sources, looks and packed records); the run exits non-zero when the
-//! hash differs from `EXPECTED_HASH`, the value measured on the unmodified
-//! base tree, so base and branch runs must produce identical mesh data.
+//! hash differs from that workload's expected hash (`EXPECTED_HASH` for
+//! the full workload, `EXPECTED_SMALL_HASH` for `--small`), the values
+//! measured on the unmodified base tree, so base and branch runs must
+//! produce identical mesh data.
 //!
 //! The existing `meshing_bench` (PR #24297) measures the full
 //! `Mesher::mesh_reusing` path's time against real game assets; it does not
@@ -25,9 +27,14 @@ use horizon_client_render::mesher::{
     OPAQUE_LAYER, QuadLook, SectionMesh, TerrainSource, TerrainVertex,
 };
 
-/// Hash of every run's output on the unmodified base tree, seeded after the
-/// first base measurement. 0 disables the check (first measurement only).
+/// Hash of the full workload's output on the unmodified base tree, seeded
+/// after the first base measurement. 0 disables the check (first
+/// measurement only).
 const EXPECTED_HASH: u64 = 0x7d5f_d6b5_8f4b_c4d5;
+
+/// Hash of the `--small` workload's output (four 256-quad meshes) on the
+/// unmodified base tree. 0 disables the check (first measurement only).
+const EXPECTED_SMALL_HASH: u64 = 0x5f6b_0229_4ec9_9075;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -347,8 +354,13 @@ fn main() {
         );
     }
 
-    if EXPECTED_HASH != 0 && hash != EXPECTED_HASH {
-        eprintln!("hash mismatch: got {hash:016x}, expected {EXPECTED_HASH:016x}");
+    let expected_hash = if small {
+        EXPECTED_SMALL_HASH
+    } else {
+        EXPECTED_HASH
+    };
+    if expected_hash != 0 && hash != expected_hash {
+        eprintln!("hash mismatch: got {hash:016x}, expected {expected_hash:016x}");
         std::process::exit(1);
     }
 }
