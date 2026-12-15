@@ -453,7 +453,7 @@ impl Tasks {
         let Some(shared) = maps.get(&dim) else {
             return SERVER;
         };
-        if shared.server_owns(chunk) {
+        if shared.server_owns(chunk) || shared.server_holds(chunk) {
             return SERVER;
         }
         shared.map.owner_of_chunk(chunk).map_or(SERVER, |o| o.id)
@@ -662,13 +662,16 @@ impl Game<'_> {
             if self.dim != dim {
                 return Some(SERVER);
             }
+            if link.shared.server_holds(chunk) {
+                return Some(SERVER);
+            }
             match link.shared.map.owner_of_chunk(chunk) {
-                Some(o) if o.id == link.id && !link.shared.server_holds(chunk) => None,
-                Some(o) if !link.shared.server_owns(chunk) => Some(o.id),
-                _ => Some(SERVER),
+                Some(o) if o.id == link.id => None,
+                Some(o) => Some(o.id),
+                None => Some(SERVER),
             }
         } else if let Some(set) = self.regions.resident.get(&dim) {
-            if set.shared.server_owns(chunk) {
+            if set.shared.server_owns(chunk) || set.shared.server_holds(chunk) {
                 None
             } else {
                 set.shared.map.owner_of_chunk(chunk).map(|o| o.id)

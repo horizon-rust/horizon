@@ -167,6 +167,10 @@ pub(super) fn fallback_spawn(own: Option<Vec3>, world: Option<[i32; 3]>) -> Vec3
     Vec3::new(s.x.floor() + 0.5, s.y, s.z.floor() + 0.5)
 }
 
+/// Ticks to cache a foreign-gateway exit resolved via `GatewayJob::Find` while concurrent
+/// travellers arrive and the source owner applies the propagated `exit_portal` update.
+pub(super) const RESOLVED_EXIT_TTL: u16 = 40;
+
 #[derive(Default)]
 pub(super) struct EndState {
     /// Ticks until the player can use a gateway again (TheEndGatewayBlockEntity cooldown).
@@ -195,10 +199,11 @@ pub(super) struct EndState {
     flash: EndFlash,
     /// Gateways waiting for their 3x3 footprint chunks to load before placing.
     pub(super) pending_gateways: Vec<[i32; 3]>,
-    /// Exits already created on this game for a foreign source gateway (`GatewayJob::Find`), so
-    /// concurrent arrivals from the same unsaved gateway share one exit portal before the source
-    /// owner applies the propagated `exit_portal` update.
-    resolved_exits: horizon_core::fast_hash::FxHashMap<[i32; 3], [i32; 3]>,
+    /// Exits already created on this game for a foreign source gateway (`GatewayJob::Find`),
+    /// paired with a short tick TTL (`RESOLVED_EXIT_TTL`), so concurrent arrivals from the same
+    /// unsaved gateway share one exit portal before the source owner applies the propagated
+    /// `exit_portal` update without retaining stale exits indefinitely.
+    resolved_exits: horizon_core::fast_hash::FxHashMap<[i32; 3], ([i32; 3], u16)>,
 }
 
 /// EndFlashState: a purple flash in the End sky every 600 ticks that also
@@ -462,8 +467,24 @@ impl EndState {
                 self.pending_gateways.push(pos);
             }
         }
-        self.resolved_exits.extend(from.resolved_exits.drain());
+        for (gateway, (exit, ttl)) in from.resolved_exits.drain() {
+            self.resolved_exits
+                .entry(gateway)
+                .and_modify(|(_, existing_ttl)| *existing_ttl = (*existing_ttl).max(ttl))
+                .or_insert((exit, ttl));
+        }
         from.areas.clear();
+    }
+    /// Decrements `resolved_exits` TTLs by one tick and drops expired entries.
+    pub(super) fn tick_resolved_exits(&mut self) {
+        self.resolved_exits.retain(|_, (_, ttl)| {
+            *ttl = ttl.saturating_sub(1);
+            *ttl > 0
+        });
+    }
+    #[cfg(test)]
+    pub(super) fn resolved_exit_for_test(&self, gateway: [i32; 3]) -> Option<[i32; 3]> {
+        self.resolved_exits.get(&gateway).map(|&(exit, _)| exit)
     }
     /// Clears all per-level/per-region End state when returning a game to the spare pool.
     pub(super) fn clear_region_state(&mut self) {
@@ -1482,7 +1503,7 @@ impl Game<'_> {
                         .resolved_exits
                         .get(&gateway)
                         .copied()
-                        .map(|exit| (exit, exact))
+                        .map(|(exit, _)| (exit, exact))
                 };
                 if let Some((exit, exact)) = known {
                     if !exact && !self.search_chunks_loaded(gateway, exit, FIND_EXIT_REACH) {
@@ -1577,7 +1598,9 @@ impl Game<'_> {
                 self.set_gateway_exit(exit, gateway, false)?;
                 // setExitPosition keeps the gateway's own exactTeleport.
                 if let Some(owner) = foreign_source {
-                    self.end.resolved_exits.insert(gateway, exit);
+                    self.end
+                        .resolved_exits
+                        .insert(gateway, (exit, RESOLVED_EXIT_TTL));
                     self.propagate_gateway_exit(owner, gateway, exit, exact);
                 } else {
                     self.set_gateway_exit(gateway, exit, exact)?;
@@ -2258,6 +2281,7 @@ impl Game<'_> {
             *ticks = ticks.saturating_sub(1);
             *ticks > 0
         });
+        self.end.tick_resolved_exits();
         let mut areas = Vec::new();
         let arrivals = self.end.arrivals.iter().map(|a| {
             (
@@ -2586,6 +2610,17 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![31]
         );
+
+        // resolved_exits merges max TTL on take_region_state_back and expires after TTL ticks.
+        src.resolved_exits.insert([4, 70, 0], ([1024, 70, 0], 1));
+        dest.resolved_exits.insert([4, 70, 0], ([1024, 70, 0], 3));
+        src.take_region_state_back(&mut dest);
+        assert_eq!(src.resolved_exit_for_test([4, 70, 0]), Some([1024, 70, 0]));
+        src.tick_resolved_exits();
+        src.tick_resolved_exits();
+        assert_eq!(src.resolved_exit_for_test([4, 70, 0]), Some([1024, 70, 0]));
+        src.tick_resolved_exits();
+        assert_eq!(src.resolved_exit_for_test([4, 70, 0]), None);
     }
 }
 

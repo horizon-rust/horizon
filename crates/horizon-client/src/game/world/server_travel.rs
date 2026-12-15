@@ -1723,6 +1723,7 @@ impl Game<'_> {
             .take_gateways(|n| n.dim == dim && held.contains(&n.conn))
         {
             if let Some(c) = note.job.source_chunk()
+                && self.foreign_chunk_owner(dim, c).is_none()
                 && !self.end.areas.contains(&c)
             {
                 self.end.areas.push(c);

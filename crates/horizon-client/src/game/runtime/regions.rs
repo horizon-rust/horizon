@@ -7446,6 +7446,20 @@ pub(super) mod tests {
                     a.world.modified.contains(&(0, 0)),
                     "source chunk (0, 0) must be marked dirty after exit update"
                 );
+
+                // Cached foreign resolved exit expires after RESOLVED_EXIT_TTL ticks.
+                assert_eq!(
+                    server.end.resolved_exit_for_test([4, 70, 0]),
+                    Some([1024, 70, 0])
+                );
+                for _ in 0..crate::game::end::RESOLVED_EXIT_TTL {
+                    server.keep_gateway_destinations();
+                }
+                assert_eq!(
+                    server.end.resolved_exit_for_test([4, 70, 0]),
+                    None,
+                    "resolved_exits entry must expire after RESOLVED_EXIT_TTL ticks"
+                );
             });
         });
     }
