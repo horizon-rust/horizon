@@ -1,4 +1,4 @@
 pub use client::entity_layers::{
     ArmorLayerPass, ArmorLayerSlot, EntityLayers, EntityRenderLayer, LayerTarget, PlayerModel,
-    StockEntityRenderLayer, StockLayer, StockLayerDraw,
+    PlayerSkinOverride, StockEntityRenderLayer, StockLayer, StockLayerDraw,
 };
