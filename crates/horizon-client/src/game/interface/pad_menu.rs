@@ -1593,6 +1593,8 @@ impl Game<'_> {
             menu.repeat = None;
             menu.held = [false; 2];
             menu.focus = None;
+            menu.stick = None;
+            menu.stick_canceled = false;
             menu.pending = None;
             menu.stick_scrolled = None;
             menu.trigger = None;
@@ -1654,6 +1656,7 @@ impl Game<'_> {
         );
         let state = self.pad.state;
         if focusing || self.pad.menu.osk.is_some() {
+            self.pad.menu.stick_canceled = false;
             // The stick steps like the D-pad.
             let dir = gamepad::stick_direction_held(
                 gamepad::radial(state.left, move_deadzone),
@@ -1688,7 +1691,8 @@ impl Game<'_> {
                 self.pad.menu.stick,
             );
             if dir != self.pad.menu.stick {
-                if let Some((b, ..)) = self.pad.menu.repeat
+                if self.pad.menu.stick_canceled
+                    && let Some((b, ..)) = self.pad.menu.repeat
                     && Some(b) == self.pad.menu.stick
                 {
                     self.pad.menu.repeat = None;
@@ -1699,8 +1703,10 @@ impl Game<'_> {
                     self.pad.menu.stick_canceled = !self.pad_binding()
                         && navigation_action(button)
                             .is_some_and(|action| self.pad_screen_action_canceled(action));
-                    self.pad.menu.repeats = 0;
-                    self.pad.menu.repeat = Some((button, now, false));
+                    if self.pad.menu.stick_canceled {
+                        self.pad.menu.repeats = 0;
+                        self.pad.menu.repeat = Some((button, now, false));
+                    }
                 }
             }
             let tuning = &snap::TUNING;
@@ -2179,6 +2185,7 @@ impl Game<'_> {
         }
         self.pad.menu.repeat = None;
         self.pad.menu.stick = None;
+        self.pad.menu.stick_canceled = false;
         self.pad.menu.wheel = [0.0; 2];
         self.pad.menu.moving = false;
         self.pad.menu.trigger = None;
