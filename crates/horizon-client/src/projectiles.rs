@@ -767,21 +767,6 @@ pub fn egg_chicken_variant(stack: &crate::items::ItemStack) -> u8 {
     });
     crate::mobs::finalize::variant_index(crate::mobs::Species::Chicken, name)
 }
-/// `AdventureModePredicate.CODEC`'s result as a projectile's save reads it:
-/// one block predicate or a nonempty list of them; anything else (or an
-/// absent `can_break`) is no predicate.
-pub fn can_break_predicate(tag: &horizon_core::nbt::Tag) -> Option<horizon_core::nbt::Tag> {
-    use horizon_core::nbt::Tag;
-    match tag {
-        Tag::Compound(_) => Some(tag.clone()),
-        Tag::List(list)
-            if !list.is_empty() && list.iter().all(|p| matches!(p, Tag::Compound(_))) =>
-        {
-            Some(tag.clone())
-        }
-        _ => None,
-    }
-}
 /// A stack's `minecraft:can_break` component as a projectile predicate
 /// (`Projectile.applyImplicitComponents`): the component's own tag, when it
 /// is one a predicate codec would read.

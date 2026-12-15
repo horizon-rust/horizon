@@ -31,8 +31,6 @@ pub struct TridentSave<'a> {
     /// `AbstractArrow.soundEvent`: the sound of its next block hit.
     pub sound_event: &'a str,
     pub item: &'a crate::items::ItemStack,
-    /// `Projectile.addAdditionalSaveData`'s `can_break`, only when set.
-    pub can_break: Option<&'a Tag>,
 }
 /// `ThrownTrident.getDefaultHitGroundSoundEvent`, a new or loaded trident's
 /// `soundEvent` until its first block hit.
@@ -117,8 +115,6 @@ pub struct TridentNbt {
     /// `SoundEvent`, or the trident's default when missing or no identifier.
     pub sound_event: String,
     pub item: crate::items::ItemStack,
-    /// `Projectile.readAdditionalSaveData`'s `can_break`.
-    pub can_break: Option<Tag>,
 }
 /// `ThrownTrident.readAdditionalSaveData`, including its arrow/projectile defaults.
 pub fn trident_from_nbt(tag: &Tag) -> Option<TridentNbt> {
@@ -154,8 +150,5 @@ pub fn trident_from_nbt(tag: &Tag) -> Option<TridentNbt> {
             .get("item")
             .and_then(item_from_nbt)
             .unwrap_or_else(|| crate::items::ItemStack::new("minecraft:trident", 1)),
-        can_break: tag
-            .get("can_break")
-            .and_then(crate::projectiles::can_break_predicate),
     })
 }

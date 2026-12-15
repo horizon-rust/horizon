@@ -73,9 +73,6 @@ pub struct ThrownTrident {
     pub owner: u32,
     /// The guest that threw it (`Projectile.getOwner`); `None` for the host.
     pub guest: Option<u32>,
-    /// `Projectile.canBreak`: from the thrown stack's `minecraft:can_break`
-    /// component or its save's `can_break`.
-    pub can_break: Option<horizon_core::nbt::Tag>,
 }
 impl ThrownTrident {
     /// A trident loaded from its NBT (`AbstractArrow.readAdditionalSaveData`).
@@ -127,7 +124,6 @@ impl ThrownTrident {
         self.fire_ticks = n.fire_ticks;
         self.fall_distance = n.fall_distance;
         self.sound_event = n.sound_event;
-        self.can_break = n.can_break;
     }
     /// `AbstractArrow.addAdditionalSaveData` + `DealtDamage`.
     pub fn to_nbt(
@@ -158,7 +154,6 @@ impl ThrownTrident {
                 fall_distance: self.fall_distance,
                 sound_event: &self.sound_event,
                 item: &self.stack,
-                can_break: self.can_break.as_ref(),
             },
             uuid,
             raw,
