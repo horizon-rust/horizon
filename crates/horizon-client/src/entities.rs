@@ -2543,6 +2543,7 @@ impl ArmorStand {
     fn powder_snow_subject(&self) -> crate::collisions::PowderSnowSubject<'static> {
         let leather_boots = self.feet_are_leather_boots();
         crate::collisions::PowderSnowSubject {
+            entity_id: Some(self.id),
             fall_distance: self.enchantment_fall_distance,
             leather_boots,
             position_class: !leather_boots,
