@@ -117,6 +117,14 @@ pub enum CommandArgumentValue {
     },
     /// A `resource:<registry>` argument: an id present in that registry (static or data pack).
     Id(Identifier),
+    /// A `resource_or_tag:<registry>` argument: either an entry id (`tag == false`) or a `#tag`
+    /// (`tag == true`, `id` without the leading `#`) of that registry.
+    ResourceOrTag {
+        /// `true` when the player wrote `#namespace:path`, `false` for a plain entry id.
+        tag: bool,
+        /// The canonical identifier, without any leading `#`.
+        id: Identifier,
+    },
     /// A `vec2` or `vec2_uncentered` argument resolved against the source: `~` offsets
     /// applied to its `x` and `z` position. `vec2` centres whole numbers on their block
     /// (`5` is `5.5`); `vec2_uncentered` keeps them as written. Resolution does not load chunks.
