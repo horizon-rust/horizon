@@ -1376,5 +1376,6 @@
   "{count} online": "{count} en línia",
   "Join Official Horizon SMP ({count} online)": "Uneix-te a l'Horizon SMP oficial ({count} en línia)",
   "Join Official Horizon SMP ({address})": "Uneix-te a l'Horizon SMP oficial ({address})",
-  "Wait for the game to finish starting or installing": "Espera que el joc acabi d'iniciar-se o instal·lar-se"
+  "Wait for the game to finish starting or installing": "Espera que el joc acabi d'iniciar-se o instal·lar-se",
+  "Multiplayer is disabled in offline developer sessions.": "El multijugador està desactivat en sessions de desenvolupador fora de línia."
 }

@@ -1376,5 +1376,6 @@
   "{count} online": "{count} online",
   "Join Official Horizon SMP ({count} online)": "Csatlakozás a hivatalos Horizon SMP-hez ({count} online)",
   "Join Official Horizon SMP ({address})": "Csatlakozás a hivatalos Horizon SMP-hez ({address})",
-  "Wait for the game to finish starting or installing": "Várd meg, amíg a játék elindul vagy települ"
+  "Wait for the game to finish starting or installing": "Várd meg, amíg a játék elindul vagy települ",
+  "Multiplayer is disabled in offline developer sessions.": "A többjátékos mód le van tiltva az offline fejlesztői munkamenetekben."
 }

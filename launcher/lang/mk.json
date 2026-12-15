@@ -1376,5 +1376,6 @@
   "{count} online": "{count} онлајн",
   "Join Official Horizon SMP ({count} online)": "Придружи се на официјалниот Horizon SMP ({count} онлајн)",
   "Join Official Horizon SMP ({address})": "Придружи се на официјалниот Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Почекајте играта да заврши со стартување или инсталирање"
+  "Wait for the game to finish starting or installing": "Почекајте играта да заврши со стартување или инсталирање",
+  "Multiplayer is disabled in offline developer sessions.": "Мултиплеер е оневозможен во офлајн сесии за програмери."
 }

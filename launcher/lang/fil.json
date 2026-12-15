@@ -1376,5 +1376,6 @@
   "{count} online": "{count} online",
   "Join Official Horizon SMP ({count} online)": "Sumali sa Opisyal na Horizon SMP ({count} online)",
   "Join Official Horizon SMP ({address})": "Sumali sa Opisyal na Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Hintaying matapos ang pag-start o pag-install ng laro"
+  "Wait for the game to finish starting or installing": "Hintaying matapos ang pag-start o pag-install ng laro",
+  "Multiplayer is disabled in offline developer sessions.": "Naka-disable ang multiplayer sa mga offline na session ng developer."
 }

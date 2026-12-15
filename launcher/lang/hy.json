@@ -1376,5 +1376,6 @@
   "{count} online": "{count} առցանց",
   "Join Official Horizon SMP ({count} online)": "Միանալ պաշտոնական Horizon SMP-ին ({count} առցանց)",
   "Join Official Horizon SMP ({address})": "Միանալ պաշտոնական Horizon SMP-ին ({address})",
-  "Wait for the game to finish starting or installing": "Սպասեք, մինչև խաղի գործարկումը կամ տեղադրումն ավարտվի"
+  "Wait for the game to finish starting or installing": "Սպասեք, մինչև խաղի գործարկումը կամ տեղադրումն ավարտվի",
+  "Multiplayer is disabled in offline developer sessions.": "Բազմախաղացող ռեժիմն անջատված է օֆլայն մշակողի սեսիաներում:"
 }

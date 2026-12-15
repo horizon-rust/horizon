@@ -1376,5 +1376,6 @@
   "{count} online": "{count} online",
   "Join Official Horizon SMP ({count} online)": "Beim offiziellen Horizon SMP matmaachen ({count} online)",
   "Join Official Horizon SMP ({address})": "Beim offiziellen Horizon SMP matmaachen ({address})",
-  "Wait for the game to finish starting or installing": "Waart bis d'Spill fäerdeg gestart oder installéiert ass"
+  "Wait for the game to finish starting or installing": "Waart bis d'Spill fäerdeg gestart oder installéiert ass",
+  "Multiplayer is disabled in offline developer sessions.": "Multiplayer ass an Offline-Entwécklersessiounen deaktivéiert."
 }

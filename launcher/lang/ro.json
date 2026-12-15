@@ -1376,5 +1376,6 @@
   "{count} online": "{count} online",
   "Join Official Horizon SMP ({count} online)": "Alătură-te Horizon SMP oficial ({count} online)",
   "Join Official Horizon SMP ({address})": "Alătură-te Horizon SMP oficial ({address})",
-  "Wait for the game to finish starting or installing": "Așteaptă ca jocul să termine pornirea sau instalarea"
+  "Wait for the game to finish starting or installing": "Așteaptă ca jocul să termine pornirea sau instalarea",
+  "Multiplayer is disabled in offline developer sessions.": "Modul multiplayer este dezactivat în sesiunile de dezvoltator offline."
 }

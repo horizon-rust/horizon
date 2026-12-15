@@ -1376,5 +1376,6 @@
   "{count} online": "{count} онлайн",
   "Join Official Horizon SMP ({count} online)": "Приєднатися до офіційного Horizon SMP ({count} онлайн)",
   "Join Official Horizon SMP ({address})": "Приєднатися до офіційного Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Зачекайте завершення запуску або встановлення гри"
+  "Wait for the game to finish starting or installing": "Зачекайте завершення запуску або встановлення гри",
+  "Multiplayer is disabled in offline developer sessions.": "Багатокористувацька гра вимкнена в офлайн-сесіях розробника."
 }

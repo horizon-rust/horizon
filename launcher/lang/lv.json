@@ -1376,5 +1376,6 @@
   "{count} online": "{count} tiešsaistē",
   "Join Official Horizon SMP ({count} online)": "Pievienoties oficiālajam Horizon SMP ({count} tiešsaistē)",
   "Join Official Horizon SMP ({address})": "Pievienoties oficiālajam Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Uzgaidiet, līdz spēle pabeigs palaišanu vai instalēšanu"
+  "Wait for the game to finish starting or installing": "Uzgaidiet, līdz spēle pabeigs palaišanu vai instalēšanu",
+  "Multiplayer is disabled in offline developer sessions.": "Vairākspēlētāju režīms ir atspējots bezsaistes izstrādātāja sesijās."
 }

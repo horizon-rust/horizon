@@ -1376,5 +1376,6 @@
   "{count} online": "{count} ku-inthanethi",
   "Join Official Horizon SMP ({count} online)": "Joyina i-Horizon SMP esemthethweni ({count} ku-inthanethi)",
   "Join Official Horizon SMP ({address})": "Joyina i-Horizon SMP esemthethweni ({address})",
-  "Wait for the game to finish starting or installing": "Linda umdlalo uqede ukuqala noma ukufakwa"
+  "Wait for the game to finish starting or installing": "Linda umdlalo uqede ukuqala noma ukufakwa",
+  "Multiplayer is disabled in offline developer sessions.": "Ukudlala nabanye kukhutshaziwe kumaseshini kanjiniyela angaxhunyiwe ku-inthanethi."
 }

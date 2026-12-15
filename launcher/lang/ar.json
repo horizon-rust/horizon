@@ -1376,5 +1376,6 @@
   "{count} online": "{count} متصل",
   "Join Official Horizon SMP ({count} online)": "انضم إلى Horizon SMP الرسمي ({count} متصل)",
   "Join Official Horizon SMP ({address})": "انضم إلى Horizon SMP الرسمي ({address})",
-  "Wait for the game to finish starting or installing": "انتظر حتى تنتهي اللعبة من البدء أو التثبيت"
+  "Wait for the game to finish starting or installing": "انتظر حتى تنتهي اللعبة من البدء أو التثبيت",
+  "Multiplayer is disabled in offline developer sessions.": "تم تعطيل اللعب الجماعي في جلسات المطور غير المتصلة بالإنترنت."
 }

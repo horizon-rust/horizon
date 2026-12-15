@@ -1376,5 +1376,6 @@
   "{count} online": "{count} na spletu",
   "Join Official Horizon SMP ({count} online)": "Pridruži se uradnemu Horizon SMP ({count} na spletu)",
   "Join Official Horizon SMP ({address})": "Pridruži se uradnemu Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Počakajte, da igra konča zagon ali namestitev"
+  "Wait for the game to finish starting or installing": "Počakajte, da igra konča zagon ali namestitev",
+  "Multiplayer is disabled in offline developer sessions.": "Večigralstvo je onemogočeno v razvijalskih sejah brez povezave."
 }

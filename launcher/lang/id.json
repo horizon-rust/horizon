@@ -1376,5 +1376,6 @@
   "{count} online": "{count} daring",
   "Join Official Horizon SMP ({count} online)": "Gabung ke Horizon SMP Resmi ({count} daring)",
   "Join Official Horizon SMP ({address})": "Gabung ke Horizon SMP Resmi ({address})",
-  "Wait for the game to finish starting or installing": "Tunggu hingga permainan selesai dimulai atau dipasang"
+  "Wait for the game to finish starting or installing": "Tunggu hingga permainan selesai dimulai atau dipasang",
+  "Multiplayer is disabled in offline developer sessions.": "Multipemain dinonaktifkan dalam sesi pengembang luring."
 }

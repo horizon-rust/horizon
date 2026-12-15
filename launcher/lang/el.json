@@ -1376,5 +1376,6 @@
   "{count} online": "{count} συνδεδεμένοι",
   "Join Official Horizon SMP ({count} online)": "Σύνδεση στον επίσημο Horizon SMP ({count} συνδεδεμένοι)",
   "Join Official Horizon SMP ({address})": "Σύνδεση στον επίσημο Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Περιμένετε να ολοκληρωθεί η εκκίνηση ή η εγκατάσταση του παιχνιδιού"
+  "Wait for the game to finish starting or installing": "Περιμένετε να ολοκληρωθεί η εκκίνηση ή η εγκατάσταση του παιχνιδιού",
+  "Multiplayer is disabled in offline developer sessions.": "Το multiplayer είναι απενεργοποιημένο σε συνεδρίες προγραμματιστή εκτός σύνδεσης."
 }

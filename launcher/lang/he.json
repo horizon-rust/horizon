@@ -1376,5 +1376,6 @@
   "{count} online": "{count} מחוברים",
   "Join Official Horizon SMP ({count} online)": "הצטרף ל-Horizon SMP הרשמי ({count} מחוברים)",
   "Join Official Horizon SMP ({address})": "הצטרף ל-Horizon SMP הרשמי ({address})",
-  "Wait for the game to finish starting or installing": "המתן לסיום ההפעלה או ההתקנה של המשחק"
+  "Wait for the game to finish starting or installing": "המתן לסיום ההפעלה או ההתקנה של המשחק",
+  "Multiplayer is disabled in offline developer sessions.": "משחק מרובה משתתפים מושבת בהפעלות מפתחים לא מקוונות."
 }

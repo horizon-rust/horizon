@@ -1376,5 +1376,6 @@
   "{count} online": "{count} online",
   "Join Official Horizon SMP ({count} online)": "Doch mei oan offisjele Horizon SMP ({count} online)",
   "Join Official Horizon SMP ({address})": "Doch mei oan offisjele Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Wachtsje oant it spul klear is mei starten of ynstallearjen"
+  "Wait for the game to finish starting or installing": "Wachtsje oant it spul klear is mei starten of ynstallearjen",
+  "Multiplayer is disabled in offline developer sessions.": "Multiplayer is útskeakele yn offline ûntwikkelder-sesjes."
 }

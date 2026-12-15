@@ -1376,5 +1376,6 @@
   "{count} online": "{count} online",
   "Join Official Horizon SMP ({count} online)": "Připojit se k oficiálnímu Horizon SMP ({count} online)",
   "Join Official Horizon SMP ({address})": "Připojit se k oficiálnímu Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Počkejte, než hra dokončí spouštění nebo instalaci"
+  "Wait for the game to finish starting or installing": "Počkejte, než hra dokončí spouštění nebo instalaci",
+  "Multiplayer is disabled in offline developer sessions.": "Hra pro více hráčů je v offline vývojářských relacích zakázána."
 }

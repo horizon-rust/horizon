@@ -1376,5 +1376,6 @@
   "{count} online": "{count} онлайн",
   "Join Official Horizon SMP ({count} online)": "Официаллӑ Horizon SMP-на хутшӑн ({count} онлайн)",
   "Join Official Horizon SMP ({address})": "Официаллӑ Horizon SMP-на хутшӑн ({address})",
-  "Wait for the game to finish starting or installing": "Вӑйӑ пуҫланасса е вырнаҫасса кӗтӗр"
+  "Wait for the game to finish starting or installing": "Вӑйӑ пуҫланасса е вырнаҫасса кӗтӗр",
+  "Multiplayer is disabled in offline developer sessions.": "Офлайн разработчик сессийĕсенче нумай вылявçăллă режим сӳнтернĕ."
 }

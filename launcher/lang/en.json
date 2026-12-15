@@ -1886,5 +1886,6 @@
   "{count} online": "{count} online",
   "Join Official Horizon SMP ({count} online)": "Join Official Horizon SMP ({count} online)",
   "Join Official Horizon SMP ({address})": "Join Official Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Wait for the game to finish starting or installing"
+  "Wait for the game to finish starting or installing": "Wait for the game to finish starting or installing",
+  "Multiplayer is disabled in offline developer sessions.": "Multiplayer is disabled in offline developer sessions."
 }

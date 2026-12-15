@@ -1376,5 +1376,6 @@
   "{count} online": "{count} onlayn",
   "Join Official Horizon SMP ({count} online)": "Ku biir Horizon SMP rasmiga ah ({count} onlayn)",
   "Join Official Horizon SMP ({address})": "Ku biir Horizon SMP rasmiga ah ({address})",
-  "Wait for the game to finish starting or installing": "Sug ilaa ciyaartu dhammayso bilaabidda ama rakibidda"
+  "Wait for the game to finish starting or installing": "Sug ilaa ciyaartu dhammayso bilaabidda ama rakibidda",
+  "Multiplayer is disabled in offline developer sessions.": "Ciyaarta wadajirka ah waa la damiyay kulannada horumariyaha ee khadka ka baxsan."
 }

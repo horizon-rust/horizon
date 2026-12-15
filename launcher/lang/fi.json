@@ -1376,5 +1376,6 @@
   "{count} online": "{count} paikalla",
   "Join Official Horizon SMP ({count} online)": "Liity viralliselle Horizon SMP:lle ({count} paikalla)",
   "Join Official Horizon SMP ({address})": "Liity viralliselle Horizon SMP:lle ({address})",
-  "Wait for the game to finish starting or installing": "Odota, että peli käynnistyy tai asentuu loppuun"
+  "Wait for the game to finish starting or installing": "Odota, että peli käynnistyy tai asentuu loppuun",
+  "Multiplayer is disabled in offline developer sessions.": "Moninpeli on poistettu käytöstä offline-kehittäjäistunnoissa."
 }

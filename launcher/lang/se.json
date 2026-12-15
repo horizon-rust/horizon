@@ -1376,5 +1376,6 @@
   "{count} online": "{count} neahtas",
   "Join Official Horizon SMP ({count} online)": "Searvva almmolaš Horizon SMP:ii ({count} neahtas)",
   "Join Official Horizon SMP ({address})": "Searvva almmolaš Horizon SMP:ii ({address})",
-  "Wait for the game to finish starting or installing": "Vuordde dassái go speallu lea geargan álggaheames dahje sajáiduhttimis"
+  "Wait for the game to finish starting or installing": "Vuordde dassái go speallu lea geargan álggaheames dahje sajáiduhttimis",
+  "Multiplayer is disabled in offline developer sessions.": "Máŋggaspeallan lea váldon eret anus offline-ovddideaddjiseašuvnnain."
 }

@@ -1376,5 +1376,6 @@
   "{count} online": "{count} ar-lein",
   "Join Official Horizon SMP ({count} online)": "Ymuno â Horizon SMP swyddogol ({count} ar-lein)",
   "Join Official Horizon SMP ({address})": "Ymuno â Horizon SMP swyddogol ({address})",
-  "Wait for the game to finish starting or installing": "Arhoswch i'r gêm orffen cychwyn neu osod"
+  "Wait for the game to finish starting or installing": "Arhoswch i'r gêm orffen cychwyn neu osod",
+  "Multiplayer is disabled in offline developer sessions.": "Mae aml-chwaraewr wedi'i analluogi mewn sesiynau datblygwr all-lein."
 }

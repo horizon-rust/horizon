@@ -1376,5 +1376,6 @@
   "{count} online": "{count} онлайн",
   "Join Official Horizon SMP ({count} online)": "Официальнай Horizon SMP-га холбос ({count} онлайн)",
   "Join Official Horizon SMP ({address})": "Официальнай Horizon SMP-га холбос ({address})",
-  "Wait for the game to finish starting or installing": "Оонньуу арылларын эбэтэр туруорулларын кэтэс"
+  "Wait for the game to finish starting or installing": "Оонньуу арылларын эбэтэр туруорулларын кэтэс",
+  "Multiplayer is disabled in offline developer sessions.": "Офлайн-разработчик сессияларыгар элбэх оонньооччу режима араарыллыбыт."
 }

@@ -1376,5 +1376,6 @@
   "{count} online": "{count} ma ka pūnaewele",
   "Join Official Horizon SMP ({count} online)": "Komokomo i ka Horizon SMP kūhelu ({count} ma ka pūnaewele)",
   "Join Official Horizon SMP ({address})": "Komokomo i ka Horizon SMP kūhelu ({address})",
-  "Wait for the game to finish starting or installing": "E kali a pau ka hoʻomaka ʻana a i ʻole ka hoʻouka ʻana o ka pāʻani"
+  "Wait for the game to finish starting or installing": "E kali a pau ka hoʻomaka ʻana a i ʻole ka hoʻouka ʻana o ka pāʻani",
+  "Multiplayer is disabled in offline developer sessions.": "Ua pio ke pāʻani lehulehu i nā kau mea hoʻomohala waho pūnaewele."
 }

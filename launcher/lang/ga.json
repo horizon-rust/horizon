@@ -1376,5 +1376,6 @@
   "{count} online": "{count} ar líne",
   "Join Official Horizon SMP ({count} online)": "Bí páirteach in Horizon SMP oifigiúil ({count} ar líne)",
   "Join Official Horizon SMP ({address})": "Bí páirteach in Horizon SMP oifigiúil ({address})",
-  "Wait for the game to finish starting or installing": "Fan go gcríochnóidh an cluiche ag tosú nó ag suiteáil"
+  "Wait for the game to finish starting or installing": "Fan go gcríochnóidh an cluiche ag tosú nó ag suiteáil",
+  "Multiplayer is disabled in offline developer sessions.": "Tá ilimreoir díchumasaithe i seisiúin forbróra as líne."
 }

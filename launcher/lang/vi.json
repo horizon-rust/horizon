@@ -1376,5 +1376,6 @@
   "{count} online": "{count} trực tuyến",
   "Join Official Horizon SMP ({count} online)": "Tham gia Horizon SMP chính thức ({count} trực tuyến)",
   "Join Official Horizon SMP ({address})": "Tham gia Horizon SMP chính thức ({address})",
-  "Wait for the game to finish starting or installing": "Chờ trò chơi khởi động hoặc cài đặt xong"
+  "Wait for the game to finish starting or installing": "Chờ trò chơi khởi động hoặc cài đặt xong",
+  "Multiplayer is disabled in offline developer sessions.": "Chế độ nhiều người chơi bị tắt trong các phiên nhà phát triển ngoại tuyến."
 }

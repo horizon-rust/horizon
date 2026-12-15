@@ -1376,5 +1376,6 @@
   "{count} online": "{count} onlayn",
   "Join Official Horizon SMP ({count} online)": "Rəsmi Horizon SMP-yə qoşul ({count} onlayn)",
   "Join Official Horizon SMP ({address})": "Rəsmi Horizon SMP-yə qoşul ({address})",
-  "Wait for the game to finish starting or installing": "Oyunun başlamasını və ya quraşdırılmasını gözləyin"
+  "Wait for the game to finish starting or installing": "Oyunun başlamasını və ya quraşdırılmasını gözləyin",
+  "Multiplayer is disabled in offline developer sessions.": "Oflayn tərtibatçı sessiyalarında çoxoyunçulu rejim deaktiv edilib."
 }

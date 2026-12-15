@@ -1376,5 +1376,6 @@
   "{count} online": "{count} n'ịntanetị",
   "Join Official Horizon SMP ({count} online)": "Sonye na Horizon SMP gọọmentị ({count} n'ịntanetị)",
   "Join Official Horizon SMP ({address})": "Sonye na Horizon SMP gọọmentị ({address})",
-  "Wait for the game to finish starting or installing": "Chere ka egwuregwu ahụ mechaa mmalite ma ọ bụ nwụnye"
+  "Wait for the game to finish starting or installing": "Chere ka egwuregwu ahụ mechaa mmalite ma ọ bụ nwụnye",
+  "Multiplayer is disabled in offline developer sessions.": "Akwụsịla ọtụtụ ndị egwuregwu na nnọkọ onye nrụpụta na-anọghị n'ịntanetị."
 }

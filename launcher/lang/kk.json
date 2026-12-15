@@ -1376,5 +1376,6 @@
   "{count} online": "{count} желіде",
   "Join Official Horizon SMP ({count} online)": "Ресми Horizon SMP серверіне қосылу ({count} желіде)",
   "Join Official Horizon SMP ({address})": "Ресми Horizon SMP серверіне қосылу ({address})",
-  "Wait for the game to finish starting or installing": "Ойынның іске қосылуын немесе орнатылуын күтіңіз"
+  "Wait for the game to finish starting or installing": "Ойынның іске қосылуын немесе орнатылуын күтіңіз",
+  "Multiplayer is disabled in offline developer sessions.": "Офлайн әзірлеуші сессияларында көп ойыншы режимі өшірілген."
 }

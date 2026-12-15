@@ -1380,5 +1380,6 @@
   "{count} online": "{count} çevrimiçi",
   "Join Official Horizon SMP ({count} online)": "Resmi Horizon SMP'ye katıl ({count} çevrimiçi)",
   "Join Official Horizon SMP ({address})": "Resmi Horizon SMP'ye katıl ({address})",
-  "Wait for the game to finish starting or installing": "Oyunun başlatılması veya kurulması bitene kadar bekleyin"
+  "Wait for the game to finish starting or installing": "Oyunun başlatılması veya kurulması bitene kadar bekleyin",
+  "Multiplayer is disabled in offline developer sessions.": "Çevrimdışı geliştirici oturumlarında çok oyunculu devre dışıdır."
 }

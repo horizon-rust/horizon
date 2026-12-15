@@ -1376,5 +1376,6 @@
   "{count} online": "{count} enlinenn",
   "Join Official Horizon SMP ({count} online)": "Kevreañ ouzh Horizon SMP ofisiel ({count} enlinenn)",
   "Join Official Horizon SMP ({address})": "Kevreañ ouzh Horizon SMP ofisiel ({address})",
-  "Wait for the game to finish starting or installing": "Gortozit ma echufe ar c'hoari da loc'hañ pe da staliañ"
+  "Wait for the game to finish starting or installing": "Gortozit ma echufe ar c'hoari da loc'hañ pe da staliañ",
+  "Multiplayer is disabled in offline developer sessions.": "Diweredekaet eo ar mod liesc'hoarier en dalc'hoù diorroer ezlinenn."
 }

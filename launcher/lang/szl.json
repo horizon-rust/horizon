@@ -1376,5 +1376,6 @@
   "{count} online": "{count} online",
   "Join Official Horizon SMP ({count} online)": "Dołōncz do ôficjalnego Horizon SMP ({count} online)",
   "Join Official Horizon SMP ({address})": "Dołōncz do ôficjalnego Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Poczekej, aż szpil skōńczy sztartować abo instalować"
+  "Wait for the game to finish starting or installing": "Poczekej, aż szpil skōńczy sztartować abo instalować",
+  "Multiplayer is disabled in offline developer sessions.": "Tryb wieloosobowy je wyłōnczōny w sesyjach deweloperskich offline."
 }

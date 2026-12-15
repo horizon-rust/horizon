@@ -1376,5 +1376,6 @@
   "{count} online": "{count}人オンライン",
   "Join Official Horizon SMP ({count} online)": "公式 Horizon SMP に参加 ({count}人オンライン)",
   "Join Official Horizon SMP ({address})": "公式 Horizon SMP に参加 ({address})",
-  "Wait for the game to finish starting or installing": "ゲームの起動またはインストールが完了するまでお待ちください"
+  "Wait for the game to finish starting or installing": "ゲームの起動またはインストールが完了するまでお待ちください",
+  "Multiplayer is disabled in offline developer sessions.": "オフライン開発者セッションではマルチプレイは無効です。"
 }

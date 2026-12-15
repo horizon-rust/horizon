@@ -1376,5 +1376,6 @@
   "{count} online": "{count} ऑनलाइन",
   "Join Official Horizon SMP ({count} online)": "आधिकारिक Horizon SMP से जुड़ें ({count} ऑनलाइन)",
   "Join Official Horizon SMP ({address})": "आधिकारिक Horizon SMP से जुड़ें ({address})",
-  "Wait for the game to finish starting or installing": "गेम के शुरू होने या इंस्टॉल होने की प्रतीक्षा करें"
+  "Wait for the game to finish starting or installing": "गेम के शुरू होने या इंस्टॉल होने की प्रतीक्षा करें",
+  "Multiplayer is disabled in offline developer sessions.": "ऑफ़लाइन डेवलपर सत्रों में मल्टीप्लेयर अक्षम है।"
 }

@@ -1376,5 +1376,6 @@
   "{count} online": "{count} á netinu",
   "Join Official Horizon SMP ({count} online)": "Tengjast opinbera Horizon SMP ({count} á netinu)",
   "Join Official Horizon SMP ({address})": "Tengjast opinbera Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Bíddu þar til leikurinn lýkur ræsingu eða uppsetningu"
+  "Wait for the game to finish starting or installing": "Bíddu þar til leikurinn lýkur ræsingu eða uppsetningu",
+  "Multiplayer is disabled in offline developer sessions.": "Fjölspilun er óvirk í ótengdum þróunarlotum."
 }

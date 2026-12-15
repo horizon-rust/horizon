@@ -1376,5 +1376,6 @@
   "{count} online": "{count} in rete",
   "Join Official Horizon SMP ({count} online)": "Iungere ad Horizon SMP publicum ({count} in rete)",
   "Join Official Horizon SMP ({address})": "Iungere ad Horizon SMP publicum ({address})",
-  "Wait for the game to finish starting or installing": "Exspecta dum ludus incipere vel institui desinat"
+  "Wait for the game to finish starting or installing": "Exspecta dum ludus incipere vel institui desinat",
+  "Multiplayer is disabled in offline developer sessions.": "Modus plurium lusorum in sessionibus machinatoris sine rete debilitatus est."
 }

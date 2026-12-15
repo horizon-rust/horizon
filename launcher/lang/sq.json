@@ -1376,5 +1376,6 @@
   "{count} online": "{count} në linjë",
   "Join Official Horizon SMP ({count} online)": "Bashkohu me Horizon SMP zyrtar ({count} në linjë)",
   "Join Official Horizon SMP ({address})": "Bashkohu me Horizon SMP zyrtar ({address})",
-  "Wait for the game to finish starting or installing": "Prisni derisa loja të përfundojë nisjen ose instalimin"
+  "Wait for the game to finish starting or installing": "Prisni derisa loja të përfundojë nisjen ose instalimin",
+  "Multiplayer is disabled in offline developer sessions.": "Modaliteti me shumë lojtarë është çaktivizuar në sesionet e zhvilluesit jashtë linje."
 }

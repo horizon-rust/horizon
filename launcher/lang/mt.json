@@ -1376,5 +1376,6 @@
   "{count} online": "{count} onlajn",
   "Join Official Horizon SMP ({count} online)": "Ingħaqad mal-Horizon SMP uffiċjali ({count} onlajn)",
   "Join Official Horizon SMP ({address})": "Ingħaqad mal-Horizon SMP uffiċjali ({address})",
-  "Wait for the game to finish starting or installing": "Stenna sakemm il-logħba tispiċċa tibda jew tinstalla"
+  "Wait for the game to finish starting or installing": "Stenna sakemm il-logħba tispiċċa tibda jew tinstalla",
+  "Multiplayer is disabled in offline developer sessions.": "Il-multiplayer huwa diżattivat f'sessjonijiet tal-iżviluppatur offline."
 }

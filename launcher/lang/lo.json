@@ -1376,5 +1376,6 @@
   "{count} online": "{count} ອອນລາຍ",
   "Join Official Horizon SMP ({count} online)": "ເຂົ້າຮ່ວມ Horizon SMP ທາງການ ({count} ອອນລາຍ)",
   "Join Official Horizon SMP ({address})": "ເຂົ້າຮ່ວມ Horizon SMP ທາງການ ({address})",
-  "Wait for the game to finish starting or installing": "ລໍຖ້າໃຫ້ເກມເລີ່ມຕົ້ນ ຫຼື ຕິດຕັ້ງໃຫ້ສຳເລັດ"
+  "Wait for the game to finish starting or installing": "ລໍຖ້າໃຫ້ເກມເລີ່ມຕົ້ນ ຫຼື ຕິດຕັ້ງໃຫ້ສຳເລັດ",
+  "Multiplayer is disabled in offline developer sessions.": "ໂໝດຫຼິ້ນຫຼາຍຄົນຖືກປິດໃຊ້ງານໃນເຊດຊັນນັກພັດທະນາແບບອອບລາຍ."
 }

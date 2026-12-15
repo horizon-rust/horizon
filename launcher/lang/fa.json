@@ -1376,5 +1376,6 @@
   "{count} online": "{count} آنلاین",
   "Join Official Horizon SMP ({count} online)": "پیوستن به Horizon SMP رسمی ({count} آنلاین)",
   "Join Official Horizon SMP ({address})": "پیوستن به Horizon SMP رسمی ({address})",
-  "Wait for the game to finish starting or installing": "صبر کنید تا راه‌اندازی یا نصب بازی تمام شود"
+  "Wait for the game to finish starting or installing": "صبر کنید تا راه‌اندازی یا نصب بازی تمام شود",
+  "Multiplayer is disabled in offline developer sessions.": "بخش چندنفره در نشست‌های آفلاین توسعه‌دهنده غیرفعال است."
 }

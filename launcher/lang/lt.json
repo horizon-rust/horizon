@@ -1376,5 +1376,6 @@
   "{count} online": "{count} prisijungę",
   "Join Official Horizon SMP ({count} online)": "Prisijungti prie oficialaus Horizon SMP ({count} prisijungę)",
   "Join Official Horizon SMP ({address})": "Prisijungti prie oficialaus Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Palaukite, kol žaidimas baigs paleidimą arba diegimą"
+  "Wait for the game to finish starting or installing": "Palaukite, kol žaidimas baigs paleidimą arba diegimą",
+  "Multiplayer is disabled in offline developer sessions.": "Kelių žaidėjų režimas yra išjungtas neprisijungusiose kūrėjo sesijose."
 }

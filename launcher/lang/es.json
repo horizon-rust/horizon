@@ -1376,5 +1376,6 @@
   "{count} online": "{count} en línea",
   "Join Official Horizon SMP ({count} online)": "Unirse a Horizon SMP oficial ({count} en línea)",
   "Join Official Horizon SMP ({address})": "Unirse a Horizon SMP oficial ({address})",
-  "Wait for the game to finish starting or installing": "Espera a que el juego termine de iniciarse o instalarse"
+  "Wait for the game to finish starting or installing": "Espera a que el juego termine de iniciarse o instalarse",
+  "Multiplayer is disabled in offline developer sessions.": "El multijugador está desactivado en las sesiones de desarrollador sin conexión."
 }

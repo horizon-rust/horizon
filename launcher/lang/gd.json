@@ -1376,5 +1376,6 @@
   "{count} online": "{count} air loidhne",
   "Join Official Horizon SMP ({count} online)": "Gabh pàirt ann an Horizon SMP oifigeil ({count} air loidhne)",
   "Join Official Horizon SMP ({address})": "Gabh pàirt ann an Horizon SMP oifigeil ({address})",
-  "Wait for the game to finish starting or installing": "Fuirich gus an crìochnaich an geama a' tòiseachadh no ga stàladh"
+  "Wait for the game to finish starting or installing": "Fuirich gus an crìochnaich an geama a' tòiseachadh no ga stàladh",
+  "Multiplayer is disabled in offline developer sessions.": "Tha ioma-chluicheadair à comas ann an seiseanan leasaiche far loidhne."
 }

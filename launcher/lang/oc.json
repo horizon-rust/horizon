@@ -1376,5 +1376,6 @@
   "{count} online": "{count} en linha",
   "Join Official Horizon SMP ({count} online)": "Rejónher Horizon SMP oficial ({count} en linha)",
   "Join Official Horizon SMP ({address})": "Rejónher Horizon SMP oficial ({address})",
-  "Wait for the game to finish starting or installing": "Esperatz que lo jòc acabe d'aviar o d'installar"
+  "Wait for the game to finish starting or installing": "Esperatz que lo jòc acabe d'aviar o d'installar",
+  "Multiplayer is disabled in offline developer sessions.": "Lo multijogaire es desactivat dins las sessions de desvolopaire fòra linha."
 }

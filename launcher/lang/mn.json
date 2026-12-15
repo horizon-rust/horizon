@@ -1376,5 +1376,6 @@
   "{count} online": "{count} онлайн",
   "Join Official Horizon SMP ({count} online)": "Албан ёсны Horizon SMP-д нэгдэх ({count} онлайн)",
   "Join Official Horizon SMP ({address})": "Албан ёсны Horizon SMP-д нэгдэх ({address})",
-  "Wait for the game to finish starting or installing": "Тоглоом эхлэх эсвэл суулгаж дуусахыг хүлээнэ үү"
+  "Wait for the game to finish starting or installing": "Тоглоом эхлэх эсвэл суулгаж дуусахыг хүлээнэ үү",
+  "Multiplayer is disabled in offline developer sessions.": "Офлайн хөгжүүлэгчийн сешн дээр олон тоглогчийн горим идэвхгүй байна."
 }

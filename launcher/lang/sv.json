@@ -1376,5 +1376,6 @@
   "{count} online": "{count} online",
   "Join Official Horizon SMP ({count} online)": "Gå med i officiella Horizon SMP ({count} online)",
   "Join Official Horizon SMP ({address})": "Gå med i officiella Horizon SMP ({address})",
-  "Wait for the game to finish starting or installing": "Vänta tills spelet har startat eller installerats klart"
+  "Wait for the game to finish starting or installing": "Vänta tills spelet har startat eller installerats klart",
+  "Multiplayer is disabled in offline developer sessions.": "Flerspelarläge är inaktiverat i offline-utvecklarsessioner."
 }
