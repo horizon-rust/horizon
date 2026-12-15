@@ -983,6 +983,7 @@ impl Game<'_> {
         extra_dims.sort_by_key(|dim| dim.id());
         dims.extend(extra_dims);
 
+        let mut crashed = false;
         let mut pending = Vec::new();
         for dim in dims {
             self.enter_level(dim)?;
@@ -1009,6 +1010,7 @@ impl Game<'_> {
             if self.stopped_by_a_crash() {
                 log::warn!("Horizon: a worker panicked while the world was loading");
                 self.streaming.radius = saved_radius;
+                crashed = true;
                 break;
             }
             self.update_world();
@@ -1019,7 +1021,7 @@ impl Game<'_> {
             });
         }
 
-        while !pending.is_empty() {
+        while !crashed && !pending.is_empty() {
             if self.stopped_by_a_crash() {
                 log::warn!("Horizon: a worker panicked while the world was loading");
                 break;
@@ -1230,6 +1232,11 @@ impl Game<'_> {
             p.idle = 0;
             let left = std::mem::replace(&mut self.dim, target);
             self.levels.parked.insert(left, p);
+            // Switch the hub's active dimension before `apply_settings()` so
+            // `dedicated_streaming_radius()` checks guests in `target`, not `left`.
+            if let Some(h) = self.lan.as_mut() {
+                h.hub.set_dimension(target.id());
+            }
             if opened {
                 // The new streaming's radius and meshing options.
                 self.apply_settings();
@@ -1237,8 +1244,7 @@ impl Game<'_> {
                 self.read_raids();
                 self.native_level_opened(target);
             }
-        }
-        if let Some(h) = self.lan.as_mut() {
+        } else if let Some(h) = self.lan.as_mut() {
             h.hub.set_dimension(target.id());
         }
         self.sync_hub_clocks();

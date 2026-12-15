@@ -7870,7 +7870,8 @@ mod reload_tests {
             }
         }
 
-        // Priority ignores `(0, 0)` when `radius < 0` and an extra ticket area is active.
+        // Priority ignores `(0, 0)` when `radius < 0` and extra ticket areas are active,
+        // both without an `ExtraCover` (single area) and with one (multiple areas).
         let extra = [((4, 0), 2)];
         let forced = HashSet::new();
         let ranges = Ranges {
@@ -7884,6 +7885,21 @@ mod reload_tests {
         };
         assert_eq!(ranges.priority(4, 0), 0);
         assert_eq!(ranges.priority(1, 0), 9);
+
+        let two_areas = [((4, 0), 2), ((20, 0), 2)];
+        let cover = ExtraCover::new(&two_areas).expect("two areas build an ExtraCover");
+        let covered_ranges = Ranges {
+            center: (0, 0),
+            radius: -1,
+            extra: &two_areas,
+            forced: &forced,
+            cover: Some(&cover),
+            forced_cover: None,
+            band: None,
+        };
+        assert_eq!(covered_ranges.priority(4, 0), 0);
+        assert_eq!(covered_ranges.priority(20, 0), 0);
+        assert_eq!(covered_ranges.priority(1, 0), 9);
 
         horizon_threads::jobs::configure(3);
         let (_scratch, assets, render, tables, biomes) = crate::mesher::source_tests::fixture();

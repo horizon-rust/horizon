@@ -4056,6 +4056,29 @@ mod tests {
     }
 
     #[test]
+    fn entering_unpopulated_dimension_keeps_dedicated_streaming_radius_disabled_with_overworld_guests()
+    {
+        let (mut hub, _rx_near, _rx_far) =
+            crate::game::lan_particles::tests::test_hub("ded-radius", Vec::new(), None);
+        let radius_for = |hub: &horizon_client::lan::hub::Hub| {
+            let has_guest = hub
+                .loading_chunks(|g| crate::game::game_mode::loads_chunks(true, g.spectator()))
+                .next()
+                .is_some();
+            super::streaming_radius(true, has_guest, 12)
+        };
+        // Guests are in the Overworld, so Overworld streams at render_distance.
+        assert_eq!(radius_for(&hub), 12);
+        // Once enter_level switches the hub to an unpopulated dimension before apply_settings(),
+        // loading_chunks finds no guests in the Nether and keeps radius disabled (-1).
+        hub.set_dimension("minecraft:the_nether");
+        assert_eq!(radius_for(&hub), -1);
+        // Returning to the Overworld restores the populated radius.
+        hub.set_dimension("minecraft:overworld");
+        assert_eq!(radius_for(&hub), 12);
+    }
+
+    #[test]
     #[ignore = "daily"]
     fn integrated_server_streaming_radius_follows_view_distance_changes() {
         use crate::game::execution_role::ExecutionRole;
