@@ -529,6 +529,7 @@ fn spawn_test_falling_block(
         stuck: Vec3::ZERO,
         damage: Default::default(),
         saved: None,
+        size_answer: None,
     });
 }
 
