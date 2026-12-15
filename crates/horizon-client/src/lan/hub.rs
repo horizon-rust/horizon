@@ -46,6 +46,7 @@ mod block_changes;
 pub mod chat;
 pub mod word_list;
 pub use word_list::SharedChatGuard;
+mod disguise;
 mod fake_kicks;
 pub(super) mod ghost_blocks;
 mod heard_packet;
@@ -421,6 +422,10 @@ pub struct Hub {
     /// Players `refresh_player` hid from everyone: the level a mod hid them
     /// at before (`hidden`), and the tick it began.
     refreshing: Vec<(u128, u64)>,
+    /// The type every client is shown an entity as (`entity_set_disguise`), by the entity's UUID.
+    disguises: crate::fast_hash::FxHashMap<u128, Arc<str>>,
+    /// Entities whose disguise changed: their clients are sent them again.
+    disguise_dirty: Vec<u128>,
     /// Scratch buffers reused by `sync_hidden` to avoid O(N² * |tab_hidden|) scans and per-call allocations.
     tab_hidden_scratch: crate::fast_hash::FxHashSet<u128>,
     hidden_candidates_scratch: Vec<usize>,
@@ -1313,6 +1318,8 @@ impl Hub {
             pong_listened: false,
             hidden: Default::default(),
             refreshing: Vec::new(),
+            disguises: Default::default(),
+            disguise_dirty: Vec::new(),
             tab_hidden_scratch: Default::default(),
             hidden_candidates_scratch: Vec::new(),
             teams: Vec::new(),
@@ -2320,7 +2327,11 @@ impl Hub {
         let guest = self.guests.find_by_uuid(uuid, |g| g.participates_online());
         play::PlayerInfo {
             uuid,
-            name: Some(name.to_owned()),
+            name: Some(
+                guest
+                    .and_then(|g| g.profile_name.clone())
+                    .unwrap_or_else(|| name.to_owned()),
+            ),
             properties: guest
                 .map(|g| {
                     listed_properties(
@@ -3376,17 +3387,26 @@ impl Hub {
             self.handle_net_event(event, credit, ctx, &mut events, &mut credits);
         }
         // keepConnectionAlive's timeout: close a kicked client still unread a second later.
+        // The singleplayer owner answers no keep-alives, so it reads its kick reason instead.
         if self.ticks.is_multiple_of(20) {
             for g in &self.guests {
-                if g.participates_online() && !g.left_reason.is_empty() && g.sender.timed_out() {
+                if g.participates_online()
+                    && !g.left_reason.is_empty()
+                    && self.singleplayer_owner != Some(g.uuid)
+                    && g.sender.timed_out()
+                {
                     g.sender.close();
                 }
             }
             let silent: Vec<u32> = self
                 .guests
                 .iter()
+                // keepConnectionAlive never times out the singleplayer owner (`!isSingleplayerOwner()`).
                 .filter(|g| {
-                    g.participates_online() && g.left_reason.is_empty() && g.sender.timed_out()
+                    g.participates_online()
+                        && g.left_reason.is_empty()
+                        && self.singleplayer_owner != Some(g.uuid)
+                        && g.sender.timed_out()
                 })
                 .map(|g| g.conn)
                 .collect();
@@ -5213,8 +5233,22 @@ impl Hub {
             shoulder_meta(state, g.shoulders);
         }
         self.entity_placed_scratch = placed;
-        let mut entities: Vec<&EntityState> =
+        // `entity_set_disguise`: the clients are told the entities as the type a mod chose.
+        let base_entities: Vec<&EntityState> =
             states[..state_len].iter().chain(ctx.entities).collect();
+        let disguised = self.disguised_states(base_entities.iter().copied());
+        let mut entities: Vec<&EntityState> = if disguised.is_empty() {
+            base_entities
+        } else {
+            let by_id: crate::fast_hash::FxHashMap<i32, &EntityState> =
+                disguised.iter().map(|d| (d.id, d)).collect();
+            base_entities
+                .iter()
+                .map(|e| by_id.get(&e.id).copied().unwrap_or(e))
+                .collect()
+        };
+        // Only this dimension's repairs are taken; another dimension's stay pending.
+        let disguise_dirty = self.take_disguise_dirty_for(&entities);
         // ChunkMap.tick: the level's entities, once for all its players.
         let mut level = self
             .entities
@@ -5249,6 +5283,9 @@ impl Hub {
             (dimension, &mut views),
         );
         level.range_percent = Some(self.entity_range_percent);
+        if !disguise_dirty.is_empty() {
+            level.repair(&disguise_dirty, &mut viewers);
+        }
         let (types, sync) = (&mut self.entity_types, &self.sync);
         level.tick(&entities, &self.riding, &mut viewers, |kind| {
             entity_type(types, sync, kind)
@@ -5688,12 +5725,11 @@ impl Hub {
             .grant_tick(state.progress, grant, task.now_millis)
     }
 
-    /// Apply a completion's rewards after the hook, using the live progress.
+    /// Apply rewards for the grant that completed the advancement, after its hook returns.
     pub fn reward_native_tick(
         &mut self,
         task: &TickGrants,
         grant: &super::advancements::CriterionGrant,
-        was_done: bool,
         owners: &mut AdvancementOwners<'_>,
     ) {
         let Some(i) = self.advancement_task_guest(task) else {
@@ -5702,13 +5738,12 @@ impl Hub {
         let Some(state) = owners.state(&mut self.guests, i) else {
             return;
         };
-        if let Some(add) = task.sync.advancements.reward_tick(
-            &task.sync,
-            state.progress,
-            state.book,
-            grant,
-            was_done,
-        ) {
+        // The caller admits only the completing grant that survived its listeners.
+        if let Some(add) =
+            task.sync
+                .advancements
+                .reward_tick(&task.sync, state.progress, state.book, grant)
+        {
             self.guests[i].send(&raw(ids::RECIPE_BOOK_ADD, add));
         }
     }
@@ -7813,7 +7848,7 @@ pub(crate) fn stonecutter_table(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// `AgeableMob.DATA_BABY_ID` in an entity state's meta (absent: grown up).
 fn entity_is_baby(e: &EntityState) -> bool {
