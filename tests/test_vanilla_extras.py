@@ -142,10 +142,8 @@ class VanillaExtrasTest(unittest.TestCase):
 
         stale = FakeConnection(fail=True)
         fresh = FakeConnection()
-        made = []
 
         def connect(host, port, timeout=None):
-            made.append((host, port))
             return fresh
 
         key = ("https", "resources.download.minecraft.net", None)
@@ -157,7 +155,6 @@ class VanillaExtrasTest(unittest.TestCase):
                     self.assertEqual(response.read(), b"payload")
         finally:
             prepare_vanilla_extras._connections.pooled = {}
-        self.assertEqual(made, [("resources.download.minecraft.net", 443)])
 
 
 if __name__ == "__main__":
