@@ -137,6 +137,11 @@ pub(crate) fn translate_core_mapped(
         provided,
     )
     .map_err(|e| format!("fragment shader: {e}"))?;
+    // A classic-only program can compile under every define yet leave the second
+    // coefficient target unwritten. It isn't a usable improved-transparency set.
+    if defines.contains(&"OIT_TRANSMITTANCE") && !locations(&fragment, false).contains(&1) {
+        return Err("missing second transmittance output".into());
+    }
     let given = locations(&vertex, false);
     if let Some(missing) = locations(&fragment, true)
         .into_iter()

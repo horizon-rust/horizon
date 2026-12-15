@@ -963,64 +963,104 @@ fn sign_text_animated(data: &SignData) -> bool {
 /// text units (`Font.DisplayMode.POLYGON_OFFSET`, see `draw_text`).
 pub const TEXT_OVER_OUTLINE: f32 = 0.05;
 
-/// Draws a text call with the font atlas: 8x8 glyph cells, the outline as
-/// eight one-pixel offsets under the text.
-///
-/// `TextFeatureRenderer.renderText` draws the outline glyphs NORMAL and the
-/// text over them POLYGON_OFFSET, so the coplanar text always wins the depth
-/// test. Here both share one mesh, so the text is lifted a hair towards the
-/// reader instead (a twentieth of a font pixel, invisible) rather than
-/// z-fighting with the outline under it.
+/// Above the tier, material and ray bits. The shared-atlas path keeps its original
+/// geometry, but a shader pack needs the fill's depth mode within the block span.
+pub(crate) const SIGN_OFFSET: u32 = 1 << 30;
+
+/// `TextFeatureRenderer.renderText`: NORMAL outline, POLYGON_OFFSET fill.
 fn draw_text(scene: &Scene, call: &TextCall, out: &mut Vec<Vertex>) {
+    let paged = scene.font.is_some_and(Font::world_text_pages);
     let glyph = |c| {
         let Some(font) = scene.font else {
-            return (scene.glyph)(c);
+            return ((scene.glyph)(c), None);
         };
-        let g = font.glyph_styled(c, &call.style);
+        let mut g = font.glyph_styled(c, &call.style);
         if call.style.obfuscated == Some(true) && c != ' ' {
-            font.random_glyph(&call.style, g.advance)
-        } else {
-            g
+            return font.obfuscated_glyphs(&call.style, g.advance, paged);
         }
+        let page = if paged {
+            font.page_glyph(c, &call.style)
+        } else {
+            None
+        };
+        if g.rect.is_none() && page.is_some_and(|p| p.glyph.rect.is_some()) {
+            g.rect = font.native_missing_rect();
+        }
+        (g, page)
     };
-    push_text(&glyph, scene.font.map(Font::white), &call.run(), out);
+    let white = scene
+        .font
+        .map(|font| (font.white(), if paged { font.page_white() } else { None }));
+    emit_text(&glyph, white, &call.run(), true, out);
 }
 
-/// `BakedSheetGlyph.renderChar` / `Font.PreparedTextBuilder.accept`: the
-/// text of `call` as glyph quads in its matrix's plane, 1 unit a font pixel,
-/// y down as the font's, with its outline when it has one. A native mod's
-/// block entity draws its text this way (`native_draw_text`).
+/// A native mod's block entity draws its text in the shared atlas (`native_draw_text`).
 pub fn push_text(
     glyph: &dyn Fn(char) -> Glyph,
     white: Option<Rect>,
     call: &TextRun<'_>,
     out: &mut Vec<Vertex>,
 ) {
+    emit_text(
+        &|c| (glyph(c), None),
+        white.map(|r| (r, None)),
+        call,
+        false,
+        out,
+    );
+}
+
+/// `BakedSheetGlyph.renderChar` / `Font.PreparedTextBuilder.accept` / `Font.prepare8xTextOutline`:
+/// glyph quads in the call's plane, one unit per font pixel, y down. Signs retain the
+/// native UVs alongside the font-page UVs for a shader pack or a refused variant.
+fn emit_text(
+    glyph: &dyn Fn(char) -> (Glyph, Option<crate::font::PageGlyph>),
+    white: Option<(Rect, Option<crate::font::PageGlyph>)>,
+    call: &TextRun<'_>,
+    sign: bool,
+    out: &mut Vec<Vertex>,
+) {
     let bold = call.style.is_bold();
-    let mut quad = |corners: [(f32, f32); 4], cell: Rect, z: f32, argb: u32| {
-        let uvs = [
-            [cell.u0, cell.v1],
-            [cell.u1, cell.v1],
-            [cell.u1, cell.v0],
-            [cell.u0, cell.v0],
-        ];
+    let mut quad = |corners: [(f32, f32); 4],
+                    (cell, page): (Rect, Option<crate::font::PageGlyph>),
+                    z: f32,
+                    argb: u32,
+                    outline: bool| {
+        let uvs = |r: Rect| [[r.u0, r.v1], [r.u1, r.v1], [r.u1, r.v0], [r.u0, r.v0]];
         let color = 0xFF00_0000 | (argb & 255) << 16 | (argb >> 8 & 255) << 8 | (argb >> 16 & 255);
-        for ((x, y), uv) in corners.into_iter().zip(uvs) {
-            out.push(Vertex {
-                normal: [0; 4],
-                pos: call.matrix.transform_point3(Vec3::new(x, y, z)).to_array(),
+        let mut layer = u32::from(call.tier) << 16;
+        if page.is_some() {
+            layer |= if outline {
+                crate::gfx::WORLD_TEXT_OVERLAY
+            } else {
+                crate::gfx::WORLD_TEXT_POLYGON_OFFSET_OVERLAY
+            };
+        } else if sign && !outline {
+            layer |= SIGN_OFFSET;
+        }
+        for (i, ((x, y), uv)) in corners.into_iter().zip(uvs(cell)).enumerate() {
+            let pos = call.matrix.transform_point3(Vec3::new(x, y, z)).to_array();
+            let mut vertex = crate::hud::HudVertex {
+                pos: [x, y],
                 uv,
-                layer: u32::from(call.tier) << 16,
                 color,
-                light: call.light,
+                depth: z,
                 glint_uv: [0.0; 2],
-            });
+                text: 0,
+            };
+            if let Some(page) = page
+                && let Some(rect) = page.glyph.rect
+            {
+                vertex.glint_uv = uvs(rect)[i];
+                vertex.set_font_page(page.page);
+            }
+            out.push(vertex.world_text_vertex(pos, layer, call.light));
         }
     };
     let mut emit = |dx: f32, dy: f32, z: f32, argb: u32, outline: bool| {
         let mut pen = call.x;
         for (i, ch) in call.text.chars().enumerate() {
-            let g = glyph(ch);
+            let (g, page) = glyph(ch);
             let x = pen + dx * g.offset;
             let y = call.y + dy * g.offset;
             let advance = g.advance + if bold { g.offset } else { 0.0 };
@@ -1045,9 +1085,10 @@ pub fn push_text(
                             (x1 + shear(g.top), top),
                             (x0 + shear(g.top), top),
                         ],
-                        cell,
+                        (cell, page),
                         z + copy as f32 * 0.001,
                         argb,
+                        outline,
                     );
                 }
             }
@@ -1070,6 +1111,7 @@ pub fn push_text(
                             white,
                             z + 0.01,
                             argb,
+                            false,
                         );
                     }
                 }
@@ -4801,6 +4843,50 @@ mod tests {
         for (b, g) in base.iter().zip(glow) {
             assert_eq!((b.pos, b.color), (g.pos, g.color));
         }
+    }
+
+    #[test]
+    fn sign_text_carries_font_pages_in_both_depth_modes() {
+        let (_dir, atlas) = crate::font::marker_font_atlas(true);
+        let world = World::new(BlockStateId(0), 1);
+        let sprites = HashMap::new();
+        let mut scene = sign_scene!(&world, &sprites, &|c| atlas.font.glyph(c));
+        scene.font = Some(&atlas.font);
+        let call = TextCall {
+            matrix: Mat4::IDENTITY,
+            x: 0.,
+            y: 0.,
+            text: "A".into(),
+            style: Style {
+                font: Some("fixture:one".into()),
+                ..Default::default()
+            },
+            color: u32::MAX,
+            outline: 0xff00_0000,
+            light: 0xf0f0,
+            tier: crate::mesher::LOW,
+        };
+        let mut vertices = Vec::new();
+        draw_text(&scene, &call, &mut vertices);
+        let (outline, fill) = vertices.split_at(8 * 4);
+        assert!(
+            outline
+                .iter()
+                .all(|v| v.layer & 0xffff == crate::gfx::WORLD_TEXT_OVERLAY)
+        );
+        assert_eq!(fill.len(), 4);
+        assert!(
+            fill.iter()
+                .all(|v| v.layer & 0xffff == crate::gfx::WORLD_TEXT_POLYGON_OFFSET_OVERLAY)
+        );
+        assert!(
+            vertices
+                .iter()
+                .all(|v| v.layer >> 16 == 1 && v.light & 0xffff == 0xf0f0 && v.light >> 16 != 0)
+        );
+        let texel = |v: &Vertex| v.glint_uv.map(|x| (x * 256.).floor() as u32);
+        assert_eq!(texel(&fill[0]), [0, 19]);
+        assert_eq!(texel(&fill[2]), [1, 18]);
     }
 
     /// TextFeatureRenderer.renderText: an outlined call's text is drawn over

@@ -35,6 +35,7 @@ struct PageFonts {
     missing: Option<pages::PageSet>,
     native_missing: Option<Rect>,
     gui_metrics: bool,
+    world_text: bool,
 }
 
 /// `FontDescription.DEFAULT`.
@@ -1631,7 +1632,11 @@ impl Font {
         }
     }
 
-    pub(crate) fn enable_pages(&self, gui_metrics: bool) -> FontPages {
+    pub(crate) fn world_text_pages(&self) -> bool {
+        self.pages.borrow().as_ref().is_some_and(|p| p.world_text)
+    }
+
+    pub(crate) fn enable_pages(&self, gui_metrics: bool, world_text: bool) -> FontPages {
         let textures = FontPages::default();
         *self.pages.borrow_mut() = Some(Box::new(PageFonts {
             textures: textures.clone(),
@@ -1639,6 +1644,7 @@ impl Font {
             missing: None,
             native_missing: None,
             gui_metrics,
+            world_text,
         }));
         textures
     }
