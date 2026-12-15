@@ -138,6 +138,9 @@ impl Game<'_> {
         }
         self.tick_subtitles();
         self.tick_client_load();
+        // Gui.tick: a dead player with no screen open gets the death screen,
+        // or its respawn, also when the level loading screen has just closed.
+        self.tick_remote_dead_player()?;
         let entity_collisions = self.player_entity_collisions();
         // Those added before it tick before it: their pushes reach this move.
         let pushed = pushed_after.add_vector(self.remote_pushes(true));
@@ -255,8 +258,17 @@ impl Game<'_> {
         self.rope_rot_old = (self.yaw, self.pitch);
         // Before the tick, and a rider's toggle in `remote_ride`.
         let was_flying = self.player.as_ref().is_some_and(|p| p.flying);
+        // A dead player stays where it died, as on the death screen: also
+        // while the respawn it asked for is on its way (the server hides the
+        // screen), or while another screen is still open. It must not be
+        // driven by its vehicle either.
+        let dead = self.screen == Screen::Dead
+            || self
+                .player
+                .as_ref()
+                .is_some_and(|p| p.health.dead_or_dying());
         // A passenger moves with its vehicle (Entity.rideTick), not by itself.
-        let riding = self.screen != Screen::Dead && self.remote_ride(keys, sprint_window)?;
+        let riding = !dead && self.remote_ride(keys, sprint_window)?;
         // The server sends no passenger's position: they sit where their
         // vehicles are now.
         self.position_riders();
@@ -293,7 +305,6 @@ impl Game<'_> {
             return Ok(());
         };
         let was_gliding = was_gliding_before_hook.unwrap_or(player.fall_flying);
-        let dead = self.screen == Screen::Dead;
         // LivingEntity.isImmobile: a sleeper lies still, even if its bed's
         // shape is unavailable here; only the server decides when to wake.
         if sleeping.is_some() {
