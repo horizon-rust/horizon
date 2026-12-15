@@ -5354,6 +5354,23 @@ pub fn write_dat(path: &Path, tag: Tag) -> Result<()> {
     write_dat_as(path, tag, false)
 }
 
+/// Like [`write_dat`], checking `allow_commit` before staging and again immediately before
+/// renaming the staged file into place. Returns `Ok(false)` without replacing `path` when
+/// `allow_commit` rejects the commit, removing any staged temporary file.
+pub fn write_dat_fenced(path: &Path, tag: Tag, allow_commit: impl Fn() -> bool) -> Result<bool> {
+    if !allow_commit() {
+        return Ok(false);
+    }
+    let bytes = encode_dat(tag)?;
+    let temporary = stage_dat_bytes(path, &bytes, false)?;
+    if !allow_commit() {
+        let _ = fs::remove_file(&temporary);
+        return Ok(false);
+    }
+    put_in_place(path, &temporary)?;
+    Ok(true)
+}
+
 /// Validate the NBT that a reload will see before replacing either file.
 pub fn write_dat_checked(
     path: &Path,

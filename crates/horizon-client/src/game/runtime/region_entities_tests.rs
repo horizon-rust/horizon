@@ -233,21 +233,31 @@ fn a_pearl_that_lands_in_another_region_takes_its_thrower_there() {
     });
 }
 
-/// The saved copies of the entity with `uuid` in the chunks around the test's two regions, read by a save handle
-/// opened afresh on the level's folder: what a reopened world finds.
-fn saved_copies(game: &Game<'_>, uuid: [i32; 4]) -> usize {
+/// The saved copies of the entity with `uuid` in `chunks`, read by a save handle opened afresh
+/// on the level's folder: what a reopened world finds.
+fn saved_copies_in(game: &Game<'_>, uuid: [i32; 4], chunks: &[(i32, i32)]) -> usize {
     let reopened = horizon_client::save::SaveDir::new(
         game.save.root.clone(),
         horizon_client::save::LevelShape::OVERWORLD,
     );
     let wanted = horizon_core::nbt::Tag::IntArray(uuid.to_vec());
-    let far_chunk = (FAR as i32) >> 4;
-    [0, far_chunk]
-        .into_iter()
-        .flat_map(|cx| (cx - 1..=cx + 1).flat_map(move |x| (-1..=1).map(move |z| (x, z))))
+    chunks
+        .iter()
+        .copied()
         .flat_map(|(x, z)| reopened.load_entities(x, z))
         .filter(|t| t.get("UUID") == Some(&wanted))
         .count()
+}
+
+/// The saved copies of the entity with `uuid` in the chunks around the test's two regions, read by a save handle
+/// opened afresh on the level's folder: what a reopened world finds.
+fn saved_copies(game: &Game<'_>, uuid: [i32; 4]) -> usize {
+    let far_chunk = (FAR as i32) >> 4;
+    let chunks: Vec<(i32, i32)> = [0, far_chunk]
+        .into_iter()
+        .flat_map(|cx| (cx - 1..=cx + 1).flat_map(move |x| (-1..=1).map(move |z| (x, z))))
+        .collect();
+    saved_copies_in(game, uuid, &chunks)
 }
 
 /// An entity that crosses into another region while a save round runs is in exactly one region's save of that
@@ -264,6 +274,7 @@ fn an_entity_crossing_regions_during_a_save_round_is_saved_exactly_once() {
             // As the server makes its spares (`collect_region_games`): a region game on the level's folder.
             b.regions.worker = true;
             b.save = std::sync::Arc::clone(&a.save);
+            b.world_root = a.world_root.clone();
             let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
             let (early, late) = ([7, 1, 1, 1], [7, 2, 2, 2]);
             a.mobs
@@ -317,6 +328,7 @@ fn held_parcel_survives_stop_region_landing_and_spent_reuse() {
             let mut b = a.region_topology().born.into_iter().next().unwrap().game;
             b.regions.worker = true;
             b.save = std::sync::Arc::clone(&a.save);
+            b.world_root = a.world_root.clone();
             let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
 
             // Round 1 on A before cow 901 exists: nothing has ever written it to disk.
@@ -423,6 +435,7 @@ fn limbo_entity_in_unheld_chunk_survives_terminal_save_without_clobbering_live_l
             let mut b = a.region_topology().born.into_iter().next().unwrap().game;
             b.regions.worker = true;
             b.save = std::sync::Arc::clone(&a.save);
+            b.world_root = a.world_root.clone();
             let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
 
             let far_chunk = (FAR as i32) >> 4;
@@ -554,7 +567,7 @@ fn entity_save_reconciliation_ignores_lent_regions_and_flags_partial_loss() {
             );
             let held_keys: std::collections::HashSet<_> = a.world.chunks.keys().copied().collect();
             let inv = a.collect_save_entity_inventory();
-            let empty_written = horizon_client::fast_hash::FxHashSet::default();
+            let empty_written = horizon_client::fast_hash::FxHashMap::default();
             let audit = a.reconcile_entity_save(&inv, &held_keys, &empty_written, false);
             assert_eq!(audit.expected, 0);
             assert_eq!(audit.missing, 0);
@@ -585,8 +598,8 @@ fn entity_save_reconciliation_ignores_lent_regions_and_flags_partial_loss() {
             });
             let held_keys: std::collections::HashSet<_> = a.world.chunks.keys().copied().collect();
             let inv = a.collect_save_entity_inventory();
-            let mut partial_written = horizon_client::fast_hash::FxHashSet::default();
-            partial_written.insert(922);
+            let mut partial_written = horizon_client::fast_hash::FxHashMap::default();
+            partial_written.insert(922, (0, 0));
             let partial = a.reconcile_entity_save(&inv, &held_keys, &partial_written, false);
             assert_eq!(partial.expected, 2);
             assert_eq!(partial.written, 1);
@@ -620,6 +633,7 @@ fn let_region_go_rescues_held_parcels_and_fence_blocks_abandoned_writes() {
             let mut b = born.game;
             b.regions.worker = true;
             b.save = std::sync::Arc::clone(&a.save);
+            b.world_root = a.world_root.clone();
             let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
 
             // Part 1: B holds a never-written cow 930 in a held parcel, then watchdog lets B go.
@@ -706,6 +720,7 @@ fn non_shutdown_save_all_does_not_write_limbo_entity_while_stop_region_does() {
             let mut b = a.region_topology().born.into_iter().next().unwrap().game;
             b.regions.worker = true;
             b.save = std::sync::Arc::clone(&a.save);
+            b.world_root = a.world_root.clone();
             let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
 
             // Put B at saved=0 while A has saved round 1, then send a held parcel (cow 941) to B.
@@ -997,6 +1012,7 @@ fn terminal_limbo_merge_surfaces_read_failure_without_clobbering_disk() {
             let mut b = a.region_topology().born.into_iter().next().unwrap().game;
             b.regions.worker = true;
             b.save = std::sync::Arc::clone(&a.save);
+            b.world_root = a.world_root.clone();
             let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
 
             let far_chunk = (FAR as i32) >> 4;
@@ -1049,6 +1065,19 @@ fn terminal_limbo_merge_surfaces_read_failure_without_clobbering_disk() {
                 1,
                 "healthy held chunk in the same terminal save must still persist"
             );
+            // A terminal shutdown save (`save_game_for_shutdown_if_storage_healthy`) must still
+            // write `level.dat` even when a corrupt limbo entity chunk causes an error to be
+            // returned at the end.
+            let level_dat = b.world_root.join("level.dat");
+            let _ = std::fs::remove_file(&level_dat);
+            assert!(
+                b.save_game_for_shutdown_if_storage_healthy().is_err(),
+                "shutdown save must still surface the unreadable limbo chunk error"
+            );
+            assert!(
+                level_dat.exists(),
+                "shutdown save must still write level.dat despite a corrupt limbo entity chunk"
+            );
 
             // Once the corrupt file is cleared and the level reopens its save handle, a retry
             // succeeds and writes the limbo cow.
@@ -1059,7 +1088,7 @@ fn terminal_limbo_merge_surfaces_read_failure_without_clobbering_disk() {
             ));
             b.save_entities_with(true, true).unwrap();
             assert_eq!(
-                saved_copies(&b, uuid_limbo),
+                saved_copies_in(&b, uuid_limbo, &[(limbo_chunk, 0)]),
                 1,
                 "limbo cow must persist once the entity chunk becomes readable again"
             );
@@ -1115,6 +1144,31 @@ fn list_command_includes_worker_region_players_and_respects_cross_region_vanish(
             assert_eq!(
                 guest_count, 1,
                 "non-privileged guest /list must exclude cross-region vanished players"
+            );
+
+            // A console command invoked while a guest turn is active (`lan_acting = Some(12)`)
+            // must select the console viewer from `command_source` instead of filtering by guest 12.
+            let (console_ran, console_lines) = a
+                .as_guest(12, |g| g.run_console_command("list", true))
+                .unwrap();
+            assert!(console_ran);
+            assert!(
+                console_lines
+                    .iter()
+                    .any(|line| line.plain().contains("2")),
+                "console /list during a guest turn must list both players, got: {:?}",
+                console_lines
+                    .iter()
+                    .map(|l| l.plain())
+                    .collect::<Vec<_>>()
+            );
+
+            // Far player 13 (in worker region `b`) must be classified as online by SERVER's
+            // permission host so online-only permission handlers evaluate consistently.
+            assert!(
+                super::native_permissions::PermissionHost::online_level(&*a, staff.uuid())
+                    .is_some(),
+                "far worker-region player must be online in SERVER's PermissionHost"
             );
 
             // A non-console acting guest whose connection is absent must fail closed (0),

@@ -2006,6 +2006,7 @@ impl Game<'_> {
             ..base
         };
         let outer = self.command_source.replace(server);
+        let outer_remote = self.regions.remote_source.take();
         let filter = std::mem::replace(&mut self.native_command_filter, true);
         let outer_capture = capture.then(|| self.chat_capture.replace(Vec::new()));
         // With regions on, a command whose targets another region holds is sent there (region_scatter.rs) and
@@ -2026,6 +2027,7 @@ impl Game<'_> {
             None => Vec::new(),
         };
         self.native_command_filter = filter;
+        self.regions.remote_source = outer_remote;
         self.command_source = outer;
         (
             result.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),

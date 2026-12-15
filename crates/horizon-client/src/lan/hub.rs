@@ -1535,6 +1535,7 @@ impl Hub {
         self.lan.shared.roster_set(super::RosterEntry {
             conn: g.conn,
             uuid: g.uuid,
+            name: g.name.clone(),
             entity_id: g.entity_id as u32,
             sender: g.sender.clone(),
             info: self.player_info(g.uuid, &g.name, g.game_mode, 0),
@@ -7016,12 +7017,7 @@ impl Hub {
     pub fn far_player_named(&self, name: &str) -> Option<super::FarPlayer> {
         self.lan.shared.roster_far(
             |c| self.guest(c).is_some(),
-            |e| {
-                e.info
-                    .name
-                    .as_deref()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
-            },
+            |e| e.name.eq_ignore_ascii_case(name),
         )
     }
 

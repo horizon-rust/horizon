@@ -497,3 +497,24 @@ fn clear_node_hidden_clears_newly_synced_shared_hides_without_leaking() {
     assert!(!hub_b.hidden.contains_key(&10) && !hub_b.hidden.contains_key(&20));
     assert_eq!(hub_b.hidden.get(&30), Some(&3));
 }
+
+#[test]
+fn far_list_uses_server_username_while_tab_list_keeps_profile_name_override() {
+    let (mut hub_a, _dummy_rx) = hub_with_a_guest();
+    let _ = hub_a.guests.remove(0);
+    let _bob_rx = add_named_guest(&mut hub_a, 10, "Bob", 0);
+    hub_a.update_guest(10, |g| g.profile_name = Some("Zed".into()));
+    hub_a.publish_guest(&hub_a.guests[0]);
+
+    let hub_b = hub_a.region_shell();
+    assert_eq!(
+        hub_b.visible_online_players(None),
+        vec![(10, "Bob".to_owned())],
+        "remote /list must report the server username rather than the tab-list profile override"
+    );
+    assert_eq!(
+        hub_b.lan.shared.roster_info(10).and_then(|info| info.name),
+        Some("Zed".to_owned()),
+        "tab-list roster info must keep the profile_name override"
+    );
+}

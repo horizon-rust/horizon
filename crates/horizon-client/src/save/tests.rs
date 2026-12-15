@@ -6556,3 +6556,28 @@ fn try_load_entities_distinguishes_missing_from_read_failure() {
         .unwrap();
     assert_eq!(save.try_load_entities(0, 0).unwrap(), vec![cow]);
 }
+
+#[test]
+fn write_dat_fenced_aborts_before_rename_and_cleans_staged_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("ender_dragon_fight.dat");
+    let newer = Tag::compound([("dragon_killed", Tag::Byte(1))]);
+    let stale = Tag::compound([("dragon_killed", Tag::Byte(0))]);
+    write_dat(&path, newer.clone()).unwrap();
+
+    // First check passes (staging runs), second check right before rename rejects.
+    let calls = std::cell::Cell::new(0usize);
+    let committed = write_dat_fenced(&path, stale, || {
+        let n = calls.get();
+        calls.set(n + 1);
+        n == 0
+    })
+    .unwrap();
+    assert!(!committed);
+    assert_eq!(calls.get(), 2);
+    assert_eq!(read_saved_dat(&path), Some(newer));
+    assert!(
+        !tmp.path().join("ender_dragon_fight.dat_new").exists(),
+        "rejected fenced commit must remove its staged temporary file"
+    );
+}

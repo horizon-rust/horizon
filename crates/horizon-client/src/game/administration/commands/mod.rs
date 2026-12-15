@@ -4353,7 +4353,14 @@ impl Game<'_> {
     /// players they lack permission to see.
     pub(in crate::game) fn cmd_list(&mut self, ctx: &Context) -> R<i32> {
         self.sync_shared_player_visibility();
-        let players: Vec<(u128, String)> = if let Some(acting) = self.lan_acting {
+        let source_is_player = self
+            .command_source
+            .map_or(self.lan_acting.is_some() || self.player.is_some(), |s| {
+                s.origin_player
+            });
+        let players: Vec<(u128, String)> = if source_is_player
+            && let Some(acting) = self.lan_acting
+        {
             self.lan
                 .as_ref()
                 .and_then(|h| {
