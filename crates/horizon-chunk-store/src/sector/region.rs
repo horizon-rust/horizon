@@ -300,7 +300,9 @@ impl Region {
             // into a fresh table leaves behind; empty slots stay at 0.
             let mut snapshots: Vec<EntrySnapshot> = Vec::with_capacity(entries.len());
             for &(w0, w1) in &entries {
-                snapshots.push(((w0, w1), u64::from(w0 != 0)));
+                // An empty slot is `(0, 0)` however large its decoded `w1` was:
+                // only populated slots were ever stored into the fresh table.
+                snapshots.push(if w0 != 0 { ((w0, w1), 1) } else { ((0, 0), 0) });
                 if w0 != 0 {
                     let (unit, len) = unpack(w0);
                     let extent = (unit, units_for(len as usize, shift));
