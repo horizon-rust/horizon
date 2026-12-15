@@ -12,7 +12,7 @@
 //!
 //!     cargo run --release -p horizon-client-lib --example streaming_churn_bench -- \
 //!         <client resource dir> [--seed 1234] [--radius 6] [--extra-radius 3] \
-//!         [--rounds 6] [--repeats 7] [--small] [--json]
+//!         [--rounds 12] [--repeats 7] [--small] [--json]
 //!
 //! The resources directory is the prepared game files (the asset tables a
 //! `WorkerContext` needs); it may also come from `HORIZON_TEST_RESOURCES`
@@ -320,7 +320,7 @@ fn stats(samples: &[f64]) -> Value {
 fn usage() -> ! {
     eprintln!(
         "usage: streaming_churn_bench <resources> [--seed 1234] [--radius 6] \
-         [--extra-radius 3] [--rounds 6] [--repeats 7] [--small] [--json]"
+         [--extra-radius 3] [--rounds 12] [--repeats 7] [--small] [--json]"
     );
     std::process::exit(2)
 }
@@ -371,7 +371,7 @@ fn main() -> Result<(), Error> {
         slot_base: (seed.rem_euclid(1000) as i32) * 48,
         radius: radius.unwrap_or(if small { 2 } else { 6 }),
         extra_radius: extra_radius.unwrap_or(if small { 1 } else { 3 }),
-        rounds: rounds.unwrap_or(if small { 2 } else { 6 }),
+        rounds: rounds.unwrap_or(if small { 2 } else { 12 }),
         repeats: repeats.unwrap_or(7),
     };
     if params.radius < 0 || params.extra_radius < 0 || params.rounds == 0 || params.repeats == 0 {
