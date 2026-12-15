@@ -2827,6 +2827,8 @@ mod lid_push_tests {
                     rotation: [0.0, 0.0],
                     uuid: [9, 8, 7, 6],
                     base: Default::default(),
+                    custom_name: None,
+                    custom_name_visible: false,
                     envelope: GeneralTypeEnvelope {
                         type_key: "testmod:anchored".into(),
                         payload_version: 1,

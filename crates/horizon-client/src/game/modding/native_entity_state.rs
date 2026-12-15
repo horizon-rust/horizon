@@ -2229,6 +2229,7 @@ mod tests {
                 game.item_frames.push(horizon_client::entities::ItemFrame {
                     attachment_lifetime: Default::default(),
                     join: Default::default(),
+                    size_answer: None,
                     id: 42,
                     pos: [1, 64, 1],
                     facing: 3,
@@ -2247,6 +2248,7 @@ mod tests {
                 game.item_frames.push(horizon_client::entities::ItemFrame {
                     attachment_lifetime: Default::default(),
                     join: Default::default(),
+                    size_answer: None,
                     id: 43,
                     pos: [2, 64, 1],
                     facing: 3,
@@ -2265,6 +2267,7 @@ mod tests {
                 game.paintings.push(horizon_client::entities::Painting {
                     attachment_lifetime: Default::default(),
                     join: Default::default(),
+                    size_answer: None,
                     id: 44,
                     pos: [3, 64, 1],
                     facing: 0,
@@ -2289,6 +2292,7 @@ mod tests {
                 game.cushions.push(horizon_client::entities::Cushion {
                     attachment_lifetime: Default::default(),
                     join: Default::default(),
+                    size_answer: None,
                     id: 45,
                     position: Vec3::new(4.5, 64.0, 1.5),
                     pos: [4, 64, 1],
@@ -2376,6 +2380,8 @@ mod tests {
                         rotation: [0.0, 0.0],
                         uuid,
                         base: Default::default(),
+                        custom_name: None,
+                        custom_name_visible: false,
                         envelope: GeneralTypeEnvelope {
                             type_key: kind.to_owned(),
                             payload_version: 1,
