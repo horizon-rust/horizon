@@ -597,8 +597,8 @@ fn states_of(
         // Without `dynamic_light` every cell emits the state's own light, so
         // a row fills at once instead of asking per cell; a dynamic state's
         // cells can differ, so those still go through `at.emission`.
-        let uniform_emission = (info > 0xFFFF && info & DYNAMIC == 0)
-            .then(|| ((info >> 16) & 15) as u8);
+        let uniform_emission =
+            (info > 0xFFFF && info & DYNAMIC == 0).then(|| ((info >> 16) & 15) as u8);
         for ly in 0..16 {
             let mut p = at.row(ly << 4);
             let y = at.y + ly;
