@@ -45,12 +45,12 @@ impl Mixer {
     }
     fn bytes(&mut self, bs: &[u8]) {
         self.word(bs.len() as u64);
-        let mut chunks = bs.chunks_exact(8);
-        for c in &mut chunks {
-            self.word(u64::from_le_bytes(c.try_into().unwrap()));
+        let (chunks, remainder) = bs.as_chunks::<8>();
+        for c in chunks {
+            self.word(u64::from_le_bytes(*c));
         }
         let mut tail = 0u64;
-        for (i, &b) in chunks.remainder().iter().enumerate() {
+        for (i, &b) in remainder.iter().enumerate() {
             tail |= u64::from(b) << (8 * i);
         }
         self.word(tail);
@@ -253,10 +253,10 @@ fn build(cfg: &Config) -> Data {
             let pixels: Vec<[u8; 4]> = (0..side * side)
                 .map(|n| {
                     let (x, y) = (n % side, n / side);
-                    let alpha = if (x * 7 + y * 13 + i as u32) % 5 == 0 {
+                    let alpha = if (x * 7 + y * 13 + i as u32).is_multiple_of(5) {
                         has_transparent = true;
                         0
-                    } else if (x + y + i as u32) % 11 == 0 {
+                    } else if (x + y + i as u32).is_multiple_of(11) {
                         128
                     } else {
                         255
