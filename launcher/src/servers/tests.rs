@@ -33,7 +33,76 @@ fn folder_names_are_plain() {
     assert_eq!(slug("Ludo's Survival!"), "ludo-s-survival");
     assert_eq!(slug("  "), "server");
     assert_eq!(slug("Été 2026"), "t-2026");
+    // Windows device names are not folder names.
+    assert_eq!(slug("CON"), "con-1");
+    assert_eq!(slug("nul"), "nul-1");
+    assert_eq!(slug("LPT9"), "lpt9-1");
+    assert_eq!(slug("console"), "console");
+    assert_eq!(slug("com10"), "com10");
     assert_eq!(service_suffix(Path::new("/x/My World")), "my-world");
+}
+
+/// A server whose folder is unreadable right now stays listed: creating or
+/// forgetting another one writes back every entry the file held, not just the
+/// ones `list()` shows.
+#[test]
+fn a_mutation_keeps_servers_whose_folder_is_missing() {
+    let dir = scratch("keep-missing");
+    let file = dir.join("servers.json");
+    let entry = |name: &str, slug: &str| Entry {
+        name: name.into(),
+        dir: dir.join(slug),
+        host: None,
+    };
+    let present = entry("Present", "servers/present");
+    fs::create_dir_all(&present.dir).unwrap();
+    save_list_at(
+        &file,
+        &[present.clone(), entry("Unplugged", "servers/unplugged")],
+    )
+    .unwrap();
+    assert_eq!(list_in(&file).len(), 1, "the unplugged one is not shown");
+    add_in(&file, entry("Third", "servers/third")).unwrap();
+    let names: Vec<String> = entries_at(&file)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, ["Present", "Unplugged", "Third"]);
+    forget_in(&file, &present.dir).unwrap();
+    let names: Vec<String> = entries_at(&file)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names, ["Unplugged", "Third"]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A list that is there but unreadable is not silently rewritten from
+/// nothing: another window's half-written file must not erase every server.
+#[test]
+fn an_unreadable_list_is_not_rewritten() {
+    let dir = scratch("unreadable-list");
+    let file = dir.join("servers.json");
+    fs::write(&file, "{not json").unwrap();
+    let entry = Entry {
+        name: "New".into(),
+        dir: dir.join("servers/new"),
+        host: None,
+    };
+    let error = add_in(&file, entry).unwrap_err();
+    assert!(error.contains("servers.json"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "{not json",
+        "the file is left as it is"
+    );
+    assert!(
+        list_in(&file).is_empty(),
+        "the page shows none rather than failing"
+    );
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -294,8 +363,10 @@ fn a_server_whose_listing_fails_leaves_no_folder_behind() {
     fs::write(prepared.join("horizon-resources.json"), "{}").unwrap();
     set_up_in(&runtime_root(), &version, "v1", "26.3").unwrap();
     assert!(program().is_some() && game_files_ready());
-    // The list save writes `servers.json.tmp` first: a directory there fails it.
-    fs::create_dir_all(data.join("servers.json.tmp")).unwrap();
+    // A directory at `servers.json` fails `add()` (while `ports_taken()` tolerates an unreadable
+    // list), so `create()` still creates the folder, runs `init` and `settings`, then fails when
+    // updating the listing and removes the new folder.
+    fs::create_dir_all(data.join("servers.json")).unwrap();
     let spec = NewServer {
         name: "Friends".into(),
         eula: true,
