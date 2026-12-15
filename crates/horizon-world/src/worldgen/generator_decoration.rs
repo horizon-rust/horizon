@@ -107,6 +107,7 @@ fn possible_biomes(source: &ResolvedBiomeSource) -> Vec<String> {
             &source.barrens,
         ]
         .into_iter()
+        .chain(source.variants.iter().map(|v| &v.biome))
         .cloned()
         .collect(),
         other => other
