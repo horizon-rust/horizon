@@ -66,17 +66,28 @@ After cloning a mod, run `cargo horizon-mod build` before opening the project in
 
 ```sh
 cargo horizon-mod build
-cargo horizon-mod run
 ```
 
 `build` packs the source into `target/horizon-mod/greeter.hmod`, then fetches the pinned SDK's compiled
 client files into your user cache and compiles a local library. Share the `.hmod`, not the library.
 The [player's launcher](../how-to/native-mods/04-what-the-launcher-does.md) builds the source for their instance.
 
-After an edit, `run` alone compiles the library and starts the SDK's `horizon-client` in a scratch game
-folder. It doesn't repack the `.hmod`. To use your own prepared resources, pass the game arguments
-after `--`, for example `cargo horizon-mod run -- --resources /path/to/resources`.
-Join a world; the greeting appears in chat.
+To play, you also need prepared game resources. `run` doesn't prepare them. If you haven't already,
+[run `horizon-prepare` from a matching checkout](https://github.com/horizon-rust/horizon/blob/main/docs/native-client.md#run-from-a-checkout)
+with your own copy of Minecraft: Java Edition. Back in the mod project, replace `/path/to/resources`
+with the absolute path to the output folder containing `horizon-resources.json`:
+
+```sh
+cargo horizon-mod run -- --resources /path/to/resources
+```
+
+`run` compiles the library and starts the client in a scratch game folder. If the client reports
+`inconsistent code declaration` for the staged mod, it requires source files that `run` hasn't copied.
+Use a [launcher instance build](../how-to/native-mods/04-what-the-launcher-does.md) from your mod
+folder instead. Preparing the resources again won't fix that error.
+
+Join a world; the greeting appears in chat. After an edit, repeat `run` to try the change or `build`
+to repack the `.hmod`.
 
 Both commands save compiler output in `target/horizon-mod/native/<commit>/build.log`, where `<commit>`
 is the first 12 characters of the pinned Horizon commit. For failures before compilation, read the

@@ -42,8 +42,11 @@ programs end in `.exe`:
 | `exporters/manifest.json` | in the checkout | `package`, `package-server` | horizon-prepare compile-exporters --root CHECKOUT, then copy its server, client and manifest.json into CHECKOUT/exporters/ |
 <!-- end of required inputs -->
 
-Copy `server`, `client` and `manifest.json` from the folder `compile-exporters` prints into
-`CHECKOUT/exporters/`, then install:
+If `compile-exporters` prints `CHECKOUT/exporters/`, the bundle is already in place. Otherwise
+copy `server`, `client` and `manifest.json` from the printed folder into `CHECKOUT/exporters/`.
+Replace the old directories rather than merging them: leftover classes won't match the manifest.
+
+Then install:
 
 ```sh
 horizon-launcher developer-install CHECKOUT --program CHECKOUT/target/debug/horizon-client --trust-unsigned

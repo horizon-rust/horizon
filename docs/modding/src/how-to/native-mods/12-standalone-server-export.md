@@ -2,11 +2,13 @@
 
 ## Try the mod locally
 
-For a [local client run](../../start/first-mod.md#3-build-and-play), use the mod tool in your project:
+For an API mod, [prepare the client resources](../../start/first-mod.md#3-build-and-play) and run
+these commands in the project. If the mod uses `[[native.mixin]]`, use a
+[launcher instance build](04-what-the-launcher-does.md) instead: the mod tool can't compile mixins.
 
 ```sh
 cargo horizon-mod build
-cargo horizon-mod run
+cargo horizon-mod run -- --resources /path/to/resources
 ```
 
 `build` packs the `.hmod` and compiles the native library. `run` compiles and plays in a scratch
@@ -33,8 +35,9 @@ function-replacement libraries, never the game. `--version` pins the Horizon rel
 for reproducibility. The export holds the engine executable, prepared resources,
 `horizon-native-mods/<id>/` projects and provenance `native-mods.json`, and prints the exported engine executable's path. Use that value for `engine.path`.
 The export lives outside managed cache folders and runs on the same OS/architecture as the host.
-On Windows use `horizon-engine.exe`. For export failures, check the launcher's
-[`native/build.log`](05-build-log.md).
+On Windows use `horizon-engine.exe`. If export fails, check the terminal first. An uninstalled
+`--version` stops the command before logging starts, so the launcher's
+[`native/build.log`](05-build-log.md) may still describe a previous build.
 
 Wasm packages use API hooks, not engine internals. Install and enable their `.hmod` packages
 in the server game folder's `horizon-mods/`.
