@@ -79,6 +79,31 @@ impl EnchantmentInfo {
     }
 }
 
+/// A creative tab, as `creative_tabs` lists it.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct CreativeTabInfo {
+    /// The tab's id (`minecraft:building_blocks`, `create:base`).
+    pub id: String,
+    /// Whether it is a tab with items (`CreativeModeTab.Type.CATEGORY`): not the search tab, the
+    /// survival inventory or the saved hotbars.
+    pub category: bool,
+    /// The tab's title in the client's language.
+    pub display_name: Text,
+}
+
+impl CreativeTabInfo {
+    /// A tab from its parts.
+    pub fn new(id: String, category: bool, display_name: Text) -> Self {
+        Self {
+            id,
+            category,
+            display_name,
+        }
+    }
+}
+
 /// The registry facts for a jukebox song (`JukeboxSong`), as resolved from a
 /// music disc stack's `minecraft:jukebox_playable` component.
 #[derive(Clone, Debug, PartialEq)]

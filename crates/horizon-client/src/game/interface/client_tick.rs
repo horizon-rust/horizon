@@ -17,8 +17,12 @@ impl Game<'_> {
         self.tick_debug_keys()?;
         self.tick_debug_charts();
         self.tick_tutorial();
-        if self.screen == Screen::Creative {
+        // The mods read the tabs (`creative_tabs`) with no creative screen open: build them once the
+        // resources are up, as the screen's constructor would, and again when the permissions change.
+        if self.screen == Screen::Creative || !mod_api::__private::mods().is_empty() {
             self.refresh_creative_tabs();
+        }
+        if self.screen == Screen::Creative {
             // CreativeModeInventoryScreen.containerTick: a player without
             // infinite materials gets the survival inventory instead.
             if !self.creative {

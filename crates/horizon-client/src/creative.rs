@@ -626,6 +626,33 @@ impl Creative {
             }
         }
     }
+    /// `CreativeModeTab.contains` for `tryRebuildTabContents(flags, true, access)`: whether the
+    /// tab `id` holds a stack equal to `stack` in item and components. The exported stacks count
+    /// with their operator-only ones; what mods added is as built for the current permissions.
+    /// The search tab holds every stack. False for an unknown tab.
+    pub fn tab_contains(&self, id: &str, stack: &ItemStack) -> bool {
+        if let Some(e) = self.exported.iter().find(|e| e.tab.id == id) {
+            if e.tab.search {
+                return self
+                    .exported_search
+                    .iter()
+                    .any(|(s, _, _)| same_components(s, stack))
+                    || self
+                        .added
+                        .iter()
+                        .flat_map(|(_, stacks)| stacks)
+                        .any(|s| same_components(s, stack));
+            }
+            return e.tab.items.iter().any(|s| same_components(s, stack))
+                || self
+                    .added
+                    .iter()
+                    .filter(|(t, _)| t == id)
+                    .flat_map(|(_, stacks)| stacks)
+                    .any(|s| same_components(s, stack));
+        }
+        false
+    }
     /// Where a stack comes in the creative tabs (the search tab lists them
     /// all, in tab order): the same stack's place, else its item's first.
     /// None for items the tabs don't show.
@@ -1376,6 +1403,27 @@ mod tests {
             tab("minecraft:inventory", "INVENTORY", vec![]),
         ]}))
         .unwrap()
+    }
+
+    /// `CreativeModeTab.contains`: by item and components, the count ignored; the search tab holds
+    /// every tab's stacks; a tab the game does not have holds nothing.
+    #[test]
+    fn a_tab_contains_the_stacks_it_shows() {
+        let c = tooltip_tabs();
+        let one = |item: &str, count: u32| stack(item, count);
+        assert!(c.tab_contains("minecraft:building_blocks", &one("oak_log", 5)));
+        assert!(!c.tab_contains("minecraft:building_blocks", &one("dirt", 1)));
+        assert!(c.tab_contains("minecraft:natural_blocks", &one("dirt", 1)));
+        assert!(c.tab_contains("minecraft:search", &one("dirt", 1)));
+        assert!(!c.tab_contains("minecraft:search", &one("stone", 1)));
+        assert!(!c.tab_contains("mod:nothing", &one("oak_log", 1)));
+        // A component makes it another stack.
+        let mut sharp = one("enchanted_book", 1);
+        sharp.data_mut().set_other(
+            "minecraft:custom_data",
+            Some(Tag::compound([("x", Tag::Int(1))])),
+        );
+        assert!(!c.tab_contains("minecraft:ingredients", &sharp));
     }
 
     #[test]

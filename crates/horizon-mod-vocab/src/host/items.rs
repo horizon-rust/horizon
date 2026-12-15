@@ -29,6 +29,21 @@ pub trait ItemsHost {
     #[access(Metadata)]
     fn item_default_component(&self, item: ItemKey, component: &str) -> Option<Tag>;
     /// Side: both.
+    /// Every creative tab in display order (`CreativeModeTabs.tabs()`): vanilla's, then the mods'.
+    /// The catalog behind it is built once the world is up, after the mods' `build_creative_mode_tab_contents`
+    /// listeners ran, as the creative inventory builds it; before that, and on a dedicated server (which
+    /// has no client resources to build it from), it is empty.
+    #[access(WorldOnly)]
+    fn creative_tabs(&self) -> Vec<CreativeTabInfo>;
+    /// Side: both.
+    /// `CreativeModeTab.contains` after `CreativeModeTabs.tryRebuildTabContents(flags, true, access)`: whether
+    /// the tab `tab` (`minecraft:building_blocks`) holds a stack equal to `stack` in item and components (the
+    /// count is ignored). Built as for a player with permissions, so the operator-only vanilla stacks count;
+    /// the mods' own stacks are those they added for the owner's current permissions. The search tab holds
+    /// every stack of every tab. False for an unknown tab.
+    #[access(WorldOnly)]
+    fn creative_tab_contains(&self, tab: &str, stack: &ItemStack) -> bool;
+    /// Side: both.
     /// Item `item`'s cooking-fuel burn time in ticks (`FuelValues.burnDuration` of its `cooking_fuel`
     /// component, the data pack's context int provider resolved), None where it is no fuel. API
     /// @API:item_components@.

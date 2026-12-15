@@ -26,6 +26,24 @@ impl Game<'_> {
         self.creative_screen
             .build(permissions, added, &self.pack.names);
     }
+    /// `creative_tabs` of the mod API: the built tabs in display order.
+    pub(in crate::game) fn creative_tabs(&self) -> Vec<mod_api::CreativeTabInfo> {
+        self.creative_screen
+            .tabs
+            .iter()
+            .map(|t| {
+                mod_api::CreativeTabInfo::new(
+                    t.id.clone(),
+                    !t.search && !t.inventory && !t.hotbar,
+                    mod_api::Text::literal(self.creative_tab_title(t)),
+                )
+            })
+            .collect()
+    }
+    /// `creative_tab_contains` of the mod API.
+    pub(in crate::game) fn creative_tab_contains(&self, tab: &str, stack: &ItemStack) -> bool {
+        self.creative_screen.tab_contains(tab, stack)
+    }
     pub(super) fn creative_inventory_open(&self) -> bool {
         self.screen == Screen::Creative && self.creative_screen.tab().inventory
     }
