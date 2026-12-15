@@ -7184,7 +7184,7 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
         game.handle_waypoint(&TrackedWaypoint {
             operation: waypoint_operation::TRACK,
             id: WaypointId::Uuid(wp_id),
-            style: "minecraft:default".into(),
+            style: mod_api::Identifier::parse("minecraft:default").unwrap(),
             color: None,
             target: WaypointTarget::Block([10, 64, 10]),
         });
@@ -7195,7 +7195,7 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
         game.handle_waypoint(&TrackedWaypoint {
             operation: waypoint_operation::UNTRACK,
             id: WaypointId::Uuid(wp_id),
-            style: "minecraft:default".into(),
+            style: mod_api::Identifier::parse("minecraft:default").unwrap(),
             color: None,
             target: WaypointTarget::Empty,
         });

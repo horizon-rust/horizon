@@ -1909,6 +1909,7 @@ mod interaction_meta_tests {
             velocity: Vec3::ZERO,
             rotation: [0.0, 0.0],
             fall_distance: 0.0,
+            age: 0,
             payload_version: 1,
             payload_bytes: Vec::new(),
             custom_name: None,
