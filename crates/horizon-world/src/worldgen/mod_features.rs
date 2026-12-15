@@ -56,6 +56,16 @@ pub trait ModFeatureWorld {
     fn seed(&mut self) -> Option<i64>;
     fn min_y(&mut self) -> Option<i32>;
     fn max_y(&mut self) -> Option<i32>;
+    /// `WorldGenLevel.scheduleTick(pos, fluid, delay)` for the fluid named `fluid` (`minecraft:water`):
+    /// whether it was scheduled. A world that cannot schedule answers `false`.
+    fn schedule_fluid_tick(&mut self, _position: [i32; 3], _fluid: &str, _delay: i32) -> bool {
+        false
+    }
+    /// Load `nbt` into the block entity at `position` (as a structure template does for a block it places):
+    /// whether the world took it.
+    fn set_block_entity(&mut self, _position: [i32; 3], _nbt: horizon_core::nbt::Compound) -> bool {
+        false
+    }
 }
 
 /// The placed feature's random, in vanilla's draws.
@@ -252,6 +262,23 @@ impl<W: FeatureWorld + PlacementContext> ModFeatureWorld for Access<'_, W> {
         }
         let result = PlacementContext::max_y(self.world);
         self.optional(result)
+    }
+    fn schedule_fluid_tick(&mut self, position: [i32; 3], fluid: &str, delay: i32) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        let Some(kind) = crate::fluid::FluidKind::from_name(fluid) else {
+            return false;
+        };
+        let result = self.world.schedule_fluid_tick(position, kind, delay);
+        self.query(result).is_some()
+    }
+    fn set_block_entity(&mut self, position: [i32; 3], nbt: horizon_core::nbt::Compound) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        let result = self.world.set_block_entity(position, nbt);
+        self.query(result).is_some()
     }
 }
 

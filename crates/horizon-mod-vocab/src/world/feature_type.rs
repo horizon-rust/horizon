@@ -127,10 +127,15 @@ pub trait FeatureContext {
     fn set_block(&mut self, pos: [i32; 3], state: BlockState, flags: BlockUpdateFlags) -> bool;
     /// The height of the heightmap kind at (x, z), or `None` once a read or write failed.
     fn height(&mut self, kind: HeightmapType, x: i32, z: i32) -> Option<i32>;
-    /// Load `nbt` into the block entity at `pos`, answering whether it was loaded.
-    ///
-    /// Not yet backed: always `false`, with a warning logged the first time it is asked.
+    /// Load `nbt` into the block entity at `pos` (the block entity data a structure template
+    /// carries, including its `id`), answering whether the world took it. Place the block first.
     fn block_entity(&mut self, pos: [i32; 3], nbt: Compound) -> bool;
+    /// Schedule a fluid tick for the fluid `fluid` (`minecraft:water`) at `pos` after `delay`
+    /// ticks, as vanilla's `scheduleTick(pos, fluid, delay)` does, so a source block placed by
+    /// the feature starts flowing. Answers whether it was scheduled.
+    fn schedule_fluid_tick(&mut self, _pos: [i32; 3], _fluid: &str, _delay: i32) -> bool {
+        false
+    }
 }
 
 /// A registered feature type.

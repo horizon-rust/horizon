@@ -121,7 +121,6 @@ fn unbacked(warned: &AtomicBool, owner: Owner, what: &str) {
 }
 static DIMENSION_WARNED: AtomicBool = AtomicBool::new(false);
 static BIOME_WARNED: AtomicBool = AtomicBool::new(false);
-static BLOCK_ENTITY_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// The engine's feature world, as a [`FeatureContext`].
 struct Placing<'a> {
@@ -190,9 +189,11 @@ impl FeatureContext for Placing<'_> {
     fn height(&mut self, kind: HeightmapType, x: i32, z: i32) -> Option<i32> {
         self.world.height(engine_heightmap(kind), x, z)
     }
-    fn block_entity(&mut self, _: [i32; 3], _: Compound) -> bool {
-        unbacked(&BLOCK_ENTITY_WARNED, self.owner, "loading a block entity");
-        false
+    fn block_entity(&mut self, pos: [i32; 3], nbt: Compound) -> bool {
+        self.world.set_block_entity(pos, nbt)
+    }
+    fn schedule_fluid_tick(&mut self, pos: [i32; 3], fluid: &str, delay: i32) -> bool {
+        self.world.schedule_fluid_tick(pos, fluid, delay)
     }
 }
 
