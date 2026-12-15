@@ -11,7 +11,6 @@ use mod_api::{DeathLootRefusal, EntityRef, LivingRef, PlayerRef};
 impl Game<'_> {
     /// Rolls a living entity's death loot table (or an explicit `table`) and returns the
     /// generated stacks. Listeners can still have side effects.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::game) fn entity_roll_death_loot(
         &mut self,
         entity: EntityRef,
