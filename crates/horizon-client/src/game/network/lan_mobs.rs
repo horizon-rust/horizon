@@ -148,6 +148,10 @@ pub(super) fn acts_on_player(e: &MobEvent) -> bool {
                 target: Who::Player,
                 ..
             }
+            | MobEvent::RememberHurtTarget {
+                target: Who::Player,
+                ..
+            }
             | MobEvent::StabDismount {
                 target: Who::Player,
             }

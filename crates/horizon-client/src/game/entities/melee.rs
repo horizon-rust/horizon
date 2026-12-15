@@ -282,7 +282,7 @@ impl Game<'_> {
         if landed {
             // Player.attack: setLastHurtMob only inside `if (wasHurt)` — a
             // refused hit must not summon a tamed wolf onto the target.
-            self.combat.last_hurt_mob = Some((self.mobs[index].id, self.world.game_time));
+            self.set_player_hurt_target(Some(self.mobs[index].id));
             let victim = self.mob_entity(&self.mobs[index]);
             self.player_hit(
                 &victim,

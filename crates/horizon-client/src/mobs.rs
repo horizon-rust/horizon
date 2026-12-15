@@ -1795,6 +1795,9 @@ pub struct Mob {
     pub glowing: bool,
     pub air: i32,
     pub last_hurt: f32,
+    /// `LivingEntity.lastHurtMob`: the target's entity id and the attacker's
+    /// tickCount. Independent of AI targeting, retaliation and kill credit.
+    pub last_hurt_mob: Option<(u32, i32)>,
     /// `LivingEntity.getAbsorptionAmount`: golden hearts that soak damage before health.
     pub absorption: f32,
     /// Tenths of absorbed damage a player's hit dealt, which the attack awards as
@@ -2309,6 +2312,13 @@ pub enum MobEvent {
         amount: f32,
         source: Damage,
         poison_ticks: i32,
+    },
+    /// `LivingEntity.setLastHurtMob` follows the attack result, on the same
+    /// player's turn. A stab can also affect a target without hurting it.
+    RememberHurtTarget {
+        attacker: u32,
+        target: Who,
+        require_damage: bool,
     },
     /// `LivingEntity.stabAttack`'s `target.stopRiding()`: a spear knocks the
     /// target off its mount.
@@ -2880,6 +2890,7 @@ impl MobEvent {
             | Self::Knockback { target, .. }
             | Self::KnockbackIfHit { target, .. }
             | Self::Sting { target, .. }
+            | Self::RememberHurtTarget { target, .. }
             | Self::StabDismount { target }
             | Self::Ignite(target, _)
             | Self::IgniteIfHit(target, _)
@@ -3828,6 +3839,17 @@ impl MobWorld<'_> {
         }
     }
 
+    /// `LivingEntity.setLastHurtMob` at the end of a mob's attack. Queue
+    /// it with the same player selection as the hit, whose outcome only
+    /// becomes available when the game applies the events in order.
+    fn set_last_hurt_mob(&self, attacker: u32, target: Who, require_damage: bool) -> MobEvent {
+        self.route_player_event(MobEvent::RememberHurtTarget {
+            attacker,
+            target,
+            require_damage,
+        })
+    }
+
     /// Capture a player-directed event's recipient after a listener switches
     /// the selected player. Before the first switch retain the plain event and
     /// the existing allocation-free routing path.
@@ -4106,6 +4128,7 @@ impl Mob {
             glowing: false,
             air: 300,
             last_hurt: 0.0,
+            last_hurt_mob: None,
             absorption: 0.0,
             dealt_absorbed: 0,
             dealt_resisted: 0,

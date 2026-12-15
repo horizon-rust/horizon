@@ -550,6 +550,16 @@ impl Game<'_> {
                     horizon_client::mobs::apply_mob_pushes(m, &mut pushes);
                     horizon_client::mobs::blocks_changed(m, &path_changes);
                     if !resuming {
+                        // LivingEntity.baseTick: lastHurtMob is a live object,
+                        // not the selected opponent or the last damage source.
+                        if let Some((id, _)) = m.last_hurt_mob
+                            && !index.get(&id).map_or_else(
+                                || self.hurt_target_alive(id),
+                                |&slot| snapshot[slot as usize].alive,
+                            )
+                        {
+                            m.last_hurt_mob = None;
+                        }
                         // LivingEntity.aiStep -> EntityEquipment.tick, before movement.
                         super::super::inventory_tick::equipment_inventory_tick(
                             &self.world,

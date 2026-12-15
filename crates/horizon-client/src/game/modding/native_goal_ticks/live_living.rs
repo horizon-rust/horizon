@@ -301,6 +301,18 @@ impl GoalCx<'_, '_> {
         Some(self.w.goal_host?.mob_is_climbing(mob))
     }
 
+    pub(super) fn r_living_last_hurt_mob(
+        &self,
+        living: LivingRef,
+    ) -> Option<(mod_api::EntityRef, i32)> {
+        let (id, tick) = if self.is_game_entity(living.entity()) {
+            self.w.goal_host?.last_hurt_mob_record(living)?
+        } else {
+            self.live_living_mob(living)?.last_hurt_mob?
+        };
+        Some((self.lookup_entity(id)?, tick))
+    }
+
     pub(super) fn r_living_last_attacker(&self, living: LivingRef) -> Option<mod_api::EntityRef> {
         let mob = self.live_living_mob(living)?;
         let who = mob
