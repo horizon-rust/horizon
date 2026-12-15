@@ -541,11 +541,23 @@ pub fn generate(
             let src_y0 = i128::from(y).clamp(0, i128::from(h));
             let src_y1 = (i128::from(y) + i128::from(height)).clamp(0, i128::from(h));
             let row_bytes = usize::try_from((src_x1 - src_x0) as u64 * 4).unwrap_or(usize::MAX);
-            let dst_x = (src_x0 - i128::from(x)) as u64 * 4;
-            let dst_y = (src_y0 - i128::from(y)) as u64;
+            // A region wholly past an edge has no run to copy (and no non-negative dst offset):
+            // its offset difference is negative, or huge for an extreme negative one, so the
+            // destination offsets are only computed for a nonempty intersection, where they
+            // lie within the region. Otherwise the zero-filled output stands.
+            let nonempty = src_x1 > src_x0 && src_y1 > src_y0;
+            let dst_x = if nonempty {
+                (src_x0 - i128::from(x)) as u64 * 4
+            } else {
+                0
+            };
+            let dst_y = if nonempty {
+                (src_y0 - i128::from(y)) as u64
+            } else {
+                0
+            };
             let stride = u64::from(w) * 4;
             let dst_stride = width as u64 * 4;
-            // A region wholly past an edge has no run to copy (and no non-negative dst offset).
             let rows = if src_x1 > src_x0 { src_y1 - src_y0 } else { 0 };
             for row in 0..rows {
                 let Some(s) = ((src_y0 + row) as u64)
@@ -768,6 +780,20 @@ mod tests {
         let (w, h, out) = region_of(i64::MAX as f64, -(i64::MAX as f64), 2.0, 2.0).unwrap();
         assert_eq!((w, h), (2, 2));
         assert!(out.iter().all(|&byte| byte == 0));
+        // Wholly past any edge, or at an extreme negative offset: transparent, and no
+        // destination offset is computed from the negative or huge difference.
+        for (x, y) in [
+            (5.0, 0.0),
+            (0.0, 5.0),
+            (-5.0, 0.0),
+            (0.0, -5.0),
+            (-(i64::MAX as f64), 0.0),
+            (0.0, -(i64::MAX as f64)),
+        ] {
+            let (w, h, out) = region_of(x, y, 2.0, 2.0).unwrap();
+            assert_eq!((w, h), (2, 2), "{x},{y}");
+            assert!(out.iter().all(|&byte| byte == 0), "{x},{y}");
+        }
     }
 
     /// On a 32-bit target the largest side's 4 GiB doesn't fit a `usize`: the sprite is skipped
