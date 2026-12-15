@@ -32,8 +32,12 @@ pub struct GlobalFluidPicker {
     sea_level: i32,
     default_fluid: BlockStateId,
     lava: BlockStateId,
+    /// Kept for the constructor's state ids; `compute` never returns it (the
+    /// disabled-picker branch that used it had no way to be enabled).
     air: BlockStateId,
-    disabled: bool,
+    /// `(-54).min(sea_level)`, cached at construction: `compute` is called
+    /// per non-solid block, so the threshold must not be recomputed there.
+    lava_below_y: i32,
 }
 impl GlobalFluidPicker {
     pub const fn new(
@@ -47,19 +51,13 @@ impl GlobalFluidPicker {
             default_fluid,
             lava,
             air,
-            disabled: false,
+            lava_below_y: (-54).min(sea_level),
         }
     }
 }
 impl FluidPicker for GlobalFluidPicker {
     fn compute(&self, position: [i32; 3]) -> FluidStatus {
-        let y = position[1];
-        if self.disabled {
-            FluidStatus {
-                level: -4064,
-                state: self.air,
-            }
-        } else if y < (-54).min(self.sea_level) {
+        if position[1] < self.lava_below_y {
             FluidStatus {
                 level: -54,
                 state: self.lava,
