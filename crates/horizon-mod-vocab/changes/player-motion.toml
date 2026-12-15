@@ -1,0 +1,3 @@
+ids = ["hook:player_motion", "hook:player_pose", "hook:player_post_effects"]
+why = "Effect-driven player movement, pose and screen effects for native mods (Let's Do Vinery's climbing, water walker, lava walker and double jump effects; Brewery's drunk stagger, blackout pose and motion blur): player_motion edits the velocity, ground flag and fall distance of the player's movement tick (or runs a jump) from its active effects, player_pose replaces the desired pose, player_post_effects adds post chains while the local player has an effect."
+migrate = "Additive. Register player_motion and player_pose on both sides and keep per-entity state tolerant of replayed ticks; player_post_effects is client-only."

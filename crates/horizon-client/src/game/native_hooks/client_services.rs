@@ -8,6 +8,17 @@ impl Game<'_> {
     pub(in crate::game) fn native_client_disconnecting(&self) {
         self.fire_client_disconnecting();
     }
+    /// The post chains mods draw over the world this frame for the local player effects
+    /// (the player_post_effects hook): they push chain ids into chains.
+    pub(in crate::game) fn native_player_post_effects(
+        &self,
+        effects: &[String],
+        amplifiers: &[i32],
+        durations: &[i32],
+        chains: &mut Vec<String>,
+    ) {
+        self.fire_player_post_effects(effects, amplifiers, durations, chains);
+    }
     /// The normal menu blur request, before finite/range validation. None disables it.
     pub(in crate::game) fn native_menu_background(&self, radius: &mut Option<f32>) {
         self.fire_menu_background(radius);

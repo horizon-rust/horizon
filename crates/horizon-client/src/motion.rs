@@ -128,6 +128,38 @@ pub fn native_living_fluid_travel(call: LivingFluidTravelCall<'_>) {
     }
 }
 
+/// A `player_motion` invocation: the game context and the generated borrowed event arguments.
+#[doc(hidden)]
+pub struct PlayerMotionCall<'a> {
+    pub context: &'a LoopContext,
+    pub values: mod_api::__private::PlayerMotionCall<'a>,
+}
+
+/// The player's movement tick is about to travel with `velocity`: mods may change it, and say
+/// which fluid sources hold the player up this tick (`LivingEntity.canStandOnFluid`). `effects`
+/// are the player's active effects (namespaced ids) and `amplifiers` theirs, in the same order.
+/// Fires on both sides and on replayed ticks, so a listener must be a pure function of its inputs
+/// (beyond NeoForge: Java mods set the delta movement or mix into `canStandOnFluid`).
+#[inline(never)]
+pub fn native_player_motion(call: PlayerMotionCall<'_>) {
+    crate::native_client_hooks::player_motion(call);
+}
+
+/// The player's pose is about to be chosen (`Player.updatePlayerPose`'s desired pose): mods may
+/// replace `pose` (a pose that does not fit still falls back as vanilla's would). Fires on both
+/// sides with the player's active effects, so a listener must be a pure function of its inputs.
+#[inline(never)]
+pub fn native_player_pose(
+    context: &LoopContext,
+    entity: u32,
+    effects: &[String],
+    amplifiers: &[i32],
+    durations: &[i32],
+    pose: &mut mod_api::Pose,
+) {
+    crate::native_client_hooks::player_pose(context, entity, effects, amplifiers, durations, pose);
+}
+
 /// The player's crouch edge backoff asks whether it is staying on the ground surface
 /// (`Player.isStayingOnGroundSurface`; beyond NeoForge: there is no counterpart). Mods may change it.
 /// Fires on replayed ticks too, so a listener must be a pure function of its inputs.
@@ -1279,6 +1311,7 @@ impl MotionWorld<'_, '_, '_> {
         if let Some(z) = z {
             self.player.velocity.z = z;
         }
+        self.player_motion_hook(jumping, jumping && !was_jumping)?;
         self.dry_tick(TickInput::PreparedLocal {
             direction,
             jumping: jumping && !self.player.flying,
@@ -1302,6 +1335,80 @@ impl MotionWorld<'_, '_, '_> {
         // Player.aiStep refreshes speed after movement, not before travel.
         self.player.speed = self.player.attribute("minecraft:movement_speed")? as f32;
         Ok(())
+    }
+    /// `player_motion`: the effect ticks and `LocalPlayer.aiStep` edits mods make to the movement
+    /// the player is about to travel with. With no listener nothing is built.
+    fn player_motion_hook(&mut self, jumping: bool, jump_started: bool) -> Result<()> {
+        if !mod_api::__private::listened(mod_api::HookId::PlayerMotion) {
+            return Ok(());
+        }
+        let on_climbable = self.climbable()?;
+        let below = self.on_position()?;
+        let fluid_below = self.walkable_fluid_name(below);
+        let velocity_now = self.player.velocity;
+        let at = self.player.position;
+        let ahead = [
+            at.x + velocity_now.x,
+            at.y + velocity_now.y,
+            at.z + velocity_now.z,
+        ];
+        // `new BlockPos((int) x, (int) y, (int) z)`: a cast truncates toward zero.
+        let fluid_ahead = self.walkable_fluid_name(BlockPos::new(
+            ahead[0] as i32,
+            ahead[1] as i32,
+            ahead[2] as i32,
+        ));
+        let p = &mut *self.player;
+        let (effects, amplifiers, durations) = p.status.active_columns();
+        let mut velocity = [p.velocity.x, p.velocity.y, p.velocity.z];
+        let mut on_ground = p.ground.on_ground;
+        let (mut reset_fall_distance, mut jump) = (false, false);
+        native_player_motion(PlayerMotionCall {
+            context: self.loop_context,
+            values: mod_api::__private::PlayerMotionCall {
+                entity: p.entity_id as u32,
+                effects: &effects,
+                amplifiers: &amplifiers,
+                durations: &durations,
+                horizontal_collision: p.ground.horizontal_collision,
+                jumping,
+                jump_started,
+                sneaking: p.shift_key_down,
+                flying: p.flying,
+                on_climbable,
+                in_water: p.fluids.was_touching_water,
+                in_lava: p.is_in_lava(),
+                age: p.health.tick_count as u32,
+                fluid_below,
+                fluid_ahead,
+                velocity: &mut velocity,
+                on_ground: &mut on_ground,
+                reset_fall_distance: &mut reset_fall_distance,
+                jump: &mut jump,
+            },
+        });
+        // A component that is not finite or lies outside +-64 refuses the whole replacement.
+        if velocity.iter().all(|v| v.is_finite() && v.abs() <= 64.0) {
+            p.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
+        }
+        p.ground.on_ground = on_ground;
+        if reset_fall_distance {
+            p.fall_distance = 0.0;
+        }
+        if jump && !p.flying {
+            self.jump_from_ground()?;
+        }
+        Ok(())
+    }
+    /// The water or lava `FluidTags` holds at `at` as the id a `player_motion` listener reads
+    /// (`minecraft:water`, `minecraft:lava`), or empty.
+    fn walkable_fluid_name(&self, at: BlockPos) -> &'static str {
+        use horizon_world::fluid::FluidKind as F;
+        match self.fluid_at(at).kind() {
+            F::Water | F::FlowingWater => "minecraft:water",
+            F::Lava | F::FlowingLava => "minecraft:lava",
+            _ => "",
+        }
     }
     /// Resident simulation phases in native order. Enclosing entity/world tick
     /// services are still incomplete; this composes clocks, movement and hunger.
@@ -1409,12 +1516,13 @@ impl MotionWorld<'_, '_, '_> {
         {
             return false;
         }
-        !(self.loop_context.side() == horizon_world::native_load_context::LoopSide::Server
-            && (mod_api::__private::listened(mod_api::HookId::EntityMove)
-                || mod_api::__private::listened(mod_api::HookId::BlockSpeedFactor)
-                || mod_api::__private::listened(mod_api::HookId::Friction)
-                || mod_api::__private::listened(mod_api::HookId::BlockJumpFactor)
-                || mod_api::__private::listened(mod_api::HookId::IsLadder)))
+        !mod_api::__private::listened(mod_api::HookId::PlayerMotion)
+            && !(self.loop_context.side() == horizon_world::native_load_context::LoopSide::Server
+                && (mod_api::__private::listened(mod_api::HookId::EntityMove)
+                    || mod_api::__private::listened(mod_api::HookId::BlockSpeedFactor)
+                    || mod_api::__private::listened(mod_api::HookId::Friction)
+                    || mod_api::__private::listened(mod_api::HookId::BlockJumpFactor)
+                    || mod_api::__private::listened(mod_api::HookId::IsLadder)))
     }
     fn stationary_gravity_and_drag(&mut self, max_vy: f64) -> Result<Option<(f64, f32)>> {
         let vy = self.player.velocity.y;

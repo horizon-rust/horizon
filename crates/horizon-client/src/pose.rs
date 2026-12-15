@@ -35,6 +35,29 @@ impl Pose {
             Self::Crouching => 5,
         }
     }
+    /// The mod API's pose.
+    pub fn to_api(self) -> mod_api::Pose {
+        match self {
+            Self::Standing => mod_api::Pose::Standing,
+            Self::Crouching => mod_api::Pose::Crouching,
+            Self::Swimming => mod_api::Pose::Swimming,
+            Self::FallFlying => mod_api::Pose::FallFlying,
+            Self::SpinAttack => mod_api::Pose::SpinAttack,
+            Self::Sleeping => mod_api::Pose::Sleeping,
+        }
+    }
+    /// A player's pose from the mod API's; None for one a player never takes.
+    pub fn from_api(pose: mod_api::Pose) -> Option<Self> {
+        Some(match pose {
+            mod_api::Pose::Standing => Self::Standing,
+            mod_api::Pose::Crouching => Self::Crouching,
+            mod_api::Pose::Swimming => Self::Swimming,
+            mod_api::Pose::FallFlying => Self::FallFlying,
+            mod_api::Pose::SpinAttack => Self::SpinAttack,
+            mod_api::Pose::Sleeping => Self::Sleeping,
+            _ => return None,
+        })
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Standing => "STANDING",
@@ -247,6 +270,23 @@ impl MotionWorld<'_, '_, '_> {
             };
         Ok(())
     }
+    /// `player_pose`: mods may replace the desired pose (a pose a player never takes is ignored).
+    fn player_pose_hook(&mut self, desired: Pose) -> Pose {
+        if !mod_api::__private::listened(mod_api::HookId::PlayerPose) {
+            return desired;
+        }
+        let (effects, amplifiers, durations) = self.player.status.active_columns();
+        let mut pose = desired.to_api();
+        crate::motion::native_player_pose(
+            self.loop_context,
+            self.player.entity_id as u32,
+            &effects,
+            &amplifiers,
+            &durations,
+            &mut pose,
+        );
+        Pose::from_api(pose).unwrap_or(desired)
+    }
     /// Dry Player.updatePlayerPose after movement: crawl when neither standing
     /// nor crouching fits; leave the current pose if even crawling cannot fit.
     pub fn update_player_pose(&mut self) -> Result<()> {
@@ -264,6 +304,7 @@ impl MotionWorld<'_, '_, '_> {
         } else {
             Pose::Standing
         };
+        let desired = self.player_pose_hook(desired);
         if !self.player.spectator {
             let d_dim = self.player.dimensions_for_pose(desired)?;
             let swim_dim = self.player.dimensions_for_pose(Pose::Swimming)?;
@@ -373,5 +414,22 @@ mod tests {
             effective_dimensions(Pose::Crouching, 2.0, answer).to_array(),
             Pose::Crouching.dimensions(2.0).to_array()
         );
+    }
+
+    /// A mod answers `player_pose` in the API's poses: every pose a player takes maps both ways,
+    /// and one it never takes (`Croaking`) is refused so the vanilla pose stands.
+    #[test]
+    fn the_players_poses_map_to_the_api_and_back() {
+        for pose in [
+            Pose::Standing,
+            Pose::Crouching,
+            Pose::Swimming,
+            Pose::FallFlying,
+            Pose::SpinAttack,
+            Pose::Sleeping,
+        ] {
+            assert_eq!(Pose::from_api(pose.to_api()), Some(pose));
+        }
+        assert_eq!(Pose::from_api(mod_api::Pose::Croaking), None);
     }
 }

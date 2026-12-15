@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 type CanSwimInFluid = fn(&LoopContext, u32, &str, &str, bool, &mut bool);
 type LivingFluidTravel = fn(crate::motion::LivingFluidTravelCall<'_>);
+type PlayerMotion = fn(crate::motion::PlayerMotionCall<'_>);
 
 /// Client-library hooks, installed before any menu, entity or recipe is used.
 pub struct NativeClientHooks {
@@ -55,6 +56,8 @@ pub struct NativeClientHooks {
     pub entity_in_rain: fn(&LoopContext, &str, u32, &str, [f64; 3], bool, &mut Option<bool>),
     pub can_see_sky: fn(&LoopContext, &str, [i32; 3], &mut bool),
     pub player_stays_on_ground_surface: fn(&LoopContext, u32, &mut bool),
+    pub player_motion: PlayerMotion,
+    pub player_pose: fn(&LoopContext, u32, &[String], &[i32], &[i32], &mut mod_api::Pose),
     pub ender_entity_teleport: fn(&LoopContext, u32, &str, [f64; 3], &mut [f64; 3], &mut bool),
     pub fluid_flow: fn(&LoopContext, &str, BlockPos, &mut [f64; 3]),
     pub sound_type: fn(
@@ -430,6 +433,25 @@ pub(crate) fn player_stays_on_ground_surface(
 ) {
     if let Some(hooks) = HOOKS.get() {
         (hooks.player_stays_on_ground_surface)(context, entity, staying);
+    }
+}
+
+pub(crate) fn player_motion(call: crate::motion::PlayerMotionCall<'_>) {
+    if let Some(hooks) = HOOKS.get() {
+        (hooks.player_motion)(call);
+    }
+}
+
+pub(crate) fn player_pose(
+    context: &LoopContext,
+    entity: u32,
+    effects: &[String],
+    amplifiers: &[i32],
+    durations: &[i32],
+    pose: &mut mod_api::Pose,
+) {
+    if let Some(hooks) = HOOKS.get() {
+        (hooks.player_pose)(context, entity, effects, amplifiers, durations, pose);
     }
 }
 

@@ -4738,6 +4738,63 @@ pub(crate) mod tests {
         };
         assert_eq!(movement(&before), (false, 0.25));
         assert_eq!(movement(&after), (true, 1.25));
+        // The player's movement tick reads it too: an effect-driven edit of the velocity, the
+        // ground flag and the fall distance, and a replaced pose. No listener answers under
+        // `before`.
+        let motion = |context: &LoopContext, fluid_below: &'static str| {
+            let effects = ["test:water_walker".to_owned()];
+            let (mut velocity, mut on_ground, mut reset, mut jump) =
+                ([0.1, -0.3, 0.0], false, false, false);
+            crate::motion::native_player_motion(crate::motion::PlayerMotionCall {
+                context,
+                values: mod_api::__private::PlayerMotionCall {
+                    entity: 1,
+                    effects: &effects,
+                    amplifiers: &[0],
+                    durations: &[-1],
+                    horizontal_collision: false,
+                    jumping: false,
+                    jump_started: false,
+                    sneaking: false,
+                    flying: false,
+                    on_climbable: false,
+                    in_water: false,
+                    in_lava: false,
+                    age: 0,
+                    fluid_below,
+                    fluid_ahead: "",
+                    velocity: &mut velocity,
+                    on_ground: &mut on_ground,
+                    reset_fall_distance: &mut reset,
+                    jump: &mut jump,
+                },
+            });
+            (velocity, on_ground, reset, jump)
+        };
+        assert_eq!(
+            motion(&before, "minecraft:water"),
+            ([0.1, -0.3, 0.0], false, false, false)
+        );
+        assert_eq!(
+            motion(&after, "minecraft:water"),
+            ([0.1, 0.0, 0.0], true, true, false)
+        );
+        assert_eq!(motion(&after, ""), ([0.1, -0.3, 0.0], false, false, false));
+        let pose = |context: &LoopContext, effect: &str| {
+            let mut pose = mod_api::Pose::Standing;
+            crate::motion::native_player_pose(
+                context,
+                1,
+                &[effect.to_owned()],
+                &[0],
+                &[-1],
+                &mut pose,
+            );
+            pose
+        };
+        assert_eq!(pose(&before, "test:blackout"), mod_api::Pose::Standing);
+        assert_eq!(pose(&after, "test:blackout"), mod_api::Pose::Swimming);
+        assert_eq!(pose(&after, "minecraft:speed"), mod_api::Pose::Standing);
         // A block's sound type reads it too, with the entity and the cause it was asked for.
         let stone = crate::blocks::Sounds {
             volume: 1.0,

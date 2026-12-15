@@ -213,6 +213,24 @@ pub(crate) fn install() {
             player_stays_on_ground_surface: |context, _, staying| {
                 *staying |= context.setting("rules_mod", "stack").is_some();
             },
+            player_motion: |call| {
+                let v = call.values;
+                if call.context.setting("rules_mod", "stack").is_some()
+                    && v.effects.iter().any(|e| e == "test:water_walker")
+                    && v.fluid_below == "minecraft:water"
+                {
+                    v.velocity[1] = v.velocity[1].max(0.0);
+                    *v.on_ground = true;
+                    *v.reset_fall_distance = true;
+                }
+            },
+            player_pose: |context, _, effects, _, _, pose| {
+                if context.setting("rules_mod", "stack").is_some()
+                    && effects.iter().any(|e| e == "test:blackout")
+                {
+                    *pose = mod_api::Pose::Swimming;
+                }
+            },
             ender_entity_teleport: |context, _, _, _, target, cancel| {
                 if context.setting("rules_mod", "stack").is_some() {
                     target[1] += 1.0;

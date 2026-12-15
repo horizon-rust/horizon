@@ -577,6 +577,11 @@ impl PlayerEffects {
                 || self.get("conduit_power").is_some(),
             breath_of_the_nautilus: self.get("breath_of_the_nautilus").is_some(),
             protection: Vec::new(),
+            active: self
+                .list
+                .iter()
+                .map(|e| (qualified_effect_id(e.id), e.amplifier, e.duration))
+                .collect(),
         }
     }
     /// Attribute modifiers of active effects: (attribute, id, amount, operation).
@@ -637,8 +642,30 @@ pub struct StatusFlags {
     pub breath_of_the_nautilus: bool,
     /// Armor enchantment protection per damage type id (`EnchantmentHelper.getDamageProtection`).
     pub protection: Vec<(String, f32)>,
+    /// Every active effect, namespaced (`minecraft:speed`, `vinery:water_walker`), with its
+    /// amplifier and remaining ticks (-1 is infinite): what the `player_motion`, `player_pose`
+    /// and `player_post_effects` hooks are given.
+    pub active: Vec<(String, i32, i32)>,
+}
+/// An effect id as mods name it: vanilla's ids are kept without their namespace.
+pub fn qualified_effect_id(id: &str) -> String {
+    if id.contains(':') {
+        id.to_owned()
+    } else {
+        format!("minecraft:{id}")
+    }
 }
 impl StatusFlags {
+    /// The active effects as the columns the player hooks take: ids, amplifiers, remaining ticks.
+    pub fn active_columns(&self) -> (Vec<String>, Vec<i32>, Vec<i32>) {
+        let mut columns = (Vec::new(), Vec::new(), Vec::new());
+        for (id, amplifier, duration) in &self.active {
+            columns.0.push(id.clone());
+            columns.1.push(*amplifier);
+            columns.2.push(*duration);
+        }
+        columns
+    }
     pub fn protection(&self, damage_type: &str) -> f32 {
         self.protection
             .iter()

@@ -250,6 +250,7 @@ pub fn put_status(w: &mut W, status: &StatusFlags) {
         water_breathing,
         breath_of_the_nautilus,
         protection,
+        active,
     } = status;
     for v in [jump_boost, levitation, resistance] {
         w.opt(*v, W::i32);
@@ -269,6 +270,12 @@ pub fn put_status(w: &mut W, status: &StatusFlags) {
     for (name, v) in protection {
         w.str(name);
         w.f32(*v);
+    }
+    w.len(active.len());
+    for (id, amplifier, duration) in active {
+        w.str(id);
+        w.i32(*amplifier);
+        w.i32(*duration);
     }
 }
 
@@ -293,6 +300,10 @@ pub fn get_status(r: &mut R) -> Result<StatusFlags> {
     for _ in 0..r.count()? {
         protection.push((r.str()?, r.f32()?));
     }
+    let mut active = Vec::new();
+    for _ in 0..r.count()? {
+        active.push((r.str()?, r.i32()?, r.i32()?));
+    }
     Ok(StatusFlags {
         jump_boost,
         slow_falling,
@@ -305,6 +316,7 @@ pub fn get_status(r: &mut R) -> Result<StatusFlags> {
         water_breathing,
         breath_of_the_nautilus,
         protection,
+        active,
     })
 }
 
@@ -1226,4 +1238,55 @@ pub fn get_replay(r: &mut R, mut template: PlayerMotion) -> Result<Replay> {
         ticks,
         boundaries: Default::default(),
     })
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    /// The effects the player hooks read travel with the prediction window: a replay must see the
+    /// same effects, amplifiers and durations the tick it replays had.
+    #[test]
+    fn the_active_effects_survive_the_window_codec() {
+        let status = StatusFlags {
+            slow_falling: true,
+            active: vec![
+                ("minecraft:speed".into(), 1, 600),
+                ("brewery:blackout".into(), 0, -1),
+            ],
+            ..StatusFlags::default()
+        };
+        let mut w = W::default();
+        put_status(&mut w, &status);
+        let mut r = R::new(&w.0);
+        let back = get_status(&mut r).unwrap();
+        assert_eq!(back.active, status.active);
+        assert!(back.slow_falling);
+    }
+
+    /// The player hooks read the active effects as namespaced ids with amplifier and duration,
+    /// in the order they were added: vanilla's ids gain `minecraft:`, a mod's are kept.
+    #[test]
+    fn the_status_lists_the_active_effects_namespaced() {
+        let mut fx = crate::effects::PlayerEffects::default();
+        assert_eq!(fx.status().active_columns(), (vec![], vec![], vec![]));
+        fx.add(crate::effects::EffectInstance::new("speed", 600, 1));
+        fx.add(crate::effects::EffectInstance::new(
+            "vinery:water_walker",
+            -1,
+            0,
+        ));
+        let (ids, amplifiers, durations) = fx.status().active_columns();
+        assert_eq!(ids, ["minecraft:speed", "vinery:water_walker"]);
+        assert_eq!(amplifiers, [1, 0]);
+        assert_eq!(durations, [600, -1]);
+        assert_eq!(
+            crate::effects::qualified_effect_id("speed"),
+            "minecraft:speed"
+        );
+        assert_eq!(
+            crate::effects::qualified_effect_id("brewery:drunk"),
+            "brewery:drunk"
+        );
+    }
 }

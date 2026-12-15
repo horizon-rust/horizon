@@ -98,7 +98,22 @@ impl Game<'_> {
         std::iter::once("minecraft:end_of_frame".to_owned())
             .chain(self.post_effects.iter().cloned())
             .chain(self.active_spectated_post_effect().map(str::to_owned))
+            .chain(self.mod_post_effects())
             .collect()
+    }
+    /// `player_post_effects`: the chains mods put on for the local player's effects.
+    fn mod_post_effects(&self) -> Vec<String> {
+        if !mod_api::__private::listened(mod_api::HookId::PlayerPostEffects) {
+            return Vec::new();
+        }
+        let (effects, amplifiers, durations) = self.potions.effects.status().active_columns();
+        let mut chains = Vec::new();
+        self.native_player_post_effects(&effects, &amplifiers, &durations, &mut chains);
+        chains.retain(|c| {
+            c.split_once(':')
+                .is_some_and(|(ns, path)| !ns.is_empty() && !path.is_empty())
+        });
+        chains
     }
     /// `Screen.extractBlurredBackground` over the panorama or the world and
     /// HUD, when `menuBackgroundBlurriness` is at least 1.
