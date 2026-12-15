@@ -9,10 +9,10 @@ use horizon_client::gamepad::Button as Pad;
 
 /// The window, in GUI px.
 const W: f32 = 312.0;
-const H: f32 = 184.0;
+const H: f32 = 160.0;
 const COLS: usize = 6;
 const ROWS: usize = 5;
-const CELL: f32 = 26.0;
+const CELL: f32 = 22.0;
 
 /// What the screen keeps between frames.
 #[derive(Default)]
@@ -40,19 +40,19 @@ impl Layout {
         }
     }
     fn tab(&self, i: usize) -> [f32; 4] {
-        [self.x + 24.0 + i as f32 * 34.0, self.y + 5.0, 32.0, 28.0]
+        [self.x + 24.0 + i as f32 * 30.0, self.y + 4.0, 28.0, 26.0]
     }
     fn cell(&self, row: usize, col: usize) -> [f32; 4] {
         [
             self.x + 8.0 + col as f32 * CELL,
-            self.y + 40.0 + row as f32 * CELL,
+            self.y + 36.0 + row as f32 * CELL,
             CELL,
             CELL,
         ]
     }
     fn detail(&self) -> [f32; 4] {
         let x = self.x + 8.0 + COLS as f32 * CELL + 8.0;
-        [x, self.y + 40.0, self.x + W - 8.0 - x, ROWS as f32 * CELL]
+        [x, self.y + 36.0, self.x + W - 8.0 - x, ROWS as f32 * CELL]
     }
 }
 
@@ -152,17 +152,8 @@ impl Game<'_> {
             return;
         }
         let ui = &mut self.recipe_ui.legacy;
-        let (row, col) = ((ui.sel / COLS) as isize, (ui.sel % COLS) as isize);
-        let rows = n.div_ceil(COLS) as isize;
-        let (mut row, mut col) = (row + dy, col + dx);
-        if dx != 0 {
-            col = col.rem_euclid(COLS as isize);
-        }
-        row = row.clamp(0, rows - 1);
-        let mut to = (row * COLS as isize + col) as usize;
-        if to >= n {
-            to = n - 1;
-        }
+        // Left and right run along the list, onto the next row; up and down jump a row.
+        let to = (ui.sel as isize + dx + dy * COLS as isize).clamp(0, n as isize - 1) as usize;
         if to != ui.sel {
             ui.sel = to;
             self.audio.play("minecraft:ui.button.click", None, 0.15, 1.2);
@@ -301,7 +292,7 @@ impl Game<'_> {
         batch.fill(&self.gui.atlas, l.x, l.y, W, H, panel);
         // Title.
         let title = Text::literal("Crafting".to_owned());
-        batch.text_styled(&self.gui.atlas, &title, l.x + 6.0, l.y - 1.0 + 0.0, white, true);
+        batch.text_styled(&self.gui.atlas, &title, l.x + 6.0, l.y - 10.0, white, true);
         // Tabs.
         let tabs = self.legacy_tabs();
         let current = self.legacy_tab_index();
@@ -314,14 +305,14 @@ impl Game<'_> {
             }
             let (a, _) = tab.icons();
             let stack = ItemStack::new(a, 1);
-            self.draw_item_icon(batch, &stack, x + 8.0, y + 7.0, -1, false);
+            self.draw_item_icon(batch, &stack, x + 6.0, y + 5.0, -1, false);
         }
         // Bumper marks at the ends of the strip.
-        batch.text(&self.gui.atlas, "LB", l.x + 6.0, l.y + 14.0, grey, false);
-        let end = l.tab(tabs.len().saturating_sub(1))[0] + 36.0;
-        batch.text(&self.gui.atlas, "RB", end, l.y + 14.0, grey, false);
+        batch.text(&self.gui.atlas, "LB", l.x + 6.0, l.y + 13.0, grey, false);
+        let end = l.tab(tabs.len().saturating_sub(1))[0] + 32.0;
+        batch.text(&self.gui.atlas, "RB", end, l.y + 13.0, grey, false);
         // The list's well.
-        batch.fill(&self.gui.atlas, l.x + 7.0, l.y + 39.0, COLS as f32 * CELL + 2.0, ROWS as f32 * CELL + 2.0, well);
+        batch.fill(&self.gui.atlas, l.x + 7.0, l.y + 35.0, COLS as f32 * CELL + 2.0, ROWS as f32 * CELL + 2.0, well);
         let shown = self.legacy_shown();
         let first = self.recipe_ui.legacy.scroll;
         let sel = self.recipe_ui.legacy.sel;
@@ -338,8 +329,8 @@ impl Game<'_> {
                     continue;
                 };
                 if let Some(stack) = self.recipe_results(entry).first().cloned() {
-                    self.draw_item_icon(batch, &stack, x + 5.0, y + 5.0, -1, false);
-                    self.draw_item_decorations(batch, &stack, x + 5.0, y + 5.0, None);
+                    self.draw_item_icon(batch, &stack, x + 3.0, y + 3.0, -1, false);
+                    self.draw_item_decorations(batch, &stack, x + 3.0, y + 3.0, None);
                 }
                 if !craftable {
                     batch.fill(&self.gui.atlas, x + 1.0, y + 1.0, w - 2.0, h - 2.0, rgba(0, 0, 0, 150));
@@ -356,7 +347,7 @@ impl Game<'_> {
         // Scroll bar.
         let rows = shown.len().div_ceil(COLS);
         if rows > ROWS {
-            let track = [l.x + 8.0 + COLS as f32 * CELL + 1.0, l.y + 40.0, 3.0, ROWS as f32 * CELL];
+            let track = [l.x + 8.0 + COLS as f32 * CELL + 1.0, l.y + 36.0, 3.0, ROWS as f32 * CELL];
             batch.fill(&self.gui.atlas, track[0], track[1], track[2], track[3], rgba(20, 24, 36, 255));
             let th = track[3] * ROWS as f32 / rows as f32;
             let ty = track[1] + (track[3] - th) * first as f32 / (rows - ROWS) as f32;
@@ -377,7 +368,7 @@ impl Game<'_> {
                     batch.text_styled(&self.gui.atlas, &name, dx + 26.0, dy + 9.0, white, true);
                 }
             }
-            batch.text(&self.gui.atlas, "Ingredients", dx + 5.0, dy + 28.0, grey, false);
+            batch.text(&self.gui.atlas, "Ingredients", dx + 5.0, dy + 24.0, grey, false);
             let ingredients: Vec<Vec<String>> = self
                 .recipe_ui
                 .book
@@ -391,7 +382,7 @@ impl Game<'_> {
                     continue;
                 }
                 let ix = dx + 5.0 + (n % per_row) as f32 * 19.0;
-                let iy = dy + 40.0 + (n / per_row) as f32 * 19.0;
+                let iy = dy + 36.0 + (n / per_row) as f32 * 19.0;
                 batch.fill(&self.gui.atlas, ix - 1.0, iy - 1.0, 18.0, 18.0, rgba(58, 66, 92, 255));
                 let stack = ItemStack::new(&items[cycle % items.len()], 1);
                 self.draw_item_icon(batch, &stack, ix, iy, -1, false);
@@ -401,7 +392,7 @@ impl Game<'_> {
             } else {
                 ("Missing ingredients", rgba(240, 120, 110, 255))
             };
-            batch.text(&self.gui.atlas, status, dx + 5.0, dy + dh - 12.0, colour, false);
+            batch.text(&self.gui.atlas, status, dx + 5.0, dy + dh - 11.0, colour, false);
         }
         if let Some(rect) = selected_rect {
             self.draw_legacy_focus(batch, rect);
@@ -409,7 +400,7 @@ impl Game<'_> {
         // A short-lived line for a refused craft.
         if let Some((line, at)) = self.recipe_ui.legacy.notice.clone() {
             if self.ticks.saturating_sub(at) < 60 {
-                batch.text(&self.gui.atlas, &line, l.x + 8.0, l.y + H + 6.0, rgba(255, 190, 120, 255), true);
+                batch.text(&self.gui.atlas, &line, l.x + 8.0, l.y + H + 10.0, rgba(255, 190, 120, 255), true);
             } else {
                 self.recipe_ui.legacy.notice = None;
             }

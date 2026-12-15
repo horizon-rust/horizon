@@ -11,7 +11,6 @@ const FRAME_LIGHT: u32 = rgba(132, 156, 198, 255);
 const FRAME_SHADE: u32 = rgba(40, 50, 76, 255);
 const FOCUS_GOLD: u32 = rgba(255, 214, 72, 255);
 const FOCUS_GOLD_DIM: u32 = rgba(200, 150, 30, 255);
-const FOCUS_WASH: u32 = rgba(255, 236, 150, 70);
 
 impl Game<'_> {
     /// A framed panel round the window `[x, y, w, h]` (GUI px), drawn before the screen's own
@@ -50,7 +49,6 @@ impl Game<'_> {
         };
         let gold = mix(FOCUS_GOLD, FOCUS_GOLD_DIM);
         let (gx, gy, gw, gh) = (x - 3.0, y - 3.0, w + 6.0, h + 6.0);
-        batch.fill(atlas, x, y, w, h, FOCUS_WASH);
         // Outline, then the gold ring.
         for (rx, ry, rw, rh, c) in [
             (gx - 1.0, gy - 1.0, gw + 2.0, 1.0, FRAME_DARK),
