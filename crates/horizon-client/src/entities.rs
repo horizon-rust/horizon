@@ -1477,7 +1477,7 @@ impl ExperienceOrb {
         if self.on_ground && wanted.y < -0.03 {
             self.velocity.y = -wanted.y * 0.4;
         }
-        self.age = self.age.saturating_add(1);
+        self.age += 1;
         let step = OrbMove {
             from,
             moved,

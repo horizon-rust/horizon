@@ -2050,8 +2050,9 @@ impl Game<'_> {
         orb.value = value.unwrap_or(orb.value);
         orb.count = count.unwrap_or(orb.count);
         if let Some(age) = age {
-            // The unsigned host API's large ages must still expire, not turn negative.
-            orb.age = i32::try_from(age).unwrap_or(i32::MAX);
+            // Keep an expired unsigned age expired even if a save or /data
+            // reload narrows it to a signed short before the next tick.
+            orb.age = age.min(i16::MAX as u32) as i32;
         }
         true
     }

@@ -57,6 +57,29 @@ fn every_accepted_orb_value_and_count_survives_save_and_reload() {
     }
 }
 
+#[test]
+#[ignore = "daily"]
+fn mod_orb_age_writes_survive_a_reload_before_the_next_tick() {
+    with_game(|game| {
+        game.options.dedicated = Some(Vec::new());
+        let dimension = game.dim.id().to_owned();
+        let mut resident = orb(7, 3, 1);
+        resident.age = -1000;
+        game.orbs.push(resident);
+        for (age, expected) in [
+            (None, -1000),
+            (Some(5999), 5999),
+            (Some(32768), 32767),
+            (Some(u32::MAX), 32767),
+        ] {
+            assert!(game.set_experience_orb(&dimension, 7, Some(5), None, age));
+            let saved = orb_to_nbt(&game.orbs[0], [0; 4]);
+            let reloaded = orbs_from_nbt(&saved).remove(0);
+            assert_eq!((reloaded.value, reloaded.age), (5, expected));
+        }
+    });
+}
+
 /// A write outside the save's range is refused whole: no value changed, no count changed.
 #[test]
 #[ignore = "daily"]

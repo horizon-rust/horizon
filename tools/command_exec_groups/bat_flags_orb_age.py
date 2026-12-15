@@ -19,7 +19,7 @@ def cases(cmd, setup):
         cmd(f'/data get entity {orb} Age', expect_result=-999),
         # Both entities must leave the level. The exact tick at which a chunk unloads varies.
         *setup('/forceload remove 8112 8112'),
-        {'op': 'tick', 'n': 60},
+        {'op': 'tick', 'n': 60, 'allow_chunk_io': True},
         cmd(f'/execute unless entity {bat}', expect_result=1),
         cmd(f'/execute unless entity {orb}', expect_result=1),
         *load,
