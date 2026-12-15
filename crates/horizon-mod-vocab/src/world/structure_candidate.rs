@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 /// How vanilla draws the X and Z offsets in a random-spread cell.
 // no wire: consumed only by a native structure candidate selector.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StructureSpreadType {
     /// Draw one uniform offset per axis.
+    #[default]
     Linear,
     /// Average two uniform offsets per axis.
     Triangular,
@@ -54,8 +55,11 @@ pub struct StructureCell<'a> {
 }
 
 /// The inputs the game hands to [`StructureCell::new`].
+// no wire: handed from the game to the constructor in-process; never serialized.
+// exhaustive: the game builds it by struct literal with every field set; mods never receive it.
 // hidden: the game builds a cell for each question it asks; mods only read one.
 #[doc(hidden)]
+#[derive(Default)]
 pub struct StructureCellParts<'a> {
     pub level: &'a str,
     pub generator: &'a str,
