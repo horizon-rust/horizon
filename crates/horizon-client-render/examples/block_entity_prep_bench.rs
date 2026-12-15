@@ -248,7 +248,14 @@ fn run_pass(
                 );
             }
             3 => {
-                draw_part(&models[3], "root", base, &|_: &str, _: &mut [f32; 9]| {}, paint, out);
+                draw_part(
+                    &models[3],
+                    "root",
+                    base,
+                    &|_: &str, _: &mut [f32; 9]| {},
+                    paint,
+                    out,
+                );
             }
             _ => {
                 let glyph = |c: char| Glyph {
