@@ -28,16 +28,28 @@ struct Globals {
     emissive_count: vec4<u32>,
     sunrise_fan: array<vec4<f32>, 32>,
     filtering: vec4<f32>,
-    // HDR output's tier windows (hdr.rs `Hdr::windows`): x..w low to very bright,
-    // [0] where the lift starts, [1] where it is full.
-    hdr_windows: array<vec4<f32>, 2>,
     // HDR output: z 1 with it on; w: apply the no-pack HDR gain; HDR_WRITE_LIGHT independently
     // keeps float alpha as coverage. x and y are unused.
     hdr_light: vec4<f32>,
+    // What `hdr_written` reads (hdr_light.wgsl): the display's headroom, the look and debug.
     hdr_settings: vec4<f32>,
-    hdr_gains: vec4<f32>,
+    // The eye fog is measured from, camera-relative: zero but in a mod's world view.
+    view_origin: vec4<f32>,
+    // A mod's world view's own, zero outside one (gfx/world_views.rs's `ViewCamera`): x -1 when
+    // mirrored (its screen runs right to left), else 1; y the clip-space depth its clip plane's
+    // entities come forward (`fs_entity_clipped`), 0 without one; z 1 with a clip plane.
+    world_view: vec4<f32>,
+    // The world warp (gfx/world_warp.rs `WorldWarp::uniform`): [0].x 1 with one, [1] its
+    // parameters.
+    world_warp: array<vec4<f32>, 2>,
 }
 @group(0) @binding(0) var<uniform> globals: Globals;
+// The world warp (gfx/world_warp.rs, `Globals.world_warp`): the bend a mod gives every
+// camera-relative world position before the projection. Without one the position comes
+// back as it is.
+fn world_warp_point(p: vec3<f32>) -> vec3<f32> {
+    return horizon_warp(p, globals.world_warp);
+}
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var atlas_sampler: sampler;
 @group(0) @binding(3) var lightmap: texture_2d<f32>;
@@ -119,8 +131,14 @@ fn native_colored_light(pos: vec3<f32>) -> vec3<f32> {
 }
 fn entity_vertex(position: vec3<f32>, uv: vec2<f32>,
     overlay: u32, color: vec4<f32>, light: vec4<u32>, normal: vec4<f32>) -> Out {
+    return world_vertex(true, position, uv, overlay, color, light, normal);
+}
+// `bent`: whether the world warp moves the vertex. The sky box and celestial bodies (`vs_sky`)
+// sit at infinity and stay flat; clouds, lightning and everything else in the world bend.
+fn world_vertex(bent: bool, position: vec3<f32>, uv: vec2<f32>,
+    overlay: u32, color: vec4<f32>, light: vec4<u32>, normal: vec4<f32>) -> Out {
     var out: Out;
-    out.clip = globals.view_proj * vec4(position, 1.0);
+    out.clip = globals.view_proj * vec4(select(position, world_warp_point(position), bent), 1.0);
     out.proj = vec4(out.clip.xy * 0.5 + out.clip.w * 0.5, out.clip.zw);
     out.uv = uv;
     let l = vec2(max(f32(light.y), dynamic_block_light(position)), f32(light.x));
@@ -152,8 +170,9 @@ fn entity_vertex(position: vec3<f32>, uv: vec2<f32>,
     out.back_color = back;
     out.overlay_color = overlay_texel(overlay);
     // Sky geometry (clouds, celestial bodies) is exempt from render-distance fog.
-    out.fog_distance.x = select(length(position), 0.0, overlay >= 2u && overlay <= 4u);
-    out.fog_distance.y = select(max(length(position.xz), abs(position.y)), 0.0, overlay >= 2u && overlay <= 4u);
+    let eye = position - globals.view_origin.xyz;
+    out.fog_distance.x = select(length(eye), 0.0, overlay >= 2u && overlay <= 4u);
+    out.fog_distance.y = select(max(length(eye.xz), abs(eye.y)), 0.0, overlay >= 2u && overlay <= 4u);
     out.overlay = overlay;
     out.glint_uv = vec2(0.0);
     if overlay == 4u { out.fog_distance.x = length(position); }
@@ -162,11 +181,16 @@ fn entity_vertex(position: vec3<f32>, uv: vec2<f32>,
 @vertex fn vs_entity(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(2) overlay: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>,
     @location(5) normal: vec4<f32>, @location(6) glint_uv: vec2<f32>) -> Out {
-    // [world warp entity]
-    // (a world warp's pipelines put the vertex through the mod's `world_warp`: gfx/world_warp.rs)
-    let at = position;
-    // [end world warp entity]
-    var out = entity_vertex(at, uv, overlay & 0xffffu, color, light, normal);
+    var out = entity_vertex(position, uv, overlay & 0xffffu, color, light, normal);
+    out.glint_uv = glint_uv;
+    out.tier = (overlay >> 16u) & 0xffu;
+    return out;
+}
+// The sky box and celestial bodies: `vs_entity`, unbent by the world warp.
+@vertex fn vs_sky(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
+    @location(2) overlay: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>,
+    @location(5) normal: vec4<f32>, @location(6) glint_uv: vec2<f32>) -> Out {
+    var out = world_vertex(false, position, uv, overlay & 0xffffu, color, light, normal);
     out.glint_uv = glint_uv;
     out.tier = (overlay >> 16u) & 0xffu;
     return out;
@@ -191,24 +215,28 @@ struct CloudInfo {
     return entity_vertex(position + cloud.offset.xyz, uv, overlay, cloud.colors[light.x], light, normal);
 }
 // rendertype_end_portal.fsh: the layer colours.
-const PORTAL_COLORS = array<vec3<f32>, 16>(
-    vec3(0.022087, 0.098399, 0.110818),
-    vec3(0.011892, 0.095924, 0.089485),
-    vec3(0.027636, 0.101689, 0.100326),
-    vec3(0.046564, 0.109883, 0.114838),
-    vec3(0.064901, 0.117696, 0.097189),
-    vec3(0.063761, 0.086895, 0.123646),
-    vec3(0.084817, 0.111994, 0.166380),
-    vec3(0.097489, 0.154120, 0.091064),
-    vec3(0.106152, 0.131144, 0.195191),
-    vec3(0.097721, 0.110188, 0.187229),
-    vec3(0.133516, 0.138278, 0.148582),
-    vec3(0.070006, 0.243332, 0.235792),
-    vec3(0.196766, 0.142899, 0.214696),
-    vec3(0.047281, 0.315338, 0.321970),
-    vec3(0.204675, 0.390010, 0.302066),
-    vec3(0.080955, 0.314821, 0.661491),
-);
+// Switch instead of a dynamically indexed constant array: older OpenGL drivers
+// (e.g. Intel HD 4000 ig7icd64.dll) crash in the GLSL compiler on dynamic array indexing.
+fn portal_color(i: i32) -> vec3<f32> {
+    switch i {
+        case 0: { return vec3(0.022087, 0.098399, 0.110818); }
+        case 1: { return vec3(0.011892, 0.095924, 0.089485); }
+        case 2: { return vec3(0.027636, 0.101689, 0.100326); }
+        case 3: { return vec3(0.046564, 0.109883, 0.114838); }
+        case 4: { return vec3(0.064901, 0.117696, 0.097189); }
+        case 5: { return vec3(0.063761, 0.086895, 0.123646); }
+        case 6: { return vec3(0.084817, 0.111994, 0.166380); }
+        case 7: { return vec3(0.097489, 0.154120, 0.091064); }
+        case 8: { return vec3(0.106152, 0.131144, 0.195191); }
+        case 9: { return vec3(0.097721, 0.110188, 0.187229); }
+        case 10: { return vec3(0.133516, 0.138278, 0.148582); }
+        case 11: { return vec3(0.070006, 0.243332, 0.235792); }
+        case 12: { return vec3(0.196766, 0.142899, 0.214696); }
+        case 13: { return vec3(0.047281, 0.315338, 0.321970); }
+        case 14: { return vec3(0.204675, 0.390010, 0.302066); }
+        default: { return vec3(0.080955, 0.314821, 0.661491); }
+    }
+}
 // textureProj on a repeating texture that lives in the atlas at `rect`.
 fn portal_sample(rect: vec4<f32>, p: vec4<f32>) -> vec3<f32> {
     let st = fract(p.xy / p.w);
@@ -276,7 +304,7 @@ fn crumbling_uv(uv: vec2<f32>, packed_origin: vec2<f32>, sprite_size: vec2<f32>,
 // unrelated predicate" when entity_color's discards sit a function call below the entry point.
 fn entity_written_color(in: Out, color: vec4<f32>) -> vec4<f32> {
     if HDR_WRITE_LIGHT && globals.hdr_light.w != 0.0 && in.overlay != 11u && in.overlay != 12u {
-        return vec4(hdr_written(color.rgb, hdr_entity_mark(in), globals.hdr_settings, globals.hdr_gains), color.a);
+        return vec4(hdr_written(color.rgb, hdr_entity_mark(in), globals.hdr_settings), color.a);
     }
     if FRAME_LINEAR && (in.overlay == 11u || in.overlay == 12u) {
         // The cracks scale what is under them by twice their colour (CRUMBLING_BLEND). Vanilla's
@@ -284,6 +312,17 @@ fn entity_written_color(in: Out, color: vec4<f32>) -> vec4<f32> {
         return vec4(pow(2.0 * max(color.rgb, vec3(0.0)), vec3(2.2)) * 0.5, color.a);
     }
     return frame_stored(color);
+}
+// `fs_entity` in a clipped world view (gfx/world_views.rs's `ENTITY_MARGIN`), whose pipeline has
+// no constant bias: after clipping, so the plane cuts entities where it cuts terrain, each pixel
+// comes forward by `world_view.y` over its w (`proj.w`), a share of its distance.
+struct ClippedEntity {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+@fragment fn fs_entity_clipped(in: Out, @builtin(front_facing) front: bool) -> ClippedEntity {
+    let color = entity_written_color(in, entity_color(in, front));
+    return ClippedEntity(color, min(in.clip.z + globals.world_view.y / in.proj.w, 1.0));
 }
 @fragment fn fs_entity_unmarked(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     return frame_stored(entity_color(in, front));
@@ -308,16 +347,24 @@ fn entity_color(in: Out, front: bool) -> vec4<f32> {
         // rendertype_end_portal: end_sky and PORTAL_LAYERS (15 for portals, 16
         // for gateways) layers of end_portal.png projected from the screen.
         let layers = select(15, 16, in.overlay == 10u);
-        var c = portal_sample(globals.end_portal_sprites[0], in.proj) * PORTAL_COLORS[0];
+        var c = portal_sample(globals.end_portal_sprites[0], in.proj) * portal_color(0);
         for (var i = 0; i < layers; i++) {
-            c += portal_sample(globals.end_portal_sprites[1], portal_layer(in.proj, f32(i + 1))) * PORTAL_COLORS[i];
+            c += portal_sample(globals.end_portal_sprites[1], portal_layer(in.proj, f32(i + 1))) * portal_color(i);
         }
         color = vec4(c, 1.0);
     } else if in.overlay == 4u {
         // clouds.fsh: alpha fades out towards the cloud fog end.
         return vec4(color.rgb, color.a * (1.0 - linear_fog(in.fog_distance.x, 0.0, globals.fog_ends.y)));
     }
-    if color.a < 0.1 || (in.cull != 0u && !front) { discard; }
+    // entity.fsh/item.fsh's ALPHA_CUTOUT tests the texel before the tint multiplies in,
+    // so a tint with alpha 0 (a bare-RGB dye default, #22148) never discards a cutout
+    // quad. Text (35, 39, 40), crumbling (11, 12), the portals (9, 10, whose colour
+    // above forced alpha 1) and translucent particles (15) keep the multiplied test
+    // their own shaders use (text.fsh/particle.fsh test color.a after the tint).
+    let cutout_alpha = select(texel.a, color.a,
+        in.overlay == 35u || in.overlay == 39u || in.overlay == 40u || in.overlay == 15u
+            || in.overlay == 11u || in.overlay == 12u || in.overlay == 9u || in.overlay == 10u);
+    if cutout_alpha < 0.1 || (in.cull != 0u && !front) { discard; }
     // entity.fsh calculateFinalColor: the overlay (hurt red, TNT white) over the
     // lit texture, then the lightmap, then the glint and fog.
     color = vec4(mix(in.overlay_color.rgb, color.rgb, in.overlay_color.a), color.a);
@@ -359,7 +406,7 @@ fn shadow_color(in: Out) -> vec4<f32> {
     return vec4(in.color.rgb, 1.0);
 }
 
-// HDR's mark (hdr_light.wgsl `hdr_written`) of a light-giving particle's or entity's pixel, the
+// HDR's mark (hdr_look.wgsl `hdr_mark`) of a light-giving particle's or entity's pixel, the
 // way terrain.wgsl works out a light source's.
 fn hdr_entity_mark(in: Out) -> f32 {
     var uv = in.uv;
@@ -374,18 +421,6 @@ fn hdr_entity_mark(in: Out) -> f32 {
     let y = brightness(texel.rgb * in.color.rgb) * in.color.a * (1.0 - fogged);
     return hdr_mark(in.tier, y);
 }
-fn brightness(c: vec3<f32>) -> f32 {
-    let l = pow(max(c, vec3(0.0)), vec3(2.2));
-    return 0.5 * (dot(l, vec3(0.2126, 0.7152, 0.0722)) + max(l.r, max(l.g, l.b)));
-}
-// The mark: below 0.75, a band of 0.175 per tier (1 low .. 4 very bright, from 0.525 down to
-// 0) and in it how much the pixel lifts, from its own brightness `y` before lighting through
-// the tier's window.
-fn hdr_mark(tier: u32, y: f32) -> f32 {
-    let t = clamp(tier, 1u, 4u) - 1u;
-    let lift = smoothstep(globals.hdr_windows[0][t], globals.hdr_windows[1][t], y);
-    return 0.175 * f32(3u - t) + 0.165 * (1.0 - lift);
-}
 
 fn celestial_color(in: Out) -> vec4<f32> {
     // RenderPipelines.DRAGON_RAYS / rendertype_lightning.fsh: untextured
@@ -397,8 +432,9 @@ fn celestial_color(in: Out) -> vec4<f32> {
     }
     let color = textureSample(atlas, atlas_sampler, in.uv) * in.color * in.light_color;
     if in.overlay == 45u {
-        // A Polytone custom particle drawn additively: the fog over its colour, as vanilla's
-        // particle.fsh, under the additive blend (no alpha cutout: its faint texels add up).
+        // An additive particle (mod `ParticleBlend::Additive` or Polytone `additive_translucent`):
+        // the fog over its colour, as vanilla's particle.fsh, under the additive blend (no alpha
+        // cutout: its faint texels add up).
         let f = max(linear_fog(in.fog_distance.x, globals.fog.x, globals.fog.y),
                     linear_fog(in.fog_distance.y, globals.fog.z, globals.fog.w));
         return vec4(mix(color.rgb, globals.fog_color.rgb, f * globals.fog_color.a), color.a);
@@ -408,7 +444,7 @@ fn celestial_color(in: Out) -> vec4<f32> {
 @fragment fn fs_celestial(in: Out) -> @location(0) vec4<f32> {
     let color = celestial_color(in);
     if HDR_WRITE_LIGHT && globals.hdr_light.w != 0.0 {
-        return vec4(hdr_written(color.rgb, hdr_entity_mark(in), globals.hdr_settings, globals.hdr_gains), color.a);
+        return vec4(hdr_written(color.rgb, hdr_entity_mark(in), globals.hdr_settings), color.a);
     }
     return frame_stored(color);
 }
@@ -430,9 +466,9 @@ fn sky_celestial(in: Out) -> vec4<f32> {
     let y = brightness(added);
     // Only what's past the tier's window takes the mark: a soft edge keeps the sky's light,
     // or it would come out darker than the sky around it.
-    let full = y >= globals.hdr_windows[1][clamp(tier, 1u, 4u) - 1u];
+    let full = hdr_lifts_fully(tier, y);
     if HDR_WRITE_LIGHT && globals.hdr_light.w != 0.0 {
-        return vec4(hdr_written(added, select(1.0, hdr_mark(tier, y), full), globals.hdr_settings, globals.hdr_gains), color.a);
+        return vec4(hdr_written(added, select(1.0, hdr_mark(tier, y), full), globals.hdr_settings), color.a);
     }
     // Premultiplied after the decode: the light the texel adds, at its coverage.
     if HDR_WRITE_LIGHT { return vec4(frame_stored(color).rgb * color.a, color.a); }
@@ -441,29 +477,29 @@ fn sky_celestial(in: Out) -> vec4<f32> {
 
 // The sun in Horizon's lifted world (gfx/celestial.rs): its disc shows vanilla's colour, the sky
 // plus the sun clipped at white channel by channel, with white at S: the scene's peak, and on a
-// display above it the display's, up to a cap (`hdr_settings.x`, hdr.rs `sun_peak`). The sky
-// under it is vanilla's (sky_finished lifts nothing), so in the frame's encoding that is
-// min(S * sun + S * frame, S): this pass blends src + frame * alpha, then
+// display above it the display's, up to a cap (hdr_look.wgsl `hdr_sun_peak` of the display's
+// headroom, `hdr_settings.x`). The sky under it is vanilla's, at paper white, so in the frame's
+// encoding that is min(S * sun + S * frame, S): this pass blends src + frame * alpha, then
 // fs_sky_sun_clip takes the min. Added in the frame's gamma instead, sky and sun pass S and the
 // tone curve's hold flattens the disc in the sky's hue. w is the very bright tier's lift by the
 // texel's brightness (hdr_mark's): from 0 (sun.png's faint halo, the moon) to 1 both passes go
 // smoothly from fs_sky_celestial's add to the clipped disc.
 fn sun_weight(in: Out, added: vec3<f32>) -> f32 {
-    let w = smoothstep(globals.hdr_windows[0][3], globals.hdr_windows[1][3], brightness(added));
+    let w = hdr_lift(4u, brightness(added));
     return select(0.0, w, in.tier == 4u);
 }
 @fragment fn fs_sky_sun(in: Out) -> @location(0) vec4<f32> {
     let color = celestial_color(in);
     let added = color.rgb * color.a;
     let w = sun_weight(in, added);
-    let peak = globals.hdr_settings.x;
-    let sun = hdr_written(added, 0.0, globals.hdr_settings, vec4(peak));
+    let peak = hdr_sun_peak(globals.hdr_settings.x);
+    let sun = hdr_written_sun(added, globals.hdr_settings);
     return vec4(mix(sky_celestial(in).rgb, sun, w), mix(1.0, pow(peak, 1.0 / 2.2), w));
 }
 // The clip at S in the frame's encoding where w is 1, none (half float's largest) where it is 0.
 @fragment fn fs_sky_sun_clip(in: Out) -> @location(0) vec4<f32> {
     let color = celestial_color(in);
-    let peak = pow(globals.hdr_settings.x, 1.0 / 2.2);
+    let peak = pow(hdr_sun_peak(globals.hdr_settings.x), 1.0 / 2.2);
     return vec4(vec3(peak / max(sun_weight(in, color.rgb * color.a), peak / 65504.0)), 1.0);
 }
 

@@ -25,29 +25,41 @@ impl Ai {
 /// `LivingEntity.resolveMobResponsibleForDamage` and
 /// `resolvePlayerResponsibleForDamage` after a hit landed: a mob's hit names
 /// its attacker, unless the type is in `#no_anger` (`DamageTypeTagsProvider`
-/// holds `mob_attack_no_aggro` alone, a goat's ram), which skips only the mob
+/// holds `mob_attack_no_aggro` alone, a goat's ram), or it is a
+/// `wind_charge` and the mob is in `#no_anger_from_wind_charge` (breezes,
+/// skeletons, zombies, spiders, slimes and their kin). Both skip only the mob
 /// record: a player's hit still counts for the kill credit.
 pub(super) fn resolve(m: &mut Mob, source: &Damage) {
     let Some(who) = source.attacker else { return };
-    if !matches!(source.kind, DamageKind::MobAttackNoAggro) {
+    let no_anger = match source.kind {
+        DamageKind::MobAttackNoAggro => true,
+        DamageKind::WindCharge => m.kind.flags.no_anger_from_wind_charge,
+        _ => false,
+    };
+    if !no_anger {
         m.ai.hurt_by(who, m.age as i32);
+        if m.species() == Species::Villager {
+            super::villager::ext_mut(m)
+                .pending_hurt_by
+                .push((who, None));
+        }
     }
     if who == Who::Player {
+        // `LivingEntity.setLastHurtByPlayer(player, 100)`. This layer does
+        // not know the acting player's UUID: the game layer records the
+        // exact credit (`remember_mob_player_credit`), and the save
+        // projection falls back to the level's player where none stands.
         m.ai.last_hurt_by_player = 100;
+        m.ai.last_hurt_by_player_ref = None;
     }
 }
 /// The species' hooks that run before `LivingEntity.hurtServer`'s guards:
 /// `Guardian.hurtServer`'s spikes answer its attacker even for a blow the
-/// guardian then refuses. Answers whether `Enderman.hurtServer`'s teleport
-/// applies, which `super.hurtServer` then runs after.
-pub(super) fn before_hurt(m: &mut Mob, source: &Damage) -> bool {
+/// guardian then refuses.
+pub(super) fn before_hurt(m: &mut Mob, source: &Damage) {
     if matches!(m.species(), Species::Guardian | Species::ElderGuardian) {
         super::guardian::hurt_server(m, source);
     }
-    // Enderman.hurtServer: past `isInvulnerableTo`, the teleport draw follows
-    // `super.hurtServer` whatever it answered (a hurt cooldown, a dead
-    // enderman), its hurt sound's pitch included.
-    m.species() == Species::Enderman && !m.removed && !m.is_invulnerable_to(source)
 }
 /// `LivingEntity.baseTick`'s hurt timers: `hurtTime` and `invulnerableTime`
 /// count down, and the mob that hurt it is forgotten once it is not alive or
@@ -67,3 +79,6 @@ pub(super) fn base_tick(m: &mut Mob, w: &MobWorld) {
         m.ai.forget_hurt_by(m.age as i32);
     }
 }
+#[cfg(test)]
+#[path = "hurt_by_tests.rs"]
+mod tests;

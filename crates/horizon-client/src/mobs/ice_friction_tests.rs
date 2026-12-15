@@ -47,13 +47,14 @@ fn a_cow_slides_on_the_supporting_blocks_friction() {
         cow.on_ground = true;
         // `Entity.checkSupportingBlock`: the ice's full shape reaches the feet,
         // the farmland's 15/16 does not.
-        cow.supporting = cow.supporting_block(w, Vec3::ZERO);
+        cow.check_supporting_block(w, Some(Vec3::ZERO));
         assert_eq!(cow.supporting, Some([1, 0, 0]), "the ice supports it");
         assert_eq!(cow.block_friction(w), 0.989, "the ice's friction");
         // One tick's slide with no input: 0.5 times the ice's 0.989 and the
         // 0.91 air drag.
         cow.velocity = Vec3::new(0.5, 0.0, 0.0);
-        cow.travel_in_air(w, Vec3::ZERO, &mut Vec::new());
+        let mut test_level = crate::health::TestLevel::new(0);
+        cow.travel_in_air(w, &mut test_level.level(), Vec3::ZERO, &mut Vec::new());
         assert!(
             (cow.velocity.x - 0.449995).abs() < 1.0e-6,
             "{}",

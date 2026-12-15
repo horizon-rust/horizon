@@ -1,13 +1,16 @@
 //! What mobs read from the level: block solidity, ray clipping for line of
 //! sight (`ClipContext.Block.COLLIDER`), sky visibility, light-dependent
 //! values and the positions of other entities.
-use super::{MobWorld, Seen, Who, data};
+use super::{MobWorld, Seen, Species, Who, data};
 use crate::{
     blocks::{BlockFacts, Fluid},
     collisions::SceneCollisions,
 };
 use horizon_core::{
-    geometry::{Aabb, ShapeOp, Vec3, VoxelShape, block_floor_height, traverse_blocks},
+    geometry::{
+        Aabb, ShapeOp, TraversalStep, Vec3, VoxelShape, block_floor_height, traverse_blocks,
+        traverse_blocks_skipping,
+    },
     position::BlockPos,
 };
 use horizon_world::{
@@ -32,6 +35,89 @@ pub struct TargetInfo {
 }
 thread_local! {
     static NEAR_BUF_POOL: std::cell::RefCell<Vec<Vec<u32>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static NEARBY_BUF_POOL: std::cell::RefCell<Vec<Vec<(f64, u32)>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn take_near_buf() -> Vec<u32> {
+    let mut buf = NEAR_BUF_POOL.with(|pool| {
+        pool.try_borrow_mut()
+            .ok()
+            .and_then(|mut p| p.pop())
+            .unwrap_or_default()
+    });
+    buf.clear();
+    buf
+}
+
+fn give_near_buf(mut buf: Vec<u32>) {
+    buf.clear();
+    if buf.capacity() > 4096 {
+        return;
+    }
+    NEAR_BUF_POOL.with(|pool| {
+        if let Ok(mut pool) = pool.try_borrow_mut()
+            && pool.len() < 8
+        {
+            pool.push(buf);
+        }
+    });
+}
+
+fn take_nearby_buf() -> Vec<(f64, u32)> {
+    let mut buf = NEARBY_BUF_POOL.with(|pool| {
+        pool.try_borrow_mut()
+            .ok()
+            .and_then(|mut p| p.pop())
+            .unwrap_or_default()
+    });
+    buf.clear();
+    buf
+}
+
+fn give_nearby_buf(mut buf: Vec<(f64, u32)>) {
+    buf.clear();
+    if buf.capacity() > 4096 {
+        return;
+    }
+    NEARBY_BUF_POOL.with(|pool| {
+        if let Ok(mut pool) = pool.try_borrow_mut()
+            && pool.len() < 8
+        {
+            pool.push(buf);
+        }
+    });
+}
+
+pub struct NearbyIter<'a> {
+    others: &'a [Seen],
+    entries: Vec<(f64, u32)>,
+    pos: usize,
+}
+
+impl<'a> Iterator for NearbyIter<'a> {
+    type Item = &'a Seen;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let &(_, idx) = self.entries.get(self.pos)?;
+        self.pos += 1;
+        Some(&self.others[idx as usize])
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let rem = self.entries.len().saturating_sub(self.pos);
+        (rem, Some(rem))
+    }
+}
+
+impl Drop for NearbyIter<'_> {
+    fn drop(&mut self) {
+        let entries = std::mem::take(&mut self.entries);
+        if entries.capacity() > 0 {
+            give_nearby_buf(entries);
+        }
+    }
 }
 
 /// What `push_entities` pushes: who, where, whether it rides a vehicle (`Entity.isPassenger`),
@@ -115,6 +201,9 @@ struct RaycastBlockCache<'b> {
     section_key: (i32, i32, i32),
     section: Option<&'b crate::chunk::Section>,
     section_uniform_air: bool,
+    /// The section's palette holds no state the traversal's miss predicate
+    /// rejects (see [`Self::block_clear`]): every cell in it misses.
+    section_clear: bool,
 }
 
 impl<'a> MobWorld<'a> {
@@ -125,6 +214,8 @@ impl<'a> MobWorld<'a> {
             others_grid: None,
             others_index: None,
             others_villagers: None,
+            village: None,
+            species_slots: None,
             others_solid: None,
             player: None,
             teams: std::sync::Arc::clone(&self.teams),
@@ -151,14 +242,50 @@ impl<'b> RaycastBlockCache<'b> {
             section_key: (i32::MIN, i32::MIN, i32::MIN),
             section: None,
             section_uniform_air: false,
+            section_clear: false,
         }
+    }
+
+    /// Whether every cell of the current section misses the traversal that
+    /// loaded it with a miss predicate (uniform air, or a palette with no
+    /// state the predicate rejects).
+    #[inline]
+    fn section_skips(&self) -> bool {
+        self.section_uniform_air || self.section_clear
     }
 
     #[inline]
     fn block(&mut self, world: &'b crate::world::World, x: i32, y: i32, z: i32) -> BlockStateId {
+        self.block_inner(world, x, y, z, None)
+    }
+
+    /// [`Self::block`] for a traversal whose visitor misses exactly on
+    /// states satisfying `miss`: a section whose palette holds no other
+    /// state is reported clear ([`Self::section_skips`]) and reads as air,
+    /// so the visitor can step over the whole section.
+    #[inline]
+    fn block_clear(
+        &mut self,
+        world: &'b crate::world::World,
+        x: i32,
+        y: i32,
+        z: i32,
+        miss: &impl Fn(BlockStateId) -> bool,
+    ) -> BlockStateId {
+        self.block_inner(world, x, y, z, Some(miss))
+    }
+
+    fn block_inner(
+        &mut self,
+        world: &'b crate::world::World,
+        x: i32,
+        y: i32,
+        z: i32,
+        miss: Option<&dyn Fn(BlockStateId) -> bool>,
+    ) -> BlockStateId {
         let (cx, cy, cz) = (x >> 4, y >> 4, z >> 4);
         if (cx, cy, cz) == self.section_key {
-            if self.section_uniform_air {
+            if self.section_skips() {
                 return world.air;
             }
             if let Some(sec) = self.section {
@@ -168,6 +295,7 @@ impl<'b> RaycastBlockCache<'b> {
         }
 
         self.section_key = (cx, cy, cz);
+        self.section_clear = false;
         let slot = ((cx as usize).wrapping_mul(5) ^ (cz as usize)) & 3;
         let chunk = match self.chunks[slot] {
             Some(((ccx, ccz), c)) if ccx == cx && ccz == cz => c,
@@ -184,7 +312,15 @@ impl<'b> RaycastBlockCache<'b> {
                     let sec = c.sections[s].as_ref();
                     self.section = Some(sec);
                     self.section_uniform_air = sec.is_uniform(world.air.0);
-                    if self.section_uniform_air {
+                    // A global palette has no short list to scan; stay
+                    // conservative there (the cells still read normally).
+                    self.section_clear = match miss {
+                        Some(miss) if !sec.blocks.is_global() => {
+                            !sec.blocks.maybe_has(|v| !miss(BlockStateId(v)))
+                        }
+                        _ => false,
+                    };
+                    if self.section_skips() {
                         world.air
                     } else {
                         BlockStateId(sec.get(crate::chunk::index(x & 15, y, z & 15)))
@@ -254,7 +390,7 @@ impl MobWorld<'_> {
             .iter()
             .map(|b| std::array::from_fn(|i| f64::from(at[i % 3]) + b[i]))
             .collect();
-        shape_top(&boxes, f64::from(at[1])).map(|height| pos_to_bed(head, height))
+        shape_top(boxes, f64::from(at[1])).map(|height| pos_to_bed(head, height))
     }
     /// The biome's base temperature at a position.
     pub fn temperature(&self, x: i32, y: i32, z: i32) -> f32 {
@@ -362,16 +498,26 @@ impl MobWorld<'_> {
             subject: None,
         };
         let mut cache = RaycastBlockCache::new();
-        let result = traverse_blocks(from, to, 512, |p: BlockPos| {
-            let state = cache.block(self.world, p.x, p.y, p.z);
-            if fluids_block && self.facts.get(state).fluid != Fluid::None {
-                return Some(());
+        // A state misses this clip exactly when it neither stops fluids nor
+        // may collide (the visitor's first two gates); a section whose
+        // palette holds only such states is stepped over whole.
+        let miss = |state: BlockStateId| {
+            !self.collision.may_collide(state)
+                && !(fluids_block && self.facts.get(state).fluid != Fluid::None)
+        };
+        let result = traverse_blocks_skipping(from, to, 512, |p: BlockPos| {
+            let state = cache.block_clear(self.world, p.x, p.y, p.z, &miss);
+            if cache.section_skips() {
+                return TraversalStep::SkipSection;
             }
-            if cache.section_uniform_air || self.facts.is_air(state) {
-                return None;
+            if fluids_block && self.facts.get(state).fluid != Fluid::None {
+                return TraversalStep::Hit(());
+            }
+            if self.facts.is_air(state) {
+                return TraversalStep::Miss;
             }
             if !self.collision.may_collide(state) {
-                return None;
+                return TraversalStep::Miss;
             }
             // Scaffolding, liquids (a strider stands on lava) and powder snow
             // take the entity's context; every other state has its cached shape.
@@ -379,7 +525,9 @@ impl MobWorld<'_> {
             if !is_contextual
                 && let Ok(Some(shape)) = self.collision.cached_shapes().cached_shape(state)
             {
-                return shape.clip(from, to, p).map(|_| ());
+                return shape
+                    .clip(from, to, p)
+                    .map_or(TraversalStep::Miss, |_| TraversalStep::Hit(()));
             }
             let shape = match &context {
                 Some(context) => self
@@ -388,9 +536,13 @@ impl MobWorld<'_> {
                 None => self
                     .collision
                     .collision_shape(&mut scene, state, [p.x, p.y, p.z]),
+            };
+            match shape {
+                Ok(shape) => shape
+                    .clip(from, to, p)
+                    .map_or(TraversalStep::Miss, |_| TraversalStep::Hit(())),
+                Err(_) => TraversalStep::Miss,
             }
-            .ok()?;
-            shape.clip(from, to, p).map(|_| ())
         });
         matches!(result, Ok(None))
     }
@@ -513,21 +665,28 @@ impl MobWorld<'_> {
     pub fn collision_bounds(&self, p: [i32; 3]) -> Option<horizon_core::geometry::Aabb> {
         self.collision_bounds_of(self.world.block(p[0], p[1], p[2]), p)
     }
+    /// The collision shape of `state` standing at `p`, relative to the block:
+    /// `BlockState.getCollisionShape(level, pos)`. `None` when the shape
+    /// cannot be resolved.
+    pub fn collision_shape_of(
+        &self,
+        state: horizon_world::registry::BlockStateId,
+        p: [i32; 3],
+    ) -> Option<VoxelShape> {
+        let mut scene = SceneCollisions {
+            world: self.world,
+            binding: self.collision,
+            subject: None,
+        };
+        self.collision.collision_shape(&mut scene, state, p).ok()
+    }
     /// The same for `state` standing at `p` (a block that was there).
     pub fn collision_bounds_of(
         &self,
         state: horizon_world::registry::BlockStateId,
         p: [i32; 3],
     ) -> Option<horizon_core::geometry::Aabb> {
-        let mut scene = SceneCollisions {
-            world: self.world,
-            binding: self.collision,
-            subject: None,
-        };
-        self.collision
-            .collision_shape(&mut scene, state, p)
-            .ok()?
-            .bounds()
+        self.collision_shape_of(state, p)?.bounds()
     }
     /// `Block.isFaceFull(state.getCollisionShape(level, pos), Direction.UP)`:
     /// the state at `p` covers its whole top face, as a full block does, as a
@@ -628,7 +787,7 @@ impl MobWorld<'_> {
             return Some(target);
         }
         match who {
-            Who::Player => self.player.as_ref().map(|p| TargetInfo {
+            Who::Player => self.selected_player().map(|p| TargetInfo {
                 position: p.position,
                 eye_y: p.eye[1],
                 bounds: p.bounds,
@@ -642,7 +801,7 @@ impl MobWorld<'_> {
                     p.bounds
                 },
                 alive: p.alive,
-                can_be_seen_as_enemy: true,
+                can_be_seen_as_enemy: !p.hidden,
                 is_player: true,
                 creative: p.creative,
                 passenger: p.passenger,
@@ -696,6 +855,12 @@ impl MobWorld<'_> {
             }
         }
     }
+    /// A passenger edge can name an object refused level residency.
+    /// Keep this separate from combat and spatial lookup through `seen`.
+    pub fn passenger_object(&self, id: u32) -> Option<&Seen> {
+        self.seen(id)
+            .or_else(|| self.passenger_objects.iter().find(|s| s.id == id))
+    }
     pub fn seen(&self, id: u32) -> Option<&Seen> {
         let own = match self.others_index {
             Some(index) => index
@@ -706,6 +871,76 @@ impl MobWorld<'_> {
         };
         own.or_else(|| self.foreign?.seen(id))
     }
+    /// [`Self::nearby`] for a `pred` that only accepts the mobs of `species`: the same mobs in the
+    /// same order, read from the species' slots when the loop keeps them and they are few,
+    /// instead of every entry the grid finds near `from`.
+    pub fn nearby_species<'s>(
+        &'s self,
+        from: Vec3,
+        range: f64,
+        species: &[Species],
+        pred: impl Fn(&Seen) -> bool + 's,
+    ) -> impl Iterator<Item = &'s Seen> + 's {
+        /// More slots than this and the grid's few cells are the cheaper read.
+        const MOST_SLOTS: usize = 512;
+        let Some(index) = self.species_slots else {
+            return self.nearby_iter(from, range, pred);
+        };
+        let total: usize = species.iter().map(|&s| index.of(s).len()).sum();
+        if total > MOST_SLOTS {
+            return self.nearby_iter(from, range, pred);
+        }
+        let r = range + 1.0;
+        let area = Aabb::new(
+            Vec3::new(from.x - r, from.y - r, from.z - r),
+            Vec3::new(from.x + r, from.y + r, from.z + r),
+        );
+        // `others_near`: the grid's candidates, or every entry when it has none for this area.
+        let columns = self
+            .others_grid
+            .and_then(|grid| grid.admission(area).map(|c| (grid, c)));
+        let mut v = take_nearby_buf();
+        let mut push_slot = |i: u32| {
+            if !columns.is_none_or(|(grid, c)| grid.in_columns(i, c)) {
+                return;
+            }
+            let s = &self.others[i as usize];
+            if s.alive
+                && (s.position.x - from.x).abs() <= range
+                && (s.position.y - from.y).abs() <= range
+                && (s.position.z - from.z).abs() <= range
+                && pred(s)
+            {
+                let d = (s.position.x - from.x).powi(2)
+                    + (s.position.y - from.y).powi(2)
+                    + (s.position.z - from.z).powi(2);
+                v.push((d, i));
+            }
+        };
+        if species.len() == 1 {
+            // `index.of(species[0])` is already sorted and deduplicated: zero copy or allocation.
+            for &i in index.of(species[0]) {
+                push_slot(i);
+            }
+        } else if !species.is_empty() {
+            let mut slots = take_near_buf();
+            for &s in species {
+                slots.extend_from_slice(index.of(s));
+            }
+            slots.sort_unstable();
+            slots.dedup();
+            for &i in &slots {
+                push_slot(i);
+            }
+            give_near_buf(slots);
+        }
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        NearbyIter {
+            others: self.others,
+            entries: v,
+            pos: 0,
+        }
+    }
     /// Living mobs of the given species within `range` of `from`, nearest first.
     pub fn nearby<'s>(
         &'s self,
@@ -713,6 +948,14 @@ impl MobWorld<'_> {
         range: f64,
         pred: impl Fn(&Seen) -> bool + 's,
     ) -> impl Iterator<Item = &'s Seen> + 's {
+        self.nearby_iter(from, range, pred)
+    }
+    fn nearby_iter<'s>(
+        &'s self,
+        from: Vec3,
+        range: f64,
+        pred: impl Fn(&Seen) -> bool + 's,
+    ) -> NearbyIter<'s> {
         // A position within `range` puts the box's bottom face in this area
         // (one block wider, as the box test is strict).
         let r = range + 1.0;
@@ -720,24 +963,41 @@ impl MobWorld<'_> {
             Vec3::new(from.x - r, from.y - r, from.z - r),
             Vec3::new(from.x + r, from.y + r, from.z + r),
         );
-        let mut v: Vec<(f64, &Seen)> = self
-            .others_near(area)
-            .filter(|s| {
-                s.alive
-                    && (s.position.x - from.x).abs() <= range
-                    && (s.position.y - from.y).abs() <= range
-                    && (s.position.z - from.z).abs() <= range
-            })
-            .filter(move |s| pred(s))
-            .map(|s| {
+        let mut v = take_nearby_buf();
+        let mut push_slot = |i: u32| {
+            let s = &self.others[i as usize];
+            if s.alive
+                && (s.position.x - from.x).abs() <= range
+                && (s.position.y - from.y).abs() <= range
+                && (s.position.z - from.z).abs() <= range
+                && pred(s)
+            {
                 let d = (s.position.x - from.x).powi(2)
                     + (s.position.y - from.y).powi(2)
                     + (s.position.z - from.z).powi(2);
-                (d, s)
-            })
-            .collect();
+                v.push((d, i));
+            }
+        };
+        let mut buf = take_near_buf();
+        let indexed = self
+            .others_grid
+            .is_some_and(|grid| grid.candidates(area, &mut buf));
+        if indexed {
+            for &i in &buf {
+                push_slot(i);
+            }
+        } else {
+            for i in 0..self.others.len() as u32 {
+                push_slot(i);
+            }
+        }
+        give_near_buf(buf);
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
-        v.into_iter().map(|(_, s)| s)
+        NearbyIter {
+            others: self.others,
+            entries: v,
+            pos: 0,
+        }
     }
 }
 
@@ -862,6 +1122,7 @@ pub(crate) fn with_built_test_world_rules(
     f: impl FnOnce(&MobWorld<'_>, &super::MobTypes),
 ) -> bool {
     let Some(resources) = TestResources::vanilla() else {
+        crate::test_fixtures::report_missing();
         return false;
     };
     run_test_world(resources, others, mob_griefing, mob_drops, build, f)
@@ -878,6 +1139,7 @@ pub(crate) fn with_resource_test_world(
 ) -> bool {
     // A mod's root is a scratch folder the test wrote: read it as it is now.
     let Some(resources) = TestResources::load(root) else {
+        crate::test_fixtures::report_missing();
         return false;
     };
     run_test_world(&resources, others, mob_griefing, mob_drops, build, f)
@@ -910,14 +1172,17 @@ impl TestResources {
         let registry = assets.registry;
         let facts = BlockFacts::load(root, registry).unwrap();
         let motion = crate::motion::MotionResources::load(root, &assets).unwrap();
-        let data = super::MobData::load(root, &facts);
+        let source = horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf());
+        let data = super::MobData::load(&source, &facts);
         let types = super::MobTypes::load(root).unwrap();
-        let biomes = crate::biome::Biomes::load(root).unwrap();
+        let biomes = crate::biome::Biomes::load(&source).unwrap();
+        let defaults = horizon_world::item_defaults::read(root).unwrap();
         let items = crate::items::Items::load(
             root,
             registry,
             &facts,
             &horizon_world::loot::PackOverlay::NONE,
+            &defaults,
         )
         .unwrap();
         let collision = std::sync::Arc::new(crate::collisions::load(root, registry).unwrap());
@@ -941,9 +1206,13 @@ impl TestResources {
         static VANILLA: std::sync::OnceLock<Option<TestResources>> = std::sync::OnceLock::new();
         VANILLA
             .get_or_init(|| {
-                let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../.local/horizon-client")
-                    .join(horizon_core::VANILLA_VERSION);
+                let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| {
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("../../.local/horizon-client")
+                            .join(horizon_core::VANILLA_VERSION)
+                    });
                 Self::load(&root)
             })
             .as_ref()
@@ -976,29 +1245,43 @@ fn run_test_world(
     build(&mut world, registry);
     let lid_openers = std::collections::HashMap::new();
     let w = MobWorld {
+        mob_maps: horizon_client::neoforge_mob_maps::NeoForgeMobMaps::vanilla(),
+        goal_host: None,
         teams: Default::default(),
+        professions: crate::mobs::villager::profession_table(),
+        loop_context: crate::test_resources::server_loop_context(),
         world: &world,
         registry,
         facts,
         fluid_tables: &motion.fluids,
+        attributes: &motion.attributes,
         movement: &motion.blocks,
+        climbing: &motion.climbing,
         collision,
         suffocation,
         data,
         player: None,
+        player_identity: None,
+        player_selection: None,
         controlling_player_movement: None,
         nearest_player: None,
         others,
+        live_mobs: None,
         dragon: None,
+        armor_stands: &[],
         leash_boats: &[],
         who_lookup: None,
         foreign: None,
         others_grid: None,
         others_index: None,
+        passenger_objects: &[],
         others_villagers: None,
+        village: None,
+        species_slots: None,
         others_solid: None,
         daylight: true,
         monsters_burn: false,
+        entity_tags: None,
         game_time: 1000,
         day_time: 18000,
         raining: false,
@@ -1009,6 +1292,7 @@ fn run_test_world(
         biomes,
         mob_griefing,
         universal_anger: false,
+        pvp: false,
         mob_drops,
         max_entity_cramming: 24,
         difficulty: super::spawning::LocalDifficulty::new(2, 18000, 0, 0.0),
@@ -1018,7 +1302,13 @@ fn run_test_world(
         items: Some(items),
         lid_openers: &lid_openers,
         mod_effects: None,
+        mob_hooks: None,
+        asks_animal_tame: false,
+        asks_living_destroy_block: false,
+        asks_baby_spawn: false,
+        asks_is_ladder: false,
         border: None,
+        section_writer: None,
     };
     f(&w, types);
     true
@@ -1034,6 +1324,8 @@ pub(crate) fn test_player(position: Vec3) -> super::PlayerView {
         ),
         eye: [position.x, position.y + 1.62, position.z],
         alive: true,
+        health: 20.0,
+        invulnerable: false,
         creative: false,
         sneaking: false,
         swimming: false,
@@ -1047,9 +1339,12 @@ pub(crate) fn test_player(position: Vec3) -> super::PlayerView {
         armor_cover: 0.0,
         invisible: false,
         spectator: false,
+        hidden: false,
+        on_climbable: false,
         gold_armor: false,
         hurt_by: None,
         last_hurt: None,
+        team: None,
         velocity: Vec3::ZERO,
         yaw: 0.0,
         sprinting: false,
@@ -1074,6 +1369,7 @@ mod scaffolding_sight_tests {
     /// ScaffoldingBlock.getCollisionShape: a viewer below the block sees
     /// through it, one above does not (issue 9607).
     #[test]
+    #[ignore = "daily"]
     fn scaffolding_blocks_sight_only_from_above() {
         let ran = super::with_built_test_world(
             &[],
@@ -1092,7 +1388,106 @@ mod scaffolding_sight_tests {
                 assert!(!w.line_of_sight_for(Some(66.0), above, below));
             },
         );
-        let _ = ran;
+        assert!(ran, "vanilla data is missing");
+    }
+
+    /// A section whose palette holds no collider (torches here, plus water
+    /// beside them) is stepped over whole by the sight clip: sight passes
+    /// it, a fluid-stopping clip still stops at the water, and a stone in
+    /// the row blocks both.
+    #[test]
+    #[ignore = "daily"]
+    fn sight_skips_sections_without_colliders() {
+        fn row(
+            world: &mut crate::world::World,
+            registry: &horizon_world::registry::BlockRegistry,
+            mid: &str,
+        ) {
+            world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+            );
+            let torch = registry.default_state("minecraft:torch").unwrap();
+            for x in 0..16 {
+                world.set(x, 65, 0, torch).unwrap();
+            }
+            world
+                .set(4, 65, 0, registry.default_state(mid).unwrap())
+                .unwrap();
+        }
+        let from = Vec3::new(0.5, 65.5, 0.5);
+        let to = Vec3::new(15.5, 65.5, 0.5);
+        let ran = super::with_built_test_world(
+            &[],
+            |w, r| row(w, r, "minecraft:water"),
+            |w, _| {
+                assert!(w.clear_between(from, to, false), "sight passes the row");
+                assert!(!w.clear_between(from, to, true), "water stops fluids");
+            },
+        );
+        assert!(ran, "vanilla data is missing");
+        let ran = super::with_built_test_world(
+            &[],
+            |w, r| row(w, r, "minecraft:stone"),
+            |w, _| {
+                assert!(!w.clear_between(from, to, false), "stone blocks sight");
+                assert!(!w.clear_between(from, to, true), "stone blocks fluids too");
+            },
+        );
+        assert!(ran, "vanilla data is missing");
+    }
+}
+
+#[cfg(test)]
+mod missing_data_report_tests {
+    #[test]
+    #[ignore = "daily"]
+    fn missing_mob_data_reports_one_counted_skip_per_test() {
+        const CHILD: &str = "HORIZON_MISSING_MOB_DATA_REPORT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let root = std::env::temp_dir().join(format!(
+                "horizon-missing-mob-data-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            for _ in 0..2 {
+                assert!(!super::with_resource_test_world(
+                    &root,
+                    &[],
+                    true,
+                    true,
+                    |_, _| panic!("missing data must not build the world"),
+                    |_, _| panic!("missing data must not run the case"),
+                ));
+            }
+            std::fs::remove_dir(root).unwrap();
+            return;
+        }
+        let test = concat!(
+            module_path!(),
+            "::missing_mob_data_reports_one_counted_skip_per_test"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--include-ignored", "--exact", test]) // Deliberately keep libtest's default capture.
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            stderr.matches("skipped: no vanilla data").count(),
+            1,
+            "{stderr}"
+        );
+        assert!(stderr.contains("skipped tests=1"), "{stderr}");
+        assert!(stderr.contains(test), "{stderr}");
     }
 }
 

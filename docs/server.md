@@ -16,7 +16,7 @@ The owner's guide is [hosting.md](hosting.md); every command, `server.toml` key 
 
 The dedicated server is the game itself, run headless:
 `horizon-client --resources <prepared> --dedicated [--nogui] [--port N] [--world NAME] [--universe DIR]
-[--initSettings]`, started in the server folder (`crates/horizon-client/src/game/dedicated.rs`).
+[--initSettings]`, started in the server folder (`crates/horizon-client/src/game/interface/dedicated/mod.rs`).
 
 - **Startup.** It follows vanilla's `Main.main` and `DedicatedServer.initServer`. It reads `server.properties`
   and writes it straight back with vanilla's defaults filled in (`horizon_client::server`, byte-exact with
@@ -26,13 +26,16 @@ The dedicated server is the game itself, run headless:
 - **Network.** Players join through the play-state hub that Open to LAN uses (`crates/horizon-client/src/lan`).
   Status ping, legacy ping, compression, login gate (bans, whitelist, IP bans), operator permission levels,
   the player limit with `bypassesPlayerLimit`, MOTD and `server-icon.png` all follow `server.properties`.
+  `sync-chunk-writes=false` is honoured: region batch commits skip `sync_data` and write through the
+  page cache. `enable-jmx-monitoring`, `use-native-transport` and `text-filtering-config` are parsed
+  for file compatibility and deliberately unhonoured; they name Java-only machinery.
 - **Main loop.** It ticks at 20 TPS on one thread, with chunk generation and lighting on the worker pool.
   Chunks stay loaded around every player (`lan_update_streaming`), or around the spawn while nobody is
   online. It supports `pause-when-empty-seconds`, `player-idle-timeout` and the autosave.
 - **Console (stdin).** `stop`, `save-all`, `save-on`/`save-off`, `list [uuids]`, `op`/`deop`,
   `whitelist on|off|list|reload|add|remove`, `ban`, `ban-ip`, `pardon`, `pardon-ip`, `banlist`, `kick` and
-  `say` behave as in `DedicatedServer`. `tempban <player> <duration> [reason]` is Horizon's own: a ban that
-  ends by itself ([hosting](hosting.md#temporary-bans)). Every other command goes to the game's own dispatcher as the
+  `say` behave as in `DedicatedServer`. Mutes and temporary bans come from a server mod
+  ([mutes and temporary bans](mutes.md)). Every other command goes to the game's own dispatcher as the
   server (permission level 4). The log follows vanilla's Log4j pattern, in `logs/latest.log` and on stdout.
 - **Player names.** `usercache.json` in the universe folder works as vanilla's `CachedUserNameToIdResolver`.
   Players are added when they join and kept for a month, and the file keeps the 1000 most recently used,
@@ -84,11 +87,17 @@ The supervisor/engine split stays even after the engine becomes headless, for th
 **The engine today** is `horizon-client --dedicated`. It needs one small, additive change: a status endpoint.
 With `--control-socket <dir>/.horizon/engine.json` (the existing control protocol: TCP on 127.0.0.1 plus a token, on
 every OS), the dedicated loop answers `server-status` with TPS, MSPT (average, P50/P95/P99 from the tick
-clock `/tick query` uses), players (name, UUID, address, ping, position), loaded chunks and uptime. It answers
-`console <line>` with the command's output.
+clock `/tick query` uses), the parallel tick (its setting, whether the next tick shares its work, and where Auto
+is), players (name, UUID, address, ping, position), loaded chunks and uptime. It answers
+`console <line>` with the command's output. `server-mods` reads the canonical `LoadedMods` package
+inventory on this same server thread and answers `{"mods":[{"id":"example","version":"1"}]}`.
+It includes native, wasm and content packages installed in that inventory, in inventory order; an empty
+inventory is `{"mods":[]}`. The supervisor's `GET /api/v1/mods` uses this query, never a build-record fallback.
+`memory` answers what `horizon-ctl memory` shows for a game with a window: the resident set, the allocator's
+committed bytes, and the server's parts (chunks, entities, players, chunk send caches, generation).
 
 **A proxy moving a player between two servers** uses more requests on this endpoint (`lan/arrivals.rs`,
-`game/dedicated/transfer.rs`). They are a built-in module, **off by default**, that the owner turns on in
+`game/interface/dedicated/transfer.rs`). They are a built-in module, **off by default**, that the owner turns on in
 `server.toml`:
 
 ```toml
@@ -431,7 +440,7 @@ controllers, no Play with Friends: the `friends` feature; nor Discord presence o
 only the official executable has), which links neither `libasound.so.2` nor `libudev.so.1`. `release.yml` builds it after the
 client archive (`xtask package-server`) and fails if `tools/check_imports.py --server` finds either library;
 CI lints the same build. `horizon-server` runs `horizon-engine` when it is beside it or on the PATH, else
-`horizon-client`. Build it yourself with `cargo build --release -p horizon-client --no-default-features`
+`horizon-client`. Build it yourself with `cargo build --release -p horizon-game --no-default-features`
 and copy `target/release/horizon-client` as `horizon-engine`. macOS and Windows have no such libraries to
 avoid, so they keep the one archive.
 
@@ -465,11 +474,10 @@ comes out of the headless-engine work.
 **One-command install** (`packaging/server/`):
 
 - Linux and macOS:
-  `curl -fsSL https://raw.githubusercontent.com/horizon-rust/horizon/main/packaging/server/install.sh | sh`
+  `curl -fsSL https://dl.playhorizon.dev/install/install.sh | sh`
   The script picks the release archive for the OS and architecture (on Linux x86_64 the server archive,
-  on macOS arm64 the game's), downloads it from GitHub Releases, and checks it against the release's signed
-  `SHA256SUMS` when OpenSSL 3 is installed, else against the SHA-256 GitHub publishes for each asset
-  (docs/security.md). It never asks for sudo. Options: `--version vX.Y.Z`, `--dir` (default
+  on macOS arm64 the game's) from Horizon's signed releases list on `dl.playhorizon.dev`, checks the list's
+  signature with OpenSSL 3, and checks the download against the SHA-256 the list pins (docs/security.md). It never asks for sudo. Options: `--version vX.Y.Z`, `--dir` (default
   `~/.local/share/horizon`), `--bin` (default `~/.local/bin`), and `--archive FILE` to install an archive
   already on the machine (a build of your own; no download and no checksum).
   A Linux release from before the server archive installs the full game, which links ALSA's and udev's
@@ -478,7 +486,7 @@ comes out of the headless-engine work.
   any that are missing, `init` warns, and `run` stops at once with what to install, rather than restarting
   a game that can't load.
 - Windows:
-  `irm https://raw.githubusercontent.com/horizon-rust/horizon/main/packaging/server/install.ps1 | iex`
+  `irm https://dl.playhorizon.dev/install/install.ps1 | iex`
   The script does the same into `%LOCALAPPDATA%\Horizon` (`-Version`, `-Dir`), with junctions instead of
   links (no admin rights), and adds `bin` to the user's PATH. It finds OpenSSL 3 on the PATH or in Git for
   Windows to check the signature.
@@ -493,10 +501,11 @@ ends on `debian:bookworm-slim` as user `horizon`, with the server build as `hori
 no ALSA or udev. It uses volume `/data` for the server folder, takes the owner's prepared game files as a read-only
 mount on `/opt/horizon/.local/horizon-client/26.3`, exposes port `25565/tcp`, and keeps the control API and
 the panel on 127.0.0.1 inside the container: `docker exec <name> horizon-server status|cmd|backup`.
-On the first start, `HORIZON_EULA=true` and `HORIZON_WORLD`, `HORIZON_SEED`, `HORIZON_PORT`,
+On the first start, `HORIZON_EULA=true` and `HORIZON_WORLD`, `HORIZON_SEED`, `HORIZON_LEVEL_TYPE`,
+`HORIZON_GENERATOR_SETTINGS`, `HORIZON_PORT`,
 `HORIZON_WHITELIST`, `HORIZON_PLAYERS` and `HORIZON_OP` answer `init`'s questions; without the EULA answer
 the container exits and says why. `docker stop` sends SIGTERM, which saves and stops cleanly (give it
-`--stop-timeout 180`). The image is published only with Ludovic's OK (it's hosted infrastructure).
+`--stop-timeout 180`). The image is published only with the council's OK (it's hosted infrastructure).
 
 **Services.**
 
@@ -523,12 +532,50 @@ the container exits and says why. `docker stop` sends SIGTERM, which saves and s
 
 Every question has a flag (`--eula`, `--world`, `--seed`, `--port`, `--whitelist`/`--no-whitelist`,
 `--player NAME`, `--op NAME`, `--yes`) and an environment variable for Docker (`HORIZON_EULA`, …; flags win).
+A new world's preset is a flag only, never a question: `--level-type minecraft:flat` and
+`--generator-settings JSON` (or `@FILE` for the JSON in a file), `HORIZON_LEVEL_TYPE` and
+`HORIZON_GENERATOR_SETTINGS` in the environment.
 
 ## 4. One config file: `server.toml`
 
 The owner edits only `server.toml`. The supervisor writes `server.properties` from it before every engine
 start, so the engine stays exactly vanilla. The file is short: typed sections for what owners change, and
 a `[properties]` table that passes any other vanilla key through unchanged.
+
+For Unix wasm compilation, add `"wasm.compile_timeout_secs" = "120"` under
+`[properties]` to allow 120 seconds per uncached module. The engine reads this
+runtime setting from the dedicated game directory's `server.properties`; edit the
+TOML when using the supervisor. Zero or non-numeric values publish a refusal naming
+the setting and value, excluding the affected package's code and content. Unix cache
+trust/write failures and compiler failures refuse compilation rather than drop the
+deadline; restore a private writable `.horizon-cache/wasm` and working executable.
+Removing the key restores the available-thread default; see the
+[wasm compilation settings](modding/src/how-to/wasm-mods.md#compilation-time-setting)
+for the exact formula and platform limitations.
+
+`permission-handler` (in `[properties]`, or `server.properties`) names the permission handler a mod
+provides for permission nodes. Empty, the default, keeps the operator-level answers, and the key is
+not written to `server.properties`. A name no mod provides is logged, every permission query is
+refused, and mod commands that ask a permission node are refused, not run at an operator level. A
+handler that fails refuses the query; it never grants.
+
+A mod can take over a vanilla command on a dedicated server (`ban`, `kick`, `list`...): its
+command of that name, and none of vanilla's aliases of it, is the one players, the console and RCON
+run. Two mods that take over the same command stop the server at start, naming both, until a
+`command-override.<command>` line in `[properties]` (or `server.properties`) names the mod that gets
+it. A line naming a mod that doesn't take the command over keeps vanilla's, and so does a mod that
+takes a command over without registering a usable command of that name; both are logged as errors.
+
+```toml
+[properties]
+"command-override.ban" = "punishments"   # punishments' /ban, not another mod's
+"command-override.kick" = "punishments"
+```
+
+Such mods keep vanilla's ban lists: they write `banned-players.json` and `banned-ips.json` through
+the server (`ban_player`, `ban_ip`, `unban_player`, `unban_ip`), so `/banlist`, the login check and
+other tools read the same entries. An address is kept in one canonical spelling, and an end time is
+rounded up to a whole second, as the files keep it.
 
 ```toml
 # Horizon server settings (docs/server.md). The server writes them into server.properties before
@@ -551,6 +598,9 @@ seed = ""                    # empty: a random seed on the first start
 game_mode = "survival"       # survival, creative, adventure or spectator
 difficulty = "easy"          # peaceful, easy, normal or hard
 hardcore = false
+level_type = "minecraft:normal" # a new world's preset: minecraft:flat, large_biomes, amplified, single_biome_surface
+generator_settings = "{}"    # a JSON object; minecraft:flat reads its layers and biome from it
+generate_structures = true   # villages, temples, strongholds and the like in a new world
 
 # Any other server.properties key, spelled as vanilla spells it, for example:
 # spawn-protection = 16
@@ -572,21 +622,26 @@ keep = 1                     # other releases kept by updates, besides the one i
 This is the file `init` writes today, and it also writes `[panel]` (`bind = "127.0.0.1:8130"` and
 `allow_public = false`, section 6), `[api]`, `[transfer]` (off; a proxy's hand-overs, section 2) and `[discord]`. `[entities]` (mob AI far from players, off) is written only when set ([hosting](hosting.md)). The defaults are vanilla 26.3's (a test checks
 each one). Unknown keys are errors, as are a typed key set again under `[properties]` and values vanilla would
-refuse. There is no `backups.before_update` setting: an update always backs up the world first (section 7).
+refuse. `level-type`, `generator-settings` and `generate-structures` were `[properties]` keys before they were
+typed: a file that sets one there and not under `[world]` still starts, the value read as the typed key's. There is no `backups.before_update` setting: an update always backs up the world first (section 7).
 
 - **`[entities]`: villagers that cannot move.** Not vanilla, so off. `villager_lobotomize = true` makes the
-  engine skip the brain of a villager that is *stuck*, and `villager_lobotomize_check_interval = 100` (ticks)
-  is how often each villager is rechecked (staggered by id). The game reads the section itself, and
-  `init` leaves it out until it is set. A villager is stuck when it rides something, or when the cells it can walk to
-  (a free block at its height, down a fall of up to 3, or one block up with room above; beds and slabs count as
-  cells it can step onto) number at most 6 and no door villagers open leads out. So a 1×1 cell, a 1×2 cell with a bed, or a
-  pocket with a workstation are stuck whatever covers the head; a room of 3×3, open ground, or a cell with a door
-  are not; a sleeping villager never is. A stuck villager skips its brain (sensors,
-  behaviours, schedule, gossip spreading, sleep, farming, breeding, panic, point-of-interest searches) and
-  keeps gravity, damage, despawning, trading with its XP and level-ups, and its trades. Its job site
-  stays: while it would work (ticks 2000 to 9000 of the day) it restocks as `WorkAtPoi` does, every 300 ticks with a
-  workstation still there, at most twice a day. When the cell opens, the next recheck gives it its brain
-  back. A villager that was never free does not claim a job site or a bed.
+  engine skip the brain of a villager that is *stuck* and no longer needs it, and
+  `villager_lobotomize_check_interval = 100` (ticks) is how often each villager's movement space is rechecked
+  (staggered by id). The game reads the section itself, and `init` leaves it out until it is set. A villager
+  is stuck when it rides something, or when the cells it can walk to (a free block at its height, down a fall
+  of up to 3, or one block up with room above; beds and slabs count as cells it can step onto) number at most
+  6 and no door villagers open leads out. So a 1×1 cell, a 1×2 cell with a bed, or a pocket with a
+  workstation are stuck whatever covers the head; a room of 3×3, open ground, or a cell with a door are not;
+  a sleeping villager never is. Only an employed, trade-locked (`xp > 0` or level above 1), job-site-holding,
+  non-breeding adult villager has its brain skipped — babies, unemployed or untraded (re-rollable) villagers,
+  villagers with a pending or missing job site, and villagers that can breed or are actively breeding keep
+  their brain even in a small cell or vehicle, so trading-hall job assignment/re-rolling and breeders keep
+  working. A lobotomized villager skips its brain (sensors, behaviours, schedule, gossip spreading, sleep,
+  farming, panic, point-of-interest searches) and keeps gravity, damage, despawning, trading with its XP and
+  level-ups, and its trades. Its job site stays: while it would work (ticks 2000 to 9000 of the day) it
+  restocks as `WorkAtPoi` does, every 300 ticks with a workstation still there, at most twice a day. When the
+  cell opens, the next recheck gives it its brain back.
 - **Entity collision cap (`[entities] max_collisions`).** Off (0) is vanilla. In a crowded pen every mob pushes
   every mob it overlaps each tick, so the work grows with the square of the crowd (about 8 ms a tick on a
   79-player server with crowded chicken farms). `max_collisions = N` (not in the file until you add it) makes a
@@ -596,6 +651,73 @@ refuse. There is no `backups.before_update` setting: an update always backs up t
   in the box before the cap applies, so cramming damage is vanilla's. It covers mobs pushing mobs: players,
   boats and minecarts push as in vanilla. It reaches the game as `HORIZON_MAX_ENTITY_COLLISIONS`, at the next
   start; with the setting at 0 a variable already in the server's environment still applies.
+- **Mob spawn caps (`[entities.spawn_limits]`).** Opt-in, vanilla when omitted. Overrides vanilla's per-category
+  natural mob spawn limits (`MobCategory.getMaxInstancesPerChunk`): `monster` (70), `creature` (10), `ambient`
+  (15), `axolotls` (5), `underground_water_creature` (5), `water_creature` (5), and `water_ambient` (20). Any
+  omitted key keeps its vanilla value; `0` disables *natural* spawning of that category (for example,
+  `ambient = 0` turns off bats — world-generation creatures, spawners, patrols, phantoms, raids, and
+  reinforcements still appear), and each key accepts `0` to `10000`. Horizon already implements vanilla 1.18+'s
+  per-player `LocalMobCapCalculator` alongside the global `limit * spawnable_chunks / 289` cap: every
+  non-persistent mob counts toward every non-spectator player within 128 blocks (8 chunks), including
+  overlapping players, and both the global and per-player caps read the configured `[entities.spawn_limits]`
+  automatically, so busy SMPs can scale down total entity counts without starving spread-out players. The game
+  reads the table from `server.toml` at startup as each level's starting limits; mods can still override a level
+  at runtime: `LevelRef::set_spawn_limit` updates one category while automatically preserving configured caps
+  for other categories, whereas `LevelRef::set_spawn_limits` replaces the whole struct (so mods doing a bulk
+  update should read `spawn_limits` first before modifying selected fields):
+
+  ```toml
+  [entities.spawn_limits]
+  monster = 35
+  ambient = 2
+  water_ambient = 5
+  ```
+
+- **Mob despawn distances (`[entities] despawn_range_hard`, `despawn_range_soft`).** Opt-in, vanilla when
+  omitted. Tunes vanilla's immediate hard despawn radius (128 blocks; 64 for `water_ambient`) and idle
+  random-despawn start radius (32 blocks, `MobCategory.getNoDespawnDistance`). Both must be greater than zero
+  when set, `despawn_range_hard` may be set up to vanilla's `128`, and `despawn_range_soft` may be set anywhere
+  in `1..hard` — tighter or looser than vanilla's 32 — as long as the effective soft distance (defaulting to
+  32) stays strictly less than the effective hard distance (defaulting to 128). Because vanilla never spawns mobs
+  within 24 blocks of a player, keep `despawn_range_hard` well above `24` (values `<= 24` prevent natural
+  spawning of mobs that despawn when far away). `water_ambient` keeps vanilla's 64-block hard cap whenever
+  `despawn_range_hard > 64` so shrinking `despawn_range_hard` (for example to `80`) never expands fish despawn
+  range; setting `despawn_range_hard` below `64` shrinks `water_ambient` too, and `water_ambient`'s effective
+  soft distance is clamped to its effective hard cap (`min(soft, min(64, hard))`). Both `Mob.checkDespawn` and
+  natural spawning's far-distance check read the configured radius, while every vanilla exemption (persistent
+  mobs, nametagged fish and axolotls, bosses, villagers, golems, leashed or riding mobs, bucketed aquatic mobs,
+  raiders in a raid, patrolling mobs within 128 blocks, and animals) behaves identically to vanilla:
+
+  ```toml
+  [entities]
+  despawn_range_hard = 80
+  despawn_range_soft = 28
+  ```
+- **Item-duplication toggles (`[exploits]`).** Opt-in, vanilla when omitted: every key defaults to `true` for 1:1
+  vanilla 26.3 parity, and `init` leaves the section out until you set one. Setting a key to `false` disables only
+  that item-duplication path while keeping TNT entity dupers (used by technical farms and quarries) working:
+  - `allow_rail_duplication = true` — when `false`, if a piston move breaks and drops a rail (`rail`, `powered_rail`,
+    `detector_rail`, `activator_rail`) mid-push, Horizon cancels the duplicate moving-piston copy so total rail count
+    stays conserved.
+  - `allow_carpet_duplication = true` — when `false`, if a piston move breaks and drops a carpet (wool, moss, or
+    pale moss carpet) mid-push, Horizon cancels the duplicate moving-piston copy so total carpet count stays
+    conserved.
+  - `allow_gravity_block_duplication = true` — when `false`, a falling block (sand, gravel, concrete powder, anvil,
+    dragon egg) that teleports through an End portal does not also run the source dimension's final placement/drop
+    branch (`FallingBlockEntity.forceTickAfterTeleportToDuplicate`), so it transfers once without duplicating across
+    dimensions.
+
+  (The legacy 1.21 tripwire string duper, MC-59471, was already patched by Mojang in 1.21.2 and does not exist in
+  26.3 or Horizon.)
+
+  SMP preset that disables item dupers while keeping TNT entity dupers enabled:
+
+  ```toml
+  [exploits]
+  allow_rail_duplication = false
+  allow_carpet_duplication = false
+  allow_gravity_block_duplication = false
+  ```
 - **Import.** `horizon-server init` in a folder with a `server.properties`, or `horizon-server import
   server.properties`, reads it with vanilla's own parser (`ServerProperties`). Keys with typed fields go into
   their sections; any other key that differs from vanilla's default goes into `[properties]`. Keys left at
@@ -679,15 +801,16 @@ runtime or new dependency. Server-sent events can replace the polling later if a
 
 - **Bind.** The panel listens on `127.0.0.1:8130` by default. `panel.bind` can name a tailnet address
   (100.64.0.0/10 or Tailscale's fd7a:115c:a1e0::/48) or another loopback address. Any other address, such as
-  0.0.0.0 or a public IP, is refused unless `panel.allow_public = true` is set, and even then the panel logs
-  a warning at every start.
+  0.0.0.0, a LAN address or a public IP, is refused with no override: the panel is plain HTTP, so a public
+  bind would expose sign-in in cleartext. `panel.allow_public` is kept only so older files still parse.
 - **Who may act.** The API token in `.horizon/api.json` (file mode 0600) is what the CLI and MCP use. Browsers
-  get a one-time login link from `horizon-server panel`: a code good for 10 minutes, swapped for an
-  `HttpOnly; SameSite=Strict` session cookie. Anyone who can read the server folder can manage the server,
-  and no one else can. Sessions end when the supervisor stops.
+  get a one-time login link from `horizon-server panel`: a code good for 10 minutes, swapped for a session
+  that the page keeps for its tab and sends in the `X-Horizon-Session` header (no cookie: a new tab needs a
+  new link). Anyone who can read the server folder can manage the server, and no one else can. A session
+  ends on sign-out, after 12 hours unused (an open page polls every second, so this ends closed tabs and
+  machines left asleep), 7 days after sign-in however much it is used, or when the supervisor stops.
 - **Protection.** The `Host` header must name the panel itself: its address, `localhost` on loopback, or a
-  tailnet name (a MagicDNS short name or `*.ts.net`); bound to every interface (`0.0.0.0` or `::`), any IP
-  address with the panel's port. That stops DNS rebinding. Changes (POST, PATCH, DELETE) need
+  tailnet name (a MagicDNS short name or `*.ts.net`). That stops DNS rebinding. Changes (POST, PATCH, DELETE) need
   the `X-Horizon: 1` header, which stops CSRF. After 10 failed logins in a minute, logins are refused for a
   while. The page is served with a strict Content-Security-Policy (nothing from elsewhere) and can't be
   framed.
@@ -722,20 +845,21 @@ runtime or new dependency. Server-sent events can replace the polling later if a
 - **Updates** (`crates/horizon-server/src/update.rs`), for a `horizon-server` installed by `install.sh` or
   `install.ps1`. Releases ship often (release-flow.md), so updates stay opt-in: a running server looks for a
   newer release a minute after it starts and then every 6 hours, and only says so, in its log, in `status`
-  and in the panel (`HORIZON_NO_UPDATE_CHECK=1` turns the check off). `update --check` asks GitHub once.
+  and in the panel (`HORIZON_NO_UPDATE_CHECK=1` turns the check off). `update --check` refreshes Horizon's signed lists once (docs/security.md, "Signed lists").
   `update`:
-  1. downloads the current Nightly's archive for this computer (the only build Horizon ships since 2026-10-28;
-     GitHub's latest release while there is none; on Linux the server build; `--version` picks another: a
-     `vX.Y.Z` release, or a `nightly-<date>` of the last 7 days) and checks it against its SHA256SUMS, whose Ed25519
-     signature must check with a key built into `horizon-server` (docs/release-flow.md, "Signed checksums"),
-     signed for the Nightly channel: an unsigned or tampered build is refused. A Nightly installs as
-     `nightly-<date>-<commit>`, newer than every `vX.Y.Z`; another build of the same day is an update too;
+  1. downloads the newest build Horizon's signed releases list offers for this computer (on Linux the server
+     build) from the hosts the list names, and checks it against the SHA-256 the list pins. `--version` picks
+     another: a listed tag, or one the list doesn't offer, whose `SHA256SUMS` must then be signed for exactly that
+     tag by the current release keys. A Nightly installs as `nightly-<date>-<commit>`, newer than every `vX.Y.Z`;
+     another build of the same day is an update too. The list and the roles it is checked under are kept in
+     `<dir>/.horizon/dist/`;
   2. unpacks it into `<dir>/releases/<tag>`, beside the others, with its game files linked to
      `<dir>/game-files` as the installers do;
   3. stops the game, backs up the world (`backups/<time>-before-<tag>.zip`), records the release in use in
      `<dir>/previous` and points `<dir>/current` at the new one;
   4. checks that the new game loads on this system (`--help`), then starts it;
-  5. waits until it has logged `Done` and answered a status request, for 300 s (`--timeout`).
+  5. waits for `Done` and a non-error status reply, for 300 s (`--timeout`). A legacy game without a control
+     endpoint (including No AI) is considered ready at `Done`.
 
   If the new game doesn't load, stops, or isn't up in time, the supervisor goes back by itself: `current`
   points at the release before, `previous` is left as it was, the world is put back from the backup (the
@@ -775,25 +899,37 @@ runtime or new dependency. Server-sent events can replace the polling later if a
 - **Auth.** Every call needs `Authorization: Bearer <token from .horizon/api.json>` (file mode 0600), and the
   `Host` header must name the address it listens on (as the panel's). `[api] bind` and `[api] token` fix the
   address and the token for a program that runs elsewhere (a moderation bot); `bind` takes loopback or a
-  tailnet address unless `allow_public = true`, which drops the Host check and warns at every start.
+  tailnet address only — the API is plain HTTP, so no setting (`api.allow_public` is legacy and ignored)
+  opens it to a LAN or the internet, where the bearer token would travel in cleartext. The `Host` check
+  always applies.
 - **MCP** (built, `mcp.rs`). `horizon-server mcp` is an MCP server on stdio, for Claude Code or any MCP client
   run as the same OS user. It reads the token itself, and its tools map one to one onto the API: `status`,
   `players`, `run_command`, `logs`, `events`, `kick`, `ban`, `pardon`, `ban_ip`, `pardon_ip`, `op`, `deop`,
-  `whitelist`, `list_backups`, `backup`, `delete_backup` and `restore` (both need `confirm: true`), `get_config`,
-  `set_config`, `start`, `restart` and `stop` (needs `confirm: true`). Tools that send someone away or can't be
-  undone carry MCP's `destructiveHint`. It's the same idea as the game's `horizon-ctl`
-  (docs/agent-control.md): an AI can run and diagnose a server, and every action it takes shows in the log.
+  `whitelist`, `list_backups`, `backup`, `delete_backup` and `restore`, `get_config`,
+  `set_config`, `start`, `restart` and `stop`. Every tool that sends someone away, can't be undone,
+  runs as the console or grants op (`run_command`, `kick`, `ban`, `ban_ip`, `op`, `deop`,
+  `delete_backup`, `restore`, `restart`, `stop`) needs `confirm: true` and carries MCP's
+  `destructiveHint`. While No AI is on in the server folder's `horizon-extras.txt` (`noAi:true`),
+  `mcp` refuses to start and a running session refuses each call (docs/agent-control.md). It's the
+  same idea as the game's `horizon-ctl` (docs/agent-control.md): an AI can run and diagnose a
+  server, and every action it takes shows in the log.
 - **RCON.** `enable-rcon`, `rcon.port` and `rcon.password` turn on vanilla's remote console, for the hosting panels,
   Discord bridges and scripts written for it. The supervisor serves it (`rcon.rs`, std only like `http.rs`), so it
   answers while the game restarts (a command then says the game isn't running), and it reads its settings as
-  `RconThread.create` does: no password or a port outside 1 to 65535 leaves it off with vanilla's warning. The
+  `RconThread.create` does: no password or a port outside 1 to 65535 leaves it off with vanilla's warning, and
+  a password shorter than 16 characters leaves it off with a warning naming the length and where to set a
+  longer one (`rcon.password` in `server.properties`, or `"rcon.password"` in `server.toml`) — an existing
+  short password loses only RCON, not the server start, until it is lengthened and the `horizon-server`
+  supervisor process restarted (a game restart via the CLI, API or panel does not recreate the listener;
+  `rcon::start` runs once, before the game loop). The
   packets are `RconClient`'s: login (3), command (2), the output in packets of 4096 UTF-16 units, `-1` for a refused
   login, `Unknown request <hex>` for another type, `Error executing: <command> (<reason>)` for a command that failed.
   A command goes to the game as an `rcon <line>` request on the control endpoint (`horizon-server cmd` sends
   `console <line>`, the same console under the `Server` source), so the
   output is what the console prints, its messages joined as `RconConsoleSource` joins them. Differences, each one
   named in `rcon.rs`: the packets are read from the stream, the password is compared in constant time, a
-  connection that hasn't logged in within 30 seconds is closed and at most 16 are open. A command runs as
+  password under 16 characters is refused (as for `[api] token`), a connection that hasn't logged in within
+  30 seconds is closed and at most 16 are open. A command runs as
   `RconConsoleSource` runs it: at level 4 from a source named `Rcon`, whose `say` reads `[Rcon] message` and whose
   feedback reaches the operators in game as `[Rcon: message]` while `broadcast-rcon-to-ops` is on (the default), and
   `send_command_feedback` is on; the reply to the client always carries the feedback, whatever those say.
@@ -819,10 +955,11 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   - built: the WebSocket and its authentication, TLS, `rpc.discover`, `players`, `players/kick`,
     `server/{status,save,stop,system_message}`, and the four lists (`allowlist/*`, `bans/*`, `ip_bans/*`,
     `operators/*`), whose changes the game applies itself (its control endpoint's `management` request, in
-    `game/dedicated/management.rs`), so the source, expiry, log lines and kicks are vanilla's;
+    `game/interface/dedicated/management.rs`), so the source, expiry, log lines and kicks are vanilla's;
   - notifications: the supervisor pushes them to every connected client as vanilla's `JsonRpcNotificationService`
     does (a JSON-RPC request without an `id`, its one parameter in an array), through a queue and a thread so a slow
-    client never holds the game's output. Built: `server/started` (the game's `Done`) and `server/stopping`
+    client never holds the game's output. Built: `server/started` (once the game answers after its
+    post-`Done` initial save, as vanilla sends it after `saveEverything`) and `server/stopping`
     (when the supervisor or the game's own `stop` begins the shutdown, once per run; with `[transfer]` on and
     players placed, at the start of the wait, `Stopping in N s`, so a proxy has that long to move them),
     `server/saving` and `server/saved` (around every world save of the running game: `save-all`, the autosave, the
@@ -841,8 +978,10 @@ runtime or new dependency. Server-sent events can replace the polling later if a
     seconds and lost otherwise, as the monitor clears its flag whatever it did; and `server/status`, the
     heartbeat: every `status-heartbeat-interval` seconds (none at 0, the first after as many) the status
     `server/status` answers, up or not, to whoever is connected;
-  - planned: the rest of `serversettings/*` and the world-upgrade notifications (after `WorldUpgrader`'s server
-    side).
+  - world-upgrade notifications, while a dedicated server upgrades an older world as it opens it:
+    `world/upgrade_started`, `world/upgrade_progress` (`progress` from 0 to 1, at most once a second),
+    `world/upgrade_finished` and `world/upgrade_failed` (a `reason` that names no server path). The
+    supervisor polls the starting server's events, so they arrive before the server is up.
 
 ## 9. Benchmark plan (bots against vanilla and Paper)
 
@@ -867,11 +1006,15 @@ reproducible by anyone, and show the same gameplay on both sides.
   offline login and configuration, accepts teleports, answers keep-alives and pings, acknowledges chunk
   batches as vanilla's client does, and sends movement at 20 Hz. The bots play in creative and fly 24 blocks
   above their spawn point: they never touch terrain, so they need no copy of the world, and no server can
-  refuse a move for walking into a block. Each behaviour is deterministic per bot from a seed:
+  refuse a move for walking into a block. (`build` bots change blocks, but only ones they place in the air.) Each behaviour is deterministic per bot from a seed:
   - `idle`: hovers above spawn;
   - `walk`: flies to random points within 48 blocks of spawn at sprint speed (5.6 blocks/s);
   - `explore`: flies straight outwards at creative flying speed (22 blocks/s), which forces chunk generation;
   - `mixed`: 60 % walk, 20 % explore, 20 % idle.
+  - `build`: a block log's and chat moderation's load. Each bot flies to its own spot over the spawn and there places
+    and breaks 2 blocks a second, moves a stack into or out of a chest every 20 s, chats every 10 s and sends `/msg`
+    to another bot every 30 s (`--build-rate`, `--chest-every`, `--chat-every`, `--msg-every`). The report counts the
+    block changes the server told the bots of (`block_changes`), and `server_bench.py` prints them a second.
   - `fight`: survival bots (`gamemode=survival`, `force-gamemode=true`, `allow-flight=true`) that track the entities the server
     sends, walk to the nearest living one and attack it every 5 ticks, vanilla's bare-hand cooldown; with `--pvp true` (the
     default) they attack each other too, which needs `pvp=true` on the server. The report counts `attacks`.
@@ -899,5 +1042,133 @@ reproducible by anyone, and show the same gameplay on both sides.
   machine, commit, Java version, settings and every run) and prints a comparison table. Results are
   published like the client benchmark, with the machine, the versions and the exact commands. TPS is derived
   from `/tick query`'s average (20 while it fits in 50 ms), since the command reports times, not the rate.
-- **Results.** The latest comparison (Horizon, Pumpkin and vanilla under the same bots) is
-  [performance/server-vs-pumpkin.md](performance/server-vs-pumpkin.md); `tools/server_bench.py` reruns it.
+- **A copy of a real world.** `tools/server_bench.py --world DIR --clone-players --regions alternate --repeat 2`
+  gives every run a fresh copy of the world folder `DIR` (never written), gives the bots the saved data of the
+  world's most recently active players (`tools/world_players.py`: player data is private, so the tool refuses a
+  folder inside the repository), starts the warm-up once every bot holds its chunks, and reports that load time,
+  the ticks that split or merged regions and any landings. Regions off and on alternate, in the opposite
+  order every second round. `--behaviour roam` walks the bots on foot in survival; a dead bot respawns
+  (`--no-respawn` of `horizon-bots` keeps one dead). `tools/regions_world_check.py` is the scripted real-world check
+  (teleports typed by players, a long run, a save and a restart).
+- **Published results.** The comparison against vanilla, Paper, Fabric + Lithium and Pumpkin is
+  [performance/server-benchmarks.md](performance/server-benchmarks.md). `tools/server_bench.py` reruns it.
+- **First run (PR 5,** on a busy shared Mac mini, so the numbers are noisy). With 1 bot Horizon ticks in
+  3.5 ms against vanilla's 11.2 ms and uses 1.6 GB against 3.6 GB. At 10 and 25 `mixed` bots Horizon falls
+  to about 10 TPS where vanilla keeps 20, and at 50 both land at about 15 TPS. The work isn't equal yet:
+  - Vanilla pulls fast players back when it lags (`moved too quickly`), which Horizon never does, so
+    vanilla's `explore` bots generated less terrain.
+  - Vanilla's chunk sending yields under load.
+  - Horizon sent each nearby `walk` bot 1.5–4 times as many chunks.
+
+  Horizon sent 2–4 times the chunks per second in every multi-bot run.
+- **Equal-work run (2026-10-17,** `benchmarks/server-equal-work-2026-10-17/`, on the ThinkPad with the bots
+  on the Mac mini). Horizon now checks moves and paces chunks as vanilla does (arismoko/horizon#586), the bots wait for the
+  chunk they stand in, an `--explore-speed` pass keeps both servers at the same rate, and vanilla runs with
+  `gamerule locator_bar false` (Horizon had no locator bar when this ran; since arismoko/horizon#692, merged the same day,
+  it sends one to vanilla clients). Results:
+  - Memory: Horizon's RSS is 1.9 to 2.6 times smaller in every run (vanilla's heap is fixed at 4 GB).
+  - Walking near spawn: Horizon's tick is shorter with 1 and 10 bots (5.5 against 18.3 ms, 11.5 against
+    16.8), and longer with 25 and 50 (20.7 against 16.0, 31.4 against 20.5). Both keep 20 TPS up to 50.
+  - Exploring at the same rate: Horizon's tick is about half of vanilla's (13.5 against 29.2 ms at 10 bots,
+    20.2 against 37.0 at 25).
+  - At 100 bots: vanilla's watchdog stops it in every pass; Horizon runs at 9 to 11 TPS.
+
+  Two server costs were found and fixed on the way: every chunk section was encoded once per player (arismoko/horizon#623),
+  and every packet woke its connection's writer thread (arismoko/horizon#649). Together they took the 50-bot walking tick
+  from 281 ms to 31 ms. At 25 walking bots most of what remains is the engine's streaming and block entity
+  ticks, both of which grow with players (the README has the profile).
+- **Mixed bots, as installed (2026-10-18,** `benchmarks/server-mixed-2026-10-18/`, the first published
+  run for the working version). It used the v2026.10.18.15 release as `install.sh` installs it, against
+  vanilla 26.3, with 1, 10, 25 and 50 `mixed` bots and vanilla's default game rules on both (Horizon has
+  the locator bar now). The servers ran on the ThinkPad and the bots on the Mac mini. Results:
+  - Both kept 20 TPS in every run.
+  - Horizon's RSS was 3.7 to 5.2 times smaller (1.0 GB against 4.0 GB at 50).
+  - Horizon's average tick was shorter with 1, 10 and 25 bots (2.4 against 17.9 ms, 12.4 against 34.5,
+    24.0 against 31.6) and longer with 50 (35.2 against 29.7). Its P99 was lower at every count.
+  - Horizon also did more work: it kept up with the exploring bots, so it generated 1.9 to 2.9 times
+    the new terrain a second.
+- **Mixed bots, equal work (2026-10-18,** `benchmarks/server-equal-mixed-2026-10-18/`). This is the same
+  run with the load made equal. The explore bots fly at 0.8 blocks a second, so every bot follows the same
+  path on both servers and none waits for terrain. A 300-second warm-up lets both finish the bots' first
+  views before the measurement. `server_bench.py` now prints a work table that compares each count's chunks
+  a second across servers and flags a run that isn't equal. Horizon ran as `horizon-engine`, the server
+  build, installed from its archive. Results, on the ThinkPad again (the desktop didn't wake):
+  - The work was equal at 1 and 10 bots. At 25 the chunks sent a second were equal (158.6 against 157.6),
+    and vanilla still sent 2.5 more first-time chunks a second while it caught up.
+  - Tick: 1.8 against 11.3 ms at 1 bot, 4.7 against 34.3 at 10, 11.7 against 50.5 at 25 (vanilla 19.8 TPS).
+    At 50 Horizon ran at 23.8 ms. Vanilla's watchdog stopped its server 30 s after the last bot joined (a
+    60-second tick). This is one pass, to repeat on a bigger machine.
+  - Horizon's RSS was 4.1 to 4.9 times smaller (1.03 GB at 50).
+  - Served in full, vanilla's walking bots got 5400 to 6100 chunks each, against 640 to 1100 in the first
+    run. That is why vanilla held 50 bots there and not here.
+- **Four servers, equal work (2026-10-19,** `benchmarks/server-four-way-2026-10-19/`). The same load
+  against vanilla, Paper (build 205, its defaults except the connection throttle, which refused bots that
+  share an address) and vanilla on Fabric with Lithium. Horizon was release v2026.10.19, which spawns mobs
+  and ticks blocks around every player as vanilla does (arismoko/horizon#950, arismoko/horizon#931), so it now does vanilla's work away
+  from spawn too. Results, on the ThinkPad (the desktop didn't wake):
+  - The work was equal on all four at every count (chunks a second within 4 %).
+  - Horizon's RSS was 3.8 to 4.8 times smaller (0.72 to 1.11 GB). It started in 8.2 to 8.5 s, against
+    14.7 to 22.4 s for the Java servers. From 10 bots up it used the least CPU.
+  - Average tick: Paper was ahead of Horizon at every count (10.3 against 13.7 ms at 1 bot, 28.3 against
+    30.9 at 25, 46.9 against 47.8 at 50). Fabric + Lithium was ahead at 1 and 10 bots (12.5 and 20.2
+    against 13.7 and 22.9), behind at 25, and fell to 17.2 TPS at 50. Vanilla was slowest, and its
+    watchdog stopped it at 50.
+  - Horizon's P99 was the lowest from 10 bots up (73 ms at 50, against Paper's 110 and Fabric's 174), and
+    its worst single P99 the lowest at every count.
+- **Ownership.** perf-server-1 owns making the tick faster. This work only measures it, files what it finds,
+  and fixes startup, RAM and packaging.
+
+## 10. Working version for 2026-10-23
+
+Goal: `horizon-server` installs with one command, starts from a clean config, serves Horizon and vanilla 26.3
+clients, backs up and restores, has a CLI and a basic web panel, and has a first published benchmark against
+vanilla.
+
+**In:**
+
+1. `horizon-server` crate and binary, `horizon-server-files` (the vanilla files, moved out of the client
+   unchanged), `server.toml` with import, the CLI (`init`, `run`, `start`, `stop`, `status`, `cmd`, `op`,
+   `whitelist`, `backup`, `backups`, `restore`, `logs`), crash restart, and the engine status endpoint.
+2. `install.sh` and `install.ps1`, the Dockerfile, systemd and launchd units, `service install`, and the server
+   archive in the release.
+3. The web panel MVP: status, live TPS/MSPT/RAM/CPU, players, console, backups and login links.
+4. `horizon-bots` and `tools/server_bench.py`, with a first run against vanilla (1/10/25/50 bots, `mixed`)
+   published in `benchmarks/`: done, `benchmarks/server-mixed-2026-10-18/`, and with equal work
+   `benchmarks/server-equal-mixed-2026-10-18/` (section 9).
+5. Small engine fixes found on the way: logging refused logins (vanilla's lines).
+
+**Where it stands (2026-10-16):** items 1 to 4 are built and in review (section 11). What's left for the 23rd:
+run the Dockerfile and `install.ps1` once on a machine that has Docker and on Windows; publish a release
+that holds `horizon-server`, so the installers have something to install; a clean benchmark run on a quiet
+machine, then published in `benchmarks/`; and item 5.
+
+**Out (next):**
+
+- the Nether and End for remote players;
+- the headless engine and its RAM win;
+- a server-only prepare without a JDK;
+- a Windows service, hot reload, modpacks in the panel;
+
+Online mode works, so a public server can check accounts. An offline server should still run only on a
+LAN, a tailnet, or behind a whitelist.
+
+## 11. Pull requests
+
+In order, each one small and shippable alone:
+
+1. **This design** (docs only).
+2. **`horizon-server`**, stacked in three parts:
+   - a. The crate, the vanilla files moved out of the client unchanged (`horizon-server-files`),
+     `server.toml` with import, `init`, `run` (crash restart, clean stop on Ctrl-C and SIGTERM), and `op`
+     and `whitelist` for a stopped server: arismoko/horizon#551.
+   - b. The control API on 127.0.0.1 with its token, `start`, `stop`, `restart`, `status`, `cmd` and
+     `logs`, plus the engine status endpoint. That endpoint is about 30 additive lines in
+     `game/interface/dedicated/mod.rs` plus a new `game/interface/dedicated/status.rs`. perf-ticks-2's branches touch
+     `dedicated.rs` elsewhere (`listen: true`), so the edits don't overlap. It also makes the dedicated loop
+     record its tick times, so `/tick query` reports them: arismoko/horizon#552.
+   - c. Backups, restore and automatic backups: arismoko/horizon#553.
+3. **Install scripts, Docker and services** (`service install`), and `horizon-server` in the releases: arismoko/horizon#554.
+4. **Web panel MVP:** arismoko/horizon#555.
+5. **Bots and the first benchmark against vanilla:** arismoko/horizon#556.
+
+Each PR is stacked on the one before. Merging them in order keeps every step shippable alone.
