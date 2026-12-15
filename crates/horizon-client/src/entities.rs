@@ -625,11 +625,7 @@ impl ItemEntity {
         let position = self.position;
         let (min, max) = (
             Vec3::new(position.x - h, position.y, position.z - h),
-            Vec3::new(
-                position.x + h,
-                position.y + Self::WIDTH,
-                position.z + h,
-            ),
+            Vec3::new(position.x + h, position.y + Self::WIDTH, position.z + h),
         );
         // The corners are ordered by construction, so for a non-NaN position
         // `Aabb::new`'s Java min/max return them unchanged. A NaN position
