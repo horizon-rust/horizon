@@ -48,6 +48,14 @@ impl From<SampleError> for BiomeError {
     }
 }
 
+/// One quantized preset row, decoded straight from the input text.
+#[derive(serde::Deserialize)]
+struct QuantizedEntry {
+    coordinates: [[i64; 2]; 6],
+    offset: i64,
+    biome: String,
+}
+
 #[derive(Debug)]
 pub struct MultiNoiseBiomeSource {
     parameters: ClimateIndex<String>,
@@ -66,45 +74,26 @@ impl MultiNoiseBiomeSource {
     /// codec: [{"coordinates":[[min,max]; six],"offset":long,"biome":id}].
     /// Built-in numeric tables stay private and are authenticated by the runner.
     pub fn from_quantized_json(json: &str) -> Result<Self, BiomeError> {
-        let input: serde_json::Value = serde_json::from_str(json).map_err(DecodeError::from)?;
-        let mut entries = Vec::new();
-        for entry in input
-            .as_array()
-            .ok_or(DecodeError::Field("biome parameter list"))?
-        {
-            let raw = entry["coordinates"]
-                .as_array()
-                .filter(|v| v.len() == 6)
-                .ok_or(DecodeError::Field("climate coordinates"))?;
-            let mut coordinates = [Parameter::new(0, 0); 6];
-            for (coordinate, raw) in coordinates.iter_mut().zip(raw) {
-                let raw = raw
-                    .as_array()
-                    .filter(|v| v.len() == 2)
-                    .ok_or(DecodeError::Field("climate interval"))?;
-                *coordinate = Parameter::new(
-                    raw[0]
-                        .as_i64()
-                        .ok_or(DecodeError::Field("climate minimum"))?,
-                    raw[1]
-                        .as_i64()
-                        .ok_or(DecodeError::Field("climate maximum"))?,
-                );
-            }
-            let offset = entry["offset"]
-                .as_i64()
-                .ok_or(DecodeError::Field("climate offset"))?;
-            let biome = entry["biome"]
-                .as_str()
-                .ok_or(DecodeError::Field("biome identifier"))?;
-            entries.push((
-                ParameterPoint {
-                    coordinates,
-                    offset,
-                },
-                biome.to_owned(),
-            ));
-        }
+        // Stream the rows into typed entries instead of materialising a
+        // serde_json::Value DOM (one map and eight arrays per row) only to
+        // read the same fields back out. Unknown fields are still ignored
+        // and every malformed shape still fails to decode.
+        let raw: Vec<QuantizedEntry> = serde_json::from_str(json).map_err(DecodeError::from)?;
+        let entries = raw
+            .into_iter()
+            .map(|entry| {
+                (
+                    ParameterPoint {
+                        coordinates: std::array::from_fn(|i| {
+                            let [min, max] = entry.coordinates[i];
+                            Parameter::new(min, max)
+                        }),
+                        offset: entry.offset,
+                    },
+                    entry.biome,
+                )
+            })
+            .collect();
         Self::new(entries)
     }
     pub fn parameters(&self) -> &ClimateIndex<String> {
