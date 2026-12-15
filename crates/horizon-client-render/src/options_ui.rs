@@ -186,11 +186,10 @@ impl Opt {
             // Stored, but signed chat is not enforced yet.
             Opt::OnlySecureChat
                 // Saved, but no Horizon system reads them yet: no Realms, no
-                // friends list, no directional audio.
+                // friends list.
                 | Opt::RealmsNotifications
                 | Opt::InGameNotification
                 | Opt::SharePresence
-                | Opt::DirectionalAudio
                 // Saved, but nothing in rendering reads it yet.
                 | Opt::ChunkBuilder
         )
@@ -500,7 +499,7 @@ impl Opt {
             ][s.file.int("sharePresence").clamp(0, 2) as usize],
             // Options.directionalAudio: a tooltip per value.
             Opt::DirectionalAudio => {
-                if s.file.bool("directionalAudio") {
+                if s.directional_audio() {
                     "options.directionalAudio.on"
                 } else {
                     "options.directionalAudio.off"
@@ -1972,6 +1971,7 @@ pub struct OptionsUi {
     pub split_guest: bool,
     /// Splitscreen: the first player's sound device, the one a guest's row shows.
     split_output: String,
+    split_directional: bool,
     /// The list's rows as last laid out: each row's top and bottom (GUI
     /// pixels), for the narration's row under the mouse.
     row_bands: Vec<[f32; 2]>,
@@ -2059,6 +2059,7 @@ impl Default for OptionsUi {
             framebuffer: [1280, 720],
             split_guest: false,
             split_output: String::new(),
+            split_directional: false,
             row_bands: Vec::new(),
             wide_extras: Vec::new(),
             rev: 0,
@@ -5292,7 +5293,6 @@ mod tests {
             Opt::RealmsNotifications,
             Opt::InGameNotification,
             Opt::SharePresence,
-            Opt::DirectionalAudio,
             Opt::ChunkBuilder,
         ] {
             assert!(!opt.available(), "{opt:?} still has no reader");
@@ -8821,6 +8821,17 @@ mod tests {
     }
 
     #[test]
+    fn directional_audio_cycles_and_persists() {
+        let mut s = Settings::parse("");
+        assert!(!s.directional_audio());
+        Opt::DirectionalAudio.cycle(&mut s, false, [854, 480]);
+        let mut reloaded = Settings::parse(&s.serialize());
+        assert!(reloaded.directional_audio());
+        Opt::DirectionalAudio.cycle(&mut reloaded, true, [854, 480]);
+        assert!(!Settings::parse(&reloaded.serialize()).directional_audio());
+    }
+
+    #[test]
     fn sound_device_button_in_sound_page_and_cycles() {
         let mut s = Settings::default();
         let mut ui = OptionsUi::default();
@@ -8833,7 +8844,7 @@ mod tests {
         // The output is P1's: another splitscreen player's row is greyed.
         for guest in [false, true] {
             ui.split_guest = guest;
-            ui.set_split_output("P1's Speakers");
+            ui.set_split_output("P1's Speakers", true);
             s.sound_device = "Own Headphones".into();
             let (widgets, ..) = ui.layout(&s, 480.0, 480.0);
             let row = widgets.iter().find_map(|widget| match &widget.kind {
@@ -8846,6 +8857,15 @@ mod tests {
                 _ => None,
             });
             assert_eq!(row, Some((!guest, guest)));
+            let directional = widgets.iter().find_map(|widget| match &widget.kind {
+                WKind::Button {
+                    act: Act::Cycle(Opt::DirectionalAudio),
+                    active,
+                    ..
+                } => Some(*active),
+                _ => None,
+            });
+            assert_eq!(directional, Some(!guest));
         }
         s.sound_device.clear();
         assert_eq!(s.sound_device, "");

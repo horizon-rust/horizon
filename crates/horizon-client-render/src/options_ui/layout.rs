@@ -32,10 +32,11 @@ impl OptionsUi {
     pub fn layout_changed(&mut self) {
         self.relayout();
     }
-    /// Splitscreen: the first player's sound device, from the game's every frame.
-    pub fn set_split_output(&mut self, device: &str) {
-        if self.split_output != device {
+    /// Splitscreen: the first player's sound output, from the game's every frame.
+    pub fn set_split_output(&mut self, device: &str, directional: bool) {
+        if self.split_output != device || self.split_directional != directional {
             device.clone_into(&mut self.split_output);
+            self.split_directional = directional;
             self.relayout();
         }
     }
@@ -659,7 +660,17 @@ impl OptionsUi {
                         Row::Pair(a, b) => {
                             out.push(option_widget(s, a, cx - 155.0, y + 2.0, 150.0));
                             if let Some(b) = b {
-                                out.push(option_widget(s, b, cx + 5.0, y + 2.0, 150.0));
+                                let at = (cx + 5.0, y + 2.0);
+                                out.push(if self.split_guest && b == Opt::DirectionalAudio {
+                                    let mut shown = s.clone();
+                                    shown.file.set(
+                                        "directionalAudio",
+                                        crate::options_file::V::Bool(self.split_directional),
+                                    );
+                                    inactive(option_widget(&shown, b, at.0, at.1, 150.0))
+                                } else {
+                                    option_widget(s, b, at.0, at.1, 150.0)
+                                });
                             }
                             y += 25.0;
                         }
