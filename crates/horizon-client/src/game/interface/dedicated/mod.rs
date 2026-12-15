@@ -5422,7 +5422,8 @@ mod force_upgrade_tests {
             .write_new_native(&dir)
             .unwrap();
         let upgrade = ForceUpgrade::requested(true, false, false).unwrap();
-        let error = force_upgrade_existing_world(&dir, upgrade)
+        let lock = horizon_client::save::SessionLock::acquire(&dir).unwrap();
+        let error = force_upgrade_existing_world(&dir, upgrade, lock)
             .expect_err("native world should refuse --forceUpgrade");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
