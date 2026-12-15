@@ -838,6 +838,9 @@ impl MineshaftPiece {
 }
 
 impl LegacyPiece for MineshaftPiece {
+    fn frame(&self) -> Option<PieceFrame> {
+        Some(self.frame)
+    }
     fn bounding_box(&self) -> BoundingBox {
         self.frame.bounding_box
     }

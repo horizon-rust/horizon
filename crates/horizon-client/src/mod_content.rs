@@ -23,7 +23,7 @@ use horizon_core::{
 use horizon_mod_package::content::{
     Block, BlockEntityType, BlockShapes, BrewingMix, Content, CreativeTab, EntityType, FluidLook,
     MenuType, MobEffect, Potion, Rarity, StateProperty, StateValues, VanillaBlockShapes,
-    VanillaShape,
+    VanillaShape, PieceEntity,
 };
 use horizon_mod_package::manifest::{
     JarInputsError, JarRef, collect_jar_requirements, missing_jars,
@@ -117,6 +117,12 @@ pub fn brewing_mixes(mods: &[ContentMod]) -> Vec<&BrewingMix> {
         .collect();
     mixes.sort_by(|a, b| a.id.cmp(&b.id));
     mixes
+}
+/// The mods' entities for vanilla structure pieces in registry order: by id.
+pub fn piece_entities(mods: &[ContentMod]) -> Vec<&PieceEntity> {
+    let mut rules: Vec<&PieceEntity> = mods.iter().flat_map(|m| &m.content.piece_entities).collect();
+    rules.sort_by(|a, b| a.id.cmp(&b.id));
+    rules
 }
 
 /// The mods' fluids in registry order, by id as effects are. Each takes two

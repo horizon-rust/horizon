@@ -618,6 +618,7 @@ impl StructureState {
                         [x1, y1, z1],
                     ),
                     has_piece_beardifier: false,
+                    piece_entities_done: Default::default(),
                 }))
             })
             .collect();
@@ -2206,6 +2207,7 @@ mod tests {
                 pieces: Vec::new(),
                 bounding_box: horizon_core::bounding_box::BoundingBox::new([0; 3], [0; 3]),
                 has_piece_beardifier: false,
+                piece_entities_done: Default::default(),
             })])
         };
         let shard = shard_of((0, 0), START_SHARDS);
@@ -2496,6 +2498,7 @@ mod tests {
                             pieces: Vec::new(),
                             bounding_box,
                             has_piece_beardifier: false,
+                            piece_entities_done: Default::default(),
                         })
                     })
                     .collect(),

@@ -1,7 +1,7 @@
 //! A content mod's `assets/` and `data/` (API 0.2, docs/modpacks.md): the
 //! files it adds to the game's resource tree, and the blocks, items, mob
 //! effects, entity types and menu types it declares in
-//! `data/<id>/horizon/{block,item,mob_effect,potion,brewing_mix,entity_type,menu}/`.
+//! `data/<id>/horizon/{block,item,mob_effect,potion,brewing_mix,structure_piece_entity,entity_type,menu}/`.
 //!
 //! Content is data, not code: nothing here executes. What a mod
 //! may add is fenced instead. Its own namespaces (its id and the ones its
@@ -910,6 +910,55 @@ pub struct BrewingMix {
     pub output: String,
 }
 
+/// The item a [`PieceEntity`] holds in its main hand.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PieceEntityItem {
+    /// An item id.
+    pub item: String,
+    /// `[min, max]`: the item is enchanted as `EnchantmentHelper.enchantItem(random, stack, level,
+    /// false)` does, with a level drawn from `min..=max` (`Mth.randomBetweenInclusive`); a book
+    /// becomes an enchanted book.
+    #[serde(default)]
+    pub enchant_levels: Option<[i32; 2]>,
+}
+
+/// An entity a vanilla structure piece places as it generates: what a mod's mixin at the tail of
+/// `StructurePiece.postProcess` adds with `addFreshEntity` (Friends and Foes' tuff golem in a
+/// stronghold library). Jigsaw structures take additions through `horizon:add_to` instead; this
+/// is for the pieces vanilla builds in code. A piece places each of its rules at most once.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PieceEntity {
+    /// `<mod id>:<path>`.
+    #[serde(skip)]
+    pub id: String,
+    /// The `StructurePieceType` id of the piece (`minecraft:shli`, a stronghold library), of the
+    /// pieces that turn local coordinates: strongholds, mineshafts and nether fortresses.
+    pub piece: String,
+    /// The entity is placed when `random.nextFloat() <= chance` (0 to 1); always when absent.
+    #[serde(default)]
+    pub chance: Option<f32>,
+    /// The entity type, vanilla's or the mod's.
+    pub entity: String,
+    /// Piece-local `[x, y, z]` positions (`StructurePiece.getWorldPos`); one is chosen with
+    /// `random.nextInt(count)`, the draw made even for one.
+    pub positions: Vec<[i32; 3]>,
+    /// `n`: the entity's yaw is `360 / n * random.nextInt(n)`; 0 when absent.
+    #[serde(default)]
+    pub turns: Option<i32>,
+    /// More saved fields of the entity (its `Pose`, a custom name...), under `id`, `Pos` and
+    /// `Rotation`, which the piece sets.
+    #[serde(default)]
+    pub nbt: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub main_hand: Option<PieceEntityItem>,
+}
+
+/// Positions a rule may list, and its `turns` bound.
+pub const MAX_PIECE_ENTITY_POSITIONS: usize = 256;
+pub const MAX_PIECE_ENTITY_TURNS: i32 = 360;
+
 /// Vanilla's `DyeColor` names, by id.
 pub const DYE_COLORS: [&str; 16] = [
     "white",
@@ -1101,6 +1150,8 @@ pub struct Content {
     pub potions: Vec<Potion>,
     /// Its brewing mixes, by id.
     pub brewing_mixes: Vec<BrewingMix>,
+    /// Its entities for vanilla structure pieces, by id.
+    pub piece_entities: Vec<PieceEntity>,
     /// Its creative inventory tabs, by id.
     pub creative_tabs: Vec<CreativeTab>,
     /// How its fluids look, by id.
@@ -1239,6 +1290,7 @@ impl Content {
             effects: Vec::new(),
             potions: Vec::new(),
             brewing_mixes: Vec::new(),
+            piece_entities: Vec::new(),
             creative_tabs: Vec::new(),
             fluids: Vec::new(),
             entity_types: Vec::new(),
@@ -1263,6 +1315,7 @@ impl Content {
             effects: Vec::new(),
             potions: Vec::new(),
             brewing_mixes: Vec::new(),
+            piece_entities: Vec::new(),
             creative_tabs: Vec::new(),
             fluids: Vec::new(),
             entity_types: Vec::new(),
@@ -1422,6 +1475,7 @@ impl Content {
         let mut effects = Vec::new();
         let mut potions = Vec::new();
         let mut mixes = Vec::new();
+        let mut piece_entities = Vec::new();
         let mut tabs = Vec::new();
         let mut fluids = Vec::new();
         let mut types = Vec::new();
@@ -1465,6 +1519,8 @@ impl Content {
                 potions.push((potion, name.clone()));
             } else if let Some(mix) = parse("brewing_mix") {
                 mixes.push((mix, name.clone()));
+            } else if let Some(entity) = parse("structure_piece_entity") {
+                piece_entities.push((entity, name.clone()));
             } else if let Some(tab) = parse("creative_tab") {
                 tabs.push((tab, name.clone()));
             } else if let Some(fluid) = parse("fluid") {
@@ -1478,6 +1534,7 @@ impl Content {
             } else {
                 return Err(format!(
                     "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, potion/, brewing_mix/, creative_tab/, fluid/, entity_type/, menu/ and vanilla_block_shapes/*.json only"
+                    "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, structure_piece_entity/, creative_tab/, fluid/, entity_type/, menu/ and vanilla_block_shapes/*.json only"
                 ));
             }
         }
@@ -1588,6 +1645,12 @@ impl Content {
                 serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
             check_brewing_mix(&file).map_err(|e| format!("{name}: {e}"))?;
             self.brewing_mixes.push(BrewingMix { id: mix, ..file });
+        }
+        for (entity, name) in piece_entities {
+            let file: PieceEntity =
+                serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
+            check_piece_entity(&file).map_err(|e| format!("{name}: {e}"))?;
+            self.piece_entities.push(PieceEntity { id: entity, ..file });
         }
         // After every item, so a remainder may be declared in a later file.
         for (name, rest) in remainders {
@@ -1895,9 +1958,60 @@ fn check_brewing_mix(mix: &BrewingMix) -> Result<(), String> {
     }
     Ok(())
 }
+/// A piece entity rule's shape: namespaced ids, a chance in 0 to 1, positions to choose from, a
+/// bounded turn count, and an enchantment range that draws.
+fn check_piece_entity(rule: &PieceEntity) -> Result<(), String> {
+    for (field, id) in [("piece", &rule.piece), ("entity", &rule.entity)] {
+        if !piece_entity_id(id) {
+            return Err(format!("{field} {id:?} is no namespaced id"));
+        }
+    }
+    if let Some(chance) = rule.chance
+        && !(0.0..=1.0).contains(&chance)
+    {
+        return Err(format!("chance {chance} is 0 to 1"));
+    }
+    if rule.positions.is_empty() || rule.positions.len() > MAX_PIECE_ENTITY_POSITIONS {
+        return Err(format!(
+            "positions lists 1 to {MAX_PIECE_ENTITY_POSITIONS} [x, y, z] spots"
+        ));
+    }
+    if let Some(turns) = rule.turns
+        && !(1..=MAX_PIECE_ENTITY_TURNS).contains(&turns)
+    {
+        return Err(format!("turns is 1 to {MAX_PIECE_ENTITY_TURNS}"));
+    }
+    for key in ["id", "Pos", "Rotation", "equipment", "horizon:finalize"] {
+        if rule.nbt.contains_key(key) {
+            return Err(format!(
+                "nbt has no {key:?} (the piece sets id, Pos and Rotation; main_hand sets the equipment)"
+            ));
+        }
+    }
+    if let Some(held) = &rule.main_hand {
+        if !piece_entity_id(&held.item) {
+            return Err(format!("main_hand item {:?} is no namespaced id", held.item));
+        }
+        if let Some([min, max]) = held.enchant_levels
+            && !(1 <= min && min <= max && max <= 1000)
+        {
+            return Err("enchant_levels is [min, max], 1 <= min <= max <= 1000".into());
+        }
+    }
+    Ok(())
+}
 
 /// `<namespace>:<path>` of lowercase ASCII, as `Identifier` takes.
 fn is_namespaced_id(id: &str) -> bool {
+    let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b);
+    id.split_once(':').is_some_and(|(ns, path)| {
+        !ns.is_empty()
+            && !path.is_empty()
+            && ns.bytes().all(ok)
+            && path.bytes().all(|b| ok(b) || b == b'/')
+    })
+}
+fn piece_entity_id(id: &str) -> bool {
     let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b);
     id.split_once(':').is_some_and(|(ns, path)| {
         !ns.is_empty()
@@ -3038,6 +3152,39 @@ capabilities = ["registries"]
         ] {
             let name = format!("data/ruby/horizon/{path}/a.json");
             let files: &[(&str, &[u8])] = &[(name.as_str(), file.as_bytes())];
+            let e = hmod(case, MANIFEST_TEXT, files).unwrap_err();
+            assert!(e.contains(why), "{case}: {e}");
+        }
+    }
+    fn piece_entities_name_a_piece_spots_and_what_the_entity_holds() {
+        let files: &[(&str, &[u8])] = &[(
+            "data/ruby/horizon/structure_piece_entity/golem.json",
+            br#"{"piece": "minecraft:shli", "chance": 0.75, "entity": "ruby:golem",
+                 "positions": [[5, 1, 4], [5, 1, 6]], "turns": 4, "nbt": {"Pose": 5},
+                 "main_hand": {"item": "minecraft:book", "enchant_levels": [1, 30]}}"#,
+        )];
+        let content = hmod("piece-entities", MANIFEST_TEXT, files).unwrap();
+        let rule = &content.piece_entities[0];
+        assert_eq!(
+            (rule.id.as_str(), rule.piece.as_str(), rule.chance, rule.turns),
+            ("ruby:golem", "minecraft:shli", Some(0.75), Some(4))
+        );
+        assert_eq!(rule.positions, [[5, 1, 4], [5, 1, 6]]);
+        assert_eq!(rule.nbt["Pose"], 5);
+        assert_eq!(rule.main_hand.as_ref().unwrap().enchant_levels, Some([1, 30]));
+        let ok = r#""piece": "minecraft:shli", "entity": "ruby:golem", "positions": [[0, 0, 0]]"#;
+        for (case, file, why) in [
+            ("piece-chance", format!(r#"{{{ok}, "chance": 1.5}}"#), "chance 1.5"),
+            ("piece-positions", r#"{"piece": "minecraft:shli", "entity": "a:b", "positions": []}"#.into(), "positions lists"),
+            ("piece-turns", format!(r#"{{{ok}, "turns": 0}}"#), "turns is"),
+            ("piece-pos-key", format!(r#"{{{ok}, "nbt": {{"Pos": []}}}}"#), "nbt has no \"Pos\""),
+            ("piece-entity", r#"{"piece": "minecraft:shli", "entity": "golem", "positions": [[0,0,0]]}"#.into(), "no namespaced id"),
+            ("piece-levels", format!(r#"{{{ok}, "main_hand": {{"item": "a:b", "enchant_levels": [5, 2]}}}}"#), "enchant_levels is"),
+            ("piece-key", format!(r#"{{{ok}, "color": 1}}"#), "unknown field"),
+            ("piece-missing", r#"{"piece": "minecraft:shli"}"#.into(), "missing field"),
+        ] {
+            let files: &[(&str, &[u8])] =
+                &[("data/ruby/horizon/structure_piece_entity/a.json", file.as_bytes())];
             let e = hmod(case, MANIFEST_TEXT, files).unwrap_err();
             assert!(e.contains(why), "{case}: {e}");
         }

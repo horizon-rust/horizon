@@ -554,8 +554,14 @@ impl Game<'_> {
         let mut tag = tag;
         Self::normalize_loaded_mob_tags(&mut tag);
         let mut finalize = false;
+        let mut enchant_main_hand = None;
         if let Tag::Compound(c) = &mut tag {
             finalize = c.remove(&"horizon:finalize".into()).is_some();
+            // A structure piece's entity (`piece_entities`) holds an item the game enchants now.
+            enchant_main_hand = match c.remove(&horizon_world::worldgen::structure::piece_entities::ENCHANT_MAIN_HAND.into()) {
+                Some(Tag::Int(levels)) => Some(levels),
+                _ => None,
+            };
         }
         let riders = passenger_graph::take_passengers(&mut tag);
         // The mob's own random makes its UUID, kept unless the tag has one.
@@ -617,6 +623,9 @@ impl Game<'_> {
             );
             // `Shulker.finalizeSpawn` ends in yaw 0 here as on the other spawn paths.
             horizon_client::mobs::shulker::finalize_spawn(&mut m);
+        }
+        if let Some(levels) = enchant_main_hand {
+            self.enchant_piece_entity_main_hand(&mut m, levels);
         }
         horizon_client::mobs::armor::prepare(&m, &self.motion.attributes);
         let id = m.id;
@@ -1090,6 +1099,36 @@ impl Game<'_> {
             self.persist.removed_vehicles.remove(&id);
             self.forget_entity(id);
         }
+    }
+}
+
+impl Game<'_> {
+    /// `EnchantmentHelper.enchantItem(random, stack, level, false)` on the stack in `m`'s main hand,
+    /// for an entity a structure piece placed (`piece_entities`): a book becomes an enchanted book
+    /// holding what the draw picks, any other item takes the picks as enchantments. No treasure.
+    fn enchant_piece_entity_main_hand(&mut self, m: &mut horizon_client::mobs::Mob, levels: i32) {
+        use std::sync::Arc;
+        let Some(mut stack) =
+            horizon_client::mobs::finalize::item_stack(m, horizon_items::equipment::MAINHAND)
+        else {
+            return;
+        };
+        let e = &world_stations!(self).enchantments;
+        let treasure = e.tags.get("minecraft:treasure");
+        let pool: Vec<Arc<str>> = e
+            .list
+            .iter()
+            .map(|enchantment| enchantment.id.clone())
+            .filter(|id| treasure.is_none_or(|t| !t.contains(id)))
+            .collect();
+        let picked = e.select(world_items!(self), &mut self.world.random, &stack, levels, &pool);
+        if &*stack.item == "minecraft:book" {
+            stack.item = Arc::from("minecraft:enchanted_book");
+            stack.data_mut().stored_enchantments = picked;
+        } else {
+            stack.data_mut().enchantments = picked;
+        }
+        m.extra.set_main_hand_stack(Some(stack));
     }
 }
 

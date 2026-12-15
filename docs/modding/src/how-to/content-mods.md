@@ -719,6 +719,27 @@ ingredient, output)` takes: the potions in and out and the ingredient (an item i
 As vanilla's builder does, the game brews it in the potion, splash and lingering bottles alike, and the ingredient is
 accepted in the stand's top slot. A mod may instead ship `minecraft:brewing` recipe files in `data/<id>/recipe/brewing/`
 for one bottle only. Creative-tab entries for the potions are the tab file's.
+A mod can add an entity to a vanilla structure piece the game builds in code, as a mixin at the tail of
+`StructurePiece.postProcess` that calls `addFreshEntity` does: `data/<id>/horizon/structure_piece_entity/<name>.json`.
+Friends and Foes' tuff golem in a stronghold library is:
+
+```json
+{
+  "piece": "minecraft:shli", "chance": 0.75, "entity": "friendsandfoes:tuff_golem",
+  "positions": [[5, 1, 4], [5, 1, 6], [5, 1, 8], [5, 1, 10]], "turns": 4,
+  "main_hand": { "item": "minecraft:book", "enchant_levels": [1, 30] }
+}
+```
+
+`piece` is the `StructurePieceType` id of the piece; the pieces whose positions turn with the piece (`getWorldPos`) are
+the stronghold's, the mineshaft's and the nether fortress's. After the piece's own `postProcess`, the piece draws from
+the same random as the original's mixin does, in this order: `nextFloat()` against `chance` (left out: always place),
+`nextInt(positions.length)` (drawn even for one spot), `nextInt(turns)` for the yaw (`360 / turns` times it; left out: 0)
+and, for an `enchant_levels` item, a level in `[min, max]`. `positions` are piece-local `[x, y, z]`; the entity stands at
+the middle of that block. `nbt` is more saved fields of the entity (`id`, `Pos`, `Rotation` and `equipment` are the
+piece's); `main_hand` is what it holds, a book enchanted by `EnchantmentHelper.enchantItem(random, stack, level,
+false)` (no treasure enchantments) becoming an enchanted book. A piece places each rule at most once, so a rule that did
+not place (its chance failed) tries again if the piece is generated again, as the original's flag does.
 
 A mod entity type is declared in `data/<id>/horizon/entity_type/<name>.json`. It copies a vanilla type:
 `minecraft:snowball`, a thrown item projectile, or a living mob (below). A thrown type's `item` is one of the mod's own

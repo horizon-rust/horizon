@@ -376,6 +376,11 @@ pub trait LegacyPiece: std::fmt::Debug + Send + Sync {
         None
     }
     fn post_process(&self, context: &mut PieceContext<'_>) -> Result<()>;
+    /// The piece's orientation frame (`StructurePiece.getWorldPos` and the box it turns), for the
+    /// pieces that have one: what `piece_entities` places an entity in. None for the rest.
+    fn frame(&self) -> Option<PieceFrame> {
+        None
+    }
     /// Structure.afterPlace, run on the first piece once per chunk after all
     /// pieces were placed, with every piece's current box.
     fn after_place(&self, _context: &mut PieceContext<'_>, _pieces: &[BoundingBox]) -> Result<()> {

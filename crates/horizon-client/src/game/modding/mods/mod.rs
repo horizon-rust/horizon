@@ -1134,6 +1134,7 @@ pub(super) fn content_root(
     );
     register_mob_effects(&overlay.mods);
     register_potions(&overlay.mods);
+    register_piece_entities(&overlay.mods);
     resolve_particle_providers(overlay.root.source())?;
     mod_api::__private::resolve_effects(
         horizon_client_core::potions::all_effects()
@@ -1433,6 +1434,48 @@ fn register_potions(mods: &[horizon_client::mod_content::ContentMod]) {
     }));
     if !set && brewing::mod_potions().iter().map(|p| p.id).ne(ids) {
         log::warn!("Horizon: the mods' potions changed; restart the game to use them");
+    }
+}
+/// The mods' entities for vanilla structure pieces go to worldgen (`piece_entities`), which reads them
+/// on its worker threads: installed once per process, as the mods' feature types are.
+fn register_piece_entities(mods: &[horizon_client::mod_content::ContentMod]) {
+    use horizon_core::nbt::{Compound, Tag};
+    use horizon_world::worldgen::structure::piece_entities::{HeldItem, PieceEntityRule};
+    let rules: Vec<PieceEntityRule> = horizon_client::mod_content::piece_entities(mods)
+        .into_iter()
+        .filter_map(|rule| {
+            let nbt = match horizon_core::json_nbt::json_to_tag(&serde_json::Value::Object(
+                rule.nbt.clone(),
+            )) {
+                Ok(Tag::Compound(map)) => map,
+                Ok(_) => Compound::new(),
+                Err(e) => {
+                    log::warn!("Horizon: {} ignored: its nbt is no NBT: {e:?}", rule.id);
+                    return None;
+                }
+            };
+            Some(PieceEntityRule {
+                piece: rule.piece.clone(),
+                chance: rule.chance,
+                entity: rule.entity.clone(),
+                positions: rule.positions.clone(),
+                turns: rule.turns,
+                nbt,
+                main_hand: rule.main_hand.as_ref().map(|held| HeldItem {
+                    item: held.item.clone(),
+                    enchant_levels: held.enchant_levels.map(|[min, max]| (min, max)),
+                }),
+            })
+        })
+        .collect();
+    if rules.is_empty() {
+        return;
+    }
+    let installed = horizon_world::worldgen::structure::piece_entities::install(rules.clone());
+    if installed.is_err()
+        && horizon_world::worldgen::structure::piece_entities::rules() != rules.as_slice()
+    {
+        log::warn!("Horizon: the mods' structure piece entities changed; restart the game to use them");
     }
 }
 

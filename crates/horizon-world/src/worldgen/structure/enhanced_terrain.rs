@@ -340,6 +340,7 @@ mod tests {
             ],
             bounding_box: BoundingBox::new([0, 64, 0], [69, 73, 9]),
             has_piece_beardifier: false,
+            piece_entities_done: Default::default(),
         };
         let kernel = json!({"kernel_size": 24, "kernel_distance": 24, "top": "carve",
             "bottom": "none", "bottom_offset": -1});

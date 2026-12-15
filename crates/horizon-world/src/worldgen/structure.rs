@@ -13,6 +13,7 @@ pub mod mod_types;
 pub mod monument;
 pub mod nether_fossil;
 pub mod ocean_ruin;
+pub mod piece_entities;
 pub mod piece_limited;
 pub mod processor;
 pub mod ruined_portal;

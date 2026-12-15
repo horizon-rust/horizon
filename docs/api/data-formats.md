@@ -41,4 +41,5 @@ Worlds are vanilla's format, so any tool that reads a 26.3 world reads a Horizon
 - Benchmark report version 1; telemetry schema 1, consent version 2.
 - Content mods can declare mob effects in `data/<id>/horizon/mob_effect/<name>.json` (`category`, `color`).
 - Content mods can declare potions in `data/<id>/horizon/potion/<name>.json` (`effects`, optional `name`) and brewing mixes in `data/<id>/horizon/brewing_mix/<name>.json` (`input`, `ingredient`, `output`).
+- Content mods can declare entities a vanilla stronghold, mineshaft or nether fortress piece places as it generates in `data/<id>/horizon/structure_piece_entity/<name>.json` (`piece`, `entity`, `positions`, optional `chance`, `turns`, `nbt` and `main_hand`).
 - Content mods can declare how a fluid looks on the client in `data/<id>/horizon/fluid/<name>.json` (`sprite`, an atlas sprite id, and `tint`, `0xAARRGGBB`, both optional), as NeoForge's `IClientFluidTypeExtensions`; the fluid needs no block.

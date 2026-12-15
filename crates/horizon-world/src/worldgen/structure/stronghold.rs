@@ -1224,6 +1224,9 @@ impl StrongholdPiece {
 }
 
 impl LegacyPiece for StrongholdPiece {
+    fn frame(&self) -> Option<PieceFrame> {
+        Some(self.frame)
+    }
     fn bounding_box(&self) -> BoundingBox {
         self.frame.bounding_box
     }

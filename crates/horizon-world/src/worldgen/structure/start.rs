@@ -1034,6 +1034,9 @@ pub struct StructureStart {
     pub bounding_box: BoundingBox,
     /// Whether any piece supplied cached terrain metadata.
     pub(crate) has_piece_beardifier: bool,
+    /// The (piece, rule) pairs of `piece_entities` already placed: in memory only, as the original's
+    /// per-piece flag is, so a start reloaded from a save may place its entity again.
+    pub(crate) piece_entities_done: std::sync::Mutex<std::collections::HashSet<(usize, usize)>>,
 }
 impl StructureStart {
     /// `StructureStart.createTag` in its own chunk; None while one of its
@@ -1769,6 +1772,7 @@ impl StructureStart {
             pieces,
             bounding_box,
             has_piece_beardifier,
+            piece_entities_done: Default::default(),
         }
     }
 }
@@ -1945,7 +1949,7 @@ pub fn place_in_chunk<W: FeatureWorld + PlacementContext, R: RandomSource + 'sta
     let center_box = first.bounding_box();
     let center = center_box.center();
     let reference = [center[0], center_box.min[1], center[2]];
-    for piece in &start.pieces {
+    for (piece_index, piece) in start.pieces.iter().enumerate() {
         if piece.bounding_box().intersects(&chunk_box) {
             match piece {
                 Piece::Pool(p) => {
@@ -1970,6 +1974,7 @@ pub fn place_in_chunk<W: FeatureWorld + PlacementContext, R: RandomSource + 'sta
                         reference,
                     };
                     p.post_process(&mut context)?;
+                    place_piece_entities(start, piece_index, p.as_ref(), &mut context)?;
                 }
             }
         }
@@ -1986,6 +1991,42 @@ pub fn place_in_chunk<W: FeatureWorld + PlacementContext, R: RandomSource + 'sta
             reference,
         };
         p.after_place(&mut context, &boxes)?;
+    }
+    Ok(())
+}
+
+/// The entities content mods' data adds to a vanilla piece, after its `postProcess`
+/// (`piece_entities`): each rule for the piece's type once per piece, when its chance allows.
+fn place_piece_entities(
+    start: &StructureStart,
+    piece_index: usize,
+    piece: &dyn crate::worldgen::structure::legacy::LegacyPiece,
+    context: &mut PieceContext<'_>,
+) -> Result<(), PlacementQueryError> {
+    use crate::worldgen::structure::piece_entities;
+    let Some(frame) = piece.frame() else {
+        return Ok(());
+    };
+    for (rule_index, rule) in piece_entities::rules().iter().enumerate() {
+        if rule.piece != piece.type_name() {
+            continue;
+        }
+        let key = (piece_index, rule_index);
+        if start
+            .piece_entities_done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&key)
+        {
+            continue;
+        }
+        if piece_entities::place(rule, &frame, context)? {
+            start
+                .piece_entities_done
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key);
+        }
     }
     Ok(())
 }
