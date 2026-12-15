@@ -1087,9 +1087,7 @@ impl LootData {
     }
     /// Whether a registry tag (`entity_type`, `damage_type`, `item`...) holds `id`.
     pub fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
-        loot_tags::members(&self.tags, registry, tag)
-            .iter()
-            .any(|m| m == id)
+        loot_tags::members(&self.tags, registry, tag).any(|m| m == id)
     }
     /// `EnchantmentHelper.getEnchantmentLevel(enchantment, entity)`: the best
     /// level on the items in the enchantment's slots.
@@ -1159,7 +1157,9 @@ impl LootData {
     /// Tag members in tag order (nested tags expanded in place, duplicates
     /// dropped).
     fn tag(&self, registry: &str, name: &str) -> Vec<String> {
-        loot_tags::members(&self.tags, registry, name).to_vec()
+        loot_tags::members(&self.tags, registry, name)
+            .cloned()
+            .collect()
     }
     /// The successfully bound tag names of `registry`, sorted.
     fn tag_names_of(&self, registry: &str) -> Vec<String> {
@@ -2847,7 +2847,11 @@ mod namespace_tests {
         assert!(present.contains_key("demo:replaced"));
         assert!(!present.contains_key("demo:unknown"));
         assert!(Arc::ptr_eq(&absent, &shared_tables(&root, &off).unwrap()));
-        fs::write(root.join("items.json"), "{}").unwrap();
+        fs::write(
+            root.join("items.json"),
+            r#"{"minecraft:bread":{},"minecraft:stone":{}}"#,
+        )
+        .unwrap();
         let defaults = crate::item_defaults::read(&root).unwrap();
         let loot = LootData::load(&root, &off, &defaults).unwrap();
         assert_eq!(loot.tag("item", "demo:food"), ["minecraft:stone"]);
@@ -2981,6 +2985,48 @@ mod namespace_tests {
         fs::write(dir.join("dirt.json"), r#"{"pools": [}"#).unwrap();
         assert!(shared_tables(&root, &PackOverlay::NONE).is_err());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_registries_reject_required_members_but_keep_optional_tags_empty() {
+        let root = std::env::temp_dir().join(format!("loot-empty-tags-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let data = root.join("data/minecraft");
+        fs::create_dir_all(data.join("enchantment")).unwrap();
+        fs::write(root.join("items.json"), "{}").unwrap();
+        fs::write(data.join("enchantment/sharpness.json"), "{}").unwrap();
+        for (kind, member) in [("enchantment", "sharpness"), ("item", "stone")] {
+            let tags = data.join("tags").join(kind);
+            fs::create_dir_all(&tags).unwrap();
+            fs::write(
+                tags.join("required.json"),
+                serde_json::json!({"values": [member]}).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                tags.join("optional.json"),
+                serde_json::json!({"values": [{"id": member, "required": false}]}).to_string(),
+            )
+            .unwrap();
+        }
+        let defaults = crate::item_defaults::read(&root).unwrap();
+        let base = LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
+        assert!(base.in_tag("enchantment", "minecraft:required", "minecraft:sharpness"));
+        let filter = crate::pack_filter::PackFilter::from_meta(
+            "file/no_enchantments",
+            &serde_json::json!({"filter":{"block":[{"path":"^enchantment/"}]}}),
+        )
+        .unwrap();
+        let overlay = PackOverlay {
+            hidden: &[filter],
+            ..PackOverlay::NONE
+        };
+        let filtered = LootData::load(&root, &overlay, &defaults).unwrap();
+        for kind in ["item", "enchantment"] {
+            assert_eq!(filtered.tag_names_of(kind), ["minecraft:optional"]);
+            assert!(filtered.members(kind, "minecraft:optional").is_empty());
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// A content mod's enchantments (`data/<ns>/enchantment/`) load beside
@@ -3608,7 +3654,11 @@ mod namespace_tests {
         let root = std::env::temp_dir().join(format!("horizon-loot-tag-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("data/minecraft/tags/item")).unwrap();
-        fs::write(root.join("items.json"), "{}").unwrap();
+        fs::write(
+            root.join("items.json"),
+            r#"{"minecraft:bread":{},"minecraft:cookie":{},"minecraft:kelp":{},"minecraft:apple":{}}"#,
+        )
+        .unwrap();
         fs::write(
             root.join("data/minecraft/tags/item/food.json"),
             r#"{"values": ["minecraft:bread", "minecraft:cookie"]}"#,

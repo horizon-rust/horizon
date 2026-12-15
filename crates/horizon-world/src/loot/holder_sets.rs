@@ -75,7 +75,7 @@ impl Binding {
             return Ok(false);
         }
         let universe = || self.universes[registry].clone();
-        let tag = |tag: &str| Ok(loot_tags::members(tags, registry, tag).to_vec());
+        let tag = |tag: &str| Ok(loot_tags::members(tags, registry, tag).cloned().collect());
         let entry = |id: &str| Ok(vec![id.to_owned()]);
         let lookup = crate::holder_set::StringLookup {
             what: registry,

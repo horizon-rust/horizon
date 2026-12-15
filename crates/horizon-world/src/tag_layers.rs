@@ -60,6 +60,26 @@ pub fn entry_id(entry: &Value) -> Option<&str> {
 }
 
 impl TagLayers {
+    /// One flat layer of successfully bound members, in registry tag order.
+    /// The ids are already qualified, deduplicated and free of tag references.
+    pub(crate) fn bound(members: Vec<String>) -> Self {
+        Self(
+            members
+                .into_iter()
+                .map(|id| Entry {
+                    id,
+                    remove: false,
+                    required: true,
+                })
+                .collect(),
+        )
+    }
+
+    /// Read a flat layer without rebuilding it or cloning its members.
+    pub(crate) fn bound_ids(&self) -> impl ExactSizeIterator<Item = &String> {
+        self.0.iter().map(|entry| &entry.id)
+    }
+
     /// The layers of one file.
     pub fn from_file(file: &Value) -> Self {
         let mut layers = Self::default();

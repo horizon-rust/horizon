@@ -31,14 +31,28 @@ impl LootTags for super::LootData {
     }
 }
 
+use crate::tag_layers::TagLayers;
 use std::collections::{HashMap, HashSet};
 
-pub(super) type Bound = HashMap<&'static str, HashMap<String, Vec<String>>>;
+/// The loot snapshot keeps one normalized layer per successful tag. Only
+/// direct entries remain, so lookups never walk the dependency graph again.
+pub(super) type Bound = HashMap<&'static str, HashMap<String, TagLayers>>;
 
-pub(super) fn members<'a>(tags: &'a Bound, registry: &str, name: &str) -> &'a [String] {
+fn bound_layers(tags: HashMap<String, Vec<String>>) -> HashMap<String, TagLayers> {
+    tags.into_iter()
+        .map(|(name, members)| (name, TagLayers::bound(members)))
+        .collect()
+}
+
+pub(super) fn members<'a>(
+    tags: &'a Bound,
+    registry: &str,
+    name: &str,
+) -> impl Iterator<Item = &'a String> {
     tags.get(registry)
         .and_then(|tags| tags.get(name))
-        .map_or(&[], Vec::as_slice)
+        .into_iter()
+        .flat_map(TagLayers::bound_ids)
 }
 
 /// Bind once before walking holder sets, so predicate reads, tag entries,
@@ -101,13 +115,13 @@ pub(super) fn bind(
         let tags = crate::tag_layers::load_with_overlay(root, kind, overlay, |id| {
             if let Some(names) = &by_name {
                 names.contains(id)
-            } else if let Some(names) = universe.filter(|names| !names.is_empty()) {
+            } else if let Some(names) = universe {
                 names.binary_search_by(|name| name.as_str().cmp(id)).is_ok()
             } else {
                 frozen.is_none_or(|names| names.contains(id))
             }
         })?;
-        bound.insert(kind, tags);
+        bound.insert(kind, bound_layers(tags));
     }
     Ok(bound)
 }
@@ -115,11 +129,10 @@ pub(super) fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tag_layers::TagLayers;
     use serde_json::json;
 
     fn resolved(tags: HashMap<String, TagLayers>) -> Bound {
-        HashMap::from([("item", TagLayers::resolve_all(tags, |_| true))])
+        HashMap::from([("item", bound_layers(TagLayers::resolve_all(tags, |_| true)))])
     }
 
     fn layers(values: Vec<serde_json::Value>) -> TagLayers {
@@ -141,10 +154,10 @@ mod tests {
         tags.insert("test:gone".into(), gone);
         let tags = resolved(tags);
         assert_eq!(
-            members(&tags, "item", "test:things"),
+            members(&tags, "item", "test:things").collect::<Vec<_>>(),
             ["minecraft:dirt", "minecraft:sand"]
         );
-        assert!(members(&tags, "item", "test:gone").is_empty());
+        assert!(members(&tags, "item", "test:gone").next().is_none());
     }
     #[test]
     fn repeated_shared_subtags_are_visited_once_without_exponential_work() {
@@ -157,7 +170,7 @@ mod tests {
         // A deterministic test-only work budget kills repeated traversal without a
         // timing assertion or allowing an exponential mutant to hang the suite.
         let bound = crate::tag_layers::work_budget::with_limit(4096, || resolved(tags));
-        let result = members(&bound, "item", "test:0");
+        let result = members(&bound, "item", "test:0").collect::<Vec<_>>();
         assert_eq!(result, ["minecraft:stick"]);
     }
 
@@ -180,11 +193,11 @@ mod tests {
         );
         let bound = resolved(tags.clone());
         assert_eq!(
-            members(&bound, "item", "test:0"),
+            members(&bound, "item", "test:0").collect::<Vec<_>>(),
             ["minecraft:stick", "minecraft:potion"]
         );
-        assert!(members(&bound, "item", "test:missing").is_empty());
+        assert!(members(&bound, "item", "test:missing").next().is_none());
         tags.insert("test:64".into(), layers(vec![json!("#test:0")]));
-        assert!(members(&resolved(tags), "item", "test:0").is_empty());
+        assert!(members(&resolved(tags), "item", "test:0").next().is_none());
     }
 }
