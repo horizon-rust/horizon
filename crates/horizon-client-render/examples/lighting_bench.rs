@@ -163,15 +163,15 @@ fn build_world(seed: u64, radius: i32) -> World {
                     for y in MIN_Y..=top {
                         let mut h = hash2(seed ^ 0xC0FFEE, x, y.wrapping_mul(131) + z);
                         h ^= h >> 29;
-                        if y > MIN_Y + 16 && y < top - 2 && h % 197 == 0 {
+                        if y > MIN_Y + 16 && y < top - 2 && h.is_multiple_of(197) {
                             continue; // cave pocket
                         }
                         chunk.set(lx, y, lz, STONE);
                     }
-                    if hash2(seed ^ 0xB10C, x, z) % 251 == 0 {
+                    if hash2(seed ^ 0xB10C, x, z).is_multiple_of(251) {
                         chunk.set(lx, top + 1, lz, GLOWSTONE);
                     }
-                    if hash2(seed ^ 0x7EEE, x, z) % 61 == 0 {
+                    if hash2(seed ^ 0x7EEE, x, z).is_multiple_of(61) {
                         // Trunk, with the canopy added in a second pass.
                         for y in top + 1..=top + 3 {
                             chunk.set(lx, y, lz, STONE);
@@ -188,7 +188,7 @@ fn build_world(seed: u64, radius: i32) -> World {
         for lz in 0..16 {
             for lx in 0..16 {
                 let (x, z) = (cx * 16 + lx, cz * 16 + lz);
-                if hash2(seed ^ 0x7EEE, x, z) % 61 != 0 {
+                if !hash2(seed ^ 0x7EEE, x, z).is_multiple_of(61) {
                     continue;
                 }
                 let base = top(x, z, seed) + 3;
@@ -279,7 +279,9 @@ fn world_hash(world: &World) -> u64 {
         for section in &world[&key].sections {
             section.unpack(&mut ids);
             ids.hash(&mut hash);
-            (0..4096).map(|i| section.light.get(i)).for_each(|v| v.hash(&mut hash));
+            (0..4096)
+                .map(|i| section.light.get(i))
+                .for_each(|v| v.hash(&mut hash));
         }
     }
     hash.finish()
@@ -330,18 +332,27 @@ fn run_phase(
                     return Err(format!("phase {name} relit nothing"));
                 }
             } else if done != ops {
-                return Err(format!("phase {name} changed work between cycles: {ops} -> {done}"));
+                return Err(format!(
+                    "phase {name} changed work between cycles: {ops} -> {done}"
+                ));
             }
         }
         let elapsed = started.elapsed().as_secs_f64() * 1e9 / reps as f64;
         if world_hash(world) != want {
-            return Err(format!("phase {name} cycle {cycle} left a different world (hash)"));
+            return Err(format!(
+                "phase {name} cycle {cycle} left a different world (hash)"
+            ));
         }
         samples.push(elapsed);
     }
     let min_ns = samples.iter().copied().fold(f64::INFINITY, f64::min);
     let median_ns = median(&mut samples);
-    Ok(Phase { name, ops_per_cycle: ops, median_ns, min_ns })
+    Ok(Phase {
+        name,
+        ops_per_cycle: ops,
+        median_ns,
+        min_ns,
+    })
 }
 
 fn usage() -> &'static str {
@@ -386,7 +397,9 @@ fn run() -> Result<(), String> {
                 chunk_radius = value("--chunks")?.parse().map_err(|_| usage().to_owned())?
             }
             "--repeats" | "--cycles" => {
-                cycles = value("--repeats")?.parse().map_err(|_| usage().to_owned())?
+                cycles = value("--repeats")?
+                    .parse()
+                    .map_err(|_| usage().to_owned())?
             }
             "--help" | "-h" => {
                 println!("{}", usage());
@@ -396,7 +409,10 @@ fn run() -> Result<(), String> {
         }
     }
     if !(1..=4).contains(&chunk_radius) || cycles == 0 {
-        return Err(format!("--chunks must be 1..=4 and --repeats >= 1\n{}", usage()));
+        return Err(format!(
+            "--chunks must be 1..=4 and --repeats >= 1\n{}",
+            usage()
+        ));
     }
     if small {
         chunk_radius = 1;
@@ -444,27 +460,33 @@ fn run() -> Result<(), String> {
     .collect();
 
     let mut phases: Vec<Phase> = Vec::new();
-    let mut add = |name: &'static str,
-                   reps: usize,
-                   scenario: &mut dyn FnMut(&mut World, &LightTables, &mut LightChanges) -> usize|
-     -> Result<(), String> {
-        let reps = if small { (reps / 10).max(1) } else { reps };
-        phases.push(run_phase(name, cycles, reps, &mut world, &table, |w, t, c| {
-            scenario(w, t, c)
-        })?);
-        let phase = phases.last().unwrap();
-        if !json {
-            println!(
-                "{:<18} {:>12.2} ns/cycle (min {:>12.2}), {:>9} ops/cycle, {:>10.2} ns/op",
-                phase.name,
-                phase.median_ns,
-                phase.min_ns,
-                phase.ops_per_cycle,
-                phase.median_ns / phase.ops_per_cycle as f64,
-            );
-        }
-        Ok(())
-    };
+    let mut add =
+        |name: &'static str,
+         reps: usize,
+         scenario: &mut dyn FnMut(&mut World, &LightTables, &mut LightChanges) -> usize|
+         -> Result<(), String> {
+            let reps = if small { (reps / 10).max(1) } else { reps };
+            phases.push(run_phase(
+                name,
+                cycles,
+                reps,
+                &mut world,
+                &table,
+                |w, t, c| scenario(w, t, c),
+            )?);
+            let phase = phases.last().unwrap();
+            if !json {
+                println!(
+                    "{:<18} {:>12.2} ns/cycle (min {:>12.2}), {:>9} ops/cycle, {:>10.2} ns/op",
+                    phase.name,
+                    phase.median_ns,
+                    phase.min_ns,
+                    phase.ops_per_cycle,
+                    phase.median_ns / phase.ops_per_cycle as f64,
+                );
+            }
+            Ok(())
+        };
 
     let mut full = |world: &mut World, _: &LightTables, _: &mut LightChanges| {
         let keys: Vec<(i32, i32)> = {
@@ -476,7 +498,9 @@ fn run() -> Result<(), String> {
         for (cx, cz) in keys {
             let region: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
                 std::array::from_fn(|dx| {
-                    world.get(&(cx + dx as i32 - 1, cz + dz as i32 - 1)).map(AsRef::as_ref)
+                    world
+                        .get(&(cx + dx as i32 - 1, cz + dz as i32 - 1))
+                        .map(AsRef::as_ref)
                 })
             });
             black_box(light_chunk(&region, &table, true));
@@ -489,7 +513,8 @@ fn run() -> Result<(), String> {
     let toggle = |at: Pos, next: u32| {
         move |world: &mut World, tables: &LightTables, changed: &mut LightChanges| {
             let place = [(at.0, at.1, at.2, next)];
-            edit(world, tables, true, &place, changed) + remove(world, tables, true, &place, changed)
+            edit(world, tables, true, &place, changed)
+                + remove(world, tables, true, &place, changed)
         }
     };
     let surf8 = top(8, 8, seed);
