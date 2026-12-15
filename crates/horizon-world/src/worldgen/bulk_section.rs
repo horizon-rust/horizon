@@ -131,9 +131,8 @@ impl<'a, 'r, B: TerrainBlockStates> TerrainBulkAccess<'a, 'r, B> {
             return Ok(self.air);
         };
         let index = section.y.wrapping_sub(self.min_section) as usize;
-        let local = (((position[1] & 15) << 8)
-            | ((position[2] & 15) << 4)
-            | (position[0] & 15)) as usize;
+        let local =
+            (((position[1] & 15) << 8) | ((position[2] & 15) << 4) | (position[0] & 15)) as usize;
         self.region
             .chunk(section.x, section.z)?
             .section(index)
