@@ -32,9 +32,6 @@ pub struct GlobalFluidPicker {
     sea_level: i32,
     default_fluid: BlockStateId,
     lava: BlockStateId,
-    /// Kept for the constructor's state ids; `compute` never returns it (the
-    /// disabled-picker branch that used it had no way to be enabled).
-    air: BlockStateId,
     /// `(-54).min(sea_level)`, cached at construction: `compute` is called
     /// per non-solid block, so the threshold must not be recomputed there.
     lava_below_y: i32,
@@ -44,13 +41,14 @@ impl GlobalFluidPicker {
         sea_level: i32,
         default_fluid: BlockStateId,
         lava: BlockStateId,
-        air: BlockStateId,
+        // Kept in the signature for existing callers; the disabled-picker
+        // branch that returned it had no way to be enabled, so it is not stored.
+        _air: BlockStateId,
     ) -> Self {
         Self {
             sea_level,
             default_fluid,
             lava,
-            air,
             lava_below_y: if sea_level < -54 { sea_level } else { -54 },
         }
     }
