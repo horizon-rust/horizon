@@ -154,7 +154,7 @@ fn a_controller_reaches_a_mod_screens_hooks_as_the_mouse_and_keyboard_do() {
             )
             .unwrap(),
     );
-    let rows: [Row; 12] = [
+    let rows: [Row; 13] = [
         (
             "the mouse's click",
             |game, _, _| {
@@ -273,6 +273,25 @@ fn a_controller_reaches_a_mod_screens_hooks_as_the_mouse_and_keyboard_do() {
                 "key key.keyboard.backspace",
                 "key key.keyboard.enter",
             ],
+        ),
+        (
+            "a mod's own focus_target",
+            |game, _, row| {
+                let rect = [30.0, 40.0, 50.0, 20.0];
+                let mut batch = HudBatch::scratch([320, 240]);
+                {
+                    let mut draw = crate::game::host::draw::GameDrawContext::new(&*game, &mut batch);
+                    mod_api::DrawContext::focus_target(&mut draw, rect);
+                }
+                widgets::end_frame(u64::MAX - 1);
+                assert!(
+                    widgets::last_targets()
+                        .iter()
+                        .any(|t| t.rect == rect && t.kind == Kind::Button),
+                    "{row}: the rect is a focus target the pad snaps to"
+                );
+            },
+            &[],
         ),
         (
             "B, Escape kept by the screen",

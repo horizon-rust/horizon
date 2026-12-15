@@ -106,6 +106,12 @@ impl Game<'_> {
     /// `CreativeModeInventoryScreen.extractRenderState`: item slots share the
     /// container screen's hover target for their highlight and tooltip.
     pub(super) fn draw_creative(&mut self, batch: &mut HudBatch) {
+        horizon_client::hud::set_blit_tint(self.legacy_panel_tint());
+        self.draw_creative_inner(batch);
+        horizon_client::hud::set_blit_tint(u32::MAX);
+    }
+
+    fn draw_creative_inner(&mut self, batch: &mut HudBatch) {
         // CreativeModeInventoryScreen: `CommonComponents.EMPTY` for a title.
         screen_info::begin_container("creative");
         let (ox, oy) = Self::creative_origin(batch);
@@ -190,7 +196,7 @@ impl Game<'_> {
                 tab.name
                     .as_ref()
                     .and_then(|n| n.1)
-                    .map_or(rgba(64, 64, 64, 255), |c| {
+                    .map_or(self.legacy_label(), |c| {
                         rgba((c >> 16) as u8, (c >> 8) as u8, c as u8, 255)
                     }),
                 false,
