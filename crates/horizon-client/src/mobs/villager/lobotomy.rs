@@ -140,6 +140,21 @@ fn remembered_job_site(m: &Mob) -> Option<[i32; 3]> {
     }
 }
 
+fn employed_profession(m: &Mob, w: &MobWorld) -> Option<usize> {
+    w.professions
+        .state_index(&m.extra.profession)
+        .filter(|&p| p != usize::from(super::NONE) && p != usize::from(super::NITWIT))
+}
+
+fn is_own_job_site_state(
+    w: &MobWorld,
+    profession: usize,
+    state: horizon_world::registry::BlockStateId,
+) -> bool {
+    villager_brain::poi_of_state(w, state)
+        .is_some_and(|poi| poi.is_job() && w.professions.accepts(profession, poi, true))
+}
+
 /// Whether this villager still needs its brain even when stuck in a small cell or vehicle.
 /// Only an employed, trade-locked (`xp > 0 || level > 1`), job-site-holding, non-breeding adult
 /// villager stays lobotomized.
@@ -147,47 +162,50 @@ fn needs_brain(m: &Mob, w: &MobWorld) -> bool {
     if m.is_baby() {
         return true;
     }
-    let employed = w
-        .professions
-        .state_index(&m.extra.profession)
-        .is_some_and(|p| p != usize::from(super::NONE) && p != usize::from(super::NITWIT));
-    if !employed {
+    let Some(profession) = employed_profession(m, w) else {
         return true;
-    }
+    };
     let trade_locked = super::xp(m) > 0 || m.extra.villager_level > 1;
     if !trade_locked {
         return true;
     }
-    if villager_brain::has_potential_job_site(m) || remembered_job_site(m).is_none() {
+    if villager_brain::has_potential_job_site(m) {
         return true;
     }
-    let can_breed = super::can_breed_in(m, w)
-        || (w.items.is_none()
-            && m.species() == super::super::Species::Villager
-            && m.extra.age == 0
-            && !super::sleeping(m)
-            && super::ext(m).is_some_and(|e| e.food_level >= 12));
-    can_breed || villager_brain::has_breed_target(m) || villager_brain::is_making_love(m)
+    let Some(site) = remembered_job_site(m) else {
+        return true;
+    };
+    // If the remembered job site's chunk is loaded and the block is no longer a matching
+    // workstation, wake the brain immediately so ValidateNearbyPoi can clear the stale memory and
+    // let the villager claim a replacement workstation. Leave unloaded chunks alone so they do not
+    // read as air and wake the villager unnecessarily.
+    if let Some(chunk) = w.world.chunks.get_chunk(site[0] >> 4, site[2] >> 4)
+        && !is_own_job_site_state(
+            w,
+            profession,
+            chunk.block(site[0] & 15, site[1], site[2] & 15),
+        )
+    {
+        return true;
+    }
+    super::can_breed_in(m, w)
+        || villager_brain::has_breed_target(m)
+        || villager_brain::is_making_love(m)
 }
 
 /// `WorkAtPoi.start`'s restock for a villager whose brain is off: the job site it remembers (the
 /// brain's memory, else what it was saved or loaded with), if it is still a workstation of its own
 /// profession (`PoiFilter::Held`) and within `WorkAtPoi`'s 1.73 blocks of the villager.
 fn restock_at_job_site(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
-    let site = remembered_job_site(m);
-    let own_job_site = |p: [i32; 3]| {
-        w.professions
-            .state_index(&m.extra.profession)
-            .is_some_and(|profession| {
-                profession != usize::from(super::NONE)
-                    && profession != usize::from(super::NITWIT)
-                    && villager_brain::poi_at(w, p[0], p[1], p[2]).is_some_and(|poi| {
-                        poi.is_job() && w.professions.accepts(profession, poi, true)
-                    })
-            })
-            && villager_brain::closer_to_center(p, m.position, 1.73)
-    };
-    if site.is_some_and(own_job_site) {
+    if let (Some(profession), Some(site)) = (employed_profession(m, w), remembered_job_site(m))
+        && villager_brain::closer_to_center(site, m.position, 1.73)
+        && let Some(chunk) = w.world.chunks.get_chunk(site[0] >> 4, site[2] >> 4)
+        && is_own_job_site_state(
+            w,
+            profession,
+            chunk.block(site[0] & 15, site[1], site[2] & 15),
+        )
+    {
         villager_brain::restock_if_due(m, w, events);
     }
 }
