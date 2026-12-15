@@ -772,10 +772,16 @@ impl Game<'_> {
         let Some(window) = &self.window else { return };
         let now = self.resize_state_of(window.inner_size());
         if now.differs_from(&mut self.resize_state) {
-            if let Some(position) = self.cursor.physical
-                && let Some(metrics) = self.pointer_metrics()
-            {
-                self.cursor = metrics.project(position);
+            if let Some(position) = self.cursor.physical {
+                // pad_follow_resize needs the old GUI point until the new layout is drawn.
+                // Its synthesized window position is no longer a valid drag origin.
+                if (self.pad.in_use || self.pad.menu.keyboard)
+                    && self.pad.menu.pos == Some(self.cursor.input())
+                {
+                    self.cursor.physical = None;
+                } else if let Some(metrics) = self.pointer_metrics() {
+                    self.cursor = metrics.project(position);
+                }
             }
             self.native_window_resize(
                 now.size.width,
