@@ -362,10 +362,12 @@ def guest_wire_without_calls(guest, base):
     known_impls = set(GUEST_HOST_IMPL.findall(base))
     kept, added = [], set()
     new_impl, removed_forwarder = None, False
+    block, block_known = None, False
     for line in guest.splitlines(keepends=True):
         if GUEST_HOST_IMPL.fullmatch(line):
             new_impl = len(kept) if line not in known_impls else None
             removed_forwarder = False
+            block, block_known = ([] if new_impl is not None else None), False
         names = HOST_IMPORT.findall(line)
         if any(name not in known for name in names):
             if len(names) != 1:
@@ -375,19 +377,29 @@ def guest_wire_without_calls(guest, base):
                 removed_forwarder = True
             continue
         if not names and (stub := GUEST_UNSUPPORTED.match(line)) and stub.group(1) not in known_unsupported:
-            if kept and kept[-1].rstrip("\r\n") == NATIVE_ONLY_CFG:
+            if block is not None and block and block[-1].rstrip("\r\n") == NATIVE_ONLY_CFG:
+                block.pop()
+            elif kept and kept[-1].rstrip("\r\n") == NATIVE_ONLY_CFG:
                 kept.pop()
             added.add(stub.group(1))
             if new_impl is not None:
                 removed_forwarder = True
             continue
         if line == "}\n" and new_impl is not None:
-            # A new area with only added forwarders leaves its empty impl after stripping.
-            omit = removed_forwarder and len(kept) == new_impl + 1
-            new_impl = None
+            # A new area with only added forwarders leaves its empty impl after stripping. Its view
+            # lines (a lent trait it hands back, with no host import) go with it: they are held in
+            # the block buffer until the block's fate is known, then flushed in place if it stays.
+            omit = removed_forwarder and not block_known
+            held, new_impl, block = block, None, None
             if omit:
                 kept.pop()
                 continue
+            kept.extend(held)
+        elif block is not None and not GUEST_HOST_IMPL.fullmatch(line):
+            if names or (stub := GUEST_UNSUPPORTED.match(line)):
+                block_known = True
+            block.append(line)
+            continue
         kept.append(line)
 
     def blank(text):
@@ -397,9 +409,64 @@ def guest_wire_without_calls(guest, base):
 
 
 def handlers_taken_by_calls(guest, calls):
-    """The handler traits (`Arc<dyn Trait>`) the forwarders of `calls` take as parameters."""
-    return {handler for line in guest.splitlines() if calls.intersection(HOST_IMPORT.findall(line))
-            for handler in GUEST_HANDLER_PARAM.findall(line.partition("host_import!")[0])}
+    """The handler traits (`Arc<dyn Trait>`) the forwarders of `calls` take as parameters, and the handler traits
+    those handlers' own dispatch arms hand back or take (a placer type's `decode` returns its placer), transitively."""
+    taken = {handler for line in guest.splitlines() if calls.intersection(HOST_IMPORT.findall(line))
+             for handler in GUEST_HANDLER_PARAM.findall(line.partition("host_import!")[0])}
+    arms = [(arm[0], handler[1]) for arm in GUEST_ARM.finditer(guest, max(guest.find(GUEST_DISPATCH), 0))
+            if (handler := GUEST_HANDLER_ARM.match(arm[0]))]
+    views = [(line, view[1]) for line in guest.splitlines()
+             if (view := GUEST_HANDLER_VIEW.match(line + "\n"))]
+    changed = True
+    while changed:
+        changed = False
+        for text, handler in arms + views:
+            if handler in taken:
+                for name in re.findall(r"dyn\s+crate\s*::\s*(\w+)", text):
+                    if name not in taken:
+                        taken.add(name)
+                        changed = True
+    return taken
+
+
+def handler_closure_from_vocab(root, taken):
+    """`taken` plus the handler traits the vocab declarations of taken traits return or take.
+
+    A taken handler's method may hand back another handler (`FoliagePlacerType::decode` returns its
+    `FoliagePlacer`, as `StructureType` does its pieces): the generated wire names the returned trait
+    only in its own view line and arms, never in the taken handler's, so the link is read from the
+    trait declarations under the head's `crates/horizon-mod-vocab/src` (comments and strings stripped).
+    With no such sources (a synthetic comparison) the set is unchanged."""
+    if root is None or not taken:
+        return taken
+    src = Path(root) / "crates" / "horizon-mod-vocab" / "src"
+    if not src.is_dir():
+        return taken
+    graph = {}
+    for path in src.rglob("*.rs"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        text = re.sub(r"//[^\n]*", "", text)
+        text = re.sub(r'r#*"[^"]*"#*', '""', text)
+        text = re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+        for m in re.finditer(r"\bpub\s+trait\s+(\w+)", text):
+            brace = text.find("{", m.end())
+            if brace < 0:
+                continue
+            depth, i = 0, brace
+            while i < len(text):
+                depth += (text[i] == "{") - (text[i] == "}")
+                if depth == 0:
+                    break
+                i += 1
+            graph.setdefault(m.group(1), set()).update(
+                re.findall(r"\bdyn\s+(?:crate\s*::\s*)?(\w+)", text[brace:i]))
+    seen, stack = set(taken), list(taken)
+    while stack:
+        for name in graph.get(stack.pop(), ()):
+            if name not in seen:
+                seen.add(name)
+                stack.append(name)
+    return seen
 
 
 def guest_wire_without_handlers(guest, base, taken):
@@ -521,7 +588,9 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         head, base, calls = guest_wire_without_calls(head, base)
         if head is None:
             return nothing
-        head, handlers = guest_wire_without_handlers(head, base, handlers_taken_by_calls(full, calls))
+        taken = handler_closure_from_vocab(Path(head_root) if head_root else None,
+                                             handlers_taken_by_calls(full, calls))
+        head, handlers = guest_wire_without_handlers(head, base, taken)
         if hooks:
             try:
                 native_records = native_hook_records(head_dir / NATIVE_HOOK_RECORDS)

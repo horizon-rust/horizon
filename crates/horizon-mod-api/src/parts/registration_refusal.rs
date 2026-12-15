@@ -70,6 +70,7 @@ impl PartRegistrar {
             controllers,
             arm_poses,
             structure_types,
+            foliage_placer_types,
             dimensions,
             preset_spawn_centers,
             chunk_generators,
