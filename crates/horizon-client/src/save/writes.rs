@@ -86,6 +86,7 @@ impl SaveDir {
         poi: Vec<Record>,
         wait: bool,
     ) -> Result<()> {
+        self.check_storage()?;
         if records.is_empty() {
             return if wait { self.flush() } else { Ok(()) };
         }
@@ -355,14 +356,22 @@ impl SaveDir {
                 if let Some(error) = fatal {
                     failures.fail(batch.iter().map(|(key, _, _)| *key), error);
                 }
+                let storage_failed = backend
+                    .as_deref()
+                    .and_then(Backend::storage_failure)
+                    .is_some();
                 for (folder, mut outcome) in [(kind, failures), (Folder::Poi, poi_failures)] {
                     if let Some(error) = outcome.batch {
                         let message = format!("failed to write {} files: {error}", folder.name());
-                        log::warn!("Horizon: {message}");
+                        if !storage_failed {
+                            log::warn!("Horizon: {message}");
+                        }
                         *outstanding.error.lock().unwrap() = Some(message);
                     }
-                    for (&(x, z), error) in &outcome.records {
-                        crate::chunk_io::report_save_failure(&root, x, z, error);
+                    if !storage_failed {
+                        for (&(x, z), error) in &outcome.records {
+                            crate::chunk_io::report_save_failure(&root, x, z, error);
+                        }
                     }
                     if let Ok(mut pending) = pending.lock() {
                         let mut rejected = outstanding.rejected.lock().unwrap();
@@ -513,6 +522,7 @@ impl SaveDir {
         Ok(*count == 0)
     }
     fn write_result(&self) -> Result<()> {
+        self.check_storage()?;
         match &*self
             .outstanding
             .error

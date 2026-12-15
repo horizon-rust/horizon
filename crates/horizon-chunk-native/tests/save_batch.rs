@@ -1,19 +1,22 @@
 //! Exercise both disk stores through SaveDir, dropping every handle before reload.
-use horizon_chunk_native::{NewWorlds, factory};
-use horizon_client_lib::save::{LevelShape, SaveDir};
+use horizon_chunk_native::factory;
+use horizon_client_lib::save::{Level, LevelShape, SaveDir, WorldStorageFormat};
 use horizon_core::nbt::Tag;
 
 #[test]
 fn rejected_entities_keep_their_previous_versions_and_do_not_block_neighbours() {
-    for store in [NewWorlds::Anvil, NewWorlds::Native] {
+    for store in [WorldStorageFormat::Anvil, WorldStorageFormat::Native] {
         let root = tempfile::tempdir().unwrap();
         let shape = LevelShape::OVERWORLD;
+        if store == WorldStorageFormat::Native {
+            Level::default().write_new_native(root.path()).unwrap();
+        }
         let open = || {
             let path = root.path().to_path_buf();
             match store {
-                NewWorlds::Anvil => SaveDir::new(path, shape),
-                NewWorlds::Native => {
-                    let backend = factory(store)(&path, shape).unwrap().unwrap();
+                WorldStorageFormat::Anvil => SaveDir::new(path, shape),
+                WorldStorageFormat::Native => {
+                    let backend = factory()(&path, &path, shape).unwrap().unwrap();
                     SaveDir::with_backend(path, shape, backend)
                 }
             }
