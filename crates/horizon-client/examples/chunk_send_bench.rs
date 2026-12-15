@@ -250,6 +250,7 @@ fn main() {
     let timed = encoder();
     for (name, _, _) in &phase_outputs {
         let mut samples = Vec::with_capacity(repeats);
+        let mut retained: Option<Vec<Vec<u8>>> = None;
         for _ in 0..repeats {
             let start = Instant::now();
             for _ in 0..passes {
@@ -259,30 +260,51 @@ fn main() {
                     _ => bodies(&timed, &chunks),
                 };
                 black_box(&out);
+                retained = Some(out);
             }
             samples.push(start.elapsed().as_secs_f64() * 1e9 / (passes * chunks.len()) as f64);
+        }
+        // Validate the timed encoder's own output, not a fresh encoder's.
+        let expected = phases.iter().find(|(n, _, _)| n == name).unwrap().1.clone();
+        if digest(retained.as_deref().unwrap()).0 != expected {
+            eprintln!("chunk_send_bench: {name} timed output differs from reference");
+            std::process::exit(1);
         }
         let (median, mad) = stats(&mut samples);
         results.push((*name, median, mad));
     }
     let mut samples = Vec::with_capacity(repeats);
+    let mut retained: Option<Vec<Vec<u8>>> = None;
     for _ in 0..repeats {
         let start = Instant::now();
         for _ in 0..passes {
-            black_box(&compressed(&reference_bodies));
+            let out = compressed(&reference_bodies);
+            black_box(&out);
+            retained = Some(out);
         }
         samples.push(start.elapsed().as_secs_f64() * 1e9 / (passes * chunks.len()) as f64);
+    }
+    let expected = phases
+        .iter()
+        .find(|(n, _, _)| *n == "zlib6_handoff")
+        .unwrap()
+        .1
+        .clone();
+    if digest(retained.as_deref().unwrap()).0 != expected {
+        eprintln!("chunk_send_bench: zlib6_handoff timed output differs from reference");
+        std::process::exit(1);
     }
     let (median, mad) = stats(&mut samples);
     results.push(("zlib6_handoff", median, mad));
 
-    // A final fresh encode must still match, so a polluted cache cannot pass.
+    // A final encode with the timed encoder must still match, so a polluted
+    // cache cannot pass.
     let (hash, _) = phases
         .iter()
         .find(|(n, _, _)| *n == "body")
         .map(|(_, h, b)| (h.clone(), *b))
         .unwrap();
-    if digest(&bodies(&encoder(), &chunks)).0 != hash {
+    if digest(&bodies(&timed, &chunks)).0 != hash {
         eprintln!("chunk_send_bench: body output changed after timing");
         std::process::exit(1);
     }
