@@ -121,11 +121,10 @@ pub struct Icon {
 }
 
 impl Icon {
-    /// `LivingEntity.readAdditionalSaveData`'s `locator_bar_icon`
-    /// (`Waypoint.Icon.CODEC`: a required `style` and an optional int `color`).
-    /// None when the key is missing or does not decode, which is the default icon.
-    pub fn from_saved(entity: Option<&Tag>) -> Option<Self> {
-        let icon = entity?.get("locator_bar_icon")?;
+    pub const SAVE_KEY: &'static str = "locator_bar_icon";
+
+    /// `Waypoint.Icon.CODEC`: a required `style` and an optional int `color`.
+    pub fn from_nbt(icon: &Tag) -> Option<Self> {
         let Some(Tag::String(style)) = icon.get("style") else {
             return None;
         };
@@ -137,23 +136,18 @@ impl Icon {
         Some(Self { style, color })
     }
 
-    /// `LivingEntity.addAdditionalSaveData` writes `locator_bar_icon` only for an icon with data.
-    pub fn save(&self, entity: &mut Option<Tag>) {
+    /// `Waypoint.Icon.hasData`: omit the default icon, otherwise encode it with
+    /// `Waypoint.Icon.CODEC` (including the style even for a colour-only change).
+    pub fn to_nbt(&self) -> Option<Tag> {
         if *self == Self::default() {
-            if let Some(Tag::Compound(map)) = entity {
-                map.remove(&"locator_bar_icon".into());
-            }
-            return;
+            return None;
         }
         let style = self.style.to_string();
         let mut fields = vec![("style", Tag::String(style.as_str().into()))];
         if let Some(rgb) = self.color {
             fields.push(("color", Tag::Int(rgb)));
         }
-        if let Tag::Compound(map) = entity.get_or_insert_with(|| Tag::Compound(Default::default()))
-        {
-            map.insert("locator_bar_icon".into(), Tag::compound(fields));
-        }
+        Some(Tag::compound(fields))
     }
 }
 

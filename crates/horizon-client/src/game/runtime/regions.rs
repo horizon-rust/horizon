@@ -4056,7 +4056,7 @@ pub(super) mod tests {
                 };
                 // Load a custom icon before the handoff; the new owner must keep its
                 // style when the player edits just the colour in their own turn.
-                use horizon_client::lan::{playerdata, waypoints::Icon};
+                use horizon_client::lan::playerdata;
                 use horizon_core::nbt::Tag;
                 let level = horizon_client::save::Level {
                     player_extra: Some(Tag::compound([(
@@ -4122,7 +4122,7 @@ pub(super) mod tests {
                 .unwrap();
                 let guest = b.command_guest(12).unwrap();
                 let saved = playerdata::player_tag(guest);
-                let icon = Icon::from_saved(Some(&saved)).unwrap();
+                let icon = Game::waypoint_icon_from_saved(Some(&saved)).unwrap();
                 assert_eq!(icon.style.to_string(), "example:flag");
                 assert_eq!(icon.color, Some(0xFF5555));
             });
