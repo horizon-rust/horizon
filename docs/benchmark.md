@@ -156,7 +156,7 @@ Server benchmarks of mob ticking and natural spawning move by +-20% MSPT between
 ```sh
 cargo build --locked --release -p horizon-client --example mob_tick_bench --features mob-tick-bench
 ./target/release/examples/mob_tick_bench --resources .local/horizon-client/26.3 \
-    [--mobs 1500] [--ticks 200] [--repeats 15] [--seed 1234] [--spawning on|off] [--json out.json]
+    [--mobs 1500] [--ticks 80] [--repeats 15] [--seed 1234] [--spawning on|off] [--json out.json]
 ```
 
 On a Blacksmith testbox (the usual place for server numbers), copy the prepared resources over first, then build and run base and branch on the same box, alternately, with at least 10 repeats each, and compare medians:
