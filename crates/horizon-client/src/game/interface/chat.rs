@@ -964,6 +964,40 @@ impl Game<'_> {
             .filter(|(_, m)| m.show)
             .map(|(k, _)| k.clone())
             .collect();
+        if let Some(tables) = &self.world_tables {
+            let bound = &tables.bound;
+            for &kind in horizon_client::lan::data::world::KINDS {
+                let ids = bound
+                    .files
+                    .entries(kind)
+                    .map(|(id, _)| id.to_owned())
+                    .collect();
+                reg.by_registry
+                    .entry(format!("minecraft:{kind}"))
+                    .or_default()
+                    .ids = ids;
+            }
+            reg.clocks
+                .clone_from(&reg.by_registry["minecraft:world_clock"].ids);
+            reg.timelines
+                .clone_from(&reg.by_registry["minecraft:timeline"].ids);
+            reg.time_markers = bound
+                .markers
+                .values()
+                .flatten()
+                .filter(|(_, marker)| marker.show)
+                .map(|(id, _)| id.clone())
+                .collect();
+            reg.time_markers.sort();
+            reg.time_markers.dedup();
+            self.ui.markers = bound
+                .markers
+                .get(OVERWORLD_CLOCK)
+                .into_iter()
+                .flatten()
+                .map(|(name, marker)| (name.clone(), *marker))
+                .collect();
+        }
         self.sync_enchantment_registries();
         if self.remote.is_none() {
             self.ui.registries.selector_tokens = super::native_entity_selectors::selector_tokens();
@@ -2014,6 +2048,7 @@ impl Game<'_> {
     /// WORLD_CLOCK element and tick ticks them all) when `advance_time` allows
     /// it: each at its own rate, unless paused. The active clock's total is World.day_time.
     pub(super) fn advance_clock(&mut self) {
+        self.sky_darken_memo.set(None);
         if !self
             .ui
             .rules
@@ -2134,6 +2169,26 @@ impl Game<'_> {
             0.0
         };
         if let Some(host) = self.lan.as_mut() {
+            host.hub.other_clocks.clear();
+            for (name, (ticks, state)) in &self.ui.command_clocks {
+                if name != &active
+                    && name != OVERWORLD_CLOCK
+                    && let Some(clock) = host.hub.registry_id("minecraft:world_clock", name)
+                {
+                    host.hub
+                        .other_clocks
+                        .push(horizon_protocol::packets::play::ClockState {
+                            clock,
+                            total_ticks: *ticks,
+                            partial_tick: state.partial,
+                            rate: if advancing && !state.paused {
+                                state.rate
+                            } else {
+                                0.0
+                            },
+                        });
+                }
+            }
             host.hub.overworld_partial = self.ui.clock.partial;
             host.hub.end_partial = self.ui.end_clock.partial;
             if active == OVERWORLD_CLOCK {
@@ -2150,6 +2205,7 @@ impl Game<'_> {
     /// publication to each audience, partial resets included — the jump threshold
     /// in `sync_world` alone would swallow a reset whose total barely moved.
     pub(in crate::game) fn note_clock_mutation(&mut self) {
+        self.sky_darken_memo.set(None);
         self.sync_hub_clocks();
         if let Some(host) = self.lan.as_mut() {
             host.hub.clock_revision = host.hub.clock_revision.wrapping_add(1);
@@ -2312,7 +2368,7 @@ impl Game<'_> {
             }
         }
         // The world opens with its test instances (`Registries.TEST_INSTANCE`).
-        self.snapshot_test_defs();
+        self.snapshot_test_defs()?;
         self.sync_rules();
         self.carrier_world_opened()
     }

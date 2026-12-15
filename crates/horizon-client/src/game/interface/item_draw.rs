@@ -472,6 +472,7 @@ impl Game<'_> {
             .dim_environment()
             .sample(&horizon_client::environment::Sample {
                 day_time: self.world.day_time,
+                clock: Some(&|name| self.named_clock_time(name)),
                 ..Default::default()
             });
         LevelState {
@@ -1165,10 +1166,10 @@ fn item_crash_details(stack: &ItemStack, foil: bool) -> [(&'static str, String);
         // Vanilla's `DataComponentMap.toString`: `{}` when default.
         (
             "Item Components",
-            stack.extra.as_ref().map_or_else(
-                || "{}".to_string(),
-                |extra| format!("{extra:?}"),
-            ),
+            stack
+                .extra
+                .as_ref()
+                .map_or_else(|| "{}".to_string(), |extra| format!("{extra:?}")),
         ),
         ("Item Foil", foil.to_string()),
     ]
@@ -1658,13 +1659,12 @@ mod tests {
         // `mod_api` here is the vocab alias: its crash writes go nowhere
         // until the platform backend is installed, which entering a mod
         // call through the platform does (once, process-wide).
-        let _call = mod_platform::content::crash::enter_native_mod(
-            mod_platform::content::crash::ModCall {
+        let _call =
+            mod_platform::content::crash::enter_native_mod(mod_platform::content::crash::ModCall {
                 id: "example:item-draw",
                 hook: "test",
                 part: None,
-            },
-        );
+            });
         let stack = ItemStack::new("minecraft:diamond", 5);
         assert_eq!(
             item_crash_details(&stack, true),

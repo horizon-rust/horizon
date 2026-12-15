@@ -4,6 +4,7 @@
 //! definitions are the data pack's `test_environment` entries, or inline.
 use super::{Dim, Game};
 use horizon_client::gamerules::{GameRules, Value};
+use horizon_client_core::identifier::parse_identifier;
 use serde_json::Value as Json;
 
 /// `Weather.Type`.
@@ -48,9 +49,7 @@ pub(super) enum Environment {
         teardown: Option<String>,
     },
     GameRules(Vec<(String, Value)>),
-    /// `timeline_attributes`: Horizon has no environment attribute system to
-    /// layer timelines on, so it changes nothing.
-    Timelines,
+    Timelines(Vec<String>),
     Weather(WeatherType),
 }
 
@@ -59,6 +58,7 @@ pub(super) enum Environment {
 pub(super) enum Saved {
     AllOf(Vec<(Environment, Saved)>),
     Clock(i64),
+    Timelines(Option<Vec<String>>),
     Difficulty(u8),
     Unit,
     GameRules(Vec<(String, Value)>),
@@ -86,7 +86,7 @@ pub(super) fn parse(
         return None;
     }
     if let Some(id) = json.as_str() {
-        return parse(&load(id)?, load, depth + 1, rules);
+        return parse(&load(&parse_identifier(id)?)?, load, depth + 1, rules);
     }
     let kind = json.get("type")?.as_str()?;
     let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
@@ -99,8 +99,11 @@ pub(super) fn parse(
                 .collect::<Option<_>>()?,
         ),
         "clock_time" => Environment::ClockTime {
-            clock: json.get("clock")?.as_str()?.to_owned(),
-            time: json.get("time")?.as_i64().filter(|t| *t >= 0)?,
+            clock: parse_identifier(json.get("clock")?.as_str()?)?,
+            time: json
+                .get("time")?
+                .as_i64()
+                .filter(|t| (0..=i64::from(i32::MAX)).contains(t))?,
         },
         "difficulty" => Environment::Difficulty(
             ["peaceful", "easy", "normal", "hard"]
@@ -108,56 +111,60 @@ pub(super) fn parse(
                 .position(|d| Some(*d) == json.get("difficulty").and_then(Json::as_str))?
                 as u8,
         ),
-        "function" => Environment::Functions {
-            setup: json.get("setup").and_then(Json::as_str).map(str::to_owned),
-            teardown: json
-                .get("teardown")
-                .and_then(Json::as_str)
-                .map(str::to_owned),
-        },
+        "function" => {
+            let optional = |key| match json.get(key) {
+                Some(v) => Some(Some(parse_identifier(v.as_str()?)?)),
+                None => Some(None),
+            };
+            Environment::Functions {
+                setup: optional("setup")?,
+                teardown: optional("teardown")?,
+            }
+        }
         "game_rules" => Environment::GameRules(
             json.get("rules")?
                 .as_object()?
                 .iter()
                 .map(|(name, v)| {
                     let rule = rules.rule(name)?;
-                    let value = match (v.as_bool(), v.as_i64()) {
-                        (Some(b), _) => Value::Bool(b),
-                        (_, Some(i)) => Value::Int(i32::try_from(i).ok()?),
-                        _ => return None,
+                    let value = match rule.default {
+                        Value::Bool(_) => Value::Bool(v.as_bool()?),
+                        Value::Int(_) => Value::Int(
+                            i32::try_from(v.as_i64()?)
+                                .ok()
+                                .filter(|n| (rule.min..=rule.max).contains(n))?,
+                        ),
                     };
                     Some((rule.name.to_owned(), value))
                 })
                 .collect::<Option<_>>()?,
         ),
-        "timeline_attributes" => Environment::Timelines,
+        "timeline_attributes" => Environment::Timelines(
+            json["timelines"]
+                .as_array()?
+                .iter()
+                .map(|id| parse_identifier(id.as_str()?))
+                .collect::<Option<_>>()?,
+        ),
         "weather" => Environment::Weather(WeatherType::from_name(json.get("weather")?.as_str()?)?),
         _ => return None,
     })
 }
 
-impl Game<'_> {
-    /// The data pack entry `data/<ns>/test_environment/<path>.json`.
-    fn read_test_environment_json(&self, id: &str) -> Option<Json> {
-        let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
-        let file = self
-            .options
-            .resources
-            .join("data")
-            .join(ns)
-            .join("test_environment")
-            .join(format!("{path}.json"));
-        serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+impl Environment {
+    pub(super) fn bound(&self, files: &horizon_client::lan::data::world::Definitions) -> bool {
+        match self {
+            Self::AllOf(all) => all.iter().all(|env| env.bound(files)),
+            Self::ClockTime { clock, .. } => files.contains("world_clock", clock),
+            Self::Timelines(names) => names.iter().all(|name| files.timelines.contains_key(name)),
+            _ => true,
+        }
     }
+}
 
-    /// The definition of a batch's environment (`batch()` of its tests).
+impl Game<'_> {
     pub(super) fn test_environment(&self, id: &str) -> Option<Environment> {
-        parse(
-            &Json::String(id.to_owned()),
-            &|i| self.read_test_environment_json(i),
-            0,
-            &self.ui.rules,
-        )
+        self.active_tests()?.environments.get(id).cloned()
     }
 
     /// `TestEnvironmentDefinition.activate(server, level)`: `level` is the
@@ -190,12 +197,10 @@ impl Game<'_> {
                     .collect(),
             ),
             Environment::ClockTime { clock, time } => {
-                // Only the overworld clock runs in Horizon.
-                let previous = self.world.day_time;
-                if clock == "minecraft:overworld" {
-                    self.world.day_time = *time;
-                    self.ui.clock.partial = 0.0;
-                }
+                let previous = self.command_clock_time(clock);
+                self.set_command_clock_time(clock, *time);
+                self.command_clock_state(clock).partial = 0.0;
+                self.note_clock_mutation();
                 Saved::Clock(previous)
             }
             Environment::Difficulty(d) => {
@@ -223,7 +228,9 @@ impl Game<'_> {
                 self.set_environment_rules(rules);
                 Saved::GameRules(original)
             }
-            Environment::Timelines => Saved::Unit,
+            Environment::Timelines(ids) => {
+                Saved::Timelines(self.set_test_timelines(dim, Some(ids.clone())))
+            }
             Environment::Weather(kind) => {
                 let w = &self.world.weather;
                 let previous = if w.thundering {
@@ -247,10 +254,12 @@ impl Game<'_> {
                 }
             }
             (Environment::ClockTime { clock, .. }, Saved::Clock(previous)) => {
-                if clock == "minecraft:overworld" {
-                    self.world.day_time = previous;
-                    self.ui.clock.partial = 0.0;
-                }
+                self.set_command_clock_time(clock, previous);
+                self.command_clock_state(clock).partial = 0.0;
+                self.note_clock_mutation();
+            }
+            (_, Saved::Timelines(previous)) => {
+                self.set_test_timelines(dim, previous);
             }
             (_, Saved::Difficulty(d)) => self.set_difficulty_forced(d),
             (

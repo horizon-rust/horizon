@@ -54,8 +54,73 @@ impl Game<'_> {
             })
             .unwrap_or_default();
         let items = self.server_items(&registries);
+        let bind = || -> horizon_client::Result<_> {
+            let files = horizon_client::lan::data::world::Definitions::received(&registries)?;
+            let tests = if registries
+                .registries
+                .contains_key("minecraft:test_instance")
+            {
+                Some(crate::game::test_instances::Tests::bind(
+                    &files,
+                    &self.ui.rules,
+                )?)
+            } else {
+                None
+            };
+            let transformers = if registries
+                .registries
+                .contains_key("minecraft:block_transformer")
+            {
+                Some(horizon_client::block_transform::Transformers::from_entries(
+                    self.pack.assets.registry,
+                    files.entries("block_transformer"),
+                    files.entries("worldgen/block_state_provider"),
+                )?)
+            } else {
+                None
+            };
+            let sulfur = if registries
+                .registries
+                .contains_key("minecraft:sulfur_cube_archetype")
+            {
+                Some(Arc::new(
+                    horizon_client::mobs::sulfur_cube::Archetypes::bind(
+                        &files,
+                        items.as_deref().unwrap_or_else(|| self.items()),
+                        &self.res.motion().attributes,
+                        &self.health_resources.damage,
+                    )?,
+                ))
+            } else {
+                None
+            };
+            Ok((files, transformers, sulfur, tests))
+        };
+        let (files, transformers, sulfur, tests) = match bind() {
+            Ok(result) => result,
+            Err(why) => {
+                log::warn!("Horizon: refused world registries: {why}");
+                return;
+            }
+        };
         self.set_server_items(items);
+        if registries
+            .registries
+            .contains_key("minecraft:decorated_pot_pattern")
+        {
+            self.res.block_entity_render().bind_pot_patterns(
+                self.res.item_defaults().entries(),
+                files.entries("decorated_pot_pattern"),
+            );
+        }
         if let Some(r) = self.remote.as_mut() {
+            if let Some(table) = &sulfur {
+                table.publish_client();
+            }
+            r.sulfur = sulfur;
+            r.transformers = transformers;
+            r.definitions = Some(files);
+            r.tests = tests;
             r.enchantments = enchantments;
             let bits = ceil_log2(biomes.len());
             let column = r.chunk_format.layout();
@@ -103,7 +168,14 @@ impl Game<'_> {
         // A Horizon server's bulk edit sends whole columns with the light
         // from before its relight; any other server's packet light is final.
         let relight_resent = r.quiet_commands;
-        let format = r.level_format(spawn, self.res.environment());
+        let dimension = r.registries.dimension(spawn.dimension_type);
+        let base = match (&self.pack.environments, dimension.name.as_str()) {
+            (Some(env), "minecraft:overworld") => &env[0],
+            (Some(env), "minecraft:the_nether") => &env[1],
+            (Some(env), "minecraft:the_end") => &env[2],
+            _ => self.res.environment_of(&dimension.name),
+        };
+        let format = r.level_format(spawn, base);
         let (dimension, shape) = (format.dimension, format.shape);
         r.chunk_format = format.chunk_format;
         r.level_facts = format.facts;

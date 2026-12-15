@@ -985,6 +985,7 @@ impl LevelAccess for GameLevel<'_> {
         self.environment
             .sample(&horizon_client::environment::Sample {
                 day_time: self.world.day_time,
+                clock: Some(&|name| self.clock_times.get(name).copied().unwrap_or(0)),
                 ..Default::default()
             })
             .sun_angle
@@ -995,12 +996,16 @@ impl LevelAccess for GameLevel<'_> {
     /// (no layer answers) leaves the flower as it is.
     fn eyeblossom_open(&self, pos: BlockPos) -> Option<bool> {
         use horizon_world::environment_attributes::Value;
-        let noise = self.world.chunks.get(&(pos.x >> 4, pos.z >> 4)).map(|chunk| {
-            let info = self.biomes.get(chunk.biome(pos.x, pos.y, pos.z));
-            self.environment
-                .biome(&info.name)
-                .unwrap_or(&info.attributes)
-        });
+        let noise = self
+            .world
+            .chunks
+            .get(&(pos.x >> 4, pos.z >> 4))
+            .map(|chunk| {
+                let info = self.biomes.get(chunk.biome(pos.x, pos.y, pos.z));
+                self.environment
+                    .biome(&info.name)
+                    .unwrap_or(&info.attributes)
+            });
         let clock = |name: &str| self.clock_times.get(name).copied().unwrap_or(0);
         let weather = if self.world.shape.sky_light
             && !self.world.shape.has_ceiling

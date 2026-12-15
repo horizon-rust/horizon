@@ -789,10 +789,39 @@ fn content_id(file: &str) -> Option<String> {
     let (ns, rest) = rest.split_once('/')?;
     let (kind, rest) = rest.split_once('/')?;
     let kind = match kind {
-        "recipe" | "recipe_filter" | "loot_table" | "advancement" | "trade_set"
-        | "villager_trade" | "dialog" | "damage_type" | "dimension_type" | "data_maps"
-        | "enchantment" | "jukebox_song" | "instrument" | "predicate" | "item_modifier"
-        | "painting_variant" | "banner_pattern" | "trim_material" | "trim_pattern" => kind,
+        "recipe"
+        | "recipe_filter"
+        | "loot_table"
+        | "advancement"
+        | "trade_set"
+        | "villager_trade"
+        | "dialog"
+        | "damage_type"
+        | "dimension_type"
+        | "data_maps"
+        | "enchantment"
+        | "jukebox_song"
+        | "instrument"
+        | "predicate"
+        | "item_modifier"
+        | "painting_variant"
+        | "banner_pattern"
+        | "trim_material"
+        | "trim_pattern"
+        | "block_transformer"
+        | "decorated_pot_pattern"
+        | "sulfur_cube_archetype"
+        | "test_environment"
+        | "test_instance"
+        | "timeline"
+        | "trial_spawner"
+        | "world_clock" => kind,
+        "worldgen" => {
+            let path = rest
+                .strip_prefix("block_state_provider/")?
+                .strip_suffix(".json")?;
+            return Some(format!("worldgen/block_state_provider/{ns}:{path}"));
+        }
         // A tag id is `{ns}:{path-under-tags}` (`tags/worldgen/biome/
         // test:sub/mytag`), the whole path after the namespace, so nested
         // registries keep their directory (`TagLoader`'s id shape).
@@ -807,6 +836,9 @@ fn content_id(file: &str) -> Option<String> {
 /// `<kind>/<ns>:<path>` is `data/<ns>/<kind>/<path>.json`, tags included
 /// (`tags/<ns>:<registry>/<path>`).
 pub fn hides_content(filter: &PackFilter, key: &str) -> bool {
+    if let Some(id) = key.strip_prefix("worldgen/block_state_provider/") {
+        return filter.hides_resource("worldgen/block_state_provider", id, ".json");
+    }
     key.split_once('/')
         .is_some_and(|(kind, id)| filter.hides_resource(kind, id, ".json"))
 }
@@ -938,8 +970,10 @@ impl DataStore {
             for f in pack.list_kinds(&[
                 "advancement",
                 "banner_pattern",
+                "block_transformer",
                 "damage_type",
                 "data_maps",
+                "decorated_pot_pattern",
                 "dialog",
                 "dimension_type",
                 "enchantment",
@@ -953,11 +987,18 @@ impl DataStore {
                 "recipe",
                 "recipe_filter",
                 "slot_source",
+                "sulfur_cube_archetype",
                 "tags",
+                "test_environment",
+                "test_instance",
+                "timeline",
                 "trade_set",
+                "trial_spawner",
                 "trim_material",
                 "trim_pattern",
                 "villager_trade",
+                "world_clock",
+                "worldgen/block_state_provider",
             ]) {
                 if !seen.insert(f.clone()) {
                     continue;

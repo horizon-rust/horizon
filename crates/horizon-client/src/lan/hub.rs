@@ -507,6 +507,8 @@ pub struct Hub {
     /// The clock `World.day_time` follows when it is not the Overworld's, with its rate
     /// and partial tick (`ServerClockInstance.packNetworkState`).
     pub level_clock: Option<(String, f32, f32)>,
+    /// Independently advancing clocks referenced by timeline layers.
+    pub other_clocks: Vec<play::ClockState>,
     /// The Overworld clock instance's partial tick, as told to guests.
     pub overworld_partial: f32,
     /// The End clock instance's partial tick, told for the other clocks.
@@ -1247,6 +1249,7 @@ impl Hub {
             last_level_clock: (i64::MIN, 0.0),
             overworld_day: None,
             level_clock: None,
+            other_clocks: Vec::new(),
             overworld_partial: 0.0,
             end_partial: 0.0,
             clock_revision: 0,
@@ -3238,6 +3241,9 @@ impl Hub {
                         partial_tick: level_partial,
                         rate: level_rate,
                     }
+                } else if let Some(state) = self.other_clocks.iter().find(|state| state.clock == id)
+                {
+                    state.clone()
                 } else {
                     play::ClockState {
                         clock: id,

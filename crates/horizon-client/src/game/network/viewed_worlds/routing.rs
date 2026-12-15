@@ -289,7 +289,8 @@ impl Game<'_> {
         if spawn.dimension == r.level {
             return Err(RouteError::OwnLevel(slot));
         }
-        let format = r.level_format(spawn, self.res.environment());
+        let dimension = r.registries.dimension(spawn.dimension_type);
+        let format = r.level_format(spawn, self.res.environment_of(&dimension.name));
         let default_clock = default_clock(r, &format.dimension);
         let facts = format.facts.clone().unwrap_or_else(|| {
             let key = horizon_core::LevelKey::parse(&spawn.dimension)

@@ -2,6 +2,7 @@
 //! network order, with their data for clients that do not know the vanilla
 //! pack) and the tags of every registry, loaded from the prepared resources
 //! (`data/minecraft/...`) and the registries report.
+pub mod world;
 use crate::chunk::LevelShapes;
 use horizon_core::nbt::{JavaString, Tag};
 use horizon_protocol::{
@@ -102,10 +103,8 @@ pub fn client_biomes(
 /// KnownPack.vanilla("core") for this version.
 pub const CORE_PACK: (&str, &str, &str) = ("minecraft", "core", horizon_protocol::GAME_VERSION);
 
-/// Synchronized registries a world's data packs add entries to (or replace
-/// them in). The others stay the game's own: Horizon's gameplay reads them
-/// from the prepared resources only.
-/// Item stacks carry enchantments and trim holders by the ids in these registries.
+/// Pack registries loaded directly for the wire, in addition to the gameplay
+/// snapshot in `world::Definitions` and the damage catalog.
 const PACK_REGISTRIES: &[&str] = &[
     "minecraft:banner_pattern",
     "minecraft:dialog",
@@ -142,14 +141,18 @@ struct Entries {
     from_pack: Vec<bool>,
 }
 
-/// The damage registry already bound for gameplay at world entry. Keeping
-/// only these entries lets unrelated pack data remain lazy until a hub needs it.
-pub struct FrozenDamage(Entries);
+/// Registries bound for gameplay at world entry. The rest of the wire data
+/// can remain lazy, even across a reload before the first guest joins.
+pub struct FrozenRegistries {
+    damage: Entries,
+    world: Option<std::sync::Arc<world::Definitions>>,
+}
 
-impl FrozenDamage {
+impl FrozenRegistries {
     pub fn new(
         catalog: &horizon_world::damage_source::Catalog,
         overlay: &horizon_world::loot::PackOverlay<'_>,
+        world: Option<std::sync::Arc<world::Definitions>>,
     ) -> Self {
         let packed: HashSet<_> = overlay.kind("damage_type").map(|(id, _)| id).collect();
         let mut definitions: Vec<_> = catalog.entries().map(|(_, d)| d).collect();
@@ -157,14 +160,17 @@ impl FrozenDamage {
             let (ns, path) = d.name.split_once(':').expect("canonical damage identifier");
             (format!("{path}.json"), ns.to_owned())
         });
-        Self(Entries {
-            names: definitions.iter().map(|d| d.name.clone()).collect(),
-            data: definitions.iter().map(|d| d.to_nbt()).collect(),
-            from_pack: definitions
-                .iter()
-                .map(|d| !d.name.starts_with("minecraft:") || packed.contains(d.name.as_str()))
-                .collect(),
-        })
+        Self {
+            damage: Entries {
+                names: definitions.iter().map(|d| d.name.clone()).collect(),
+                data: definitions.iter().map(|d| d.to_nbt()).collect(),
+                from_pack: definitions
+                    .iter()
+                    .map(|d| !d.name.starts_with("minecraft:") || packed.contains(d.name.as_str()))
+                    .collect(),
+            },
+            world,
+        }
     }
 }
 
@@ -362,6 +368,12 @@ fn validate_pack_entry(dir: &str, value: &Value) -> Result<(), String> {
         "painting_variant" => validate_painting_variant(value),
         "instrument" => validate_instrument(value),
         "banner_pattern" => validate_banner_pattern(value),
+        "block_transformer" => crate::block_transform::validate(value),
+        "decorated_pot_pattern" => value["asset_id"]
+            .as_str()
+            .and_then(horizon_client_core::identifier::parse_identifier)
+            .map(|_| ())
+            .ok_or_else(|| "invalid asset_id".to_owned()),
         _ => {
             if !value.is_object() {
                 return Err(format!("{dir} must be a JSON object"));
@@ -618,12 +630,11 @@ impl SyncData {
         )
     }
 
-    /// First lazy load after world entry: damage definitions are the same
-    /// snapshot gameplay uses, even if `/reload` happened before the first hub.
-    pub fn load_with_frozen_damage(
+    /// First lazy load after world entry, even after `/reload` before the first hub.
+    pub fn load_with_registries(
         resources: &Path,
         overlay: &horizon_world::loot::PackOverlay,
-        damage: &FrozenDamage,
+        frozen: &FrozenRegistries,
         defaults: &horizon_world::item_defaults::ItemDefaults,
         sources: &crate::crafting::ResolvedSources,
     ) -> Result<Self, String> {
@@ -632,7 +643,7 @@ impl SyncData {
             overlay,
             None,
             None,
-            Some(damage),
+            Some(frozen),
             false,
             defaults,
             sources,
@@ -644,7 +655,7 @@ impl SyncData {
         overlay: &horizon_world::loot::PackOverlay,
         biomes: Option<&crate::biome::Biomes>,
         kept: Option<&Self>,
-        damage: Option<&FrozenDamage>,
+        frozen: Option<&FrozenRegistries>,
         same_files: bool,
         defaults: &horizon_world::item_defaults::ItemDefaults,
         sources: &crate::crafting::ResolvedSources,
@@ -663,6 +674,15 @@ impl SyncData {
             custom_components: horizon_protocol::item::custom::entries().next().is_some(),
             ..Default::default()
         };
+        let loaded;
+        let world = if let Some(definitions) = frozen.and_then(|f| f.world.as_deref()) {
+            Some(definitions)
+        } else if kept.is_none() {
+            loaded = world::Definitions::load(resources, overlay)?;
+            Some(&loaded)
+        } else {
+            None
+        };
         // The tags made for enchantments' resolved sets: kept with the registries they name.
         let mut bound_tags = kept.map(|kept| kept.bound_tags.clone()).unwrap_or_default();
         for key in SYNCHRONIZED {
@@ -676,21 +696,33 @@ impl SyncData {
                 continue;
             }
             if *key == "minecraft:damage_type"
-                && let Some(damage) = damage
+                && let Some(frozen) = frozen
             {
                 dynamic.registries.insert(
                     (*key).into(),
-                    damage
-                        .0
+                    frozen
+                        .damage
                         .names
                         .iter()
                         .map(|name| (name.clone(), None))
                         .collect(),
                 );
-                registries.push(((*key).into(), damage.0.clone()));
+                registries.push(((*key).into(), frozen.damage.clone()));
                 continue;
             }
             let path = key.trim_start_matches("minecraft:");
+            if let Some(entries) = world.and_then(|world| world.synchronized(path)) {
+                dynamic.registries.insert(
+                    (*key).into(),
+                    entries
+                        .names
+                        .iter()
+                        .map(|name| (name.clone(), None))
+                        .collect(),
+                );
+                registries.push(((*key).into(), entries));
+                continue;
+            }
             let mut found = BTreeMap::new();
             walk(
                 &root.join(path),

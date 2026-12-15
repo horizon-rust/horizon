@@ -17,8 +17,7 @@ pub(in crate::game) struct LevelFormat {
     /// Its facts (what it does to fluids, mobs, beds and time); `None` when the server sent no
     /// type the game takes.
     pub(in crate::game) facts: Option<Arc<DimensionFacts>>,
-    /// The sky, fog and cloud attributes of a level of a mod or a pack; `None` for a built-in
-    /// level, or when the type is refused.
+    /// Attributes and bound timelines supplied by the server, if present.
     pub(in crate::game) environment: Option<Environment>,
 }
 
@@ -81,7 +80,27 @@ impl Remote {
         let mut facts = None;
         let mut environment = None;
         if let Some((name, json)) = self.registries.dimension_json(spawn.dimension_type) {
-            if !matches!(
+            let mut timeline_ids = None;
+            if let Some(files) = &self.definitions
+                && self
+                    .registries
+                    .registries
+                    .contains_key("minecraft:timeline")
+            {
+                let bind = || -> horizon_client::Result<_> {
+                    let ids = files.bind_dimension(&json)?;
+                    let layers: Vec<_> = ids.iter().map(|id| &files.timelines[id]).collect();
+                    let environment = base.with_timelines(&json, &layers, &[])?;
+                    Ok((environment, ids))
+                };
+                match bind() {
+                    Ok((env, ids)) => {
+                        environment = Some(env);
+                        timeline_ids = Some(ids);
+                    }
+                    Err(why) => log::warn!("dimension_type {name}: {why}"),
+                }
+            } else if !matches!(
                 spawn.dimension.as_str(),
                 "minecraft:overworld" | "minecraft:the_nether" | "minecraft:the_end"
             ) {
@@ -90,7 +109,13 @@ impl Remote {
             let cached = self
                 .facts_cache
                 .get(&spawn.dimension)
-                .filter(|(old_name, old, _)| *old_name == name && *old == json)
+                .filter(|(old_name, old, facts)| {
+                    *old_name == name
+                        && *old == json
+                        && timeline_ids
+                            .as_ref()
+                            .is_none_or(|ids| &facts.timelines == ids)
+                })
                 .map(|(_, _, facts)| facts.clone());
             facts = cached.or_else(|| {
                 let base = DimensionFacts::base_for_type(&name);
@@ -107,7 +132,14 @@ impl Remote {
                     {
                         return Err("invalid monster_spawn_block_light_limit".into());
                     }
-                    DimensionFacts::patched(base, &name, &json)
+                    let mut facts = DimensionFacts::patched(base, &name, &json)?;
+                    if let Some(ids) = timeline_ids {
+                        facts.timelines = ids;
+                        facts.default_clock = json["default_clock"]
+                            .as_str()
+                            .and_then(horizon_client_core::identifier::parse_identifier);
+                    }
+                    Ok(facts)
                 })()
                 .map_err(|why| log::warn!("the server's dimension type {name} is refused ({why})"))
                 .unwrap_or_else(|_| base.clone());
