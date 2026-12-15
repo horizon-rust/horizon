@@ -827,6 +827,45 @@ fn reads_entity_materials_and_refuses_bad_ones() {
 }
 
 #[test]
+fn biome_entries_are_bounded_and_need_nonempty_names() {
+    use horizon_shader_api::manifest::{MAX_BIOMES, MAX_BIOME_KEY};
+
+    let valid = Manifest::parse(&format!(
+        "{SMALLEST}[[biomes]]\nkey = {MAX_BIOME_KEY}\nbiomes = [\"swamp\"]\n"
+    ))
+    .unwrap();
+    assert_eq!(valid.biomes[0].key, MAX_BIOME_KEY);
+
+    let bad_entry = |entry: &str, needle: &str| {
+        let e = refused(&format!("{SMALLEST}[[biomes]]\n{entry}"));
+        assert!(e.contains(needle), "{e}");
+    };
+    bad_entry(
+        "key = 0\nbiomes = [\"swamp\"]\n",
+        "key 0 is not in 1..=65535",
+    );
+    bad_entry(
+        &format!("key = {}\nbiomes = [\"swamp\"]\n", MAX_BIOME_KEY + 1),
+        "key 65536 is not in 1..=65535",
+    );
+    bad_entry("key = 1\nbiomes = []\n", "a [[biomes]] entry needs biomes");
+    bad_entry(
+        "key = 1\nbiomes = [\"\"]\n",
+        "a [[biomes]] entry needs biomes",
+    );
+
+    let entries = (0..=MAX_BIOMES)
+        .map(|i| format!("[[biomes]]\nkey = {}\nbiomes = [\"swamp\"]\n", i + 1))
+        .collect::<String>();
+    let e = refused(&format!("{SMALLEST}{entries}"));
+    let limit = format!(
+        "{} [[biomes]]; a pack may declare {MAX_BIOMES}",
+        MAX_BIOMES + 1
+    );
+    assert!(e.contains(limit.as_str()), "{e}");
+}
+
+#[test]
 fn displacement_needs_the_material_stage_and_stays_in_range() {
     let with = |section: &str| format!("{}\n[displacement]\n{section}", sample_text());
     let d = Manifest::parse(&with(

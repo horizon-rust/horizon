@@ -8238,6 +8238,13 @@ impl Renderer {
     pub fn native_pack_name(&self) -> Option<&str> {
         self.pack_metadata.as_ref().map(|pack| pack.name.as_str())
     }
+    /// The running native pack's `frame.biome_key` for the biome `name`: the first
+    /// `[[biomes]]` entry naming it, or 0 when none does or no pack runs.
+    pub fn biome_key(&self, name: &str) -> u32 {
+        self.pack_metadata.as_ref().map_or(0, |pack| {
+            horizon_shader_api::manifest::biome_key(&pack.biomes, name)
+        })
+    }
     /// The running Horizon pack's `[[entity_materials]]` id for `name` as what `kind` draws (an
     /// entity type, a block entity's block, an item); 0 without one.
     pub fn native_entity_material(&self, name: &str, kind: native_entity::EntityKind) -> u32 {

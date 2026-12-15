@@ -146,6 +146,10 @@ reach = 4.0                # blocks, 0.25 to 16; the 16 nearest lights shine, re
 id = "glass"
 sprites = ["block/glass", "block/*_stained_glass"]   # sprite names, at most one * each
 
+[[biomes]]                 # 64 at most: frame.biome_key, the first entry whose pattern names the camera's biome
+key = 1                    # 1 to 65535; 0 means no matching entry or an unloaded camera chunk
+biomes = ["swamp", "*_peaks"] # biome names; an absent namespace means minecraft, and * matches any run of characters
+
 [budget]
 gpu_ms = 1.5               # optional: the GPU time the pack aims to add (0 to 16 ms)
 
@@ -245,6 +249,10 @@ keeps drawing. What a pack works with:
   vanilla's fog at a point, with the frame's two fog distances it reads (`fog_environment`, `fog_render`), so a pack
   can start from vanilla's fog and change it. What Horizon draws itself (items, particles, clouds, the hand) keeps
   vanilla's fog.
+- **`[[biomes]]`**: up to 64 entries map biome name patterns to keys from 1 through 65535. An absent namespace means
+  `minecraft`, and `*` matches any run of characters, including in multiple places in a pattern. The first matching
+  entry wins. `frame.biome_key` is that key, or 0 when no entry matches, the camera's chunk is unloaded, or no native
+  shader pack is active; only a pack that declares at least one `[[biomes]]` entry gets the field.
 
 ```toml
 [tonemap]                  # optional: the pack's own tone curve
@@ -323,6 +331,9 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-15: API 0.2 (addition, experimental): `[[biomes]]` maps biome name patterns to pack-defined keys from 1 through
+  65535. The first matching entry wins, an absent namespace means `minecraft`, and `*` matches any run of characters.
+  Packs that declare the entries get `frame.biome_key`; it is 0 for no match or an unloaded camera chunk (#21390).
 - 2026-12-14: API 0.2 (addition, experimental): `Frame` gets the player's state for screen effects (#21389):
   `health`, `food`, `air`, `armor` (0..1, -1 in creative and spectator), `max_health` (-1 in creative and
   spectator), `mood` (cave mood, 0..1), and the `u32` flags `is_hurt`, `is_burning`, `is_sneaking`,

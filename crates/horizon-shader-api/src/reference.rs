@@ -691,8 +691,8 @@ pub fn markdown() -> String {
         }
     }
     out += "## The frame\n\n";
-    // Every field, with those only a `[ray_tracing]`, `[[resource]]` or `[frame] fog = "pack"`
-    // pack declares.
+    // Every field, with those only a `[ray_tracing]`, `[[resource]]`, `[frame] fog = "pack"` or
+    // `[[biomes]]` pack declares.
     out += &table(&Frame::WGSL, Some(Frame::OFFSETS));
     out += "## Anti-aliasing\n\n\
             While a pack's `[[post]]` chain draws the frame, the player's anti-aliasing settings do not run: `taa`, `fxaa`\n\

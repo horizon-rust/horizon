@@ -923,6 +923,7 @@ The frame, as `frame` in every stage. Positions and directions are in world axes
 | `is_on_ground` | `u32` | 1292 | 1 while the player is on the ground, else 0. |
 | `right_handed` | `u32` | 1296 | 1 when the Main Hand option is right, else 0. |
 | `first_person` | `u32` | 1300 | 1 in the first-person camera view, else 0. |
+| `biome_key` | `u32` | 1312 | The pack's key for the biome at the camera (`[[biomes]]`): the `key` of the first entry naming that biome, 0 when none matches or the camera's chunk isn't loaded. Only a pack with `[[biomes]]` has this field. |
 
 ## Anti-aliasing
 

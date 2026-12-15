@@ -214,6 +214,65 @@ file = "post.wgsl"
 }
 
 #[test]
+fn a_pack_with_biomes_reads_frame_biome_key() {
+    let manifest = r#"
+schema = 1
+id = "biomes"
+name = "Biomes"
+version = "1"
+api = "0.2"
+[[biomes]]
+key = 1
+biomes = ["swamp", "mangrove_swamp"]
+[[post]]
+file = "post.wgsl"
+"#;
+    let post =
+        "fn post(input: PostInput) -> vec4<f32> { return vec4<f32>(f32(frame.biome_key) / 255.0); }\n";
+    let files = [(MANIFEST, manifest), ("post.wgsl", post)]
+        .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+        .into();
+    let pack = Pack::from_files(files).unwrap();
+    check(&pack).unwrap();
+    let composed = horizon_shader_api::compose(&pack, StageKind::Post, "post.wgsl").text;
+    assert!(composed.contains("biome_key: u32"));
+}
+
+#[test]
+fn biome_key_is_the_first_entry_naming_the_biome() {
+    use horizon_shader_api::manifest::{biome_key, BiomeEntry};
+
+    let entries = [
+        BiomeEntry {
+            key: 2,
+            biomes: vec!["*_peaks".into(), "minecraft:cherry_grove".into()],
+        },
+        BiomeEntry {
+            key: 1,
+            biomes: vec!["swamp".into(), "minecraft:*".into()],
+        },
+    ];
+    assert_eq!(biome_key(&entries, "minecraft:jagged_peaks"), 2);
+    assert_eq!(biome_key(&entries, "minecraft:cherry_grove"), 2);
+    assert_eq!(biome_key(&entries, "minecraft:mangrove_swamp"), 1);
+    assert_eq!(biome_key(&entries, "mod:custom"), 0);
+    assert_eq!(biome_key(&entries, "other:custom"), 0);
+
+    let default_namespace = [BiomeEntry {
+        key: 7,
+        biomes: vec!["swamp".into()],
+    }];
+    assert_eq!(biome_key(&default_namespace, "minecraft:swamp"), 7);
+    assert_eq!(biome_key(&default_namespace, "mod:swamp"), 0);
+
+    let multiple_wildcards = [BiomeEntry {
+        key: 9,
+        biomes: vec!["minecraft:*_old_*".into()],
+    }];
+    assert_eq!(biome_key(&multiple_wildcards, "minecraft:super_old_growth"), 9);
+}
+
+#[test]
 fn naming_boss_battle_exposes_the_field() {
     let manifest = r#"
 schema = 1

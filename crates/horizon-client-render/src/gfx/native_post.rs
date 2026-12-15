@@ -2120,6 +2120,8 @@ pub fn frame_inputs(
         right_handed: u32::from(pack.right_handed),
         first_person: u32::from(frame.first_person),
         player_padding: [0; 2],
+        biome_key: pack.biome_key,
+        biome_key_padding: [0; 3],
     }
 }
 
