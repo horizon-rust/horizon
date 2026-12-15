@@ -382,3 +382,25 @@ fn a_router_override_replaces_only_the_climate_inputs_of_the_settings_it_names()
     assert!(Addition::read(SETTINGS, terrain).is_err());
     assert!(Addition::read(SETTINGS, r#"{"noise_router":{}}"#).unwrap().is_none());
 }
+
+#[test]
+fn a_terrain_router_override_may_set_the_terrain_inputs_and_the_surface_rule() {
+    let text = r#"{"horizon:router_override":"minecraft:nether","horizon:router_override_terrain":true,"material_rule":{"type":"minecraft:block","result_state":{"Name":"minecraft:stone"}},"noise_router":{"final_density":"inc:final_density","erosion":0.5}}"#;
+    let addition = Addition::read(SETTINGS, text).unwrap().expect("an override");
+    let mut doc: J = serde_json::from_str(
+        r#"{"minecraft:nether":"{\"material_rule\":\"minecraft:nether\",\"noise_router\":{\"erosion\":0.0,\"final_density\":1.0}}"}"#,
+    )
+    .unwrap();
+    addition.apply(&mut doc).unwrap();
+    let nether: J = match doc.get("minecraft:nether") {
+        Some(J::Str(t)) => serde_json::from_str(t).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let router = nether.get("noise_router").unwrap();
+    assert_eq!(router.get("final_density"), Some(&J::Str("inc:final_density".into())));
+    assert_eq!(router.get("erosion"), Some(&J::Num(serde_json::Number::from_f64(0.5).unwrap())));
+    assert!(matches!(nether.get("material_rule"), Some(J::Obj(_))));
+    // The flag must be true: a false flag keeps the climate-only rule.
+    let off = r#"{"horizon:router_override":"minecraft:nether","horizon:router_override_terrain":false,"noise_router":{"final_density":0}}"#;
+    assert!(Addition::read(SETTINGS, off).is_err());
+}

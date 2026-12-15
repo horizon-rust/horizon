@@ -2749,9 +2749,10 @@ const BIOME_TAGS: &str = "worldgen/biome_tags.json";
 /// the carvers they name, and a mod's own noises, density functions and noise
 /// settings (never vanilla's: a mod reaches the Nether's climate through a
 /// `horizon:router_override` file, see `Addition`).
-const WORLDGEN_BUNDLES: [(&str, &str); 11] = [
+const WORLDGEN_BUNDLES: [(&str, &str); 12] = [
     ("noise", "worldgen/noises.json"),
     ("density_function", "worldgen/densities.json"),
+    ("material_rule", "worldgen/rules.json"),
     ("noise_settings", SETTINGS),
     ("biome", BIOMES),
     ("carver", CARVERS),
@@ -2831,12 +2832,18 @@ struct Addition {
     /// `temperature`, `vegetation`, `continents`, `erosion`, `depth`, `ridges`). Not read from
     /// anything but a noise settings file; empty for the lists above.
     router: Vec<(String, J)>,
+    /// `horizon:router_override_terrain` files only: the settings' `material_rule` (surface rule), the id of a mod's own `worldgen/material_rule` file.
+    material_rule: Option<J>,
 }
 /// A noise settings file's key that overrides the climate of the settings it names (ids or an
 /// id), instead of being settings of its own: the datapack way (`noise_router` replacing
 /// `minecraft:nether`'s `continents`, `erosion`, `depth`, `ridges`, `temperature`,
 /// `vegetation`) without replacing the terrain.
 const ROUTER_OVERRIDE: &str = "horizon:router_override";
+/// `true` in a router override file: it may also set the terrain inputs of the router (`final_density`,
+/// `initial_density_without_jaggedness`, ...) and the settings' `material_rule` (surface rule), as a datapack's
+/// replacement of the dimension's noise settings does. Without it only the climate inputs are accepted.
+const ROUTER_OVERRIDE_TERRAIN: &str = "horizon:router_override_terrain";
 /// The only router inputs an override may set: those the biome source's climate reads.
 const CLIMATE_INPUTS: [&str; 6] = [
     "temperature",
@@ -2888,6 +2895,7 @@ impl Addition {
             entries: entries.clone(),
             priority,
             router: Vec::new(),
+            material_rule: None,
         }))
     }
     /// A noise settings file with `horizon:router_override`: the settings it overrides and the
@@ -2915,7 +2923,11 @@ impl Addition {
         let Some(J::Obj(inputs)) = doc.get("noise_router") else {
             return Err(format!("{ROUTER_OVERRIDE} without a noise_router object").into());
         };
-        if let Some((k, _)) = inputs.iter().find(|(k, _)| !CLIMATE_INPUTS.contains(&k.as_str())) {
+        let terrain = matches!(doc.get(ROUTER_OVERRIDE_TERRAIN), Some(J::Bool(true)));
+        if let Some((k, _)) = inputs
+            .iter()
+            .find(|(k, _)| !terrain && !CLIMATE_INPUTS.contains(&k.as_str()))
+        {
             return Err(format!(
                 "{ROUTER_OVERRIDE}: noise_router.{k} is not a climate input (only {CLIMATE_INPUTS:?})"
             )
@@ -2932,6 +2944,7 @@ impl Addition {
             entries: Vec::new(),
             priority,
             router: inputs.clone(),
+            material_rule: if terrain { doc.get("material_rule").cloned() } else { None },
         }))
     }
     /// Appends the entries to each target in the bundle `doc` (id → the
@@ -2949,6 +2962,9 @@ impl Addition {
                 };
                 for (input, value) in &self.router {
                     router.set(input, value.clone());
+                }
+                if let Some(rule) = &self.material_rule {
+                    v.set("material_rule", rule.clone());
                 }
                 doc.set(target, J::Str(serde_json::to_string(&v)?));
                 continue;
