@@ -142,7 +142,11 @@ fn zlib_encode(bytes: &[u8]) -> io::Result<Vec<u8>> {
     DEFLATER.with_borrow_mut(|slot| {
         let compressor = slot.get_or_insert_with(|| Compress::new(Level::default(), true));
         compressor.reset();
-        let mut output = Vec::with_capacity(bytes.len() / 4 + 64);
+        // Capped: a highly compressible input's output is far smaller, and
+        // callers may retain every encoded chunk (a region upgrade does), so
+        // capacity proportional to the raw size would accumulate. `reserve_more`
+        // grows the output for incompressible data.
+        let mut output = Vec::with_capacity((bytes.len() / 4 + 64).min(8192));
         while (compressor.total_in() as usize) < bytes.len() {
             if output.capacity() == output.len() {
                 reserve_more(&mut output);
