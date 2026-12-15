@@ -27,6 +27,7 @@ impl Game<'_> {
                 return;
             }
         };
+        let banners = self.stations().banners.synced(&registries).map(Arc::new);
         // The server's biomes the game lacks (a world data pack's) join the
         // game's table, from the data it sent: colours, meshing and the
         // chunk format all go through that table. The window's own server
@@ -57,6 +58,7 @@ impl Game<'_> {
         self.set_server_items(items);
         if let Some(r) = self.remote.as_mut() {
             r.enchantments = enchantments;
+            r.banners = banners;
             let bits = ceil_log2(biomes.len());
             let column = r.chunk_format.layout();
             r.chunk_format =
@@ -126,7 +128,8 @@ impl Game<'_> {
         // `LevelLoadingScreen`.
         r.level_load.start_client_load(client_millis(), reason);
         r.level_load.set_transition_screen(transition_screen);
-        // A replacement LocalPlayer has a fresh ambient mood and sendPosition baseline.
+        // A replacement LocalPlayer has fresh drop, ambient mood and sendPosition state.
+        r.creative_drops = 0;
         self.ambience.moodiness = 0.0;
         r.position_sender = Default::default();
         r.predictions.clear();
@@ -177,6 +180,7 @@ impl Game<'_> {
                 r.lerps.clear();
                 r.cart_lerps.clear();
                 r.stepped.clear();
+                r.vehicle_step = None;
                 r.head_lerps.clear();
                 r.pending_items.clear();
                 // The entity ids are the old world's; the new dimension's

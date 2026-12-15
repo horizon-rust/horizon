@@ -918,7 +918,7 @@ impl Game<'_> {
         ordered
     }
 
-    /// The entities of the level in place a selector can find: one walk over
+    /// `EntitySelector.addEntities`: candidates in the level in place. One walk over
     /// the entity lists (a kind added there joins `@e` once it names its
     /// `Target`), then the kinds that are not on the walk. An
     /// unsorted selector lists them in that order.
@@ -945,6 +945,13 @@ impl Game<'_> {
                 .iter()
                 .filter(|c| c.id != 0)
                 .map(|c| Target::Cloud(c.id)),
+        );
+        // Cast hooks live with their players. The acting player's slot survives
+        // a level switch, so only include its hook in its resident level.
+        candidates.extend(
+            self.fishing_hooks_here()
+                .map(|(hook, _)| Target::Hook(hook.id()))
+                .filter(|&target| self.level_holds(target)),
         );
         candidates.extend(self.natural_knot_ids().into_iter().map(Target::Knot));
         // `isRemoved` from a mod's call on, though the sweep has not taken it out.
@@ -1576,6 +1583,32 @@ impl Game<'_> {
                 e.velocity_mut().y = 0.0;
                 e.set_on_ground(true);
             });
+            // `Entity.setOnGround` runs `checkSupportingBlock(onGround, null)`
+            // before it returns, so a mob's supporting block is settled at its
+            // new feet this tick (a piston's carry reads it), not left as the
+            // one under where it stood before the teleport — with vanilla's
+            // retain rule for the null movement: a miss stores the empty
+            // result only when `onGroundNoBlocks` was already set, and keeps
+            // the previous block (setting the flag) on a first miss. The trait
+            // write above carries no world, so the refresh is done here, its
+            // only caller.
+            if let Target::Mob(id) = t
+                && let Some((area, from)) = g
+                    .mobs
+                    .iter()
+                    .find(|m| m.id == id)
+                    .and_then(|m| m.supporting_query())
+            {
+                let found = g
+                    .mob_world_base_without_teams(&[])
+                    .supporting_block(area, from);
+                if let Some(m) = g.mobs.iter_mut().find(|m| m.id == id) {
+                    if found.is_some() || m.on_ground_no_blocks {
+                        m.supporting = found;
+                    }
+                    m.on_ground_no_blocks = found.is_none();
+                }
+            }
         });
     }
     /// Writes `rotation` to the saved compound of an entity whose model has no slot for it (a cloud, a
@@ -1601,8 +1634,9 @@ impl Game<'_> {
         pos: [f64; 3],
         rotation: Option<[f32; 2]>,
         turn_riders: bool,
+        reset_camera: bool,
     ) {
-        self.teleport_to_relative(t, pos, rotation, [false; 3], turn_riders);
+        self.teleport_to_relative(t, pos, rotation, [false; 3], turn_riders, reset_camera);
     }
     fn teleport_to_relative(
         &mut self,
@@ -1611,10 +1645,11 @@ impl Game<'_> {
         rotation: Option<[f32; 2]>,
         relative: [bool; 3],
         turn_riders: bool,
+        reset_camera: bool,
     ) {
         // An entity in another level is teleported in the level that holds it.
         let _ = self.in_target_level(t, |g| {
-            g.teleport_to_in_level(t, pos, rotation, relative, turn_riders)
+            g.teleport_to_in_level(t, pos, rotation, relative, turn_riders, reset_camera)
         });
     }
     pub(super) fn teleport_to_in_level(
@@ -1624,8 +1659,9 @@ impl Game<'_> {
         rotation: Option<[f32; 2]>,
         relative: [bool; 3],
         turn_riders: bool,
+        reset_camera: bool,
     ) {
-        let from = self.place_teleport_filed(t, pos, rotation, relative, turn_riders);
+        let from = self.place_teleport_filed(t, pos, rotation, relative, turn_riders, reset_camera);
         if let (Some(entity), Some(to)) = (self.network_entity_id(t), self.target_position(t))
             && let (true, Some(from)) = (self.options.dedicated.is_some(), from)
         {
@@ -1642,6 +1678,7 @@ impl Game<'_> {
         rotation: Option<[f32; 2]>,
         relative: [bool; 3],
         turn_riders: bool,
+        reset_camera: bool,
     ) -> Option<[f64; 3]> {
         use super::entity::Entity;
         let from = self.target_position(t);
@@ -1660,7 +1697,14 @@ impl Game<'_> {
             Target::General(_) => {}
             Target::Guest(_) => {
                 self.for_player(t, |g| {
-                    g.teleport_to_relative(Target::Player, pos, rotation, relative, turn_riders)
+                    g.teleport_to_relative(
+                        Target::Player,
+                        pos,
+                        rotation,
+                        relative,
+                        turn_riders,
+                        reset_camera,
+                    )
                 });
             }
             Target::Player => {
@@ -1675,6 +1719,16 @@ impl Game<'_> {
                 // `Entity.teleportSetPosition` reads `PositionMoveRotation.of(this)`
                 // after the wake.
                 let v = self.tp_wake(v, relative);
+                // ServerPlayer.teleportTo(resetCamera): after the wake and
+                // before the move, setCamera(this) hands the view back to the
+                // player, so the tick camera does not drag them to the watched
+                // entity again. `TeleportCommand.performTeleport` and
+                // `SpreadPlayersCommand` pass true. A guest acting through
+                // this swapped body keeps the host's camera: their own ends
+                // on the teleport counter in their tick (lan_camera.rs).
+                if reset_camera && self.lan_acting.is_none() {
+                    self.set_camera(None);
+                }
                 // ServerPlayer.teleport: removeVehicle before placing the player.
                 self.stop_riding();
                 // A server's player teleported within their level is placed at once;
@@ -2254,7 +2308,8 @@ impl Game<'_> {
                 if !self.teleport_across(t, level, pos, rotation, true, TeleportMotion::Stop)? {
                     // TeleportCommand.teleportToEntity: the destination's angles,
                     // which the riders turn to as well.
-                    self.teleport_to(t, pos, rotation, true);
+                    // TeleportCommand.performTeleport passes resetCamera=true.
+                    self.teleport_to(t, pos, rotation, true, true);
                     self.tp_lands(t);
                 }
             }
@@ -2368,7 +2423,8 @@ impl Game<'_> {
             )? {
                 continue;
             }
-            self.teleport_to_relative(t, pos, rotation, relative, turn_riders);
+            // TeleportCommand.performTeleport passes resetCamera=true.
+            self.teleport_to_relative(t, pos, rotation, relative, turn_riders, true);
             // LookAt.perform after a successful teleportTo.
             if let Some(f) = facing {
                 self.send_player_look_at(t, anchored_eyes, f, facing_entity);
@@ -2519,11 +2575,7 @@ impl Game<'_> {
                     self.remove_dropped(i);
                 }
             }
-            Target::Orb(id) => {
-                if let Some(o) = self.orbs.iter_mut().find(|o| o.id == id) {
-                    o.age = u32::MAX / 2;
-                }
-            }
+            Target::Orb(id) => self.orbs.retain(|o| o.id != id),
             Target::Projectile(id) => self.remove_projectile(id),
             Target::Stand(id) => self.armor_stands.retain(|a| a.id != id),
             Target::Frame(id) => {
@@ -2558,8 +2610,6 @@ impl Game<'_> {
             // No command names a part, and `kill` on one would not stop its dragon.
             Target::DragonPart(_) => {}
         }
-        // The orbs marked for removal are gone (Entity.kill removes them).
-        self.orbs.retain(|o| o.age < u32::MAX / 2);
         if let Some(at) = died {
             self.post_game_event("minecraft:entity_die", at, context);
         }
@@ -3828,6 +3878,8 @@ impl Game<'_> {
         let old = self.level.world_spawn.replace(pos);
         self.level.world_spawn_angle = rot;
         self.level.world_spawn_dimension = Some(level.id().to_string());
+        // The acting body's spawn square follows the spawn it just moved.
+        self.player_spawn_protection();
         // MinecraftServer.setRespawnData compares the whole RespawnData, its
         // dimension too.
         if previous_point != pos
@@ -4358,6 +4410,32 @@ impl Game<'_> {
         ));
         Ok(count as i32)
     }
+    /// The player UUID for `chat_recipient` on a command source's broadcast:
+    /// the executing player's UUID when the source is a player (guest or host),
+    /// or `0` (nil) when the source is not a player (console, command block, function).
+    fn source_chat_sender(&mut self) -> u128 {
+        match self.command_source {
+            Some(source) => match source.entity {
+                Some(Target::Guest(conn)) => {
+                    self.command_guest(conn).map_or(0, |guest| guest.uuid)
+                }
+                Some(Target::Player) => self.acting_chat_sender(),
+                _ => 0,
+            },
+            None => self.acting_chat_sender(),
+        }
+    }
+
+    fn acting_chat_sender(&mut self) -> u128 {
+        if let Some(uuid) = self.lan_acting_uuid {
+            uuid
+        } else if self.player.is_some() {
+            horizon_client::lan::playerdata::ints_uuid(self.level.ensure_player_uuid())
+        } else {
+            0
+        }
+    }
+
     /// `SayCommand.register`: resolve the source name and broadcast unsigned announcements.
     /// `/me` and `/msg` go through it too; `say.rs` has the lines they send.
     fn cmd_say(&mut self, id: &str, ctx: &Context) -> R<i32> {
@@ -4380,22 +4458,11 @@ impl Game<'_> {
             .italic();
             self.feedback_unbroadcast(outgoing);
         }
-        let connections: Vec<u32> = targets
+        let guests: Vec<usize> = targets
             .iter()
-            .filter_map(|t| match t {
-                Target::Guest(conn) => Some(*conn),
-                _ => None,
-            })
+            .filter_map(|&t| self.target_guest(t))
             .collect();
         if let Some(host) = &self.lan {
-            let guests: Vec<usize> = host
-                .hub
-                .guests
-                .iter()
-                .enumerate()
-                .filter(|(_, g)| connections.contains(&g.conn))
-                .map(|(k, _)| k)
-                .collect();
             host.hub.whisper_from_source(
                 &guests,
                 horizon_client::lan::data::component_nbt(&name.component()),
@@ -4403,6 +4470,15 @@ impl Game<'_> {
             );
         }
         targets.len() as i32
+    }
+    /// The guest a player target is: another player by connection, or the player in place while a
+    /// guest's command runs as them. None for the host's own player and anything else.
+    fn target_guest(&self, target: Target) -> Option<usize> {
+        match target {
+            Target::Guest(conn) => self.guest_index(conn),
+            Target::Player => self.guest_index(self.lan_acting?),
+            _ => None,
+        }
     }
     /// MessageArgument: `@p`-style selectors in a message become names.
     pub(in crate::game) fn expand_selectors(&mut self, raw: &str) -> Text {
@@ -4516,6 +4592,8 @@ mod air_filter_tests;
 #[cfg(test)]
 mod enchant_player_tests;
 #[cfg(test)]
+mod fishing_bobber_selector_tests;
+#[cfg(test)]
 mod teleport_pitch_tests {
     #[test]
     #[ignore = "daily"]
@@ -4572,11 +4650,25 @@ mod teleport_pitch_tests {
         ] {
             game.yaw = 10.0;
             game.pitch = 20.0;
-            game.teleport_to_in_level(Target::Player, [0.0; 3], Some(rotation), [false; 3], true);
+            game.teleport_to_in_level(
+                Target::Player,
+                [0.0; 3],
+                Some(rotation),
+                [false; 3],
+                true,
+                false,
+            );
             assert_eq!([game.yaw, game.pitch], expected);
             game.mobs[0].yaw = 10.0;
             game.mobs[0].head_pitch = 20.0;
-            game.teleport_to_in_level(Target::Mob(42), [0.0; 3], Some(rotation), [false; 3], true);
+            game.teleport_to_in_level(
+                Target::Mob(42),
+                [0.0; 3],
+                Some(rotation),
+                [false; 3],
+                true,
+                false,
+            );
             assert_eq!([game.mobs[0].yaw, game.mobs[0].head_pitch], expected);
         }
         game.build_registries();
@@ -4650,7 +4742,14 @@ mod teleport_pitch_tests {
             let at = Vec3::new(0.5, 64.0, 0.5);
             game.player = Some(PlayerMotion::new(game.motion, at).unwrap());
 
-            game.teleport_to_in_level(Target::Player, [at.x, at.y, at.z], None, [false; 3], false);
+            game.teleport_to_in_level(
+                Target::Player,
+                [at.x, at.y, at.z],
+                None,
+                [false; 3],
+                false,
+                false,
+            );
 
             assert!(game.player.as_ref().is_some_and(|p| p.teleported));
         });
@@ -4937,6 +5036,7 @@ mod teleport_rider_tests {
                 Some([90.0, 0.0]),
                 [false; 3],
                 true,
+                false,
             );
             let vehicle = game.mobs.iter().find(|m| m.id == 42).unwrap();
             assert_eq!(vehicle.position, Vec3::new(10.0, 70.0, -4.0));
@@ -4956,6 +5056,7 @@ mod teleport_rider_tests {
                 Some([180.0, 0.0]),
                 [false; 3],
                 true,
+                false,
             );
             let rider = game.mobs.iter().find(|m| m.id == 43).unwrap();
             assert_eq!(rider.yaw, 210.0, "the rider turns by the vehicle's turn");
@@ -4966,6 +5067,7 @@ mod teleport_rider_tests {
                 Some([0.0, 0.0]),
                 [false; 3],
                 false,
+                false,
             );
             let rider = game.mobs.iter().find(|m| m.id == 43).unwrap();
             assert_eq!(
@@ -4974,7 +5076,14 @@ mod teleport_rider_tests {
             );
             // Entity.teleport's stopRiding(): a target that is itself a passenger
             // leaves its vehicle, or the next sync seats it where it was.
-            game.teleport_to_in_level(Target::Mob(43), [0.0, 64.0, 0.0], None, [false; 3], false);
+            game.teleport_to_in_level(
+                Target::Mob(43),
+                [0.0, 64.0, 0.0],
+                None,
+                [false; 3],
+                false,
+                false,
+            );
             let rider = game.mobs.iter().find(|m| m.id == 43).unwrap();
             assert_eq!(rider.extra.mount, None, "the teleported rider dismounted");
             assert_eq!(rider.position, Vec3::new(0.0, 64.0, 0.0));
@@ -5005,6 +5114,7 @@ mod teleport_rider_tests {
                 Some([40.0, 0.0]),
                 [false; 3],
                 true,
+                false,
             );
             let rider2 = game.mobs.iter().find(|m| m.id == 51).unwrap();
             assert_eq!(
@@ -5019,6 +5129,7 @@ mod teleport_rider_tests {
                 Some([50.0, 0.0]),
                 [false; 3],
                 true,
+                false,
             );
             let rider2 = game.mobs.iter().find(|m| m.id == 51).unwrap();
             assert_eq!(
@@ -5031,6 +5142,7 @@ mod teleport_rider_tests {
                 [10.0, 64.0, 10.0],
                 Some([0.0, 0.0]),
                 [false; 3],
+                false,
                 false,
             );
             let rider2 = game.mobs.iter().find(|m| m.id == 51).unwrap();

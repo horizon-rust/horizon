@@ -372,9 +372,11 @@ impl GameLevel<'_> {
     /// it is placed (`BlockItem.canPlace`), from a shape update of a block
     /// whose template checks it (a plant, a torch, a sign: false breaks the
     /// block with its drops), and wherever else vanilla asks. `state` may not
-    /// be in the world yet, so decide from `state`. Answer only for your own
-    /// blocks: `Some(false)` refuses the spot, `Some(true)` allows it, and
-    /// the block's own rule doesn't run. The level is read-only. Asked on
+    /// be in the world yet, so decide from `state`. Answer for your own
+    /// blocks; on a vanilla block, answer only `Some(false)` (a stricter
+    /// rule) or `None`, never `Some(true)`. `Some(false)` refuses the spot,
+    /// `Some(true)` allows it, and the block's own rule doesn't run; the
+    /// first part returning `Some` wins. The level is read-only. Asked on
     /// every shape update of such a block: keep it short.
     #[inline(always)]
     pub(in crate::game) fn native_can_survive(
@@ -1260,6 +1262,19 @@ impl Game<'_> {
         origin: [f32; 2],
     ) {
         self.fire_screen_draw(block, data, draw, origin);
+    }
+    /// Draw block `block`'s screen at `origin` (GUI pixels), over the plain panel
+    /// and under items/labels, from 16-bit wire `data` and optional block `pos`.
+    /// Draw with `native_sprite`, `native_fill` and `native_text`.
+    pub(in crate::game) fn native_screen_draw_v2(
+        &self,
+        block: &str,
+        data: &[i32],
+        draw: &mut HudBatch,
+        origin: [f32; 2],
+        pos: Option<[i32; 3]>,
+    ) {
+        self.fire_screen_draw_v2(block, data, draw, origin, pos);
     }
     /// The open screen has drawn itself and its tooltips (`Screen.extractRenderStateWithTooltipAndSubtitles`,
     /// the point of `ScreenEvent.Render.Post`): draw over it with
@@ -2954,6 +2969,13 @@ impl Game<'_> {
         state: &str,
     ) {
         self.fire_raid_state_change(raid, pos, state);
+    }
+
+    /// The server is starting a whole-world save cycle, after save admission
+    /// succeeds and before any level, player, or level-data writing starts.
+    /// `wait` says chunk writes will be flushed before returning.
+    pub(in crate::game) fn native_world_save_start(&mut self, wait: bool) {
+        self.fire_world_save_start(wait);
     }
 
     /// The server completed a world save cycle. `wait` says chunk writes were

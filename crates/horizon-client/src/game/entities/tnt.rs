@@ -17,10 +17,9 @@ impl Game<'_> {
     /// `LocalPlayer.pick`: a live, tracked primed TNT is pickable using its own box.
     pub(super) fn primed_tnt_hit(&self, reach: f64) -> Option<(&PrimedTnt, f64)> {
         let (eye, direction) = self.aim()?;
-        let camera = self.remote_camera_id();
         self.tnts
             .iter()
-            .filter(|tnt| tnt.id != 0 && Some(tnt.id) != camera && Some(tnt.id) != self.riding)
+            .filter(|tnt| tnt.id != 0 && !self.same_camera_vehicle_chain(tnt.id))
             .filter_map(|tnt| {
                 let distance = ray_box(eye, direction, reach, tnt.bounds())?;
                 (distance < reach).then_some((tnt, distance))
@@ -1468,12 +1467,26 @@ mod tests {
             ),
         );
         game.audio.heard.clear();
-        game.teleport_to_in_level(Target::Tnt(id), [8.5, 64.0, 8.5], None, [false; 3], false);
+        game.teleport_to_in_level(
+            Target::Tnt(id),
+            [8.5, 64.0, 8.5],
+            None,
+            [false; 3],
+            false,
+            false,
+        );
         assert!(detonate(&mut game), "teleported TNT protects the portal");
         assert!(!game.audio.heard.contains_key(explosion_sound));
         game.add_primed_tnt(at, 0.0, 80, None, None);
         let id = game.tnts[0].id;
-        game.teleport_to_in_level(Target::Tnt(id), [8.5, 64.0, 8.5], None, [false; 3], false);
+        game.teleport_to_in_level(
+            Target::Tnt(id),
+            [8.5, 64.0, 8.5],
+            None,
+            [false; 3],
+            false,
+            false,
+        );
         let saved = game.tnt_nbt(0);
         game.tnts.clear();
         game.load_tnt(saved, None);
@@ -1570,7 +1583,14 @@ mod tests {
         game.add_primed_tnt(BlockPos::new(8, 64, 8), 0.0, 80, None, None);
         assert!(!game.tnts[0].used_portal);
         let id = game.tnts[0].id;
-        game.teleport_to_in_level(Target::Tnt(id), [8.5, 64.0, 8.5], None, [false; 3], false);
+        game.teleport_to_in_level(
+            Target::Tnt(id),
+            [8.5, 64.0, 8.5],
+            None,
+            [false; 3],
+            false,
+            false,
+        );
         assert!(game.tnts[0].used_portal);
         let saved = game.tnt_nbt(0);
         game.tnts.clear();

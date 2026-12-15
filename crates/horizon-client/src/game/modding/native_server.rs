@@ -737,7 +737,7 @@ impl Game<'_> {
     ) -> Result<ActionOutcome, ActionRefused> {
         let acting = Acting::start(&self.fake_action);
         let failed = std::mem::replace(&mut self.use_failed, false);
-        let consumed = (|| match action {
+        let consumed = match action {
             PlayerAction::UseOn { hand, pos, hit } => {
                 let hit = super::Hit {
                     pos,
@@ -753,15 +753,15 @@ impl Game<'_> {
                 target,
                 location,
             } => {
-                let id = i32::try_from(target.id()).map_err(|_| ActionRefused::InvalidTarget)?;
+                let id = super::entity_id_to_wire(target.id());
                 self.guest_interact(conn, gi, id, hand, location)
             }
             PlayerAction::Attack { target } => {
-                let id = i32::try_from(target.id()).map_err(|_| ActionRefused::InvalidTarget)?;
+                let id = super::entity_id_to_wire(target.id());
                 self.guest_attack(conn, gi, id)
             }
             PlayerAction::BreakBlock { pos } => self.guest_break_block(conn, gi, pos),
-        })();
+        };
         // FAIL ends the click, but is not a consuming InteractionResult.
         let consumed = consumed.map(|used| used && !self.use_failed);
         self.use_failed = failed;
@@ -819,7 +819,7 @@ impl Game<'_> {
             .filter(|r| r.logged_in && r.profile == uuid)
         {
             return Some(mod_api::__private::game::player_ref(
-                mod_api::EntityRef::new(epoch, u32::try_from(remote.entity_id).ok()?),
+                mod_api::EntityRef::new(epoch, super::wire_entity_id_to_u32(remote.entity_id)),
                 uuid,
             ));
         }
@@ -856,9 +856,7 @@ impl Game<'_> {
                 continue;
             };
             for watch in run.watches {
-                let Ok(id) = u32::try_from(watch.entity_id) else {
-                    continue;
-                };
+                let id = super::wire_entity_id_to_u32(watch.entity_id);
                 let player = mod_api::__private::game::player_ref(
                     mod_api::EntityRef::new(epoch, id),
                     watch.uuid,
@@ -2059,7 +2057,11 @@ impl Game<'_> {
         };
         orb.value = value.unwrap_or(orb.value);
         orb.count = count.unwrap_or(orb.count);
-        orb.age = age.unwrap_or(orb.age);
+        if let Some(age) = age {
+            // Keep an expired unsigned age expired even if a save or /data
+            // reload narrows it to a signed short before the next tick.
+            orb.age = age.min(i16::MAX as u32) as i32;
+        }
         true
     }
     pub(super) fn native_as_player_handle(
@@ -3285,14 +3287,33 @@ mod tests {
         // A damaged sword never joins another stack: the first free slot.
         let mut sword = stack("minecraft:iron_sword", 1).unwrap();
         sword.damage = 40;
-        assert!(!inventory_add(&mut inv, &mut off, 5, 1, &mut sword));
+        let mut hotbar_pop = [0; 10];
+        assert!(!inventory_add(
+            &mut inv,
+            &mut off,
+            5,
+            1,
+            false,
+            true,
+            &mut hotbar_pop,
+            &mut sword
+        ));
         assert_eq!(inv[7].as_ref().unwrap().damage, 40, "its damage is kept");
         assert_eq!(inv[2].as_ref().unwrap().damage, 5);
 
         // Arrows: the selected slot, then the off hand, then a free slot,
         // and what is left over comes back.
         let mut arrows = stack("minecraft:arrow", 80).unwrap();
-        assert!(inventory_add(&mut inv, &mut off, 5, 64, &mut arrows));
+        assert!(inventory_add(
+            &mut inv,
+            &mut off,
+            5,
+            64,
+            false,
+            false,
+            &mut hotbar_pop,
+            &mut arrows
+        ));
         assert_eq!(inv[5].as_ref().unwrap().count, 64);
         assert_eq!(off.as_ref().unwrap().count, 64);
         assert_eq!(inv[20].as_ref().unwrap().count, 64);
@@ -3301,7 +3322,16 @@ mod tests {
         // A full inventory with an empty off hand takes nothing.
         let mut off = None;
         let mut apple = stack("minecraft:apple", 3).unwrap();
-        assert!(inventory_add(&mut inv, &mut off, 0, 64, &mut apple));
+        assert!(inventory_add(
+            &mut inv,
+            &mut off,
+            0,
+            64,
+            false,
+            false,
+            &mut hotbar_pop,
+            &mut apple
+        ));
         assert!(off.is_none(), "never into an empty off hand (getFreeSlot)");
         assert_eq!(apple.count, 3);
     }
