@@ -6003,6 +6003,27 @@ impl Game<'_> {
         let posed = self.skin_frame.borrow().vertices;
         self.entity_motion_posed.borrow_mut().push(posed);
     }
+    /// Stream live camera draws without building either GPU cache list.
+    fn frustum_block_entities<'a>(
+        &'a self,
+        r: &'a Renderer,
+        camera: glam::DVec3,
+        view: Option<horizon_client::gfx::JoinedFrusta>,
+        reach: &'a Arc<[u8]>,
+    ) -> impl Iterator<Item = &'a ([i32; 3], u32)> {
+        r.visible_block_entities_in_frustum(self.settings.chunk_fade, camera, view, Some(reach))
+            .filter(move |(block, inside)| {
+                self.live_block_entity_render(block.0, block.1)
+                    && (*inside
+                        || horizon_client::gfx::block_entity_in_view(
+                            **block,
+                            camera,
+                            view.as_ref(),
+                            reach,
+                        ))
+            })
+            .map(|(block, _)| block)
+    }
     /// ItemEntityRenderer: items bob and spin; blocks render as small cubes.
     fn entity_geometry(
         &mut self,
@@ -6210,22 +6231,13 @@ impl Game<'_> {
             // asks them of every block entity within 256 blocks.
             let reach = block_entity_reach(&self.res);
             let has_pack = self.pack_ids.is_some();
-            let frame_blocks = |warm_cache| {
-                r.block_entities_for_frame(
-                    self.settings.chunk_fade,
-                    camera,
-                    view.as_ref(),
-                    &reach,
-                    warm_cache,
-                    |pos, state| self.live_block_entity_render(pos, state),
-                )
-            };
+            let camera_blocks = || self.frustum_block_entities(r, camera, view, &reach);
             // Only materialize `camera_list` / `shadow_only` when a shader pack needs
             // shadow-pass span hiding (#8464).
             let (camera_list, shadow_only, shadow_only_at) = if has_pack
                 && self.occlusion.shadow_casters.0
             {
-                let camera_list: Vec<_> = frame_blocks(false).0.collect();
+                let camera_list: Vec<_> = camera_blocks().collect();
                 // A shader pack's shadow pass draws the block entities of every section it draws,
                 // in the view or not (`Renderer::shadow_pass_block_entities`, #8464): those the
                 // view leaves out go in hidden from the camera.
@@ -6352,7 +6364,7 @@ impl Game<'_> {
                         .block_entity_render()
                         .render_with_cache_options_and_callbacks(
                             &scene,
-                            frame_blocks(false).0,
+                            camera_blocks(),
                             block_entity_cache,
                             r.block_entity_revision(),
                             Some(&section_revision),
@@ -6365,24 +6377,40 @@ impl Game<'_> {
                         )
                 };
             } else {
-                let (visible, cache_candidates) =
-                    frame_blocks(block_entity_cache.any_model_cache());
+                let renderer = self.res.block_entity_render();
+                let section_revision = |pos| r.block_entity_section_revision(pos);
                 (
                     static_block_entities,
                     visible_static_block_entity_sections,
                     static_block_entity_stats,
-                ) = self
-                    .res
-                    .block_entity_render()
-                    .render_with_gpu_cache_options(
+                ) = if block_entity_cache.any_model_cache() {
+                    let (visible, candidates) = r.block_entities_for_gpu_cache(
+                        self.settings.chunk_fade,
+                        camera,
+                        view,
+                        &reach,
+                        |pos, state| self.live_block_entity_render(pos, state),
+                    );
+                    renderer.render_with_gpu_cache_options(
                         &scene,
-                        visible,
-                        cache_candidates.into_iter(),
+                        visible.into_iter(),
+                        candidates.into_iter(),
                         block_entity_cache,
                         r.block_entity_revision(),
-                        |pos| r.block_entity_section_revision(pos),
+                        section_revision,
                         &mut out,
-                    );
+                    )
+                } else {
+                    renderer.render_with_gpu_cache_options(
+                        &scene,
+                        camera_blocks(),
+                        std::iter::empty(),
+                        block_entity_cache,
+                        r.block_entity_revision(),
+                        section_revision,
+                        &mut out,
+                    )
+                };
             }
             // Mod block entities: their mods draw them (`native_block_entity_submit`),
             // culled by the bounds they give. A world without any (`has_mods`) has none
