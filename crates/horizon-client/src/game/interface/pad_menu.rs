@@ -1465,6 +1465,13 @@ impl Game<'_> {
         if self.pad.menu.held[0] || self.pad.menu.armed.is_some() {
             return;
         }
+        // A mod's own screen has no tabs to register: its bumpers are Page Up / Page Down for the screen hooks.
+        if self.mod_screen().is_some() && self.title.is_none() {
+            let key = if next { KeyCode::PageDown } else { KeyCode::PageUp };
+            if self.screen_key_pressed(key, false) {
+                return;
+            }
+        }
         let tabs: Vec<(Rect, bool)> = self
             .pad_targets()
             .into_iter()
