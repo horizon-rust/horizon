@@ -675,6 +675,7 @@ mod tests {
         );
         assert_eq!(result, Err(FluidBoxError::MissingSprite));
         assert!(vertices.is_empty());
+    }
 
     fn query_look(
         stack: &FluidStack,
