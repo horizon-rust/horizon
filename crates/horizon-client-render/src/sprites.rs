@@ -810,8 +810,7 @@ impl Sprites {
             // moving `self.pbr` out, so repeated layouts keep every map aligned with its layer.
             let map_layer_bytes = pbr_size as usize * pbr_size as usize * 4;
             self.normals.reserve_exact(layer_count * map_layer_bytes);
-            self.specular
-                .reserve_exact(layer_count * map_layer_bytes);
+            self.specular.reserve_exact(layer_count * map_layer_bytes);
             let no_maps: [Option<(u32, Arc<Vec<Vec<u8>>>)>; 2] = [None, None];
             for layer in 0..layer_count {
                 let maps = self.pbr.get(&(layer as u32)).unwrap_or(&no_maps);
@@ -2049,7 +2048,10 @@ mod tests {
                 (0, [None, Some((16, Arc::new(maps.clone())))]),
                 (
                     1,
-                    [None, Some((128, Arc::new(vec![[7, 7, 7, 255].repeat(128 * 128)])))],
+                    [
+                        None,
+                        Some((128, Arc::new(vec![[7, 7, 7, 255].repeat(128 * 128)]))),
+                    ],
                 ),
             ]),
             animations: vec![test_frames(
