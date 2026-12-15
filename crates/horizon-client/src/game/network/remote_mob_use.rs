@@ -148,8 +148,7 @@ impl Game<'_> {
                 !baby
                     && (matches!(item, "minecraft:bucket" | "minecraft:bowl")
                         || shears
-                        || m.extra.variant == 1
-                            && horizon_client::flowers::stew_effect(item).is_some())
+                        || m.extra.variant == 1 && self.res.items().stew_effects(item).is_some())
             }
             Species::Sheep if !act => shears || self.sheep_would_take_dye(i, hand),
             Species::Sheep => shears || self.interact_sheep_dye(i, hand, true),
