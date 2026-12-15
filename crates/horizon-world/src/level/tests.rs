@@ -104,7 +104,7 @@ pub(crate) struct TestLevel {
     pub border: horizon_core::geometry::border::BorderGeometry,
     /// `Level.getGameRules`.
     pub rules: GameRules,
-<    /// What `creaking_active` samples at every position; None reads the
+    /// What `creaking_active` samples at every position; None reads the
     /// built-in day timeline's window.
     pub creaking_active: Option<bool>,
     /// `server.toml` `[exploits] allow_rail_duplication`.
@@ -165,7 +165,7 @@ impl TestLevel {
             )
             .unwrap(),
             rules: GameRules::default(),
-<            creaking_active: None,
+            creaking_active: None,
             allow_rail_duplication: true,
             allow_carpet_duplication: true,
         }

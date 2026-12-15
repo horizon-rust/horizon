@@ -3493,7 +3493,7 @@ impl Game<'_> {
             .as_ref()
             .and_then(|r| r.level_environment.as_ref())
         {
-            Some(own) => own,
+            Some(own) => &own.base,
             None => match self.dim {
                 Dim::Overworld => self.res.environment(),
                 Dim::Extra(_) => horizon_client::environment::Environment::for_level(

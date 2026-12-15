@@ -933,7 +933,13 @@ impl LevelAccess for GameLevel<'_> {
             .chunks
             .get(&(pos.x >> 4, pos.z >> 4))
             .map(|c| &self.biomes.get(c.biome(pos.x, pos.y, pos.z)).attributes);
-        let clock = |name: &str| self.clock_times.get(name).copied().unwrap_or(0);
+        let clock = |name: &str| {
+            self.clock_times
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|&(_, total)| total)
+                .unwrap_or(0)
+        };
         match self.environment.value_at(
             "gameplay/creaking_active",
             &clock,
