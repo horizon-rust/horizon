@@ -1216,13 +1216,7 @@ impl Game<'_> {
                 horizon_client::mobs::Species::Villager
                     | horizon_client::mobs::Species::ZombieVillager
             )
-            .then(|| {
-                let table = horizon_client::mobs::render::VILLAGER_TYPES;
-                format!(
-                    "minecraft:{}",
-                    table[m.extra.variant as usize % table.len()]
-                )
-            }),
+            .then(|| horizon_client::mobs::villager_types::id(m.extra.variant)),
             components: horizon_client::mobs::finalize::variant_component(m)
                 .map(|(id, value)| (id.to_owned(), value))
                 .into_iter()

@@ -186,6 +186,14 @@ pub fn axolotl_variant_files(mods: &[ContentMod]) -> Vec<(String, String)> {
     })
 }
 
+/// The villager types the mods declare (`data/<ns>/villager_type/<name>.json`), as
+/// `(<ns>:<name>, file text)`; a file `villager_types::parse` refuses is left out and logged.
+pub fn villager_type_files(mods: &[ContentMod]) -> Vec<(String, String)> {
+    data_dir_files(mods, "villager_type", |id, text| {
+        crate::mobs::villager_types::parse(id, text).map(|_| ())
+    })
+}
+
 /// The End biome variants the mods declare (`data/<ns>/end_biome/<name>.json`, see
 /// `horizon_world::worldgen::biome_source::end_variants`), installed for the End's biome source.
 pub fn install_end_biome_variants(mods: &[ContentMod]) {

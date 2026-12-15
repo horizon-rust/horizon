@@ -16,7 +16,7 @@ use horizon_client::{
     Result,
     block_entity_anim::Ticker,
     items::ItemStack,
-    mobs::{Species, render::VILLAGER_TYPES},
+    mobs::Species,
     widgets,
 };
 use horizon_core::geometry::Vec3;
@@ -799,7 +799,7 @@ impl Game<'_> {
             // server's synched data says.
             if matches!(m.species(), Species::Villager | Species::ZombieVillager) {
                 v["villager"] = json!({
-                    "type": VILLAGER_TYPES[m.extra.variant as usize % VILLAGER_TYPES.len()],
+                    "type": horizon_client::mobs::villager_types::id(m.extra.variant).trim_start_matches("minecraft:"),
                     "profession": horizon_client::mobs::villager::reported_profession(m),
                     "level": m.extra.villager_level,
                 });

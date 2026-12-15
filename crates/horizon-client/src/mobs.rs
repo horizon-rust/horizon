@@ -121,6 +121,7 @@ pub mod village_index;
 pub mod villager;
 pub mod villager_brain;
 pub mod villager_hats;
+pub mod villager_types;
 pub mod visibility;
 pub use visibility::mob_visibility;
 pub mod warden;

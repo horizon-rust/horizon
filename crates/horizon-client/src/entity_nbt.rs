@@ -4254,11 +4254,12 @@ fn put_memories(map: &mut Compound, m: &Mob) {
     );
 }
 fn read_villager(m: &mut Mob, tag: &Tag) {
-    use crate::{merchant::Trader, mobs::render::VILLAGER_TYPES};
+    use crate::merchant::Trader;
     if let Some(data @ Tag::Compound(_)) = tag.get("VillagerData") {
-        let name = |key| text(data.get(key)).map(|s| s.trim_start_matches("minecraft:").to_owned());
-        if let Some(t) = name("type").and_then(|t| VILLAGER_TYPES.iter().position(|v| *v == t)) {
-            m.extra.variant = t as u8;
+        // The type by its id: vanilla's, or a content mod's (`mobs::villager_types`); an id no
+        // loaded type has leaves the default.
+        if let Some(t) = text(data.get("type")).and_then(|t| crate::mobs::villager_types::position(&t)) {
+            m.extra.variant = t;
         }
         crate::mobs::villager::professions::save::read_identity(m, data);
         m.extra.villager_level = number(data.get("level"))
@@ -4795,11 +4796,9 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
         species,
         crate::mobs::Species::Villager | crate::mobs::Species::ZombieVillager
     ) && let Some(name) = text(components.other("minecraft:villager/variant"))
-        && let Some(t) = crate::mobs::render::VILLAGER_TYPES
-            .iter()
-            .position(|v| *v == name.trim_start_matches("minecraft:"))
+        && let Some(t) = crate::mobs::villager_types::position(&name)
     {
-        m.extra.variant = t as u8;
+        m.extra.variant = t;
         crate::mobs::villager::ext_mut(m).data_finalized = true;
     }
 }

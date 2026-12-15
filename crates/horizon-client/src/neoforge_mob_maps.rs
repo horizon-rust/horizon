@@ -166,10 +166,8 @@ pub fn decode_sound(value: &Value, known: impl Fn(&str) -> bool) -> Result<&'sta
 }
 pub fn decode_villager_type(value: &Value) -> Result<u8, String> {
     let id = resource(value, "villager_type")?;
-    VILLAGER_TYPES
-        .iter()
-        .position(|name| id == full_id(name))
-        .map(|i| i as u8)
+    // Vanilla's types, and the content mods' (`mobs::villager_types`).
+    crate::mobs::villager_types::position(&id)
         .ok_or_else(|| format!("unknown villager type {id}"))
 }
 pub fn decode_gift(value: &Value) -> Result<String, String> {

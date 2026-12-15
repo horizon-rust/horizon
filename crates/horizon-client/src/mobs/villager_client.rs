@@ -25,7 +25,8 @@ struct SlotVisual {
 
 pub struct ProfessionVisuals {
     slots: Vec<SlotVisual>,
-    type_hats: [[Hat; super::VILLAGER_TYPES.len()]; 2],
+    /// By type index: vanilla's seven, then the mods' (`villager_types`).
+    type_hats: [Vec<Hat>; 2],
 }
 
 impl ProfessionVisuals {
@@ -44,7 +45,10 @@ impl ProfessionVisuals {
                 })
                 .collect(),
             type_hats: ["entity/villager", "entity/zombie_villager"].map(|folder| {
-                super::VILLAGER_TYPES.map(|variant| hats.policy(folder, "type", variant))
+                crate::mobs::villager_types::ids()
+                    .iter()
+                    .map(|variant| hats.policy(folder, "type", variant))
+                    .collect()
             }),
         }
     }

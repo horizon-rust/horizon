@@ -1084,14 +1084,23 @@ fn layers_into(m: &Mob, age: f32, worn: &WornArmor, v: &mut Vec<Layer>) {
                 (true, false) => "zombie_villager#main",
                 (true, true) => "zombie_villager_baby#main",
             };
-            let ti = m.extra.variant as usize % VILLAGER_TYPE_ADULT.len();
-            // VillagerProfessionLayer: a baby's type texture is in `baby/`.
-            let type_tex = match (zombie, baby) {
-                (false, false) => VILLAGER_TYPE_ADULT[ti],
-                (false, true) => VILLAGER_TYPE_BABY[ti],
-                (true, false) => ZOMBIE_TYPE_ADULT[ti],
-                (true, true) => ZOMBIE_TYPE_BABY[ti],
-            };
+            let ti = m.extra.variant as usize;
+            // VillagerProfessionLayer: a baby's type texture is in `baby/`. A content mod's type
+            // draws its own sheets (`villager_types`), a vanilla index (or one nobody has) vanilla's.
+            let type_tex: Cow<'static, str> =
+                match super::villager_types::texture(m.extra.variant, baby, zombie) {
+                    Some(own) => interned(format_args!("{own}")),
+                    None => {
+                        let ti = if ti < VILLAGER_TYPE_ADULT.len() { ti } else { 0 };
+                        match (zombie, baby) {
+                            (false, false) => VILLAGER_TYPE_ADULT[ti],
+                            (false, true) => VILLAGER_TYPE_BABY[ti],
+                            (true, false) => ZOMBIE_TYPE_ADULT[ti],
+                            (true, true) => ZOMBIE_TYPE_BABY[ti],
+                        }
+                        .into()
+                    }
+                };
             push(v, model, type_tex, white, false);
             let nitwit = m.extra.profession.index() == Some(11);
             if !baby && let Some(texture) = villager_client::texture(&m.extra.profession, zombie) {

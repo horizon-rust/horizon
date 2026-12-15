@@ -4,19 +4,10 @@
 use super::{Game, commands::Target};
 use horizon_client::{
     merchant::{MerchantOffer, Trader},
-    mobs::{Species, render::VILLAGER_TYPES, villager},
+    mobs::{Species, villager},
 };
 use horizon_core::identifier::Identifier;
 use mod_api::{EntityRef, LevelReadError, MenuRef, MerchantRef, PlayerRef};
-
-/// The index of a `minecraft:` registry id in a table of bare names.
-fn registry_index(id: &str, names: &[&str]) -> Option<u8> {
-    let id = Identifier::parse(id).ok()?;
-    if id.namespace() != "minecraft" {
-        return None;
-    }
-    names.iter().position(|n| *n == id.path()).map(|i| i as u8)
-}
 
 impl Game<'_> {
     /// An item stack a trade can hold: a nonempty stack of an item the game
@@ -360,8 +351,7 @@ impl Game<'_> {
         } else {
             self.client_villager(merchant)?
         };
-        let name = VILLAGER_TYPES[mob.extra.variant as usize % VILLAGER_TYPES.len()];
-        Some(format!("minecraft:{name}"))
+        Some(horizon_client::mobs::villager_types::id(mob.extra.variant))
     }
 
     /// `VillagerData.withType`: also the type a trading guest's session
@@ -371,12 +361,15 @@ impl Game<'_> {
         let Some(index) = self.native_villager_index(merchant) else {
             return false;
         };
-        let Some(kind) = registry_index(kind, &VILLAGER_TYPES) else {
+        // A type by its id: vanilla's, or a content mod's (`villager_types`).
+        let Some(kind) = horizon_client::mobs::villager_types::position(kind)
+            .filter(|_| Identifier::parse(kind).is_ok())
+        else {
             return false;
         };
         let id = self.mobs[index].id;
         if let Some(conn) = self.lan_trade_conn(id) {
-            let variant = format!("minecraft:{}", VILLAGER_TYPES[kind as usize]);
+            let variant = horizon_client::mobs::villager_types::id(kind);
             if !self.lan_trade_edit(conn, |session| session.variant = variant) {
                 return false;
             }

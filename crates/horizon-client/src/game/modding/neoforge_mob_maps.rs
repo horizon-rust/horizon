@@ -138,10 +138,7 @@ pub(super) fn load<'a>(
                 builtin::decode_villager_type,
                 NeoForgeMobMaps::set_villager_types,
                 |value| {
-                    let id = format!(
-                        "minecraft:{}",
-                        horizon_client::mobs::render::VILLAGER_TYPES[*value as usize]
-                    );
+                    let id = horizon_client::mobs::villager_types::id(*value);
                     horizon_core::nbt::Tag::String(id.as_str().into())
                 },
             ),

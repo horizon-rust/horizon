@@ -6,7 +6,7 @@ use super::{
     Game,
     stations::{INPUT, Kind, RESULT, Station},
 };
-use horizon_client::mobs::{Species, render::VILLAGER_TYPES, villager};
+use horizon_client::mobs::{Species, villager};
 use horizon_client::{
     hud::HudBatch,
     items::ItemStack,
@@ -264,10 +264,7 @@ impl Game<'_> {
             .is_none_or(|t| t.unset);
         if unset {
             let m = &self.mobs[index];
-            let variant = format!(
-                "minecraft:{}",
-                VILLAGER_TYPES[m.extra.variant as usize % VILLAGER_TYPES.len()]
-            );
+            let variant = horizon_client::mobs::villager_types::id(m.extra.variant);
             let origin = [m.position.x, m.position.y, m.position.z];
             let offers = if species == Species::WanderingTrader {
                 let mut v = Vec::new();
@@ -362,10 +359,7 @@ impl Game<'_> {
         session.xp = trade.xp;
         session.level = level;
         session.profession = profession;
-        session.variant = format!(
-            "minecraft:{}",
-            VILLAGER_TYPES[m.extra.variant as usize % VILLAGER_TYPES.len()]
-        );
+        session.variant = horizon_client::mobs::villager_types::id(m.extra.variant);
         session.random.clone_from(&m.random);
         session.origin = [m.position.x, m.position.y, m.position.z];
         session.take_mob_clock(m);

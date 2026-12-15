@@ -1559,10 +1559,9 @@ impl Game<'_> {
             // VillagerDataHolder: the villager type a spawn egg's
             // `minecraft:villager/variant` sets.
             let extra = if matches!(m.species(), Species::Villager | Species::ZombieVillager) {
-                let types = &horizon_client::mobs::render::VILLAGER_TYPES;
                 format!(
-                    "type=minecraft:{}",
-                    types[m.extra.variant as usize % types.len()]
+                    "type={}",
+                    horizon_client::mobs::villager_types::id(m.extra.variant)
                 )
             } else {
                 String::new()

@@ -2028,7 +2028,13 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
     fn villager_type(&mut self, m: &mut Mob) {
         if !super::villager::ext(m).is_some_and(|e| e.data_finalized) {
             let at = block(m);
-            m.extra.variant = self.level.mob_maps().villager_type(&self.level.biome(at));
+            let biome = self.level.biome(at);
+            // `VillagerType.BY_BIOME`: a content mod's entry (`villager_types`) replaces vanilla's
+            // for its biomes, then the data map (`neoforge:villager_types`) or vanilla's table.
+            m.extra.variant = super::villager_types::by_biome(&biome, |tag| {
+                self.level.biome_tag(tag, at)
+            })
+            .unwrap_or_else(|| self.level.mob_maps().villager_type(&biome));
             super::villager::ext_mut(m).data_finalized = true;
         }
     }

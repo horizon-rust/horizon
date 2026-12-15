@@ -1173,6 +1173,12 @@ pub(super) fn content_root(
     register_menu_types(&overlay.mods)?;
     register_iterated_registries(overlay.root.prepared())?;
     horizon_client::mod_content::set_fluid_looks(&overlay.mods);
+    horizon_client::mobs::villager_types::set(
+        horizon_client::mod_content::villager_type_files(&overlay.mods)
+            .iter()
+            .filter_map(|(id, text)| horizon_client::mobs::villager_types::parse(id, text).ok())
+            .collect(),
+    );
     horizon_client::mobs::axolotl_variants::set(
         horizon_client::mod_content::axolotl_variant_files(&overlay.mods)
             .iter()
