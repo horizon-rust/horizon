@@ -15,8 +15,8 @@
 //! 6. `slope_water` — water descending a stone staircase.
 //! 7. `lava_fall_to_water` — a falling lava column beside a water pool.
 //! 8. `basin_drain` — water filling a walled basin and leaving by its gap.
-//! 9. `drying_flows` — source-less flowing water/lava, and a flowing cell a
-//!    neighbouring source can convert.
+//! 9. `drying_flows` — source-less flowing water/lava, and a flowing cell
+//!    flanked by two sources, which converts it to a source.
 //!
 //! Setup writes floors raw (as world generation does) and places every fluid
 //! source and waterlogged block through `Behaviours::set_block`, so the ticks
@@ -301,8 +301,10 @@ fn build(f: &Fixture, seed: i64) -> Result<Built, Error> {
         }
         set(f, &mut level, &mut ticks, water, at(cx - 6, 5, cz))?;
     }
-    // 7. Falling lava beside a 3x3 water pool: the column lands west of the
-    // pool and its spread meets the water there.
+    // 7. Falling lava beside a 3x3 water pool: the short column lands just
+    // west of the pool, where its landing cell meets the water. The drop is
+    // only two lava steps (30 ticks each) so the contact happens well
+    // inside even the 90-tick small mode.
     {
         let (cx, cz) = (-32, 32);
         floor(&mut level, stone, cx, cz, 12, 0);
@@ -311,7 +313,7 @@ fn build(f: &Fixture, seed: i64) -> Result<Built, Error> {
                 set(f, &mut level, &mut ticks, water, at(cx + dx, 1, cz + dz))?;
             }
         }
-        let src = at(cx - 2, 9, cz);
+        let src = at(cx + 1, 3, cz);
         set(f, &mut level, &mut ticks, lava, src)?;
         lava_positions.push(src);
     }
@@ -338,13 +340,25 @@ fn build(f: &Fixture, seed: i64) -> Result<Built, Error> {
                 put(&mut level, stone, x, 0, z);
             }
         }
-        // Wide enough that the drained flow (level<=7 past its last fall)
-        // cannot reach any edge and fall out of the world.
-        floor(&mut level, stone, cx + 20, cz, 20, -2);
-        set(f, &mut level, &mut ticks, water, at(cx, 1, cz))?;
+        // Catch floor for every flow that falls off a floor edge above it:
+        // the basin drain's landings (x=9..13, z=28..36) and the
+        // drying-flows site's north-edge fall (x=30..36, z=22), each
+        // spreading at most 7 further on it. Every edge is at least 8
+        // cells past the furthest landing, so no flow reaches an edge
+        // and falls out of the world within the scanned bounds.
+        for x in 1..=44 {
+            for z in 14..=44 {
+                put(&mut level, stone, x, -2, z);
+            }
+        }
+        // Two steps west of the gap: with drop-off 1 the flow still has
+        // amount left at the gap, across the apron, and down to the lower
+        // floor (a source at the basin centre would run dry at x=7).
+        set(f, &mut level, &mut ticks, water, at(cx + 6, 1, cz))?;
     }
-    // 9. Source-less flowing cells (they dry or convert), plus a source with
-    // a flowing neighbour it can convert.
+    // 9. Source-less flowing cells (they dry), plus a flowing cell flanked
+    // by two sources over stone: conversion to a source needs two eligible
+    // horizontal source neighbours, so one neighbour could only strengthen it.
     {
         let (cx, cz) = (32, 32);
         floor(&mut level, stone, cx, cz, 9, 0);
@@ -355,6 +369,7 @@ fn build(f: &Fixture, seed: i64) -> Result<Built, Error> {
         set(f, &mut level, &mut ticks, flow_lava, src)?;
         lava_positions.push(at(cx + 3, 1, cz));
         set(f, &mut level, &mut ticks, water, at(cx, 1, cz - 4))?;
+        set(f, &mut level, &mut ticks, water, at(cx + 1, 1, cz - 5))?;
         let near_source = f.state("water", &[("level", "5"), ("falling", "false")]);
         set(
             f,
@@ -509,6 +524,29 @@ fn count_named(f: &Fixture, level: &Cells, short: &str) -> usize {
     level.cells.values().filter(|&&s| f.name(s) == full).count()
 }
 
+/// Cells with block `short` inside an inclusive box, so each site's outcome
+/// is checked at that site and cannot be satisfied by another site's result.
+#[allow(clippy::too_many_arguments)]
+fn count_named_in(
+    f: &Fixture,
+    level: &Cells,
+    short: &str,
+    x0: i32,
+    x1: i32,
+    y: i32,
+    z0: i32,
+    z1: i32,
+) -> usize {
+    let full = format!("minecraft:{short}");
+    (x0..=x1)
+        .map(|x| {
+            (z0..=z1)
+                .filter(|&z| f.name(level.block_state(at(x, y, z))) == full)
+                .count()
+        })
+        .sum()
+}
+
 fn is_fluid_kind(f: &Fixture, state: BlockStateId, water: bool) -> bool {
     match f.behaviours.fluid(state).kind() {
         FluidKind::Water | FluidKind::FlowingWater => water,
@@ -552,12 +590,52 @@ fn sanity(f: &Fixture, level: &Cells, ticks_run: usize) -> Result<(), Error> {
         "lava met water (obsidian or cobblestone formed at lava_meets_water)",
         count_named(f, level, "obsidian") + count_named(f, level, "cobblestone") >= 1,
     )?;
+    // The pool's water flows west into the landing cell, so the falling
+    // lava meets it spreading down and turns that cell to stone (the
+    // down-into-water conversion), not cobblestone. No stone starts at
+    // y=1 in this box, so any stone there is this site's own product.
     check(
-        "a waterlogged block kept its water at the waterlogged site",
-        [-3, -1, 0, 2, 4].iter().any(|&dx| {
-            let s = get(dx, 1, 0);
-            f.is_waterlogged(s) || is_fluid_kind(f, s, true)
-        }),
+        "falling lava met the pool water at lava_fall_to_water",
+        count_named_in(f, level, "obsidian", -33, -28, 1, 30, 34)
+            + count_named_in(f, level, "cobblestone", -33, -28, 1, 30, 34)
+            + count_named_in(f, level, "stone", -33, -28, 1, 30, 34)
+            >= 1,
+    )?;
+    check(
+        "basin water drained through the gap onto the apron and lower floor",
+        {
+            let mut apron = false;
+            for x in 9..=12 {
+                for z in 30..=34 {
+                    apron |= is_fluid_kind(f, get(x, 1, z), true);
+                }
+            }
+            let mut lower = false;
+            for x in 13..=20 {
+                for z in 30..=34 {
+                    lower |= is_fluid_kind(f, get(x, -1, z), true);
+                }
+            }
+            apron && lower
+        },
+    )?;
+    check(
+        "flowing cell between two sources converted to a source",
+        f.behaviours.fluid(get(33, 1, 28)).kind() == FluidKind::Water,
+    )?;
+    // Retention means an actual waterlogged block survives at the site
+    // (ordinary water in the cell would not count), checked separately
+    // from ordinary water having flowed through the site.
+    check(
+        "waterlogged blocks kept their water at the waterlogged site",
+        (-6..=6)
+            .map(|x| (-3..=3).filter(|&z| f.is_waterlogged(get(x, 1, z))).count())
+            .sum::<usize>()
+            >= 3,
+    )?;
+    check(
+        "ordinary water flowed through the waterlogged site",
+        (-7..=7).any(|x| is_fluid_kind(f, get(x, 1, 0), true)),
     )?;
     check("slope water reached the bottom floor", {
         let mut ok = false;
