@@ -308,7 +308,9 @@ pub(super) fn execute(
     if stop.requested() {
         return Err(cancelled());
     }
-    cmd.stdin(Stdio::null());
+    // A dropped pipe, not the null device: on Windows installs whose null
+    // driver is stopped, opening NUL for child stdin fails the spawn (#20719).
+    cmd.stdin(Stdio::piped());
     if output.is_some() {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
@@ -346,6 +348,7 @@ fn supervise(
     fail: impl Fn(io::Error) -> String,
 ) -> Result<ExitStatus, String> {
     let (mut child, tree) = tree::spawn(cmd).map_err(&fail)?;
+    drop(child.stdin.take());
     let (tx, rx) = mpsc::sync_channel(64);
     if let Some(stdout) = child.stdout.take() {
         read_pipe(stdout, false, tx.clone());
