@@ -474,12 +474,8 @@ impl Game<'_> {
     /// nothing applies it, so the `LoadingOverlay` simply stays up.
     #[cfg(test)]
     pub(in crate::game) fn test_pack_reload(&mut self) {
-        self.pack_reload = Some(
-            PackReload::spawn_holding(ReloadKind::Selection, Duration::ZERO, |_| {
-                Err("staged".into())
-            })
-            .unwrap(),
-        );
+        self.pack_reload =
+            Some(PackReload::spawn(ReloadKind::Selection, |_| Err("staged".into())).unwrap());
     }
     /// The render-thread half: the renderer on the new pack's textures, then
     /// the swap (`ReloadInstance`'s application listeners).
@@ -1275,9 +1271,8 @@ mod tests {
             assert!(!ScreensClientHost::reload_overlay_visible(game));
 
             let (release, blocked) = mpsc::channel::<()>();
-            let hold = Duration::from_secs(3600);
             game.pack_reload = Some(
-                PackReload::spawn_holding(ReloadKind::Selection, hold, move |_| {
+                PackReload::spawn(ReloadKind::Selection, move |_| {
                     blocked.recv().unwrap();
                     Err("staged".into())
                 })
@@ -1288,34 +1283,34 @@ mod tests {
                 "true while a reload stages"
             );
 
-            // Release the worker and wait for it to finish; the overlay hold still keeps it up.
+            // Release the worker and wait for it to finish; on a headless game,
+            // drive_pack_reload clears the overlay once staging completes.
             release.send(()).unwrap();
-            for _ in 0..500 {
-                if game
-                    .pack_reload
-                    .as_ref()
-                    .and_then(|r| r.handle.as_ref())
-                    .is_some_and(|h| h.is_finished())
-                {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            wait_for_worker(game.pack_reload.as_ref().unwrap());
+            game.drive_pack_reload();
             assert!(
-                game.pack_reload
-                    .as_ref()
-                    .and_then(|r| r.handle.as_ref())
-                    .is_some_and(|h| h.is_finished()),
-                "staging finished within the poll loop"
+                !ScreensClientHost::reload_overlay_visible(game),
+                "false once a headless reload finishes"
             );
+
+            // While a finished overlay is still fading out, it remains visible until complete.
+            let mut fading =
+                PackReload::spawn(ReloadKind::Selection, |_| Err("staged".into())).unwrap();
+            let _ = fading.handle.take().unwrap().join().unwrap();
+            fading.overlay.finish(Instant::now());
+            game.pack_reload = Some(fading);
             game.drive_pack_reload();
             assert!(
                 ScreensClientHost::reload_overlay_visible(game),
-                "true while the overlay hold is still up after staging"
+                "true while the finished overlay is fading out"
             );
 
-            // Once the hold has passed and drive_pack_reload clears the overlay, it is gone.
-            game.pack_reload.as_mut().unwrap().hold = Duration::ZERO;
+            // Once the fade completes and drive_pack_reload clears the overlay, it is gone.
+            game.pack_reload
+                .as_mut()
+                .unwrap()
+                .overlay
+                .finish(Instant::now() - Duration::from_secs(2));
             game.drive_pack_reload();
             assert!(
                 !ScreensClientHost::reload_overlay_visible(game),
