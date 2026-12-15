@@ -392,6 +392,7 @@ struct GameLevel<'w> {
     client_random: &'w mut horizon_core::random::LegacyRandom,
     command_block_transition: Option<command_blocks::CommandBlockTransition>,
     redstone_experiments: bool,
+    exploits: horizon_server_files::exploits::Exploits,
     facts: &'w BlockFacts,
     collision: &'w BlockCollisionRegistry<'w>,
     events: &'w mut Vec<LevelEvent>,
@@ -600,11 +601,7 @@ impl GameLevel<'_> {
             .chain(b.boats.iter().map(boats::Boat::bounds))
             .chain(self.crystals.iter().map(dragon::Crystal::bounds))
             .chain(b.tnts.iter().map(tnt::PrimedTnt::bounds))
-            .chain(
-                b.falling
-                    .iter()
-                    .map(|f| horizon_client::falling_block::bounds(f.position)),
-            )
+            .chain(b.falling.iter().map(FallingBlock::bounds))
             .collect()
     }
 }
@@ -649,10 +646,36 @@ struct FallingBlock {
     damage: horizon_client::falling_block::Damage,
     /// The UUID and compound it was loaded with, kept while it moves.
     saved: Option<Box<([i32; 4], horizon_core::nbt::Tag)>>,
+    /// What `entity_size` answered for its standing pose and vanilla size (`EntityEvent.Size`):
+    /// `dims` and `bounds` use it while it holds.
+    size_answer: Option<horizon_client::pose::SizeAnswer>,
 }
 horizon_mod_runtime::impl_attachment_lifetime!(FallingBlock);
 
 impl FallingBlock {
+    /// Vanilla `[width, height, eye_height]` (`EntityType.FALLING_BLOCK`).
+    fn vanilla_dims(&self) -> [f32; 3] {
+        [0.98_f32, 0.98_f32, 0.98_f32 * 0.85_f32]
+    }
+    /// Effective `[width, height, eye_height]`, applying a holding `entity_size` answer.
+    fn dims(&self) -> [f32; 3] {
+        let vanilla = self.vanilla_dims();
+        self.size_answer
+            .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
+            .unwrap_or(vanilla)
+    }
+    fn eye_height(&self) -> f64 {
+        f64::from(self.dims()[2])
+    }
+    fn bounds(&self) -> Aabb {
+        let [w, h, _] = self.dims();
+        let half = f64::from(w) / 2.0;
+        let p = self.position;
+        Aabb::new(
+            Vec3::new(p.x - half, p.y, p.z - half),
+            Vec3::new(p.x + half, p.y + f64::from(h), p.z + half),
+        )
+    }
     /// Where `FallingBlockRenderer` draws the block's model corner, `alpha`
     /// into the tick: centred on the entity, then moved by `offset`, the
     /// block's random model offset (`ModelBlockRenderer.tesselateBlock`:
@@ -1005,6 +1028,8 @@ impl FallingVertexCache {
 struct Game<'a> {
     /// What ticking by regions keeps (`regions.rs`).
     regions: regions::RegionState,
+    /// Opt-in `[exploits]` toggles from `server.toml` (all `true` by default for 1:1 vanilla parity).
+    pub(in crate::game) exploits: horizon_server_files::exploits::Exploits,
     /// Shared with an integrated server; `collision` and `motion` borrow from it.
     res: Arc<Resources>,
     rest_loader: Option<WorldRestLoader>,
@@ -3386,10 +3411,10 @@ impl Game<'_> {
             .carts
             .iter()
             .map(|c| {
-                let p = c.position;
+                let bounds = c.bounds();
                 (
-                    [p.x - 0.49, p.y, p.z - 0.49],
-                    [p.x + 0.49, p.y + 0.7, p.z + 0.49],
+                    bounds.min_position().components(),
+                    bounds.max_position().components(),
                 )
             })
             .collect();
@@ -3506,6 +3531,7 @@ impl Game<'_> {
                 .enabled_features
                 .iter()
                 .any(|feature| feature == "minecraft:redstone_experiments"),
+            exploits: self.exploits,
             cart_boxes,
             item_frames: &self.item_frames,
             carts: &mut self.carts,
@@ -4357,6 +4383,7 @@ impl Game<'_> {
                         stuck: Vec3::ZERO,
                         damage,
                         saved: None,
+                        size_answer: None,
                     });
                 }
                 LevelEvent::Player { pos, effect, .. } => match effect {
@@ -6730,8 +6757,7 @@ impl Game<'_> {
         self.ambience.clear(&mut self.audio);
         // updateLevelInEngines(null): every sound stops; the music manager
         // lets go of its track.
-        self.music.stop_playing(None, &mut self.audio);
-        self.audio.stop_all();
+        self.stop_audio_for_close();
         if self.remote.is_some() {
             self.world_icon = None;
             return self.leave_server(None);
@@ -8665,8 +8691,7 @@ impl Game<'_> {
             ),
         };
         pr.lap("pr_camera");
-        self.audio
-            .set_listener([camera.x, camera.y, camera.z], view_yaw, view_pitch);
+        self.update_audio_listener([camera.x, camera.y, camera.z], view_yaw, view_pitch);
         pr.lap("pr_listener");
         let block = [
             camera.x.floor() as i32,
@@ -11384,6 +11409,7 @@ impl<'a> Game<'a> {
         );
         let resource_source = pack.source.clone();
         let mut game = Game {
+            exploits: Default::default(),
             structure_spawns: horizon_client::mobs::spawn_selection::StructureSpawns::load(
                 &options.resources,
             ),
