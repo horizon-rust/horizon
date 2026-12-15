@@ -132,10 +132,12 @@ impl Game<'_> {
         // The search returns the standing pose, so a candidate must fit the
         // standing box, not the rider's current-pose box.
         let (stand_width, stand_height, _) = rider.dims_in_pose(mod_api::Pose::Standing);
+        let level = self.stand_up_level();
         let (position, standing) = horizon_gameplay::vehicle_teleport::cart_dismount(
             cart,
             stand_width,
             stand_height,
+            |pos| level.non_climbable_shape(pos),
             |pos| self.block_collision_shape(pos),
             |bounds| self.can_dismount_to(bounds),
         );

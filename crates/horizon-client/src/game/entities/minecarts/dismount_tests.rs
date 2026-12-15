@@ -267,3 +267,63 @@ fn a_shulker_getting_off_a_walled_in_horse_lands_on_the_block_centre() {
         assert_eq!(rider.extra.mount, None);
     });
 }
+
+/// A mob's cart search stands it on the floor under a ladder
+/// (`DismountHelper.nonClimbableShape`), and a cart in a portal lets the mob
+/// off in place (`LivingEntity.dismountVehicle`), not beside the track.
+#[test]
+#[ignore = "daily"]
+fn a_mob_gets_out_into_a_ladder_and_stays_put_in_a_portal() {
+    use horizon_client::mobs::Mob;
+    with_game(|game| {
+        for (cx, cz) in [(-1, -1), (-1, 0), (0, -1), (0, 0)] {
+            game.world
+                .chunks
+                .insert((cx, cz), Arc::new(Chunk::empty(cx, cz)));
+        }
+        let registry = game.pack.assets.registry;
+        let state = |name| registry.default_state(name).unwrap();
+        let (air, stone) = (state("minecraft:air"), state("minecraft:stone"));
+        for x in -1..=1 {
+            for z in -1..=1 {
+                for y in 62..=68 {
+                    game.world
+                        .set(x, y, z, if y == 63 { stone } else { air })
+                        .unwrap();
+                }
+            }
+        }
+        let seat = Vec3::new(0.5, 64.0625, 0.5);
+        let mut cart = Minecart::new(71, CartKind::Rideable, seat);
+        cart.yaw = 270.0;
+        game.carts.clear();
+        game.carts.push(cart);
+        let chicken = game
+            .res
+            .mob_types()
+            .get("minecraft:chicken")
+            .unwrap()
+            .clone();
+        let ride = |game: &mut Game<'_>, id| {
+            let mut rider = Mob::new(id, chicken.clone(), seat, 0.0);
+            rider.extra.mount = Some(71);
+            game.mobs.push(rider);
+            game.dismount_mob(id);
+            game.mobs.iter().find(|m| m.id == id).unwrap().position
+        };
+        // The search's first cell, west of the cart, holds a ladder (north
+        // face, clear of the chicken's box): its floor is the stone below.
+        game.world
+            .set(-1, 64, 0, state("minecraft:ladder"))
+            .unwrap();
+        assert_eq!(ride(game, 72), Vec3::new(-0.5, 64.0, 0.5));
+        // A portal in the cart's block: off where it sat, not beside.
+        game.world.set(-1, 64, 0, air).unwrap();
+        game.world
+            .set(0, 64, 0, state("minecraft:nether_portal"))
+            .unwrap();
+        let at = ride(game, 73);
+        assert_eq!((at.x, at.z), (seat.x, seat.z), "{at:?}");
+        assert!(at.y >= seat.y, "{at:?}");
+    });
+}
