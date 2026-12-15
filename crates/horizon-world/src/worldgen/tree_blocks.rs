@@ -332,12 +332,14 @@ impl TreeBlocks {
     }
     /// The state with DISTANCE set to `distance` (1..=7), from the table
     /// built in `build`; states without a table entry fall back to `with`.
-    pub(crate) fn with_distance(&self, state: BlockStateId, distance: usize) -> Option<BlockStateId> {
+    pub(crate) fn with_distance(
+        &self,
+        state: BlockStateId,
+        distance: usize,
+    ) -> Option<BlockStateId> {
         if let Some(slot) = distance.checked_sub(1)
             && slot < 7
-            && let Some(&transition) = self
-                .distance_states
-                .get(state.0 as usize * 7 + slot)
+            && let Some(&transition) = self.distance_states.get(state.0 as usize * 7 + slot)
             && transition != u32::MAX
         {
             return Some(BlockStateId(transition));
