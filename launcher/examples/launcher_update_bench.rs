@@ -126,8 +126,10 @@ fn large_specs(rng: &mut Rng, n: usize) -> Vec<Spec> {
             }
             1 => specs.push(spec(
                 rng,
-                format!("launcher@{}.{}", 0, i),
-                format!("Launcher {}", i),
+                // Three components: a two-component tag lands in the legacy Before02
+                // ordering and always compares below the source-build `launcher@0.2.0`.
+                format!("launcher@0.2.{i}"),
+                format!("Launcher 0.2.{i}"),
                 &launcher_asset_names(with_primary),
                 false,
             )),
@@ -249,11 +251,12 @@ fn tied_specs(rng: &mut Rng) -> Vec<Spec> {
     specs
 }
 
-fn all_prerelease_specs(rng: &mut Rng) -> Vec<Spec> {
+fn nightlies_no_primary_specs(rng: &mut Rng) -> Vec<Spec> {
     let mut specs = Vec::new();
     for i in 0..8u64 {
         let commit = rng.hex(7);
-        // Nightlies with no build for the pinned platform, plus rc tags.
+        // Nightlies with no build for the pinned platform (all prerelease), plus rc
+        // tags, which production leaves installable (`prerelease: false`).
         let mut names: Vec<String> = PLATFORMS
             .iter()
             .map(|p| p.2.to_owned())
@@ -373,11 +376,8 @@ fn build_releases(dist: &Releases, asset_name: &str, game: bool) -> Vec<Release>
         for r in out.iter_mut().filter(|r| r.nightly.is_some()) {
             r.prerelease = r.asset.is_none() || !std::mem::take(&mut current);
         }
-        for r in &mut out {
-            if r.tag.contains("-rc.") {
-                r.prerelease = true;
-            }
-        }
+        // Production sets no other prerelease flags: `parse_releases` leaves
+        // non-nightly releases (including `-rc.` tags) at `prerelease: false`.
     }
     out
 }
@@ -669,8 +669,8 @@ fn main() {
         build_fixture("large", large_specs, large_installed),
         build_fixture("empty", Vec::new(), Vec::new()),
         build_fixture(
-            "all_prerelease_no_primary",
-            all_prerelease_specs(&mut rng),
+            "nightlies_no_primary_rc_installable",
+            nightlies_no_primary_specs(&mut rng),
             vec!["v0.2.97".into()],
         ),
         build_fixture(
