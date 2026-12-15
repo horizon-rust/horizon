@@ -289,6 +289,23 @@ impl Game<'_> {
             .extra
             .extend(waiting.into_iter().map(|chunk| (chunk, 0)));
         self.streaming.upload_backlog = self.pending_uploads.len();
+        let result = self.commit_chunk_streaming();
+        self.streaming.extra.truncate(areas);
+        result
+    }
+    /// Run just the server's chunk lifecycle. A parked level has no camera,
+    /// pregeneration or player spawn search: don't consume another level's
+    /// `spawn_wait` or add it to this level's empty view.
+    pub(super) fn drain_parked_chunks(&mut self) {
+        let (_, unloaded) = self.commit_chunk_streaming();
+        self.finish_loaded_chunks();
+        self.persist_unloaded_chunks(&unloaded);
+        self.unload_chunk_contents(&unloaded);
+        if !self.streaming.has_parked_work(&self.world) {
+            self.streaming.shrink_to_fit();
+        }
+    }
+    fn commit_chunk_streaming(&mut self) -> (Uploads, Vec<Arc<horizon_client::chunk::Chunk>>) {
         let timing = Instant::now();
         self.install_poi_claim_snapshot();
         let plan = horizon_client::spans::time("streaming_plan", || {
@@ -319,7 +336,6 @@ impl Game<'_> {
         if self.release_when_settled && !unloaded.is_empty() {
             self.release_last_unload = Some(Instant::now());
         }
-        self.streaming.extra.truncate(areas);
         (uploads, unloaded)
     }
     /// The fixups a just-loaded chunk needs the game for, before anything

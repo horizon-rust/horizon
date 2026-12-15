@@ -2305,6 +2305,17 @@ impl Streaming {
     pub fn busy(&self) -> bool {
         self.chunks_in_flight() || !self.meshing.is_empty() || self.pending() != 0
     }
+    /// Columns a parked server must sweep and work still to collect after its
+    /// last full column leaves. A proto checked out to a save comes back on
+    /// completion; a late light result can outlive its column.
+    pub fn has_parked_work(&self, world: &World) -> bool {
+        !world.chunks.is_empty()
+            || !self.protos.is_empty()
+            || self.saving != 0
+            || self.chunks_in_flight()
+            || !self.deferred.is_empty()
+            || self.shared.done.try_lock().is_some_and(|q| !q.is_empty())
+    }
     /// Whether the near terrain is still coming in: chunks generating,
     /// decorating, finishing or being lit (or their neighbours' light views),
     /// or sections meshing for the first time. Each of those is counted from
