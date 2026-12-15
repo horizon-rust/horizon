@@ -53,6 +53,30 @@ pub(super) struct GatewayArrival {
     target: Vec3,
 }
 
+impl GatewayArrival {
+    /// Destination chunk that must be loaded to resolve this arrival.
+    pub(super) fn target_chunk(&self) -> (i32, i32) {
+        (
+            (self.target.x.floor() as i32) >> 4,
+            (self.target.z.floor() as i32) >> 4,
+        )
+    }
+
+    pub(super) fn live_id(&self) -> Option<u32> {
+        match self.traveller {
+            Arriving::Live(id) => Some(id),
+            Arriving::Pearl(_) => None,
+        }
+    }
+
+    pub(super) fn pearl_id(&self) -> Option<u32> {
+        match &self.traveller {
+            Arriving::Pearl(pearl) => Some(pearl.id),
+            Arriving::Live(_) => None,
+        }
+    }
+}
+
 #[cfg(test)]
 impl GatewayArrival {
     pub(super) fn live_for_test(id: u32, exit: [i32; 3]) -> Self {
@@ -64,13 +88,6 @@ impl GatewayArrival {
                 f64::from(exit[1]),
                 f64::from(exit[2]) + 0.5,
             ),
-        }
-    }
-
-    pub(super) fn live_id(&self) -> Option<u32> {
-        match self.traveller {
-            Arriving::Live(id) => Some(id),
-            Arriving::Pearl(_) => None,
         }
     }
 }
