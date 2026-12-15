@@ -1,0 +1,3 @@
+ids = ["handle:PlayerRef::open_sign_editor"]
+why = "A mod whose block entity is no vanilla sign (Supplementaries' sign posts, a notice board) can open the sign editor on it: the editor shows the four lines the mod gives, and what the player wrote comes back through `sign_changed` (the window's own player's too), where the mod stores it in its own keys. Until now `open_sign_editor` and the sign update were wired to the vanilla sign block entity only."
+migrate = "Additive. On the server, in a hook of the player's own action (block use), call PlayerRef::open_sign_editor(host, pos, front, lines); keep `front_text`/`back_text` (`messages`) in the block entity update tag for LAN guests; read the result in `sign_changed` and set `cancel` to store the text yourself."

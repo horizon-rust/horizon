@@ -12,6 +12,7 @@ use horizon_client::{
     signs::{ClickAction, DYE_TEXT, click_action, editor_sprite},
     ui::EditBox,
 };
+use horizon_core::nbt::{Compound, Tag};
 use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
 use winit::{
     event::{ElementState, KeyEvent},
@@ -27,6 +28,10 @@ pub(super) struct SignEditor {
     /// `AbstractSignEditScreen.messages`: the side's lines as edited, sent
     /// when the editor closes, even if the sign is gone by then.
     lines: [String; 4],
+    /// A mod block entity's text (`player_open_sign_editor`): the editor shows and edits
+    /// this copy instead of a vanilla sign block entity, and the update on close goes to the
+    /// mods (`sign_changed`) rather than onto a sign.
+    shadow: Option<horizon_client::signs::SignData>,
 }
 
 fn sign_box() -> EditBox {
@@ -55,6 +60,9 @@ pub(super) fn sign_editor_rect(width: f32, height: f32) -> [f32; 4] {
     let (x, done_y) = done_button(width, height);
     [x, 40.0, 200.0, (done_y + 20.0).max(168.0) - 40.0]
 }
+
+/// The scratch key a mod block entity holds its sign editor's player under while the editor is open.
+const MOD_EDITOR_KEY: &str = "horizon_sign_editor";
 
 impl Game<'_> {
     pub(super) fn sign_overlay_id(&self) -> Option<&'static str> {
@@ -90,6 +98,9 @@ impl Game<'_> {
 
     fn edited_sign(&self) -> Option<(&SignEditor, &horizon_client::signs::SignData)> {
         let edit = self.sign_edit.as_ref()?;
+        if let Some(shadow) = edit.shadow.as_ref() {
+            return Some((edit, shadow));
+        }
         let BlockEntity::Sign(sign) = self.world.block_entities.get(&edit.pos)? else {
             return None;
         };
@@ -482,7 +493,7 @@ impl Game<'_> {
     /// `SignBlock.otherPlayerIsEditingSign`: the sign at `key` belongs to
     /// someone else's editor right now.
     fn other_player_is_editing_sign(&mut self, key: (i32, i32, i32)) -> bool {
-        match self.world.block_entities.sign_editor(&key) {
+        match self.world.block_entities.sign_editor(&key).or_else(|| self.mod_sign_editor(key)) {
             Some(holder) => holder != self.sign_editor_uuid(),
             None => false,
         }
@@ -550,9 +561,18 @@ impl Game<'_> {
         self.open_screen_overlay("sign_editor", |game| {
             // Minecraft.setScreen: the editor already open is removed first.
             game.close_sign_editor();
+            let mut shadow = None;
             let lines = match game.world.block_entities.get(&pos) {
                 Some(BlockEntity::Sign(sign)) if front => sign.front.lines.clone(),
                 Some(BlockEntity::Sign(sign)) => sign.back.lines.clone(),
+                Some(BlockEntity::Mod(entity)) => {
+                    let lines = mod_sign_lines(&entity.nbt, front).unwrap_or_default();
+                    let mut data = horizon_client::signs::SignData::default();
+                    let side = if front { &mut data.front } else { &mut data.back };
+                    side.lines.clone_from(&lines);
+                    shadow = Some(data);
+                    lines
+                }
                 _ => Default::default(),
             };
             game.sign_edit = Some(SignEditor {
@@ -561,6 +581,7 @@ impl Game<'_> {
                 line: 0,
                 edit: sign_box(),
                 lines,
+                shadow,
             });
             game.sign_load();
             game.keys.clear();
@@ -600,7 +621,11 @@ impl Game<'_> {
         let sign = matches!(
             self.world.block_entities.get(&edit.pos),
             Some(BlockEntity::Sign(_))
-        );
+        ) || (edit.shadow.is_some()
+            && matches!(
+                self.world.block_entities.get(&edit.pos),
+                Some(BlockEntity::Mod(_))
+            ));
         if !sign || !near {
             self.close_sign_editor();
         }
@@ -616,6 +641,22 @@ impl Game<'_> {
                     lines: edit.lines,
                     front: edit.front,
                 }));
+            } else if edit.shadow.is_some() {
+                // A mod block entity's text: the window's own world hears it as a
+                // server does (`sign_changed`).
+                // the reservation names who opened it (the acting player is not the same one outside a hook turn)
+                let held = self.mod_sign_editor(edit.pos);
+                let who = held.unwrap_or_else(|| self.sign_editor_uuid());
+                let name = self.acting_player_name().to_owned();
+                let dimension = self.dim.id().to_owned();
+                self.apply_mod_sign_update(
+                    who,
+                    &name,
+                    &dimension,
+                    [edit.pos.0, edit.pos.1, edit.pos.2],
+                    edit.front,
+                    edit.lines.to_vec(),
+                );
             } else {
                 self.mark_block_entity_updated(edit.pos);
             }
@@ -659,6 +700,29 @@ impl Game<'_> {
         };
         let (uuid, name) = (g.uuid, g.name.clone());
         let key = (p.pos[0], p.pos[1], p.pos[2]);
+        if matches!(
+            self.world.block_entities.get(&key),
+            Some(BlockEntity::Mod(_))
+        ) {
+            // A mod block entity's text (`player_open_sign_editor`).
+            let dimension = self
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guest(conn))
+                .map(|g| g.dimension.to_string())
+                .unwrap_or_default();
+            self.as_guest_messaged(conn, |game| {
+                game.apply_mod_sign_update(
+                    uuid,
+                    &name,
+                    &dimension,
+                    p.pos,
+                    p.front,
+                    p.lines.to_vec(),
+                );
+            });
+            return;
+        }
         // SignBlockEntity.updateSignText: only the sign's allowed editor may write on it.
         let Some(BlockEntity::Sign(sign)) = self.world.block_entities.get(&key) else {
             return;
@@ -739,6 +803,9 @@ impl Game<'_> {
         if matches!(
             self.world.block_entities.get(&key),
             Some(BlockEntity::Sign(_))
+        ) || matches!(
+            self.world.block_entities.get(&key),
+            Some(BlockEntity::Mod(entity)) if mod_sign_lines(&entity.nbt, p.front).is_some()
         ) {
             self.open_sign_editor(key, p.front);
             // A control `signedit` asked for this opening: its caller has
@@ -819,10 +886,7 @@ impl Game<'_> {
     }
     /// The edited line's text.
     fn sign_current(&self) -> Option<String> {
-        let edit = self.sign_edit.as_ref()?;
-        let BlockEntity::Sign(sign) = self.world.block_entities.get(&edit.pos)? else {
-            return None;
-        };
+        let (edit, sign) = self.edited_sign()?;
         let side = if edit.front { &sign.front } else { &sign.back };
         Some(side.lines[edit.line].clone())
     }
@@ -848,8 +912,14 @@ impl Game<'_> {
         if let Some(edit) = self.sign_edit.as_mut() {
             edit.lines[line].clone_from(&value);
         }
-        let Some(BlockEntity::Sign(sign)) = self.world.block_entities.get_mut(&pos) else {
-            return;
+        let sign = match self.sign_edit.as_mut().and_then(|e| e.shadow.as_mut()) {
+            Some(shadow) => shadow,
+            None => {
+                let Some(BlockEntity::Sign(sign)) = self.world.block_entities.get_mut(&pos) else {
+                    return;
+                };
+                sign
+            }
         };
         let side = if front {
             &mut sign.front
@@ -862,10 +932,7 @@ impl Game<'_> {
     }
     /// TextFieldHelper: `font.width(s) <= maxTextLineWidth`.
     fn sign_fits(&self, value: &str) -> bool {
-        let Some(edit) = self.sign_edit.as_ref() else {
-            return false;
-        };
-        let Some(BlockEntity::Sign(sign)) = self.world.block_entities.get(&edit.pos) else {
+        let Some((_, sign)) = self.edited_sign() else {
             return false;
         };
         HudBatch::text_width(&self.gui.atlas, value) <= sign.max_line_width()
@@ -975,10 +1042,7 @@ impl Game<'_> {
     }
     /// Centre x, the first line's y, the line height, the width limit and the four lines.
     fn sign_lines(&self, width: f32) -> Option<(f32, f32, f32, f32, Vec<String>)> {
-        let edit = self.sign_edit.as_ref()?;
-        let BlockEntity::Sign(sign) = self.world.block_entities.get(&edit.pos)? else {
-            return None;
-        };
+        let (edit, sign) = self.edited_sign()?;
         let text = if edit.front { &sign.front } else { &sign.back };
         let line_height = sign.line_height();
         let y = if sign.hanging { 125.0 } else { 90.0 };
@@ -1154,6 +1218,135 @@ impl Game<'_> {
         if let Some(view) = view {
             self.native_screen_render_foreground(batch, view);
         }
+    }
+}
+
+/// The four lines a mod block entity keeps for the sign editor, in its saved compound: `front_text`
+/// (or `back_text`) holding `messages`, a list of strings (a vanilla sign's shape, plain text only).
+/// None when it keeps none for that side.
+pub(in crate::game) fn mod_sign_lines(nbt: &Compound, front: bool) -> Option<[String; 4]> {
+    let side = if front { "front_text" } else { "back_text" };
+    let Some(Tag::Compound(side)) = nbt.get(&side.into()) else {
+        return None;
+    };
+    let Some(Tag::List(list)) = side.get(&"messages".into()) else {
+        return None;
+    };
+    let mut lines: [String; 4] = Default::default();
+    for (slot, tag) in lines.iter_mut().zip(list) {
+        if let Tag::String(text) = tag {
+            *slot = text.to_string_lossy();
+        }
+    }
+    Some(lines)
+}
+
+impl Game<'_> {
+    /// `player_open_sign_editor`: the editor, with `lines`, on the mod block entity at `pos` for the
+    /// acting player. The lines go into the entity's `front_text`/`back_text` (`messages`) first, so
+    /// the player's client (a guest's too, with the next block entity update) shows them. False when
+    /// the block entity is none of a mod's, or another player's editor is open on it.
+    /// Who has the editor open on the mod block entity at key (see open_mod_sign_editor).
+    fn mod_sign_editor(&self, key: (i32, i32, i32)) -> Option<u128> {
+        match self.world.block_entities.get(&key) {
+            Some(BlockEntity::Mod(entity)) => match entity.nbt.get(&MOD_EDITOR_KEY.into()) {
+                Some(Tag::LongArray(v)) if v.len() == 2 => Some((u128::from(v[0] as u64) << 64) | u128::from(v[1] as u64)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(in crate::game) fn open_mod_sign_editor(
+        &mut self,
+        pos: [i32; 3],
+        front: bool,
+        lines: &[String],
+    ) -> bool {
+        let key = (pos[0], pos[1], pos[2]);
+        if self.other_player_is_editing_sign(key) {
+            return false;
+        }
+        let side = if front { "front_text" } else { "back_text" };
+        let Some(BlockEntity::Mod(entity)) = self.world.block_entities.get_mut(&key) else {
+            return false;
+        };
+        let messages = (0..4)
+            .map(|i| Tag::String(lines.get(i).map_or("", String::as_str).into()))
+            .collect();
+        entity.nbt.insert(
+            side.into(),
+            Tag::Compound(Compound::from([("messages".into(), Tag::List(messages))])),
+        );
+        self.block_entity_updated(key);
+        self.open_text_edit(key, front);
+        // a mod block entity keeps who edits it in its own scratch (set_sign_editor only knows signs)
+        let who = self.sign_editor_uuid();
+        if let Some(BlockEntity::Mod(entity)) = self.world.block_entities.get_mut(&key) {
+            entity.nbt.insert(
+                MOD_EDITOR_KEY.into(),
+                Tag::LongArray(vec![(who >> 64) as i64, who as i64]),
+            );
+        }
+        true
+    }
+
+    /// What a player wrote on a mod block entity's sign editor (`ServerboundSignUpdatePacket`, or
+    /// the window's own editor closing): only the player whose editor is on it may write. The mods
+    /// hear it (`sign_changed`) and may rewrite the lines or cancel; when they cancel, the block
+    /// entity keeps no text of the editor (`front_text`/`back_text` are removed), else the lines
+    /// stay there, as a sign keeps them.
+    pub(in crate::game) fn apply_mod_sign_update(
+        &mut self,
+        who: u128,
+        name: &str,
+        dimension: &str,
+        pos: [i32; 3],
+        front: bool,
+        mut lines: Vec<String>,
+    ) {
+        let key = (pos[0], pos[1], pos[2]);
+        if !matches!(
+            self.world.block_entities.get(&key),
+            Some(BlockEntity::Mod(_))
+        ) {
+            return;
+        }
+        if self.mod_sign_editor(key) != Some(who) {
+            log::warn!("{name} just tried to change non-editable sign");
+            return;
+        }
+        let mut cancel = false;
+        self.native_sign_changed(mod_api::__private::SignChangedCall {
+            player: who,
+            name,
+            dimension,
+            pos,
+            front,
+            lines: &mut lines,
+            cancel: &mut cancel,
+        });
+        lines.resize(4, String::new());
+        let side = if front { "front_text" } else { "back_text" };
+        if let Some(BlockEntity::Mod(entity)) = self.world.block_entities.get_mut(&key) {
+            if cancel {
+                entity.nbt.remove(&side.into());
+            } else {
+                let messages = lines
+                    .iter()
+                    .map(|line| {
+                        Tag::String(horizon_client::clipboard::strip_formatting(line).as_str().into())
+                    })
+                    .collect();
+                entity.nbt.insert(
+                    side.into(),
+                    Tag::Compound(Compound::from([("messages".into(), Tag::List(messages))])),
+                );
+            }
+            entity.nbt.remove(&MOD_EDITOR_KEY.into());
+        }
+        self.mark_block_entity_updated(key);
+        self.block_entity_updated(key);
     }
 }
 

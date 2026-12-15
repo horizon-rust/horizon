@@ -13,10 +13,13 @@ pub trait Hooks {
     /// `cancel` and the sign keeps its old text. With the player's state
     /// swapped in, so `PlayerRef::tell` and the helpers that act on the player
     /// reach them. Once for each update a player sends on a server. Not told:
-    /// the host's own editing of a sign on a LAN or single-player world
+    /// the host's own editing of a vanilla sign on a LAN or single-player world
     /// (the editor writes into their world directly), and the sign changes
     /// that are no edit of the text (dyeing, glow ink, waxing, `/data`,
-    /// `/setblock`, mods' `native_with_mod_block_entity`).
+    /// `/setblock`, mods' `native_with_mod_block_entity`). The editor a mod opens on
+    /// its own block entity (`PlayerRef::open_sign_editor`) is told for every player,
+    /// the window's own included; `cancel` there leaves no `front_text`/`back_text` in
+    /// the block entity.
     #[hook(
         side = "server",
         contract = "cancel",

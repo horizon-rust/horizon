@@ -1189,6 +1189,29 @@ pub trait PlayersBackendMut {
     #[access(WorldOnly)]
     fn player_open_mount_inventory(&mut self, player: PlayerRef, entity: EntityRef) -> bool;
     /// Side: server.
+    /// Opens the sign editor, with `lines` (four lines of plain text), on the mod block entity at `pos`
+    /// for `player`, the player whose action the hook runs in (a block use or an item use): the
+    /// editor of a sign (`SignBlock.openTextEdit`) for a block entity that is no vanilla sign (a
+    /// sign post, a notice board). `front` picks the side of the saved compound the lines are kept
+    /// on: `front_text` or `back_text`, holding `messages` (a list of strings, a vanilla sign's
+    /// shape), which the game writes into the block entity before the editor opens and sends to the
+    /// player with its update tag (a mod's `block_entity_update_tag` must include it for a guest's
+    /// client to show the lines; the window's own player needs no tag). The block entity belongs to
+    /// the player's editor until it closes. When it closes the lines they wrote reach the mods in
+    /// `sign_changed` (also for the window's own player); a mod rewrites them or sets `cancel`
+    /// to store them in its own keys: a cancelled update leaves no `front_text`/`back_text` in the block entity.
+    /// An update that is not cancelled keeps the lines in that key. False for a client, a player whose
+    /// action is not running, a block that has no mod block entity, another player's open editor
+    ///.
+    #[access(WorldOnly)]
+    fn player_open_sign_editor(
+        &mut self,
+        player: PlayerRef,
+        pos: [i32; 3],
+        front: bool,
+        lines: Vec<String>,
+    ) -> bool;
+    /// Side: server.
     /// Keeps one viewer's version of an entity's data (`Some`), or lets go of it (`None`): the
     /// data `player_send_entity_data` sends once, here sent again after every `SetEntityData` the
     /// game sends that viewer for the entity (and with its pairing), so the entity's own changes
