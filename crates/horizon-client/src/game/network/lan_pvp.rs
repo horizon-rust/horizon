@@ -23,14 +23,20 @@ use horizon_protocol::packets::play::{self, Clientbound as C};
 
 /// The player projectiles that meet other players: arrows (their hurt), and
 /// snowballs, eggs and mods' thrown types, which break on them
-/// (`Player.hurtServer` takes no 0 damage). Pearls, potions and wind charges
-/// fly past players as before.
+/// (`Player.hurtServer` takes no 0 damage), and splash and lingering potions
+/// and experience bottles, which splash where they hit a player
+/// (`AbstractThrownPotion.onHitEntity`): thrown straight up on a served
+/// world they break on their thrower falling back, where before they flew
+/// past every player to the ground (#20451). Pearls and wind charges fly
+/// past players as before.
 pub(super) fn meets_players(kind: &ProjectileKind) -> bool {
     matches!(
         kind,
         ProjectileKind::Arrow { .. }
             | ProjectileKind::Snowball
             | ProjectileKind::Egg
+            | ProjectileKind::Potion(..)
+            | ProjectileKind::ExperienceBottle
             | ProjectileKind::Thrown(_)
     )
 }
@@ -740,7 +746,10 @@ impl Game<'_> {
             .map_or([0.0; 3], |p| [p.position.x, p.position.y, p.position.z]);
         let custom_damage = self
             .held()
-            .filter(|_| self.stations().enchantments.has_custom_damage_effects() || self.stations().enchantments.has_native_post_attack())
+            .filter(|_| {
+                self.stations().enchantments.has_custom_damage_effects()
+                    || self.stations().enchantments.has_native_post_attack()
+            })
             .zip(self.player.as_ref())
             .map(|(held, player)| {
                 let weapon = self.item_combat_stack(held);

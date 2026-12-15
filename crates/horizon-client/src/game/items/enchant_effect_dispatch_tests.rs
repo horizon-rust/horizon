@@ -64,7 +64,10 @@ fn install_test_enchantments(game: &mut super::Game<'_>) {
     let features = game.level.enabled_features.clone();
     let packs = game.open_world_datapacks(&features).unwrap();
     let resources = game.options.resources.clone();
-    game.world_tables = game.stage_world_tables(&packs, false, &resources).unwrap().0;
+    game.world_tables = game
+        .stage_world_tables(&packs, false, &resources)
+        .unwrap()
+        .0;
     if game.lan.is_none() {
         let mut player = PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap();
         player.entity_id = 77;

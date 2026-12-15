@@ -372,7 +372,9 @@ impl Game<'_> {
             // itemAttackInteraction on the stack `stabAttack` captured for
             // this stab: hurtEnemy (statistic, wear), and the post-attack
             // enchantments when the target was hurt.
-            if l.hurt && let Some(stack) = &l.weapon {
+            if l.hurt
+                && let Some(stack) = &l.weapon
+            {
                 self.dispatch_weapon_post_attack(
                     stack,
                     self.own_entity_id() as u32,
