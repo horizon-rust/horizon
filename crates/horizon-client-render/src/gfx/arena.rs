@@ -799,6 +799,29 @@ impl Arena {
                 .then_some((i as u32, capacity))
         })
     }
+    /// A section page that travel grew far past what the settled view keeps in it
+    /// (#24131), and the capacity a page of its ranges gets: half as much again as
+    /// they use (`grown`'s step), at least the first page's. A page grows in place
+    /// up to `page_limit`, so after a trip one page can hold the whole view with
+    /// nowhere to compact into (`sparsest_after_settle`). Only a page at most half
+    /// in use, that this makes `SHRINK_MIN_BYTES` smaller; none while a page is
+    /// closing. `Renderer::compact_arena` asks once terrain has settled.
+    pub fn settled_oversized(&self) -> Option<(u32, u64)> {
+        if self.closing.is_some() {
+            return None;
+        }
+        let saving = SHRINK_MIN_BYTES / self.stride;
+        self.pages.iter().enumerate().find_map(|(i, p)| {
+            let p = p.as_ref()?;
+            let used = p.capacity - p.free_vertices();
+            let capacity = (used + used / 2)
+                .max(self.initial_capacity)
+                .next_multiple_of(GRAIN)
+                .min(self.page_limit);
+            (used > 0 && 2 * used <= p.capacity && capacity + saving <= p.capacity)
+                .then_some((i as u32, capacity))
+        })
+    }
     /// A new, empty page of `capacity` vertices in video memory, made the newest
     /// (the one that grows), for what `Renderer::shrink_translucent` moves off an
     /// `oversized` page (`alloc_moved`) and for new ranges meanwhile. False, and
@@ -1840,12 +1863,18 @@ mod tests {
             // No video memory for the new page: nothing changes, nothing spills.
             arena.video_memory_full = true;
             let held = meshes.iter_mut().map(|(_, s)| s);
-            assert_eq!(begin_shrink(&mut arena, &device, held, part), Some(false));
+            assert_eq!(
+                begin_shrink(&mut arena, &device, held, part, Arena::oversized),
+                Some(false)
+            );
             assert_eq!((arena.closing(), arena.pages.len()), (None, 1));
             assert!(!arena.spilled);
             arena.video_memory_full = false;
             let held = meshes.iter_mut().map(|(_, s)| s);
-            assert_eq!(begin_shrink(&mut arena, &device, held, part), Some(true));
+            assert_eq!(
+                begin_shrink(&mut arena, &device, held, part, Arena::oversized),
+                Some(true)
+            );
             assert_eq!(arena.closing(), Some(0));
             // Twice the five meshes' ranges.
             assert_eq!(arena.pages[1].as_ref().unwrap().capacity, 10 * span);
@@ -1954,6 +1983,50 @@ mod tests {
         assert_eq!(shrinks(least, quarter, true), Some(2 * quarter));
         arena.closing = Some(0);
         assert_eq!(arena.oversized(), None);
+    }
+
+    /// A section page that travel grew to the limit, holding what a settled view keeps,
+    /// moves into a page half as large again as its ranges (#24131); a page more than
+    /// half in use, one that would save less than `SHRINK_MIN_BYTES`, the page it
+    /// leads to and an empty one stay.
+    #[test]
+    fn a_settled_section_page_grown_by_travel_shrinks_to_its_ranges() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, _)) = device() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let mut arena = Arena::new(&device, 4, GRAIN, false);
+        arena.page_limit = PAGE_BYTES / 4;
+        let (limit, mib) = (arena.page_limit, (1u64 << 20) / 4);
+        // `settled_oversized` looks at the counts only: a small buffer stands in.
+        let buffer = try_create(&device, "Stand-in page", 4, wgpu::BufferUsages::VERTEX).unwrap();
+        let mut shrinks = |capacity: u64, used: u64| {
+            let free = FreeList::from_ranges(BTreeMap::from([(used, capacity - used)]));
+            let buffer = buffer.clone();
+            arena.pages = vec![Some(Page {
+                sources: None,
+                looks: None,
+                buffer,
+                capacity,
+                free,
+                host: false,
+            })];
+            arena.settled_oversized().map(|(_, to)| to)
+        };
+        // As measured after a flight at render distance 12: 256 MiB for about 105 MiB.
+        let used = 105 * mib;
+        let target = (used + used / 2).next_multiple_of(GRAIN);
+        assert_eq!(shrinks(limit, used), Some(target));
+        // The page it leads to, holding the same, is not oversized.
+        assert_eq!(shrinks(target, used), None);
+        // More than half in use: compaction's to keep.
+        assert_eq!(shrinks(limit, limit / 2 + GRAIN), None);
+        // Saving less than `SHRINK_MIN_BYTES` (100 MiB for 40: 60 MiB) is not worth a move.
+        assert_eq!(shrinks(100 * mib, 40 * mib), None);
+        assert_eq!(shrinks(limit, 0), None);
+        arena.closing = Some(0);
+        assert_eq!(arena.settled_oversized(), None);
     }
 
     #[test]
