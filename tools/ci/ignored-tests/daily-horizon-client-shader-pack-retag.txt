@@ -1,7 +1,4 @@
-# The daily tests of packs rebuilt for new block tags (horizon-client): #[ignore = "daily"] in their
-# source, they run once a day in the daily run, where they must pass (README.md). Rows: PACKAGE TEST TARGET daily REASON.
-horizon-client game::shader_pack_retag_tests::new_tags_rebuild_a_pack_still_building_with_them lib daily resources
-horizon-client game::shader_pack_retag_tests::new_tags_reroute_a_shaders_pack_s_layers lib daily resources
 # Daily shader pack tests for tag updates (horizon-client). Rows: PACKAGE TEST TARGET daily REASON.
 horizon-client game::shader_pack_retag_tests::new_tags_rebuild_a_pack_still_building_with_them lib daily resources
 horizon-client game::remote_tags::tests::shader_ids_follow_item_and_entity_tag_packets lib daily resources
+horizon-client game::shader_pack_retag_tests::new_tags_reroute_a_shaders_pack_s_layers lib daily resources
