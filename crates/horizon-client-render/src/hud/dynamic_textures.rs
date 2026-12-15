@@ -9,7 +9,7 @@
 //! textures survive resource reloads and renderer rebuilds on the same device until explicitly
 //! released (or the owning mod is unloaded / device is lost).
 
-use super::{HudAtlas, gui_sprite::atlas_key_of_gui_sprite};
+use super::{HudAtlas, Rect, gui_sprite::atlas_key_of_gui_sprite};
 use crate::gfx::upload::Uploads;
 use mod_api::{DynamicTextureBudget, DynamicTextureError, Identifier};
 use std::collections::{BTreeMap, HashMap};
@@ -435,6 +435,25 @@ impl DynamicTextures {
         (Some(entry.owner.as_ref()) == owner && entry.size == size).then_some(entry.handle)
     }
 
+    /// The sprite for any live dynamic texture of the required size. Unlike
+    /// `owned_handle` there is no owner check: skins are meant to be shared, so any mod may
+    /// wear another mod's live 64x64 texture as its skin. A standalone texture has no atlas
+    /// region, so the full texture is its own region.
+    pub fn live_sprite(&self, _atlas: &HudAtlas, name: &str, size: [u32; 2]) -> Option<Rect> {
+        let entry = self.entries.get(name)?;
+        if entry.size != size {
+            return None;
+        }
+        Some(Rect {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 1.0,
+            v1: 1.0,
+            w: size[0],
+            h: size[1],
+        })
+    }
+
     /// Creates a new standalone dynamic texture `id` owned by `owner` with initial `rgba` pixels.
     pub fn create(
         &mut self,
@@ -448,7 +467,9 @@ impl DynamicTextures {
         self.check_size(size, rgba.len())?;
         let name = id.to_string();
         if clashes(&name, |key| {
-            self.entries.contains_key(key) || atlas.sprites.contains_key(key)
+            self.entries.contains_key(key)
+                || atlas.sprites.contains_key(key)
+                || atlas.has_gui_sprite(key)
         }) {
             return Err(DynamicTextureError::NameTaken);
         }
@@ -583,7 +604,6 @@ impl DynamicTextures {
             u64::MAX,
         ))
     }
-
     fn alloc_handle(&mut self) -> u32 {
         let handle = self.next_handle;
         self.next_handle = self.next_handle.wrapping_add(1).max(1);
@@ -819,6 +839,31 @@ mod tests {
             Err(Unknown)
         );
         assert!(textures.take_commands().is_empty());
+    }
+
+    /// `a:x` and `a:gui/sprites/x` are one id's two forms: a texture never takes one while a
+    /// texture or a pack's sprite holds the other, in either order. Standalone textures are
+    /// never named in the atlas, so a rebuilt atlas neither renames nor hides them.
+    #[test]
+    fn an_id_and_its_gui_sprites_form_clash() {
+        let atlas = HudAtlas::boot();
+        let mut textures = DynamicTextures::default();
+        let square = pixels([4, 4], [7; 4]);
+        let create = |textures: &mut DynamicTextures, atlas: &HudAtlas, name| {
+            textures.create(atlas, Some("a"), &id(name), [4, 4], &square)
+        };
+        create(&mut textures, &atlas, "a:x").unwrap();
+        assert_eq!(
+            create(&mut textures, &atlas, "a:gui/sprites/x"),
+            Err(NameTaken)
+        );
+        create(&mut textures, &atlas, "a:gui/sprites/y").unwrap();
+        assert_eq!(create(&mut textures, &atlas, "a:y"), Err(NameTaken));
+        let mut packed = HudAtlas::boot();
+        packed
+            .sprites
+            .insert("a:gui/sprites/z".into(), packed.white);
+        assert_eq!(create(&mut textures, &packed, "a:z"), Err(NameTaken));
     }
 
     #[test]

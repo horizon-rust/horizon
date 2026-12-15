@@ -13,7 +13,7 @@ impl Game<'_> {
         if let Some((_, size)) = self.dynamic_textures.lookup(name) {
             return Some(size.map(|s| s as f32));
         }
-        let r = self.gui.atlas.sprites.get(name)?;
+        let r = self.gui.atlas.gui_lookup(name)?;
         Some([r.w as f32, r.h as f32])
     }
 }
