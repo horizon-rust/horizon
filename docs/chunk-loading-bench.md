@@ -35,19 +35,19 @@ headless examples (see below), not re-implementing any sibling driver.
 # Wall-clock: base + branch, 4 interleaved ABBA/BABA pairs (default), on a fresh testbox
 python3 tools/chunk_loading_bench.py \
   --example-cmd "cargo run -p horizon-world --example palette_bench -- --json --repeats 7" \
-  --pairs 4 --out benchmarks/chunk-loading/<ts>
+  --pairs 4 --out benchmarks/chunk-loading/20261215T040000Z
 
-# Reuse an existing box (not stopped at the end): --box tbx_…
+# Reuse an existing box (not stopped at the end): --box tbx_EXAMPLEID
 # Keep the box afterwards: --keep-box
 # Prepared game files (only benches that need them): --resources
 
 # Instruction count on a --small input (valgrind must be passable to the bench via --small)
-python3 tools/chunk_loading_bench.py --example-cmd "..." --callgrind --small
-python3 tools/chunk_loading_bench.py --example-cmd "..." --cachegrind --small
+python3 tools/chunk_loading_bench.py --example-cmd "cargo run -p horizon-world --example palette_bench -- --json --repeats 1" --callgrind --small
+python3 tools/chunk_loading_bench.py --example-cmd "cargo run -p horizon-world --example palette_bench -- --json --repeats 1" --cachegrind --small
 
 # Local only (no cargo, no box):
 python3 tools/chunk_loading_bench.py --compare-only base.json branch.json
-python3 tools/chunk_loading_bench.py --compare-only benchmarks/chunk-loading/<ts>   # sequence.json inside
+python3 tools/chunk_loading_bench.py --compare-only benchmarks/chunk-loading/20261215T040000Z   # sequence.json inside
 python3 tools/chunk_loading_bench.py --self-test --out benchmarks/chunk-loading/selftest
 ```
 
@@ -69,8 +69,10 @@ Rules baked into the helper:
 - Instruction mode checks `which valgrind` on the box; if absent it tries a
   bounded `sudo -n apt-get update` + `apt-get install -y valgrind` (240 s each)
   and otherwise reports unavailable honestly (exit 2). Callgrind totals come
-  from the `summary:` line; cachegrind totals sum I/D refs and misses from the
-  log text. Raw valgrind outputs are copied into the out dir.
+  from the `summary:` line; cachegrind totals use `I refs` only — data refs
+  and misses are diagnostics, not instructions, and never count toward a
+  verdict. Raw valgrind outputs are copied into the out dir. A valgrind run
+  that exited nonzero is an error (exit 2) even if it printed a total.
 - Bench JSON is normalised to per-phase samples. Understood shapes:
   canonical `{"phases": …}`, `palette_bench` baselines (per `palette_size`),
   `region_write_bench` (`ns_per_chunk` + `sha256`), `compression_bench`
@@ -87,9 +89,16 @@ Exit 0 = PROVEN, 1 = NO-WIN/INCONCLUSIVE, 2 = error.
 PROVEN only if **(a)** the instruction count drops (callgrind/cachegrind), or
 **(b)** the branch wins **every** adjacent interleaved pair beyond the
 within-run spread (sum of the two runs' MADs for that phase) — for every
-compared phase. A single aggregate JSON per side cannot prove a wall win.
-Hash mismatch or identical binaries are exit 2, naming the hashes. Each output
-dir gets `verdict.json`, and wall mode also writes `sequence.json` so
+compared phase. Every scheduled pair counts: a missing run, a run with
+`rc != 0`, or a phase absent from either run makes that pair not won, never
+skipped. Separate base/branch inputs are compared as aggregates only —
+concatenating them must not fabricate an interleaving. A single aggregate
+JSON per side cannot prove a wall win. Hash mismatch (across sides **or**
+inconsistent digests within one side's runs) and missing/identical binary
+sha256 in either mode are exit 2, naming the hashes; both binary hashes are
+required before any verdict. Each output dir gets `verdict.json`, and wall
+mode also writes `sequence.json` (recorded as wall evidence, so instruction
+counts inside it cannot prove the wall run on replay) so
 `--compare-only <out-dir>` re-derives the verdict locally.
 
 ## Phase 0 profile (one run, testbox)
@@ -111,9 +120,11 @@ palette_bench        --json --repeats 7            # ×2
 region_write_bench   ~/chunkbench-results/profile1/scratch   # ×2 (512 chunks)
 tag_lookup_bench     --json --repeats 7            # ×2
 nbt_write_bench                                   # ×2
-compression_bench --make-capture {current,1.20.3} <cap>
-compression_bench --session {current,1.20.3} --digest --json --repeats 7 <cap>
-compression_bench --json --repeats 7 <current.cap>
+compression_bench --make-capture current ~/chunkbench/captures/current.cap
+compression_bench --make-capture 1.20.3 ~/chunkbench/captures/legacy.cap
+compression_bench --session current --digest --json --repeats 7 ~/chunkbench/captures/current.cap
+compression_bench --session 1.20.3 --digest --json --repeats 7 ~/chunkbench/captures/legacy.cap
+compression_bench --json --repeats 7 ~/chunkbench/captures/current.cap
 ```
 
 ### Results (median of the two runs' medians unless noted)
@@ -144,7 +155,7 @@ Skipped / not measured, honestly:
 
 - **Region read**: no existing read bench was run (only `region_write_bench`
   exists among the cheap examples); a read-side bench is Phase 1 work.
-- **`chunk_load_bench`** (`horizon-client` example): skipped — cold-building
+- **`chunk_load_bench`** (`horizon-client-lib` example): skipped — cold-building
   `horizon-client` on the testbox was judged too big for this time-boxed
   profile; it remains the end-to-end per-section loader number to build once
   (its `--json` shape is already understood by the helper).
@@ -160,10 +171,14 @@ Skipped / not measured, honestly:
    `crates/horizon-world/src/chunk.rs:828` and `:867` (block-state container at
    `:634` `set`), bench in `crates/horizon-world/examples/support/palette_workload.rs:134`.
 2. **Compression session replay (legacy especially)** — 91 ns/packet legacy vs
-   20 ns/packet current; plain zlib is ≈29 ns/packet at levels 2/6, so replay
-   overhead above raw zlib is the gap. Candidates:
-   `crates/horizon-protocol/src/frame.rs:115` (compress path) and `:264`
-   (level-2 encoder), session replay in
+   20 ns/packet current session replay. These numbers are **not** directly
+   comparable to the plain mode (≈29 ns/packet at levels 2/6): plain mode
+   times a thresholded compression loop, session replay uses
+   version-specific captures normalised by clientbound inputs, so the gap
+   does not isolate replay overhead — a matched workload is needed before
+   assigning cost to compression vs replay. Candidates:
+   `deflate_into` in `crates/horizon-protocol/src/frame.rs:116` (production
+   level-2 encoder), session replay in
    `crates/horizon-protocol/examples/compression_bench.rs:110`.
 3. **NBT write mix** — 347 ns/op with 8 allocs/op for 648 B/op; matters where
    `to_nbt` above already dominates, so likely secondary. Candidates:
@@ -190,10 +205,15 @@ profile; its parser is covered by the synthetic self-test only.
 ## Verification of the helper itself
 
 - `--self-test` (synthetic JSONs in a scratch dir inside `--out`, no cargo):
-  11/11 pass — instruction-drop PROVEN, interleaved-pairs PROVEN, one-lost-pair
+  24/24 pass — instruction-drop PROVEN, interleaved-pairs PROVEN, one-lost-pair
   NO-WIN, hash mismatch exit 2 naming the hash, identical-binary exit 2,
-  palette/region shape normalisation, callgrind/cachegrind parsers,
-  single-aggregate INCONCLUSIVE, compare-only sequence PROVEN.
+  palette/region shape normalisation, callgrind/cachegrind (I-refs-only)
+  parsers, single-aggregate INCONCLUSIVE, compare-only sequence PROVEN,
+  invalid-phases exit 2, within-side digest change exit 2, lost/`rc!=0` pair
+  NO-WIN at 1/2, separate dirs not interleaved, quoted bench arrays with
+  per-token placeholder expansion, valgrind-failure and missing-hash errors,
+  `{out}` JSON preserved through wrapping, stale `--out` refused, confirmed
+  box stop only, wall-evidence replay.
 - Wiring test on the profile box (`--box tbx_…`, run-id `wiring1`):
   `palette_bench` base==branch (same source, separate target dirs), 2 pairs.
   Verdict **NO-WIN** (exit 1 path): per-phase deltas within ±2.6 % except the

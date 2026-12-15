@@ -11,8 +11,14 @@ testbox (see docs/chunk-loading-bench.md and docs/benchmark.md). Local modes
     # (default 4 pairs) as a detached nohup job; poll with short calls,
     # copy results back immediately.
     python3 tools/chunk_loading_bench.py \
-        --example-cmd "cargo run --release -p horizon-world --example chunk_loading_bench -- --json --repeats 7" \
-        --pairs 4 --out benchmarks/chunk-loading/<ts>
+        --example-cmd "cargo run --release -p horizon-world --example palette_bench -- --json --repeats 7" \
+        --pairs 4 --out benchmarks/chunk-loading/20261215T040000Z
+
+    # chunk_load_bench writes its JSON to a file (--json {out}) and takes the
+    # prepared resources dir as its first argument:
+    python3 tools/chunk_loading_bench.py \
+        --example-cmd "cargo run --release -p horizon-client-lib --example chunk_load_bench -- {resources} --json {out}" \
+        --resources --pairs 2 --out benchmarks/chunk-loading/20261215T040000Z
 
     # Instruction-count comparison on a --small input (callgrind or cachegrind).
     python3 tools/chunk_loading_bench.py --example-cmd "..." --callgrind --small
@@ -20,7 +26,7 @@ testbox (see docs/chunk-loading-bench.md and docs/benchmark.md). Local modes
     # Local only: compare two JSON files, two directories of per-run JSONs,
     # or one sequence JSON {"runs":[...]} produced by a wall run.
     python3 tools/chunk_loading_bench.py --compare-only base.json branch.json
-    python3 tools/chunk_loading_bench.py --compare-only benchmarks/chunk-loading/<ts> --out benchmarks/chunk-loading/<ts>/verdict
+    python3 tools/chunk_loading_bench.py --compare-only benchmarks/chunk-loading/20261215T040000Z --out benchmarks/chunk-loading/20261215T040000Z/verdict
 
     # Local only: synthetic self-test (no cargo, no box, scratch inside --out).
     python3 tools/chunk_loading_bench.py --self-test
@@ -142,8 +148,14 @@ def _special_phases(doc):
 
 
 def normalise(doc):
-    """Return normalised dict for one bench output document."""
-    out = {"phases": {}, "hashes": {}, "instructions": None, "binary_sha256": None}
+    """Return normalised dict for one bench output document.
+
+    Raises ValueError on a malformed phases/hashes shape (e.g. a list where
+    an object belongs) so CLI callers can exit 2 instead of crashing.
+    """
+    out = {"phases": {}, "hashes": {}, "instructions": None, "binary_sha256": None,
+           "seq": doc.get("seq") if isinstance(doc, dict) else None,
+           "rc": doc.get("rc") if isinstance(doc, dict) else None}
     if isinstance(doc, list):  # sequence of wrappers handled by caller normally
         _collect({"runs": doc}, "", out["phases"], out["hashes"])
         return out
@@ -158,6 +170,10 @@ def normalise(doc):
             inner = doc
     src = inner if isinstance(inner, dict) else doc
     out["binary_sha256"] = doc.get("binary_sha256") or src.get("binary_sha256")
+    if src.get("phases") is not None and not isinstance(src.get("phases"), dict):
+        raise ValueError(f"phases must be an object, got {type(src.get('phases')).__name__}")
+    if src.get("hashes") is not None and not isinstance(src.get("hashes"), dict):
+        raise ValueError(f"hashes must be an object, got {type(src.get('hashes')).__name__}")
     # canonical phases
     for name, val in (src.get("phases") or {}).items():
         if isinstance(val, (int, float)):
@@ -252,15 +268,31 @@ def _aggregate(norms):
 
 
 def _all_hashes(norms):
+    """First observed value per key (never overwritten by later runs)."""
     h = {}
     for n in norms:
-        h.update(n["hashes"])
+        for k, v in n["hashes"].items():
+            h.setdefault(k, v)
     return h
 
 
-def compare(base_norm, branch_norm, base_seq=None, branch_seq=None, sequence=None):
+def _hash_conflicts(norms):
+    """Within-side digest inconsistencies: same key, differing values across runs."""
+    seen, conflicts = {}, []
+    for n in norms:
+        for k, v in n["hashes"].items():
+            if k in seen and str(seen[k]) != str(v):
+                conflicts.append({"key": k, "first": seen[k], "later": v})
+            else:
+                seen.setdefault(k, v)
+    return conflicts
+
+
+def compare(base_norm, branch_norm, base_seq=None, branch_seq=None, sequence=None,
+            hash_conflicts=None):
     """Return (exit_code, report). base_norm/branch_norm are normalised dicts
-    (aggregated already if runs passed). sequence = [(label, norm)] in run order."""
+    (aggregated already if runs passed). sequence = [(label, norm)] in run order.
+    hash_conflicts = within-side digest inconsistencies from _hash_conflicts."""
     report = {"phases": {}, "hash_mismatches": [], "errors": []}
     # identical-binary guard
     bsha = base_norm.get("binary_sha256")
@@ -280,6 +312,11 @@ def compare(base_norm, branch_norm, base_seq=None, branch_seq=None, sequence=Non
         report["errors"].append("hash mismatch: " + ", ".join(
             f"{m['key']} base={m['base']} branch={m['branch']}"
             for m in report["hash_mismatches"]))
+    if hash_conflicts:
+        report["hash_conflicts"] = hash_conflicts
+        for c in hash_conflicts:
+            report["errors"].append(
+                f"inconsistent digest within runs: {c['key']} first={c['first']} later={c['later']}")
     if report["errors"]:
         report["verdict"] = "ERROR"
         return 2, report
@@ -295,29 +332,44 @@ def compare(base_norm, branch_norm, base_seq=None, branch_seq=None, sequence=Non
             "base_runs": b.get("runs", 1), "branch_runs": n.get("runs", 1),
             "pair_wins": None, "pair_total": None, "proven": False,
         }
-    # interleaved pairs: adjacent runs (0,1),(2,3),... in sequence order
+    # Interleaved pairs: adjacent runs (0,1),(2,3),... matched by sequence
+    # number. Every scheduled pair counts in the denominator: a pair only
+    # wins when both runs succeeded (rc absent/0), carry opposite labels,
+    # and both report the phase. A missing/failed run therefore cannot be
+    # skipped into a 1/1 PROVEN.
     all_pairs_win = bool(sequence) and len(names) > 0
     pairs_seen = 0
     if sequence:
-        idx = [(i, lab, norm) for i, (lab, norm) in enumerate(sequence) if norm]
+        entries = []
+        for pos, (lab, norm) in enumerate(sequence):
+            if not norm:
+                continue
+            seq_no = norm.get("seq") if isinstance(norm.get("seq"), int) else pos
+            entries.append((seq_no, pos, lab, norm))
+        entries.sort(key=lambda e: (e[0], e[1]))
+        scheduled = (len(entries) + 1) // 2
+        pairs_seen = scheduled
         for name in names:
-            wins = total = 0
-            for j in range(0, len(idx) - 1, 2):
-                (_, lab1, n1), (_, lab2, n2) = idx[j], idx[j + 1]
-                if lab1 == lab2:
+            wins = 0
+            for p in range(scheduled):
+                pair = entries[2 * p:2 * p + 2]
+                if len(pair) < 2:
+                    break
+                (_, _, lab1, n1), (_, _, lab2, n2) = pair
+                if lab1 == lab2 or lab1 not in ("base", "branch") or lab2 not in ("base", "branch"):
+                    continue
+                if n1.get("rc") not in (None, 0) or n2.get("rc") not in (None, 0):
                     continue
                 p1, p2 = n1["phases"].get(name), n2["phases"].get(name)
                 if not p1 or not p2:
                     continue
                 base_ph, br_ph = (p1, p2) if lab1 == "base" else (p2, p1)
                 spread = base_ph.get("mad", 0.0) + br_ph.get("mad", 0.0)
-                total += 1
                 if br_ph["median"] < base_ph["median"] - spread:
                     wins += 1
             report["phases"][name]["pair_wins"] = wins
-            report["phases"][name]["pair_total"] = total
-            report["phases"][name]["proven"] = total > 0 and wins == total
-            pairs_seen = max(pairs_seen, total)
+            report["phases"][name]["pair_total"] = scheduled
+            report["phases"][name]["proven"] = scheduled > 0 and wins == scheduled
     for name in names:
         if report["phases"][name]["pair_total"]:
             if not report["phases"][name]["proven"]:
@@ -359,29 +411,36 @@ def compare_paths(base_path, branch_path):
                     instr = n["instructions"]
             bsha = agg_src[0].get("binary_sha256") if agg_src else None
             return {"phases": agg, "hashes": hashes, "instructions": instr,
-                    "binary_sha256": bsha}, seq
+                    "binary_sha256": bsha}, _hash_conflicts(agg_src)
         n = normalise(doc)
-        return n, [(fallback_label, n)]
-    # If either side is a sequence/dir with both labels, treat the pair as one
-    # sequence comparison (base_path may equal branch_path / be the out dir).
+        return n, []
+    # If either side is a single recorded sequence with both labels, treat
+    # the pair as one sequence comparison (base_path may equal branch_path /
+    # be the out dir). A wall-recorded sequence carries evidence="wall":
+    # instruction counts inside it do not prove a wall run on replay.
     for doc in (base_doc, branch_doc):
         br, bn, seq = split_runs(doc)
         if seq and br and bn:
+            wall = isinstance(doc, dict) and doc.get("evidence") == "wall"
+            def _instr(norms):
+                if wall:
+                    return None
+                return next((n["instructions"] for n in reversed(norms)
+                             if n.get("instructions") is not None), None)
             base_norm = {"phases": _aggregate(br), "hashes": _all_hashes(br),
-                         "instructions": next((n["instructions"] for n in reversed(br)
-                                               if n.get("instructions") is not None), None),
+                         "instructions": _instr(br),
                          "binary_sha256": br[0].get("binary_sha256") if br else None}
             branch_norm = {"phases": _aggregate(bn), "hashes": _all_hashes(bn),
-                           "instructions": next((n["instructions"] for n in reversed(bn)
-                                                 if n.get("instructions") is not None), None),
+                           "instructions": _instr(bn),
                            "binary_sha256": bn[0].get("binary_sha256") if bn else None}
-            return compare(base_norm, branch_norm, sequence=seq)
-    base_norm, base_seq = prepare(base_doc, "base")
-    branch_norm, branch_seq = prepare(branch_doc, "branch")
-    sequence = None
-    if base_seq and branch_seq and (len(base_seq) > 1 or len(branch_seq) > 1):
-        sequence = base_seq + branch_seq  # not interleaved; pairs will not prove
-    return compare(base_norm, branch_norm, sequence=sequence)
+            return compare(base_norm, branch_norm, sequence=seq,
+                           hash_conflicts=_hash_conflicts(br) + _hash_conflicts(bn))
+    # Separate base/branch inputs are aggregates only: concatenating them
+    # would fabricate an interleaving that was never recorded.
+    base_norm, base_conf = prepare(base_doc, "base")
+    branch_norm, branch_conf = prepare(branch_doc, "branch")
+    return compare(base_norm, branch_norm, sequence=None,
+                   hash_conflicts=base_conf + branch_conf)
 
 
 def print_report(report):
@@ -416,29 +475,27 @@ def parse_callgrind_summary(text):
 
 
 def parse_cachegrind_totals(text):
-    """Ir + cache refs from cachegrind stderr/annotate text."""
-    total = 0
-    found = False
-    for label in (r"I\s+refs", r"D\s+refs", r"I1\s+misses", r"D1\s+misses",
-                  r"LL\s+misses", r"I\s+1?\s*misses"):
-        m = re.search(label + r":?\s*([0-9][0-9,]*)", text)
-        if m:
-            total += int(m.group(1).replace(",", ""))
-            found = True
-    return total if found else None
+    """Instruction references only (`I refs`) from cachegrind text.
+
+    Data refs and misses are diagnostics, not instructions: a drop there
+    with unchanged I refs must not prove an instruction-count win.
+    """
+    m = re.search(r"I\s+refs:?\s*([0-9][0-9,]*)", text)
+    return int(m.group(1).replace(",", "")) if m else None
 
 
 # --------------------------------------------------------------------------
 # Testbox orchestration
 # --------------------------------------------------------------------------
 
-def run_local(cmd, **kw):
+def run_local(cmd, timeout=None, **kw):
     print("+", " ".join(cmd), flush=True)
-    return subprocess.run(cmd, text=True, capture_output=True, **kw)
+    return subprocess.run(cmd, text=True, capture_output=True, timeout=timeout, **kw)
 
 
-def box_run(box_id, remote_cmd):
-    return run_local(["blacksmith", "testbox", "run", "--id", box_id, remote_cmd])
+def box_run(box_id, remote_cmd, timeout=None):
+    return run_local(["blacksmith", "testbox", "run", "--id", box_id, remote_cmd],
+                     timeout=timeout)
 
 
 def warm_box(testbox_yml):
@@ -455,7 +512,8 @@ def warm_box(testbox_yml):
 
 
 def stop_box(box_id):
-    run_local(["blacksmith", "testbox", "stop", "--id", box_id])
+    """True only when the stop command actually succeeded."""
+    return run_local(["blacksmith", "testbox", "stop", "--id", box_id]).returncode == 0
 
 
 def parse_example_cmd(cmd):
@@ -528,18 +586,20 @@ run_one () {{
   mkdir -p $R/scratch-$label-$seq
   scratch=$R/scratch-$label-$seq
   resources=$HOME/.local/horizon-client/{lab.VERSION}
-  bargs=""
-"""
-        # bench args template expansion done in bash per-token via sed on a quoted string
-        script += f'  tmpl={shlex.quote(" ".join(bench_args))}\n'
-        script += """  bargs=$(printf %s "$tmpl" | sed "s|{scratch}|$scratch|g; s|{resources}|$resources|g; s|{out}|$R/runs/$seq-$label.json|g")
+  bargs=()
+  for tok in {bench_q}; do
+    tok=${{tok//\\{{scratch\\}}/$scratch}}
+    tok=${{tok//\\{{resources\\}}/$resources}}
+    tok=${{tok//\\{{out\\}}/$R/runs/$seq-$label.json}}
+    bargs+=("$tok")
+  done
   start_ns=$(date +%s%N)
-  timeout 900 $R/bin/$label $bargs > $R/runs/$seq-$label.stdout 2> $R/logs/$seq-$label.err
+  timeout 900 $R/bin/$label "${{bargs[@]}}" > $R/runs/$seq-$label.stdout 2> $R/logs/$seq-$label.err
   rc=$?
   end_ns=$(date +%s%N)
-  printf '{"label":"%s","seq":%s,"rc":%s,"wall_ns":%s,"stdout_file":"%s.stdout"}\\n' "$label" "$seq" "$rc" "$((end_ns-start_ns))" "$seq-$label" > $R/runs/$seq-$label.meta.json
+  printf '{{"label":"%s","seq":%s,"rc":%s,"wall_ns":%s,"stdout_file":"%s.stdout"}}\\n' "$label" "$seq" "$rc" "$((end_ns-start_ns))" "$seq-$label" > $R/runs/$seq-$label.meta.json
   seq=$((seq+1))
-}
+}}
 for i in $(seq 1 $PAIRS); do
   if [ $((i % 2)) -eq 1 ]; then run_one base; run_one branch; else run_one branch; run_one base; fi
 done
@@ -560,7 +620,16 @@ if command -v valgrind >/dev/null 2>&1; then
             else:
                 vg = f"valgrind --tool=cachegrind --cachegrind-out-file=$R/cachegrind.out.{label}"
             script += f"""  mkdir -p $R/scratch-{label}-vg
-  timeout 900 {vg} $R/bin/{label} {bench_q} > $R/valgrind-{label}.stdout 2> $R/logs/valgrind-{label}.log || echo VG_{label.upper()}_FAIL >>$R/logs/valgrind.log
+  scratch=$R/scratch-{label}-vg
+  resources=$HOME/.local/horizon-client/{lab.VERSION}
+  vargs=()
+  for tok in {bench_q}; do
+    tok=${{tok//\\{{scratch\\}}/$scratch}}
+    tok=${{tok//\\{{resources\\}}/$resources}}
+    tok=${{tok//\\{{out\\}}/$R/runs/vg-{label}.json}}
+    vargs+=("$tok")
+  done
+  timeout 900 {vg} $R/bin/{label} "${{vargs[@]}}" > $R/valgrind-{label}.stdout 2> $R/logs/valgrind-{label}.log || echo VG_{label.upper()}_FAIL >>$R/logs/valgrind.log
 """
         script += "fi\n"
     script += 'echo "done $(date -Is)" > $R/DONE\n'
@@ -570,6 +639,34 @@ if command -v valgrind >/dev/null 2>&1; then
 def download_box_file(box_id, remote, local):
     res = run_local(["blacksmith", "testbox", "download", "--id", box_id, remote, str(local)])
     return res.returncode == 0
+
+
+def _wrap_run_output(stdout_path, meta_path, bench_json_path=None):
+    """Wrapper meta + bench output. A bench that wrote its JSON to the
+    {out} file (chunk_load_bench --json {out}) keeps that document as
+    stdout_json instead of being overwritten by human-readable stdout."""
+    m = json.loads(Path(meta_path).read_text())
+    bench = None
+    if bench_json_path is not None and Path(bench_json_path).exists():
+        try:
+            got = json.loads(Path(bench_json_path).read_text())
+            if isinstance(got, dict) and "label" not in got:
+                bench = got
+        except ValueError:
+            bench = None
+    if bench is not None:
+        m["stdout_json"] = bench
+        return m
+    raw = Path(stdout_path).read_text(errors="replace")
+    parsed = None
+    for line in reversed(raw.strip().splitlines()):
+        try:
+            parsed = json.loads(line)
+            break
+        except ValueError:
+            continue
+    m["stdout_json"] = parsed if parsed is not None else raw
+    return m
 
 
 def copy_back(box_id, run_id, out):
@@ -599,17 +696,9 @@ def copy_back(box_id, run_id, out):
         cand = out / "runs" / (f.name[: -len(".stdout")] + ".meta.json")
         if cand.exists():
             try:
-                m = json.loads(cand.read_text())
-                raw = f.read_text(errors="replace")
-                parsed = None
-                for line in reversed(raw.strip().splitlines()):
-                    try:
-                        parsed = json.loads(line)
-                        break
-                    except ValueError:
-                        continue
-                m["stdout_json"] = parsed if parsed is not None else raw
-                (out / "runs" / (f.name[: -len(".stdout")] + ".json")).write_text(json.dumps(m))
+                stem = f.name[: -len(".stdout")]
+                m = _wrap_run_output(f, cand, out / "runs" / (stem + ".json"))
+                (out / "runs" / (stem + ".json")).write_text(json.dumps(m))
             except (ValueError, OSError):
                 pass
     download_box_file(box_id, f"{remote_base}/logs/build.log", out / "build.log")
@@ -640,6 +729,11 @@ def mode_testbox(args):
         bench_args.append("{resources}")
     run_id = args.run_id or time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out = Path(args.out) if args.out else ROOT / "benchmarks" / "chunk-loading" / run_id
+    if out.exists() and any(out.iterdir()):
+        print(f"error: --out {out} already holds artifacts from an earlier run; "
+              "choose a fresh directory so stale files cannot decide a verdict",
+              file=sys.stderr)
+        return 2
     out.mkdir(parents=True, exist_ok=True)
     warmed = False
     box_id = args.box
@@ -651,7 +745,7 @@ def mode_testbox(args):
         (out / "box_id.txt").write_text(box_id + "\n")
         if args.resources:
             print("--resources: rsync prepared game files to the box (outside synced checkout)")
-            resrc = box_run(box_id, "mkdir -p ~/.local/horizon-client && echo RES_OK")
+            resrc = box_run(box_id, f"mkdir -p ~/.local/horizon-client/{lab.VERSION} && echo RES_OK")
             # SSH rsync needs connection.json; if unavailable, report honestly.
             conn = Path.home() / ".blacksmith" / "testboxes" / box_id / "connection.json"
             if conn.exists():
@@ -662,8 +756,9 @@ def mode_testbox(args):
                        "-o", "StrictHostKeyChecking=accept-new", "-o", "BatchMode=yes"]
                 host = f"runner@{c['ip']}"
                 src = args.resources_path
-                run_local(ssh + [host, "mkdir -p ~/.local/horizon-client"])
-                r = run_local(["rsync", "-aL", "-e", " ".join(ssh), f"{src}/", f"{host}:.local/horizon-client/"])
+                run_local(ssh + [host, f"mkdir -p ~/.local/horizon-client/{lab.VERSION}"])
+                r = run_local(["rsync", "-aL", "-e", " ".join(ssh), f"{src}/",
+                               f"{host}:.local/horizon-client/{lab.VERSION}/"])
                 if r.returncode != 0:
                     print(f"warning: resources rsync failed rc={r.returncode}", file=sys.stderr)
             else:
@@ -676,7 +771,7 @@ def mode_testbox(args):
         (out / "remote_run.sh").write_text(script)
         b64 = base64.b64encode(script.encode()).decode()
         start_cmd = (
-            f"mkdir -p ~/chunkbench-results/{run_id} && "
+            f"rm -rf ~/chunkbench-results/{run_id} && mkdir -p ~/chunkbench-results/{run_id} && "
             f"printf %s {shlex.quote(b64)} | base64 -d > ~/chunkbench-results/{run_id}/run_all.sh && "
             f"nohup bash ~/chunkbench-results/{run_id}/run_all.sh > ~/chunkbench-results/{run_id}/run.log 2>&1 & echo STARTED_DETACHED")
         res = box_run(box_id, start_cmd)
@@ -684,11 +779,17 @@ def mode_testbox(args):
         if "STARTED_DETACHED" not in (res.stdout or ""):
             print(f"error: detached start not confirmed rc={res.returncode}\n{res.stderr}", file=sys.stderr)
             return 2
-        deadline = time.time() + args.timeout_minutes * 60
-        while time.time() < deadline:
-            res = box_run(box_id, f"test -f ~/chunkbench-results/{run_id}/DONE && echo DONE_YES || echo NOT_YET; tail -5 ~/chunkbench-results/{run_id}/logs/build.log 2>/dev/null; tail -3 ~/chunkbench-results/{run_id}/run.log 2>/dev/null")
+        deadline = time.monotonic() + args.timeout_minutes * 60
+        timed_out = False
+        while time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
+            try:
+                res = box_run(box_id, f"test -f ~/chunkbench-results/{run_id}/DONE && echo DONE_YES || echo NOT_YET; tail -5 ~/chunkbench-results/{run_id}/logs/build.log 2>/dev/null; tail -3 ~/chunkbench-results/{run_id}/run.log 2>/dev/null",
+                              timeout=max(1, int(remaining)))
+            except subprocess.TimeoutExpired:
+                continue  # poll call alone ate the budget; loop re-checks deadline
             out_txt = res.stdout or ""
-            if "DONE_YES" in out_txt:
+            if "DONE_YES" in out_txt and time.monotonic() <= deadline:
                 break
             if res.returncode != 0 and "NOT_YET" not in out_txt and "DONE_YES" not in out_txt:
                 print("box-gone / poll failed. Copied-so-far results (if any) are in "
@@ -697,11 +798,19 @@ def mode_testbox(args):
                       f"or compare what was copied: python3 tools/chunk_loading_bench.py --compare-only {out}")
                 copy_back(box_id, run_id, out)
                 return 2
-            time.sleep(args.poll_seconds)
+            time.sleep(min(args.poll_seconds, max(0.0, deadline - time.monotonic())))
         else:
-            print(f"error: timed out after {args.timeout_minutes} min; detached job continues on box {box_id} "
-                  f"at ~/chunkbench-results/{run_id}/ (see {out}/remote_run.sh). Poll with: "
-                  f"blacksmith testbox run --id {box_id} \"ls ~/chunkbench-results/{run_id}\"")
+            timed_out = True
+        if timed_out:
+            if warmed and not args.keep_box:
+                print(f"error: timed out after {args.timeout_minutes} min; the detached job "
+                      f"stops with its box ({box_id}), which this invocation stops below. "
+                      "Re-run with a larger --timeout-minutes or --keep-box to resume it "
+                      f"from ~/chunkbench-results/{run_id}/ (see {out}/remote_run.sh).")
+            else:
+                print(f"error: timed out after {args.timeout_minutes} min; detached job continues on box {box_id} "
+                      f"at ~/chunkbench-results/{run_id}/ (see {out}/remote_run.sh). Poll with: "
+                      f"blacksmith testbox run --id {box_id} \"ls ~/chunkbench-results/{run_id}\"")
             return 2
         copy_back(box_id, run_id, out)
         print(f"copied results to {out}")
@@ -716,8 +825,10 @@ def mode_testbox(args):
         return 2
     finally:
         if warmed and box_id and not args.keep_box:
-            stop_box(box_id)
-            print(f"box {box_id} stopped")
+            if stop_box(box_id):
+                print(f"box {box_id} stopped")
+            else:
+                print(f"warning: stopping box {box_id} failed; stop it manually", file=sys.stderr)
 
 
 def _load_run_wrappers(out):
@@ -733,32 +844,47 @@ def _load_run_wrappers(out):
     return runs
 
 
+def _binary_hashes(out):
+    """{base|branch: sha256} from bin-sha256.txt (sha256sum order branch, base)."""
+    sha_file = Path(out) / "bin-sha256.txt"
+    by_name = {}
+    if sha_file.exists():
+        for ln in sha_file.read_text().splitlines():
+            parts = ln.split()
+            if len(parts) >= 2:
+                by_name[Path(parts[1]).name] = parts[0]
+    return by_name
+
+
+def _binary_hash_error(out):
+    """None when both digests are present and different, else the error text.
+    Both wall and instruction verdicts require this before any measurement."""
+    by_name = _binary_hashes(out)
+    if "base" not in by_name or "branch" not in by_name:
+        return f"missing binary sha256 for base/branch (got {sorted(by_name)})"
+    if by_name["base"] == by_name["branch"]:
+        return f"identical binaries sha256={by_name['base']} on both sides"
+    return None
+
+
 def finish_wall(args, out):
     runs = _load_run_wrappers(out)
     if not runs:
         print(f"error: no run JSONs copied to {out}/runs (see build.log / poll output)")
         return 2
-    # identical binary guard from bin-sha256.txt
-    sha_file = Path(out) / "bin-sha256.txt"
-    if sha_file.exists():
-        shas = [ln.split()[0] for ln in sha_file.read_text().splitlines() if ln.strip()]
-        if len(shas) >= 2 and shas[0] == shas[1]:
-            print(f"error: identical binaries sha256={shas[0]} (bin-sha256.txt)")
-            return 2
+    hash_err = _binary_hash_error(out)
+    if hash_err:
+        print(f"error: {hash_err} (bin-sha256.txt)")
+        return 2
+    by_name = _binary_hashes(out)
     seq = [(r.get("label"), normalise(r)) for r in runs]
     for (lab, n), r in zip(seq, runs):
         n["binary_sha256"] = r.get("binary_sha256")
-    # attach per-label sha from bin-sha256.txt (branch first in file: sha256sum order branch, base)
-    if sha_file.exists():
-        lines = [ln for ln in sha_file.read_text().splitlines() if ln.strip()]
-        by_name = {}
-        for ln in lines:
-            parts = ln.split()
-            if len(parts) >= 2:
-                by_name[Path(parts[1]).name] = parts[0]
-        for lab, n in seq:
-            if lab in by_name:
-                n["binary_sha256"] = by_name[lab]
+    # attach per-label sha from bin-sha256.txt (both present and different,
+    # enforced just above)
+    for lab, n in seq:
+        if lab in by_name:
+            n["binary_sha256"] = by_name[lab]
     base_norms = [n for lab, n in seq if lab == "base"]
     branch_norms = [n for lab, n in seq if lab == "branch"]
     if not base_norms or not branch_norms:
@@ -770,20 +896,41 @@ def finish_wall(args, out):
                  "instructions": None, "binary_sha256": bsha}
     branch_norm = {"phases": _aggregate(branch_norms), "hashes": _all_hashes(branch_norms),
                    "instructions": None, "binary_sha256": nsha}
-    rc, report = compare(base_norm, branch_norm, sequence=seq)
+    rc, report = compare(base_norm, branch_norm, sequence=seq,
+                         hash_conflicts=_hash_conflicts(base_norms) + _hash_conflicts(branch_norms))
     print_report(report)
     (Path(out) / "verdict.json").write_text(json.dumps(report, indent=2))
-    # sequence.json lets --compare-only <out-dir> re-derive the same verdict.
+    # sequence.json lets --compare-only <out-dir> re-derive the same verdict;
+    # evidence="wall" stops instruction counts inside a wall run proving it.
     for (lab, n), r in zip(seq, runs):
         if n.get("binary_sha256"):
             r["binary_sha256"] = n["binary_sha256"]
-    (Path(out) / "sequence.json").write_text(json.dumps({"runs": runs}, indent=2))
+    (Path(out) / "sequence.json").write_text(json.dumps({"runs": runs, "evidence": "wall"}, indent=2))
     return rc
 
 
 def finish_instruction_mode(args, out, tool):
     out = Path(out)
     report = {"tool": tool, "errors": []}
+    # A valgrind run that exited nonzero may still print a (partial) total;
+    # never score it.
+    vg_log = out / "logs" / "valgrind.log"
+    failed = [l for l in ("base", "branch")
+              if vg_log.exists() and f"VG_{l.upper()}_FAIL" in vg_log.read_text(errors="replace")]
+    if failed:
+        print(f"error: valgrind exited nonzero for: {', '.join(failed)}")
+        report["verdict"] = "ERROR"
+        report["errors"].append(f"valgrind failed: {failed}")
+        (out / "verdict.json").write_text(json.dumps(report, indent=2))
+        return 2
+    hash_err = _binary_hash_error(out)
+    if hash_err:
+        print(f"error: {hash_err} (bin-sha256.txt)")
+        report["verdict"] = "ERROR"
+        report["errors"].append(hash_err)
+        (out / "verdict.json").write_text(json.dumps(report, indent=2))
+        return 2
+    report["binary_sha256"] = _binary_hashes(out)
     totals = {}
     for label in ("base", "branch"):
         raw_file = out / f"{tool}.out.{label}"
@@ -810,7 +957,6 @@ def finish_instruction_mode(args, out, tool):
         report["verdict"] = "ERROR"
         (out / "verdict.json").write_text(json.dumps(report, indent=2))
         return 2
-    # hash check via wall-style run JSONs if present, else skip (no hashes in vg mode)
     drop = totals["branch"] < totals["base"]
     report["instructions"] = {"base": totals["base"], "branch": totals["branch"], "drop": drop}
     report["delta_pct"] = 100.0 * (totals["branch"] - totals["base"]) / totals["base"]
@@ -894,7 +1040,7 @@ def self_test(out_dir):
     cg = "events: Ir\nsummary: 1,234,567\n"
     check("callgrind parser", parse_callgrind_summary(cg) == 1234567)
     cache = "== I   refs:      1,000\n== D   refs:        400\n== I1  misses:       10\n"
-    check("cachegrind parser (>= I+D refs)", (parse_cachegrind_totals(cache) or 0) >= 1400,
+    check("cachegrind parser (I refs only)", parse_cachegrind_totals(cache) == 1000,
           f"got {parse_cachegrind_totals(cache)}")
 
     # 9. single aggregate no pairs -> NO-WIN (cannot prove wall win)
@@ -914,6 +1060,145 @@ def self_test(out_dir):
     p.write_text(json.dumps(docs))
     rc2, rep2 = compare_paths(p, p)
     check("compare-only sequence PROVEN", rc2 == 0, f"rc={rc2} verdict={rep2['verdict']}")
+
+    # 11. invalid phase data -> schema error (ValueError), never a traceback
+    bad = scratch / "bad.json"
+    bad.write_text(json.dumps({"phases": [1]}))
+    try:
+        compare_paths(bad, bad)
+        bad_ok = False
+    except ValueError:
+        bad_ok = True
+    check("invalid phases ERROR", bad_ok)
+
+    # 12. digest changes within one side (base A/A, branch B then A) -> exit 2
+    def hrun(lab, val, digest):
+        return (lab, norm({"decode": {"median": val, "samples": [val], "mad": 1.0}},
+                          {"sha256": digest}, None,
+                          "base-sha" if lab == "base" else "branch-sha"))
+    seq_d = [hrun("base", 100, "aa"), hrun("branch", 90, "bb"),
+             hrun("branch", 91, "aa"), hrun("base", 101, "aa")]
+    agg_db = {"phases": _aggregate([n for l, n in seq_d if l == "base"]),
+              "hashes": _all_hashes([n for l, n in seq_d if l == "base"]),
+              "instructions": None, "binary_sha256": "base-sha"}
+    agg_dn = {"phases": _aggregate([n for l, n in seq_d if l == "branch"]),
+              "hashes": _all_hashes([n for l, n in seq_d if l == "branch"]),
+              "instructions": None, "binary_sha256": "branch-sha"}
+    rc, rep = compare(agg_db, agg_dn, sequence=seq_d,
+                      hash_conflicts=_hash_conflicts([n for l, n in seq_d if l == "branch"]))
+    check("within-side digest change ERROR", rc == 2 and "inconsistent digest" in str(rep["errors"]),
+          f"rc={rc} {rep['errors']}")
+
+    # 13. missing/failed run in pair 2 -> NO-WIN at 1/2, never PROVEN at 1/1
+    missing = norm({}, {"sha256": "aa"}, None, "branch-sha")
+    missing["rc"] = 124
+    seq_m = [run("base", 100), run("branch", 90), run("base", 100), ("branch", missing)]
+    rc, rep = compare(agg_b, agg_n, sequence=seq_m)
+    check("lost-pair NO-WIN", rc == 1 and rep["phases"]["decode"]["pair_wins"] == 1
+          and rep["phases"]["decode"]["pair_total"] == 2,
+          f"rc={rc} pairs={rep['phases']['decode']['pair_wins']}/{rep['phases']['decode']['pair_total']}")
+    failed_run = norm({"decode": {"median": 80, "samples": [80], "mad": 1.0}},
+                      {"sha256": "aa"}, None, "branch-sha")
+    failed_run["rc"] = 124
+    seq_f = [run("base", 100), run("branch", 90), run("base", 100), ("branch", failed_run)]
+    rc, rep = compare(agg_b, agg_n, sequence=seq_f)
+    check("rc!=0 run cannot win", rc == 1, f"rc={rc}")
+
+    # 14. separate base/branch inputs are aggregates, never an interleaving
+    def seq_doc(pairs):
+        return {"runs": [{"label": lab, "seq": i, "stdout_json": {"phases": {"decode": v},
+                "hashes": {"sha256": "aa"}},
+                "binary_sha256": "base-sha" if lab == "base" else "branch-sha"}
+                for i, (lab, v) in enumerate(pairs)]}
+    bp, np_ = scratch / "only_base.json", scratch / "only_branch.json"
+    bp.write_text(json.dumps(seq_doc([("base", 100), ("base", 101), ("base", 99)])))
+    np_.write_text(json.dumps(seq_doc([("branch", 90)])))
+    rc, rep = compare_paths(bp, np_)
+    check("separate dirs not interleaved", rc == 1, f"rc={rc} verdict={rep['verdict']}")
+
+    # 15. remote script expands placeholders per-token into a quoted array
+    cfg_wall = {"pkg": "horizon-world", "example": "palette_bench", "build_extra": [],
+                "bench_args": ["--json", "{resources}", "with space"], "pairs": 2,
+                "mode": "wall", "tool": "wall", "run_id": "selftest1"}
+    sw = remote_worker_script(cfg_wall)
+    cfg_vg = dict(cfg_wall, mode="callgrind", tool="callgrind")
+    sv = remote_worker_script(cfg_vg)
+    check("quoted bench arrays", '"${bargs[@]}"' in sw and '"${vargs[@]}"' in sv
+          and "$R/bin/$label $bargs" not in sw and f"horizon-client/{lab.VERSION}" in sw)
+
+    # 16. valgrind nonzero exit -> ERROR even when a total was printed
+    vg = scratch / "vgfail"
+    (vg / "logs").mkdir(parents=True)
+    (vg / "logs" / "valgrind.log").write_text("VG_BRANCH_FAIL\n")
+    (vg / "bin-sha256.txt").write_text("bbbb  /x/bin/branch\naaaa  /x/bin/base\n")
+    (vg / "callgrind.out.base").write_text("summary: 1000\n")
+    (vg / "callgrind.out.branch").write_text("summary: 10\n")
+    check("valgrind FAIL ERROR", finish_instruction_mode(None, vg, "callgrind") == 2)
+
+    # 17. {out} bench JSON survives wrapping (not overwritten by stdout text)
+    meta_p, stdout_p, bench_p = scratch / "m.meta.json", scratch / "m.stdout", scratch / "m.json"
+    meta_p.write_text(json.dumps({"label": "base", "seq": 0, "rc": 0}))
+    stdout_p.write_text("human readable\n")
+    bench_p.write_text(json.dumps({"cpu_ms": 1.5, "checksum": "x"}))
+    wrapped = _wrap_run_output(stdout_p, meta_p, bench_p)
+    check("{out} JSON preserved", wrapped["stdout_json"] == {"cpu_ms": 1.5, "checksum": "x"},
+          f"{wrapped.get('stdout_json')}")
+
+    # 18. stale --out is refused before any box work
+    stale = scratch / "stale"
+    stale.mkdir()
+    (stale / "old.txt").write_text("previous run\n")
+    import argparse as _ap
+    stale_args = _ap.Namespace(example_cmd="cargo run -p horizon-world --example palette_bench -- --json",
+                               bench_args="", small=False, resources=False, run_id="zz1",
+                               out=str(stale), box=None, testbox_yml="testbox.yml",
+                               callgrind=False, cachegrind=False, pairs=2, keep_box=False,
+                               poll_seconds=1, timeout_minutes=1, resources_path=".")
+    check("stale --out refused", mode_testbox(stale_args) == 2)
+
+    # 19. stop_box reports only confirmed stops
+    _orig_run_local = run_local
+    try:
+        globals()["run_local"] = lambda cmd, timeout=None, **kw: type("R", (), {"returncode": 1})()
+        stop_failed = stop_box("tbx_x") is False
+        globals()["run_local"] = lambda cmd, timeout=None, **kw: type("R", (), {"returncode": 0})()
+        stop_ok = stop_box("tbx_x") is True
+    finally:
+        globals()["run_local"] = _orig_run_local
+    check("stop_box confirmed only", stop_failed and stop_ok)
+
+    # 20. both binary hashes required in instruction and wall modes
+    nohash = scratch / "nohash"
+    nohash.mkdir()
+    (nohash / "callgrind.out.base").write_text("summary: 1000\n")
+    (nohash / "callgrind.out.branch").write_text("summary: 10\n")
+    check("instruction mode requires hashes", finish_instruction_mode(None, nohash, "callgrind") == 2)
+    walldir = scratch / "wallnohash"
+    (walldir / "runs").mkdir(parents=True)
+    for i, lab2 in enumerate(("base", "branch")):
+        (walldir / "runs" / f"{i}-{lab2}.json").write_text(json.dumps(
+            {"label": lab2, "seq": i, "rc": 0,
+             "stdout_json": {"phases": {"decode": 100 if lab2 == "base" else 90},
+                             "hashes": {"sha256": "aa"}}}))
+    check("wall mode requires hashes", finish_wall(None, walldir) == 2)
+
+    # 21. wall-recorded sequence replays as wall evidence, not instructions
+    walldoc = {"evidence": "wall", "runs": [
+        {"label": lab, "seq": i,
+         "instructions": 1000 if lab == "base" else 800,
+         "stdout_json": {"phases": {"decode": v}, "hashes": {"sha256": "aa"}},
+         "binary_sha256": "base-sha" if lab == "base" else "branch-sha"}
+        for i, (lab, v) in enumerate([("base", 100), ("branch", 110), ("branch", 111), ("base", 101)])]}
+    wp = scratch / "wallseq.json"
+    wp.write_text(json.dumps(walldoc))
+    rcw, repw = compare_paths(wp, wp)
+    plain = dict(walldoc)
+    plain.pop("evidence")
+    pp = scratch / "plainseq.json"
+    pp.write_text(json.dumps(plain))
+    rcp, repp = compare_paths(pp, pp)
+    check("wall evidence replay", rcw == 1 and rcp == 0,
+          f"wall rc={rcw} plain rc={rcp}")
 
     failed = [r for r in results if not r[1]]
     print(f"self-test: {len(results) - len(failed)}/{len(results)} passed (scratch {scratch})")
@@ -958,7 +1243,7 @@ def main(argv=None):
             else:
                 print("error: --compare-only takes one sequence/dir or two files", file=sys.stderr)
                 return 2
-        except (OSError, ValueError, KeyError) as e:
+        except (OSError, ValueError, KeyError, AttributeError, TypeError) as e:
             print(f"error: compare-only failed: {e}", file=sys.stderr)
             return 2
         print_report(report)
