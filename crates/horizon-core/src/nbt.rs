@@ -601,8 +601,8 @@ impl<'a> Reader<'a, '_> {
                 self.charge(4 * len as u64)?;
                 let bytes = self.take(len * 4)?;
                 let mut values = Vec::with_capacity(len);
-                for chunk in bytes.chunks_exact(4) {
-                    values.push(i32::from_be_bytes(chunk.try_into().unwrap()));
+                for chunk in bytes.as_chunks::<4>().0 {
+                    values.push(i32::from_be_bytes(*chunk));
                 }
                 Tag::IntArray(values)
             }
@@ -611,8 +611,8 @@ impl<'a> Reader<'a, '_> {
                 self.charge(8 * len as u64)?;
                 let bytes = self.take(len * 8)?;
                 let mut values = Vec::with_capacity(len);
-                for chunk in bytes.chunks_exact(8) {
-                    values.push(i64::from_be_bytes(chunk.try_into().unwrap()));
+                for chunk in bytes.as_chunks::<8>().0 {
+                    values.push(i64::from_be_bytes(*chunk));
                 }
                 Tag::LongArray(values)
             }
