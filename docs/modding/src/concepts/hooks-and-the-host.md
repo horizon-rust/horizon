@@ -183,8 +183,13 @@ integrated client, whose server already updated the shared static data. Installi
 announces the bound defaults; it does not rebind those defaults.
 
 `LevelHost` has no random access: a draw from a read-only hook inside a level write would shift the level's random sequence away from vanilla's order. A hook that may draw is given a `LevelRandomHost`.
-`LevelRandomHost` provides vanilla's `Level.random` so
-mod draws come in vanilla's order. `LevelTicksHost` adds scheduling through
+`LevelRandomHost::with_random` draws from the level on the side running the hook.
+On the server it advances the same stream as `LevelRef::with_random`. On the client
+it advances the stream used by client effects and local sounds, even in single player.
+Client draws never advance the server's stream, so don't assume both sides draw the
+same value when predicting movement.
+
+`LevelTicksHost` adds scheduling through
 `schedule_block_tick` and `schedule_fluid_tick`, while
 `LevelWriteHost` adds random access, `set_block`, `set_block_property`, `play_sound` and
 `send_particles` and `level_event` (`levelEvent`, queued in order with the write's own events).

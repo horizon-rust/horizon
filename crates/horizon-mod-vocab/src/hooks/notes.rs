@@ -3073,8 +3073,7 @@ registration path.
   as a Java mod's would. The closure draws on the level's stream and the level keeps it after (`random(host)` is a copy
   of it, `set_random(host, random)` stores one back), also for a level parked while the server ticks another. It is `None` on a client of a server, for a stale handle and for a level that isn't open:
   the Nether and the End open when someone first goes there and close after 300 ticks with nobody in them. Inside a
-  restricted level hook, `with_random` on the `LevelRandomHost` draws from the hook's own side:
-  this same stream on the server, or the client level's independent stream on the client.
+  restricted level hook, `with_random` on the `LevelRandomHost` draws from the same stream.
 
 - Server lifecycle hooks run once per start, on both the single-player server thread and a dedicated server.
   `server_about_to_start(dedicated)` runs before worlds load (`ServerAboutToStartEvent`), immediately followed by
