@@ -4713,6 +4713,35 @@ impl Game<'_> {
         batch.scale_since(start, at[0], at[1], size / 16.0, size / 16.0);
         true
     }
+    /// `GuiGraphics.renderItem` under a `PoseStack` turned by `pose` (column-major, GUI pixels
+    /// about the icon's centre; +x right, +y down, +z toward the viewer), `size` GUI pixels
+    /// square with its top left at `at` before the pose. The model only: no count, bar or
+    /// cooldown. False for an unknown item, an empty stack or a pose with a non-finite entry.
+    pub(in crate::game) fn native_item_stack_posed(
+        &self,
+        batch: &mut HudBatch,
+        stack: &ItemStack,
+        at: [f32; 2],
+        size: f32,
+        pose: [f32; 16],
+    ) -> bool {
+        if &*stack.item == "minecraft:air" || stack.count == 0 {
+            return false;
+        }
+        if self.res.items().get(&stack.item).is_none() {
+            return false;
+        }
+        if !size.is_finite() || pose.iter().any(|v| !v.is_finite()) {
+            return false;
+        }
+        // The 16-wide box that shares the icon's centre, then the size as a scale about it.
+        let shift = (size - 16.0) * 0.5;
+        let scale = size / 16.0;
+        let posed = glam::Mat4::from_cols_array(&pose)
+            * glam::Mat4::from_scale(glam::Vec3::new(scale, scale, scale));
+        self.draw_item_model_posed(batch, stack, at[0] + shift, at[1] + shift, posed);
+        true
+    }
     /// Item `item`'s icon drawn with model `model` (`minecraft:paper` as
     /// `mymod:wheel_icon`, an `item_model` of a content mod's), as `native_item`
     /// draws one; false for an unknown item.

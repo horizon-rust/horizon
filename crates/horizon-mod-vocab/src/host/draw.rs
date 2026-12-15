@@ -98,6 +98,34 @@ pub trait DrawContext {
     fn item_stack(&mut self, stack: &ItemStack, at: [f32; 2], size: f32) -> bool {
         unimplemented!("DrawContext::item_stack")
     }
+    /// [`item_stack`](Self::item_stack) under a model-view matrix, as `GuiGraphics.renderItem`
+    /// under a `PoseStack` the mod rotated or scaled (`matrices.multiply(RotationAxis...)`): the
+    /// stack's model drawn in `size` GUI pixels about the centre of the box whose top left is
+    /// `at`, transformed by `pose`. `pose` is a 4x4 matrix in column-major order (16 floats, the
+    /// translation in entries 12..15), in GUI pixels about that centre, +x right, +y down, +z
+    /// toward the viewer (a rotation of `a` radians about y is
+    /// `[cos a, 0, -sin a, 0, 0, 1, 0, 0, sin a, 0, cos a, 0, 0, 0, 0, 1]`). 3D turns are real:
+    /// a flat sprite turns as a quad (edge on at a quarter turn), a block model as a model, lit
+    /// by its turned faces. The model only: no count, durability bar or cooldown, not clipped to
+    /// the slot. False when nothing was drawn: an unknown item, an empty stack, a non-finite
+    /// `size` or `pose`.
+    fn item_stack_posed(
+        &mut self,
+        stack: &ItemStack,
+        at: [f32; 2],
+        size: f32,
+        pose: [f32; 16],
+    ) -> bool {
+        unimplemented!("DrawContext::item_stack_posed")
+    }
+    /// A tooltip's image element (`ClientTooltipComponent.renderImage`: a bundle's contents grid,
+    /// an item part's picture) with its top left at `at`, in the `image.size` the element
+    /// measured, as `render_tooltip_pre` lists it in `elements`. For a mod that draws the whole
+    /// tooltip itself. A bundle also draws its selected item's name box above the grid, as
+    /// vanilla does. Always true: the element's own source decides what appears.
+    fn tooltip_image(&mut self, image: &TooltipImage, at: [f32; 2]) -> bool {
+        unimplemented!("DrawContext::tooltip_image")
+    }
     /// Paint GUI extraction calls through this window's atlas, including player faces.
     /// Refuses text deeper than 512 component nodes before applying any changes.
     fn gui_paint(&mut self, draws: &[GuiDraw]) -> Result<(), TextFormError> {

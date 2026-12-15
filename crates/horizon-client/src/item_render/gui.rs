@@ -277,6 +277,43 @@ pub fn draw_scissored(
     );
 }
 
+/// [`draw`] under `posed`, a GUI-space matrix applied about the icon's centre (`x + 8`, `y + 8`)
+/// before the model's own scale, as `GuiGraphics.renderItem` under a rotated or scaled
+/// `PoseStack`: 3D turns included (a flat sprite turns as a quad, a block model as a model).
+/// +x right, +y down, +z toward the viewer. Not clipped to the slot, not cached.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_posed(
+    state: &ItemRenderState,
+    renderer: &ItemRenderer,
+    sprites: &HashMap<String, Rect>,
+    host: &dyn SpecialHost,
+    batch: &mut HudBatch,
+    x: f32,
+    y: f32,
+    posed: Mat4,
+    time: f32,
+    glint_speed: f32,
+    glint_alpha: f32,
+) {
+    if state.is_empty() {
+        return;
+    }
+    draw_now_with(
+        state,
+        renderer,
+        sprites,
+        host,
+        batch,
+        x,
+        y,
+        time,
+        glint_speed,
+        glint_alpha,
+        None,
+        Some(posed),
+    );
+}
+
 /// Cached drawn GUI vertices, paired with the renderer's `baked_epoch` so resetting the
 /// baked-model cache can never cause stale pointer-keyed hits.
 #[derive(Default)]
@@ -418,7 +455,39 @@ fn draw_now(
     glint_alpha: f32,
     scissor: Option<[f32; 4]>,
 ) {
+    draw_now_with(
+        state,
+        renderer,
+        sprites,
+        host,
+        batch,
+        x,
+        y,
+        time,
+        glint_speed,
+        glint_alpha,
+        scissor,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_now_with(
+    state: &ItemRenderState,
+    renderer: &ItemRenderer,
+    sprites: &HashMap<String, Rect>,
+    host: &dyn SpecialHost,
+    batch: &mut HudBatch,
+    x: f32,
+    y: f32,
+    time: f32,
+    glint_speed: f32,
+    glint_alpha: f32,
+    scissor: Option<[f32; 4]>,
+    posed: Option<Mat4>,
+) {
     let pose = Mat4::from_translation(Vec3::new(x + 8.0, y + 8.0, 0.0))
+        * posed.unwrap_or(Mat4::IDENTITY)
         * Mat4::from_scale(Vec3::new(16.0, -16.0, 16.0));
     let mut quads: Vec<ItemQuad> = Vec::new();
     state.submit(renderer, sprites, host, pose, &mut quads);
@@ -428,7 +497,7 @@ fn draw_now(
     } else {
         items_flat_lights()
     };
-    let rect = if state.oversized_in_gui {
+    let rect = if state.oversized_in_gui || posed.is_some() {
         [
             f32::NEG_INFINITY,
             f32::NEG_INFINITY,
@@ -1124,6 +1193,97 @@ mod tests {
             argument: serde_json::Value::Null,
         };
         assert!(DrawnKey::of(&special, &sprites, 10.0, 20.0).is_none());
+    }
+
+    /// `draw_posed` with the identity draws what `draw` draws; a quarter turn about y turns the
+    /// flat icon edge on (no width left), an eighth turn narrows it by cos 45, a scale is not clipped.
+    #[test]
+    fn a_posed_item_turns_about_the_icon_centre() {
+        use crate::hud::HudVertex;
+        let renderer = test_item_renderer();
+        let mut sprites = HashMap::new();
+        sprites.insert(
+            "item/apple".to_owned(),
+            Rect {
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.5,
+                v1: 0.5,
+                w: 16,
+                h: 16,
+            },
+        );
+        let baked = test_baked_quad_model("minecraft:item/apple", 0, 0.0);
+        let state = test_state(vec![test_layer(baked, vec![], Mat4::IDENTITY, false)]);
+        let xs = |batch: &HudBatch| {
+            let lo = batch
+                .vertices
+                .iter()
+                .map(|v| v.pos[0])
+                .fold(f32::INFINITY, f32::min);
+            let hi = batch
+                .vertices
+                .iter()
+                .map(|v| v.pos[0])
+                .fold(f32::NEG_INFINITY, f32::max);
+            (lo, hi)
+        };
+        let draw_with = |posed: Mat4| {
+            let mut batch = HudBatch::scratch([320, 240]);
+            draw_posed(
+                &state,
+                &renderer,
+                &sprites,
+                &super::super::NoHost,
+                &mut batch,
+                16.0,
+                32.0,
+                posed,
+                0.0,
+                1.0,
+                0.75,
+            );
+            batch
+        };
+        let mut plain = HudBatch::scratch([320, 240]);
+        draw_now(
+            &state,
+            &renderer,
+            &sprites,
+            &super::super::NoHost,
+            &mut plain,
+            16.0,
+            32.0,
+            0.0,
+            1.0,
+            0.75,
+            None,
+        );
+        assert!(!plain.vertices.is_empty());
+        let same = draw_with(Mat4::IDENTITY);
+        assert_eq!(
+            bytemuck::cast_slice::<HudVertex, u8>(&same.vertices),
+            bytemuck::cast_slice::<HudVertex, u8>(&plain.vertices),
+        );
+        let (lo, hi) = xs(&plain);
+        assert!(hi - lo > 8.0, "the plain icon is wide: {lo}..{hi}");
+        let edge = draw_with(Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let (elo, ehi) = xs(&edge);
+        assert!(ehi - elo < 0.01, "edge on: {elo}..{ehi}");
+        let eighth = draw_with(Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4));
+        let (qlo, qhi) = xs(&eighth);
+        let ratio = (qhi - qlo) / (hi - lo);
+        assert!(
+            (ratio - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.02,
+            "narrowed by cos 45: {ratio}"
+        );
+        assert!(((qlo + qhi) - (lo + hi)).abs() < 0.01, "still centred");
+        let big = draw_with(Mat4::from_scale(Vec3::splat(2.0)));
+        let (blo, bhi) = xs(&big);
+        assert!(
+            (bhi - blo) > 1.9 * (hi - lo),
+            "twice as wide, not clipped to the slot"
+        );
     }
 
     #[test]

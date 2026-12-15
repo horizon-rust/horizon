@@ -566,7 +566,9 @@ impl Game<'_> {
         self.station_changed();
         self.beacon_opened();
         // The block's interaction statistic.
-        if award_stat && let Some(stat) = station_open_stat(name) { self.award_custom_stat(stat, 1); }
+        if award_stat && let Some(stat) = station_open_stat(name) {
+            self.award_custom_stat(stat, 1);
+        }
         true
     }
     /// `AbstractContainerMenu.clearContainer`: inputs go back to the player.
@@ -1456,7 +1458,10 @@ impl Game<'_> {
         };
         // A pad reaches the name box like a slot: A clicks its middle (`anvil_name_click`), which
         // brings the on-screen keyboard up.
-        crate::widgets::target_as([ox + 62.0, oy + 24.0, 103.0, 12.0], crate::widgets::Kind::Field);
+        crate::widgets::target_as(
+            [ox + 62.0, oy + 24.0, 103.0, 12.0],
+            crate::widgets::Kind::Field,
+        );
         let edit = &mut s.rename;
         edit.x = ox + 62.0;
         edit.y = oy + 24.0;
@@ -2429,7 +2434,7 @@ impl Game<'_> {
     /// `ClientBundleTooltip.extractImage`: the slots, the count past them and
     /// the progress bar.
     fn draw_bundle_tooltip(
-        &mut self,
+        &self,
         batch: &mut HudBatch,
         layout: &horizon_client::bundle::TooltipLayout,
     ) {

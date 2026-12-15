@@ -109,6 +109,26 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_item_stack(&mut *self.surface, &stack, at, size)
     }
+    fn item_stack_posed(
+        &mut self,
+        stack: &ItemStack,
+        at: [f32; 2],
+        size: f32,
+        pose: [f32; 16],
+    ) -> bool {
+        let Ok(stack) = crate::game::api_values::stack_value(stack) else {
+            return false;
+        };
+        let at = self.translated_at(at);
+        self.game
+            .native_item_stack_posed(&mut *self.surface, &stack, at, size, pose)
+    }
+    fn tooltip_image(&mut self, image: &TooltipImage, at: [f32; 2]) -> bool {
+        let at = self.translated_at(at);
+        self.game
+            .draw_tooltip_image(&mut *self.surface, image, at, image.size);
+        true
+    }
     fn gui_paint(&mut self, draws: &[GuiDraw]) -> Result<(), mod_api::text::TextFormError> {
         self.gui_paint_checked(draws).map_err(|err| match err {
             GuiPaintError::Text(text) => text,

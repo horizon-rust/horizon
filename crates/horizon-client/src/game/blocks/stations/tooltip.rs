@@ -163,8 +163,8 @@ impl Game<'_> {
         );
     }
 
-    fn draw_tooltip_image(
-        &mut self,
+    pub(in crate::game) fn draw_tooltip_image(
+        &self,
         batch: &mut HudBatch,
         image: &TooltipImage,
         origin: [f32; 2],
@@ -193,7 +193,7 @@ impl Game<'_> {
         }
     }
     fn draw_tooltip_item_part(
-        &mut self,
+        &self,
         batch: &mut HudBatch,
         stack: &mod_api::ItemStack,
         origin: [f32; 2],

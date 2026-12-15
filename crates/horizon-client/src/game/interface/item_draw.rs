@@ -680,6 +680,44 @@ impl Game<'_> {
             self.glint_frame.alpha,
         );
     }
+    /// [`Self::draw_item_model`] under `posed` (a GUI-space matrix about the icon's centre, see
+    /// `item_render::gui::draw_posed`): the model only, no slot decorations.
+    pub(super) fn draw_item_model_posed(
+        &self,
+        batch: &mut HudBatch,
+        stack: &ItemStack,
+        x: f32,
+        y: f32,
+        posed: glam::Mat4,
+    ) {
+        if stack.count == 0 || &*stack.item == "minecraft:air" {
+            return;
+        }
+        let _crash = ItemCrashGuard::new(stack, self.has_foil(stack));
+        let renderer = &self.pack.item_renderer;
+        let owner = self.player_owner(Some(stack));
+        let state = self.resolve_item_uncached_into(
+            stack,
+            DisplayContext::Gui,
+            Some(&owner),
+            0,
+            CitHand::Main,
+            Vec::new(),
+        );
+        item_render::gui::draw_posed(
+            &state,
+            renderer,
+            &self.gui.atlas.sprites,
+            &self.item_host(),
+            batch,
+            x,
+            y,
+            posed,
+            self.glint_frame.millis / 1000.0,
+            self.glint_frame.speed,
+            self.glint_frame.alpha,
+        );
+    }
     /// The glint clock, options and sprite for this frame: read once per
     /// frame, not per item (`GameRenderer.extractOptions`).
     pub(super) fn capture_glint_frame(&self) -> item_render::GlintFrame {
@@ -1165,10 +1203,10 @@ fn item_crash_details(stack: &ItemStack, foil: bool) -> [(&'static str, String);
         // Vanilla's `DataComponentMap.toString`: `{}` when default.
         (
             "Item Components",
-            stack.extra.as_ref().map_or_else(
-                || "{}".to_string(),
-                |extra| format!("{extra:?}"),
-            ),
+            stack
+                .extra
+                .as_ref()
+                .map_or_else(|| "{}".to_string(), |extra| format!("{extra:?}")),
         ),
         ("Item Foil", foil.to_string()),
     ]
@@ -1658,13 +1696,12 @@ mod tests {
         // `mod_api` here is the vocab alias: its crash writes go nowhere
         // until the platform backend is installed, which entering a mod
         // call through the platform does (once, process-wide).
-        let _call = mod_platform::content::crash::enter_native_mod(
-            mod_platform::content::crash::ModCall {
+        let _call =
+            mod_platform::content::crash::enter_native_mod(mod_platform::content::crash::ModCall {
                 id: "example:item-draw",
                 hook: "test",
                 part: None,
-            },
-        );
+            });
         let stack = ItemStack::new("minecraft:diamond", 5);
         assert_eq!(
             item_crash_details(&stack, true),
