@@ -1796,7 +1796,7 @@ mod tests {
             id: id.into(),
             stem: String::new(),
             dimension_type:
-                r#"{"min_y":-128,"height":448,"attributes":{"minecraft:gameplay/fast_lava":true}}"#
+                r#"{"min_y":-128,"height":448,"horizon":{"sky":{"hide_sun":true,"hide_moon":true,"hide_sunrise":true}},"attributes":{"minecraft:gameplay/fast_lava":true}}"#
                     .into(),
             sea_level: None,
         };
@@ -1817,6 +1817,7 @@ mod tests {
             *pocket,
             serde_json::json!({
                 "min_y":-128,"height":448,"ambient_light":0.0,
+                "horizon":{"sky":{"hide_sun":true,"hide_moon":true,"hide_sunrise":true}},
                 "attributes":{"minecraft:visual/sky_color":"#78a7ff","minecraft:gameplay/fast_lava":true}
             })
         );
