@@ -214,7 +214,7 @@ fn giving_to_a_player_in_another_level_drops_overflow_in_their_level() {
                 .unwrap();
             assert_eq!(game.lan_acting, Some(12));
             assert_eq!(game.dim, super::Dim::Overworld);
-            assert_eq!(game.ender_open, Some(chest));
+            assert_eq!(game.ender_open.map(|(key, _)| key), Some(chest));
             let Some(horizon_client::containers::BlockEntity::Chest(items)) =
                 game.world.block_entities.get(&chest)
             else {
@@ -242,5 +242,94 @@ fn giving_to_a_player_in_another_level_drops_overflow_in_their_level() {
                 Some(horizon_client::lan::playerdata::uuid_ints(13))
             );
         }
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn item_json_roundtrips_plain_component_and_empty_stacks() {
+    with_guests(|game| {
+        let host: &dyn Host = game;
+        assert_eq!(host.item_to_json(None).unwrap(), "{}");
+        assert_eq!(host.item_from_json("{}").unwrap(), None);
+
+        let plain = host
+            .item_from_json(r#"{"id":"stone","count":16}"#)
+            .unwrap()
+            .unwrap();
+        let plain_json: serde_json::Value =
+            serde_json::from_str(&host.item_to_json(Some(&plain)).unwrap()).unwrap();
+        assert_eq!(
+            plain_json,
+            serde_json::json!({"id": "minecraft:stone", "count": 16})
+        );
+
+        let sword_json = serde_json::json!({
+            "id": "minecraft:diamond_sword",
+            "count": 1,
+            "components": {
+                "minecraft:damage": 5,
+                "minecraft:enchantments": {
+                    "minecraft:sharpness": 3
+                },
+                "minecraft:custom_name": {
+                    "text": "Blade",
+                    "italic": false
+                },
+                "minecraft:minimum_attack_charge": 0.5,
+                "!minecraft:max_damage": {}
+            }
+        });
+        let sword = host
+            .item_from_json(&sword_json.to_string())
+            .unwrap()
+            .unwrap();
+        let encoded: serde_json::Value =
+            serde_json::from_str(&host.item_to_json(Some(&sword)).unwrap()).unwrap();
+        assert_eq!(encoded, sword_json);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn item_json_decode_errors_name_the_failing_field() {
+    with_guests(|game| {
+        let host: &dyn Host = game;
+        assert!(matches!(
+            host.item_from_json("{"),
+            Err(mod_api::ItemJsonError::InvalidJson { .. })
+        ));
+        assert_eq!(
+            host.item_from_json(r#"{"count":1}"#).unwrap_err().field(),
+            Some("id")
+        );
+        assert_eq!(
+            host.item_from_json(r#"{"id":"nomod:missing"}"#)
+                .unwrap_err()
+                .field(),
+            Some("id")
+        );
+        assert_eq!(
+            host.item_from_json(r#"{"id":"minecraft:stone","count":100}"#)
+                .unwrap_err()
+                .field(),
+            Some("count")
+        );
+        assert_eq!(
+            host.item_from_json(
+                r#"{"id":"minecraft:stone","components":{"minecraft:damage":true}}"#
+            )
+            .unwrap_err()
+            .field(),
+            Some("components.minecraft:damage")
+        );
+        assert_eq!(
+            host.item_from_json(
+                r#"{"id":"minecraft:stone","components":{"!minecraft:damage":true}}"#
+            )
+            .unwrap_err()
+            .field(),
+            Some("components.!minecraft:damage")
+        );
     });
 }
