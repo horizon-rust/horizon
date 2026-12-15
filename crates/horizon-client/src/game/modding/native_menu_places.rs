@@ -41,6 +41,21 @@ pub(in crate::game) struct MenuSlotPlaces {
     noticed: bool,
 }
 
+#[cfg(test)]
+impl MenuSlotPlaces {
+    /// A backing with no held or mod bindings, for snapshot tests.
+    pub(super) fn for_test(window: i32, places: Vec<MenuSlotPlace>) -> Self {
+        Self {
+            window,
+            places,
+            locked: None,
+            held: [None, None],
+            mod_bound: Vec::new(),
+            noticed: false,
+        }
+    }
+}
+
 /// A held container's identity: the stack without the contents its `ITEM_ITEMS` handler
 /// writes (`minecraft:container`, `minecraft:bundle_contents`), so writes through the menu
 /// keep it and another stack put in its place does not.

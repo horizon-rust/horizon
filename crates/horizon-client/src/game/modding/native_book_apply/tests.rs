@@ -272,3 +272,77 @@ fn blockless_menu_recipe_book_placement_and_individual_hidden_slots() {
         assert!(!game.mod_book_menu_unchanged(&before_stale));
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn blockless_snapshot_refuses_duplicate_physical_places() {
+    use horizon_client::{
+        containers::ModMenuType,
+        lan::menu::{Menu as Open, Slots},
+    };
+    super::super::native_guest_turn_tests::with_guests(|game| {
+        let kind = Box::leak(Box::new(ModMenuType {
+            id: "portable:furnace",
+            slots: 4,
+            data_slots: 0,
+            results: vec![2],
+            crafting: None,
+            links: None,
+        }));
+        game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+            g.menu_generation = 1;
+            g.native_menu = vec![None, None, None, None];
+            g.menu = Some(Open {
+                window: 1,
+                kind: 0,
+                registry_id: "portable:furnace".into(),
+                pos: None,
+                slots: Slots::Native,
+                size: 4,
+                state: 0,
+                sent: vec![],
+                drag: None,
+                sent_data: vec![],
+                hidden: vec![],
+                mod_type: Some(kind),
+                craft: None,
+                links: vec![],
+                asks_still_valid: false,
+            });
+        });
+        let uuid = game.lan.as_ref().unwrap().hub.guest(12).unwrap().uuid;
+        let entity = game.player(uuid).unwrap().entity();
+        let place = |slot| mod_api::MenuSlotPlace::EntityItems { entity, slot };
+        // Distinct physical places snapshot normally.
+        game.lan
+            .as_mut()
+            .unwrap()
+            .menus
+            .entry(12)
+            .or_default()
+            .slot_places = Some(super::super::native_menu_places::MenuSlotPlaces::for_test(
+            1,
+            vec![place(0), place(1)],
+        ));
+        assert!(
+            game.mod_book_menu_snapshot(12, 1, "portable:furnace")
+                .is_ok()
+        );
+        // The same physical place behind two slots would double-count its
+        // contents as placement stock, so the snapshot refuses it.
+        game.lan
+            .as_mut()
+            .unwrap()
+            .menus
+            .entry(12)
+            .or_default()
+            .slot_places = Some(super::super::native_menu_places::MenuSlotPlaces::for_test(
+            1,
+            vec![place(0), place(0)],
+        ));
+        assert_eq!(
+            game.mod_book_menu_snapshot(12, 1, "portable:furnace").err(),
+            Some(sync::Refusal::Unavailable)
+        );
+    });
+}
