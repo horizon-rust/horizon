@@ -120,7 +120,14 @@ impl Game<'_> {
         // of thousands of falling blocks first (#13007). A miss still falls
         // through to the searches below, as before.
         let own_kind = self.tracked_entity_kind(id);
-        let driven = self.driven_mount().is_some_and(|m| m.id as i32 == id);
+        // handleMoveEntity and handleEntityPositionSync updated the codec
+        // base already. Neither changes a driver's pose, ground or handler.
+        if self.riding == Some(id as u32)
+            && (self.driven_mount().is_some()
+                || self.controls_boat(id as u32) && self.boats.iter().any(|b| b.id == id as u32))
+        {
+            return;
+        }
         let mob = self
             .mob_index
             .get_mut(&mut self.mobs, id as u32)
@@ -142,13 +149,6 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             if let Some(t) = r.entities.get_mut(&id) {
                 t.position = position;
-            }
-            if driven {
-                // handleMoveEntity, handleEntityPositionSync: the mount this
-                // client moves (isLocalInstanceAuthoritative) keeps its own
-                // position, and no steps pile up for after the ride.
-                r.stepped.remove(&id);
-                return;
             }
             if let Some(m) = mob {
                 // Shulker.createInterpolationHandler is NO_OP, so a move packet

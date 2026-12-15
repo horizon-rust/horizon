@@ -1145,7 +1145,7 @@ fn a_passenger_in_powder_snow_freezes_and_thaws() {
             resources,
             health: &resources.health,
         }
-        .passenger_block_effects_tick()
+        .passenger_movement_tick(Default::default(), false)
         .unwrap();
     };
     // One tick of frost for each tick in powder snow, up to the 140 that freeze fully.
