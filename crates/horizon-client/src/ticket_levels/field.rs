@@ -110,6 +110,9 @@ impl SourceList {
         let last = self.at(n - 1);
         self.0 &= !(0xffu64 << (8 * (n - 1)));
         if i != n - 1 {
+            // Clear the removed strength's byte first: OR-ing `last` into it
+            // would merge the two strengths instead of replacing one.
+            self.0 &= !(0xffu64 << (8 * i));
             self.0 |= u64::from(last) << (8 * i);
         }
         true
