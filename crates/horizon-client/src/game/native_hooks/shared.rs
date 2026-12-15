@@ -3469,15 +3469,28 @@ impl Game<'_> {
         self.api_menu_button(&context, &mut taken, carried);
         self.put_back_mod_block_entity(pos, taken, &items);
     }
-    /// A press on a mod screen's own button goes to the server as a menu button click.
+    fn native_screen_cursor(&self, batch: &HudBatch) -> [f32; 2] {
+        let (ox, oy) = self.inventory_origin(batch);
+        [self.cursor.0 - ox, self.cursor.1 - oy]
+    }
+    /// The cursor from the open mod screen's top left, with its block and
+    /// data, for its press and tooltip hooks.
+    fn native_screen_at(&self) -> Option<(String, Vec<i32>, [f32; 2])> {
+        let s = self.shown_native_screen()?;
+        let block = s.block.as_ref()?;
+        let batch = self.batch_for_size()?;
+        let at = self.native_screen_cursor(&batch);
+        Some((block.clone(), s.data.clone(), at))
+    }
+    /// A press on the open mod screen's own button (`native_screen_click`)
+    /// goes to the server as a menu button click (true).
     pub(super) fn native_screen_press(&mut self, right: bool) -> bool {
-        let (Some(_), Some(r)) = (&self.mod_screen, &self.renderer) else {
+        if self.mod_screen.is_none() {
+            return false;
+        }
+        let Some(batch) = self.batch_for_size() else {
             return false;
         };
-        let batch = HudBatch::new(
-            [r.config.width, r.config.height],
-            self.settings.gui_scale_inputs(),
-        );
         let Some(button) = self.native_screen_button(&batch, right) else {
             return false;
         };

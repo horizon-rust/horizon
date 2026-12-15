@@ -103,7 +103,7 @@ impl BlockEntityPart for Machine {
     }
 
     fn screen_click(&self, _: &dyn ClientHost, event: &mut ScreenClickEvent<'_>) -> Option<i32> {
-        (event.block == MACHINE).then_some(5)
+        (event.block == MACHINE && event.at == [14.0, 12.0]).then_some(5)
     }
 
     fn screen_tooltip(&self, _: &dyn ClientHost, event: &mut ScreenTooltipEvent<'_>) {
@@ -388,7 +388,9 @@ fn check_client_menus(game: &mut Game<'_>, packets: MenuPackets) {
     assert_eq!(game.native_screen_width(), Some(176.0));
     assert_eq!(game.native_screen_slots(), Some(vec![300]));
 
-    let mut batch = HudBatch::scratch([640, 480]);
+    game.settings.gui_scale = 1;
+    game.recipe_ui.test_viewport = Some([640, 480]);
+    let mut batch = game.batch_for_size().unwrap();
     assert!(game.draw_native_screen(&mut batch, 40.0, 30.0));
     assert_eq!(BLOCK_DRAWS.load(Ordering::Relaxed), 1);
     assert_eq!(ITEM_DRAWS.load(Ordering::Relaxed), 0);

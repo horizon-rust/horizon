@@ -37,11 +37,6 @@ impl Game<'_> {
         self.fire_menu_screen_tooltip(menu, data, at, lines);
     }
 
-    fn native_screen_at(&self, batch: &HudBatch) -> [f32; 2] {
-        let (ox, oy) = self.inventory_origin(batch);
-        [self.cursor.0 - ox, self.cursor.1 - oy]
-    }
-
     /// Only the owner of the shown layout can claim a press outside its slots.
     pub(in crate::game) fn native_screen_button(
         &self,
@@ -52,12 +47,13 @@ impl Game<'_> {
         if self.slot_at(batch, self.cursor.0, self.cursor.1).is_some() {
             return None;
         }
-        let at = self.native_screen_at(batch);
         let mut button = None;
-        if let Some(block) = &screen.block {
-            self.native_screen_click(block, &screen.data, at, right, &mut button);
+        if screen.block.is_some() {
+            let (block, data, at) = self.native_screen_at()?;
+            self.native_screen_click(&block, &data, at, right, &mut button);
         } else {
             let menu = self.remote_menu_type()?;
+            let at = self.native_screen_cursor(batch);
             self.native_menu_screen_click(menu, &screen.data, at, right, &mut button);
         }
         button
@@ -73,7 +69,7 @@ impl Game<'_> {
         if slot.is_some_and(|i| self.slot_view(i).is_some()) {
             return lines;
         }
-        let at = self.native_screen_at(batch);
+        let at = self.native_screen_cursor(batch);
         if let Some(block) = &screen.block {
             self.native_screen_tooltip(block, &screen.data, at, &mut lines);
         } else if let Some(menu) = self.remote_menu_type() {
