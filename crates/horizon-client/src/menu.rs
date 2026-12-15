@@ -959,6 +959,7 @@ impl Menu {
                 selected: 0,
                 drops: Vec::new(),
                 dropped: Vec::new(),
+                throws_left: None,
                 quick_status: 0,
                 quick_type: 0,
                 quick_slots: Vec::new(),
@@ -4516,6 +4517,7 @@ pub(crate) mod tests {
             slots: 2,
             data_slots: 0,
             results: vec![],
+            inputs: vec![],
             links: None,
             crafting: None,
         })));
@@ -4549,6 +4551,7 @@ pub(crate) mod tests {
             slots: 1,
             data_slots: 0,
             results: vec![],
+            inputs: vec![],
             links: None,
             crafting: None,
         })));
@@ -4899,6 +4902,7 @@ pub(crate) mod tests {
                 slots: 27,
                 data_slots: 0,
                 results: vec![],
+                inputs: vec![],
                 links: None,
                 crafting: None,
             }));
@@ -4930,6 +4934,7 @@ pub(crate) mod tests {
                 craft: None,
                 links: Vec::new(),
                 asks_still_valid: crate::lan::menu::asks_still_valid(mod_type, registry_id),
+                block_entity_generation: None,
             };
             menu.still_valid(context, &world, &guest)
         };
@@ -5067,6 +5072,7 @@ pub(crate) mod tests {
             slots: 4,
             data_slots: 0,
             results: vec![3],
+            inputs: vec![],
             links: None,
             crafting: None,
         })))
@@ -5175,6 +5181,7 @@ pub(crate) mod tests {
             slots: 10,
             data_slots: 0,
             results: vec![],
+            inputs: vec![],
             links: None,
             crafting: Some(crate::containers::ModCrafting {
                 grid: 1,

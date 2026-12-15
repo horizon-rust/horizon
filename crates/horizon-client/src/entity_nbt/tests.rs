@@ -79,83 +79,153 @@ fn arrow_can_break_mutation_clone_and_absent_load_save_actual_state() {
     );
 }
 
-/// `Projectile.readAdditionalSaveData`/`addAdditionalSaveData`: a non-arrow
-/// projectile's `can_break` survives a load-save cycle with no loaded
-/// compound to lean on, as vanilla's does.
+/// `Projectile.readAdditionalSaveData` / `addAdditionalSaveData` are the
+/// base class's: every projectile kind, arrow or not, keeps a top-level
+/// `can_break` predicate when it has one and writes none when it has not,
+/// whatever compound it was loaded from.
 #[test]
-fn non_arrow_can_break_survives_load_and_save() {
+fn non_arrow_projectiles_round_trip_their_can_break_predicate() {
     let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
     let predicate = parse("{blocks:\"minecraft:chorus_flower\"}");
-    let at = "{id:\"%s\",Pos:[1d,200d,1d],can_break:{blocks:\"minecraft:chorus_flower\"}}";
-    // A snowball (`ThrowableItemProjectile`).
-    let raw = parse(&at.replace("%s", "minecraft:snowball"));
-    let p = super::throwable_from_nbt(&raw, None).unwrap();
-    let saved = super::throwable_to_nbt(&p, [1; 4], None, None).unwrap();
-    assert_eq!(saved.get("can_break"), Some(&predicate), "snowball");
-    // A small fireball (`AbstractHurtingProjectile`).
-    let raw = parse(&at.replace("%s", "minecraft:small_fireball"));
-    let p = super::fireball_from_nbt(&raw, None).unwrap();
-    let saved = super::fireball_to_nbt(&p, [1; 4], None, None).unwrap();
-    assert_eq!(saved.get("can_break"), Some(&predicate), "small_fireball");
-    // A trident (`AbstractArrow`).
-    let raw = parse(&at.replace("%s", "minecraft:trident"));
-    let n = trident_from_nbt(&raw).unwrap();
-    let item = ItemStack::new("minecraft:trident", 1);
-    let tag = trident_to_nbt(
-        &TridentSave {
-            position: n.position,
-            motion: n.motion,
-            yaw: n.yaw,
-            pitch: n.pitch,
-            in_ground: n.in_ground,
-            life: n.life,
-            shake: n.shake,
-            dealt_damage: n.dealt_damage,
-            critical: n.critical,
-            pickup: n.pickup,
-            left_owner: n.left_owner,
-            has_been_shot: n.has_been_shot,
-            owner: n.owner,
-            no_gravity: n.no_gravity,
-            on_ground: n.on_ground,
-            fire_ticks: n.fire_ticks,
-            fall_distance: n.fall_distance,
-            sound_event: &n.sound_event,
-            item: &item,
-            can_break: n.can_break.as_ref(),
-        },
-        [1; 4],
-        None,
+    let with_predicate = |id: &str| {
+        parse(&format!(
+            "{{id:\"minecraft:{id}\",Pos:[1d,200d,1d],can_break:{{blocks:\"minecraft:chorus_flower\"}}}}"
+        ))
+    };
+    let without = |id: &str| parse(&format!("{{id:\"minecraft:{id}\",Pos:[1d,200d,1d]}}"));
+
+    // A thrown snowball (`ThrowableItemProjectile`).
+    let raw = with_predicate("snowball");
+    let mut snowball = super::throwable_from_nbt(&raw, None).unwrap();
+    assert_eq!(snowball.can_break.as_ref(), Some(&predicate));
+    let saved = super::throwable_to_nbt(&snowball, [1; 4], None, Some(&raw)).unwrap();
+    assert_eq!(saved.get("can_break"), Some(&predicate));
+    snowball.can_break = None;
+    let saved = super::throwable_to_nbt(&snowball, [1; 4], None, Some(&raw)).unwrap();
+    assert!(saved.get("can_break").is_none());
+    let bare = super::throwable_from_nbt(&without("snowball"), None).unwrap();
+    assert!(bare.can_break.is_none());
+    assert!(
+        super::throwable_to_nbt(&bare, [1; 4], None, Some(&raw))
+            .unwrap()
+            .get("can_break")
+            .is_none()
     );
-    assert_eq!(tag.get("can_break"), Some(&predicate), "trident");
-    // A firework rocket.
-    let raw = parse(&at.replace("%s", "minecraft:firework_rocket"));
-    let n = super::firework_rocket_from_nbt(&raw, None).unwrap();
-    let item = n
-        .item
-        .clone()
-        .unwrap_or_else(|| ItemStack::new("minecraft:firework_rocket", 1));
+    // A value the predicate codec cannot read loads as no predicate.
+    let scalar = parse("{id:\"minecraft:snowball\",Pos:[1d,200d,1d],can_break:3}");
+    assert!(
+        super::throwable_from_nbt(&scalar, None)
+            .unwrap()
+            .can_break
+            .is_none()
+    );
+
+    // A small fireball (`AbstractHurtingProjectile`).
+    let raw = with_predicate("small_fireball");
+    let mut fireball = super::fireball_from_nbt(&raw, None).unwrap();
+    assert_eq!(fireball.can_break.as_ref(), Some(&predicate));
+    let saved = super::fireball_to_nbt(&fireball, [1; 4], None, Some(&raw)).unwrap();
+    assert_eq!(saved.get("can_break"), Some(&predicate));
+    fireball.can_break = None;
+    let saved = super::fireball_to_nbt(&fireball, [1; 4], None, Some(&raw)).unwrap();
+    assert!(saved.get("can_break").is_none());
+
+    // A shulker bullet (`Projectile` directly).
+    let raw = with_predicate("shulker_bullet");
+    let mut bullet = super::spit_or_bullet_from_nbt(&raw, None, None).unwrap();
+    assert_eq!(bullet.can_break.as_ref(), Some(&predicate));
+    let saved = super::spit_or_bullet_to_nbt(&bullet, [1; 4], None, None, Some(&raw)).unwrap();
+    assert_eq!(saved.get("can_break"), Some(&predicate));
+    bullet.can_break = None;
+    let saved = super::spit_or_bullet_to_nbt(&bullet, [1; 4], None, None, Some(&raw)).unwrap();
+    assert!(saved.get("can_break").is_none());
+
+    // A firework rocket (`FireworkRocketEntity`).
+    let item = ItemStack::new("minecraft:firework_rocket", 1);
     let tag = super::firework_rocket_to_nbt(
         &super::RocketSave {
-            rotation: n.rotation,
-            position: n.position,
-            motion: n.motion,
-            life: n.life,
-            lifetime: n.lifetime,
+            rotation: [0.0, 0.0],
+            position: Vec3::ZERO,
+            motion: Vec3::ZERO,
+            life: 0,
+            lifetime: 0,
             item: &item,
-            angled: n.angled,
-            owner: n.owner_uuid,
-            left_owner: n.left_owner,
-            on_ground: n.on_ground,
-            has_been_shot: n.has_been_shot,
-            fire_ticks: n.fire_ticks,
-            fall_distance: n.fall_distance,
-            can_break: n.can_break.as_ref(),
+            angled: false,
+            owner: None,
+            left_owner: false,
+            on_ground: false,
+            has_been_shot: false,
+            can_break: Some(&predicate),
+            fire_ticks: 0,
+            fall_distance: 0.0,
         },
         [1; 4],
         None,
     );
-    assert_eq!(tag.get("can_break"), Some(&predicate), "firework_rocket");
+    assert_eq!(tag.get("can_break"), Some(&predicate));
+    assert_eq!(
+        super::firework_rocket_from_nbt(&tag, None)
+            .unwrap()
+            .can_break,
+        Some(predicate.clone())
+    );
+    let raw = with_predicate("firework_rocket");
+    let tag = super::firework_rocket_to_nbt(
+        &super::RocketSave {
+            rotation: [0.0, 0.0],
+            position: Vec3::ZERO,
+            motion: Vec3::ZERO,
+            life: 0,
+            lifetime: 0,
+            item: &item,
+            angled: false,
+            owner: None,
+            left_owner: false,
+            on_ground: false,
+            has_been_shot: false,
+            can_break: None,
+            fire_ticks: 0,
+            fall_distance: 0.0,
+        },
+        [1; 4],
+        Some(&raw),
+    );
+    assert!(tag.get("can_break").is_none());
+
+    // A thrown trident (`ThrownTrident` over `AbstractArrow`).
+    let trident_item = ItemStack::new("minecraft:trident", 1);
+    let mut save = super::TridentSave {
+        position: Vec3::ZERO,
+        motion: Vec3::ZERO,
+        yaw: 0.0,
+        pitch: 0.0,
+        in_ground: false,
+        life: 0,
+        shake: 0,
+        dealt_damage: false,
+        critical: false,
+        pickup: super::Pickup::Disallowed,
+        left_owner: false,
+        has_been_shot: false,
+        can_break: Some(&predicate),
+        owner: None,
+        no_gravity: false,
+        on_ground: false,
+        fire_ticks: 0,
+        fall_distance: 0.0,
+        sound_event: super::TRIDENT_HIT_GROUND,
+        item: &trident_item,
+    };
+    let tag = super::trident_to_nbt(&save, [1; 4], None);
+    assert_eq!(tag.get("can_break"), Some(&predicate));
+    assert_eq!(
+        super::trident_from_nbt(&tag).unwrap().can_break,
+        Some(predicate.clone())
+    );
+    save.can_break = None;
+    let raw = with_predicate("trident");
+    let tag = super::trident_to_nbt(&save, [1; 4], Some(&raw));
+    assert!(tag.get("can_break").is_none());
 }
 
 /// `AbstractArrow`'s constructor applies the pickup stack's implicit
@@ -831,6 +901,31 @@ fn a_collar_colour_outside_the_sixteen_reads_white() {
     }
 }
 
+#[test]
+fn a_bat_wakes_and_hangs_again_without_losing_other_flags() {
+    use crate::mobs::bat;
+    let mut kind = crate::mobs::sensor_scan_tests::kind();
+    let ty = Arc::make_mut(&mut kind);
+    ty.id = "minecraft:bat".into();
+    ty.species = crate::mobs::Species::Bat;
+    let types = [("minecraft:bat".into(), kind)].into();
+    let raw = Tag::compound([
+        ("id", string("minecraft:bat")),
+        ("Pos", doubles(&[4.5, 220.0, 4.5])),
+        ("BatFlags", Tag::Byte(-91)),
+    ]);
+    let mut m = mob_from_nbt(&raw, &types, 1, None).unwrap();
+    assert!(bat::resting(&m));
+    bat::hurt(&mut m);
+    let awake = mob_to_nbt(&m, [0; 4], None, None, |_| None);
+    assert_eq!(awake.get("BatFlags"), Some(&Tag::Byte(-92)));
+    let mut m = mob_from_nbt(&awake, &types, 1, None).unwrap();
+    assert!(!bat::resting(&m));
+    bat::set_resting(&mut m, true);
+    let hanging = mob_to_nbt(&m, [0; 4], None, None, |_| None);
+    assert_eq!(hanging.get("BatFlags"), Some(&Tag::Byte(-91)));
+}
+
 fn fused_creeper(fuse: Option<i16>) -> (Mob, Tag) {
     let mut kind = crate::mobs::sensor_scan_tests::kind();
     let ty = Arc::make_mut(&mut kind);
@@ -1180,6 +1275,7 @@ fn rocket_and_trident_round_trip() {
             left_owner: false,
             on_ground: true,
             has_been_shot: false,
+            can_break: None,
             // `putShort` wraps: 70_000 fire ticks save as the short 4464.
             fire_ticks: 70_000,
             fall_distance: 2.5,
@@ -1213,6 +1309,7 @@ fn rocket_and_trident_round_trip() {
             pickup: Pickup::CreativeOnly,
             left_owner: true,
             has_been_shot: true,
+            can_break: None,
             owner: Some([5, 6, 7, 8]),
             no_gravity: true,
             on_ground: true,
@@ -2524,6 +2621,7 @@ fn summoned_trident_defaults_are_not_pickable_or_already_shot() {
             pickup: loaded.pickup,
             left_owner: loaded.left_owner,
             has_been_shot: loaded.has_been_shot,
+            can_break: loaded.can_break.as_ref(),
             owner: loaded.owner,
             no_gravity: false,
             on_ground: false,
@@ -2540,6 +2638,30 @@ fn summoned_trident_defaults_are_not_pickable_or_already_shot() {
     assert_eq!(tag.get("HasBeenShot"), Some(&Tag::Byte(0)));
     assert_eq!(tag.get("pickup"), Some(&Tag::Byte(0)));
 }
+#[test]
+fn orb_age_narrows_to_a_signed_short_on_load_and_save() {
+    for (input, expected) in [
+        (Tag::Short(-1000), -1000),
+        (Tag::Int(32768), -32768),
+        (Tag::Int(65536), 0),
+        (Tag::Float((-0.5_f32).to_bits()), -1),
+    ] {
+        let raw = Tag::compound([("Pos", doubles(&[1.0, 2.0, 3.0])), ("Age", input)]);
+        let orb = orbs_from_nbt(&raw).remove(0);
+        assert_eq!(orb.age, i32::from(expected));
+        assert_eq!(
+            orb_to_nbt(&orb, [0; 4]).get("Age"),
+            Some(&Tag::Short(expected))
+        );
+    }
+    let mut orb = ExperienceOrb::new(1, Vec3::ZERO, Vec3::ZERO, 1);
+    orb.age = 40_000;
+    assert_eq!(
+        orb_to_nbt(&orb, [0; 4]).get("Age"),
+        Some(&Tag::Short(-25_536))
+    );
+}
+
 #[test]
 fn orbs_keep_their_count() {
     let at = ("Pos", doubles(&[1.0, 2.0, 3.0]));
@@ -2636,4 +2758,23 @@ fn a_loaded_fire_counts_down_and_a_cloud_clears_it() {
     assert_eq!(cleared("{Fire:-5s}"), Some(-5));
     assert_eq!(cleared("{Fire:0s}"), Some(0));
     assert_eq!(cleared("{Age:5}"), None);
+}
+
+/// `Entity.saveWithoutId` writes `NoGravity` from the item's live flag, only
+/// when set: a flag set after load is saved, and a flag cleared after load does
+/// not come back from the loaded compound.
+#[test]
+fn an_item_saves_its_live_no_gravity_flag() {
+    let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
+    let plain = parse("{Pos:[0d,0d,0d],Item:{id:\"minecraft:stone\",count:1}}");
+    let mut item = super::item_entity_from_nbt(&plain, 1, 0.0).unwrap();
+    item.no_gravity = true;
+    let saved = super::item_entity_to_nbt(&item, [1; 4], Some(&plain));
+    assert_eq!(saved.get("NoGravity"), Some(&super::Tag::Byte(1)));
+
+    let floating = parse("{Pos:[0d,0d,0d],Item:{id:\"minecraft:stone\",count:1},NoGravity:1b}");
+    let mut item = super::item_entity_from_nbt(&floating, 2, 0.0).unwrap();
+    item.no_gravity = false;
+    let saved = super::item_entity_to_nbt(&item, [1; 4], Some(&floating));
+    assert_eq!(saved.get("NoGravity"), None);
 }

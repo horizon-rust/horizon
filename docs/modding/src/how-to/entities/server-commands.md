@@ -32,7 +32,13 @@ delivers it as a string (NeoForge's `ModIdArgument`). `resource:<registry>`, suc
 `<kind:resource:minecraft:entity_type>`, takes an id that registry holds, static or
 from a data pack, and delivers `CommandArgumentValue::Id`; any other id is refused
 with vanilla's `argument.resource.not_found` before a listener runs. Clients see it
-as vanilla's `minecraft:resource_key`, so unmodded clients complete it too. The registry
+as vanilla's `minecraft:resource_key`, so unmodded clients complete it too.
+`resource_or_tag:<registry>`, such as
+`<biome:resource_or_tag:minecraft:worldgen/biome>`, takes either an entry id or a
+`#tag` of that registry, sent as vanilla's `minecraft:resource_or_tag_key` so chat
+completes both, and delivers `CommandArgumentValue::ResourceOrTag { tag, id }` (`id`
+without the leading `#`). As in vanilla's key-only form, neither the id nor the tag
+is checked against the registry when parsed, while malformed identifiers are refused. The registry
 must be a `namespace:path` resource location of at most 256 bytes, and the server takes at
 most 256 distinct registries; a usage past either is left out, with the reason in the log. Block positions are resolved and floored
 from the source's world, relative or local coordinates without loading chunks.
@@ -100,7 +106,10 @@ notifications follow the normal rules. Feedback silenced by the source or game
 rules is absent. Other entities use a silent source and return no lines; a stale,
 removed or unavailable entity returns `success: false` and no lines. Teleports to
 another level still happen at the next tick's start. Native and wasm mods use the
-same method and runner. `run_command(host, line, level)` keeps its bool return.
+same method and runner. `run_command(host, line, level)` keeps its bool return, and
+`run_command_silent(host, line, level)` runs the same command with a suppressed
+source (`withSuppressedOutput`) so neither the player nor operators receive command
+feedback or failures while explicit command effects (such as `/say`) still run.
 
 ## Entity and player selectors
 
@@ -221,7 +230,10 @@ suggestions.
 The namespaced id is in the registering mod's namespace; an id registered twice, a
 name in another namespace or an empty name refuses the mods at startup, naming the
 mod. A client mod registers client command argument types the same way; they are
-available to `register_client_commands`.
+available to `register_client_commands`. A client command usage's `level` is checked
+against the local player's permission level (singleplayer owner level on a local
+world, server-sent permission elsewhere): usages above that level are withheld from
+both completion and execution.
 
 ### Completing one token of a greedy text
 

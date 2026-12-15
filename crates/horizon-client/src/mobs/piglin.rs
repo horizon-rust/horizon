@@ -2975,6 +2975,21 @@ pub fn ears(p: &mut Poses, s: &State) {
     p.zrot("left_ear", -default - (freq * 1.2).mcos() * amp);
     p.zrot("right_ear", default + freq.mcos() * amp);
 }
+mod arm_pose;
+pub use arm_pose::piglin_arm_pose;
+
+/// `PiglinAi.isLovedItem` for the off-hand stack. The client sees equipment
+/// changes, not the server's admire activity or an item-use flag for it.
+pub fn extract_admiration(m: &mut Mob, items: &crate::items::Items) {
+    if m.species() == Species::Piglin {
+        m.extra.piglin_loved_offhand = m
+            .extra
+            .slot_stack(horizon_items::equipment::OFFHAND)
+            .is_some_and(|stack| {
+                !stack.is_empty() && items.item_in_tag("minecraft:piglin_loved", &stack.item)
+            });
+    }
+}
 /// Piglins' and brutes' ears flap (`AbstractPiglinModel`), arms follow the
 /// arm pose (`PiglinModel`).
 pub fn piglin_anim(m: &Mob, s: &State, p: &mut Poses) {
@@ -2995,20 +3010,7 @@ pub fn piglin_anim(m: &Mob, s: &State, p: &mut Poses) {
                 },
             )
         });
-    // Piglin.getArmPose: dancing comes first.
-    let pose = if m.extra.scratch[0] > 0 {
-        PiglinPose::Dancing
-    } else if m.extra.using_item > 0 && m.extra.off_hand_id().is_some() {
-        PiglinPose::AdmiringItem
-    } else if m.extra.flag {
-        PiglinPose::CrossbowCharge
-    } else if m.extra.main_hand_id() == Some("minecraft:crossbow") && m.ai.aggressive {
-        PiglinPose::CrossbowHold
-    } else if m.ai.aggressive && m.extra.main_hand_id().is_some() && spear.is_none() {
-        PiglinPose::MeleeWeapon
-    } else {
-        PiglinPose::Default
-    };
+    let pose = piglin_arm_pose(m);
     piglin_pose_humanoid(
         p,
         s,

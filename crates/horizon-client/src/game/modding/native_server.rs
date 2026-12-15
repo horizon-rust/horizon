@@ -31,7 +31,7 @@ use crate::game::level_control_hooks::LevelControl;
 pub(super) use argument_kinds::{CommandArguments, command_arguments};
 use argument_kinds::{
     TOKEN, UNCENTERED, argument_type, custom_value, dimension_value, nbt_value, parsed_type,
-    parser, positional_value, resource_parser,
+    parser, positional_value, resource_or_tag_parser, resource_or_tag_value, resource_parser,
 };
 use mod_api::__private::game::*;
 pub(super) use registered_commands::{NativeCommandState, command_overrides};
@@ -115,6 +115,11 @@ fn usage_nodes(
         let resource = kind
             .strip_prefix("resource:")
             .map(|registry| resource_parser(registry).map_err(|e| format!("`{usage}`: {e}")))
+            .or_else(|| {
+                kind.strip_prefix("resource_or_tag:").map(|registry| {
+                    resource_or_tag_parser(registry).map_err(|e| format!("`{usage}`: {e}"))
+                })
+            })
             .transpose()?;
         let builtin =
             resource.or_else(|| parser(kind).map(|(parser, properties, _)| (parser, properties)));
@@ -419,6 +424,16 @@ impl PlayerRead<'_> {
             } => a.may_build,
             Self::Guest(guest) => guest.abilities.may_build,
             Self::Acting { mode, .. } => *mode < 2,
+        }
+    }
+
+    pub(super) fn instabuild(&self) -> bool {
+        match self {
+            Self::Acting {
+                abilities: Some(a), ..
+            } => a.instabuild,
+            Self::Guest(guest) => guest.abilities.instabuild,
+            Self::Acting { mode, .. } => *mode == 1,
         }
     }
 
@@ -727,7 +742,7 @@ impl Game<'_> {
     ) -> Result<ActionOutcome, ActionRefused> {
         let acting = Acting::start(&self.fake_action);
         let failed = std::mem::replace(&mut self.use_failed, false);
-        let consumed = (|| match action {
+        let consumed = match action {
             PlayerAction::UseOn { hand, pos, hit } => {
                 let hit = super::Hit {
                     pos,
@@ -743,15 +758,15 @@ impl Game<'_> {
                 target,
                 location,
             } => {
-                let id = i32::try_from(target.id()).map_err(|_| ActionRefused::InvalidTarget)?;
+                let id = super::entity_id_to_wire(target.id());
                 self.guest_interact(conn, gi, id, hand, location)
             }
             PlayerAction::Attack { target } => {
-                let id = i32::try_from(target.id()).map_err(|_| ActionRefused::InvalidTarget)?;
+                let id = super::entity_id_to_wire(target.id());
                 self.guest_attack(conn, gi, id)
             }
             PlayerAction::BreakBlock { pos } => self.guest_break_block(conn, gi, pos),
-        })();
+        };
         // FAIL ends the click, but is not a consuming InteractionResult.
         let consumed = consumed.map(|used| used && !self.use_failed);
         self.use_failed = failed;
@@ -809,7 +824,7 @@ impl Game<'_> {
             .filter(|r| r.logged_in && r.profile == uuid)
         {
             return Some(mod_api::__private::game::player_ref(
-                mod_api::EntityRef::new(epoch, u32::try_from(remote.entity_id).ok()?),
+                mod_api::EntityRef::new(epoch, super::wire_entity_id_to_u32(remote.entity_id)),
                 uuid,
             ));
         }
@@ -846,9 +861,7 @@ impl Game<'_> {
                 continue;
             };
             for watch in run.watches {
-                let Ok(id) = u32::try_from(watch.entity_id) else {
-                    continue;
-                };
+                let id = super::wire_entity_id_to_u32(watch.entity_id);
                 let player = mod_api::__private::game::player_ref(
                     mod_api::EntityRef::new(epoch, id),
                     watch.uuid,
@@ -889,48 +902,49 @@ impl Game<'_> {
         }
     }
 
-    fn player_lookup(&self, uuid: u128) -> Option<(PlayerRead<'_>, u32)> {
-        if self.lan_acting_uuid == Some(uuid) && !self.lan_acting_fake {
-            return Some((
-                PlayerRead::Acting {
-                    mode: self.mode_id(),
-                    body: self.player.as_ref(),
-                    abilities: self.acting_abilities,
-                    last_death: self.level.last_death.as_ref(),
-                },
-                self.lan_acting_entity?,
-            ));
+    /// The identity in place on the server, including a fake during its turn.
+    /// An incomplete actor must not fall through to the integrated host.
+    pub(super) fn server_body_identity(&self) -> Option<(u128, u32)> {
+        if let Some(uuid) = self.lan_acting_uuid {
+            return Some((uuid, self.lan_acting_entity?));
         }
-        if let Some(guest) = self.lan.as_ref().and_then(|host| {
-            host.hub.guests.simulation_iter().find(|guest| {
-                guest.placed
-                    && guest.participates_online()
-                    && guest.uuid == uuid
-                    && !self.lan_guest_swaps.contains(&guest.conn)
+        if self.lan_acting_fake || self.serving.is_none() {
+            return None;
+        }
+        Some((
+            horizon_client::lan::playerdata::ints_uuid(self.level.player_uuid?),
+            u32::try_from(self.player.as_ref()?.entity_id).ok()?,
+        ))
+    }
+
+    fn player_lookup(&self, uuid: u128) -> Option<(PlayerRead<'_>, u32)> {
+        // The real actor takes precedence over its swapped-out record. Otherwise
+        // prefer an online guest to the integrated host; never find a fake by UUID.
+        if (self.lan_acting_uuid != Some(uuid) || self.lan_acting_fake)
+            && let Some(guest) = self.lan.as_ref().and_then(|host| {
+                host.hub.guests.simulation_iter().find(|guest| {
+                    guest.placed
+                        && guest.participates_online()
+                        && guest.uuid == uuid
+                        && !self.lan_guest_swaps.contains(&guest.conn)
+                })
             })
-        }) {
+        {
             return Some((PlayerRead::Guest(guest), guest.entity_id as u32));
         }
-        if self.lan_acting_uuid.is_none()
-            && self.serving.is_some()
-            && self
-                .level
-                .player_uuid
-                .map(horizon_client::lan::playerdata::ints_uuid)
-                == Some(uuid)
-        {
-            let body = self.player.as_ref()?;
-            return Some((
-                PlayerRead::Acting {
-                    mode: self.mode_id(),
-                    body: Some(body),
-                    abilities: self.acting_abilities,
-                    last_death: self.level.last_death.as_ref(),
-                },
-                body.entity_id as u32,
-            ));
+        let (actor, id) = self.server_body_identity()?;
+        if self.lan_acting_fake || actor != uuid {
+            return None;
         }
-        None
+        Some((
+            PlayerRead::Acting {
+                mode: self.mode_id(),
+                body: self.player.as_ref(),
+                abilities: self.acting_abilities,
+                last_death: self.level.last_death.as_ref(),
+            },
+            id,
+        ))
     }
 
     /// The dimension id and block of the player's last death, through the
@@ -2049,7 +2063,11 @@ impl Game<'_> {
         };
         orb.value = value.unwrap_or(orb.value);
         orb.count = count.unwrap_or(orb.count);
-        orb.age = age.unwrap_or(orb.age);
+        if let Some(age) = age {
+            // Keep an expired unsigned age expired even if a save or /data
+            // reload narrows it to a signed short before the next tick.
+            orb.age = age.min(i16::MAX as u32) as i32;
+        }
         true
     }
     pub(super) fn native_as_player_handle(
@@ -2057,19 +2075,30 @@ impl Game<'_> {
         player: PlayerRef,
         f: impl FnOnce(&mut Self),
     ) -> bool {
+        self.native_as_player_handle_with(player, false, f)
+    }
+
+    /// `native_as_player_handle`, which with `allow_dead` also runs for a dead player (a grave
+    /// takes what a keep-inventory death left them).
+    pub(super) fn native_as_player_handle_with(
+        &mut self,
+        player: PlayerRef,
+        allow_dead: bool,
+        f: impl FnOnce(&mut Self),
+    ) -> bool {
         let Some(read) = self.player_handle_read(player) else {
             return false;
         };
         let conn = match read {
             PlayerRead::Acting { .. } => None,
-            PlayerRead::Guest(g) if !g.dead => Some(g.conn),
+            PlayerRead::Guest(g) if allow_dead || !g.dead => Some(g.conn),
             PlayerRead::Guest(_) => return false,
         };
         let Some(conn) = conn else {
             if self
                 .player
                 .as_ref()
-                .is_none_or(|p| p.health.health() <= 0.0)
+                .is_none_or(|p| !allow_dead && p.health.health() <= 0.0)
             {
                 return false;
             }
@@ -2084,6 +2113,25 @@ impl Game<'_> {
     /// guest's through `as_guest`, including within another guest's turn.
     /// False when it didn't run: no such player here, or dead.
     pub(super) fn native_as_player(&mut self, uuid: u128, f: impl FnOnce(&mut Self)) -> bool {
+        self.native_as_player_with(uuid, false, f)
+    }
+
+    /// `native_as_player` for a restore: a dead player's journaled inventory goes back too
+    /// (a take from a dead player inside a transaction journals through `slot_set`).
+    pub(super) fn native_as_player_allowing_dead(
+        &mut self,
+        uuid: u128,
+        f: impl FnOnce(&mut Self),
+    ) -> bool {
+        self.native_as_player_with(uuid, true, f)
+    }
+
+    fn native_as_player_with(
+        &mut self,
+        uuid: u128,
+        allow_dead: bool,
+        f: impl FnOnce(&mut Self),
+    ) -> bool {
         // A server's player is in place for their own turn only. Outside it (a payload handler,
         // a server tick) they are their guest record, the single-player owner as well, whose
         // UUID is `native_acting_id`'s fallback all the same (`player_lookup`'s order).
@@ -2093,13 +2141,13 @@ impl Game<'_> {
                 Some((guest.conn, guest.dead))
             })
         {
-            return !dead && self.as_guest(conn, f).is_some();
+            return (allow_dead || !dead) && self.as_guest(conn, f).is_some();
         }
         if uuid == self.native_acting_id() {
             if self
                 .player
                 .as_ref()
-                .is_none_or(|p| p.health.health() <= 0.0)
+                .is_none_or(|p| !allow_dead && p.health.health() <= 0.0)
             {
                 return false;
             }
@@ -2464,6 +2512,7 @@ impl Game<'_> {
         let origin = self.native_command_origin(self.ui.registries.permission)?;
         let mut ran = false;
         let outer = std::mem::replace(&mut self.exec.native_command_raw, raw);
+        let outer_failure = std::mem::take(&mut self.exec.native_command_failure);
         // A vanilla root a mod took over runs in that mod only.
         let owner = command
             .literals
@@ -2475,8 +2524,11 @@ impl Game<'_> {
             })
         }));
         self.exec.native_command_raw = outer;
+        let failure = std::mem::replace(&mut self.exec.native_command_failure, outer_failure);
         result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        if ran {
+        if let Some(message) = failure {
+            Err(horizon_client::command::CommandError::new(message))
+        } else if ran {
             Ok(1)
         } else {
             Err(err("command.unknown.command", &[]))
@@ -2606,6 +2658,9 @@ impl Game<'_> {
                 Arg::Resource(id) if matches!(ty, Some(ArgType::Dimension)) => {
                     dimension_value(&id, |dimension| self.level(dimension))?
                 }
+                Arg::Resource(id) if matches!(ty, Some(ArgType::ResOrTagKey(_))) => {
+                    resource_or_tag_value(&id)?
+                }
                 Arg::Resource(id) => Value::Id(
                     mod_api::Identifier::parse(&id).map_err(|_| err("command.failed", &[]))?,
                 ),
@@ -2623,6 +2678,24 @@ impl Game<'_> {
         mod_api::content::crash::current_native_call()
             .filter(|call| call.hook == "run_mod_command")?;
         self.exec.native_command_raw.clone()
+    }
+
+    /// `ServerHost::mod_command_fail`: record the failure `run_native_command`
+    /// reports for the running mod command. The first failure for a command
+    /// wins; false outside a `run_mod_command` listener, or when one is
+    /// already recorded.
+    pub(super) fn mod_command_fail(&mut self, message: Text) -> bool {
+        if mod_api::content::crash::current_native_call()
+            .filter(|call| call.hook == "run_mod_command")
+            .is_none()
+        {
+            return false;
+        }
+        if self.exec.native_command_failure.is_some() {
+            return false;
+        }
+        self.exec.native_command_failure = Some(message);
+        true
     }
 
     /// Dispatch raw input before parsing a registered player command.
@@ -3275,14 +3348,33 @@ mod tests {
         // A damaged sword never joins another stack: the first free slot.
         let mut sword = stack("minecraft:iron_sword", 1).unwrap();
         sword.damage = 40;
-        assert!(!inventory_add(&mut inv, &mut off, 5, 1, &mut sword));
+        let mut hotbar_pop = [0; 10];
+        assert!(!inventory_add(
+            &mut inv,
+            &mut off,
+            5,
+            1,
+            false,
+            true,
+            &mut hotbar_pop,
+            &mut sword
+        ));
         assert_eq!(inv[7].as_ref().unwrap().damage, 40, "its damage is kept");
         assert_eq!(inv[2].as_ref().unwrap().damage, 5);
 
         // Arrows: the selected slot, then the off hand, then a free slot,
         // and what is left over comes back.
         let mut arrows = stack("minecraft:arrow", 80).unwrap();
-        assert!(inventory_add(&mut inv, &mut off, 5, 64, &mut arrows));
+        assert!(inventory_add(
+            &mut inv,
+            &mut off,
+            5,
+            64,
+            false,
+            false,
+            &mut hotbar_pop,
+            &mut arrows
+        ));
         assert_eq!(inv[5].as_ref().unwrap().count, 64);
         assert_eq!(off.as_ref().unwrap().count, 64);
         assert_eq!(inv[20].as_ref().unwrap().count, 64);
@@ -3291,7 +3383,16 @@ mod tests {
         // A full inventory with an empty off hand takes nothing.
         let mut off = None;
         let mut apple = stack("minecraft:apple", 3).unwrap();
-        assert!(inventory_add(&mut inv, &mut off, 0, 64, &mut apple));
+        assert!(inventory_add(
+            &mut inv,
+            &mut off,
+            0,
+            64,
+            false,
+            false,
+            &mut hotbar_pop,
+            &mut apple
+        ));
         assert!(off.is_none(), "never into an empty off hand (getFreeSlot)");
         assert_eq!(apple.count, 3);
     }
@@ -4306,6 +4407,196 @@ mod tests {
     }
 
     #[test]
+    fn resource_or_tag_argument_parses_completes_and_delivers_entered_form() {
+        let (tree, _, problems) = tree(&[
+            mod_api::Command::new("biome <target:resource_or_tag:minecraft:worldgen/biome>"),
+            mod_api::Command::new("bad_rot <target:resource_or_tag:NotARegistry>"),
+        ]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("is not a `namespace:path` resource location"),
+            "{problems:?}"
+        );
+        assert!(tree["children"].get("bad_rot").is_none());
+        let target = &tree["children"]["biome"]["children"]["target"];
+        assert_eq!(target["parser"], "minecraft:resource_or_tag_key");
+        assert_eq!(
+            target["properties"],
+            json!({"registry": "minecraft:worldgen/biome"})
+        );
+
+        let mut dispatcher = Dispatcher::new();
+        register_dispatcher(
+            &mut dispatcher,
+            &tree,
+            "native_mod_command",
+            &HashMap::new(),
+        );
+        let registries = horizon_client::command::Registries::from_export(&json!({
+            "by_registry": {
+                "minecraft:worldgen/biome": {
+                    "ids": ["minecraft:plains", "minecraft:desert"],
+                    "tags": ["minecraft:is_ocean"],
+                }
+            }
+        }));
+
+        // Entry id (canonicalised when namespace omitted) -> tag: false
+        for (input, expected) in [
+            ("biome minecraft:plains", "minecraft:plains"),
+            ("biome plains", "minecraft:plains"),
+            ("biome mymod:custom_biome", "mymod:custom_biome"),
+        ] {
+            let parsed = dispatcher.parse(input, &registries);
+            let (context, _) = parsed.executable().unwrap();
+            let Some(Arg::Resource(raw)) = context.get("target") else {
+                panic!("expected resource arg for {input}");
+            };
+            assert_eq!(
+                resource_or_tag_value(raw).unwrap(),
+                mod_api::CommandArgumentValue::ResourceOrTag {
+                    tag: false,
+                    id: mod_api::Identifier::parse(expected).unwrap(),
+                },
+                "{input}"
+            );
+        }
+
+        // Tag (with `#`, canonicalised when namespace omitted) -> tag: true, id without `#`
+        for (input, expected) in [
+            ("biome #minecraft:is_ocean", "minecraft:is_ocean"),
+            ("biome #is_ocean", "minecraft:is_ocean"),
+            ("biome #mymod:cold", "mymod:cold"),
+        ] {
+            let parsed = dispatcher.parse(input, &registries);
+            let (context, _) = parsed.executable().unwrap();
+            let Some(Arg::Resource(raw)) = context.get("target") else {
+                panic!("expected resource tag arg for {input}");
+            };
+            assert_eq!(
+                resource_or_tag_value(raw).unwrap(),
+                mod_api::CommandArgumentValue::ResourceOrTag {
+                    tag: true,
+                    id: mod_api::Identifier::parse(expected).unwrap(),
+                },
+                "{input}"
+            );
+        }
+
+        // Invalid text is refused.
+        for refused in [
+            "biome",
+            "biome BadUpper",
+            "biome #BadUpper",
+            "biome a:b:c",
+            "biome #a:b:c",
+        ] {
+            assert!(
+                dispatcher.parse(refused, &registries).executable().is_err(),
+                "{refused} should be refused"
+            );
+        }
+        // Bare `#` parses as `#minecraft:` in vanilla's key-only parser (so `#` still completes),
+        // and value conversion refuses the empty path before a listener runs.
+        assert!(resource_or_tag_value("#minecraft:").is_err());
+
+        // Completion offers both `#tags` and entry ids of the named registry.
+        let parse = dispatcher.parse("biome ", &registries);
+        let offered: Vec<String> = dispatcher
+            .client_suggestions(&parse, "biome ".len(), &registries)
+            .1
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert!(
+            offered.contains(&"#minecraft:is_ocean".to_owned()),
+            "expected tag completion in {offered:?}"
+        );
+        assert!(
+            offered.contains(&"minecraft:plains".to_owned()),
+            "expected entry completion in {offered:?}"
+        );
+        assert!(
+            offered.contains(&"minecraft:desert".to_owned()),
+            "expected entry completion in {offered:?}"
+        );
+
+        let tag_parse = dispatcher.parse("biome #", &registries);
+        let tag_offered: Vec<String> = dispatcher
+            .client_suggestions(&tag_parse, "biome #".len(), &registries)
+            .1
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(tag_offered, vec!["#minecraft:is_ocean"]);
+    }
+
+    /// A `resource_or_tag:<registry>` usage reaches `run_mod_command` end to end: the
+    /// dispatcher parse, `resolve_native_command`'s conversion and the hook's argument.
+    #[test]
+    #[ignore = "daily"]
+    fn resource_or_tag_argument_reaches_run_mod_command() {
+        struct Biomes(Arc<Mutex<Vec<mod_api::CommandArgumentValue>>>);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Biomes {
+            fn register_commands(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                event: &mut mod_api::RegisterCommandsEvent<'_>,
+            ) {
+                event.commands.push(mod_api::Command::new(
+                    "biome <target:resource_or_tag:minecraft:worldgen/biome>",
+                ));
+            }
+
+            fn run_mod_command(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                event: &mut mod_api::RunModCommandEvent<'_>,
+            ) -> mod_api::Flow {
+                let Some(value) = event.command.argument("target") else {
+                    panic!("expected a target argument");
+                };
+                self.0.lock().unwrap().push(value.clone());
+                mod_api::Flow::Cancel
+            }
+        }
+
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        mod_platform::testing::with_mods(
+            vec![mod_api::ModEntry::new(
+                "biomes",
+                Box::new(Biomes(heard.clone())),
+            )]
+            .into(),
+            || {
+                super::super::native_guest_turn_tests::with_guests(|game| {
+                    game.build_registries();
+                    game.register_native_commands();
+                    assert!(game.perform_native_console_command("biome #is_ocean"));
+                    assert!(game.perform_native_console_command("biome plains"));
+                    // An empty tag path is refused in conversion, before the listener runs:
+                    // the captured values below stay at the two deliveries above.
+                    game.perform_native_console_command("biome #minecraft:");
+                })
+            },
+        );
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                mod_api::CommandArgumentValue::ResourceOrTag {
+                    tag: true,
+                    id: mod_api::Identifier::parse("minecraft:is_ocean").unwrap(),
+                },
+                mod_api::CommandArgumentValue::ResourceOrTag {
+                    tag: false,
+                    id: mod_api::Identifier::parse("minecraft:plains").unwrap(),
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn native_usages_parse_with_their_permissions_in_the_server_dispatcher() {
         let (tree, _, problems) = tree(&[
             mod_api::Command::new("warp [name:word]"),
@@ -5135,6 +5426,147 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn native_mod_command_failure_message_reports_error_and_zero_store_result() {
+        struct Commands;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Commands {
+            fn register_commands(
+                &self,
+                host: &mut dyn mod_api::ServerHost,
+                event: &mut mod_api::RegisterCommandsEvent<'_>,
+            ) {
+                // Outside a `run_mod_command` listener no failure is recorded.
+                assert!(
+                    !host
+                        .mod_command_fail(mod_api::Text::literal("Too early"))
+                        .unwrap()
+                );
+                event.commands.extend([
+                    mod_api::Command::new("failcmd"),
+                    mod_api::Command::new("okcmd"),
+                    mod_api::Command::new("unhandledcmd"),
+                ]);
+            }
+
+            fn run_mod_command(
+                &self,
+                host: &mut dyn mod_api::ServerHost,
+                event: &mut mod_api::RunModCommandEvent<'_>,
+            ) -> mod_api::Flow {
+                match event.command.literals.first().map(String::as_str) {
+                    Some("failcmd") => {
+                        assert!(
+                            host.mod_command_fail(mod_api::Text::literal("Custom failure reason"))
+                                .unwrap()
+                        );
+                        // The first failure wins: a second call records nothing.
+                        assert!(
+                            !host
+                                .mod_command_fail(mod_api::Text::literal("Later failure reason"))
+                                .unwrap()
+                        );
+                        mod_api::Flow::Cancel
+                    }
+                    Some("okcmd") => mod_api::Flow::Cancel,
+                    _ => mod_api::Flow::Continue,
+                }
+            }
+        }
+
+        struct SecondListener(Arc<std::sync::atomic::AtomicUsize>);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for SecondListener {
+            fn run_mod_command(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                _: &mut mod_api::RunModCommandEvent<'_>,
+            ) -> mod_api::Flow {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                mod_api::Flow::Continue
+            }
+        }
+
+        let second_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        mod_platform::testing::with_mods(
+            vec![
+                mod_api::ModEntry::new("cmd_fail", Box::new(Commands)),
+                mod_api::ModEntry::new(
+                    "cmd_second",
+                    Box::new(SecondListener(second_calls.clone())),
+                ),
+            ]
+            .into(),
+            || {
+                super::super::native_guest_turn_tests::with_guests(|game| {
+                    game.build_registries();
+                    game.register_native_commands();
+                    game.ui.registries.permission = 4;
+
+                    // Loud failure: red failure feedback, no second listener dispatch.
+                    game.chat_capture = Some(Vec::new());
+                    assert!(!game.run_command("failcmd"));
+                    let loud = game.chat_capture.take().unwrap();
+                    assert_eq!(
+                        loud,
+                        vec![
+                            Text::empty()
+                                .append(Text::literal("Custom failure reason"))
+                                .with_color(horizon_client::text::RED)
+                        ]
+                    );
+                    assert_eq!(second_calls.load(Ordering::Relaxed), 0);
+
+                    // Silent failure: output suppressed, still fails.
+                    game.chat_capture = Some(Vec::new());
+                    assert!(!game.run_command_quietly("failcmd"));
+                    assert!(game.chat_capture.take().unwrap().is_empty());
+
+                    // `execute store result` and `execute store success` both write 0 on failure.
+                    assert!(game.run_command("data modify storage test:fail res set value 7"));
+                    assert!(game.run_command("data modify storage test:fail suc set value 7"));
+                    assert!(!game.run_command(
+                        "execute store result storage test:fail res int 1 run failcmd"
+                    ));
+                    assert!(
+                        game.run_command("execute if data storage test:fail {res:0} run okcmd")
+                    );
+                    assert!(!game.run_command(
+                        "execute store success storage test:fail suc int 1 run failcmd"
+                    ));
+                    assert!(
+                        game.run_command("execute if data storage test:fail {suc:0} run okcmd")
+                    );
+
+                    // Handled command without failure stays Ok(1).
+                    game.chat_capture = Some(Vec::new());
+                    assert!(
+                        game.run_command(
+                            "execute store result storage test:ok res int 1 run okcmd"
+                        )
+                    );
+                    assert!(game.chat_capture.take().unwrap().is_empty());
+                    assert!(game.run_command("execute if data storage test:ok {res:1} run okcmd"));
+
+                    // Unhandled command without failure keeps unknown-command error and result 0.
+                    game.chat_capture = Some(Vec::new());
+                    assert!(!game.run_command("unhandledcmd"));
+                    let unknown = game.chat_capture.take().unwrap();
+                    assert_eq!(
+                        unknown,
+                        vec![
+                            Text::empty()
+                                .append(Text::tr("command.unknown.command", &[]))
+                                .with_color(horizon_client::text::RED)
+                        ]
+                    );
+                    assert_eq!(second_calls.load(Ordering::Relaxed), 1);
+                });
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn native_unauthorized_commands_never_reach_the_listener() {
         struct Commands(Arc<Mutex<Vec<mod_api::CommandInvocation>>>);
         #[mod_api::__subscriptions]
@@ -5864,7 +6296,7 @@ pub(super) mod fake_action_tests {
             assert_eq!(game.experience.level, 7);
             assert_eq!(game.respawn_config, Some(config));
             assert_eq!(game.spawn, Some(spawn));
-            assert_eq!(game.ender_open, Some(stand_in));
+            assert_eq!(game.ender_open.map(|(k, _)| k), Some(stand_in));
             assert!(game.world.block_entities.get(&stand_in).is_some());
 
             let setup = PlayerActionSetup::new(

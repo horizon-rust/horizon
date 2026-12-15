@@ -38,6 +38,52 @@ fn observed_overlay_id(overlays: &[(bool, &'static str)]) -> Option<&'static str
     overlays.iter().find_map(|(open, id)| open.then_some(*id))
 }
 
+fn subtree_has_handler(
+    tree: &horizon_client::command::Dispatcher,
+    start: usize,
+    handler: &str,
+) -> bool {
+    let mut stack = vec![start];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(node) = stack.pop() {
+        if !visited.insert(node) {
+            continue;
+        }
+        let entry = &tree.nodes[node];
+        if entry.command == Some(handler) {
+            return true;
+        }
+        stack.extend(entry.children.iter().copied());
+    }
+    false
+}
+
+/// Whether `command` targets a registered client mod command whose permission level exceeds
+/// `registries.permission`: a player below that level neither completes nor runs it.
+pub(in crate::game) fn client_command_withheld_in(
+    tree: &horizon_client::command::Dispatcher,
+    registries: &mut horizon_client::command::Registries,
+    command: &str,
+) -> bool {
+    let level = registries.permission;
+    if level >= 4 || tree.parse(command, registries).executable().is_ok() {
+        return false;
+    }
+    registries.permission = 4;
+    let elevated = tree.parse(command, registries);
+    registries.permission = level;
+    if elevated
+        .executable()
+        .is_ok_and(|(_, id)| id == horizon_client::command::MOD_COMMAND)
+    {
+        return true;
+    }
+    elevated.context.nodes.iter().any(|&(node, _)| {
+        tree.nodes[node].permission > level
+            && subtree_has_handler(tree, node, horizon_client::command::MOD_COMMAND)
+    })
+}
+
 impl Game<'_> {
     fn modal_screen_id(&self) -> Option<&'static str> {
         observed_overlay_id(&[
@@ -604,21 +650,20 @@ pub(super) struct OpenNativeScreen {
     key: Pos,
     window: i32,
     block: Option<String>,
+    block_origin: Option<Pos>,
     screen: mod_api::Screen,
+    slot_icons: Vec<Option<String>>,
     data: Vec<i32>,
     extra: Option<horizon_protocol::menu_extra::Message>,
 }
 
 impl OpenNativeScreen {
     /// The block the menu is of: where the server said, else the clicked
-    /// block its slots are under (a server without `horizon:menu_extra`).
+    /// block for a legacy server, independently of the slot storage key.
     fn pos(&self) -> Option<[i32; 3]> {
         match &self.extra {
             Some(extra) => extra.pos,
-            None if self.block.is_some() && self.key.0 != i32::MIN => {
-                Some([self.key.0, self.key.1, self.key.2])
-            }
-            None => None,
+            None => self.block_origin.map(|(x, y, z)| [x, y, z]),
         }
     }
     /// Data slot `id` of window `window`'s menu: false for another window's
@@ -1465,6 +1510,32 @@ pub(super) fn use_totem(level: DamageLevel<'_>, hurting: Hurting<'_>, off_hand: 
     cancel
 }
 
+/// `native_living_death_protection` for the damage code: a non-hand protective item stack
+/// supplied after neither hand carried one, or `None` when no listener supplies a non-empty stack
+/// or any listener cancels.
+pub(super) fn death_protection(
+    level: DamageLevel<'_>,
+    hurting: Hurting<'_>,
+) -> Option<ItemStack> {
+    if !mod_api::__private::listened(mod_api::HookId::LivingDeathProtection) {
+        return None;
+    }
+    let (entity, kind, source) = hurt_server_args(hurting, level.attack());
+    let mut stack = None;
+    let mut cancel = false;
+    HitLevel::new(level).native_living_death_protection(
+        entity,
+        kind,
+        &source,
+        &mut stack,
+        &mut cancel,
+    );
+    if cancel {
+        return None;
+    }
+    stack.filter(|s| s.count > 0 && !s.item.is_empty())
+}
+
 /// The level a hit or a landing happens in, as its hooks' level host: its blocks, its random and its
 /// own attachments. Not `GameLevel`, which a hit can't build: a mob's hit lands in the mob
 /// tick, where the world is read by every mob and its random is lent out, and building one
@@ -1706,6 +1777,7 @@ pub(super) const DAMAGE_HOOKS: DamageHooks = DamageHooks {
     post: Some(damage_post),
     knockback: Some(knockback),
     totem: Some(use_totem),
+    death_protection: Some(death_protection),
     shield: Some(shield_block),
     accepted: Some(living_death::capture_hit),
 };
@@ -2486,15 +2558,9 @@ impl Game<'_> {
         world: &horizon_client::world::World,
         pos: [i32; 3],
     ) -> Vec<[f64; 6]> {
-        self.block_collision_shape_in(world, pos)
-            .boxes()
-            .iter()
-            .map(|bounds| {
-                let min = bounds.min_position();
-                let max = bounds.max_position();
-                [min.x, min.y, min.z, max.x, max.y, max.z]
-            })
-            .collect()
+        crate::game::native_block_state_reads::voxel_shape_boxes(
+            &self.block_collision_shape_in(world, pos),
+        )
     }
     /// The window's width and height in physical pixels, independent of GUI
     /// scale; none on a server or when no window exists.
@@ -3330,10 +3396,9 @@ impl Game<'_> {
         let s = self.shown_native_screen()?;
         s.screen
             .slots
-            .get(slot)
-            .copied()
-            .flatten()
-            .map(|p| (p[0], p[1]))
+            .get(slot)?
+            .as_ref()
+            .map(|s| (s.position[0], s.position[1]))
     }
     /// The container slots the open mod screen shows (300.. ids).
     pub(super) fn native_screen_slots(&self) -> Option<Vec<usize>> {
@@ -3408,6 +3473,7 @@ impl Game<'_> {
         }
         if let Some(block) = &s.block {
             self.native_screen_draw(block, &s.data, batch, [ox, oy]);
+            self.native_screen_draw_v2(block, &s.data, batch, [ox, oy], s.pos());
         }
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
         if s.screen.own_labels {
@@ -3662,13 +3728,39 @@ impl Game<'_> {
         }
     }
     /// A client mod's command (the `command` hook); a server never asks.
+    ///
+    /// A registered client command whose usage requires a higher permission level than the local
+    /// player's (`ui.registries.permission`) is withheld so it falls through to the server as an
+    /// unknown command would.
     pub(super) fn client_mod_command(&mut self, command: &str) -> bool {
         if self.lan_acting.is_some() {
+            return false;
+        }
+        if self.client_command_withheld(command) {
             return false;
         }
         let mut ran = false;
         self.native_command(command, &mut ran);
         ran
+    }
+
+    fn client_command_withheld(&mut self, command: &str) -> bool {
+        if self.ui.registries.permission >= 4 {
+            return false;
+        }
+        if let Some(remote) = self.remote.as_ref() {
+            return client_command_withheld_in(&remote.chat_tree, &mut self.ui.registries, command);
+        }
+        if !mod_api::__private::listened(mod_api::HookId::RegisterClientCommands) {
+            return false;
+        }
+        // The tree `chat_tree_for(None)` kept when it was built for this connection's start,
+        // so a submission checks the level without re-asking the mods each time.
+        let tree = match &self.local_chat_tree {
+            Some(tree) => tree.clone(),
+            None => self.chat_tree_for(None),
+        };
+        client_command_withheld_in(&tree, &mut self.ui.registries, command)
     }
     /// The zoom in effect while playing (a native mod's); the spyglass's own
     /// view wins.
@@ -4129,6 +4221,7 @@ mod tests {
             257,
             0,
             Vec::new(),
+            Vec::new(),
             None,
             None,
         )]));
@@ -4208,6 +4301,10 @@ mod tests {
                 ),
                 (5, 10, 1, false)
             );
+            assert_eq!(
+                sharpness.description,
+                mod_api::Text::translate("enchantment.minecraft.sharpness", Vec::new())
+            );
             let binding = all
                 .iter()
                 .find(|e| e.id == "minecraft:binding_curse")
@@ -4241,12 +4338,17 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_servers_synced_enchantment_reaches_the_registry_reads() {
-        use crate::game::{execution_role::ExecutionRole, game_tests::tests::server_game};
+        super::super::native_entity_refs::tests::with_game(assert_synced_enchantment_reads);
+    }
+
+    fn assert_synced_enchantment_reads(game: &mut super::Game<'_>) {
+        use crate::game::execution_role::ExecutionRole;
         use horizon_protocol::connection::Pipe;
+        use horizon_protocol::packets::configuration::{
+            RegistryData, RegistryEntry, RegistryTags, TagEntry, UpdateTags,
+        };
         use std::sync::Arc;
 
-        let mut resources = None;
-        let mut game = server_game(&mut resources);
         game.options.execution_role = ExecutionRole::Client;
         let (client, _server) = Pipe::pair();
         game.connect_local(client, "EnchantReadTest").unwrap();
@@ -4278,7 +4380,45 @@ mod tests {
             (drill.max_level, drill.weight, drill.anvil_cost, drill.curse),
             (3, 3, 4, false)
         );
+        assert_eq!(drill.description, mod_api::Text::literal("Drill"));
+        let sharpness = all.iter().find(|e| e.id == "minecraft:sharpness").unwrap();
+        assert_eq!(
+            sharpness.description,
+            mod_api::Text::translate("enchantment.minecraft.sharpness", Vec::new())
+        );
         assert_eq!(game.enchantment_min_cost("fixture:drill", 2), Some(18));
+        let pickaxe = mod_api::__private::item_key("minecraft:diamond_pickaxe").unwrap();
+        assert!(game.enchantment_supports("fixture:drill", pickaxe));
+
+        // The local table doesn't know the server's curse tag. Both its initial
+        // membership and a later replacement use the server's registry order.
+        Arc::make_mut(&mut game.remote.as_mut().unwrap().registries).add(RegistryData {
+            registry: "minecraft:enchantment".into(),
+            entries: vec![
+                RegistryEntry {
+                    id: "minecraft:sharpness".into(),
+                    data: None,
+                },
+                RegistryEntry {
+                    id: "fixture:drill".into(),
+                    data: None,
+                },
+            ],
+        });
+        for (ids, expected) in [(vec![1], true), (vec![], false)] {
+            Arc::make_mut(&mut game.remote.as_mut().unwrap().registries).add_tags(&UpdateTags {
+                registries: vec![RegistryTags {
+                    registry: "minecraft:enchantment".into(),
+                    tags: vec![TagEntry {
+                        name: "minecraft:curse".into(),
+                        ids,
+                    }],
+                }],
+            });
+            let updated = game.enchantments();
+            let drill = updated.iter().find(|e| e.id == "fixture:drill").unwrap();
+            assert_eq!(drill.curse, expected);
+        }
     }
     #[test]
     #[ignore = "daily"]
@@ -5355,8 +5495,10 @@ mod tests {
             layout_revision: 0,
             key: (0, 0, 0),
             window: 4,
+            block_origin: None,
             block: Some("gtmod:machine".into()),
             screen: mod_api::Screen::default(),
+            slot_icons: Vec::new(),
             data: Vec::new(),
             extra: None,
         };
