@@ -157,6 +157,7 @@ macro_rules! gui_draw_value {
                 flip: *flip,
                 color: *color,
             },
+            $from::Triangles(tris) => $to::Triangles(tris.clone()),
         }
     };
 }
