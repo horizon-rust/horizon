@@ -1791,7 +1791,10 @@ impl Game<'_> {
                 || trip
                     .gateway
                     .and_then(GatewayJob::source_chunk)
-                    .is_some_and(|c| !self.world.chunks.contains_key(&c))
+                    .is_some_and(|c| {
+                        self.foreign_chunk_owner(self.dim, c).is_none()
+                            && !self.world.chunks.contains_key(&c)
+                    })
                 || self.spectator_waits(trip)
             {
                 k += 1;

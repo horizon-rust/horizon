@@ -195,6 +195,10 @@ pub(super) struct EndState {
     flash: EndFlash,
     /// Gateways waiting for their 3x3 footprint chunks to load before placing.
     pub(super) pending_gateways: Vec<[i32; 3]>,
+    /// Exits already created on this game for a foreign source gateway (`GatewayJob::Find`), so
+    /// concurrent arrivals from the same unsaved gateway share one exit portal before the source
+    /// owner applies the propagated `exit_portal` update.
+    resolved_exits: horizon_core::fast_hash::FxHashMap<[i32; 3], [i32; 3]>,
 }
 
 /// EndFlashState: a purple flash in the End sky every 600 ticks that also
@@ -458,6 +462,7 @@ impl EndState {
                 self.pending_gateways.push(pos);
             }
         }
+        self.resolved_exits.extend(from.resolved_exits.drain());
         from.areas.clear();
     }
     /// Clears all per-level/per-region End state when returning a game to the spare pool.
@@ -470,6 +475,7 @@ impl EndState {
         self.tickets.clear();
         self.eyes.clear();
         self.pending_gateways.clear();
+        self.resolved_exits.clear();
     }
 }
 
@@ -1246,6 +1252,65 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// Sends a newly discovered gateway exit back to the region/server that owns `gateway`'s
+    /// source chunk so its block entity records `exit_portal` without the resolver needing to
+    /// load a foreign chunk.
+    fn propagate_gateway_exit(
+        &self,
+        owner: super::region_map::RegionId,
+        gateway: [i32; 3],
+        exit: [i32; 3],
+        exact: bool,
+    ) {
+        let dim = self.dim;
+        self.regions.tasks.region(owner, move |w| {
+            w.apply_remote_gateway_exit(dim, gateway, exit, exact, 4);
+        });
+    }
+
+    /// Applies a gateway exit discovered by another region/server to the local source gateway
+    /// block entity, forwarding if chunk ownership moved while the task was in flight.
+    pub(super) fn apply_remote_gateway_exit(
+        &mut self,
+        dim: Dim,
+        gateway: [i32; 3],
+        exit: [i32; 3],
+        exact: bool,
+        hops: u8,
+    ) {
+        let chunk = (gateway[0] >> 4, gateway[2] >> 4);
+        if let Some(owner) = self.foreign_chunk_owner(dim, chunk) {
+            if hops > 0 {
+                self.regions.tasks.region(owner, move |w| {
+                    w.apply_remote_gateway_exit(dim, gateway, exit, exact, hops - 1);
+                });
+            }
+            return;
+        }
+        if self.dim == dim {
+            let _ = self.set_gateway_exit(gateway, exit, exact);
+        } else if let Some(p) = self.levels.parked.get_mut(&dim) {
+            if !p.world.chunks.contains_key(&chunk) {
+                return;
+            }
+            let block_id = p.world.block(gateway[0], gateway[1], gateway[2]);
+            if &*self.res.facts().get(block_id).name != "minecraft:end_gateway" {
+                return;
+            }
+            if let BlockEntity::EndGateway(g) = p
+                .world
+                .block_entities
+                .get_or_insert_with((gateway[0], gateway[1], gateway[2]), || {
+                    BlockEntity::EndGateway(Default::default())
+                })
+            {
+                g.exit_portal = Some(exit);
+                g.exact_teleport = exact;
+                p.world.mark_dirty(chunk);
+            }
+        }
+    }
+
     fn known_gateway_exit(&self, gateway: [i32; 3]) -> Option<([i32; 3], bool)> {
         match self
             .world
@@ -1403,16 +1468,22 @@ impl Game<'_> {
             }
             GatewayJob::NoDestination => Err("gateway has no destination".into()),
             GatewayJob::Find { gateway, exact } => {
-                if !self
-                    .world
-                    .chunks
-                    .contains_key(&(gateway[0] >> 4, gateway[2] >> 4))
-                {
+                let source_chunk = (gateway[0] >> 4, gateway[2] >> 4);
+                let foreign_source = self.foreign_chunk_owner(self.dim, source_chunk);
+                if foreign_source.is_none() && !self.world.chunks.contains_key(&source_chunk) {
                     return Err("gateway source chunk is not loaded".into());
                 }
                 // The player and the entities may resolve the same gateway: the
                 // first one to arrive finds the exit, the others use it.
-                let known = self.known_gateway_exit(gateway);
+                let known = if foreign_source.is_none() {
+                    self.known_gateway_exit(gateway)
+                } else {
+                    self.end
+                        .resolved_exits
+                        .get(&gateway)
+                        .copied()
+                        .map(|exit| (exit, exact))
+                };
                 if let Some((exit, exact)) = known {
                     if !exact && !self.search_chunks_loaded(gateway, exit, FIND_EXIT_REACH) {
                         return Ok(None);
@@ -1505,7 +1576,12 @@ impl Game<'_> {
                 self.place_gateway(exit)?;
                 self.set_gateway_exit(exit, gateway, false)?;
                 // setExitPosition keeps the gateway's own exactTeleport.
-                self.set_gateway_exit(gateway, exit, exact)?;
+                if let Some(owner) = foreign_source {
+                    self.end.resolved_exits.insert(gateway, exit);
+                    self.propagate_gateway_exit(owner, gateway, exit, exact);
+                } else {
+                    self.set_gateway_exit(gateway, exit, exact)?;
+                }
                 Ok(Some(bottom_center(exit_target(exit, exact, |e| {
                     find_exit(self, e)
                 }))))
@@ -2099,10 +2175,10 @@ impl Game<'_> {
     fn arrive_through_gateway(&mut self, arrival: GatewayArrival) -> Option<GatewayArrival> {
         let chunk = |at: Vec3| ((at.x.floor() as i32) >> 4, (at.z.floor() as i32) >> 4);
         if !self.world.chunks.contains_key(&chunk(arrival.target))
-            || arrival
-                .job
-                .source_chunk()
-                .is_some_and(|c| !self.world.chunks.contains_key(&c))
+            || arrival.job.source_chunk().is_some_and(|c| {
+                self.foreign_chunk_owner(self.dim, c).is_none()
+                    && !self.world.chunks.contains_key(&c)
+            })
         {
             return Some(arrival);
         }
@@ -2190,11 +2266,14 @@ impl Game<'_> {
             )
         });
         let tickets = self.end.tickets.iter();
-        let sources = self
+        let sources: Vec<(i32, i32)> = self
             .end
             .arrivals
             .iter()
-            .filter_map(|a| a.job.source_chunk());
+            .filter_map(|a| a.job.source_chunk())
+            .chain(self.gateway_source_chunks())
+            .filter(|&c| self.foreign_chunk_owner(self.dim, c).is_none())
+            .collect();
         let search = self
             .end
             .search
@@ -2204,7 +2283,6 @@ impl Game<'_> {
         for c in arrivals
             .chain(tickets.map(|&(c, _)| c))
             .chain(sources)
-            .chain(self.gateway_source_chunks())
             .chain(search)
         {
             if !areas.contains(&c) {

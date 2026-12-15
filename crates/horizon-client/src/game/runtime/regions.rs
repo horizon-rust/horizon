@@ -7282,4 +7282,171 @@ pub(super) mod tests {
             });
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn unsaved_distant_end_gateway_find_resolves_across_owner_and_updates_source() {
+        use horizon_core::geometry::Vec3;
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, _spare, shared, _spares| {
+                a.dim = Dim::End;
+                let a_journal = a.resident_entities.table.borrow().producer();
+                a.bind_resident_owners(&a_journal, Dim::End.key(), true);
+                a.build_registries();
+                if let Some(host) = a.lan.as_mut() {
+                    let dim_id = Dim::End.id();
+                    let conns: Vec<u32> = host.hub.guests.iter().map(|g| g.conn).collect();
+                    for conn in conns {
+                        host.hub
+                            .update_guest(conn, |g| {
+                                g.dimension = dim_id.into();
+                            })
+                            .unwrap();
+                    }
+                    host.hub.config.dimension = dim_id.to_owned();
+                }
+                a.regions
+                    .tasks
+                    .set_level_map(Dim::End, Some(Arc::clone(&shared)));
+
+                // Place an unsaved End gateway at [4, 70, 0] in worker `a`'s chunk (0, 0).
+                // Its GatewayJob::Find target is ~[1024, 75, 0] (chunk (64, 0)), unowned -> SERVER.
+                let gateway_state = a
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:end_gateway")
+                    .unwrap();
+                let end_stone = a
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:end_stone")
+                    .unwrap();
+                a.world.set(4, 70, 0, gateway_state).unwrap();
+                a.world.block_entities.insert(
+                    (4, 70, 0),
+                    horizon_client::containers::BlockEntity::EndGateway(
+                        horizon_client::containers::EndGateway {
+                            age: 0,
+                            exit_portal: None,
+                            exact_teleport: true,
+                        },
+                    ),
+                );
+                a.dropped.push(crate::game::ItemEntity {
+                    attachment_lifetime: Default::default(),
+                    fall_distance: 0.0,
+                    random: horizon_core::random::EntityRandom::own(
+                        horizon_core::random::LegacyRandom::new(0),
+                    ),
+                    rotation: [0.0, 0.0],
+                    join: horizon_client::join_seq::JoinSeq::UNJOINED,
+                    section_order: 0,
+                    no_gravity: true,
+                    id: 905,
+                    thrower: None,
+                    target: None,
+                    stack: horizon_client::items::ItemStack::new("minecraft:ender_pearl", 1),
+                    health: 5,
+                    fire_ticks: 0,
+                    position: Vec3::new(4.5, 70.5, 0.5),
+                    previous: Vec3::new(4.5, 70.5, 0.5),
+                    velocity: Vec3::ZERO,
+                    on_ground: false,
+                    vertical_collision: false,
+                    horizontal_collision: false,
+                    age: 0,
+                    pickup_delay: 40,
+                    bob_offset: 0.0,
+                    ticks: 0,
+                    needs_sync: false,
+                    stuck: Vec3::ZERO,
+                    was_touching_water: false,
+                    size_answer: None,
+                });
+
+                a.find_end_gateway_portals();
+                a.handle_end_gateway_portals();
+                a.resolve_end_gateway_arrivals().unwrap();
+                a.route_end_gateway_arrivals(None);
+                assert!(
+                    a.end.arrivals.is_empty() && !a.dropped.iter().any(|d| d.id == 905),
+                    "worker must route unsaved distant GatewayJob::Find arrival to SERVER"
+                );
+
+                // Prepare SERVER without source chunk (0, 0), with destination/search chunks around (64, 0).
+                let mut server = spare_game(a);
+                server.dim = Dim::End;
+                let s_journal = server.resident_entities.table.borrow().producer();
+                server.bind_resident_owners(&s_journal, Dim::End.key(), true);
+                server.build_registries();
+                server.regions.tasks = Arc::clone(&a.regions.tasks);
+                server.regions.global = Arc::clone(&a.regions.global);
+                server.world.chunks.clear();
+                for cx in 62..=66 {
+                    for cz in -2..=2 {
+                        let mut chunk = horizon_client::chunk::Chunk::empty(cx, cz);
+                        chunk.lit = true;
+                        server.world.chunks.insert((cx, cz), Arc::new(chunk));
+                    }
+                }
+                server.world.set(1024, 60, 0, end_stone).unwrap();
+
+                server.run_region_tasks();
+                assert!(
+                    server.end.arrivals.iter().any(|arr| arr.live_id() == Some(905)),
+                    "SERVER must adopt routed GatewayJob::Find arrival"
+                );
+                server.keep_gateway_destinations();
+                assert!(
+                    !server.streaming.extra.iter().any(|&(c, _)| c == (0, 0)),
+                    "SERVER must not queue worker-owned source chunk (0, 0) in streaming.extra"
+                );
+
+                // Resolve without source chunk (0, 0) loaded on SERVER: must not stall.
+                server.resolve_end_gateway_arrivals().unwrap();
+                assert!(
+                    server.end.arrivals.is_empty(),
+                    "GatewayJob::Find must resolve without stalling on foreign source chunk"
+                );
+                let landed = server
+                    .dropped
+                    .iter()
+                    .find(|d| d.id == 905)
+                    .expect("item 905 remains live on SERVER");
+                assert!(
+                    (landed.position.x - 1024.5).abs() < 1e-6
+                        && (landed.position.y - 70.0).abs() < 1e-6
+                        && (landed.position.z - 0.5).abs() < 1e-6,
+                    "item 905 must land at newly created exit [1024, 70, 0], got {:?}",
+                    landed.position
+                );
+                assert!(
+                    matches!(
+                        server.world.block_entities.get(&(1024, 70, 0)),
+                        Some(horizon_client::containers::BlockEntity::EndGateway(g))
+                            if g.exit_portal == Some([4, 70, 0])
+                    ),
+                    "exit gateway must point back to source [4, 70, 0]"
+                );
+
+                // Worker `a` receives the propagated exit update on its next task pass.
+                a.world.modified.clear();
+                a.run_region_tasks();
+                assert!(
+                    matches!(
+                        a.world.block_entities.get(&(4, 70, 0)),
+                        Some(horizon_client::containers::BlockEntity::EndGateway(g))
+                            if g.exit_portal == Some([1024, 70, 0]) && g.exact_teleport
+                    ),
+                    "source gateway on worker `a` must record discovered exit [1024, 70, 0]"
+                );
+                assert!(
+                    a.world.modified.contains(&(0, 0)),
+                    "source chunk (0, 0) must be marked dirty after exit update"
+                );
+            });
+        });
+    }
 }

@@ -655,6 +655,30 @@ impl Game<'_> {
         self.regions.tasks.owner(dim, chunk) == id
     }
 
+    /// Owner of `chunk` in `dim` when it is not owned by this game; `None` when this game owns
+    /// `chunk` locally (including when regions are inactive for `dim`).
+    pub(super) fn foreign_chunk_owner(&self, dim: Dim, chunk: (i32, i32)) -> Option<RegionId> {
+        if let Some(link) = self.regions.link.as_ref() {
+            if self.dim != dim {
+                return Some(SERVER);
+            }
+            match link.shared.map.owner_of_chunk(chunk) {
+                Some(o) if o.id == link.id && !link.shared.server_holds(chunk) => None,
+                Some(o) if !link.shared.server_owns(chunk) => Some(o.id),
+                _ => Some(SERVER),
+            }
+        } else if let Some(set) = self.regions.resident.get(&dim) {
+            if set.shared.server_owns(chunk) {
+                None
+            } else {
+                set.shared.map.owner_of_chunk(chunk).map(|o| o.id)
+            }
+        } else {
+            let owner = self.regions.tasks.owner(dim, chunk);
+            (owner != SERVER).then_some(owner)
+        }
+    }
+
     /// Where the player `uuid` stands, when this game holds them.
     pub(super) fn place_of_player(&self, uuid: u128) -> Option<Place> {
         let g = self

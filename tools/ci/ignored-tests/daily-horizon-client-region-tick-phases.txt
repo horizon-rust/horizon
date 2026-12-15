@@ -7,3 +7,4 @@ horizon-client game::regions::tests::region_handoff_preserves_join_lifecycle_dra
 horizon-client game::regions::tests::worker_region_ticks_higher_block_entities_and_defers_mid_pass_spawns lib daily resources
 horizon-client game::regions::tests::general_row_indexed_attachments_rebind_across_lend_parcel_and_return lib daily resources
 horizon-client game::regions::tests::worker_region_routes_foreign_end_gateway_arrival_to_server_or_owner lib daily resources
+horizon-client game::regions::tests::unsaved_distant_end_gateway_find_resolves_across_owner_and_updates_source lib daily resources
