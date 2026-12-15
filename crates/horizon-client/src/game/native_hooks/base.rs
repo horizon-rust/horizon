@@ -2808,15 +2808,12 @@ impl Game<'_> {
     ) {
         self.fire_anvil_craft_post(player, name, pos, craft);
     }
-    /// A smithing result was prepared for a server player at `pos`. Change it before it is sent.
+    /// A smithing result was prepared for a server player at `pos`. `template`, `base` and `addition` are the table's three input slots (0, 1, 2). Change `result` before it is sent.
     pub(in crate::game) fn native_prepare_smithing(
         &mut self,
-        player: u128,
-        name: &str,
-        pos: [i32; 3],
-        result: &mut Option<ItemStack>,
+        call: mod_api::__private::PrepareSmithingCall<'_>,
     ) {
-        self.fire_prepare_smithing(player, name, pos, result);
+        self.fire_prepare_smithing(call);
     }
     /// A crafting-grid result was prepared for a server player; `pos` is the crafting table, or None for the inventory grid. Change `result` before it is sent.
     pub(in crate::game) fn native_prepare_item_craft(

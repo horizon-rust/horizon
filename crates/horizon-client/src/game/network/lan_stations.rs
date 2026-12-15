@@ -242,7 +242,27 @@ impl Game<'_> {
                 })
                 .unwrap_or((0, String::new()));
             let mut result = menu.slot(3).cloned();
-            self.native_prepare_smithing(uuid, &name, pos, &mut result);
+            use crate::game::api_values::{TryIntoApi, TryIntoEngine};
+            let (template, base, addition) =
+                (menu.slot(0).cloned(), menu.slot(1).cloned(), menu.slot(2).cloned());
+            let (template, base, addition) = (
+                template.as_ref().and_then(|s| s.try_into_api().ok()),
+                base.as_ref().and_then(|s| s.try_into_api().ok()),
+                addition.as_ref().and_then(|s| s.try_into_api().ok()),
+            );
+            let mut api_result = result.as_ref().and_then(|s| s.try_into_api().ok());
+            self.native_prepare_smithing(mod_api::__private::PrepareSmithingCall {
+                player: uuid,
+                name: &name,
+                pos,
+                template: template.as_ref(),
+                base: base.as_ref(),
+                addition: addition.as_ref(),
+                result: &mut api_result,
+            });
+            if let Some(replaced) = api_result.and_then(|s| s.try_into_engine(self.items()).ok()) {
+                result = Some(replaced);
+            }
             let env = self.menu_env();
             menu.set_slot(&env, 3, result);
         }
