@@ -2,7 +2,7 @@
 //! adapter sees it. This does not enable protocol 763 in server negotiation.
 use crate::{
     Error, Result,
-    buf::{Reader, Writer},
+    buf::{Codec, Ident, Reader, Writer},
 };
 
 /// Packet bodies without ids. Deliver registry data in configuration, finish
@@ -22,7 +22,7 @@ pub fn split_join_game(payload: &[u8]) -> Result<JoinGame> {
     let modes = r.bytes(2)?;
     let levels = r.position();
     for _ in 0..r.count(r.remaining())? {
-        r.string(32767)?;
+        Ident::read(&mut r)?;
     }
     login.bytes(r.since(levels));
 
@@ -41,8 +41,8 @@ pub fn split_join_game(payload: &[u8]) -> Result<JoinGame> {
     let registry_end = r.position();
 
     let spawn = r.position();
-    r.string(32767)?; // dimension type
-    r.string(32767)?; // dimension
+    Ident::read(&mut r)?; // dimension type
+    Ident::read(&mut r)?; // dimension
     r.i64()?; // hashed seed
     let spawn = r.since(spawn);
     login.varint(r.varint()?); // max players
@@ -58,7 +58,7 @@ pub fn split_join_game(payload: &[u8]) -> Result<JoinGame> {
     let death = r.bool()?;
     login.bool(death);
     if death {
-        login.string(&r.string(32767)?);
+        login.string(&Ident::read(&mut r)?);
         login.i64(r.i64()?);
     }
     login.varint(r.varint()?); // portal cooldown
@@ -93,6 +93,20 @@ mod tests {
         let mut invalid = packet.to_vec();
         invalid.push(0);
         assert!(split_join_game(&invalid).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_dimension_names_and_non_compound_registries() {
+        let header = b"\0\0\0\x07\0\x02\xff\x01";
+        let spawn = b"\x03a:c\x03a:b12345678\x14\x09\x08\x01\0\x01\0\0\x01";
+        let join = |level: &[u8], registry: &[u8]| {
+            split_join_game(&[&header[..], level, registry, &spawn[..]].concat())
+        };
+        let compound = b"\x0a\0\0\0";
+        assert!(join(b"\x03a:b", compound).is_ok());
+        assert!(join(b"\x03A:b", compound).is_err());
+        // A named byte tag would parse as valid NBT, but cannot describe a registry.
+        assert!(join(b"\x03a:b", b"\x01\0\0\0").is_err());
     }
 
     #[test]
