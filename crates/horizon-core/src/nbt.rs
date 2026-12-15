@@ -601,11 +601,9 @@ impl<'a> Reader<'a, '_> {
                 self.charge(4 * len as u64)?;
                 let bytes = self.take(len * 4)?;
                 let mut values = Vec::with_capacity(len);
-                values.extend(
-                    bytes
-                        .chunks_exact(4)
-                        .map(|chunk| i32::from_be_bytes(chunk.try_into().unwrap())),
-                );
+                for chunk in bytes.chunks_exact(4) {
+                    values.push(i32::from_be_bytes(chunk.try_into().unwrap()));
+                }
                 Tag::IntArray(values)
             }
             12 => {
@@ -613,11 +611,9 @@ impl<'a> Reader<'a, '_> {
                 self.charge(8 * len as u64)?;
                 let bytes = self.take(len * 8)?;
                 let mut values = Vec::with_capacity(len);
-                values.extend(
-                    bytes
-                        .chunks_exact(8)
-                        .map(|chunk| i64::from_be_bytes(chunk.try_into().unwrap())),
-                );
+                for chunk in bytes.chunks_exact(8) {
+                    values.push(i64::from_be_bytes(chunk.try_into().unwrap()));
+                }
                 Tag::LongArray(values)
             }
             _ => return Err(self.error("unknown tag type")),
