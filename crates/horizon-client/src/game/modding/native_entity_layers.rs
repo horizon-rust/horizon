@@ -73,6 +73,10 @@ pub(in crate::game) struct StockLayerContext<'a> {
     pub(in crate::game) first_person: Option<&'a mod_api::FirstPersonBody>,
     pub(in crate::game) player_name: Option<&'a str>,
     pub(in crate::game) local_player: bool,
+    /// The stock draw this redraw stands in for ran under `cem_anim::in_gui`
+    /// (a screen's preview): an armour redraw re-evaluates its CEM animation,
+    /// so it must see the same `is_in_gui`.
+    pub(in crate::game) in_gui: bool,
 }
 
 #[cfg(test)]
@@ -88,6 +92,7 @@ impl StockLayerContext<'_> {
             first_person: None,
             player_name: None,
             local_player: false,
+            in_gui: false,
         }
     }
 }
@@ -506,6 +511,27 @@ impl Game<'_> {
     /// Emits a single built-in stock layer for `mob` with its exact frame pose, light and vanilla
     /// visibility conditions.
     fn draw_single_stock_layer(
+        &self,
+        mob: &Mob,
+        id: u32,
+        layer: StockLayer,
+        context: StockLayerContext<'_>,
+        frame: (f32, DVec3, u32),
+        out: &mut Vec<Vertex>,
+    ) {
+        // An armour redraw re-evaluates its CEM animation (`render_armor_only`):
+        // in a preview it must see `is_in_gui`, as the draw it stands in for did.
+        // The preview's other stock layers drew outside `in_gui`, as here.
+        if context.in_gui && matches!(layer, StockLayer::Armor(_, _)) {
+            horizon_client::mobs::cem_anim::in_gui(|| {
+                self.draw_single_stock_layer_inner(mob, id, layer, context, frame, out)
+            });
+        } else {
+            self.draw_single_stock_layer_inner(mob, id, layer, context, frame, out);
+        }
+    }
+
+    fn draw_single_stock_layer_inner(
         &self,
         mob: &Mob,
         id: u32,

@@ -1012,6 +1012,7 @@ impl Game<'_> {
                 first_person,
                 player_name: Some(&name),
                 local_player: true,
+                in_gui: false,
             };
             self.mod_layer_geometry(
                 m,
@@ -1182,6 +1183,7 @@ impl Game<'_> {
                 first_person: None,
                 player_name: Some(&name),
                 local_player: true,
+                in_gui: true,
             };
             redrawn = self.mod_layer_geometry(
                 &m,
@@ -2210,7 +2212,11 @@ mod preview_tests {
     /// world: `armorCutoutNoCullGlint` layers and foil items get a glint face.
     #[test]
     fn the_preview_glints_its_enchanted_armour_and_items() {
-        use horizon_client::{item_render::GlintFrame, mesher::Vertex, mobs::render::ARMOR_GLINT};
+        use horizon_client::{
+            item_render::GlintFrame,
+            mesher::Vertex,
+            mobs::render::{ARMOR_GLINT, ARMOR_GLINT_ONLY},
+        };
         let face = |layer: u32, glint_uv: [f32; 2]| {
             [[-1.0, -1.0], [-1.0, 1.0], [1.0, 1.0], [1.0, -1.0]].map(|[x, y]| Vertex {
                 pos: [x, y, 0.0],
@@ -2231,6 +2237,8 @@ mod preview_tests {
             // The upper bits carry the HDR tier, not the overlay.
             face(ARMOR_GLINT | 1 << 16, [0.25, 0.75]),
             away,
+            // A hidden armour base leaves its standalone foil as a glint face.
+            face(ARMOR_GLINT_ONLY, [0.25, 0.75]),
         ]
         .into_iter()
         .flatten()
@@ -2244,7 +2252,7 @@ mod preview_tests {
         let gui = glam::Mat4::IDENTITY;
         let glints = preview_glint_quads(&verts, gui, &[], frame);
         // The plain face has none; the armour face looking away is culled.
-        assert_eq!(glints.len(), 3);
+        assert_eq!(glints.len(), 4);
         let armor = horizon_client::item_render::Glint {
             speed: 0.5,
             alpha: 0.75,
@@ -2260,9 +2268,12 @@ mod preview_tests {
         // The item's glint UV is already transformed.
         assert_eq!((glints[1].2[0], glints[1].3), ([3.0, 4.0], false));
         assert!(glints[2].3);
+        // The standalone foil is an armour glint face, its UV scrolled as armour.
+        assert!(glints[3].3);
+        assert_eq!(glints[3].2[0], armor.uv([0.25, 0.75]));
         // A no-cull (wings) face that looks away keeps its glint, turned.
         let kept = preview_glint_quads(&verts, gui, std::slice::from_ref(&(16..20)), frame);
-        assert_eq!(kept.len(), 4);
+        assert_eq!(kept.len(), 5);
         assert_eq!(kept[3].0[0], verts[16 + 3].pos);
     }
 

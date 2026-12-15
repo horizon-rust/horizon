@@ -9144,6 +9144,7 @@ impl Game<'_> {
                     first_person: None,
                     player_name: who.as_ref().map(|w| w.name),
                     local_player: false,
+                    in_gui: false,
                 };
                 self.mod_layer_geometry(
                     mob,

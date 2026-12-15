@@ -518,6 +518,7 @@ impl Game<'_> {
                 .as_deref()
                 .or_else(|| self.remote_player_name(mob.id)),
             local_player: false,
+            in_gui: true,
         };
         horizon_client::mobs::cem_anim::in_gui(|| {
             self.mod_layer_geometry(
