@@ -22,7 +22,7 @@ mod block_entity_data;
 #[cfg(test)]
 mod block_entity_data_tests;
 use super::raw_backlog::Received;
-use super::remote_chunks::{ChunkDecoder, ChunkFormat, Next};
+use super::remote_chunks::{ChunkDecoder, ChunkFormat, Ingress, Next};
 use super::render_tick::{mob_tracking_body, player_tracking_body};
 use super::{Dim, Game, Mining, Screen, level_sounds::LevelSound};
 use crate::game::api_values::TryIntoApi;
@@ -592,6 +592,8 @@ pub(super) struct Remote {
     /// The game's enchantments and the server's that it lacks (a data
     /// pack's), from their synced data; `None` when the server has none.
     pub(super) enchantments: Option<Arc<horizon_client::enchant::Enchantments>>,
+    /// The host's banner patterns and ordered loom tags, when synchronized.
+    pub(super) banners: Option<Arc<horizon_client::banner::Banners>>,
     pub(super) joined: bool,
     /// The connection follows a `/transfer` (`ConnectScreen.startConnecting` with a
     /// `TransferState`): a failed join is titled `connect.failed.transfer`.
@@ -647,7 +649,7 @@ pub(super) struct Remote {
     /// biome registry); replaced whenever one of them changes.
     pub(super) chunk_format: Arc<ChunkFormat>,
     /// Decodes chunk packets as they arrive, off the frame.
-    decoder: ChunkDecoder,
+    pub(super) decoder: ChunkDecoder,
     /// Options.serverRenderDistance: the server's view distance from the
     /// login or the last chunk-cache-radius packet.
     pub(super) view_distance: i32,
@@ -725,6 +727,8 @@ pub(super) struct Remote {
     pub(super) cart_lerps: HashMap<i32, CartLerp>,
     /// Living entities' `SteppedInterpolationHandler`s.
     pub(super) stepped: HashMap<i32, SteppedInterpolation>,
+    /// Last interpolated pose before the controlling client's own travel.
+    vehicle_step: Option<(i32, PosRot)>,
     /// `LivingEntity.lerpHeadTo`: the head yaw and the ticks left to reach it.
     pub(super) head_lerps: HashMap<i32, (f32, u32)>,
     /// The happy ghast the player just got off, until the server's teleport
@@ -908,8 +912,8 @@ pub(super) struct Remote {
     pub(super) debug_query: super::debug_keys::DebugQuery,
 }
 
-/// The time a frame spends on chunk packets before it leaves the rest of
-/// the received events for the next frame. A batch of 25 to 60 columns
+/// Between client ticks, spend this long inserting chunks before leaving
+/// the rest for the next poll. A batch of 25 to 60 columns
 /// (0.1 ms each on an M4 Pro) all in one frame was a 3 to 8 ms frame every
 /// time the player crossed a chunk border at 32 chunks; they decode on the
 /// chunk decoder's thread now, and the frame only inserts them.
@@ -965,6 +969,7 @@ mod skins;
 mod tick;
 mod tick_entities;
 mod use_prediction;
+mod vehicle_interpolation;
 mod wire;
 
 // The `Game` methods moved into the files above stay here as the mod points they were, by name, module path and

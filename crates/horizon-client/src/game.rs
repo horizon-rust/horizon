@@ -1723,7 +1723,7 @@ struct Game<'a> {
     /// The boats and minecarts `native_vehicle_moved` follows (lan_vehicles.rs).
     watched_vehicles: Vec<lan_vehicles::WatchedVehicle>,
     /// Songs playing from jukeboxes (tracked sound handles).
-    jukebox_sounds: HashMap<(i32, i32, i32), u64>,
+    jukebox_sounds: HashMap<(i32, i32, i32), jukebox::PlayingSong>,
     bolts: Vec<lightning::Bolt>,
     maps: maps::Maps,
     /// The ender dragon fight (game/mobs/dragon.rs).
@@ -4467,7 +4467,11 @@ impl Game<'_> {
             return;
         }
         // The game master blocks' screens open on the player's own client
-        // (`StructureBlockEntity.usedBy`); the server has nothing to open.
+        // (`TestInstanceBlock.useWithoutItem`: `level.isClientSide()` ->
+        // `player.openTestInstanceBlock(be)`, and the structure, jigsaw and
+        // test blocks likewise); the server has nothing to open. A remote
+        // client already opened it by prediction, and a LAN guest's client
+        // opens its own, so only the integrated local player opens here.
         if matches!(
             &*name,
             "minecraft:structure_block"
@@ -4475,6 +4479,9 @@ impl Game<'_> {
                 | "minecraft:test_block"
                 | "minecraft:test_instance_block"
         ) {
+            if self.remote.is_none() && self.lan_acting.is_none() {
+                self.open_block_editor_if_editable(key);
+            }
             return;
         }
         // SignBlock.useWithoutItem: the text editor, not a container.
@@ -10802,19 +10809,18 @@ impl Game<'_> {
                         ) {
                             return Ok(());
                         }
-                        if scroll.is_none() {
+                        let Some((wheel, _)) = scroll else {
                             return Ok(());
-                        }
+                        };
                         // MC-266429, off by default: on macOS with Shift held,
                         // the wheel arrived horizontal and vanilla's negated
-                        // value runs the hotbar backwards. The fix keeps its
-                        // sign. Disabled, this is vanilla's wheel value.
-                        let wheel = horizon_client::mouse::hotbar_wheel(
+                        // value runs the hotbar backwards.
+                        #[cfg(all(target_os = "macos", feature = "horizon-extras"))]
+                        let wheel = macos_shift_hotbar_scroll::adjusted_wheel(
                             horizontal_steps,
                             vertical_steps,
                             self.has_shift_down(),
                             self.settings.extras.macos_shift_hotbar_scroll_fix,
-                            cfg!(target_os = "macos"),
                         );
                         self.hotbar_wheel_step(wheel, vertical_steps);
                     }
@@ -12644,7 +12650,10 @@ pub(crate) fn run_with(
     let mut options = Options::read(options)?;
     options.mods.native = Arc::new(native);
     options.mods.startup_packages = Some(Arc::new(packages));
+    // `convert --server` takes the dedicated server's mod side but runs no server: no EULA or
+    // server.properties step.
     if options.execution_role == execution_role::ExecutionRole::DedicatedServer
+        && options.convert.is_none()
         && !dedicated::preflight(&mut options)?
     {
         return Ok(());
@@ -12664,11 +12673,12 @@ pub(crate) fn run_with(
     }
     // A dedicated server too: vanilla's "Server Shutdown Thread" (`DedicatedServer.initServer`'s
     // shutdown hook) halts the server and saves its players and levels on SIGTERM, SIGINT or SIGHUP.
-    // A cache-only run (`--warm-cache`) never enters an event loop that would consume the counted
-    // request, so it keeps the default handling: one Ctrl-C or SIGTERM stops the preparation.
+    // Neither `convert` nor `--warm-cache` runs the event loop that consumes stop
+    // requests. Keep the default signal handling for both one-shot commands.
     if (options.execution_role.is_client()
         || options.execution_role == execution_role::ExecutionRole::DedicatedServer)
         && !options.prepare_caches
+        && options.convert.is_none()
     {
         horizon_threads::catch_stop_signals();
     }
@@ -12708,7 +12718,7 @@ pub(crate) fn run_with(
     // (`gfx::safe_start`); held in memory too, for a hold its settings file didn't keep.
     let marker_dir = Game::options_path()
         .parent()
-        .filter(|_| owns_device_loss_marker(&options))
+        .filter(|_| options.convert.is_none() && owns_device_loss_marker(&options))
         .map(std::path::Path::to_path_buf);
     if let Some(dir) = &marker_dir {
         horizon_client::gfx::safe_start::arm_watchdog_dir(dir);
@@ -12784,6 +12794,9 @@ pub(crate) fn run_with(
     mods::register_particles(options.execution_role);
     mods::freeze_declarations()?;
     mod_phase.advance(mod_api::__private::ModPhase::Setup)?;
+    if let Some(convert) = options.convert.as_ref() {
+        return world_convert::run(&vanilla_root, &options, convert);
+    }
     // Only the caches: before the start's own marks in options.txt, so the player's first
     // launch still is one.
     if options.prepare_caches {
