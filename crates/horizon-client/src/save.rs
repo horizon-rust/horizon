@@ -4404,21 +4404,29 @@ impl SaveDir {
     /// authoritative again. This never clears a native backend's world-wide
     /// write stop, including when a present record has no valid entity list.
     pub fn load_entities(&self, x: i32, z: i32) -> Vec<Tag> {
+        self.try_load_entities(x, z).unwrap_or_default()
+    }
+    /// Like [`Self::load_entities`], returning `Err` when reading the stored entity
+    /// record failed (or a native backend returned an invalid entity list), so callers
+    /// performing a limbo-chunk merge can distinguish a read failure from a genuinely
+    /// absent or empty record. A failed read is remembered in `failed_entity_reads` to
+    /// protect the stored record; a later successful read clears the mark.
+    pub fn try_load_entities(&self, x: i32, z: i32) -> Result<Vec<Tag>> {
         let Ok(root) = self.try_read_record("entities", x, z) else {
             self.note_entity_read_failure(x, z);
-            return Vec::new();
+            return Err(format!("failed to read saved entities for chunk ({x}, {z})").into());
         };
         let entities = match root.as_ref().and_then(|root| root.tag.get("Entities")) {
             Some(Tag::List(list)) => list.clone(),
             _ if root.is_some() && self.backend.is_some() => {
                 self.report_read_failure("entities", x, z, &"invalid saved entity list");
                 self.note_entity_read_failure(x, z);
-                return Vec::new();
+                return Err(format!("invalid saved entity list for chunk ({x}, {z})").into());
             }
             _ => Vec::new(),
         };
         self.forget_entity_read_failure(x, z);
-        entities
+        Ok(entities)
     }
     fn note_entity_read_failure(&self, x: i32, z: i32) {
         self.failed_entity_reads

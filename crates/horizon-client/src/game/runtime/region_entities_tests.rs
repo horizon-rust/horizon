@@ -843,3 +843,279 @@ fn save_all_flush_handles_parked_panic_and_save_failure_without_spinning() {
         });
     });
 }
+
+/// Regression for #24805 follow-up (2A): once a region is abandoned by the watchdog and the server
+/// recovers its raids / End dragon fight and saves newer state, a resuming abandoned thread calling
+/// `write_shared_raids`, `save_raids`, or `save_fight` must not overwrite the recovered files.
+#[test]
+#[ignore = "daily"]
+fn abandoned_region_cannot_overwrite_recovered_raids_or_dragon_fight() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let born = a.region_topology().born.into_iter().next().unwrap();
+            let mut b = born.game;
+            b.regions.worker = true;
+            b.save = std::sync::Arc::clone(&a.save);
+            b.world_root = a.world_root.clone();
+
+            let abandoned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            b.regions.abandoned = Some(std::sync::Arc::clone(&abandoned));
+
+            // 1. Raids: B holds stale raid #1 (center x=100), server recovers and writes newer
+            // state for raid #1 (center x=999). Abandoned B must not overwrite `raids.dat`.
+            let raids_path = a.raids_path(a.dim);
+            let stale_raid = horizon_client::raid::Raid::new([100, 64, 0], 2, 1);
+            b.load_raids();
+            b.raiding.raids.map.insert(1, stale_raid);
+            b.raiding.raids.next_id = 1;
+            b.raiding.raids.dirty = true;
+            b.post_raids_copy();
+
+            abandoned.store(true, std::sync::atomic::Ordering::Release);
+            a.recover_level_owned(born.id);
+            a.load_raids();
+            let mut newer_raid = horizon_client::raid::Raid::new([999, 64, 0], 2, 2);
+            newer_raid.groups_spawned = 3;
+            a.raiding.raids.map.insert(1, newer_raid);
+            a.raiding.raids.dirty = true;
+            assert!(a.write_shared_raids(&raids_path));
+
+            // Resuming abandoned B tries to commit stale raids directly.
+            assert!(
+                !b.write_shared_raids(&raids_path),
+                "abandoned region write_shared_raids must refuse commit"
+            );
+            b.save_raids();
+            let disk_raids = horizon_client::save::read_saved_dat(&raids_path)
+                .and_then(|t| t.get("data").cloned())
+                .map(|d| horizon_client::raid::Raids::from_nbt(&d, 0))
+                .expect("raids.dat must exist");
+            assert_eq!(
+                disk_raids.map.get(&1).map(|r| (r.center, r.groups_spawned)),
+                Some(([999, 64, 0], 3)),
+                "abandoned region must not overwrite newer recovered raids.dat"
+            );
+
+            // 2. Dragon fight: server writes newer `killed = true`; abandoned B holding stale
+            // `killed = false` must not overwrite `ender_dragon_fight.dat`.
+            let fight_path = a.fight_path();
+            a.fight = super::dragon::Fight::default();
+            a.fight.loaded = true;
+            a.fight.killed = true;
+            a.fight.previously_killed = true;
+            a.fight.dirty = true;
+            a.save_fight();
+
+            b.fight = super::dragon::Fight::default();
+            b.fight.loaded = true;
+            b.fight.killed = false;
+            b.fight.previously_killed = false;
+            b.fight.dirty = true;
+            b.save_fight();
+            assert!(
+                b.fight.dirty,
+                "abandoned region save_fight must not mark fight clean or write file"
+            );
+            let disk_fight = horizon_client::save::read_saved_dat(&fight_path)
+                .and_then(|t| t.get("data").cloned())
+                .expect("ender_dragon_fight.dat must exist");
+            assert_eq!(
+                disk_fight.get("dragon_killed"),
+                Some(&horizon_core::nbt::Tag::Byte(1)),
+                "abandoned region must not overwrite newer recovered dragon fight file"
+            );
+        });
+    });
+}
+
+/// Regression for #24805 follow-up (2B): a fresh XP orb without a pre-existing UUID in
+/// `persist.uuids` must remember the UUID generated on its first save, so repeated terminal saves
+/// into an unheld limbo chunk update one record instead of duplicating XP on disk.
+#[test]
+#[ignore = "daily"]
+fn fresh_xp_orb_persists_uuid_without_duplicating_across_terminal_limbo_saves() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+            b.regions.worker = true;
+            b.save = std::sync::Arc::clone(&a.save);
+
+            let far_chunk = (FAR as i32) >> 4;
+            b.world.chunks.remove(&(far_chunk, 0));
+            let orb_id = 955;
+            b.orbs.push(horizon_client::entities::ExperienceOrb::new(
+                orb_id,
+                Vec3::new(FAR + 2.5, 64.0, 2.5),
+                Vec3::ZERO,
+                17,
+            ));
+            assert!(!b.persist.uuids.contains_key(&orb_id));
+
+            b.save_entities_with(true, true).unwrap();
+            let assigned = *b
+                .persist
+                .uuids
+                .get(&orb_id)
+                .expect("first save_orb must record the generated UUID in persist.uuids");
+            b.save_entities_with(true, true).unwrap();
+            assert_eq!(
+                b.persist.uuids.get(&orb_id).copied(),
+                Some(assigned),
+                "second save must reuse the same UUID"
+            );
+
+            let on_disk = b.save.load_entities(far_chunk, 0);
+            let orbs: Vec<_> = on_disk
+                .iter()
+                .filter(|t| {
+                    t.get("id")
+                        == Some(&horizon_core::nbt::Tag::String(
+                            "minecraft:experience_orb".into(),
+                        ))
+                })
+                .collect();
+            assert_eq!(
+                orbs.len(),
+                1,
+                "repeated terminal limbo saves must not duplicate a fresh XP orb on disk"
+            );
+        });
+    });
+}
+
+/// Regression for #24805 follow-up (2C): a terminal limbo merge that hits a corrupt on-disk entity
+/// record must return an error, preserve the corrupt file on disk, still save healthy held chunks,
+/// and succeed once the chunk becomes readable again.
+#[test]
+#[ignore = "daily"]
+fn terminal_limbo_merge_surfaces_read_failure_without_clobbering_disk() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+            b.regions.worker = true;
+            b.save = std::sync::Arc::clone(&a.save);
+            let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
+
+            let far_chunk = (FAR as i32) >> 4;
+            // Put one live cow in held chunk `(far_chunk, 0)` and one limbo cow in unheld,
+            // unowned chunk `(limbo_chunk, 0)` in a distinct region file so corrupting the
+            // limbo chunk's region file cannot overlap the held chunk's region file.
+            let limbo_chunk = far_chunk + 32;
+            let uuid_held = [9, 6, 0, 1];
+            let uuid_limbo = [9, 6, 0, 2];
+            b.mobs.push(Mob::new(
+                961,
+                cow.clone(),
+                Vec3::new(FAR + 2.5, 64.0, 2.5),
+                0.0,
+            ));
+            b.persist.uuids.insert(961, uuid_held);
+            b.mobs.push(Mob::new(
+                962,
+                cow,
+                Vec3::new(f64::from(limbo_chunk * 16) + 2.5, 64.0, 2.5),
+                0.0,
+            ));
+            b.persist.uuids.insert(962, uuid_limbo);
+
+            // Corrupt the entity region file for `(limbo_chunk, 0)` on disk.
+            let rx = limbo_chunk.div_euclid(32);
+            let lx = limbo_chunk.rem_euclid(32) as usize;
+            let entities_dir = b.save.root.join("entities");
+            std::fs::create_dir_all(&entities_dir).unwrap();
+            let region_path = entities_dir.join(format!("r.{rx}.0.mca"));
+            let mut corrupt = vec![0u8; 3 * 4096];
+            corrupt[lx * 4..lx * 4 + 4].copy_from_slice(&((2u32 << 8) | 1u32).to_be_bytes());
+            let s2 = 2 * 4096;
+            corrupt[s2..s2 + 4].copy_from_slice(&16u32.to_be_bytes());
+            corrupt[s2 + 4] = 2;
+            corrupt[s2 + 5..s2 + 20].fill(0xFF);
+            std::fs::write(&region_path, &corrupt).unwrap();
+
+            assert!(
+                b.save_entities_with(true, true).is_err(),
+                "terminal limbo merge with unreadable chunk must return Err"
+            );
+            assert_eq!(
+                std::fs::read(&region_path).unwrap(),
+                corrupt,
+                "corrupt entity file must remain protected on disk"
+            );
+            assert_eq!(
+                saved_copies(&b, uuid_held),
+                1,
+                "healthy held chunk in the same terminal save must still persist"
+            );
+
+            // Once the corrupt file is cleared and the level reopens its save handle, a retry
+            // succeeds and writes the limbo cow.
+            std::fs::remove_file(&region_path).unwrap();
+            b.save = std::sync::Arc::new(horizon_client::save::SaveDir::new(
+                b.save.root.clone(),
+                horizon_client::chunk::LevelShape::OVERWORLD,
+            ));
+            b.save_entities_with(true, true).unwrap();
+            assert_eq!(
+                saved_copies(&b, uuid_limbo),
+                1,
+                "limbo cow must persist once the entity chunk becomes readable again"
+            );
+        });
+    });
+}
+
+/// Regression for `/list` with regions enabled: console `/list` on the global server game lists
+/// players held by worker regions even when the global hub holds 0 local players, while a
+/// non-privileged player's `/list` excludes cross-region vanished players.
+#[test]
+#[ignore = "daily"]
+fn list_command_includes_worker_region_players_and_respects_cross_region_vanish() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+            b.regions.worker = true;
+
+            let list_ctx = a.ui.dispatcher.0.parse("list", &a.ui.registries).context;
+
+            // Server console `/list` on `a`: `a` holds guest 12 locally, `b` holds guest 13 in a
+            // worker region. Both must appear in console `/list`.
+            let console_count = a.cmd_list(&list_ctx).unwrap();
+            assert_eq!(
+                console_count, 2,
+                "console /list must count both local and worker-region players"
+            );
+
+            // Vanish guest 13 in worker region `b` behind a permission node that guest 12 lacks.
+            let node =
+                mod_api::PermissionNode::new("staff.see", mod_api::PermissionValueType::Boolean);
+            let staff = b.player(13).unwrap();
+            assert!(b.player_hide_node(staff, Some(&node)));
+
+            // Console still sees both players.
+            assert_eq!(
+                a.cmd_list(&list_ctx).unwrap(),
+                2,
+                "privileged console /list must still see vanished players across regions"
+            );
+
+            // Non-privileged guest 12 running `/list` sees only themselves (1), not vanished 13.
+            a.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| g.permission = 0)
+                .unwrap();
+            let guest_count = a
+                .as_guest(12, |g| g.cmd_list(&list_ctx).unwrap())
+                .unwrap();
+            assert_eq!(
+                guest_count, 1,
+                "non-privileged guest /list must exclude cross-region vanished players"
+            );
+        });
+    });
+}

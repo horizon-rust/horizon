@@ -333,6 +333,9 @@ impl Game<'_> {
         self.permission_query_state = QueryState::default();
         self.node_answers.clear();
         self.node_hidden.clear();
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.clear_node_hidden();
+        }
     }
 
     /// Answers `node` for `uuid` through this server's selected handler. Online and offline UUIDs

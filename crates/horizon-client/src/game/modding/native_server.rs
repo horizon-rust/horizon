@@ -1873,10 +1873,13 @@ impl Game<'_> {
         let Some(host) = &mut self.lan else {
             return false;
         };
+        // Pull any cross-region node hide first so replacing it refreshes local sight too.
+        let had_node = host.hub.sync_shared_names() || host.hub.node_hidden.contains_key(&uuid);
         // Every hub of the server takes it (with regions on, the other regions at their next tick).
+        // A level replaces any hide by a permission node (`player_hide_node`).
         host.hub.set_hidden(uuid, level);
-        // A level replaces a hide by a permission node (`player_hide_node`).
-        if self.node_hidden.remove(&uuid).is_some() {
+        self.node_hidden.clone_from(&host.hub.node_hidden);
+        if had_node {
             self.refresh_node_sight();
         }
         true
@@ -2327,7 +2330,9 @@ impl Game<'_> {
     /// see): only while a node gates a mod command path or hides a player. Otherwise the hub
     /// sends the tree where vanilla does.
     pub(super) fn defers_command_tree(&self) -> bool {
-        !self.node_hidden.is_empty()
+        self.lan
+            .as_ref()
+            .is_some_and(|host| !host.hub.node_hidden.is_empty())
             || self
                 .native_commands
                 .registered

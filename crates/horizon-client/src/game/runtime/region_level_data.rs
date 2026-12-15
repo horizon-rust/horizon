@@ -334,13 +334,19 @@ impl Game<'_> {
         let data = &self.regions.global.data;
         if self.raiding.raids_in(self.dim) {
             if self.raiding.raids.map.is_empty() {
-                lock(&data.raid_copies).remove(&(self.dim, id));
+                let mut copies = lock(&data.raid_copies);
+                if !self.region_abandoned() {
+                    copies.remove(&(self.dim, id));
+                }
             } else {
                 self.post_raids_copy();
             }
         }
         if self.dimension_type().has_ender_dragon_fight {
             let mut holders = lock(&data.fight_holders);
+            if self.region_abandoned() {
+                return;
+            }
             if self.holds_fight() {
                 holders.insert(self.dim, id);
             } else if holders.get(&self.dim) == Some(&id) {
@@ -355,10 +361,6 @@ impl Game<'_> {
     pub(super) fn recover_level_owned(&mut self, uid: RegionId) {
         let global = std::sync::Arc::clone(&self.regions.global);
         let raids = lock(&global.data.raid_copies).remove(&(self.dim, uid));
-        let held = {
-            let mut holders = lock(&global.data.fight_holders);
-            holders.get(&self.dim) == Some(&uid) && holders.remove(&self.dim).is_some()
-        };
         let mut recovered = (0, false);
         if let Some(raids) = raids {
             self.load_raids();
@@ -367,10 +369,16 @@ impl Game<'_> {
             self.raiding.raids.dirty = true;
             self.post_raids_copy();
         }
-        if held && self.fight.is_elsewhere() && self.dimension_type().has_ender_dragon_fight {
-            self.fight = super::dragon::Fight::default();
-            self.load_fight();
-            recovered.1 = true;
+        {
+            // Hold `fight_holders` across removing `uid` and reloading the fight file so a
+            // resuming abandoned region cannot interleave `write_shared_fight` after recovery.
+            let mut holders = lock(&global.data.fight_holders);
+            let held = holders.get(&self.dim) == Some(&uid) && holders.remove(&self.dim).is_some();
+            if held && self.fight.is_elsewhere() && self.dimension_type().has_ender_dragon_fight {
+                self.fight = super::dragon::Fight::default();
+                self.load_fight();
+                recovered.1 = true;
+            }
         }
         if recovered.0 > 0 || recovered.1 {
             log::warn!(
@@ -391,16 +399,23 @@ impl Game<'_> {
             return;
         }
         let key = self.level_data_key();
-        lock(&self.regions.global.data.raid_copies).insert(key, self.raiding.raids.clone());
+        let mut copies = lock(&self.regions.global.data.raid_copies);
+        if self.region_abandoned() {
+            return;
+        }
+        copies.insert(key, self.raiding.raids.clone());
     }
 
     /// `raids.dat` as every game of the level last told its raids, this one's as they are now: what a save writes
-    /// with regions on. The copies' lock is held for the write.
+    /// with regions on. The copies' lock is held for the write, and the region-abandonment fence is re-checked
+    /// under that lock so a resuming thread after watchdog recovery cannot overwrite newer recovered state.
     pub(super) fn write_shared_raids(&mut self, path: &std::path::Path) -> bool {
         let key = self.level_data_key();
         let global = std::sync::Arc::clone(&self.regions.global);
         let mut copies = lock(&global.data.raid_copies);
-        copies.insert(key, self.raiding.raids.clone());
+        if !self.region_write_allowed() {
+            return false;
+        }
         let mut all = self.raiding.raids.clone();
         let mut others: Vec<_> = copies
             .iter()
@@ -417,6 +432,25 @@ impl Game<'_> {
                 horizon_core::nbt::Tag::Int(horizon_world::DATA_VERSION),
             ),
         ]);
+        if !self.region_write_allowed() {
+            return false;
+        }
+        copies.insert(key, self.raiding.raids.clone());
+        horizon_client::save::write_dat(path, tag).is_ok()
+    }
+
+    /// Writes `ender_dragon_fight.dat` under the shared `fight_holders` lock after re-checking
+    /// the region-abandonment fence, serializing commit authorization against watchdog recovery.
+    pub(super) fn write_shared_fight(
+        &self,
+        path: &std::path::Path,
+        tag: horizon_core::nbt::Tag,
+    ) -> bool {
+        let global = std::sync::Arc::clone(&self.regions.global);
+        let _holders = lock(&global.data.fight_holders);
+        if !self.region_write_allowed() {
+            return false;
+        }
         horizon_client::save::write_dat(path, tag).is_ok()
     }
 

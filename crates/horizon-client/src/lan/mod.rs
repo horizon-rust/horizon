@@ -1018,6 +1018,10 @@ pub struct SharedNames {
     pub nicknames: std::collections::HashMap<u128, String>,
     pub list_names: std::collections::HashMap<u128, crate::text::Text>,
     pub hidden: crate::fast_hash::FxHashMap<u128, u8>,
+    /// Players hidden by a permission node (`player_hide_node`), by UUID, and the node that lets a
+    /// viewer see them. Shared across hubs alongside `hidden` (`Hub::NODE_HIDDEN`) so every region
+    /// evaluates viewer sight and can clear a node hide regardless of where it was set.
+    pub node_hidden: std::collections::HashMap<u128, mod_api::PermissionNode>,
     /// The latest changes, oldest first: revision, the hub that made it, the player.
     journal: std::collections::VecDeque<(u64, u64, u128)>,
 }

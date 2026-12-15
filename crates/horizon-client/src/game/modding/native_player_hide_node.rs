@@ -1,9 +1,9 @@
 //! `player_hide_node` (`ServerHost`): a vanish by a permission node. The hidden player is hidden
-//! from everyone by level (`Hub::hidden` at `Hub::NODE_HIDDEN`), and each viewer the node grants is told
-//! apart in its tracker (`Tracker::sees_hidden`), which the player list and the entity tracker
-//! read. Answers come from the answers the game keeps per player (`kept_node_answer`).
+//! from everyone by level (`Hub::hidden` at `Hub::NODE_HIDDEN` and `Hub::node_hidden`, both shared
+//! across every hub/region via `SharedNames`), and each viewer the node grants is told apart in
+//! its tracker (`Tracker::sees_hidden`), which the player list and the entity tracker read.
+//! Answers come from the answers the game keeps per player (`kept_node_answer`).
 use super::Game;
-use horizon_client::lan::hub::Hub;
 use mod_api::{PermissionNode, PermissionValueType, PlayerRef};
 
 impl Game<'_> {
@@ -24,20 +24,30 @@ impl Game<'_> {
         let Some(host) = &mut self.lan else {
             return false;
         };
-        match node {
-            Some(node) => {
-                host.hub.hidden.insert(uuid, Hub::NODE_HIDDEN);
-                self.node_hidden.insert(uuid, node.clone());
-            }
-            None => {
-                // Only a node hide is cleared: a level a mod set with `player_hide` is its own.
-                if self.node_hidden.remove(&uuid).is_some() {
-                    host.hub.hidden.remove(&uuid);
-                }
-            }
-        }
+        // Propagate to every hub of the server (with regions on, the other regions take it in on
+        // their next tick or visibility sync and refresh their local viewers' `sees_hidden`).
+        let _ = host.hub.set_node_hidden(uuid, node.cloned());
+        self.node_hidden.clone_from(&host.hub.node_hidden);
         self.refresh_node_sight();
         true
+    }
+
+    /// Takes in shared player name/hide changes another hub wrote since this one last looked, and
+    /// refreshes local viewers' `sees_hidden` sets when `node_hidden` changed (before `sync_hidden`
+    /// sends player-list updates, `/list`, or command suggestions).
+    pub(in crate::game) fn sync_shared_player_visibility(&mut self) {
+        let node_hidden_changed = if let Some(host) = self.lan.as_mut() {
+            let changed = host.hub.sync_shared_names();
+            if changed {
+                self.node_hidden.clone_from(&host.hub.node_hidden);
+            }
+            changed
+        } else {
+            false
+        };
+        if node_hidden_changed {
+            self.refresh_node_sight();
+        }
     }
 
     /// Sets, for each online player, the node-hidden players their answers let them see. The
@@ -66,7 +76,8 @@ impl Game<'_> {
             .filter(|g| g.participates_online() && (g.placed || g.held))
             .map(|g| (g.conn, g.uuid))
             .collect();
-        let hidden: Vec<(u128, PermissionNode)> = self
+        let hidden: Vec<(u128, PermissionNode)> = host
+            .hub
             .node_hidden
             .iter()
             .map(|(uuid, node)| (*uuid, node.clone()))

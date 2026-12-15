@@ -2500,8 +2500,9 @@ impl Game<'_> {
             }
         }
         let census = self.collect_entity_provenance(&keys);
-        let (mut chunks, written_ids) = self.entity_chunks_with_ids(&keys, false);
+        let (mut chunks, mut written_ids) = self.entity_chunks_with_ids(&keys, false);
         self.end_save_index(indexed);
+        let mut limbo_read_failures: Vec<(i32, i32)> = Vec::new();
         if !extra_unheld.is_empty() {
             // Never delete or clobber existing on-disk entities in chunks that were not loaded in
             // `world.chunks`: drop empty unheld chunks, and merge non-duplicate existing on-disk
@@ -2511,7 +2512,18 @@ impl Game<'_> {
                 if !extra_unheld.contains(key) {
                     continue;
                 }
-                let existing = self.save.load_entities(key.0, key.1);
+                let existing = match self.save.try_load_entities(key.0, key.1) {
+                    Ok(existing) => existing,
+                    Err(e) => {
+                        log::warn!(
+                            "regions: failed to read existing entities for limbo merge in chunk ({}, {}): {e}",
+                            key.0,
+                            key.1
+                        );
+                        limbo_read_failures.push(*key);
+                        continue;
+                    }
+                };
                 if existing.is_empty() {
                     continue;
                 }
@@ -2526,6 +2538,17 @@ impl Game<'_> {
                     .collect();
                 merged.append(tags);
                 *tags = merged;
+            }
+            if !limbo_read_failures.is_empty() {
+                // Keep the stored record on disk protected (`try_load_entities` recorded the read
+                // failure) and drop the failed limbo chunks from this write batch; healthy chunks
+                // still save below before returning an error for the unpersisted limbo chunks.
+                chunks.retain(|(key, _)| !limbo_read_failures.contains(key));
+                for e in &inventory {
+                    if limbo_read_failures.contains(&e.chunk) {
+                        written_ids.remove(&e.id);
+                    }
+                }
             }
         }
         let audit = self.reconcile_entity_save(&inventory, &held_keys, &written_ids, terminal);
@@ -2561,6 +2584,14 @@ impl Game<'_> {
             .save_entities_fenced(chunks, wait || census.is_some(), fence)?;
         if let Some(census) = census {
             self.publish_provenance_census(horizon_core::provenance::Pass::Save, &census);
+        }
+        if !limbo_read_failures.is_empty() {
+            return Err(format!(
+                "failed to merge terminal limbo entities for {} chunk(s): {:?}",
+                limbo_read_failures.len(),
+                limbo_read_failures
+            )
+            .into());
         }
         Ok(())
     }
@@ -2792,16 +2823,16 @@ impl Game<'_> {
         i: usize,
         keys: &HashSet<ChunkKey>,
     ) -> Option<(ChunkKey, Tag)> {
-        let o = &self.orbs[i];
-        keys.contains(&chunk_of(o.position)).then(|| {
-            let raw = anon_raw(&self.persist, "minecraft:experience_orb", o.position);
-            let uuid = saved_uuid(&self.persist, o.id);
+        let (id, at) = (self.orbs[i].id, self.orbs[i].position);
+        keys.contains(&chunk_of(at)).then(|| {
+            let uuid = self.uuid_for(id);
+            let raw = anon_raw(&self.persist, "minecraft:experience_orb", at);
             let mut tag = with_raw(
-                with_raw(entity_nbt::orb_to_nbt(o, uuid), raw.as_ref()),
-                self.persist.raw.get(&o.id),
+                with_raw(entity_nbt::orb_to_nbt(&self.orbs[i], uuid), raw.as_ref()),
+                self.persist.raw.get(&id),
             );
-            self.save_portal_cooldown(o.id, &mut tag);
-            (chunk_of(o.position), tag)
+            self.save_portal_cooldown(id, &mut tag);
+            (chunk_of(at), tag)
         })
     }
     /// `Projectile.addAdditionalSaveData`'s `Owner`: the reference the projectile was loaded
