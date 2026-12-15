@@ -1144,6 +1144,45 @@ fn mod_container_writes_mark_chunks_and_notify_once_on_commit() {
                 game.world.modified.contains(&(0, 0)),
                 "the surviving block write keeps the chunk dirty"
             );
+
+            // 4. Same survival through a child that aborts (not commits) into a parent
+            //    that then aborts: the parent must not restore its clean chunk mark
+            //    over the block write the child abort left behind.
+            game.world.modified.clear();
+            let aborted: Result<(), ()> = game.transaction(|host, tx| {
+                assert_eq!(
+                    entity.set_item_slot(host, tx, 0, Some(stick_stack.clone())),
+                    Ok(true)
+                );
+                let child_aborted: Result<(), ()> = host.transaction(|host, _child| {
+                    let state =
+                        <dyn mod_api::Host>::block_state_id(host, "minecraft:dirt").unwrap();
+                    assert!(
+                        level
+                            .set_block(host, [2, 64, 0], state, mod_api::BlockUpdateFlags::NONE)
+                            .unwrap(),
+                        "the unjournaled block write lands"
+                    );
+                    Err(())
+                });
+                assert!(child_aborted.is_err());
+                Err(())
+            });
+            assert!(aborted.is_err());
+            assert_eq!(
+                entity.item_slot(game, 0),
+                Ok(Some(two_sticks.clone())),
+                "parent-aborted slot write goes back"
+            );
+            assert_eq!(
+                game.world.block(2, 64, 0),
+                dirt_engine,
+                "the block write the child abort left behind survives the parent abort"
+            );
+            assert!(
+                game.world.modified.contains(&(0, 0)),
+                "the parent abort keeps the surviving block write's dirty mark"
+            );
         },
     );
 }

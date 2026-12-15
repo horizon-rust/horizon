@@ -603,6 +603,18 @@ impl Game<'_> {
                 self.commit_entity_journal(lifetimes, |game| game.root_commit(level));
             }
             (false, _) => {
+                // An unjournaled block write survives this abort just as it survives a
+                // commit: hand its chunk (and replaced position) to the enclosing
+                // transaction, so that one's later abort does not restore a clean
+                // mark over the surviving write (mirrors the commit merge above).
+                if let Some(outer) = self.transactions.last_mut() {
+                    outer
+                        .surviving_chunks
+                        .extend(level.surviving_chunks.iter().copied());
+                    outer
+                        .unjournaled_blocks
+                        .extend(level.unjournaled_blocks.iter().copied());
+                }
                 // The entities it added go first, so nothing is put back into one.
                 let arrivals = self.roll_back_entity_journal(lifetimes);
                 let dimension = level.dimension;
