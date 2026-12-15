@@ -34,9 +34,9 @@
 //! `teleport`, `ticket`, `unload`), measured in this thread's CPU time
 //! (`spans::thread_cpu`, falling back to wall time) so worker and
 //! scheduler noise stay out of the coordinator's own cost. Between steps
-//! the bench drains untimed -- pumping `update` until the streamer is
-//! idle and the column
-//! count is stable -- so every timed op starts from a settled state and
+//! the bench drains untimed -- pumping `update` until the streamer is idle
+//! and the column count is stable -- so every timed op starts from a
+//! settled state and
 //! worker generation never leaks into a phase. `settle_ms` reports the
 //! drained time per repeat as a diagnostic only.
 //!
