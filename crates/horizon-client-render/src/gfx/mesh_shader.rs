@@ -5270,6 +5270,7 @@ mod tests {
             retained_entities: &empty_layout,
             weather_groups: [&empty_layout, &empty_layout],
             pbr: None,
+            entity_maps: [None, None],
             looks: None,
             mesh: Some(&mesh_shape),
         };
