@@ -373,7 +373,7 @@ mod tests {
                 ^ (p.y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
                 ^ (p.z as u64).wrapping_mul(0x1656_667B_19E3_7793);
             h ^= h >> 29;
-            h % 7 == 0
+            h.is_multiple_of(7)
         }
         fn section_clear(p: BlockPos) -> bool {
             let lo = [p.x >> 4 << 4, p.y >> 4 << 4, p.z >> 4 << 4];
