@@ -29,9 +29,13 @@ def summary(data: list[dict], top: int) -> list[str]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("report", type=Path)
+    parser.add_argument("report", nargs="+", type=Path,
+                        help="one or more reports (a step running cargo twice keeps both; their units combine)")
     parser.add_argument("--top", type=int, default=25)
     args = parser.parse_args()
     if args.top < 0:
         parser.error("--top must be non-negative")
-    print("\n".join(summary(units(args.report.read_text()), args.top)))
+    data = []
+    for report in args.report:
+        data.extend(units(report.read_text()))
+    print("\n".join(summary(data, args.top)))

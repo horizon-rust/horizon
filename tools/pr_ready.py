@@ -21,8 +21,9 @@ Harnesses run where the vanilla data is (a prepared .local/ here, or the Mac min
 Tests select library, binary and integration targets explicitly, followed by doc tests, so unrelated example
 executables are not built and linked again.
 
---timings additionally runs each cargo step with `--timings`: the report is kept as
-`target/cargo-timings/cargo-timing-<step>.html` and the block gains the step's slowest units.
+--timings additionally runs each cargo step with `--timings`: each report is kept as
+`cargo-timing-<step>.html` under that step's own Cargo target directory (its cargo-timings folder, wherever
+CARGO_TARGET_DIR or cargo config puts the target directory), and the block gains the step's slowest units.
 It prints one Markdown block for the pull request's body (stdout) and exits non-zero when a check fails.
 Progress, and the end of a failed check's output, go to stderr (--verbose: all of it).
 """
@@ -621,7 +622,8 @@ def timings_base(step):
 
 def timings_workspace(step):
     """The workspace directory whose cargo writes this step's report ("" for the root workspace)."""
-    return timings_base(step).removesuffix("/target")
+    base = timings_base(step)
+    return "" if base == "target" else base.removesuffix("/target")
 
 
 def timings_target_dir(step, environment=None):
@@ -1041,6 +1043,7 @@ def run_script(steps, host, verbose):
             parts.append('case "${RUSTC_WRAPPER:-}" in sccache|*/sccache|sccache.exe|*/sccache.exe) ;; '
                          f'*) printf \'%s\\n\' {shlex.quote("@@pr_ready:hint:" + CLIPPY_CACHE_HINT)} ;; esac')
         clear = summary = ""
+        command = step.command
         if getattr(step, "timings", False):
             # Clear Cargo's report first so only this step's own report is summarised (tools/parity.py does the
             # same), then keep a per-step copy and report its slowest units back between the step's markers.
@@ -1053,12 +1056,32 @@ def run_script(steps, host, verbose):
             clear = (f"timings_target=$({metadata} 2>/dev/null | python3 -c \"import json,sys; "
                      f"print(json.load(sys.stdin).get('target_directory', ''))\" 2>/dev/null); "
                      f"timings_dir=\"${{timings_target:-${{CARGO_TARGET_DIR:-{timings_base(step)}}}}}/cargo-timings\"; "
-                     f"rm -f \"$timings_dir/cargo-timing.html\"\n")
+                     f"rm -f \"$timings_dir/cargo-timing.html\" \"$timings_dir/cargo-timing-{step.timings_slug}.html\" "
+                     f"\"$timings_dir\"/cargo-timing-{step.timings_slug}-*.html\n")
+            # A step may invoke cargo more than once on separate lines (the client clippy step runs CI's two
+            # clippy commands in sequence): cargo replaces cargo-timing.html each time, so preserve each report
+            # but the last between invocations, and the summary below combines every preserved report's units.
+            if command:
+                lines = command.split("\n")
+                cargo_lines = [at for at, line in enumerate(lines)
+                               if "--timings" in line and CARGO_TIMINGS_RE.search(line)]
+                if len(cargo_lines) > 1:
+                    rebuilt, kept = [], 0
+                    for at, line in enumerate(lines):
+                        rebuilt.append(line)
+                        if at in cargo_lines[:-1]:
+                            kept += 1
+                            rebuilt.append(f'[ -f "$timings_dir/cargo-timing.html" ] && '
+                                           f'cp "$timings_dir/cargo-timing.html" '
+                                           f'"$timings_dir/cargo-timing-{step.timings_slug}-{kept}.html" '
+                                           f'2>/dev/null || true; rm -f "$timings_dir/cargo-timing.html"')
+                    command = "\n".join(rebuilt)
             summary = (f'if [ -f "$timings_dir/cargo-timing.html" ]; then '
-                       f'cp "$timings_dir/cargo-timing.html" "{preserved}" 2>/dev/null || true; '
-                       f'python3 tools/ci/cargo_timings.py "{preserved}" --top {TIMINGS_TOP} '
-                       f'| sed "s|^|@@pr_ready:timings:{index}:|" || true; fi\n:\n')
-        parts.append(f"{clear}echo '@@pr_ready:begin:{index}'; started=$(date +%s)\n( {step.command}\n) 2>&1 < /dev/null\n"
+                       f'cp "$timings_dir/cargo-timing.html" "{preserved}" 2>/dev/null || true; fi; '
+                       f'if ls "$timings_dir"/cargo-timing-{step.timings_slug}*.html >/dev/null 2>&1; then '
+                       f'python3 tools/ci/cargo_timings.py "$timings_dir"/cargo-timing-{step.timings_slug}*.html '
+                       f'--top {TIMINGS_TOP} | sed "s|^|@@pr_ready:timings:{index}:|" || true; fi\n:\n')
+        parts.append(f"{clear}echo '@@pr_ready:begin:{index}'; started=$(date +%s)\n( {command}\n) 2>&1 < /dev/null\n"
                      f"status=$?;\n{summary}echo; echo \"@@pr_ready:end:{index}:$status:$(( $(date +%s) - started ))\"")
     script = "\n".join(parts)
     if host == "local":
@@ -1316,8 +1339,8 @@ def block(args, base, merge_base, changed, counts, steps, label, elapsed, revisi
     if getattr(args, "timings", False):
         # After the table, so the table's rows keep their exact shape with or without --timings.
         lines.append("")
-        lines.append(f"Cargo timings (top {TIMINGS_TOP} slowest units per cargo step; HTML reports in "
-                     "`target/cargo-timings/cargo-timing-<step>.html`):")
+        lines.append(f"Cargo timings (top {TIMINGS_TOP} slowest units per cargo step; HTML reports kept as "
+                     "`cargo-timing-<step>.html` under each step's Cargo target directory):")
         for step in steps:
             if not getattr(step, "timings", False):
                 continue

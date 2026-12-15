@@ -1014,10 +1014,18 @@ class PrReadyTests(unittest.TestCase):
                                 PACKAGES, LIBRARIES, DEPENDENCIES)
             on = pr_ready.plan(args(quick=True, timings=True), "origin/main", {"crates/horizon-core/src/lib.rs"},
                                PACKAGES, LIBRARIES, DEPENDENCIES)
+        # Independently enumerated: every cargo test/build/clippy step plan() builds for a horizon-core change
+        # (skipped ones included: mark_timings still marks them, and the block reports them as not run).
+        expected_timings = {"clippy", "holder actor", "tests: horizon-core", "doc tests", "content root tests",
+                            "tokens.css up to date", "dispatch tests clippy", "dispatch tests tests",
+                            "mod registry tests clippy", "mod registry tests tests", "launcher clippy",
+                            "launcher tests"}
+        self.assertEqual({step.name for step in on if step.timings}, expected_timings)
         for before, after in zip(off, on):
             self.assertEqual(before.name, after.name)
-            if pr_ready.is_cargo_step(before) and before.command:
+            if before.name in expected_timings:
                 self.assertTrue(after.timings, after.name)
+                self.assertTrue(before.command, after.name)
                 self.assertIn("--timings", after.command)
             else:
                 self.assertFalse(after.timings, after.name)
@@ -1037,6 +1045,11 @@ class PrReadyTests(unittest.TestCase):
         self.assertTrue(launcher_by_name["launcher tests"].timings)
         self.assertFalse(launcher_by_name["launcher rustfmt"].timings)
         self.assertEqual(launcher_by_name["launcher tests"].timings_dir, "launcher/target/cargo-timings")
+        # The root workspace is the repository root itself (""), not its target directory.
+        self.assertEqual(pr_ready.timings_workspace(by_name["tests: horizon-core"]), "")
+        self.assertEqual(pr_ready.timings_workspace(launcher_by_name["launcher tests"]), "launcher")
+        self.assertEqual(pr_ready.timings_workspace(by_name["mod registry tests tests"]),
+                         "crates/horizon-mod-registry")
 
     def test_timings_section_keeps_the_table_rows_when_off(self):
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(pr_ready, "ROOT", Path(directory)):
@@ -1087,6 +1100,46 @@ class PrReadyTests(unittest.TestCase):
             self.assertIn("slow lib (build)", step.timings_lines[1])
             self.assertTrue((report_dir / "cargo-timing-tests-horizon-core.html").is_file())
             self.assertNotIn("@@pr_ready:timings", step.output)
+
+    @unittest.skipUnless(POSIX_BASH and os.name != "nt", "executes the POSIX self-check")
+    def test_a_timings_step_with_two_cargo_runs_combines_both_reports(self):
+        def report(name, duration):
+            units = [{"name": name, "target": "lib", "mode": "build", "start": 0.0, "duration": duration}]
+            return f"<script>\nconst UNIT_DATA = {json.dumps(units)};\n</script>\n"
+        with tempfile.TemporaryDirectory() as directory:
+            fake_bin = Path(directory) / "bin"
+            fake_bin.mkdir()
+            target = Path(directory) / "target"
+            report_dir = target / "cargo-timings"
+            report_dir.mkdir(parents=True)
+            cargo = Path(fake_bin / "cargo")
+            cargo.write_text("#!/bin/sh\n"
+                             'if [ "$1" = metadata ]; then echo built; exit 0; fi\n'
+                             'mkdir -p "$CARGO_TARGET_DIR/cargo-timings"\n'
+                             'counter="$CARGO_TARGET_DIR/count"\n'
+                             'n=0; [ -f "$counter" ] && n=$(cat "$counter"); n=$((n + 1)); '
+                             'printf \'%s\' "$n" > "$counter"\n'
+                             'if [ "$n" = 1 ]; then\n'
+                             f"printf '%s' {shlex.quote(report('first', 5.0))} "
+                             "> \"$CARGO_TARGET_DIR/cargo-timings/cargo-timing.html\"\n"
+                             "else\n"
+                             f"printf '%s' {shlex.quote(report('second', 3.0))} "
+                             "> \"$CARGO_TARGET_DIR/cargo-timings/cargo-timing.html\"\n"
+                             "fi\n"
+                             "echo built\n")
+            cargo.chmod(0o755)
+            step = pr_ready.Step("clippy", 'status=0\ncargo test --timings --locked || status=$?\n'
+                                           'cargo test --timings --locked || status=$?\nexit "$status"')
+            step.timings, step.timings_slug = True, "clippy"
+            env = {"PATH": str(fake_bin) + os.pathsep + os.environ["PATH"], "CARGO_TARGET_DIR": str(target)}
+            with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
+                pr_ready.run_script([step], "local", verbose=False)
+            self.assertEqual(step.status, "pass")
+            self.assertEqual(step.timings_lines[0], "units=2 wall=5.0s summed=8.0s")
+            self.assertIn("first lib (build)", step.timings_lines[1])
+            self.assertIn("second lib (build)", step.timings_lines[2])
+            self.assertTrue((report_dir / "cargo-timing-clippy-1.html").is_file())
+            self.assertTrue((report_dir / "cargo-timing-clippy.html").is_file())
 
     def test_collect_timings_copies_and_summarises_a_report(self):
         with tempfile.TemporaryDirectory() as directory:
