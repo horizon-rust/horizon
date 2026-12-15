@@ -342,6 +342,7 @@ fn parts_answer_the_abilities_at_every_site_isolated() {
             let position = Vec3::new(0.5, 64.0, 0.5);
             let mut player = super::PlayerMotion::new(game.motion, position).unwrap();
             player.ground.on_ground = true;
+            player.speed = 0.1;
             game.player = Some(player);
             game.previous_position = position;
 
@@ -457,6 +458,62 @@ fn parts_answer_the_abilities_at_every_site_isolated() {
                 *seen_tool_players.lock().unwrap(),
                 vec![(ToolAbility::FirestarterLight, None)]
             );
+
+            // Hand lighting through use_tool: an arrow (no grant) leaves the
+            // campfire unlit, a stick granted firestarter_light lights it, and
+            // the granted stick still places no fire on a dirt face.
+            game.forced_hit = Some(super::Hit {
+                pos: [5, 64, 5],
+                face: [0, 1, 0],
+                point: [5.5, 65.0, 5.5],
+                inside: false,
+            });
+            *game.held_mut() = Some(arrow.clone());
+            assert!(matches!(
+                game.use_tool(&arrow, true).unwrap(),
+                horizon_client::first_person::UseResult::Pass
+            ));
+            assert_eq!(
+                game.pack
+                    .assets
+                    .registry
+                    .state(game.world.block(5, 64, 5))
+                    .and_then(|s| s.properties.get("lit"))
+                    .map(String::as_str),
+                Some("false")
+            );
+            *game.held_mut() = Some(stick.clone());
+            assert!(matches!(
+                game.use_tool(&stick, true).unwrap(),
+                horizon_client::first_person::UseResult::Success { .. }
+            ));
+            assert_eq!(
+                game.pack
+                    .assets
+                    .registry
+                    .state(game.world.block(5, 64, 5))
+                    .and_then(|s| s.properties.get("lit"))
+                    .map(String::as_str),
+                Some("true")
+            );
+            let dirt = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:dirt")
+                .unwrap();
+            game.world.set(6, 64, 5, dirt).unwrap();
+            game.forced_hit = Some(super::Hit {
+                pos: [6, 64, 5],
+                face: [0, 1, 0],
+                point: [6.5, 65.0, 5.5],
+                inside: false,
+            });
+            assert!(matches!(
+                game.use_tool(&stick, true).unwrap(),
+                horizon_client::first_person::UseResult::Pass
+            ));
+            assert_eq!(block_name(game, [6, 65, 5]), "minecraft:air");
 
             // Stick granted firestarter_light primes TNT, while denied fire_charge does not.
             let tnt = game

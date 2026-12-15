@@ -524,12 +524,11 @@ impl Game<'_> {
                     self.with_hand(hand, Game::swing_arm);
                 }
                 return true;
-            } else if let Some(stack) = held.as_ref().filter(|_| item_used).filter(|s| {
-                matches!(
-                    &*s.item,
-                    "minecraft:flint_and_steel" | "minecraft:fire_charge"
-                )
-            }) {
+            } else if let Some(stack) = held
+                .as_ref()
+                .filter(|_| item_used)
+                .filter(|s| self.stack_fire_starter(s))
+            {
                 if self.predict_fire_starter(stack, &hit, hand, seq) {
                     self.with_hand(hand, Game::swing_arm);
                 }

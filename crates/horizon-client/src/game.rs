@@ -7804,7 +7804,8 @@ impl Game<'_> {
                 return Ok(UseResult::Success { swing: true });
             }
         }
-        if item == "flint_and_steel" || item == "fire_charge" {
+        let fire_starter_item = item == "flint_and_steel" || item == "fire_charge";
+        if fire_starter_item || self.stack_fire_starter(stack) {
             if !self.may_build() && !self.can_place_on_in_adventure(hit.pos) {
                 return Ok(UseResult::Fail);
             }
@@ -7838,6 +7839,11 @@ impl Game<'_> {
                     self.damage_held(1);
                 }
                 return Ok(UseResult::Success { swing: true });
+            }
+            // A stack granted `firestarter_light` lights by hand above; placing
+            // fire on the clicked face stays with flint and steel and fire charges.
+            if !fire_starter_item {
+                return Ok(UseResult::Pass);
             }
             let target = [
                 hit.pos[0] + hit.face[0],

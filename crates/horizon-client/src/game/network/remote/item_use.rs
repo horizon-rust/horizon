@@ -51,12 +51,18 @@ impl Game<'_> {
             }
             return true;
         }
+        // Placing fire on the clicked face stays with flint and steel and fire
+        // charges; a stack granted `firestarter_light` only lights by hand above.
+        let fire_starter_item = matches!(
+            &*stack.item,
+            "minecraft:flint_and_steel" | "minecraft:fire_charge"
+        );
         let target = [
             hit.pos[0] + hit.face[0],
             hit.pos[1] + hit.face[1],
             hit.pos[2] + hit.face[2],
         ];
-        if self.can_place_used_fire(target) {
+        if fire_starter_item && self.can_place_used_fire(target) {
             let pos = horizon_core::position::BlockPos::new(target[0], target[1], target[2]);
             let state = self.with_level(|b, level, ticks| b.fire_state_for(level, ticks, pos));
             self.predict_blocks(&vec![(pos, state)], seq);
