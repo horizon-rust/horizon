@@ -69,6 +69,9 @@ impl Game<'_> {
             .renderer
             .as_ref()
             .map(|r| [r.config.width, r.config.height])
+            // a headless client has no renderer: lay the GUI out for the default 854x480 window, so scripts can still
+            // click menu slots and buttons (click-slot, click-gui)
+            .or_else(|| self.options.headless.then_some([854, 480]))
             .ok_or("no renderer yet")?;
         Ok(self.inventory_origin(&horizon_client::hud::HudBatch::new(
             size,
