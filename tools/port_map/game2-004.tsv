@@ -26,7 +26,7 @@ AbstractPiglin.readAdditionalSaveData	port	crates/horizon-client/src/entity_nbt/
 Piglin.addAdditionalSaveData	port	crates/horizon-client/src/entity_nbt.rs::mob_to_nbt	CannotHunt written from the live flag; the read is in mob_from_nbt
 AbstractPiglin.customServerAiStep	port	crates/horizon-client/src/mobs/piglin.rs::tick_conversion	check the dimension's piglins_zombify flag after updating activity
 AbstractPiglin.finishConversion	port	crates/horizon-client/src/mobs/piglin.rs::tick_conversion	spawns the zombified piglin with nausea and removes the old one
-Piglin.readAdditionalSaveData	port	crates/horizon-client/src/mobs/piglin.rs::read_guarded_anger	baby and inventory are read in entity_nbt::mob_from_nbt; the brain's minecraft:angry_at UUID and TTL come back through read_guarded_anger; CannotHunt is read in entity_nbt::mob_from_nbt's piglin branch
+Piglin.readAdditionalSaveData	port	crates/horizon-client/src/mobs/piglin.rs::read_brain	baby and inventory are read in entity_nbt::mob_from_nbt; read_brain restores CannotHunt, the anger UUID and remaining anger and hunt TTLs
 Piglin.getSlot	missing		item commands stop at the open container: a piglin's own inventory slots (300 and up) are not addressable
 Piglin.defineSynchedData	skip:java		synched-data registration; Horizon keeps baby, crossbow and dancing state in Mob fields
 Piglin.createAttributes	skip:data		attribute defaults (health 16, speed 0.35, attack 5) live in data tables
@@ -84,7 +84,7 @@ PiglinAi.retreatFromNearestTarget	port	crates/horizon-client/src/mobs/piglin.rs:
 PiglinAi.wantsToStopFleeing	port	crates/horizon-client/src/mobs/piglin.rs::wants_to_stop_fleeing	the avoid target is gone or nearby and no hoglin outnumbers the piglin
 PiglinAi.hoglinsOutnumberPiglins	port	crates/horizon-client/src/mobs/piglin.rs::hoglins_outnumber_piglins	a piglin counts itself and sees more adult hoglins than adult piglins
 PiglinAi.setAvoidTargetAndDontHuntForAWhile	port	crates/horizon-client/src/mobs/piglin.rs::set_avoid_target_and_dont_hunt	the hunt is pushed back by 30 to 120 seconds
-PiglinAi.dontKillAnyMoreHoglinsForAWhile	port	crates/horizon-client/src/mobs/piglin.rs::HuntHoglin::start	gap: minor: sets only the hunting piglin's own wait; the wait from a hit on a hoglin is not set
+PiglinAi.dontKillAnyMoreHoglinsForAWhile	port	crates/horizon-client/src/mobs/piglin.rs::dont_hunt_for_a_while	set the remaining HUNTED_RECENTLY wait from the level random after anger, retreat or a hunt
 PiglinAi.getRandomNearbyPos	inline	crates/horizon-gameplay/src/piglins.rs::finish_admiring	gap: minor: a random spot within 4 blocks, not a land position
 PiglinAi.isPlayerHoldingLovedItem	port	crates/horizon-client/src/mobs/piglin.rs::holds_loved	gold in either hand of the nearest player
 PiglinAi.isNotHoldingLovedItemInOffHand	inline	crates/horizon-gameplay/src/piglins.rs::piglin_wants	the off hand holds no loved item test
