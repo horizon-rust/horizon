@@ -95,10 +95,8 @@ impl CarvingMask {
         y_hi: i32,
         z: i32,
     ) -> Result<(), CarvingMaskError> {
-        if x < 0
-            || x >= 16
-            || z < 0
-            || z >= 16
+        if !(0..16).contains(&x)
+            || !(0..16).contains(&z)
             || y_lo < self.min_y
             || y_hi > self.max_y
             || y_lo > y_hi
