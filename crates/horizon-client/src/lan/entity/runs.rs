@@ -8,6 +8,29 @@ use crate::lan::Body;
 use crate::lan::body::{Run, RunBuf, RunBuilder, RunMark};
 use std::sync::Arc;
 
+/// One entity's encoded sends, retained without borrowing its state between ticks.
+#[derive(Default)]
+pub(super) struct Made {
+    index: usize,
+    slot: u32,
+    changes: Bodies,
+    pairing: Bodies,
+    has_pairing: bool,
+    synced: bool,
+    tracked: bool,
+    sees: bool,
+    /// Its changes' packet spans in the Horizon and vanilla run builders.
+    span: [(RunMark, RunMark); 2],
+}
+
+impl Made {
+    fn clear(&mut self) {
+        self.changes.clear();
+        self.pairing.clear();
+        self.has_pairing = false;
+    }
+}
+
 impl Entities {
     /// Whether the tick's changes go out as ranges of shared chunks.
     pub(super) fn send_runs(&self) -> bool {
@@ -45,119 +68,111 @@ impl Entities {
         parallel: bool,
         runs: bool,
     ) {
-        /// One entity's part of the tick: its changes and its pairing, encoded.
-        struct Made<'s> {
-            index: usize,
-            state: &'s mut ServerEntity,
-            changes: Bodies,
-            pairing: Option<Bodies>,
-            synced: bool,
-            /// Any client tracks it / sees it this tick (from the flags): narrower than
-            /// `active`, which also holds entities with a change to advance their state
-            /// by but nobody to send it to. Untracked and unseen entities are not encoded.
-            tracked: bool,
-            sees: bool,
-            /// Its changes' packets in the run chunks (marks in the Horizon and vanilla
-            /// builders), set when the chunks are built.
-            span: [(RunMark, RunMark); 2],
-        }
         let Self {
             states,
             pairs,
             is_moved,
             synced: synced_ranges,
             flags,
+            packets,
+            made_scratch,
+            needs_scratch,
             ..
         } = self;
-        // Who wants what, from the flags: an entity some client tracks (or sees, for its
-        // pairing and synced first changes) is encoded; one nobody wants only has its
-        // state advanced in phase one. And a builder is built only when a client of its
-        // kind is being sent to.
+        // Encode only what a client is sent, while advancing every active entity's state.
         let any_horizon = viewers.iter().any(|v| v.horizon);
         let any_vanilla = viewers.iter().any(|v| !v.horizon);
-        // One pass over each client's flags in index order (they are read in lanes), not a
-        // lookup of every active entity in every client's flags.
-        let mut wanted = vec![0u8; states_len(flags)];
-        for viewer in flags.iter() {
-            for (all, flag) in wanted.iter_mut().zip(viewer) {
-                *all |= *flag;
+        needs_scratch.resize(entities.len(), 0);
+        for &index in active {
+            let mut needed = 0;
+            for viewer in flags.iter() {
+                needed |= viewer[index];
+                if needed == (SEES | TRACKS) {
+                    break;
+                }
             }
+            needs_scratch[index] = needed;
         }
-        let needs: Vec<(bool, bool)> = active
-            .iter()
-            .map(|&index| {
-                let flag = wanted.get(index).copied().unwrap_or(0);
-                (flag & TRACKS != 0, flag & SEES != 0)
-            })
-            .collect();
-        let mut made: Vec<Made> = states
-            .of_indices_mut(active)
-            .into_iter()
-            .zip(active)
-            .zip(&needs)
-            .map(|((state, &index), &(tracked, sees))| Made {
-                index,
-                state,
-                changes: Bodies::default(),
-                pairing: None,
-                synced: false,
-                tracked,
-                sees,
-                span: [(RunMark::default(), RunMark::default()); 2],
-            })
-            .collect();
+        if made_scratch.len() < active.len() {
+            made_scratch.resize_with(active.len(), Made::default);
+        }
+        let made = &mut made_scratch[..active.len()];
+        for (m, &index) in made.iter_mut().zip(active) {
+            m.index = index;
+            m.slot = states.slot_of_index(index);
+            m.tracked = needs_scratch[index] & TRACKS != 0;
+            m.sees = needs_scratch[index] & SEES != 0;
+        }
         let (pairs, is_moved, synced_ranges) = (&*pairs, &*is_moved, &*synced_ranges);
-        let phase_one = |part: &mut [Made]| {
-            let mut packets = Vec::new();
-            for m in part {
-                let (s, e) = (&mut *m.state, entities[m.index]);
+        let make = |m: &mut Made, s: &mut ServerEntity, packets: &mut Vec<play::Clientbound>| {
+            let e = entities[m.index];
+            packets.clear();
+            // As in `send_in_order`: paired as it joined, its first changes go out with
+            // the pairing; an idle one sends only its leash.
+            m.synced = s.added
+                && e.kind != "minecraft:player"
+                && !s.arrow
+                && synced_ranges
+                    .iter()
+                    .any(|&(after, through)| e.id > after && e.id <= through);
+            if !s.added || m.synced {
+                if e.idle && !is_moved[m.index] && !e.needs_sync {
+                    s.send_leash(e, packets);
+                } else {
+                    s.send_changes(e, riding, packets);
+                }
+            }
+            s.added = false;
+            // Advancing the state above does not require encoding packets nobody receives.
+            if m.tracked || (m.sees && m.synced) {
+                m.changes.encode(packets);
+            }
+            if m.sees
+                && pairs[m.index]
+                && !e.bare
+                && let Some(kind) = s.kind
+            {
                 packets.clear();
-                // As in `send_in_order`: paired as it joined, its first changes go out with
-                // the pairing; an idle one sends only its leash.
-                m.synced = s.added
-                    && e.kind != "minecraft:player"
-                    && !s.arrow
-                    && synced_ranges
-                        .iter()
-                        .any(|&(after, through)| e.id > after && e.id <= through);
-                if !s.added || m.synced {
-                    if e.idle && !is_moved[m.index] && !e.needs_sync {
-                        s.send_leash(e, &mut packets);
-                    } else {
-                        s.send_changes(e, riding, &mut packets);
-                    }
-                }
-                s.added = false;
-                // The state advanced above whatever anybody is sent; the packets are
-                // encoded only for a client that gets them (tracking, or seeing a
-                // synced entity's first changes).
-                if m.tracked || (m.sees && m.synced) {
-                    m.changes.encode(&packets);
-                }
-                if m.sees
-                    && pairs[m.index]
-                    && !e.bare
-                    && let Some(kind) = s.kind
-                {
-                    packets.clear();
-                    s.pairing(e, kind, riding, &mut packets);
-                    m.pairing = Some(Bodies::of(&packets));
-                }
+                s.pairing(e, kind, riding, packets);
+                m.pairing.encode(packets);
+                m.has_pairing = true;
             }
         };
         let lanes = crate::parallel::worker_lanes();
         if parallel {
-            crate::parallel::par_chunks_mut_on(&mut made, 64, lanes, phase_one);
+            // Only the parallel path needs disjoint state borrows collected up front.
+            let mut work: Vec<_> = states
+                .of_indices_mut(active)
+                .into_iter()
+                .zip(made.iter_mut())
+                .collect();
+            crate::parallel::par_chunks_mut_on(&mut work, 64, lanes, |part| {
+                let mut packets = Vec::new();
+                for (s, m) in part {
+                    make(m, s, &mut packets);
+                }
+            });
         } else {
-            phase_one(&mut made);
+            for m in made.iter_mut() {
+                let slot = m.slot;
+                make(m, states.at_mut(slot), packets);
+            }
+            packets.clear();
         }
-        // Nothing to send and nobody to pair with.
-        made.retain(|m| !m.changes.all.is_empty() || m.pairing.is_some());
+        // Compact sent entries in order without dropping the other entries' reusable buffers.
+        let mut sent = 0;
+        for index in 0..made.len() {
+            if !made[index].changes.all.is_empty() || made[index].has_pairing {
+                made.swap(sent, index);
+                sent += 1;
+            }
+        }
+        let made = &mut made[..sent];
         // The tick's changes back to back, once for the clients of Horizon and once for the
         // others, in bounded shared chunks, and where each entity's are (a span's marks).
         let mut builders = (RunBuilder::default(), RunBuilder::default());
         if runs {
-            for m in &mut made {
+            for m in made.iter_mut() {
                 let (a, v) = (builders.0.mark(), builders.1.mark());
                 if any_horizon {
                     for b in &m.changes.all {
@@ -165,7 +180,7 @@ impl Entities {
                     }
                 }
                 if any_vanilla {
-                    for b in m.changes.vanilla.as_ref().unwrap_or(&m.changes.all) {
+                    for b in m.changes.vanilla() {
                         builders.1.push(b);
                     }
                 }
@@ -173,7 +188,8 @@ impl Entities {
             }
         }
         let buffers = (builders.0.finish(), builders.1.finish());
-        let made = &made;
+        let made = &*made;
+        let states = &*states;
         let mut clients: Vec<(&mut Viewer, &Vec<u8>)> = viewers.iter_mut().zip(&*flags).collect();
         let phase_two = |part: &mut [(&mut Viewer, &Vec<u8>)]| {
             for (v, flags) in part {
@@ -210,23 +226,22 @@ impl Entities {
                         } else {
                             v.out.extend(m.changes.to(v).iter().cloned());
                         }
-                    } else if f & SEES != 0
-                        && let Some(pairing) = &m.pairing
-                    {
-                        v.out.extend(pairing.to(v).iter().cloned());
+                    } else if f & SEES != 0 && m.has_pairing {
+                        v.out.extend(m.pairing.to(v).iter().cloned());
                         if m.synced {
                             v.out.extend(m.changes.to(v).iter().cloned());
                         }
                         let id = entities[m.index].id;
+                        let tracked = &states.at(m.slot).tracked;
                         if v.tracker
                             .seen
-                            .insert(id, Arc::clone(&m.state.tracked))
+                            .insert(id, Arc::clone(tracked))
                             .is_none()
                         {
                             v.tracker.events.push(TrackEvent {
                                 start: true,
                                 entity: id,
-                                tracked: Arc::clone(&m.state.tracked),
+                                tracked: Arc::clone(tracked),
                             });
                         }
                     }
@@ -256,10 +271,9 @@ impl Entities {
         } else {
             phase_two(&mut clients);
         }
+        // Keep the vector capacities, not a tick's encoded bytes or pairing flags.
+        for m in made_scratch.iter_mut().take(active.len()) {
+            m.clear();
+        }
     }
-}
-
-/// The longest of the clients' flag rows.
-fn states_len(flags: &[Vec<u8>]) -> usize {
-    flags.iter().map(Vec::len).max().unwrap_or(0)
 }

@@ -1154,6 +1154,11 @@ pub struct Entities {
     /// One entity's packets and their bodies, kept between entities.
     packets: Vec<play::Clientbound>,
     bodies: Bodies,
+    /// Two-phase send storage, kept without borrowing the entity states between ticks.
+    made_scratch: Vec<runs::Made>,
+    /// Union of the viewer flags, whether an entity is tracked or seen.
+    needs_scratch: Vec<u8>,
+    active_scratch: Vec<usize>,
     /// Tests: force the send strategy.
     #[cfg(test)]
     send_apart_always: Option<bool>,
@@ -1277,20 +1282,26 @@ fn apply_watches(v: &mut Viewer, from: usize) {
 struct Bodies {
     all: Vec<super::Body>,
     /// What other clients get instead, when a native mod's particle is among them.
-    vanilla: Option<Vec<super::Body>>,
+    vanilla: Vec<super::Body>,
 }
 
 impl Bodies {
-    fn encode(&mut self, packets: &[play::Clientbound]) {
+    fn clear(&mut self) {
         self.all.clear();
+        self.vanilla.clear();
+    }
+
+    fn encode(&mut self, packets: &[play::Clientbound]) {
+        self.clear();
         self.all
             .extend(packets.iter().map(|p| super::Body::shared(p.encode())));
-        self.vanilla = (packets.iter().any(names_mod_particle)).then(|| {
-            packets
-                .iter()
-                .map(|p| super::Body::shared(vanilla_body(p)))
-                .collect()
-        });
+        if packets.iter().any(names_mod_particle) {
+            self.vanilla.extend(
+                packets
+                    .iter()
+                    .map(|p| super::Body::shared(vanilla_body(p))),
+            );
+        }
     }
 
     fn of(packets: &[play::Clientbound]) -> Self {
@@ -1299,10 +1310,19 @@ impl Bodies {
         bodies
     }
 
+    fn vanilla(&self) -> &[super::Body] {
+        if self.vanilla.is_empty() {
+            &self.all
+        } else {
+            &self.vanilla
+        }
+    }
+
     fn to(&self, viewer: &Viewer) -> &[super::Body] {
-        match &self.vanilla {
-            Some(vanilla) if !viewer.horizon => vanilla,
-            _ => &self.all,
+        if viewer.horizon {
+            &self.all
+        } else {
+            self.vanilla()
         }
     }
 }
@@ -1848,9 +1868,9 @@ impl Entities {
         self.starts_scratch = starts;
         // The entities with something to send or someone to pair with: an unchanged leash
         // is all the pass below would do with the rest, which is nothing.
-        let active: Vec<usize> = (0..entities.len())
-            .filter(|&index| !self.quiet[index] || self.pairs[index])
-            .collect();
+        let mut active = std::mem::take(&mut self.active_scratch);
+        active.clear();
+        active.extend((0..entities.len()).filter(|&index| !self.quiet[index] || self.pairs[index]));
         let apart = self.send_apart(viewers.len(), active.len());
         if self.send_runs() {
             self.send_two_phase(entities, riding, viewers, &active, apart, true);
@@ -1859,6 +1879,7 @@ impl Entities {
         } else {
             self.send_in_order(entities, riding, viewers, &active);
         }
+        self.active_scratch = active;
         // ChunkMap.removeEntity for the ones no longer in the level.
         if self.states.len() > stamped {
             self.states.retain(|s| s.seen == now);
