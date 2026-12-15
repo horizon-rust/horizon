@@ -1181,6 +1181,12 @@ pub(super) fn content_root(
             .filter_map(|(id, text)| horizon_client::mobs::villager_types::parse(id, text).ok())
             .collect(),
     );
+    horizon_client::mobs::cat_variants::set(
+        horizon_client::mod_content::cat_variant_files(&overlay.mods)
+            .iter()
+            .filter_map(|(id, text)| horizon_client::mobs::cat_variants::parse(id, text).ok())
+            .collect(),
+    );
     horizon_client::mobs::axolotl_variants::set(
         horizon_client::mod_content::axolotl_variant_files(&overlay.mods)
             .iter()

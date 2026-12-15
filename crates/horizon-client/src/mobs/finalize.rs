@@ -157,6 +157,49 @@ pub struct VariantRegistry {
     pub names: Vec<String>,
     selectors: Vec<(usize, Option<Condition>, i32)>,
 }
+/// `SpawnPrioritySelectors` of one variant file: (condition, priority) for each entry.
+fn spawn_selectors(
+    v: &Value,
+    structure_tags: &dyn Fn(&str) -> Vec<String>,
+) -> Vec<(Option<Condition>, i32)> {
+    let mut out = Vec::new();
+    for s in v["spawn_conditions"].as_array().into_iter().flatten() {
+        let priority = s["priority"].as_i64().unwrap_or(0) as i32;
+        let c = &s["condition"];
+        let list = |v: &Value| -> Vec<String> {
+            match v {
+                Value::String(s) => vec![s.clone()],
+                Value::Array(a) => a
+                    .iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+        let condition = match c["type"].as_str() {
+            Some("minecraft:biome") => Some(Condition::Biome(list(&c["biomes"]))),
+            Some("minecraft:structure") => Some(Condition::Structure(
+                list(&c["structures"])
+                    .into_iter()
+                    .flat_map(|s| match s.strip_prefix('#') {
+                        Some(tag) => structure_tags(tag),
+                        None => vec![s],
+                    })
+                    .collect(),
+            )),
+            Some("minecraft:moon_brightness") => {
+                let r = &c["range"];
+                Some(match r.as_f64() {
+                    Some(x) => Condition::Moon(Some(x), Some(x)),
+                    None => Condition::Moon(r["min"].as_f64(), r["max"].as_f64()),
+                })
+            }
+            _ => None,
+        };
+        out.push((condition, priority));
+    }
+    out
+}
 impl VariantRegistry {
     fn load(dir: &Path, structure_tags: &dyn Fn(&str) -> Vec<String>) -> Self {
         let mut names: Vec<String> = fs::read_dir(dir)
@@ -179,43 +222,24 @@ impl VariantRegistry {
             let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
                 continue;
             };
-            for s in v["spawn_conditions"].as_array().into_iter().flatten() {
-                let priority = s["priority"].as_i64().unwrap_or(0) as i32;
-                let c = &s["condition"];
-                let list = |v: &Value| -> Vec<String> {
-                    match v {
-                        Value::String(s) => vec![s.clone()],
-                        Value::Array(a) => a
-                            .iter()
-                            .filter_map(|x| x.as_str().map(str::to_owned))
-                            .collect(),
-                        _ => Vec::new(),
-                    }
-                };
-                let condition = match c["type"].as_str() {
-                    Some("minecraft:biome") => Some(Condition::Biome(list(&c["biomes"]))),
-                    Some("minecraft:structure") => Some(Condition::Structure(
-                        list(&c["structures"])
-                            .into_iter()
-                            .flat_map(|s| match s.strip_prefix('#') {
-                                Some(tag) => structure_tags(tag),
-                                None => vec![s],
-                            })
-                            .collect(),
-                    )),
-                    Some("minecraft:moon_brightness") => {
-                        let r = &c["range"];
-                        Some(match r.as_f64() {
-                            Some(x) => Condition::Moon(Some(x), Some(x)),
-                            None => Condition::Moon(r["min"].as_f64(), r["max"].as_f64()),
-                        })
-                    }
-                    _ => None,
-                };
+            for (condition, priority) in spawn_selectors(&v, structure_tags) {
                 selectors.push((i, condition, priority));
             }
         }
         Self { names, selectors }
+    }
+    /// This registry and the cat variants the content mods add (`mobs::cat_variants`), whose
+    /// spawn conditions join the vanilla ones in the same priority selection.
+    fn with_cat_mods(mut self, structure_tags: &dyn Fn(&str) -> Vec<String>) -> Self {
+        for variant in super::cat_variants::all() {
+            let i = self.names.len();
+            self.names.push(variant.id.to_owned());
+            for (condition, priority) in spawn_selectors(&variant.spawn_conditions, structure_tags)
+            {
+                self.selectors.push((i, condition, priority));
+            }
+        }
+        self
     }
     pub fn index(&self, name: &str) -> Option<usize> {
         let name = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -310,7 +334,7 @@ impl SpawnRegistries {
             pig: r("pig_variant"),
             cow: r("cow_variant"),
             chicken: r("chicken_variant"),
-            cat: r("cat_variant"),
+            cat: r("cat_variant").with_cat_mods(&structure_tag),
             wolf: r("wolf_variant"),
             frog: r("frog_variant"),
             zombie_nautilus: r("zombie_nautilus_variant"),
@@ -2510,7 +2534,10 @@ fn cube_size(m: &mut Mob, size: i32) {
 pub fn variant_index(s: Species, name: &str) -> u8 {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     let i = match s {
-        Species::Cat => super::tame::CAT_VARIANTS.iter().position(|v| *v == name),
+        Species::Cat => super::tame::CAT_VARIANTS
+            .iter()
+            .position(|v| *v == name)
+            .or_else(|| super::cat_variants::position(name).map(usize::from)),
         Species::Wolf => super::tame::WOLF_VARIANTS.iter().position(|v| v.0 == name),
         // Rabbit.Variant and Parrot.Variant, in their registry order.
         Species::Rabbit => match name {
@@ -2564,7 +2591,14 @@ pub fn species_variant_component(s: Species, variant: u8) -> Option<(&'static st
         Species::Llama | Species::TraderLlama => "minecraft:llama/variant",
         _ => return None,
     };
-    Some((component, format!("minecraft:{}", variant_name(s, variant))))
+    // A content mod's cat variant is `<ns>:<name>` already.
+    let name = variant_name(s, variant);
+    let name = if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    };
+    Some((component, name))
 }
 /// Whether the mob's save keeps its variant under `variant` — the registry
 /// id `VariantUtils.writeVariant` stores — rather than under its own key (a
@@ -2638,7 +2672,11 @@ pub fn variant_sound(m: &Mob, kind: &str) -> Option<&'static str> {
 pub fn variant_name(s: Species, index: u8) -> &'static str {
     let i = index as usize;
     match s {
-        Species::Cat => super::tame::CAT_VARIANTS.get(i).copied().unwrap_or("black"),
+        Species::Cat => super::tame::CAT_VARIANTS
+            .get(i)
+            .copied()
+            .or_else(|| super::cat_variants::name(index))
+            .unwrap_or("black"),
         Species::Wolf => super::tame::WOLF_VARIANTS.get(i).map_or("pale", |v| v.0),
         Species::ZombieNautilus => super::nautilus::VARIANTS
             .get(i)

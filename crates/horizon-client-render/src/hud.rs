@@ -924,7 +924,8 @@ fn atlas_sprites(root: &ResourceSource, packed: &[PackedImage]) -> (Vec<PackedIm
         let item_models = matches!(
             atlas.as_str(),
             "minecraft:blocks" | "minecraft:items" | "minecraft:paintings"
-        ) || atlas.ends_with(":axolotl_variants");
+        ) || atlas.ends_with(":axolotl_variants")
+            || atlas.ends_with(":cat_variants");
         for (id, origin) in atlas_sources::list(&sources, &textures, &mut unasked) {
             if !item_models && matches!(origin, SpriteOrigin::File(_)) {
                 continue;

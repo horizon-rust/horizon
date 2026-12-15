@@ -583,7 +583,12 @@ pub(super) fn mob_meta_sync(
             }
             defaults.push((18, serializer::BYTE, Value::Byte(0)));
             let (index, registry, name) = if kind == "minecraft:cat" {
-                let v = horizon_client::mobs::tame::CAT_VARIANTS[(e.variant as usize).min(10)];
+                // A content mod's variant is sent by its own id, when the sync knows it.
+                let v = horizon_client::mobs::tame::CAT_VARIANTS
+                    .get(usize::from(e.variant))
+                    .copied()
+                    .or_else(|| horizon_client::mobs::cat_variants::name(e.variant))
+                    .unwrap_or("tabby");
                 (20, "minecraft:cat_variant", v)
             } else {
                 let v = horizon_client::mobs::tame::WOLF_VARIANTS[(e.variant as usize).min(8)].0;
@@ -594,7 +599,12 @@ pub(super) fn mob_meta_sync(
             } else {
                 serializer::WOLF_VARIANT
             };
-            if let Some(v) = id(registry, name) {
+            let synced = if name.contains(':') {
+                sync.id(registry, name)
+            } else {
+                id(registry, name)
+            };
+            if let Some(v) = synced {
                 meta.push((index, serializer, Value::Id(v)));
             }
             // Cat.IS_LYING and RELAX_STATE_ONE.
@@ -6700,7 +6710,8 @@ mod guest_recipe_retain_tests {
                 .unwrap()
                 .hub
                 .update_guest(12, |guest| {
-                    guest.recipe_book.recipes = [known.into(), unknown.into()].into_iter().collect();
+                    guest.recipe_book.recipes =
+                        [known.into(), unknown.into()].into_iter().collect();
                     guest.recipe_book.to_be_displayed =
                         [known.into(), unknown.into()].into_iter().collect();
                     playerdata::save_now_disk(guest, &game.world_root, true).unwrap();

@@ -217,12 +217,21 @@ pub fn villager_type_files(mods: &[ContentMod]) -> Vec<(String, String)> {
         crate::mobs::villager_types::parse(id, text).map(|_| ())
     })
 }
+/// The cat variants the mods declare (`data/<ns>/cat_variant/<name>.json`), as
+/// `(<ns>:<name>, file text)`; a file `cat_variants::parse` refuses is left out and logged.
+pub fn cat_variant_files(mods: &[ContentMod]) -> Vec<(String, String)> {
+    data_dir_files(mods, "cat_variant", |id, text| {
+        crate::mobs::cat_variants::parse(id, text).map(|_| ())
+    })
+}
 
 /// The End biome variants the mods declare (`data/<ns>/end_biome/<name>.json`, see
 /// `horizon_world::worldgen::biome_source::end_variants`), installed for the End's biome source.
 pub fn install_end_biome_variants(mods: &[ContentMod]) {
     use horizon_world::worldgen::biome_source::end_variants;
-    let files = data_dir_files(mods, "end_biome", |_, text| end_variants::parse(text).map(|_| ()));
+    let files = data_dir_files(mods, "end_biome", |_, text| {
+        end_variants::parse(text).map(|_| ())
+    });
     end_variants::install(
         files
             .iter()
@@ -2918,7 +2927,10 @@ fn worldgen_entry(file: &str) -> Option<(&'static str, String)> {
     let rest = rest.strip_prefix("worldgen/")?;
     let (kind, path) = rest.split_once('/')?;
     if ns == "minecraft"
-        && matches!(kind, "biome" | "noise" | "density_function" | "noise_settings")
+        && matches!(
+            kind,
+            "biome" | "noise" | "density_function" | "noise_settings"
+        )
     {
         return None;
     }
@@ -3066,7 +3078,11 @@ impl Addition {
             entries: Vec::new(),
             priority,
             router: inputs.clone(),
-            material_rule: if terrain { doc.get("material_rule").cloned() } else { None },
+            material_rule: if terrain {
+                doc.get("material_rule").cloned()
+            } else {
+                None
+            },
         }))
     }
     /// Appends the entries to each target in the bundle `doc` (id → the

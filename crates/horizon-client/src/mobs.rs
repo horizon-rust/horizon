@@ -22,6 +22,7 @@ pub mod brain;
 pub mod breeze;
 pub mod camel;
 pub mod caravan;
+pub mod cat_variants;
 pub mod cem;
 pub mod cem_anim;
 pub mod combat;
