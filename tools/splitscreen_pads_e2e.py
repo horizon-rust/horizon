@@ -262,6 +262,7 @@ def other_slot(s, a, b):
     time.sleep(OFFER)
     b.plug()
     time.sleep(2)
+    check('its slot could be A\'s: not P1\'s yet', s.pad_of(1), '')
     check('its slot could be A\'s: not P1\'s yet', s.prompt(), None)
     b.tap('west')
     s.becomes('its press: P1\'s', lambda: s.pad_of(1), 'B', 5)

@@ -238,7 +238,16 @@ impl Split<'_> {
             self.owners.asked = ask;
             return self.prompt_join(None);
         }
-        if ask == self.owners.asked {
+        // Unchanged, unless a view lost the prompt (a guest that disconnected and came back,
+        // its Lost prompt cleared): an eligible view with none gets the question again, while
+        // a Lost prompt stays until that guest recovers (`prompt_join` never replaces one).
+        let missing = self.host.split_hud.prompt.is_none()
+            || self
+                .guests
+                .iter()
+                .filter(|g| g.name.is_some())
+                .any(|g| g.game.split_hud.prompt.is_none());
+        if ask == self.owners.asked && !missing {
             return;
         }
         let title = match ask.0.as_slice() {

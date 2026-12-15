@@ -350,6 +350,12 @@ impl Game<'_> {
         raw: KeyCode,
         source: Source,
     ) -> Result<()> {
+        // A physical press that reaches a mapping this way (the window mouse path for a
+        // button bound to a key) says what plays, as `mapped_key_event` records for keys.
+        // Pad and repeated/agent presses are not the keyboard's.
+        if pressed && !repeat && matches!(source, Source::Keyboard) {
+            self.pressed_in_play(Played::KeyboardMouse);
+        }
         self.dispatch_mapped_key(key, pressed, repeat, raw, source)
             .map(|_| ())
     }

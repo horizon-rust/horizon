@@ -209,6 +209,15 @@ impl<Id: Copy + Eq> Owners<Id> {
             let lost = self.lost.remove(k);
             if lost.id != Some(id) {
                 self.hand_off_away(lost.id, lost.uuid, None);
+                // The lost record may not know its controller any more (two of a model away):
+                // the hand-off it becomes must not claim to either.
+                if !lost.known
+                    && let Some(hand_off) =
+                        self.given_up.iter_mut().find(|h| Some(h.id) == lost.id)
+                    && let Some(away) = hand_off.away.as_mut()
+                {
+                    away.known = false;
+                }
             }
         }
         // Its id stands for another player's controller now.
@@ -921,6 +930,31 @@ mod tests {
         assert_eq!((owners.pad_of(P1), offers(&owners)), (None, vec![]));
         owners.press(A, same, West, &linux);
         assert_eq!(offers(&owners), [A], "its press says it is");
+    }
+
+    /// A waiting guest's controller seats under another pad: the hand-off that keeps the
+    /// given-up controller's way back must keep the lost record's ambiguity, so coming back
+    /// in that slot alone does not make it P1's; its press says it is.
+    #[test]
+    fn a_replaced_waiting_guests_controller_keeps_its_ambiguity_on_linux() {
+        let linux = Rules {
+            identity: Identity::Slot,
+            ..rules()
+        };
+        let same = [7; 16];
+        let mut owners = p1_with(B);
+        owners.give_up(linux.now);
+        owners.seat(B, 2);
+        owners.gone(A, same, false, &linux);
+        owners.gone(B, same, false, &linux);
+        owners.back(A, same, &linux);
+        assert_eq!(owners.pad_of(2), None, "two of a model away: whose is A's slot");
+        owners.seat(C, 2);
+        owners.back(B, same, &linux);
+        assert_eq!(owners.pad_of(P1), None, "its slot alone is not its press");
+        assert_eq!(offers(&owners), NONE);
+        owners.press(B, same, West, &linux);
+        assert_eq!(owners.pad_of(P1), Some(B), "its press says it is P1's again");
     }
 
     #[test]

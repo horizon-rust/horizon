@@ -482,6 +482,7 @@ impl Game<'_> {
         // A person's pad, for `input-log` and the repro recording; the virtual
         // pad is an agent's `pad` line and is recorded as that.
         let hardware_edges = self.pad.hardware_edges(hardware);
+        let physical_press = hardware_edges.iter().any(|(_, down)| *down);
         for (button, down) in hardware_edges {
             self.note_input(
                 super::input_trace::InputOrigin::User,
@@ -534,7 +535,10 @@ impl Game<'_> {
         }
         let edges = self.pad.edges.update(&state, threshold);
         if edges.iter().any(|(_, down)| *down) && self.pad_focused() {
-            let pad = self.pad.source().filter(|_| !self.pad.virtual_input);
+            // The pad gets the press only when a physical button went down this poll: a
+            // virtual stick merely tilted beside it must not lose the pad, and a virtual
+            // button (no physical edge) must not claim it.
+            let pad = self.pad.source().filter(|_| physical_press);
             self.pressed_in_play(Played::Pad(pad));
         }
         if activity && self.pad_focused() {
