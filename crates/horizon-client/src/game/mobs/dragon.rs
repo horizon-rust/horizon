@@ -3929,6 +3929,7 @@ impl Game<'_> {
         self.boss_overlay.should_play_music()
     }
 }
+
 /// `DragonDeathPhase.doClientTick`'s puff offset from the dragon: three of
 /// its draws widened from the float rolls, `(nextFloat() - 0.5) * 8`,
 /// `* 4` and `* 8`.
@@ -3939,6 +3940,7 @@ fn dying_puff_offset(random: &mut LegacyRandom) -> [f64; 3] {
         f64::from((random.next_float() - 0.5) * 8.0),
     ]
 }
+
 /// `DragonLandingPhase.doClientTick` and `DragonSittingFlamingPhase.doClientTick`:
 /// the dragon-breath particles one tick of `doClientTick` spawns at the head, as
 /// (position, velocity) pairs. `look` is `EnderDragon.getHeadLookVector(1)`
