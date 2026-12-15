@@ -164,6 +164,26 @@ impl Game<'_> {
     pub(super) fn open_options(&mut self, from_title: bool) {
         self.open_options_at(from_title, Page::Main);
     }
+    /// `ClientHost::open_mod_settings`: `mod_id`'s own settings page as the only page of the
+    /// Options screen. The caller is the mod itself; false when the id is another mod's, the
+    /// mod registered no settings, or a screen other than the world, the title or Options is up.
+    pub(in crate::game) fn open_mod_settings(&mut self, mod_id: &str) -> bool {
+        if mod_api::content::crash::current_native_mod() != Some(mod_id) {
+            return false;
+        }
+        if !matches!(self.screen, Screen::Playing | Screen::Options) || self.mod_screen().is_some()
+        {
+            return false;
+        }
+        let Some(index) = self.settings.mods.installed.iter().position(|m| {
+            m.id == mod_id && m.native.as_ref().is_some_and(|n| !n.settings.is_empty())
+        }) else {
+            return false;
+        };
+        self.open_options_at(self.title.is_some(), Page::NativeMod(index));
+        self.native_settings_refresh(index);
+        true
+    }
     pub(super) fn open_options_at(&mut self, from_title: bool, page: Page) {
         // Gameplay keys must not stay held behind the options screen, where
         // bindings can also change before the physical key is released.

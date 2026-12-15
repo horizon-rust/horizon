@@ -1,0 +1,3 @@
+ids = ["method:ClientHost::open_mod_settings"]
+why = "A mod's settings page (Options > Mods > mod > Config) could be opened only from the Options screen. Presence Footsteps binds F10 to its options screen; with the page registered through register_setting, the port had no way to open it from a key press."
+migrate = "Additive. From a key handler call host.open_mod_settings(\"yourmod\"); it returns false for another mod's id, a mod with no settings, or while another screen is open."
