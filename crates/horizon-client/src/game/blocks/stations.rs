@@ -2729,8 +2729,7 @@ mod tests {
         super::super::native_entity_refs::tests::with_game(|game| {
             let mut station = super::Station::new(super::Kind::Anvil, [0; 3]);
             station.rename.focused = false;
-            station.inputs[0] =
-                Some(super::ItemStack::new("minecraft:diamond_sword", 1));
+            station.inputs[0] = Some(super::ItemStack::new("minecraft:diamond_sword", 1));
             game.station = Some(station);
             let mut search = horizon_client::ui::EditBox::new(0.0, 0.0, 81.0, 14.0);
             search.focused = true;
@@ -2741,6 +2740,7 @@ mod tests {
             assert!(!game.recipe_ui.search.as_ref().unwrap().focused);
         });
     }
+
     #[test]
     #[ignore = "daily"]
     fn a_mods_anvil_menu_runs_the_anvil_update_listeners() {

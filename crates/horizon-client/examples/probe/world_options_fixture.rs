@@ -66,7 +66,7 @@ fn parse_tokens(value: &str, initial: u16, ports: &Ports) -> (String, String) {
     let token = match parsed {
         None => "-".to_string(),
         Some(p) if value.trim().is_empty() => {
-            if (1024..=65535).contains(&p) && port_available(p) {
+            if p >= 1024 && port_available(p) {
                 "FRESH".to_string()
             } else {
                 format!("parsed:{p}")
@@ -116,7 +116,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 port.editable = opened_lan;
                 port.focused = false;
                 let state = |port: &EditBox| {
-                    let (token, error) = parse_tokens(&port.value.clone(), initial, ports);
+                    let (token, error) = parse_tokens(&port.value, initial, ports);
                     format!(
                         "v={},e={},f={},p={},err={}",
                         value_token(&port.value, ports),
