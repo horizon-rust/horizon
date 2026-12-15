@@ -47,9 +47,22 @@ fn spec_for(url: &str) -> Option<String> {
 }
 
 /// An agent for downloading `url`: through the proxy when one is set, unless `url` is a host that
-/// must be reached directly.
+/// must be reached directly. Only sets `timeout_read` (no whole-request timeout) so large archive
+/// downloads (such as SDK mirrors) are not aborted mid-transfer.
 pub fn agent(url: &str) -> ureq::Agent {
     keep("port-pack", spec_for(url).as_deref(), |proxy| {
+        let builder = ureq::AgentBuilder::new().timeout_read(std::time::Duration::from_secs(30));
+        match proxy {
+            Some(proxy) => builder.proxy(proxy).build(),
+            None => builder.build(),
+        }
+    })
+}
+
+/// An agent for short metadata/checksum lookups (Modrinth API, `.sha1` sidecars): bounds both
+/// per-read stalls and overall request time so slow-drip responses cannot hang verification.
+pub(crate) fn lookup_agent(url: &str) -> ureq::Agent {
+    keep("port-pack-lookup", spec_for(url).as_deref(), |proxy| {
         let builder = ureq::AgentBuilder::new()
             .timeout_read(std::time::Duration::from_secs(30))
             .timeout(std::time::Duration::from_secs(60));
