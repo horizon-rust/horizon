@@ -2,10 +2,14 @@
 //! `cargo run --release -p horizon-world --example chunk_loading_bench --
 //!   <scratch-dir> --json out.json --repeats 7`
 //!
-//! `<scratch-dir>` holds the synthetic `r.<x>.0.mca` fixtures it writes
-//! (use a box-local path such as `~/chunkbench-scratch`, never a shared
-//! system temp dir) and is passed as the positional CLI argument, or with
-//! `--scratch-dir`. `--small=<seconds>` instead loops the full load until
+//! `<scratch-dir>` holds a bench-owned fixture subdirectory
+//! (`chunk_loading_bench_fixtures_<pid>_<n>`) containing the synthetic
+//! `r.<x>.0.mca` fixtures; only that subdirectory is written to and removed,
+//! so pre-existing caller files in the scratch dir are never deleted or
+//! overwritten, and `--json` must not point inside it. Use a box-local path
+//! such as `~/chunkbench-scratch`, never a shared system temp dir; the
+//! scratch dir is passed as the positional CLI argument, or with
+//! `--scratch-dir`. `--small=<seconds>` (finite, non-negative) instead loops the full load until
 //! the deadline with at most 2 chunks per class, for callgrind/cachegrind.
 //! Exit is non-zero if any in-process hash (computed twice) differs.
 use std::{path::PathBuf, process::ExitCode};
@@ -94,6 +98,12 @@ fn run() -> Result<(), String> {
                 } else {
                     2.0
                 };
+                if !seconds.is_finite() || seconds < 0.0 {
+                    return Err(format!(
+                        "--small requires a finite, non-negative duration in seconds, got {seconds}\n{}",
+                        usage()
+                    ));
+                }
                 small_seconds = Some(seconds);
             }
             "--scratch-dir" | "--scratch" => {

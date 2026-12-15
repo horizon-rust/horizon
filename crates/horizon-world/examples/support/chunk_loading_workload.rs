@@ -43,7 +43,7 @@ use std::{
     fs,
     hint::black_box,
     io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -648,7 +648,7 @@ fn build_fixture(
     spec: &ClassSpec,
     class_idx: usize,
     chunks: usize,
-    scratch: &Path,
+    fixtures_dir: &Path,
     seed: u64,
     registry: &BlockRegistry,
     pool: &[Tag],
@@ -688,8 +688,10 @@ fn build_fixture(
     if parsed != roots {
         return Err(invalid("fixture NBT roundtrip mismatch"));
     }
-    let region_path = scratch.join(format!("r.{class_idx}.0.mca"));
-    let _ = fs::remove_file(&region_path);
+    // `fixtures_dir` is a bench-owned directory created uniquely for this
+    // run (see `reserve_fixture_dir`), so the region file cannot already
+    // exist and nothing the caller had is deleted or overwritten.
+    let region_path = fixtures_dir.join(format!("r.{class_idx}.0.mca"));
     {
         let mut writer = RegionWriter::create(&region_path)?;
         for (pos, record) in positions.iter().zip(&records) {
@@ -1019,11 +1021,93 @@ fn emit(report: &Value, config: &Config) -> io::Result<()> {
     Ok(())
 }
 
+/// Lexically absolute form of `path` (`.`/`..` folded without touching the
+/// filesystem), for comparing caller paths against bench-owned ones.
+fn absolute_lexical(path: &Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(path)
+    };
+    let mut out = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::RootDir => out.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Create a fresh bench-owned fixture directory inside `scratch`. The name
+/// is unique to this process/run, so a pre-existing caller file (even one
+/// named like a fixture region) is never deleted or overwritten; only this
+/// directory is removed again at the end of the run.
+fn reserve_fixture_dir(scratch: &Path) -> io::Result<PathBuf> {
+    for attempt in 0..1000u32 {
+        let candidate = scratch.join(format!(
+            "chunk_loading_bench_fixtures_{}_{attempt}",
+            std::process::id()
+        ));
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(invalid(
+        "could not reserve a unique fixture directory in the scratch dir",
+    ))
+}
+
+/// Fixture region names are `r.<class>.0.mca`.
+fn is_fixture_region_name(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    let Some(class) = name
+        .strip_prefix("r.")
+        .and_then(|rest| rest.strip_suffix(".0.mca"))
+    else {
+        return false;
+    };
+    !class.is_empty() && class.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub fn report(config: Config) -> io::Result<()> {
     if !(1..=1024).contains(&config.chunks) {
         return Err(invalid("--chunks must be in 1..=1024"));
     }
+    if let Some(seconds) = config.small_seconds
+        && (!seconds.is_finite() || seconds < 0.0)
+    {
+        return Err(invalid("--small requires a finite, non-negative duration"));
+    }
     fs::create_dir_all(&config.scratch)?;
+    let fixtures_dir = reserve_fixture_dir(&config.scratch)?;
+    // `--json` must not alias a fixture path: neither anything inside the
+    // bench-owned fixture dir (removed when the run ends), nor the canonical
+    // `<scratch>/r.<class>.0.mca` fixture location, so an output path can
+    // never overwrite a fixture (or a caller's pre-existing file there).
+    let json_aliases_fixture = match &config.json {
+        Some(Some(json_path)) => {
+            let json_abs = absolute_lexical(json_path);
+            json_abs.starts_with(absolute_lexical(&fixtures_dir))
+                || (json_abs.parent() == Some(absolute_lexical(&config.scratch).as_path())
+                    && json_abs.file_name().is_some_and(is_fixture_region_name))
+        }
+        _ => false,
+    };
+    if json_aliases_fixture {
+        let _ = fs::remove_dir(&fixtures_dir);
+        return Err(invalid(
+            "--json path aliases a bench fixture path; choose an output path outside the scratch fixture files",
+        ));
+    }
     let registry = build_registry()?;
     let pool = all_state_tags();
     let small = config.small_seconds.is_some();
@@ -1034,15 +1118,21 @@ pub fn report(config: Config) -> io::Result<()> {
     };
     let mut fixtures = Vec::new();
     for (idx, spec) in class_specs().iter().enumerate() {
-        fixtures.push(build_fixture(
+        match build_fixture(
             spec,
             idx,
             chunks,
-            &config.scratch,
+            &fixtures_dir,
             config.seed,
             &registry,
             &pool,
-        )?);
+        ) {
+            Ok(fx) => fixtures.push(fx),
+            Err(e) => {
+                let _ = fs::remove_dir_all(&fixtures_dir);
+                return Err(e);
+            }
+        }
     }
 
     let result = if let Some(seconds) = config.small_seconds {
@@ -1068,9 +1158,9 @@ pub fn report(config: Config) -> io::Result<()> {
         emit(&report, &config)
     };
 
-    for fx in &fixtures {
-        let _ = fs::remove_file(&fx.region_path);
-    }
+    // Only the bench-owned fixture directory created above is removed;
+    // everything else in the caller's scratch dir is left untouched.
+    let _ = fs::remove_dir_all(&fixtures_dir);
     result
 }
 
