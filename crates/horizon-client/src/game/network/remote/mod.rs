@@ -1316,7 +1316,7 @@ impl Game<'_> {
     pub(super) fn inventory_screen_slot(menu: &str, slot: i32) -> Option<usize> {
         Self::inventory_screen_slot_body(menu, slot)
     }
-    pub(super) fn menu_slot_index(menu: &str, internal: usize) -> Option<usize> {
+    pub(in crate::game) fn menu_slot_index(menu: &str, internal: usize) -> Option<usize> {
         Self::menu_slot_index_body(menu, internal)
     }
     pub(super) fn remote_station_kind(menu: &str) -> Option<super::stations::Kind> {
@@ -1374,18 +1374,17 @@ impl Game<'_> {
     pub(super) fn store_skin(&mut self, location: String, rgba: Vec<u8>) {
         self.store_skin_body(location, rgba)
     }
-    fn again_skin(&mut self, location: &str) -> bool {
+    fn again_skin(&self, location: &str) -> bool {
         self.again_skin_body(location)
     }
-    pub(super) fn drawn_skin(
-        &mut self,
-        uuid: u128,
-        (skin, slim): (String, bool),
-    ) -> (String, bool) {
+    pub(super) fn drawn_skin(&self, uuid: u128, (skin, slim): (String, bool)) -> (String, bool) {
         self.drawn_skin_body(uuid, (skin, slim))
     }
-    pub(super) fn face_skin(&mut self, uuid: u128, skin: &str) -> String {
+    pub(super) fn face_skin(&self, uuid: u128, skin: &str) -> String {
         self.face_skin_body(uuid, skin)
+    }
+    pub(in crate::game) fn player_face_skin(&self, uuid: u128) -> String {
+        self.player_face_skin_body(uuid)
     }
     pub(super) fn spectator_live_parts<'a>(
         remote: Option<&'a Remote>,
@@ -1654,7 +1653,7 @@ impl Game<'_> {
     fn remote_handle_input(&mut self) {
         self.remote_handle_input_body()
     }
-    fn remote_send_carried(&self) {
+    pub(super) fn remote_send_carried(&self) {
         self.remote_send_carried_body()
     }
     fn remote_sweep_event(&mut self, target: &str, living: bool) {
@@ -1704,7 +1703,7 @@ impl Game<'_> {
     }
 
     // menus.rs
-    pub(super) fn remote_menu(&self) -> (i32, String) {
+    pub(in crate::game) fn remote_menu(&self) -> (i32, String) {
         self.remote_menu_body()
     }
     pub(super) fn remote_menu_ops(&mut self, ops: &[(Option<usize>, i32, Input)]) -> bool {
@@ -1762,7 +1761,7 @@ impl Game<'_> {
     }
 
     // screens.rs
-    pub(super) fn remote_menu_type(&self) -> Option<&str> {
+    pub(in crate::game) fn remote_menu_type(&self) -> Option<&str> {
         self.remote_menu_type_body()
     }
     pub(super) fn remote_menu_title(&self) -> Option<horizon_client::text::Text> {

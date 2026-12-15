@@ -567,6 +567,15 @@ impl Game<'_> {
             armor_cover: self.armor.iter().filter(|a| a.is_some()).count() as f32 / 4.0,
             invisible: self.potions.effects.get("invisibility").is_some(),
             spectator: self.spectator(),
+            hidden: self.lan.as_ref().is_some_and(|host| {
+                self.lan_acting_uuid
+                    .or_else(|| {
+                        self.level
+                            .player_uuid
+                            .map(horizon_client::lan::playerdata::ints_uuid)
+                    })
+                    .is_some_and(|uuid| host.hub.hidden.contains_key(&uuid))
+            }),
             gold_armor: self.wearing_gold(),
             hurt_by: self.player_hurt_by(),
             last_hurt: self
@@ -4111,6 +4120,12 @@ impl Game<'_> {
                     partner,
                     child,
                 } => self.villager_birth(parent, partner, child),
+                MobEvent::VillagerYieldJobSite {
+                    from,
+                    pos,
+                    speed,
+                    candidates,
+                } => self.villager_yield_job_site(from, pos, speed, &candidates),
                 MobEvent::WorkAtComposter { mob, pos } => self.villager_work_at_composter(mob, pos),
                 MobEvent::GolemCheck { mob, needed } => self.villager_golem_check(mob, needed),
                 MobEvent::Firework { at, color, flight } => {
@@ -5081,6 +5096,7 @@ impl Game<'_> {
             self.flush_lan_explosions();
             return self.flush_wind_bursts();
         }
+        self.native_projectile_sizes();
         let ticking = self.entity_ticking_area();
         // `EntityTickList.forEach`: a projectile that joined during this
         // tick's entity pass (a mob's shot) first ticks on the next one; a
@@ -5207,6 +5223,11 @@ impl Game<'_> {
                 }
                 at = projectiles[i].position;
             }
+            horizon_threads::work::set_chunk(
+                horizon_core::jmath::floor_i32(at.x) >> 4,
+                horizon_core::jmath::floor_i32(at.z) >> 4,
+            );
+            horizon_threads::work::set_entity(horizon_threads::work::entity_id(current_kind));
             // A ghast's fireball or a wind charge is pickable, so a pearl, an
             // arrow or a trident can strike it (`Projectile.isPickable`,
             // `Projectile.onHit`).
@@ -5484,6 +5505,7 @@ impl Game<'_> {
                 i += 1;
             }
         }
+        horizon_threads::work::clear_work();
         self.creatures.pickable_projectile_targets = winds;
         for (block, position, movement) in snow_contacts {
             self.powder_snow_particle(block, position, movement);
@@ -8536,7 +8558,13 @@ impl Game<'_> {
                 }
                 return Ok(thrown);
             }
-            _ if item.ends_with("_spawn_egg") => return self.use_spawn_egg(stack),
+            _ if horizon_client::block_entity_item::is_spawn_egg(
+                stack,
+                world_items!(self).get(&stack.item),
+            ) =>
+            {
+                return self.use_spawn_egg(stack);
+            }
             _ => match horizon_client::projectiles::thrown_by_item(item) {
                 Some(t) => ProjectileKind::Thrown(t),
                 None => return Ok(false),
@@ -8600,7 +8628,8 @@ impl Game<'_> {
         };
         let parent = &self.mobs[index];
         if !parent.alive()
-            || !horizon_client::mobs::finalize::spawn_egg_is_for(&stack, &parent.kind.id)
+            || self.spawn_egg_type(&stack).as_deref() != Some(parent.kind.id.as_str())
+            || (self.ui.difficulty == 0 && !parent.kind.allowed_in_peaceful())
             || !horizon_client::mobs::species::can_be_a_baby(parent.species())
             // WanderingTrader.getBreedOffspring returns null: no offspring, the
             // click carries on to trading.
@@ -8692,19 +8721,12 @@ impl Game<'_> {
         )
         .then_some(hit)
     }
-    /// `SpawnEggItem.useOn` and `use`'s first test: the egg has a type
-    /// (`getType`, its `entity_data` id) and `EntityType.canSpawn` lets it
-    /// spawn here (no Peaceful for a monster). False is the use's FAIL.
+    /// `SpawnEggItem.useOn` / `use`: the egg has a type and may spawn here.
     pub(super) fn spawn_egg_allowed(&self, stack: &ItemStack) -> bool {
-        let Some(kind) = horizon_client::block_entity_item::spawn_egg_type(stack) else {
+        let Some(kind) = self.spawn_egg_type(stack) else {
             return false;
         };
-        self.ui.difficulty != 0
-            || self
-                .res
-                .mob_types()
-                .get(&kind)
-                .is_none_or(|t| horizon_client::mobs::spawn_rules::allowed_in_peaceful(t.species))
+        self.ui.difficulty != 0 || self.entity_allowed_in_peaceful(&kind)
     }
     /// `SpawnEggItem.useOn` for a block, or `use` for a fluid source.
     fn use_spawn_egg(&mut self, stack: &ItemStack) -> Result<bool> {
@@ -8721,10 +8743,11 @@ impl Game<'_> {
         if !fluid && !self.may_use_on(hit.pos) {
             return Ok(false);
         }
-        // SpawnEggItem.getType: the type in the egg's `entity_data`, not its
-        // item id; an egg without the component fails.
-        let Some(kind) = horizon_client::block_entity_item::spawn_egg_type(stack)
-            .filter(|_| self.spawn_egg_allowed(stack))
+        // SpawnEggItem.getType: resolve the effective `entity_data` once; an egg
+        // without the component or disallowed in Peaceful fails.
+        let info = world_items!(self).get(&stack.item);
+        let Some(kind) = horizon_client::block_entity_item::spawn_egg_type_with(stack, info)
+            .filter(|k| self.ui.difficulty != 0 || self.entity_allowed_in_peaceful(k))
         else {
             self.use_failed = true;
             return Ok(true);
@@ -8741,8 +8764,9 @@ impl Game<'_> {
             return Ok(true);
         }
         // SpawnEggItem.useOn on a spawner sets its mob (and an op's egg data).
-        let data = horizon_client::block_entity_item::spawn_egg_on_spawner(
+        let data = horizon_client::block_entity_item::spawn_egg_on_spawner_with(
             stack,
+            info,
             self.acting_player_is_op(),
         )
         .and_then(|(_, data)| data);
@@ -8835,8 +8859,11 @@ impl Game<'_> {
             .data()
             .and_then(|d| d.other("minecraft:custom_data"))
             .cloned();
-        let data = horizon_client::block_entity_item::spawn_egg_entity_data(stack, &kind, op)
-            .filter(|_| entity_data);
+        let info = world_items!(self).get(&stack.item);
+        let data =
+            horizon_client::block_entity_item::spawn_egg_entity_data_with(stack, info, &kind, op)
+                .filter(|_| entity_data)
+                .cloned();
         if name.is_none() && custom.is_none() && data.is_none() {
             return;
         }
@@ -8849,7 +8876,7 @@ impl Game<'_> {
                 map.insert("data".into(), custom);
             }
         }
-        let tag = match data {
+        let tag = match &data {
             Some(data) => horizon_client::data_cmd::merged(&own, data),
             None => own,
         };
