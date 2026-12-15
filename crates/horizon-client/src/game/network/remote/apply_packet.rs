@@ -76,6 +76,7 @@ impl Game<'_> {
                 self.test_highlights.clear();
                 self.forget_synced_recipes();
                 self.level.hardcore = p.hardcore;
+                self.ui.death_time = 0;
                 // handleLogin: startWaitingForNewLevel with Reason.OTHER, which
                 // replaces ServerReconfigScreen.
                 if let Some(r) = self.remote.as_mut() {
@@ -151,6 +152,7 @@ impl Game<'_> {
                 }
             }
             C::Respawn(p) => {
+                self.ui.death_time = 0;
                 // The new LocalPlayer copies reduced debug info through its setter.
                 self.debug_entries.invalidate();
                 let old_player = self.remote.as_ref().map(|r| (r.entity_id, r.profile));
@@ -1451,7 +1453,6 @@ impl Game<'_> {
                 {
                     self.close_dialogs();
                     self.set_screen(Screen::Dead);
-                    self.ui.death_time = 0;
                     self.ui.death_confirm = None;
                     self.capture(false);
                 }
@@ -1475,7 +1476,6 @@ impl Game<'_> {
                     if self.remote.as_ref().is_none_or(|r| r.show_death_screen) {
                         self.close_dialogs();
                         self.set_screen(Screen::Dead);
-                        self.ui.death_time = 0;
                         self.ui.death_confirm = None;
                         self.capture(false);
                     } else {

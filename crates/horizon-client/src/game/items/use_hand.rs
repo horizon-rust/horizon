@@ -744,19 +744,26 @@ impl Game<'_> {
                     op: self.ui.registries.permission,
                 },
             );
-        } else if solid_bucket {
-            self.consume_held_for_transfer();
         } else {
-            self.consume_held();
-        }
-        // SolidBucketItem.useOn: BucketItem.getEmptySuccessItem in hand.
-        if solid_bucket && !self.creative {
-            *self.held_mut() = Some(ItemStack::new("minecraft:bucket", 1));
+            self.consume_placed_item(solid_bucket);
         }
         // ItemStack.useOn applies the pre-use stack's component side effects
         // after the successful placement and its hand replacement.
         self.apply_use_cooldown(&stack);
         Ok(true)
+    }
+
+    /// Consume after placement. `SolidBucketItem.useOn` leaves
+    /// `BucketItem.getEmptySuccessItem` in the same hand.
+    pub(super) fn consume_placed_item(&mut self, solid_bucket: bool) {
+        if solid_bucket {
+            self.consume_held_for_transfer();
+            if !self.creative {
+                *self.held_mut() = Some(ItemStack::new("minecraft:bucket", 1));
+            }
+        } else {
+            self.consume_held();
+        }
     }
 }
 
