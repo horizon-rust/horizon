@@ -3761,6 +3761,7 @@ mod tests {
                 .map(|(k, ((tracker, out), chunks))| Viewer {
                     entity_id: 1 + k as i32,
                     horizon: true,
+                    general_entity: true,
                     sources: None,
                     spectator: false,
                     permission: 0,
@@ -3830,6 +3831,7 @@ mod tests {
                 Viewer {
                     entity_id: 1,
                     horizon: true,
+                    general_entity: true,
                     sources: None,
                     spectator: false,
                     permission: 0,
@@ -3844,6 +3846,7 @@ mod tests {
                 Viewer {
                     entity_id: 2,
                     horizon: true,
+                    general_entity: true,
                     sources: None,
                     spectator: false,
                     permission: 0,
@@ -3877,6 +3880,7 @@ mod tests {
             let mut viewers = vec![Viewer {
                 entity_id: 2,
                 horizon: true,
+                general_entity: true,
                 sources: None,
                 spectator: false,
                 permission: 0,
