@@ -385,7 +385,10 @@ impl Game<'_> {
             Target::Mob(id) => {
                 let attacker = cause.or(by).and_then(|t| match t {
                     Target::Player | Target::Guest(_) => Some(Who::Player),
-                    Target::Mob(i) => Some(Who::Mob(i)),
+                    // An armor stand is a LivingEntity attacker: it is
+                    // recorded like a mob (shared entity id namespace), so
+                    // the victim saves its UUID as last_hurt_by_mob.
+                    Target::Mob(i) | Target::Stand(i) => Some(Who::Mob(i)),
                     _ => None,
                 });
                 let attacker_species = match attacker {
@@ -2594,7 +2597,8 @@ impl Game<'_> {
                     TeleportMotion::Stop,
                 )?
             {
-                self.teleport_to(t, to, None, false);
+                // SpreadPlayersCommand passes resetCamera=true.
+                self.teleport_to(t, to, None, false, true);
                 self.teleport_stops(t);
             }
             let closest = points

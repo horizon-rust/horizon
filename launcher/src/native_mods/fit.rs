@@ -328,9 +328,61 @@ fn list(words: impl Iterator<Item = String>) -> String {
     }
 }
 
-/// The changed items of `misfits`, at most [`SHOWN_ITEMS`], then how many more.
+/// [`change`] as the card says it: what changed, without where the mod builds
+/// it. The locations stay in the build log, where the full [`change`] text
+/// already goes (#24312).
+pub fn change_summary(misfit: &Misfit) -> String {
+    let what = item(&misfit.id);
+    let leaf = |id: &str| mod_surface::leaf(id).to_owned();
+    match &misfit.change {
+        Change::Removed => trf("{item} (removed)", &[("item", &what)]),
+        Change::Changed => trf("{item} (changed)", &[("item", &what)]),
+        Change::LostImpl(name) => trf(
+            "{item} no longer implements {trait}",
+            &[("item", &what), ("trait", name)],
+        ),
+        Change::Fields { gained, .. } if gained.is_empty() => {
+            trf("the fields of {item} changed", &[("item", &what)])
+        }
+        Change::Fields { gained, .. } => trf(
+            "{item} gained {fields}",
+            &[("item", &what), ("fields", &list(gained.iter().cloned()))],
+        ),
+        Change::Version { named, now } => trf(
+            "{item} is now version {now}; this mod names version {named}",
+            &[
+                ("item", &what),
+                ("now", &now.to_string()),
+                ("named", &named.to_string()),
+            ],
+        ),
+        Change::NotBuildable { .. } => trf(
+            "{item} can no longer be built with a literal",
+            &[("item", &what)],
+        ),
+        Change::Path(path) => trf(
+            "mod_api::{path} is no longer exported under that path",
+            &[("path", path)],
+        ),
+        Change::Route { from, owner } => trf(
+            "{from} no longer includes {owner}, which this mod calls {member} on",
+            &[
+                ("from", &leaf(from)),
+                ("owner", &leaf(owner)),
+                ("member", &leaf(&misfit.id)),
+            ],
+        ),
+    }
+}
+
+/// The changed items of `misfits` as the card says them, at most
+/// [`SHOWN_ITEMS`], then how many more.
 pub fn changes(misfits: &[Misfit]) -> String {
-    let shown: Vec<String> = misfits.iter().take(SHOWN_ITEMS).map(change).collect();
+    let shown: Vec<String> = misfits
+        .iter()
+        .take(SHOWN_ITEMS)
+        .map(change_summary)
+        .collect();
     let more = misfits.len().saturating_sub(SHOWN_ITEMS);
     let shown = shown.join("; ");
     match more {
@@ -690,21 +742,21 @@ pub fn back_up_and_update(worlds: usize) -> &'static str {
     }
 }
 
-/// [`back_up_and_update`] on the Build panel, where nothing is being updated.
-pub fn back_up_and_build(worlds: usize, mods: usize, unbuilt: usize) -> &'static str {
-    match (worlds, unbuilt) {
-        (1, 0) => tr("Back up this world and build without what doesn't fit"),
-        (_, 0) => tr("Back up these worlds and build without what doesn't fit"),
-        (1, n) if n == mods => tr("Back up this world and build without what didn't build"),
-        (_, n) if n == mods => tr("Back up these worlds and build without what didn't build"),
-        (1, _) => tr("Back up this world and build without those mods"),
-        (_, _) => tr("Back up these worlds and build without those mods"),
+/// [`back_up_and_update`] on the Build panel, where nothing is being updated:
+/// the backup, then the build - or the launch, when Build and play stopped
+/// here and its intent is still pending (#24312).
+pub fn back_up_and_build(worlds: usize, play: bool) -> &'static str {
+    match (worlds, play) {
+        (1, false) => tr("Back up this world & build without them"),
+        (_, false) => tr("Back up these worlds & build without them"),
+        (1, true) => tr("Back up this world & play without them"),
+        (_, true) => tr("Back up these worlds & play without them"),
     }
 }
 
 /// The choice on the Build panel that builds nothing.
 pub fn dont_build() -> &'static str {
-    tr("Don't build; keep the game as it is")
+    tr("Don't build")
 }
 
 /// The chip's headline for a mod whose compile failed.

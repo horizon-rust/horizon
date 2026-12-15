@@ -1723,7 +1723,7 @@ struct Game<'a> {
     /// The boats and minecarts `native_vehicle_moved` follows (lan_vehicles.rs).
     watched_vehicles: Vec<lan_vehicles::WatchedVehicle>,
     /// Songs playing from jukeboxes (tracked sound handles).
-    jukebox_sounds: HashMap<(i32, i32, i32), u64>,
+    jukebox_sounds: HashMap<(i32, i32, i32), jukebox::PlayingSong>,
     bolts: Vec<lightning::Bolt>,
     maps: maps::Maps,
     /// The ender dragon fight (game/mobs/dragon.rs).
@@ -4467,7 +4467,11 @@ impl Game<'_> {
             return;
         }
         // The game master blocks' screens open on the player's own client
-        // (`StructureBlockEntity.usedBy`); the server has nothing to open.
+        // (`TestInstanceBlock.useWithoutItem`: `level.isClientSide()` ->
+        // `player.openTestInstanceBlock(be)`, and the structure, jigsaw and
+        // test blocks likewise); the server has nothing to open. A remote
+        // client already opened it by prediction, and a LAN guest's client
+        // opens its own, so only the integrated local player opens here.
         if matches!(
             &*name,
             "minecraft:structure_block"
@@ -4475,6 +4479,9 @@ impl Game<'_> {
                 | "minecraft:test_block"
                 | "minecraft:test_instance_block"
         ) {
+            if self.remote.is_none() && self.lan_acting.is_none() {
+                self.open_block_editor_if_editable(key);
+            }
             return;
         }
         // SignBlock.useWithoutItem: the text editor, not a container.
@@ -10802,19 +10809,18 @@ impl Game<'_> {
                         ) {
                             return Ok(());
                         }
-                        if scroll.is_none() {
+                        let Some((wheel, _)) = scroll else {
                             return Ok(());
-                        }
+                        };
                         // MC-266429, off by default: on macOS with Shift held,
                         // the wheel arrived horizontal and vanilla's negated
-                        // value runs the hotbar backwards. The fix keeps its
-                        // sign. Disabled, this is vanilla's wheel value.
-                        let wheel = horizon_client::mouse::hotbar_wheel(
+                        // value runs the hotbar backwards.
+                        #[cfg(all(target_os = "macos", feature = "horizon-extras"))]
+                        let wheel = macos_shift_hotbar_scroll::adjusted_wheel(
                             horizontal_steps,
                             vertical_steps,
                             self.has_shift_down(),
                             self.settings.extras.macos_shift_hotbar_scroll_fix,
-                            cfg!(target_os = "macos"),
                         );
                         self.hotbar_wheel_step(wheel, vertical_steps);
                     }

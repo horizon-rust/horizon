@@ -267,6 +267,47 @@ fn at_most_five_changes_are_named_then_how_many_more() {
     assert_eq!(changes(&misfits[..1]), "the function f0 (removed)");
 }
 
+/// #24312: the card text says what changed without where the mod builds
+/// it; the locations stay in the full `change` text the build log gets.
+#[test]
+fn card_changes_carry_no_build_locations() {
+    let misfits = vec![
+        Misfit {
+            id: "type:com.example.Config".into(),
+            change: Change::NotBuildable {
+                at: "src/core/src/jitter.rs:41".into(),
+            },
+        },
+        Misfit {
+            id: "type:com.example.Widget".into(),
+            change: Change::Fields {
+                gained: vec!["size".into()],
+                at: "src/client.rs:390".into(),
+            },
+        },
+    ];
+    let card = changes(&misfits);
+    assert!(!card.contains("jitter.rs"), "{card}");
+    assert!(!card.contains("client.rs"), "{card}");
+    assert!(!card.contains("builds it"), "{card}");
+    assert!(
+        card.contains("can no longer be built with a literal"),
+        "{card}"
+    );
+    assert!(card.contains("gained size"), "{card}");
+    // The log text keeps the locations.
+    assert!(
+        change(&misfits[0]).contains("jitter.rs:41"),
+        "{}",
+        change(&misfits[0])
+    );
+    assert!(
+        change(&misfits[1]).contains("client.rs:390"),
+        "{}",
+        change(&misfits[1])
+    );
+}
+
 #[test]
 fn every_message_names_the_mod_the_builds_and_the_worlds() {
     let made_for = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
@@ -472,20 +513,20 @@ fn a_world_stop_keeps_the_instance_update_directions_without_forecasting_the_bui
 #[test]
 fn the_worlds_buttons_and_the_stopped_mod_say_what_is_so() {
     assert_eq!(
-        back_up_and_build(1, 1, 0),
-        "Back up this world and build without what doesn't fit"
+        back_up_and_build(1, false),
+        "Back up this world & build without them"
     );
     assert_eq!(
-        back_up_and_build(3, 1, 0),
-        "Back up these worlds and build without what doesn't fit"
+        back_up_and_build(3, false),
+        "Back up these worlds & build without them"
     );
     assert_eq!(
-        back_up_and_build(1, 2, 2),
-        "Back up this world and build without what didn't build"
+        back_up_and_build(1, true),
+        "Back up this world & play without them"
     );
     assert_eq!(
-        back_up_and_build(2, 2, 1),
-        "Back up these worlds and build without those mods"
+        back_up_and_build(2, true),
+        "Back up these worlds & play without them"
     );
     assert_eq!(back_up_and_update(1), "Back up this world and update");
     assert_eq!(back_up_and_update(2), "Back up these worlds and update");
