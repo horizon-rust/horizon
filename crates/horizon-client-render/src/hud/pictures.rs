@@ -324,13 +324,14 @@ impl HudBatch {
         baked: bool,
     ) {
         let [x, y, w, h] = dest;
+        let tint = super::blit_tint();
         self.pack_blit(
             atlas,
             texture,
             dest,
             [u, v, w, h],
             dims,
-            u32::MAX,
+            tint,
             |batch| {
                 if let Some(mut r) = atlas.sprites.get(texture).copied() {
                     let [tw, th] = if baked {
@@ -343,7 +344,7 @@ impl HudBatch {
                     r.v0 += v * dv;
                     r.u1 = r.u0 + w * du;
                     r.v1 = r.v0 + h * dv;
-                    batch.rect_uv(x, y, w, h, r, u32::MAX);
+                    batch.rect_uv(x, y, w, h, r, tint);
                 }
             },
         );

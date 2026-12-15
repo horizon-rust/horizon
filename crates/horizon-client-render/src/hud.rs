@@ -8196,3 +8196,15 @@ texture=wide",
         assert!(obj_scratch.capacity() >= 1);
     }
 }
+
+/// A colour the standalone container textures (`texture_blit`) are multiplied by, white unless a screen
+/// (the Legacy UI style's dark panels) sets it for the span of its draw.
+static BLIT_TINT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+pub fn set_blit_tint(color: u32) {
+    BLIT_TINT.store(color, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn blit_tint() -> u32 {
+    BLIT_TINT.load(std::sync::atomic::Ordering::Relaxed)
+}

@@ -486,6 +486,8 @@ impl super::Game<'_> {
         batch: &mut horizon_client::hud::HudBatch,
         hidden: bool,
     ) {
+        // The hints name keyboard keys: with a pad in use they would be wrong, and they sit over the pad-driven screens.
+        let hidden = hidden || self.pad.in_use;
         let wanted = self.tutorial.hint();
         if wanted.map(|(hint, _)| hint) != self.tutorial.cancelled_hint {
             self.tutorial.cancelled_hint = None;

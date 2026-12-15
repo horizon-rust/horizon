@@ -853,6 +853,14 @@ impl Game<'_> {
         self.pad.menu.keyboard = false;
         // The Legacy crafting screen (hs-engine legacy-ui) takes its own buttons first.
         if !self.prompt_open() && self.legacy_craft_button(button) {
+            // A held direction repeats (the left stick's steps come through `pad_step` too).
+            if matches!(
+                button,
+                Button::DPadUp | Button::DPadDown | Button::DPadLeft | Button::DPadRight
+            ) {
+                self.pad.menu.repeats = 0;
+                self.pad.menu.repeat = Some((button, Instant::now(), false));
+            }
             return Ok(());
         }
         // A with LT held over the crafting book is LT + A: LT coming up changes no category.
@@ -1096,6 +1104,10 @@ impl Game<'_> {
         }
         // A slider's step is a click, which a waiting key row would bind.
         if self.pad_binding() {
+            return;
+        }
+        // The Legacy crafting screen moves its own selection (D-pad repeat and the left stick).
+        if !self.prompt_open() && self.legacy_craft_button(button) {
             return;
         }
         // Splitscreen Setup with a player held: the stick cycles it as the D-pad does.
@@ -1617,7 +1629,8 @@ impl Game<'_> {
             self.settings.controller.look_deadzone,
         );
         let state = self.pad.state;
-        if focusing || self.pad.menu.osk.is_some() {
+        let legacy_craft = self.legacy_craft_active() && !self.prompt_open();
+        if focusing || self.pad.menu.osk.is_some() || legacy_craft {
             // The stick steps like the D-pad.
             let dir = gamepad::stick_direction_held(
                 gamepad::radial(state.left, move_deadzone),
@@ -1632,7 +1645,7 @@ impl Game<'_> {
                 }
                 self.pad.menu.stick = dir;
                 if let Some(button) = dir {
-                    if self.pad.menu.pos.is_none() && self.pad.menu.osk.is_none() {
+                    if self.pad.menu.pos.is_none() && self.pad.menu.osk.is_none() && !legacy_craft {
                         self.pad_take_pointer(event_loop);
                     } else {
                         self.pad.menu.repeats = 0;

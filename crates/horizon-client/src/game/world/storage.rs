@@ -569,7 +569,7 @@ impl Game<'_> {
     ) {
         use horizon_client::hud::rgba;
         let atlas = &self.gui.atlas;
-        let grey = rgba(64, 64, 64, 255);
+        let grey = self.legacy_label();
         if self
             .container_block()
             .as_deref()

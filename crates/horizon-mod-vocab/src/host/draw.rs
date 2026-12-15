@@ -267,6 +267,13 @@ pub trait DrawContext {
     fn gui_draw_item_with(&mut self, stack: &ItemStack, at: [f32; 2], text: Option<&str>) {
         unimplemented!("DrawContext::gui_draw_item_with")
     }
+    /// Record `rect` (`[x, y, w, h]` in GUI pixels) as a control a controller can focus and click, for a
+    /// button, tab or hot spot the mod draws itself: the pad's D-pad and stick snap between these like slots,
+    /// and A clicks the rect's middle through the screen's mouse hooks. Call it every frame, in the draw.
+    /// [`widget_button`](Self::widget_button) and [`crate::client::widgets::Widgets`] record theirs already.
+    fn focus_target(&mut self, rect: [f32; 4]) {
+        unimplemented!("DrawContext::focus_target")
+    }
     /// A button as the game's screens draw one (`AbstractButton`): `label` centred on the
     /// `widget/button` sprite (`button_highlighted` when `highlighted`, `button_disabled` and
     /// grey when not `active`), scrolling when it doesn't fit, and recorded for the narrator and

@@ -255,7 +255,20 @@ impl Game<'_> {
     /// For the `legacy` control command and tests: the screen's state.
     pub(in crate::game) fn legacy_craft_status(&self) -> serde_json::Value {
         let shown = self.legacy_shown();
+        // Where a touch lands: the tabs' and the first cells' rects, in GUI pixels.
+        let (tab_rects, cell_rects): (Vec<[f32; 4]>, Vec<[f32; 4]>) = match self.batch_for_size() {
+            Some(batch) if self.legacy_craft_active() => {
+                let l = Layout::of(batch.width, batch.height);
+                (
+                    (0..self.legacy_tabs().len()).map(|i| l.tab(i)).collect(),
+                    (0..shown.len().min(COLS * ROWS)).map(|i| l.cell(i / COLS, i % COLS)).collect(),
+                )
+            }
+            _ => (Vec::new(), Vec::new()),
+        };
         serde_json::json!({
+            "tab_rects": tab_rects,
+            "cell_rects": cell_rects,
             "active": self.legacy_craft_active(),
             "tab": self.legacy_tab_index(),
             "tabs": self.legacy_tabs().len(),

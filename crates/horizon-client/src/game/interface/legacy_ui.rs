@@ -28,4 +28,23 @@ impl Game<'_> {
             self.settings.legacy_boost = boost;
         }
     }
+
+    /// The title and label colour of a container screen: the vanilla dark grey, or light on the Legacy
+    /// style's dark panels.
+    pub(in crate::game) fn legacy_label(&self) -> u32 {
+        if self.legacy_screen() {
+            horizon_client::hud::rgba(232, 236, 246, 255)
+        } else {
+            horizon_client::hud::rgba(64, 64, 64, 255)
+        }
+    }
+
+    /// The colour the container textures are multiplied by under the Legacy style (white otherwise).
+    pub(in crate::game) fn legacy_panel_tint(&self) -> u32 {
+        if self.legacy_screen() {
+            horizon_client::hud::rgba(78, 90, 128, 255)
+        } else {
+            u32::MAX
+        }
+    }
 }

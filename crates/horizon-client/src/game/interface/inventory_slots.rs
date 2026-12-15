@@ -451,6 +451,13 @@ impl Game<'_> {
         }
     }
     pub(super) fn draw_inventory(&mut self, batch: &mut HudBatch) {
+        // The Legacy UI style's dark panels: the container textures are multiplied by a blue-grey.
+        horizon_client::hud::set_blit_tint(self.legacy_panel_tint());
+        self.draw_inventory_inner(batch);
+        horizon_client::hud::set_blit_tint(u32::MAX);
+    }
+
+    fn draw_inventory_inner(&mut self, batch: &mut HudBatch) {
         screen_info::begin_container("container");
         if self.draw_station(batch) {
             return;
@@ -468,6 +475,7 @@ impl Game<'_> {
                 let width = self.native_screen_width().unwrap_or(176.0);
                 self.draw_legacy_frame(batch, [ox, oy, width, self.screen_height()]);
             }
+            let tint = self.legacy_panel_tint();
             let part = |batch: &mut HudBatch,
                         name: &str,
                         sx: f32,
@@ -482,10 +490,10 @@ impl Game<'_> {
                     r.v0 += sy * dv;
                     r.u1 = r.u0 + w * du;
                     r.v1 = r.v0 + h * dv;
-                    batch.rect_uv(dx, dy, w, h, r, u32::MAX);
+                    batch.rect_uv(dx, dy, w, h, r, tint);
                 }
             };
-            let grey = rgba(64, 64, 64, 255);
+            let grey = self.legacy_label();
             match self
                 .container
                 .and_then(|k| self.world.block_entities.get(&k))

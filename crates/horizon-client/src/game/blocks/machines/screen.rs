@@ -49,7 +49,7 @@ impl Game<'_> {
             [256.0; 2],
         );
         self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Background);
-        let grey = horizon_client::hud::rgba(64, 64, 64, 255);
+        let grey = self.legacy_label();
         let title = &self.remote_menu_title().unwrap_or_else(|| {
             horizon_client::text::Text::literal(
                 self.container_title(self.translate_with_fallback(key, fallback)),

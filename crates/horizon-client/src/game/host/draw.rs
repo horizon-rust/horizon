@@ -275,6 +275,10 @@ impl DrawContext for GameDrawContext<'_, '_> {
         self.game
             .native_gui_draw_item_with(&mut *self.surface, &stack, at, text)
     }
+    fn focus_target(&mut self, rect: [f32; 4]) {
+        let rect = self.translated_rect(rect);
+        crate::widgets::target(rect);
+    }
     fn widget_button(
         &mut self,
         rect: [f32; 4],

@@ -560,7 +560,7 @@ impl Game<'_> {
             };
             batch.sprite(atlas, sprite, ox + 8.0, oy + 36.0);
         }
-        let grey = rgba(64, 64, 64, 255);
+        let grey = self.legacy_label();
         let title = match self.mobs.iter().find(|m| m.id == open.mob) {
             Some(m) => m.custom_name.clone().unwrap_or_else(|| {
                 let key = format!(
