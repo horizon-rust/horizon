@@ -456,7 +456,7 @@ impl Game<'_> {
             return;
         }
         if self.legacy_craft_active() {
-            self.draw_legacy_crafting(batch);
+            self.draw_legacy_craft_screen(batch);
             self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
             return;
         }

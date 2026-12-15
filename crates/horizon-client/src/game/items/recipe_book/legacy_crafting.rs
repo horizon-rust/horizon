@@ -280,7 +280,7 @@ impl Game<'_> {
     }
 
     /// Draw the screen (instead of the container's).
-    pub(in crate::game) fn draw_legacy_crafting(&mut self, batch: &mut HudBatch) {
+    pub(in crate::game) fn draw_legacy_craft_screen(&mut self, batch: &mut HudBatch) {
         self.legacy_refresh();
         let l = Layout::of(batch.width, batch.height);
         let panel = rgba(43, 50, 70, 255);
