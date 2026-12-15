@@ -57,6 +57,18 @@ impl JavaString {
         String::from_utf16_lossy(&self.0)
     }
 }
+impl Tag {
+    /// `String.hashCode` of a string tag (its UTF-16 units); 0 for any other.
+    pub fn string_hash(&self) -> i32 {
+        match self {
+            Self::String(s) => {
+                s.0.iter()
+                    .fold(0i32, |h, &c| h.wrapping_mul(31).wrapping_add(i32::from(c)))
+            }
+            _ => 0,
+        }
+    }
+}
 
 pub type Compound = BTreeMap<JavaString, Tag>;
 
@@ -289,11 +301,15 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    /// Vanilla's bounded network NBT policy, including the minimum per-tag heap charge.
+    /// Vanilla's bounded network NBT policy (`NbtAccounter.defaultQuota()`), read with
+    /// [`read_network_accounted`] under [`NETWORK_NBT_QUOTA`]. That quota is vanilla's bound;
+    /// neither cap here refuses a tag within it. A tag takes at most 1.5 input bytes per
+    /// accounted byte (a modified UTF-8 char takes up to three and is charged two; every other
+    /// input byte is charged at least one), and every tag is charged at least 8 bytes.
     pub const fn network() -> Self {
         Self {
-            max_bytes: 2_097_152,
-            max_nodes: 2_097_152 / 8,
+            max_bytes: NETWORK_NBT_QUOTA as usize / 2 * 3,
+            max_nodes: NETWORK_NBT_QUOTA as usize / 8,
             max_depth: 512,
         }
     }
@@ -338,6 +354,19 @@ impl Limits {
         Self {
             max_bytes: 32 << 20,
             max_nodes: MAX_SAVED_NODES,
+            max_depth: 512,
+        }
+    }
+
+    /// Chunk records an eager world upgrade reads and writes again: vanilla's `RegionFileStorage` reads
+    /// them with `NbtAccounter.unlimitedHeap()`, and a world can hold a chunk well past [`Limits::saved`]'s
+    /// 32 MiB (seen: 147 MB unpacked, an oversized `c.X.Z.mcc` record) that opens in vanilla. These are the
+    /// server's own world files, not network or mod input: 1 GiB of decoded bytes and 2^27 tags bound what
+    /// a damaged or crafted record takes in memory.
+    pub fn chunks() -> Self {
+        Self {
+            max_bytes: 1 << 30,
+            max_nodes: 1 << 27,
             max_depth: 512,
         }
     }
@@ -950,12 +979,32 @@ pub fn read_named_streaming(
 
 /// Read a network root (type and payload, without the file name field).
 pub fn read_network(bytes: &[u8], limits: Limits) -> Result<(Tag, usize), Error> {
+    read_network_heap(bytes, limits, None)
+}
+
+/// [`read_network`] under an `NbtAccounter` heap quota of `quota` accounted bytes (vanilla's
+/// `NbtAccounter.accountBytes` charges, not encoded bytes): `FriendlyByteBuf.readNbt` with
+/// `new NbtAccounter(quota, ..)`. A tag charged past it is refused.
+pub fn read_network_accounted(
+    bytes: &[u8],
+    limits: Limits,
+    quota: u64,
+) -> Result<(Tag, usize), Error> {
+    read_network_heap(bytes, limits, Some((0, quota)))
+}
+
+/// `NbtIo.readAnyTag`, charging `heap` as its `NbtAccounter` does when it is set.
+fn read_network_heap(
+    bytes: &[u8],
+    limits: Limits,
+    heap: Option<(u64, u64)>,
+) -> Result<(Tag, usize), Error> {
     let mut reader = Reader {
         bytes,
         offset: 0,
         limits,
         nodes: 0,
-        heap: None,
+        heap,
         stream: None,
         bounded: None,
         strict: false,
@@ -1021,6 +1070,36 @@ impl Writer<'_> {
         self.put(&len.to_be_bytes())
     }
     fn string(&mut self, string: &JavaString) -> Result<(), Error> {
+        // Single-pass ASCII fast path: most strings are one byte per unit, so reserve the
+        // length prefix, convert in 64-byte chunks straight into the output, then backpatch
+        // the prefix. This skips the separate length pre-sum and the per-unit iterator
+        // extend. A non-ASCII unit, a length that cannot fit the prefix, or bytes that
+        // cannot fit the remaining limit fall back to the general path below with the
+        // output truncated to before the prefix, so lengths, limits and error offsets
+        // stay exactly as the general path reports them.
+        let units = &string.0;
+        if let Ok(len) = u16::try_from(units.len())
+            && units.len() + 2 <= self.max_len - self.bytes.len()
+        {
+            let prefix = self.bytes.len();
+            self.bytes.extend_from_slice(&[0, 0]);
+            let mut buf = [0u8; 64];
+            for chunk in units.chunks(buf.len()) {
+                for (slot, &c) in buf.iter_mut().zip(chunk.iter()) {
+                    if c == 0 || c > 127 {
+                        self.bytes.truncate(prefix);
+                        return self.string_general(string);
+                    }
+                    *slot = c as u8;
+                }
+                self.bytes.extend_from_slice(&buf[..chunk.len()]);
+            }
+            self.bytes[prefix..prefix + 2].copy_from_slice(&len.to_be_bytes());
+            return Ok(());
+        }
+        self.string_general(string)
+    }
+    fn string_general(&mut self, string: &JavaString) -> Result<(), Error> {
         let len: usize = string
             .0
             .iter()
@@ -1220,7 +1299,8 @@ pub fn validate_component_value(value: &Tag) -> Result<(), String> {
         },
     )
     .map_err(|error| format!("NBT: {error}"))?;
-    read_network(&bytes, network).map_err(|error| format!("NBT: {error}"))?;
+    read_network_accounted(&bytes, network, NETWORK_NBT_QUOTA)
+        .map_err(|error| format!("NBT: {error}"))?;
     let limits = Limits {
         max_bytes: network.max_bytes + 2,
         ..Limits::default()
@@ -1254,6 +1334,10 @@ pub fn compare_nbt(expected: &Tag, actual: Option<&Tag>) -> bool {
         _ => expected == actual,
     }
 }
+
+#[path = "nbt_diag.rs"]
+mod diag;
+pub use diag::{largest_parts, path_at};
 
 #[path = "nbt_snbt.rs"]
 mod snbt;
@@ -1320,23 +1404,15 @@ impl Tag {
     /// bytes. Container nesting is limited to 512. End represents vanilla null.
     /// Malformed input, quota exhaustion and excessive depth return an Error.
     pub fn from_network_bytes(bytes: &[u8], quota: Option<u64>) -> Result<(Self, usize), Error> {
-        let mut reader = Reader {
+        read_network_accounted(
             bytes,
-            offset: 0,
-            limits: Limits {
+            Limits {
                 max_bytes: usize::MAX,
                 max_nodes: usize::MAX,
                 max_depth: 512,
             },
-            nodes: 0,
-            heap: Some((0, quota.unwrap_or(NETWORK_NBT_QUOTA))),
-            stream: None,
-            bounded: None,
-            strict: false,
-            entering: 0,
-            rejected: 0,
-        };
-        read_network_with_reader(&mut reader)
+            quota.unwrap_or(NETWORK_NBT_QUOTA),
+        )
     }
 }
 

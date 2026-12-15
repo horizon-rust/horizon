@@ -100,7 +100,7 @@ same facts is `StateFacts` in `crates/horizon-items/src/blocks.rs`.
 | `supportsExternalFaceHiding(state)` | Missing | — | No per-face culling query. |
 | `canBeHydrated(state, level, pos, fluid)` | Covered | `BlockPart::can_be_hydrated` (`hooks/can_be_hydrated.rs`) | The farmland's answer for each non-empty fluid in its 9×2×9 scan (with the fluid's position), `None` for the `#water` rule. The fluid's own side (`IFluidExtension.canHydrate`) is a fluid row. |
 | `onBlockStateChange(level, pos, oldState, newState)` | Covered | `BlockPart::on_block_state_change` (`hooks/on_block_state_change.rs`, version 2) | Heard on both sides with a read-only `LevelSide` where `Level.setBlock` runs `updatePOIOnBlockStateChange`: after the client update, the neighbour updates and the neighbours' shape updates, only when the write held. The parts of the old state's block hear it, then those of the new state's block when the block changed. Applied local client predictions (including breaks and placements) carry `predicted: true`; server updates, settled corrections, piston replays and every server-side write carry `false`. Held server updates remain unheard until acknowledgement; a confirmation has no duplicate, a denial hears predicted-to-server once. Equal-state writes, unapplied guesses and world generation's writes are not heard. The global `block_changed` stays a separate, earlier server moment. |
-| `getMapColor(state, level, pos, defaultColor)` | Partial | `BlockProperties.map_color` → `StateFacts.map_color` | Static; no position. |
+| `getMapColor(state, level, pos, defaultColor)` | Covered | `BlockPart::map_color` (`hooks/map_color.rs`), `BlockProperties.map_color` | Server-side `collect` hook with a read-only host asked during `MapItem.update`; `event.color` starts at the state's `MapColor` id (`0..=61`), `0` (`NONE`) continues scanning, and answers above `61` warn once per block and fall back to the state default. |
 | `getAppearance(state, level, pos, direction, neighborState, neighborPos)` | Missing | — | No appearance query. |
 | `getPistonPushReaction(state)` | Covered | `BlockPart::piston_push_reaction`, `BlockProperties.push_reaction` | State-only override cached on both sides at load and reload; `None` preserves properties. |
 | `isEmpty(state)` | Missing | — | Air/replaceable facts exist (`block_states().replaceable`), but no `isEmpty` answer for a state. |
@@ -120,7 +120,7 @@ the parameters shifted by one. Three block methods have no state-receiver form:
 | Block-only method | Verdict there |
 | --- | --- |
 | `getPistonPushReaction(state)` | Covered (`BlockPart::piston_push_reaction`, content `push_reaction`) |
-| `getMapColor(state, level, pos, defaultColor)` | Partial (content `map_color`) |
+| `getMapColor(state, level, pos, defaultColor)` | Covered (`BlockPart::map_color`, content `map_color`) |
 | `makesOpenTrapdoorAboveClimbable(state, level, pos, stateAbove)` | Covered |
 
 The handful of signature differences (`canStickTo` takes
@@ -182,6 +182,8 @@ which is the same place NeoForge's item components live. Reads are on `host` (`h
 | `canBeHurtBy(stack, source)` | Missing | — | No item damage-immunity query. |
 | `applyEnchantments(stack, enchantments)` | Covered | `ItemPart::apply_enchantments` (`hooks/apply_enchantments.rs`) | Asked at the enchanting table (`EnchantmentMenu.clickMenuButton`) with the chosen list; `result` starts from vanilla's and goes through the stack boundary, and a count other than the input's is refused. Loot, trades and spawn gear don't ask. Server-side, read-only `Host`. |
 | `canFitInsideContainerItems(stack)` | Covered | `ItemPart::can_fit_inside_container_items` (`hooks/can_fit_inside_container_items.rs`) | One entry point, starting from vanilla's (not a shulker box), asked by a shulker box's slots, bundles (clicks and `/item` contents) and a mod's item slots. A hopper filling a shulker box doesn't ask, as in vanilla. Both sides, loop context, no `Host`. |
+| `canElytraFly(stack, entity)` | Covered | `ItemPart::item_can_glide` (`hooks/item_can_glide.rs`) | Replaces `canGlideUsing`'s answer for the slot the stack is checked in (`head`, `chest`, `legs`, `feet`, `mainhand`, `offhand`), starting from the stack's own `glider` component and `equippable` slot, so a part lets a stack glide that vanilla refuses and refuses one vanilla allows. Asked in the player's glide check (`LivingEntity.canGlide`) and in the wear's candidate list, so a stack the part refuses is not a wear candidate either; a mob's glide eligibility stays vanilla, where no part's host is live. Read-only `Host`. [horizon-rust/horizon#23594](https://github.com/horizon-rust/horizon/issues/23594). |
+| `elytraFlightTick(stack, entity, flightTime)` | Covered | `ItemPart::item_glide_tick` (`hooks/item_glide_tick.rs`) | Runs where `updateFallFlying` wears a glider, on every 20th glide tick, with the tick count the wear landed for (vanilla's `getFallFlyingTicks` + 1); a cancel takes the wear, so the part pays the durability itself or none at all. Server-side, mutable `ServerHost`: a part may take or redirect the wear through it, and the game rechecks the worn stack after the hook so a replacement is never charged the old stack's point. A stack that isn't damageable is not asked, as in vanilla (`hurtAndBreak` skips it). [horizon-rust/horizon#23594](https://github.com/horizon-rust/horizon/issues/23594). |
 | `onGlideDamage(stack, entity, slot)` | Missing | — | No per-item glide-damage callback. |
 
 ## `IEntityExtension`
@@ -356,6 +358,7 @@ These checks require prepared resources; they are not ordinary resource-free uni
 | Method | Verdict | Horizon route |
 | --- | --- | --- |
 | `IClientBlockExtensions.playHitSound` | **Covered** | Client `BlockPart::play_hit_sound`, with state, position, face and `ClientHost`. Returning `Flow::Cancel` handles the hit and suppresses the default sound. Both local mining ticks and `ClientLevel.addBreakingBlockEffects` use the same sound helper. Sculk growth is outside this hook. |
+| `IClientBlockExtensions.playBreakSound` | **Covered** | Client `BlockPart::play_break_sound`, with state, position and `ClientHost`. Returning `Flow::Cancel` handles the break sound (playing its own via `ClientHost` or staying silent) and suppresses the default break sound. Both level event 2001 and client-predicted breaks go through `Game::play_break_sound` on the client window (never for air or on the server thread); destroy particles are unaffected. |
 
 ## Client chunk events
 
