@@ -134,8 +134,16 @@ fn slot(base: i32, i: usize) -> (i32, i32) {
 }
 
 /// Pump `update` until nothing is queued or in flight and the column
-/// count stops moving. The sweep runs on area change or every eighth
-/// update, so a few still updates are needed to reach quiescence.
+/// count stops moving for sixteen consecutive updates. Sixteen, not
+/// five: the unload sweep runs only when `(center, radius)` changes or
+/// every eighth update (`scan_age >= 8` in
+/// `Streaming::begin_plan_update`), and changing `extra` alone does not
+/// trip it, so five quiet updates after a LEAVE could return before any
+/// sweep, with the extra area's columns still loaded into the next timed
+/// phase. Sixteen consecutive idle, stable updates necessarily span a
+/// sweep (at most nine updates away) and a stable set after it; a sweep
+/// that unloads resets the count through the column-count change. Never
+/// settling within the deadline below is an error, never a silent pass.
 fn drain(streaming: &mut Streaming, world: &mut World) -> Result<Duration, Error> {
     let started = Instant::now();
     let mut quiet = 0;
@@ -145,7 +153,7 @@ fn drain(streaming: &mut Streaming, world: &mut World) -> Result<Duration, Error
         streaming.free(uploads);
         let idle = !streaming.busy() && streaming.pending() == 0 && before == world.chunks.len();
         quiet = if idle { quiet + 1 } else { 0 };
-        if quiet >= 5 {
+        if quiet >= 16 {
             return Ok(started.elapsed());
         }
         if started.elapsed() > Duration::from_secs(120) {
@@ -391,8 +399,23 @@ fn main() -> Result<(), Error> {
     }
 
     // One worker thread in the shared pool: the coordinator is driven from
-    // this thread alone, as on a single-core replay.
+    // this thread alone, as on a single-core replay. The pool reads
+    // HORIZON_JOB_THREADS at first use and it beats `configure`, so pin
+    // the environment first, then verify the pool that was actually made:
+    // a pool already started with another size cannot be resized, and
+    // silently replaying on it would void the single-worker contract.
+    // SAFETY: startup, before any thread is spawned or the pool exists,
+    // so no other thread can observe the environment concurrently.
+    unsafe { std::env::set_var("HORIZON_JOB_THREADS", "1") };
     horizon_threads::jobs::configure(1);
+    let pool_threads = horizon_threads::jobs::pool().threads();
+    if pool_threads != 1 {
+        return Err(format!(
+            "worker pool has {pool_threads} threads, not 1: it was already started \
+             (HORIZON_JOB_THREADS must be unset or 1 when this bench starts)"
+        )
+        .into());
+    }
 
     // Setup outside every timed region: the asset tables a streamer needs.
     let assets = Arc::new(Assets::load(&root)?);
