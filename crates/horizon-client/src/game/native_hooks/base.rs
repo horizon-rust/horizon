@@ -445,7 +445,8 @@ impl GameLevel<'_> {
     /// survival and entity obstruction checks. A trait mod returns
     /// `Some(Some(state))` to choose a state, `Some(None)` to refuse, or
     /// `None` to leave the answer to the next mod or vanilla.
-    /// Authoritative servers only.
+    /// Asked on both sides: authoritative servers and remote clients during
+    /// dry placement prediction.
     #[inline(always)]
     #[allow(clippy::option_option)]
     pub(in crate::game) fn native_state_for_placement(
@@ -3633,6 +3634,19 @@ impl Game<'_> {
         used: &mut bool,
     ) {
         self.fire_release_using(stack, entity, time_left, used);
+    }
+    /// NeoForge's `IItemExtension.onStopUsing`: `entity` (`None` for a
+    /// player) stopped using `stack` in `hand` with `time_left` ticks
+    /// remaining (`0` when the use finished naturally). Fires once per
+    /// stop on both sides after the use state is cleared.
+    pub(in crate::game) fn native_on_stop_using(
+        &mut self,
+        stack: &ItemStack,
+        entity: Option<i32>,
+        hand: Hand,
+        time_left: i32,
+    ) {
+        self.fire_on_stop_using(stack, entity, hand, time_left);
     }
     /// A player breaks the block `state` at `pos`, once the game allowed it
     /// (the held item can break blocks, the debug stick didn't take the
