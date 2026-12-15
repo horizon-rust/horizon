@@ -1,6 +1,6 @@
-//! A Horizon pack whose `[[materials]] blocks` name a tag, built while the world's tags change:
-//! `Game::invalidate_tagged_shader_ids` builds it again, and the build that installs is the one
-//! with the new tags, on a real offscreen renderer.
+//! Packs that name a block tag, while the world's tags change and
+//! `Game::invalidate_tagged_shader_ids` builds them again, on a real offscreen renderer: a
+//! Horizon pack's `[[materials]] blocks`, and a `shaders/` pack's `layer.*` lines.
 use crate::game::native_entity_refs::tests::{run_fresh_cases, with_client_game};
 use crate::game::native_hooks::particle_count_tests::frame_scene;
 use std::collections::{HashMap, HashSet};
@@ -74,5 +74,82 @@ fn new_tags_rebuild_a_pack_still_building_with_them() {
             !translucent(game, "minecraft:block/oak_log"),
             "the old tag's log"
         );
+    });
+}
+
+/// Whether the last `shader_pack_inputs` queued sections to mesh again; the queue is emptied.
+fn remeshed(game: &mut super::Game<'_>) -> bool {
+    let queued = game.world.dirty_sections.columns().next().is_some();
+    let columns: Vec<_> = game
+        .world
+        .dirty_sections
+        .columns()
+        .map(|(c, _)| c)
+        .collect();
+    for (x, z) in columns {
+        game.world.dirty_sections.take_column(x, z);
+    }
+    queued
+}
+
+/// A `shaders/` pack whose only tag is in a `layer.*` line: new tags replace its routing with
+/// one remesh, the same tags cause none, and turning it off restores the default.
+#[test]
+#[ignore = "daily"]
+fn new_tags_reroute_a_shaders_pack_s_layers() {
+    let name = "game::shader_pack_retag_tests::new_tags_reroute_a_shaders_pack_s_layers";
+    if run_fresh_cases(name, "HORIZON_SHADER_PACK_LAYERS_CHILD", &["layers"]) {
+        return;
+    }
+    with_client_game(|game| {
+        let _event_loop = frame_scene(game);
+        let shaders = super::Game::shader_packs_dir().join("layers/shaders");
+        std::fs::create_dir_all(&shaders).unwrap();
+        let properties = "layer.translucent=%minecraft:logs\n";
+        let file = shaders.join("block.properties");
+        std::fs::write(&file, properties).unwrap();
+        // A lit column, which a remesh queues again.
+        let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
+        chunk.lit = true;
+        game.streaming.insert_remote(&mut game.world, chunk);
+        let off = game.streaming.block_layers.clone();
+        let frame = |game: &mut super::Game<'_>| {
+            game.shader_pack_inputs(glam::DVec3::ZERO, 0.0, &Default::default());
+        };
+
+        logs_are(game, "minecraft:oak_log");
+        game.settings.horizon.shader_pack = "layers".into();
+        remeshed(game);
+        frame(game);
+        let oak = game.streaming.block_layers.clone();
+        assert!(
+            game.streaming.shader_pack && oak != off,
+            "the pack routes oak logs"
+        );
+        assert!(remeshed(game), "and sections mesh with it");
+
+        // Rewritten under the running pack, which the same tags must not load again.
+        std::fs::write(&file, "layer.solid=%minecraft:logs\n").unwrap();
+        game.invalidate_tagged_shader_ids();
+        frame(game);
+        assert!(
+            game.streaming.block_layers == oak,
+            "the same tags keep the pack"
+        );
+        assert!(!remeshed(game), "and queue nothing");
+        std::fs::write(&file, properties).unwrap();
+
+        logs_are(game, "minecraft:birch_log");
+        game.invalidate_tagged_shader_ids();
+        frame(game);
+        assert!(game.streaming.shader_pack && game.streaming.block_layers != oak);
+        assert!(remeshed(game), "the new tags queue the sections");
+        frame(game);
+        assert!(!remeshed(game), "once");
+
+        game.settings.horizon.shader_pack.clear();
+        frame(game);
+        assert!(!game.streaming.shader_pack && game.streaming.block_layers == off);
+        assert!(remeshed(game), "the pack's routing is gone");
     });
 }

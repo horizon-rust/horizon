@@ -321,16 +321,14 @@ file="stage.wgsl"
 /// Prefer the connection's current block tags, including a local integrated server's.
 /// Only an absent synced registry falls back to the world's/base table: an empty synced
 /// registry deliberately removes all tags.
-fn resolve_block_tags(
-    ids: &BlockIds,
+fn current_block_tags(
     fallback: &HashMap<String, HashSet<String>>,
     synced: Option<(
         &horizon_protocol::registry::Builtin,
         &horizon_protocol::registry::Dynamic,
     )>,
-) -> BlockIds {
-    let tags = synced_block_tags(synced);
-    ids.with_block_tags(tags.as_ref().unwrap_or(fallback))
+) -> HashMap<String, HashSet<String>> {
+    synced_block_tags(synced).unwrap_or_else(|| fallback.clone())
 }
 
 /// The world's block tags as a connection synced them, by name; `None` without a connection or
@@ -365,6 +363,15 @@ pub(in crate::game) fn synced_block_tags(
 mod block_tag_source_tests {
     use super::*;
     use horizon_protocol::registry::{Builtin, Dynamic, Ids};
+
+    /// The two steps of the pack load.
+    fn resolve_block_tags(
+        ids: &BlockIds,
+        fallback: &HashMap<String, HashSet<String>>,
+        synced: Option<(&Builtin, &Dynamic)>,
+    ) -> BlockIds {
+        ids.with_block_tags(&current_block_tags(fallback, synced))
+    }
 
     #[test]
     fn synced_block_tags_replace_world_fallback_for_every_connection() {
@@ -413,6 +420,10 @@ pub(super) struct PackIds {
     entities: HashMap<String, i32>,
     blocks: BlockIds,
     layers: std::sync::Arc<horizon_client::mesher::BlockLayerTable>,
+    /// The block tags the pack loaded with, when `block.properties` names one.
+    block_tags: Option<HashMap<String, HashSet<String>>>,
+    /// The world's tags may differ from `block_tags`: the next frame compares them.
+    retag: bool,
     /// `blockEntityId` by block state, filled as states are drawn.
     block_states: RefCell<HashMap<u32, i32>>,
     /// The id of a name the file lacks: 65535, or 0 without the file.
@@ -446,24 +457,6 @@ impl Game<'_> {
         partial: f32,
         sky: &horizon_client::environment::Sky,
     ) -> PackInputs {
-        // A `shaders/` pack lights the faces itself unless `oldLighting=true`: sections mesh
-        // without the game's face shading (the pack loaded or dropped below shows next frame).
-        let pack_lighting = self.pack_ids.as_ref().is_some_and(|ids| !ids.old_lighting);
-        if self.streaming.shader_pack_lighting != pack_lighting {
-            self.streaming.shader_pack_lighting = pack_lighting;
-            self.all_sections_changed();
-        }
-        // Any `shaders/` pack (its `oldLighting` too) draws fluid tops split as Iris does.
-        let shader_pack = self.pack_ids.is_some();
-        if self.streaming.shader_pack != shader_pack {
-            self.streaming.shader_pack = shader_pack;
-            self.all_sections_changed();
-        }
-        let separate_ao = self.pack_ids.as_ref().is_some_and(|ids| ids.separate_ao);
-        if self.streaming.separate_ao != separate_ao {
-            self.streaming.separate_ao = separate_ao;
-            self.all_sections_changed();
-        }
         // The arenas need new meshes when their look layout changes. The ray scene can keep
         // drawing the resident meshes while replacements with looks arrive.
         let (looks, ray_looks) = self
@@ -499,6 +492,7 @@ impl Game<'_> {
                 renderer.drop_shader_packs();
             }
         }
+        self.drop_retagged_ids();
         // A pack whose pipelines were building runs once they are built, or is turned off.
         if let Some((dimension, name, started, report)) =
             self.renderer.as_mut().and_then(|r| r.poll_shader_pack())
@@ -550,6 +544,7 @@ impl Game<'_> {
                 horizon_client::sprites::set_labpbr_maps(false);
                 self.reload_packs();
             }
+            self.sync_pack_meshing();
             return PackInputs::default();
         }
         let native = (dev_pack().is_none() && selected.starts_with("horizon:"))
@@ -625,28 +620,26 @@ impl Game<'_> {
                             biomes.list.iter().map(|b| b.name.as_str()).collect();
                         post.custom.set_biomes(&names);
                         let text = pack.read_text("block.properties").unwrap_or_default();
-                        let items = world_items!(self);
-                        let ids = resolve_block_tags(
-                            &BlockIds::parse(&Properties::parse(&text, &macros)),
-                            &items.block_tags,
+                        let block_properties = Properties::parse(&text, &macros);
+                        // `%tag` entries take the world's tags as they are now.
+                        let block_tags = current_block_tags(
+                            &world_items!(self).block_tags,
                             self.remote
                                 .as_ref()
                                 .map(|r| (r.builtin.as_ref(), r.registries.as_ref())),
                         );
+                        let ids = BlockIds::parse(&block_properties).with_block_tags(&block_tags);
                         for note in &ids.notes {
                             log::warn!("shader pack {name}: block.properties: {note}");
                         }
-                        let layer_properties = Properties::parse(
-                            &pack.read_text("block.properties").unwrap_or_default(),
-                            &macros,
-                        );
-                        let layers = horizon_shaders::BlockLayers::parse(&layer_properties);
+                        let layers = horizon_shaders::BlockLayers::parse(&block_properties);
+                        let names_tags = ids.has_block_tags() || layers.has_block_tags();
                         for note in &layers.notes {
                             log::warn!("shader pack {name}: block.properties: {note}");
                         }
                         let layers = horizon_client::mesher::BlockLayerTable::resolve(
                             self.pack.assets.registry,
-                            &layers,
+                            &layers.with_block_tags(&block_tags),
                         )
                         .with_lava_layers(
                             ["lava_still", "lava_flow"]
@@ -672,6 +665,8 @@ impl Game<'_> {
                             block_item_ids(self.res.facts(), self.pack.assets.registry, &ids);
                         self.pack_ids = Some(PackIds {
                             layers,
+                            block_tags: names_tags.then_some(block_tags),
+                            retag: false,
                             block_items,
                             item_file: text.is_some(),
                             items: items.plain(),
@@ -723,7 +718,7 @@ impl Game<'_> {
                 self.shader_pack_failed(name, dimension, &error, no_room);
             }
         }
-        self.sync_block_layers();
+        self.sync_pack_meshing();
         // Wait for a settled pipeline and resource loader: the no-pack dimension marker
         // below must not be mistaken for new demand while its resource reload is pending.
         // This also releases maps after synchronous pack-open errors, which never poll.
@@ -860,24 +855,32 @@ impl Game<'_> {
         }
     }
 
-    /// Pack selection, options, load failure and world setup all converge here. A worker
-    /// keeps its immutable table snapshot; changing it invalidates resident/pending meshes.
-    fn sync_block_layers(&mut self) {
-        let layers = self.pack_ids.as_ref().map(|ids| &ids.layers);
-        let changed = match layers {
-            Some(layers) => layers != &self.streaming.block_layers,
-            None => {
-                let empty = horizon_client::mesher::BlockLayerTable::default();
-                *self.streaming.block_layers != empty
-            }
-        };
-        if changed {
-            self.streaming.block_layers = layers.cloned().unwrap_or_default();
+    /// How sections mesh under the pack this frame settled on: a `shaders/` pack lights the
+    /// faces itself unless `oldLighting=true`, splits fluid tops as Iris does, may pass AO in
+    /// vertex alpha and moves blocks between layers. Published together, after selection,
+    /// options, load failure and tag changes, so a pack that reloads queues one remesh, or
+    /// none when it meshes as before. A worker keeps its immutable table snapshot; changing
+    /// it invalidates resident and pending meshes.
+    fn sync_pack_meshing(&mut self) {
+        let ids = self.pack_ids.as_ref();
+        let lighting = ids.is_some_and(|ids| !ids.old_lighting);
+        let shader_pack = ids.is_some();
+        let separate_ao = ids.is_some_and(|ids| ids.separate_ao);
+        let layers = ids.map(|ids| ids.layers.clone()).unwrap_or_default();
+        let streaming = &mut self.streaming;
+        if (streaming.shader_pack_lighting, streaming.shader_pack) != (lighting, shader_pack)
+            || streaming.separate_ao != separate_ao
+            || streaming.block_layers != layers
+        {
+            streaming.shader_pack_lighting = lighting;
+            streaming.shader_pack = shader_pack;
+            streaming.separate_ao = separate_ao;
+            streaming.block_layers = layers;
             self.all_sections_changed();
         }
     }
 
-    /// Tag-dependent ID tables and cached block entity IDs must be rebuilt after a
+    /// Tag-dependent ID and layer tables and cached block entity IDs must be rebuilt after a
     /// world's data packs or a remote server replace their tags.
     pub(super) fn invalidate_tagged_shader_ids(&mut self) {
         // A Horizon pack whose `[[materials]] blocks` name a tag is built again with the new tags,
@@ -889,10 +892,29 @@ impl Game<'_> {
         {
             self.native_shaders.retag();
         }
+        if let Some(ids) = &mut self.pack_ids {
+            ids.retag = ids.block_tags.is_some();
+        }
+    }
+
+    /// A pack that names block tags loads again once the world's differ from those it took.
+    /// The same tags, as after an `UpdateTags` for items only, keep it running: unloading it
+    /// would drop every mesh laid out for its programs.
+    fn drop_retagged_ids(&mut self) {
+        let Some(ids) = self.pack_ids.as_mut().filter(|ids| ids.retag) else {
+            return;
+        };
+        ids.retag = false;
+        let tags = current_block_tags(
+            &world_items!(self).block_tags,
+            self.remote
+                .as_ref()
+                .map(|r| (r.builtin.as_ref(), r.registries.as_ref())),
+        );
         if self
             .pack_ids
             .as_ref()
-            .is_some_and(|ids| ids.blocks.has_block_tags())
+            .is_some_and(|ids| ids.block_tags.as_ref() != Some(&tags))
         {
             self.pack_ids = None;
             if let Some(renderer) = &mut self.renderer {
