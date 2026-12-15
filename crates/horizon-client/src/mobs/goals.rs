@@ -831,6 +831,19 @@ impl Mob {
     pub fn is_tamable(&self) -> bool {
         self.is_tamable_animal() || super::equine::is_equine(self.species())
     }
+    /// Whether this mob sits, by its own vanilla test: `Panda.isSitting`,
+    /// `Camel.isCamelSitting` (camel and camel husk), `Fox.isSitting`, and
+    /// `TamableAnimal.isInSittingPose` (wolf, cat, parrot, nautilus, zombie
+    /// nautilus). `None` for species with no sitting test of their own.
+    pub fn sitting(&self) -> Option<bool> {
+        match self.species() {
+            Species::Fox => Some(super::fox::flag(self, super::fox::SITTING)),
+            Species::Panda => Some(super::panda::is_sitting(self)),
+            Species::Camel | Species::CamelHusk => Some(super::camel::sitting(self)),
+            _ if self.is_tamable_animal() => Some(self.extra.sitting_pose),
+            _ => None,
+        }
+    }
     /// `IronGolem.isPlayerCreated`: a golem a player built, which
     /// `IronGolem.canAttack` never lets attack a player.
     pub fn built_by_player(&self) -> bool {
@@ -1267,14 +1280,19 @@ impl Goal for LookAtPlayer {
         let area = m.bounds().inflate(Vec3::new(range, 3.0, range));
         let (id, only) = (m.id, self.only);
         let at = Vec3::new(m.position.x, m.eye_y(), m.position.z);
-        let candidates: Vec<(u32, Vec3)> =
-            cx.w.others_near(area)
-                .filter(|s| s.id != id && s.alive && s.bounds.intersects(area))
-                .filter(|s| only.is_empty() || only.contains(&s.species))
-                .map(|s| (s.id, s.position))
-                .collect();
+        // The same walk in the same order, without collecting the candidates
+        // first: `sees` only reads the world (and this mob's seen cache), so
+        // picking the best as they come meets them exactly as the list did.
         let mut best: Option<(u32, f64)> = None;
-        for (cid, pos) in candidates {
+        for s in cx.w.others_near(area) {
+            if s.id == id
+                || !s.alive
+                || !s.bounds.intersects(area)
+                || (!only.is_empty() && !only.contains(&s.species))
+            {
+                continue;
+            }
+            let (cid, pos) = (s.id, s.position);
             let reach = range.max(2.0);
             if m.distance_sqr(pos) > reach * reach || !m.sees(cx.w, Who::Mob(cid)) {
                 continue;
@@ -2257,12 +2275,23 @@ impl Goal for Tempt {
         let Some(p) = cx.w.selected_player() else {
             return false;
         };
+        let wants =
+            p.alive && !p.spectator && (self.wants(&p.main_hand) || self.wants(&p.off_hand));
+        // With no visibility hook to answer, a player who is not tempting or
+        // past the widest possible range (visibility clamps to 10, so the
+        // reach is at most 100 blocks) cannot start the goal whatever the
+        // visibility would be: skip computing it. A hook is still asked every
+        // call, exactly as before.
+        if cx.w.mob_hooks.is_none() && !wants {
+            return false;
+        }
+        let dist = m.distance_sqr(p.position);
+        if cx.w.mob_hooks.is_none() && dist > 10_000.0 {
+            return false;
+        }
         let range =
             cx.w.player_visibility(p, m.id, p.visibility_percent(m.species()));
-        p.alive
-            && !p.spectator
-            && (self.wants(&p.main_hand) || self.wants(&p.off_hand))
-            && m.distance_sqr(p.position) <= (10.0 * range).max(2.0).powi(2)
+        wants && dist <= (10.0 * range).max(2.0).powi(2)
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         if self.can_scare
