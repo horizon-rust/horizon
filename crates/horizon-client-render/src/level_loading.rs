@@ -776,8 +776,9 @@ fn styled_loading_overlay_blends_both_logo_halves_on_gpu() {
     assert_pixel(&pixels, 100, 120, [4, 15, 21, 255]);
     assert_pixel(&pixels, 50, 199, [160, 176, 192, 255]);
     assert_pixel(&pixels, 52, 199, [48, 64, 80, 255]);
-    for pixel in pixels[180 * 320 * 4..194 * 320 * 4].chunks_exact(4) {
-        assert_eq!(pixel, &pixels[..4], "no stage text above the bar");
+    let pixels = pixels.as_chunks::<4>().0;
+    for pixel in &pixels[180 * 320..194 * 320] {
+        assert_eq!(pixel, &pixels[0], "no stage text above the bar");
     }
 }
 
