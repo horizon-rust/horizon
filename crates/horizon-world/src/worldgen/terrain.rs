@@ -983,8 +983,7 @@ fn fill_noise_inner<B: TerrainBlockStates>(
                 if state == air_block {
                     continue;
                 }
-                let (_, props) =
-                    chunk.set_block_raw_props(x as i32, world_y, z as i32, state)?;
+                let (_, props) = chunk.set_block_raw_props(x as i32, world_y, z as i32, state)?;
                 for (slot, kind) in MAPS.into_iter().enumerate() {
                     if let Ok(current) = bounds[slot]
                         && (world_y <= current
