@@ -136,6 +136,7 @@ mod tests {
 
         let mut tnt = super::super::tnt::PrimedTnt {
             size_answer: None,
+            ticks: 0,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
             join: Default::default(),

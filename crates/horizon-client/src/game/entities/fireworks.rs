@@ -123,7 +123,7 @@ impl Game<'_> {
             to: r.position,
             original: recorded.then_some(wanted),
         };
-        let stuck = horizon_client::falling_block::apply_effects_from_blocks_of(
+        let applied = horizon_client::falling_block::apply_effects_from_blocks_of(
             effects,
             &mut r.velocity.clone(),
             &mut r.fall_distance,
@@ -140,7 +140,7 @@ impl Game<'_> {
                 }
             },
         );
-        if let Some(multiplier) = stuck {
+        if let Some(multiplier) = applied.stuck {
             r.stuck = multiplier;
         }
         for pos in tops {
@@ -188,6 +188,7 @@ impl Game<'_> {
             on_ground: false,
             horizontal_collision: false,
             has_been_shot: false,
+            can_break: None,
             silent: false,
             fall_distance: 0.0,
             stuck: Vec3::ZERO,
@@ -661,6 +662,7 @@ impl Game<'_> {
                     amount,
                     Damage::fireworks(attacker, at),
                 );
+                self.settle_creaking_hurt(id);
                 // LivingEntity.hurtServer: a player's rocket makes them the
                 // last player to hurt it (`setLastHurtByPlayer`), so its death
                 // message names them and their item.
