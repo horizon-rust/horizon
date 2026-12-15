@@ -625,6 +625,14 @@ impl ConnReader {
         const READ: usize = 1 << 16;
         if self.start == self.end {
             (self.start, self.end) = (0, 0);
+            // A burst can grow the buffer past 1 MiB; once drained, hand the
+            // excess back instead of retaining it for the connection's life.
+            // Frames up to 1 MiB keep their buffer, so steady traffic never
+            // shrinks and regrows.
+            if self.buffer.capacity() > 1 << 20 {
+                self.buffer.resize(READ, 0);
+                self.buffer.shrink_to(READ);
+            }
         }
         let pending = self.end - self.start;
         let room = READ.max(frame.saturating_sub(pending));
