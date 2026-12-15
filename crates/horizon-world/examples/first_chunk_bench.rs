@@ -306,45 +306,58 @@ fn run_once(resources: &Path, seed: i64, radius: i32, dimension: &str) -> Result
     })
 }
 
-fn flag<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1)?.parse().ok())
-        .unwrap_or(default)
-}
-
 fn main() -> Result<(), Error> {
-    let args: Vec<String> = std::env::args().collect();
-    let mut positional = args.iter().skip(1).peekable();
+    let usage =
+        "usage: first_chunk_bench <resources> [--seed 1234] [--radius 2] [--repeat 1] [--json]";
+    let args: Vec<String> = std::env::args().skip(1).collect();
     let mut resources: Option<PathBuf> = None;
-    while let Some(arg) = positional.next() {
+    let mut seed: i64 = 1234;
+    let mut radius: i32 = 2;
+    let mut repeat: usize = 1;
+    let mut dimension: String = "minecraft:overworld".to_owned();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--seed" | "--radius" | "--repeat" | "--dimension" => {
-                positional.next();
+                let value = iter
+                    .next()
+                    .ok_or_else(|| format!("{arg} needs a value\n{usage}"))?;
+                match arg.as_str() {
+                    "--seed" => {
+                        seed = value
+                            .parse()
+                            .map_err(|_| format!("invalid --seed value {value:?}"))?
+                    }
+                    "--radius" => {
+                        radius = value
+                            .parse()
+                            .map_err(|_| format!("invalid --radius value {value:?}"))?
+                    }
+                    "--repeat" => {
+                        repeat = value
+                            .parse()
+                            .map_err(|_| format!("invalid --repeat value {value:?}"))?
+                    }
+                    _ => dimension = value.clone(),
+                }
             }
             "--json" => {}
             _ if arg.starts_with("--") => return Err(format!("unknown argument {arg}").into()),
             _ => {
+                if resources.is_some() {
+                    return Err(format!("unexpected argument {arg:?}\n{usage}").into());
+                }
                 resources = Some(PathBuf::from(arg));
-                break;
             }
         }
     }
-    let resources = resources.ok_or(
-        "usage: first_chunk_bench <resources> [--seed 1234] [--radius 2] [--repeat 1] [--json]",
-    )?;
-    let seed: i64 = flag(&args, "--seed", 1234);
-    let radius: i32 = flag(&args, "--radius", 2);
+    let resources = resources.ok_or(usage)?;
     if radius < 1 {
         return Err("--radius must be at least 1".into());
     }
-    let repeat: usize = flag(&args, "--repeat", 1).max(1);
-    let dimension: String = args
-        .iter()
-        .position(|a| a == "--dimension")
-        .and_then(|i| args.get(i + 1))
-        .cloned()
-        .unwrap_or_else(|| "minecraft:overworld".to_owned());
+    if repeat < 1 {
+        return Err("--repeat must be at least 1".into());
+    }
     let dimension = if dimension.contains(':') {
         dimension
     } else {
