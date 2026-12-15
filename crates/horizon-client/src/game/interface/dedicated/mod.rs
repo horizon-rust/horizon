@@ -2812,21 +2812,36 @@ impl Game<'_> {
         horizon_threads::release_everywhere();
     }
 
-    /// The chunks to keep loaded: the players' (lan_update_streaming). While
-    /// nobody is online a dedicated server keeps none (vanilla has no spawn
-    /// ticket), an integrated one the spawn chunk's.
-    pub(super) fn update_dedicated_streaming(&mut self) {
+    /// The first loading guest chunk in the level in place, if any.
+    fn loading_guest_chunk(&self) -> Option<(i32, i32)> {
         let rule = self
             .ui
             .rules
             .bool_at(horizon_client::gamerules::vanilla::SPECTATORS_GENERATE_CHUNKS);
-        let guest = self.lan.as_ref().and_then(|h| {
+        self.lan.as_ref().and_then(|h| {
             // A held player (arriving from another server) is sent the level too, so it
             // holds the world loaded around it as a placed player does.
             h.hub
                 .loading_chunks(|g| super::game_mode::loads_chunks(rule, g.spectator()))
                 .next()
-        });
+        })
+    }
+
+    /// Streaming radius for the level in place on a dedicated server: `-1` while
+    /// nobody is loading chunks in this level, `settings.render_distance` once someone is.
+    pub(super) fn dedicated_streaming_radius(&self) -> i32 {
+        streaming_radius(
+            self.is_dedicated_server(),
+            self.loading_guest_chunk().is_some(),
+            self.settings.render_distance,
+        )
+    }
+
+    /// The chunks to keep loaded: the players' (lan_update_streaming). While
+    /// nobody is online a dedicated server keeps none (vanilla has no spawn
+    /// ticket), an integrated one the spawn chunk's.
+    pub(super) fn update_dedicated_streaming(&mut self) {
+        let guest = self.loading_guest_chunk();
         self.streaming.radius = streaming_radius(
             self.is_dedicated_server(),
             guest.is_some(),
