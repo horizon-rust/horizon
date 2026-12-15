@@ -270,6 +270,40 @@ impl Browser {
         self.candidate(p, v, false).1
     }
 
+    /// The palette matches titles in download order. Apply its cap to commands, not
+    /// matches: an unchecked result is only actionable if it can be removed.
+    pub fn palette(
+        &self,
+        query: &str,
+        installed: &std::collections::HashSet<String>,
+    ) -> (Vec<Project>, HashMap<String, Offer>) {
+        let index = &self.loaded.index;
+        let mut matches: Vec<_> = index
+            .projects
+            .iter()
+            .filter(|p| {
+                kind_of(&p.kind) == Some(Kind::Mod) && p.name.to_lowercase().contains(query)
+            })
+            .collect();
+        matches.sort_by_key(|p| std::cmp::Reverse(p.downloads));
+        let mut found = Vec::new();
+        let mut offers = HashMap::new();
+        for p in matches {
+            if !installed.contains(&p.id) {
+                let Some(offer) = installable(index, p).and_then(|v| self.candidate(p, v, false).1)
+                else {
+                    continue;
+                };
+                offers.insert(p.id.clone(), offer);
+            }
+            found.push(project_of(index, p).expect("filtered to registry mods"));
+            if found.len() == 4 {
+                break;
+            }
+        }
+        (found, offers)
+    }
+
     pub fn about(&self, id: &str, download: bool) -> Option<About> {
         let index = &self.loaded.index;
         let p = index.project(id)?;
@@ -384,7 +418,33 @@ pub fn install(
     let loaded = &browser.loaded;
     let p = loaded.index.project(&offer.0.project).ok_or_else(changed)?;
     let v = newest(&loaded.index, p)?;
-    install_version(&loaded.index, &loaded.files, p, v, home, progress).map(|entry| vec![entry])
+    // This guard runs under the mod-home lock after verification, including when reusing
+    // an installed file. Keep the store lock until the file, settings and receipt commit.
+    let mut store = None;
+    install_version_guarded(
+        &loaded.index,
+        &loaded.files,
+        p,
+        v,
+        home,
+        |_| {
+            let (lock, current) = crate::instances::lock_selected()?;
+            store = Some(lock);
+            if current.id != instance.id || current.home != home {
+                return Err(changed());
+            }
+            let build = LocalFit::cached_instance(&current).ok_or_else(changed)?;
+            let sdk = build.sdk_id();
+            if Key::new(p, v, &build.commit, sdk) != offer.0
+                || known(p, v, &build.commit, sdk, build.content_api.as_deref()) != Verdict::Fits
+            {
+                return Err(changed());
+            }
+            Ok(Some(true))
+        },
+        progress,
+    )
+    .map(|entry| vec![entry])
 }
 
 #[cfg(test)]

@@ -1118,7 +1118,15 @@ fn fetch_into(
         }
         return Err(Refusal::Cancelled);
     }
-    let made = in_place(sdk, name, &archive, into, &stamp, &stopped);
+    let made = in_place(
+        sdk,
+        name,
+        &archive,
+        downloaded.is_some(),
+        into,
+        &stamp,
+        &stopped,
+    );
     if let Some(file) = downloaded {
         let _ = fs::remove_file(file);
     }
@@ -1153,6 +1161,7 @@ fn in_place(
     sdk: &Sdk,
     name: &str,
     archive: &Path,
+    downloaded: bool,
     into: &Path,
     stamp: &Path,
     stop: &dyn Fn() -> bool,
@@ -1179,6 +1188,24 @@ fn in_place(
         Err(error) => return Err(Made::Cache(error)),
     }
     sdk::unpack(&sdk.index, name, archive, into, UNPACKED_LIMIT).map_err(Made::Unpack)?;
+    // Keep only this signed input for offline registry checks. Never use an existing
+    // writable extraction as evidence of game-code compatibility. A missing copy merely
+    // leaves those checks undecided; it must not prevent the player's build.
+    if name == horizon_platform::mod_package::build_data::ARCHIVE {
+        let keep = || -> std::io::Result<()> {
+            if downloaded {
+                return fs::rename(archive, sdk.dir.join(name));
+            }
+            // A local SDK mirror owns its files.
+            let mut kept = tempfile::NamedTempFile::new_in(&sdk.dir)?;
+            std::io::copy(&mut fs::File::open(archive)?, &mut kept)?;
+            kept.persist(sdk.dir.join(name))?;
+            Ok(())
+        };
+        if let Err(error) = keep() {
+            eprintln!("Could not keep {name} for mod compatibility checks: {error}");
+        }
+    }
     let files = listing(into).ok_or_else(|| {
         Made::Refused(Refusal::Cache(trf(
             "{folder} holds something other than files and folders",

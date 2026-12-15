@@ -64,8 +64,8 @@ pub(super) enum Event {
     AutoUpdated(Vec<String>),
     /// A project page's part, an image or a filter's values (`mods_project`).
     Loaded(super::mods_project::Loaded),
-    /// The palette's registry mods for its search of that number.
-    Palette(u64, Vec<Project>, HashMap<String, horizon::fit::Offer>),
+    /// A search token expires on query change, close or instance/build change.
+    Palette(Weak<()>, Vec<Project>, HashMap<String, horizon::fit::Offer>),
 }
 
 pub(super) struct UpdateOffer {
@@ -233,7 +233,7 @@ pub(super) struct Mods {
     /// Missing while checking; None when the registry could not be read.
     about: HashMap<String, Option<horizon::fit::About>>,
     discovery: Arc<()>,
-    palette_offers: HashMap<String, horizon::fit::Offer>,
+    pub(super) palette_offers: HashMap<String, horizon::fit::Offer>,
     /// The project page, filters and images.
     pub(super) browse: super::mods_project::Browse,
     pub(super) tx: Sender<Event>,
@@ -738,12 +738,20 @@ impl Launcher {
             let m = &mut self.mods;
             match event {
                 Event::Palette(search, mut found, offers) => {
-                    if let Some(p) = self.palette.as_mut().filter(|p| p.search == search) {
-                        found.retain(|project| {
-                            offers.contains_key(&project.id) || m.entry(project).is_some()
-                        });
-                        m.palette_offers = offers;
-                        p.mods = found;
+                    // A follow-latest update can land even outside the Mods page.
+                    if search.strong_count() == 0 {
+                        continue;
+                    }
+                    self.mods_load();
+                    found.retain(|project| {
+                        offers.contains_key(&project.id) || self.mods.entry(project).is_some()
+                    });
+                    if self
+                        .palette
+                        .as_mut()
+                        .is_some_and(|p| p.accept_mods(&search, found))
+                    {
+                        self.mods.palette_offers = offers;
                     }
                 }
                 Event::Found(search, offset, result) if search == m.search => {
@@ -955,11 +963,19 @@ impl Launcher {
         };
         let (tx, search) = (m.tx.clone(), m.search);
         let discovery = Arc::downgrade(&m.discovery);
+        let retained = (offset == 0 && source == SourceId::Horizon)
+            .then(|| m.shown.as_ref().map(|p| p.id.clone()))
+            .flatten();
         std::thread::spawn(move || {
             let result = browser::source(source)
                 .ok_or_else(|| trf("{source} isn't set up.", &[("source", source.label())]))
                 .and_then(|s| s.search_page(&query));
             let ids: Vec<_> = match (&result, source) {
+                (Ok(page), SourceId::Horizon) if page.projects.is_empty() => {
+                    // picked_project keeps the last card. Its previous worker expired
+                    // with the old query, so this search owns its check as well.
+                    retained.into_iter().collect()
+                }
                 (Ok(page), SourceId::Horizon) => {
                     page.projects.iter().map(|p| p.id.clone()).collect()
                 }
@@ -1728,11 +1744,13 @@ impl Launcher {
         let plays = self
             .selected_instance()
             .and_then(|i| i.installed_version(&self.installed, self.settings.selected.as_deref()));
-        if self.mods.loaded
-            && !target_changed
-            && self.mods.java.is_none()
-            && plays != self.mods.checked_for
-        {
+        let build_changed = self.mods.java.is_none() && plays != self.mods.checked_for;
+        if target_changed || build_changed {
+            if let Some(palette) = &mut self.palette {
+                palette.reset_mods();
+            }
+        }
+        if self.mods.loaded && !target_changed && build_changed {
             self.mods.checked_for = plays.clone();
             self.mods.palette_offers.clear();
             if self.mods.kind == PackKind::Mod && self.mods.source() == SourceId::Horizon {
@@ -1852,32 +1870,26 @@ impl Launcher {
 
     /// The palette's search (`glass_palette`): up to four of Horizon's registry mods for `text`,
     /// answered as [`Event::Palette`]. None for a Java instance, which takes Modrinth's files.
-    pub(super) fn palette_mods(&mut self, text: &str, search: u64) {
-        self.mods_load();
+    pub(super) fn palette_mods(&mut self, text: String, search: Weak<()>) {
         if self.mods.java.is_some() {
             return;
         }
         let instance = self.selected_instance().cloned();
         let tx = self.mods.tx.clone();
-        let query = Query {
-            limit: 4,
-            ..Query::new(text, PackKind::Mod)
-        };
+        let installed = self
+            .mods
+            .installed
+            .iter()
+            .filter(|e| e.source == SourceId::Horizon && e.kind == PackKind::Mod)
+            .map(|e| e.project.clone())
+            .collect();
         std::thread::spawn(move || {
-            let found = browser::source(SourceId::Horizon)
-                .ok_or_else(|| "not set up".to_string())
-                .and_then(|s| s.search(&query))
-                .unwrap_or_default();
-            let mut offers = HashMap::new();
-            if !found.is_empty() {
-                if let Ok(browser) = horizon::fit::Browser::new(instance.as_ref()) {
-                    for p in &found {
-                        if let Some(offer) = browser.offer(&p.id) {
-                            offers.insert(p.id.clone(), offer);
-                        }
-                    }
-                }
+            if search.strong_count() == 0 {
+                return;
             }
+            let (found, offers) = horizon::fit::Browser::new(instance.as_ref())
+                .map(|b| b.palette(&text, &installed))
+                .unwrap_or_default();
             let _ = tx.send(Event::Palette(search, found, offers));
         });
     }
@@ -2900,6 +2912,29 @@ mod tests {
             mods.set_target(Some("other".into()), None, None);
             assert!(old.upgrade().is_none());
             assert!(mods.checking(&p));
+        });
+    }
+
+    #[gpui::test]
+    fn late_palette_results_cannot_replace_the_reopened_or_retargeted_commands(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::glass_palette::Palette;
+        cx.update(|cx| {
+            let result = || vec![project(PackKind::Mod, SourceId::Horizon)];
+            let stale = Palette::new(cx.focus_handle()).begin_mods("example");
+            let mut palette = Palette::new(cx.focus_handle());
+            let current = palette.begin_mods("example");
+            assert!(palette.accept_mods(&current, result()));
+            assert!(!palette.accept_mods(&stale, Vec::new()));
+            assert_eq!(palette.mods[0].title, "Example");
+            palette.reset_mods();
+            assert!(!palette.accept_mods(&current, result()));
+            assert!(palette.mods.is_empty());
+            let old = palette.begin_mods("example");
+            palette.begin_mods("other");
+            assert!(!palette.accept_mods(&old, result()));
+            assert!(palette.mods.is_empty());
         });
     }
 

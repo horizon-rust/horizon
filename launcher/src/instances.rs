@@ -922,6 +922,21 @@ pub fn selected() -> Instance {
     selected_with(&backend::Settings::load())
 }
 
+/// Hold instance pins steady from the last check through publication. Unlike `list`, this
+/// must neither repair the store (which takes the lock again) nor default on a read error.
+pub(crate) fn lock_selected() -> Result<(fs::File, Instance), String> {
+    let data = backend::data_dir();
+    let lock = lock_store(&data)?;
+    let home = backend::game_home();
+    let all = list_with_store(
+        &home,
+        own_folders(&home)?.unwrap_or_default(),
+        &Store::load(&data)?,
+    );
+    let selected = selected_in(&all, &backend::Settings::load_checked()?);
+    Ok((lock, selected.clone()))
+}
+
 pub(crate) fn selected_with(settings: &backend::Settings) -> Instance {
     selected_in(&list(), settings).clone()
 }

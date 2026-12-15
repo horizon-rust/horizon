@@ -22,6 +22,10 @@ fn browser(index: Index, build: LocalFit) -> Browser {
 }
 
 fn native(dir: &Path, version: &str, hash: &str) -> Index {
+    native_table(dir, version, Some(serde_json::json!({"schema":uses::USES_SCHEMA, "made_for":PIN, "entries":[{"id":"fn:give", "hash":hash}]}).to_string()))
+}
+
+fn native_table(dir: &Path, version: &str, table: Option<String>) -> Index {
     let mut index = sample();
     let p = &mut index.projects[0];
     p.kind = index::Kind::NativeMod;
@@ -33,8 +37,7 @@ fn native(dir: &Path, version: &str, hash: &str) -> Index {
         ("Cargo.toml", format!("[package]\nname='{ID}'\nversion='{version}'\n[dependencies]\nhorizon-mod-api={{ path = '.horizon/sdk/api/crates/horizon-mod-api' }}\n")),
         ("src/lib.rs", "compile_error!(\"the browser must not compile me\");".into()),
         ("horizon-mod.toml", format!("id='{ID}'\nname='HUD'\nversion='{version}'\napi='0.2'\ncapabilities=['registries']\n[native]\ngame='{GAME}'\nhorizon='{PIN}'\nmixins='{MIXINS}'\n")),
-        (uses::USES_FILE, serde_json::json!({"schema":uses::USES_SCHEMA, "made_for":PIN, "entries":[{"id":"fn:give", "hash":hash}]}).to_string()),
-    ] {
+    ].into_iter().chain(table.map(|text| (uses::USES_FILE, text))) {
         zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(text.as_bytes()).unwrap();
     }
@@ -201,6 +204,153 @@ fn an_exact_pin_needs_no_download_but_an_unverified_source_or_damaged_surface_ca
     let about = page.about(ID, false).unwrap();
     assert!(!about.checking);
     assert!(about.offer.unwrap().native());
+}
+
+#[test]
+fn a_missing_broken_or_foreign_uses_table_is_not_a_proven_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut page = browser(
+        sample(),
+        LocalFit::for_registry_test(dir.path(), PLAYED, "same"),
+    );
+    let foreign = serde_json::json!({"schema":uses::USES_SCHEMA,"made_for":OTHER,"entries":[]});
+    for table in [None, Some("bad json".into()), Some(foreign.to_string())] {
+        page.loaded.index = Arc::new(native_table(dir.path(), "4.0.0", table));
+        let result = page.about(ID, true).unwrap();
+        assert_eq!(result.verdict, Verdict::Unchecked);
+        assert!(result.offer.is_none() && !result.checking);
+        let p = page.loaded.index.project(ID).unwrap();
+        let row = version_of(&page.loaded.index, p, &p.versions[0]);
+        assert_eq!(result.report(&row).unwrap().verdict, Verdict::Unchecked);
+    }
+}
+
+#[test]
+fn game_code_answers_come_from_the_signed_archive_not_a_same_length_edit() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use horizon_platform::mod_package::build_data::{ARCHIVE, FUNCTIONS};
+    // USTAR + xz: the four build-data files for PLAYED, with game::tick = "right".
+    let archive = STANDARD.decode("/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/ANpdADMdSf+pYfsTCEx6/NS1x9gg3trWrAmozP+Z0oZ4SABlLQqtlZzW2IaerAbqzAVQJkrrBU6OULx9ySUtpCImUs6qvHZyvbh19TagvZwQHquc8VG9RzqTCVa5cpwuxZ2HZKYUOPXSTZR0JOETgilikKP8UMXqDN632vgBcqQx7XXDYFKdkJe8wAZ26IJ7qjwHIXZ674E65emTi/TBhVDr2Dqi0X9CWmZrC8+x13BcILeSW04KyFDTClmWlX4NmrgNvBm/3BK4FEOy+8uWuDtNqdi/bPALff9kwosAAAAAl+FtlJh38rYAAfYBgFAAAOKfG7yxxGf7AgAAAAAEWVo=").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bundle = |hash: &str| {
+        native_table(
+            root,
+            "4.1.0",
+            Some(
+                serde_json::json!({
+                    "schema":uses::USES_SCHEMA,"made_for":PIN,
+                    "entries":[{"id":"game:fn:game::tick","hash":hash}]
+                })
+                .to_string(),
+            ),
+        )
+    };
+    let build = || LocalFit::registry_sdk(root, PLAYED, "same", Some(&archive));
+    let mut page = browser(bundle("wrong"), build());
+    let retry = build();
+    let sdk = root.join("kept").join(PLAYED);
+    let extracted = sdk.join("build-data").join(FUNCTIONS);
+    let text = fs::read_to_string(&extracted).unwrap();
+    fs::write(&extracted, text.replace("right", "wrong")).unwrap();
+    let kept = sdk.join(ARCHIVE);
+    assert_eq!(fs::read(&kept).unwrap(), archive);
+    fs::write(&kept, vec![0; archive.len()]).unwrap();
+    assert_eq!(page.about(ID, true).unwrap().verdict, Verdict::Unchecked);
+    assert!(page.offer(ID).is_none());
+    fs::write(&kept, archive).unwrap();
+    page.build = Some(retry);
+    assert_eq!(page.about(ID, true).unwrap().verdict, Verdict::Incompatible);
+    page.loaded.index = Arc::new(bundle("right"));
+    assert!(page.about(ID, true).unwrap().offer.is_some());
+}
+
+#[test]
+fn palette_caps_ranked_actions_not_raw_matches_and_keeps_removals() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = native(dir.path(), "5.0.0", "palette");
+    let template = index.projects.remove(0);
+    index.projects = (0..10)
+        .map(|i| {
+            let mut p = template.clone();
+            p.name = format!("HUD {i}");
+            p.id = format!("hud_{i}");
+            p.downloads = 100 - i;
+            if i >= 5 {
+                p.versions[0].api = format!("native-1/{PLAYED}/{MIXINS}");
+            }
+            p
+        })
+        .collect();
+    let page = browser(
+        index,
+        LocalFit::for_registry_test(dir.path(), PLAYED, "palette"),
+    );
+    let (found, offers) = page.palette("hud", &["hud_4".to_owned()].into());
+    assert_eq!(
+        found.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["hud_4", "hud_5", "hud_6", "hud_7"]
+    );
+    assert!(!offers.contains_key("hud_4"));
+    assert!(offers["hud_5"].native());
+}
+
+#[test]
+fn install_rechecks_the_pin_after_download_before_publishing() {
+    use crate::{backend, instances};
+    const CHILD: &str = "HORIZON_TEST_REGISTRY_PIN";
+    let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) else {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        assert!(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "browser::horizon::fit::tests::install_rechecks_the_pin_after_download_before_publishing"])
+            .env(CHILD, root)
+            .env("HORIZON_HOME", root.join("game"))
+            .env("HORIZON_LAUNCHER_HOME", root.join("launcher"))
+            .env("HORIZON_LAUNCHER_LOCATION_FILE", root.join("location.json"))
+            .env("HORIZON_MOD_INDEX", root.join("registry.json"))
+            .status().unwrap().success());
+        return;
+    };
+    let mut index = native(&root, "5.1.0", "unused");
+    index.projects.truncate(1);
+    fs::write(
+        root.join("registry.json"),
+        serde_json::to_vec(&index).unwrap(),
+    )
+    .unwrap();
+    let first = "developer-first";
+    let second = "developer-second";
+    for (tag, revision) in [(first, PIN), (second, OTHER)] {
+        let dir = backend::version_dir(tag);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(backend::COMPLETE), "").unwrap();
+        fs::write(
+            dir.join("developer.json"),
+            serde_json::json!({"revision":revision}).to_string(),
+        )
+        .unwrap();
+    }
+    let id = instances::selected().id;
+    let select = |tag: &str| instances::pin_installed_version(&id, Some(tag)).unwrap();
+    let instance = select(first);
+    let offer = Browser::new(Some(&instance)).unwrap().offer(ID).unwrap();
+    let home = &instance.home;
+    let error = install(&offer, home, &|_, _| {
+        select(second);
+    })
+    .unwrap_err();
+    assert!(error.contains("game build changed"), "{error}");
+    assert_eq!(instances::selected().version.as_deref(), Some(second));
+    assert!(installed::Installed::load(home).unwrap().entries.is_empty());
+    assert!(!home
+        .join(crate::native_mods::INSTALLED)
+        .join("coords_hud.hmod")
+        .exists());
+    select(first);
+    let installed = install(&offer, home, &|_, _| {}).unwrap();
+    assert!(home.join(&installed[0].file).is_file());
+    assert_eq!(instances::selected().version.as_deref(), Some(first));
 }
 
 #[test]

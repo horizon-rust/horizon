@@ -1137,8 +1137,7 @@ impl Launcher {
                                 ),
                                 &t,
                             );
-                            return div()
-                                .id(("mods-release-fit", i))
+                            return keyboard(div().id(("mods-release-fit", i)), &t)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(t.surface))
                                 .child(row)

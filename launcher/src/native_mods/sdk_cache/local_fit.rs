@@ -16,6 +16,18 @@ pub(crate) struct LocalFit {
 
 impl LocalFit {
     pub(crate) fn for_instance(instance: &crate::instances::Instance) -> Option<Self> {
+        Self::resolve(instance, reader())
+    }
+
+    /// The initial check already read the game's proof. Never wait for a server with the
+    /// instance store locked, or accept an answer whose proof is no longer trusted.
+    pub(crate) fn cached_instance(instance: &crate::instances::Instance) -> Option<Self> {
+        let mut base = reader();
+        base.from = Source::Listed(Vec::new());
+        Self::resolve(instance, base)
+    }
+
+    fn resolve(instance: &crate::instances::Instance, mut base: Base) -> Option<Self> {
         let version = instance.resolve_version(None).ok()?;
         let about = native_mods::about(&version);
         let version = about
@@ -23,7 +35,6 @@ impl LocalFit {
             .map(|a| a.base.clone())
             .or_else(|| crate::build_import::about(&version).map(|a| a.base))
             .unwrap_or(version);
-        let mut base = reader();
         let developer = crate::developer_install::is_developer(&version);
         let commit = match about {
             Some(about) => about.horizon,
@@ -140,11 +151,13 @@ impl LocalFit {
             &mut || {
                 self.game
                     .get_or_init(|| {
-                        sdk.index.asset(build_data::ARCHIVE).ok()?;
-                        let into = sdk.dir.join("build-data");
-                        if !stamp_holds(sdk, build_data::ARCHIVE, &into) {
-                            return None;
-                        }
+                        // A slice stamp only proves names and lengths. Check the original
+                        // archive against the signed SDK and read our own private extraction.
+                        let name = build_data::ARCHIVE;
+                        trusted(sdk, &self.base, name).ok()?;
+                        let into = dir.path().join("build-data");
+                        sdk::unpack(&sdk.index, name, &sdk.dir.join(name), &into, UNPACKED_LIMIT)
+                            .ok()?;
                         build_data::game_fingerprints(&into).ok().map(Rc::new)
                     })
                     .clone()
@@ -152,6 +165,7 @@ impl LocalFit {
             },
         )
         .ok()
+        .filter(|v| !matches!(v, fit::Verdict::NoList { .. }))
         .map(|v| v.usable())
     }
 }

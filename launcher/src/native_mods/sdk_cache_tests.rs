@@ -109,15 +109,26 @@ fn publish(
 impl LocalFit {
     /// A signed SDK kept on disk, with no release server available while browsing.
     pub(crate) fn for_registry_test(dir: &Path, commit: &str, hash: &str) -> Self {
+        Self::registry_sdk(dir, commit, hash, None)
+    }
+
+    pub(crate) fn registry_sdk(
+        dir: &Path,
+        commit: &str,
+        hash: &str,
+        archive: Option<&[u8]>,
+    ) -> Self {
+        use horizon_platform::mod_package::build_data::ARCHIVE;
         let surface = serde_json::json!({
             "schema": mod_surface::SCHEMA, "hash": "test",
             "functions": [{"id":"fn:give", "hash":hash, "signature":"fn give()", "wasm":true}]
         })
         .to_string();
-        let mut metadata = index_of(
-            &[("surface.json", surface.as_bytes())],
-            rust_toolchain::VERSION,
-        );
+        let mut assets = vec![("surface.json", surface.as_bytes())];
+        if let Some(bytes) = archive {
+            assets.push((ARCHIVE, bytes));
+        }
+        let mut metadata = index_of(&assets, rust_toolchain::VERSION);
         metadata.build.commit = commit.into();
         let key = SigningKey::generate().unwrap().0;
         let mut base = Base::test_base(dir.join("server"));
@@ -130,10 +141,14 @@ impl LocalFit {
             &release,
             &key,
             metadata.to_json().as_bytes(),
-            &[],
+            &assets,
         );
-        let sdk = index_in(&dir.join("kept"), &base, commit).unwrap();
+        // Every publication above has a new signing key, even for an unchanged index.
+        let sdk = fetched(&base, commit, dir.join("kept").join(commit)).unwrap();
         fs::write(sdk.dir.join("surface.json"), surface).unwrap();
+        if archive.is_some() {
+            game_fingerprints(&sdk, &base).unwrap();
+        }
         Self::new(
             commit.to_owned(),
             Some(metadata.content_api),
