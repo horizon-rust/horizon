@@ -134,7 +134,8 @@ impl<'de> serde::Deserialize<'de> for QuantizedEntry {
                     }
                 }
                 Ok(QuantizedEntry {
-                    coordinates: coordinates.ok_or_else(|| de::Error::missing_field("coordinates"))?,
+                    coordinates: coordinates
+                        .ok_or_else(|| de::Error::missing_field("coordinates"))?,
                     offset: offset.ok_or_else(|| de::Error::missing_field("offset"))?,
                     biome: biome.ok_or_else(|| de::Error::missing_field("biome"))?,
                 })
