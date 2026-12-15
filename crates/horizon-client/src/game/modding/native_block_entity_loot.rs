@@ -103,12 +103,13 @@ impl Game<'_> {
         let Some(normalized) = horizon_client_core::identifier::normalize_id(table) else {
             return Ok(false);
         };
+        let stored = self.world.block_entities.stored(key);
         let same = self
             .world
             .chunks
-            .get(&(key.0 >> 4, key.2 >> 4))
+            .get(&(stored.0 >> 4, stored.2 >> 4))
             .and_then(|c| c.saved.as_ref())
-            .and_then(|s| s.pending_loot.get(&key))
+            .and_then(|s| s.pending_loot.get(&stored))
             .is_some_and(|existing| {
                 existing.table_id() == normalized && existing.seed_value().unwrap_or(0) == seed
             });
@@ -120,10 +121,10 @@ impl Game<'_> {
             seed: (seed != 0).then_some(Tag::Long(seed)),
         };
         self.journal_block_entity(key);
-        self.world.with_chunk_extras(key, |extras| {
-            extras.pending_loot.insert(key, next);
+        self.world.with_chunk_extras(stored, |extras| {
+            extras.pending_loot.insert(stored, next);
         });
-        self.world.modified.insert((key.0 >> 4, key.2 >> 4));
+        self.world.modified.insert((stored.0 >> 4, stored.2 >> 4));
         Ok(true)
     }
 
@@ -136,12 +137,13 @@ impl Game<'_> {
         let key = self
             .native_block_entity_write_key(entity)
             .ok_or(BlockEntityError::Stale)?;
+        let stored = self.world.block_entities.stored(key);
         let has_pending = self
             .world
             .chunks
-            .get(&(key.0 >> 4, key.2 >> 4))
+            .get(&(stored.0 >> 4, stored.2 >> 4))
             .and_then(|c| c.saved.as_ref())
-            .is_some_and(|s| s.pending_loot.contains_key(&key));
+            .is_some_and(|s| s.pending_loot.contains_key(&stored));
         if !has_pending {
             return Ok(false);
         }

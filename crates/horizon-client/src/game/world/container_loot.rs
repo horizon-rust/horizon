@@ -41,6 +41,7 @@ impl Game<'_> {
             m.nbt.remove(&"LootTableSeed".into());
         }
         let mut changed = false;
+        let key = self.world.block_entities.stored(key);
         self.world.with_chunk_extras(key, |extras| {
             changed = extras.pending_loot.get(&key) != pending.as_ref();
             extras.pending_loot.remove(&key);
@@ -55,6 +56,8 @@ impl Game<'_> {
         block: &str,
         tag: &mut Tag,
     ) {
+        // Pending loot is kept at the stored position (`take_loot_table`).
+        let key = world.block_entities.stored(key);
         let randomizable = world.block_entities.get(&key).is_some_and(|e| {
             horizon_client::save::randomizable_container(e, block)
                 || (matches!(e, BlockEntity::Mod(m) if !m.id().is_empty())
@@ -149,16 +152,19 @@ impl Game<'_> {
     /// Consumes metadata before callbacks, so reentrant access cannot roll twice.
     /// A player context is captured from the admitted actor, also during as_guest.
     pub(super) fn unpack_loot(&mut self, target: LootTarget, player: Option<mod_api::PlayerRef>) {
-        if let LootTarget::Block(key) = target
-            && !self
+        if let LootTarget::Block(key) = target {
+            let stored = self.world.block_entities.stored(key);
+            if !self
                 .world
                 .chunks
-                .get(&(key.0 >> 4, key.2 >> 4))
+                .get(&(stored.0 >> 4, stored.2 >> 4))
                 .and_then(|c| c.saved.as_ref())
-                .is_some_and(|s| s.pending_loot.contains_key(&key))
-        {
-            return;
+                .is_some_and(|s| s.pending_loot.contains_key(&stored))
+            {
+                return;
+            }
         }
+        // Without loot data nothing can roll: the metadata stays for a later access.
         let Some(loot) = self.server_loot.get() else {
             return;
         };
@@ -402,6 +408,8 @@ pub(super) fn take_block_pending(
     world: &mut horizon_client::world::World,
     key: (i32, i32, i32),
 ) -> Option<PendingContainerLoot> {
+    // Pending loot is kept at the stored position: a chest opened at any alias rolls it once.
+    let key = world.block_entities.stored(key);
     if !world.block_entities.contains_key(&key)
         || !world
             .chunks
@@ -603,6 +611,7 @@ impl super::GameLevel<'_> {
         let LootTarget::Block(key) = target else {
             unreachable!("level inventory access")
         };
+        // Without loot data nothing can roll: the metadata stays for a later access.
         let Some(loot) = self.loot.as_ref() else {
             return;
         };
