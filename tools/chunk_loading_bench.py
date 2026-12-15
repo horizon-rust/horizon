@@ -56,6 +56,11 @@ import tempfile
 import time
 from pathlib import Path
 
+try:
+    from . import lab
+except ImportError:
+    import lab
+
 ROOT = Path(__file__).resolve().parent.parent
 REMOTE_RESULTS = "~/chunkbench-results"
 HASH_KEY = re.compile(r"(sha256|checksum|digest|hash)", re.I)
@@ -517,12 +522,12 @@ sha256sum $R/bin/branch $R/bin/base > $R/bin/sha256.txt 2>/dev/null || echo SHA_
     if mode == "wall":
         pairs = int(cfg["pairs"])
         script += f"PAIRS={pairs}\nseq=0\n"
-        script += """
-run_one () {
+        script += f"""
+run_one () {{
   label=$1
   mkdir -p $R/scratch-$label-$seq
   scratch=$R/scratch-$label-$seq
-  resources=$HOME/.local/horizon-client/26.3
+  resources=$HOME/.local/horizon-client/{lab.VERSION}
   bargs=""
 """
         # bench args template expansion done in bash per-token via sed on a quoted string
@@ -924,7 +929,7 @@ def main(argv=None):
     ap.add_argument("--callgrind", action="store_true")
     ap.add_argument("--cachegrind", action="store_true")
     ap.add_argument("--resources", action="store_true", help="rsync prepared .local/horizon-client to box (slow, opt-in)")
-    ap.add_argument("--resources-path", default=str(Path.home() / "Documents/horizon/.local/horizon-client/26.3"))
+    ap.add_argument("--resources-path", default=str(Path.home() / "Documents/horizon/.local/horizon-client" / lab.VERSION))
     ap.add_argument("--keep-box", action="store_true")
     ap.add_argument("--box", default=None, help="reuse an existing tbx id (skip warmup; not stopped)")
     ap.add_argument("--testbox-yml", default=None)
