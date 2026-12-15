@@ -9,6 +9,12 @@ use horizon_client::{
     particles::ELDER_GUARDIAN_LIFETIME,
 };
 
+/// The mob's open draw span and any item transforms made alongside its body.
+type HeldSkin<'a> = (
+    &'a mut super::creatures::Skinned,
+    &'a render::HeldTransforms,
+);
+
 // `FishingRodCast`: the main hand takes precedence when both hold rods.
 fn fishing_cast_item(
     player_id: u32,
@@ -285,7 +291,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         alpha: f64,
         light: u32,
-        skin: Option<&mut super::creatures::Skinned>,
+        skin: Option<HeldSkin<'_>>,
         posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<Vertex>,
     ) {
@@ -478,7 +484,7 @@ impl Game<'_> {
         alpha: f64,
         light: u32,
         lit: bool,
-        mut skin: Option<&mut super::creatures::Skinned>,
+        mut skin: Option<HeldSkin<'_>>,
         posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<Vertex>,
     ) {
@@ -519,14 +525,27 @@ impl Game<'_> {
                     posed,
                 )
             } else {
-                render::held_item_transform_with_posed(
-                    mob,
-                    alpha as f32,
-                    camera,
-                    self.res.mob_data(),
-                    left,
-                    posed,
-                )
+                posed
+                    .and_then(|posed| {
+                        render::held_item_transform_with_posed(
+                            mob,
+                            alpha as f32,
+                            camera,
+                            self.res.mob_data(),
+                            left,
+                            Some(posed),
+                        )
+                    })
+                    .or_else(|| skin.as_ref().and_then(|(_, hands)| hands.get(left)))
+                    .or_else(|| {
+                        render::held_item_transform(
+                            mob,
+                            alpha as f32,
+                            camera,
+                            self.res.mob_data(),
+                            left,
+                        )
+                    })
             };
             let Some(t) = t else {
                 continue;
@@ -623,7 +642,7 @@ impl Game<'_> {
             let tint = shown.tint_color(worn_hand);
             if lit
                 && tint == 0xFF_FFFF
-                && let Some(skinned) = skin.as_deref_mut()
+                && let Some((skinned, _)) = skin.as_mut()
                 && self.skin_item_into(&state, t, light, skinned)
             {
                 continue;
