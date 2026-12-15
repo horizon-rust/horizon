@@ -478,6 +478,25 @@ The flagged states are also climbable, like scaffolding, without adding the bloc
 `#minecraft:climbable`. For movement, the flag takes the place of `collision_shapes`; the outline,
 rendering and lighting are unchanged.
 
+`"suspicious_stew_effects"` (native: `suspicious_stew_effects: Vec<SuspiciousStewEffect>` on
+`mod_api::Block`) declares the suspicious stew effects supplied by the block (`SuspiciousEffectHolder`):
+
+```json
+{
+  "template": "minecraft:poppy",
+  "suspicious_stew_effects": [
+    { "id": "minecraft:night_vision", "duration": 100 },
+    { "id": "minecraft:glowing" }
+  ]
+}
+```
+
+Each entry names a vanilla or mod mob effect `id` and an optional positive `duration` in ticks
+(default `160`). Unknown effect IDs and nonpositive durations are rejected at load. Declared effects feed brown
+mooshroom feeding, client interaction prediction, and creative inventory suspicious stew variants
+(one stack per distinct ordered effect list in item registration order, for blocks that have an item).
+Suspicious stew crafting uses ordinary shapeless recipes in `data/<namespace>/recipe/`.
+
 ### Entity-context shape declarations
 
 Native declarations use the same fields on `mod_api::Block`, with API-owned
@@ -1060,7 +1079,7 @@ and its `farmersdelight:` block entity type without changing saved-world IDs.
 The namespace collision fence applies. `minecraft`, `c` and
 `horizon` cannot be listed. Two mods that are on may not own the same namespace (one's id or listed namespace being
 the other's): the game keeps the first in load order and leaves the other's content out, with "mods A and B both use
-the namespace N; turn one of them off" in the log. Paths use vanilla's resource characters, at most 262,144 files, 16
+the namespace N; turn one of them off" in the log. Paths use vanilla's resource characters, at most 262,144 files (override with `HORIZON_MAX_CONTENT_FILES`; an invalid or zero value falls back to 262,144), 16
 MiB each and 512 MiB in all. A mod whose content is refused is left out, with the reason in the log. The game reads
 this content into its block and item tables (`horizon_client::mod_content`, [modpacks.md](https://github.com/horizon-rust/horizon/blob/main/docs/modpacks.md)). A tag entry
 naming an id nobody registers (a block a port left out, another mod's item) is dropped, so the rest of the tag
