@@ -810,6 +810,20 @@ fn boat_split(cx: &mut Cx) {
             return;
         }
         let wood = as_str(e.get("Type"));
+        // A mod wood (`beachparty:palm`, as 1.20 mods that extend `Boat.Type` save it): the
+        // mod's own `<namespace>:<wood>_boat` type, which a declared mod boat wood loads.
+        if let Some(wood) = wood
+            .as_deref()
+            .filter(|w| w.contains(':') && !w.starts_with("minecraft:"))
+        {
+            let new_id = if chest {
+                format!("{wood}_chest_boat")
+            } else {
+                format!("{wood}_boat")
+            };
+            set(e, "id", string(&new_id));
+            return;
+        }
         let new = match wood.as_deref() {
             Some("spruce") => "spruce",
             Some("birch") => "birch",

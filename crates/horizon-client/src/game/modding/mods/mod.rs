@@ -1169,6 +1169,7 @@ pub(super) fn content_root(
             .join("\n")
     })?;
     register_entity_types(&overlay.mods);
+    register_boat_woods(&overlay.mods);
     register_menu_types(&overlay.mods)?;
     register_iterated_registries(overlay.root.prepared())?;
     horizon_client::mod_content::set_fluid_looks(&overlay.mods);
@@ -1420,6 +1421,27 @@ fn register_mob_effects(mods: &[horizon_client::mod_content::ContentMod]) {
     {
         log::warn!("Horizon: the mods' mob effects changed; restart the game to use them");
     }
+}
+
+/// The mods' boat woods: a content item templated on a vanilla boat or raft
+/// (`minecraft:oak_boat`, `minecraft:oak_chest_boat`, `minecraft:bamboo_raft` ...) named
+/// `<namespace>:<wood>_boat` / `_chest_boat` (`_raft` / `_chest_raft` for a raft) declares the
+/// wood `<namespace>:<wood>`; its boats are their own entity types. Set at every load.
+fn register_boat_woods(mods: &[horizon_client::mod_content::ContentMod]) {
+    horizon_gameplay::boats::set_mod_woods(mods.iter().flat_map(|m| {
+        m.content.items.iter().filter_map(|item| {
+            let (_, chest) = horizon_gameplay::boats::any_boat_wood(&item.template)?;
+            let raft = item.template.ends_with("_raft");
+            let suffix = match (chest, raft) {
+                (false, false) => "_boat",
+                (true, false) => "_chest_boat",
+                (false, true) => "_raft",
+                (true, true) => "_chest_raft",
+            };
+            let wood = item.id.strip_suffix(suffix)?;
+            (wood.contains(':') && !wood.starts_with("minecraft:")).then(|| (wood.to_owned(), raft))
+        })
+    }));
 }
 
 /// the mods' entity types' templates, which the tracker reads their settings

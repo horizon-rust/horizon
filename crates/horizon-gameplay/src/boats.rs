@@ -13,7 +13,41 @@ use horizon_core::{
     geometry::{Aabb, Vec3},
     random::EntityRandom,
 };
-use std::{f32::consts::PI, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    f32::consts::PI,
+    sync::{Arc, RwLock},
+};
+
+/// The boat woods mods add, `<namespace>:<wood>` to whether it is a raft: a mod's
+/// `<namespace>:<wood>_boat` (or `_raft`) and `<namespace>:<wood>_chest_boat` (`_chest_raft`)
+/// place, save and drop as their own entity types, drawn with the vanilla boat (raft) model and
+/// the mod's `textures/entity/boat/<wood>.png` and `chest_boat/<wood>.png`. Set at every resource
+/// load by [`set_mod_woods`].
+static MOD_WOODS: RwLock<BTreeMap<String, bool>> = RwLock::new(BTreeMap::new());
+
+/// Replace the mod boat woods (`<namespace>:<wood>`, raft) the resources declare.
+pub fn set_mod_woods(woods: impl IntoIterator<Item = (String, bool)>) {
+    let woods = woods.into_iter().collect();
+    *MOD_WOODS.write().unwrap_or_else(|e| e.into_inner()) = woods;
+}
+
+/// Whether `wood` (`oak`, or a mod's `<namespace>:<wood>`) is a mod wood, and if so a raft.
+pub fn mod_wood_raft(wood: &str) -> Option<bool> {
+    if !wood.contains(':') {
+        return None;
+    }
+    MOD_WOODS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(wood)
+        .copied()
+}
+
+/// Whether a boat of this wood is a raft (`bamboo`, or a mod raft wood).
+pub fn is_raft(wood: &str) -> bool {
+    wood == "bamboo" || mod_wood_raft(wood) == Some(true)
+}
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -285,7 +319,7 @@ impl Boat {
     /// `rideHeight`: a third of a boat's height, 8/9 of a raft's.
     pub fn ride_height(&self) -> f64 {
         let height = HEIGHT as f32;
-        f64::from(if &*self.wood == "bamboo" {
+        f64::from(if is_raft(&self.wood) {
             height * 0.888_888_9
         } else {
             height / 3.0
@@ -380,6 +414,9 @@ impl Boat {
         let chest = if self.chest { "chest_" } else { "" };
         if &*self.wood == "bamboo" {
             format!("minecraft:bamboo_{chest}raft")
+        } else if let Some(raft) = mod_wood_raft(&self.wood) {
+            let kind = if raft { "raft" } else { "boat" };
+            format!("{}_{chest}{kind}", self.wood)
         } else {
             format!("minecraft:{}_{chest}boat", self.wood)
         }
@@ -388,6 +425,9 @@ impl Boat {
 /// The wood of a boat or chest boat item or entity type, and whether it
 /// carries a chest.
 pub fn any_boat_wood(item: &str) -> Option<(&str, bool)> {
+    if !item.starts_with("minecraft:") {
+        return mod_boat_wood(item);
+    }
     let name = item.strip_prefix("minecraft:")?;
     if let Some(wood) = name
         .strip_suffix("_chest_boat")
@@ -397,7 +437,27 @@ pub fn any_boat_wood(item: &str) -> Option<(&str, bool)> {
     }
     boat_wood(item).map(|w| (w, false))
 }
+/// [`any_boat_wood`] of a mod item: `<namespace>:<wood>` when that wood is declared, its raft
+/// kind matching the item's suffix.
+fn mod_boat_wood(item: &str) -> Option<(&str, bool)> {
+    [
+        ("_chest_boat", true, false),
+        ("_chest_raft", true, true),
+        ("_boat", false, false),
+        ("_raft", false, true),
+    ]
+    .into_iter()
+    .find_map(|(suffix, chest, raft)| {
+        let wood = item.strip_suffix(suffix)?;
+        (mod_wood_raft(wood) == Some(raft)).then_some((wood, chest))
+    })
+}
 pub fn boat_wood(item: &str) -> Option<&str> {
+    if !item.starts_with("minecraft:") {
+        return mod_boat_wood(item)
+            .filter(|(_, chest)| !chest)
+            .map(|(wood, _)| wood);
+    }
     let name = item.strip_prefix("minecraft:")?;
     name.strip_suffix("_boat")
         .or_else(|| name.strip_suffix("_raft"))
@@ -429,6 +489,48 @@ pub fn clamp_rider_yaw(yaw: &mut f32, boat_yaw: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::clamp_rider_yaw;
+
+    #[test]
+    fn mod_boat_items_name_their_declared_wood() {
+        use super::{Boat, any_boat_wood, boat_wood, is_raft, set_mod_woods};
+        set_mod_woods([
+            ("beachparty:palm".to_owned(), false),
+            ("test:reed".to_owned(), true),
+        ]);
+        assert_eq!(
+            any_boat_wood("beachparty:palm_boat"),
+            Some(("beachparty:palm", false))
+        );
+        assert_eq!(
+            any_boat_wood("beachparty:palm_chest_boat"),
+            Some(("beachparty:palm", true))
+        );
+        assert_eq!(boat_wood("beachparty:palm_boat"), Some("beachparty:palm"));
+        assert_eq!(boat_wood("beachparty:palm_chest_boat"), None);
+        assert_eq!(
+            any_boat_wood("test:reed_chest_raft"),
+            Some(("test:reed", true))
+        );
+        // Undeclared woods and the wrong kind for a declared one stay unknown.
+        assert_eq!(any_boat_wood("beachparty:palm_raft"), None);
+        assert_eq!(any_boat_wood("beachparty:floaty_boat"), None);
+        assert_eq!(
+            any_boat_wood("minecraft:oak_chest_boat"),
+            Some(("oak", true))
+        );
+        assert!(is_raft("test:reed") && is_raft("bamboo") && !is_raft("beachparty:palm"));
+        let mut boat = Boat::new(1, "beachparty:palm".into(), Default::default(), 0.0);
+        assert_eq!(boat.entity_type(), "beachparty:palm_boat");
+        boat.chest = true;
+        assert_eq!(boat.entity_type(), "beachparty:palm_chest_boat");
+        let raft = Boat::new(2, "test:reed".into(), Default::default(), 0.0);
+        assert_eq!(raft.entity_type(), "test:reed_raft");
+        assert_eq!(
+            Boat::new(3, "oak".into(), Default::default(), 0.0).entity_type(),
+            "minecraft:oak_boat"
+        );
+        set_mod_woods([]);
+    }
 
     #[test]
     fn clamp_rider_yaw_matches_vanilla_f32_rounding() {

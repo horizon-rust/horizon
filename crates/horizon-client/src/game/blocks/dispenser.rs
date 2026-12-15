@@ -1519,7 +1519,10 @@ impl Game<'_> {
         } else {
             return (self.dispense_default_in_level(pos, facing, stack), CLICK);
         };
-        if !self.boat_models.has(&wood, chest) {
+        if !self
+            .boat_models
+            .has(&wood, chest, super::boats::is_raft(&wood))
+        {
             return (self.dispense_default_in_level(pos, facing, stack), CLICK);
         }
         self.next_entity += 1;

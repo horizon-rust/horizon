@@ -1295,7 +1295,7 @@ impl Game<'_> {
     /// None when it aims at nothing (PASS) or the spot is taken (FAIL).
     pub(super) fn boat_to_place(&self, stack: &ItemStack) -> Option<Boat> {
         let (wood, chest) = any_boat_wood(&stack.item)?;
-        if !self.boat_models.has(wood, chest) {
+        if !self.boat_models.has(wood, chest, is_raft(wood)) {
             return None;
         }
         let hit = self.boat_item_hit()?;
@@ -1714,21 +1714,10 @@ impl Game<'_> {
             }
             let entity_start = out.len();
             self.mark_motion(entity_start, Self::MOTION_OBJECT | u64::from(b.id));
-            let models = if b.chest {
-                &self.boat_models.chest_models
-            } else {
-                &self.boat_models.models
-            };
-            let Some(model) = models.get(&*b.wood) else {
+            let Some(model) = self.boat_models.model(&b.wood, b.chest, is_raft(&b.wood)) else {
                 continue;
             };
-            sprite.clear();
-            sprite.push_str(if b.chest {
-                "entity/chest_boat/"
-            } else {
-                "entity/boat/"
-            });
-            sprite.push_str(&b.wood);
+            BoatModels::sprite(&b.wood, b.chest, &mut sprite);
             let Some(uv) = self
                 .gui
                 .atlas
@@ -1800,7 +1789,7 @@ impl Game<'_> {
             // BoatRenderer.submitTypeAdditions: the water patch hides the water
             // inside the hull unless the boat is under water (RaftRenderer has none).
             if let Some(patch) = self.boat_models.water_patch.as_ref()
-                && &*b.wood != "bamboo"
+                && !is_raft(&b.wood)
                 && !matches!(b.status, Status::UnderWater | Status::UnderFlowingWater)
             {
                 // Depth only, so its texture is never seen; one texel of the white sprite, the

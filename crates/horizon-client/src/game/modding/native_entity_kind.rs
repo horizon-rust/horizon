@@ -36,6 +36,13 @@ impl Game<'_> {
             Target::Painting(_) => "minecraft:painting",
             Target::Boat(id) => {
                 let boat = self.boats.iter().find(|boat| boat.id == id)?;
+                if let Some(raft) = horizon_gameplay::boats::mod_wood_raft(&boat.wood) {
+                    let chest = if boat.chest { "_chest_" } else { "_" };
+                    let suffix = if raft { "raft" } else { "boat" };
+                    return mod_api::__private::resolved_entity_type_key_parts(&[
+                        &boat.wood, chest, suffix,
+                    ]);
+                }
                 let chest = if boat.chest { "chest_" } else { "" };
                 let suffix = if &*boat.wood == "bamboo" {
                     "raft"

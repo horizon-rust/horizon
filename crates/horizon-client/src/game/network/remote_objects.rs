@@ -91,7 +91,9 @@ impl Game<'_> {
             c.previous_pitch = pitch;
             self.carts.push(c);
         } else if let Some((wood, chest)) = super::boats::any_boat_wood(kind)
-            && self.boat_models.has(wood, chest)
+            && self
+                .boat_models
+                .has(wood, chest, super::boats::is_raft(wood))
         {
             let mut b = super::boats::Boat::new(id, Arc::from(wood), at, yaw);
             if chest {
