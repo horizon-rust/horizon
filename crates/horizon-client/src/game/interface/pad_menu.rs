@@ -1461,7 +1461,7 @@ impl Game<'_> {
     }
 
     fn focus_on(&mut self, event_loop: &dyn EventLoopCtl, target: Target, move_pointer: bool) {
-        let target = self.pad_reveal(target);
+        let mut target = self.pad_reveal(target);
         self.pad.menu.key_preserves_pointer = !move_pointer;
         self.pad.menu.shortcut_focus = None;
         let left = self.pad.menu.focus;
