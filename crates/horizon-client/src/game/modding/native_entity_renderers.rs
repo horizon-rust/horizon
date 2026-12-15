@@ -6,10 +6,12 @@
 //! wasm mods alike.
 //!
 //! The routes that read the table so far: the content mods' thrown types
-//! (`ProjectileKind::Thrown`, by [`ThrownType::slot`]) and the living types drawn as mobs (by
-//! their shared `MobType`, which the game's types never replace while it runs), whose renderer
-//! draws in place of the model and its vanilla layers. Each other entity family becomes a route of
-//! its own; until then a registration for one of its types is kept and the type keeps its drawing.
+//! (`ProjectileKind::Thrown`, by [`ThrownType::slot`]), the living types drawn as mobs (by
+//! their shared `MobType`, which the game's types never replace while it runs), item frames
+//! (`minecraft:item_frame` and `minecraft:glow_item_frame`), whose renderer draws in place of the
+//! built-in model and layers, primed TNT (`minecraft:tnt`), and experience orbs
+//! (`minecraft:experience_orb`). Each other entity family becomes a route of its own; until then a
+//! registration for one of its types is kept and the type keeps its drawing.
 //! Each load also asks for the layers of the living renderers (`native_entity_layers`), which draw
 //! through the same guard ([`Game::guarded_entity_draw`]).
 use super::{
@@ -45,8 +47,24 @@ static TABLE: RwLock<Option<EntityRendererTable>> = RwLock::new(None);
 /// each mob when none was registered.
 static ANY_LIVING: AtomicBool = AtomicBool::new(false);
 
+/// Whether the last load resolved a renderer for either item frame type: a frame checks only this
+/// when neither was registered.
+static ANY_ITEM_FRAME: AtomicBool = AtomicBool::new(false);
+
+/// Whether the last load resolved a renderer for primed TNT (`minecraft:tnt`): a frame checks only
+/// this when none was registered.
+static ANY_TNT: AtomicBool = AtomicBool::new(false);
+
+/// Whether the last load resolved a renderer for experience orbs (`minecraft:experience_orb`): a
+/// frame checks only this when none was registered.
+static ANY_EXPERIENCE_ORB: AtomicBool = AtomicBool::new(false);
+
 /// The player's entity type: its model goes by its skin, not by entity type.
 const PLAYER: &str = "minecraft:player";
+const ITEM_FRAME: &str = "minecraft:item_frame";
+const GLOW_ITEM_FRAME: &str = "minecraft:glow_item_frame";
+const TNT: &str = "minecraft:tnt";
+const EXPERIENCE_ORB: &str = "minecraft:experience_orb";
 
 /// Keeps the mods' registrations, once per process (false when they already were).
 pub(super) fn register(renderers: BTreeMap<String, Arc<dyn EntityRenderer>>) -> bool {
@@ -75,6 +93,14 @@ pub(super) struct EntityRendererTable {
     thrown: Vec<Option<Arc<Resolved<dyn EntityRenderer>>>>,
     /// By the address of the mob type the game shares with every mob of the type.
     living: FxHashMap<usize, Arc<Resolved<dyn EntityRenderer>>>,
+    /// Registered renderer for `minecraft:item_frame`.
+    item_frame: Option<Arc<Resolved<dyn EntityRenderer>>>,
+    /// Registered renderer for `minecraft:glow_item_frame`.
+    glow_item_frame: Option<Arc<Resolved<dyn EntityRenderer>>>,
+    /// Registered renderer for `minecraft:tnt`.
+    tnt: Option<Arc<Resolved<dyn EntityRenderer>>>,
+    /// Registered renderer for `minecraft:experience_orb`.
+    experience_orb: Option<Arc<Resolved<dyn EntityRenderer>>>,
 }
 
 impl EntityRendererTable {
@@ -91,12 +117,24 @@ impl EntityRendererTable {
         let mut table = Self {
             thrown: thrown.iter().map(|_| None).collect(),
             living: FxHashMap::default(),
+            item_frame: None,
+            glow_item_frame: None,
+            tnt: None,
+            experience_orb: None,
         };
         let mut unknown = Vec::new();
         for (id, renderer) in registered {
             let resolved = || Arc::new(Resolved::new(renderer.clone()));
             if let Some(t) = thrown.iter().find(|t| t.id == id) {
                 table.thrown[t.slot] = Some(resolved());
+            } else if id == ITEM_FRAME {
+                table.item_frame = Some(resolved());
+            } else if id == GLOW_ITEM_FRAME {
+                table.glow_item_frame = Some(resolved());
+            } else if id == TNT {
+                table.tnt = Some(resolved());
+            } else if id == EXPERIENCE_ORB {
+                table.experience_orb = Some(resolved());
             } else if let Some(kind) = mobs.get(id).filter(|_| id != PLAYER) {
                 table.living.insert(Arc::as_ptr(kind) as usize, resolved());
             } else if !known(id) {
@@ -114,6 +152,26 @@ impl EntityRendererTable {
     /// The renderer of `mob`'s type, when a mod registered one for it.
     pub(super) fn living(&self, mob: &Mob) -> Option<&Arc<Resolved<dyn EntityRenderer>>> {
         self.living.get(&(Arc::as_ptr(&mob.kind) as usize))
+    }
+
+    /// The renderer of `minecraft:item_frame` (`glow == false`) or `minecraft:glow_item_frame`
+    /// (`glow == true`), when a mod registered one for it.
+    pub(super) fn item_frame(&self, glow: bool) -> Option<&Arc<Resolved<dyn EntityRenderer>>> {
+        if glow {
+            self.glow_item_frame.as_ref()
+        } else {
+            self.item_frame.as_ref()
+        }
+    }
+
+    /// The renderer of `minecraft:tnt`, when a mod registered one for it.
+    pub(super) fn tnt(&self) -> Option<&Arc<Resolved<dyn EntityRenderer>>> {
+        self.tnt.as_ref()
+    }
+
+    /// The renderer of `minecraft:experience_orb`, when a mod registered one for it.
+    pub(super) fn experience_orb(&self) -> Option<&Arc<Resolved<dyn EntityRenderer>>> {
+        self.experience_orb.as_ref()
     }
 }
 
@@ -135,6 +193,39 @@ pub(in crate::game) fn living_renderer(mob: &Mob) -> Option<Arc<Resolved<dyn Ent
     table.as_ref()?.living(mob).cloned()
 }
 
+/// The renderer the last resource load resolved for an item frame (`glow == false`) or glow item
+/// frame (`glow == true`), when a mod registered one: with neither registered, one flag check,
+/// with no lock and no lookup.
+pub(in crate::game) fn item_frame_renderer(
+    glow: bool,
+) -> Option<Arc<Resolved<dyn EntityRenderer>>> {
+    if !ANY_ITEM_FRAME.load(Ordering::Relaxed) {
+        return None;
+    }
+    let table = TABLE.read().unwrap_or_else(PoisonError::into_inner);
+    table.as_ref()?.item_frame(glow).cloned()
+}
+
+/// The renderer the last resource load resolved for primed TNT (`minecraft:tnt`), when a mod
+/// registered one: with none registered, one flag check, with no lock and no lookup.
+pub(in crate::game) fn tnt_renderer() -> Option<Arc<Resolved<dyn EntityRenderer>>> {
+    if !ANY_TNT.load(Ordering::Relaxed) {
+        return None;
+    }
+    let table = TABLE.read().unwrap_or_else(PoisonError::into_inner);
+    table.as_ref()?.tnt().cloned()
+}
+
+/// The renderer the last resource load resolved for experience orbs (`minecraft:experience_orb`),
+/// when a mod registered one: with none registered, one flag check, with no lock and no lookup.
+pub(in crate::game) fn experience_orb_renderer() -> Option<Arc<Resolved<dyn EntityRenderer>>> {
+    if !ANY_EXPERIENCE_ORB.load(Ordering::Relaxed) {
+        return None;
+    }
+    let table = TABLE.read().unwrap_or_else(PoisonError::into_inner);
+    table.as_ref()?.experience_orb().cloned()
+}
+
 impl Game<'_> {
     /// Resolves the registered renderers against the entity types of the resources now loaded, then
     /// asks for the living renderers' layers: at the first load and on every reload after it. A
@@ -153,9 +244,22 @@ impl Game<'_> {
                 "Horizon: an entity renderer is registered for {id}, which is no entity type; it is left out"
             );
         }
+        let (_, unknown_modifiers) =
+            super::native_entity_render_state_modifiers::resolve(|id| rows.contains(id));
+        for id in unknown_modifiers {
+            log::warn!(
+                "Horizon: an entity render-state modifier is registered for {id}, which is no entity type; it is left out"
+            );
+        }
         let any_living = !table.living.is_empty();
+        let any_item_frame = table.item_frame.is_some() || table.glow_item_frame.is_some();
+        let any_tnt = table.tnt.is_some();
+        let any_experience_orb = table.experience_orb.is_some();
         *TABLE.write().unwrap_or_else(PoisonError::into_inner) = Some(table);
         ANY_LIVING.store(any_living, Ordering::Relaxed);
+        ANY_ITEM_FRAME.store(any_item_frame, Ordering::Relaxed);
+        ANY_TNT.store(any_tnt, Ordering::Relaxed);
+        ANY_EXPERIENCE_ORB.store(any_experience_orb, Ordering::Relaxed);
         self.resolve_entity_layers(&rows, registered);
     }
 
@@ -178,6 +282,7 @@ impl Game<'_> {
             entity.partial,
             block,
             pose,
+            None,
             light,
             out,
             |draw| resolved.inner.submit(entity, draw),
@@ -185,7 +290,9 @@ impl Game<'_> {
     }
 
     /// Runs one mod renderer's or layer's `submit` on a draw posed at `pose` (`block` the block the
-    /// entity stands in, lit by `light`), adding to `out`: true when it drew. An `Err`, a panic and
+    /// entity stands in, lit by `light`), adding to `out`: true when it drew. `model_frame` is a
+    /// layer's step from `pose` to vanilla's model frame of the entity (`draw.model_frame()`), none
+    /// for a renderer. An `Err`, a panic and
     /// a refused or trapped wasm call (an `Err` from the proxy) all drop what it drew this frame,
     /// log once and set `failed`, after which it is asked no more until the next resource load
     /// resolves it again.
@@ -196,6 +303,7 @@ impl Game<'_> {
         partial: f32,
         block: [i32; 3],
         pose: Mat4,
+        model_frame: Option<Mat4>,
         light: u32,
         out: &mut Vec<Vertex>,
         submit: impl FnOnce(&mut dyn BlockEntityDrawContext) -> Result<(), String>,
@@ -213,7 +321,8 @@ impl Game<'_> {
             diffuse_lights(self.nether_lighting()),
             std::mem::take(out),
         )
-        .animated(self.animation_time());
+        .animated(self.animation_time())
+        .with_model_frame(model_frame);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             submit(&mut GameBlockEntityDrawContext {
                 game: self,

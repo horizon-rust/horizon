@@ -3,7 +3,7 @@
 //! the save and load of a cart. The parts that need `Game` stay in horizon-client.
 use horizon_client::fast_hash::FxHashSet;
 use horizon_client::join_seq::{JoinList, ListStamp};
-use horizon_client::mobs::{Mob, seen_grid::SeenGrid};
+use horizon_client::mobs::{Mob, Who, seen_grid::SeenGrid};
 use horizon_client::{
     items::{ItemStack, Items},
     mobs::{Part, Species},
@@ -15,6 +15,7 @@ use horizon_core::{
 use horizon_world::registry::BlockStateId;
 use std::{collections::HashMap, sync::Arc};
 
+pub mod cells;
 pub mod seat;
 pub use seat::*;
 
@@ -127,6 +128,24 @@ impl NearCarts {
     }
 }
 
+/// `MinecartTNT.ignitionSource`'s causing entity (`DamageSource.getEntity()`
+/// of the source that lit the cart): who lit it, kept in memory only, never
+/// saved, like vanilla's field. The first source to light the cart wins.
+#[derive(Clone, Debug)]
+pub struct CartIgnition {
+    /// The player or mob that lit the cart.
+    pub who: Who,
+    /// The igniter's connection when it is a guest player.
+    pub guest: Option<u32>,
+    /// Its entity id, captured when the cart was lit.
+    pub entity: u32,
+    /// Its display name then, kept for the blast's death message if it is
+    /// gone (or renamed) by the time the blast goes off.
+    pub name: horizon_client::text::Text,
+    /// A mob igniter's species, as the blast's cause reads it.
+    pub species: Option<Species>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Minecart {
     pub attachment_lifetime: horizon_mod_runtime::attachments::AttachmentLifetime,
@@ -166,10 +185,12 @@ pub struct Minecart {
     /// `Entity.noGravity` (`NoGravity` in its save).
     pub no_gravity: bool,
     /// `Entity.ticksFrozen` (`TicksFrozen` in its save): powder snow builds
-    /// it up (`InsideBlockEffectType.FREEZE`), a cart never melts it.
+    /// it up (`InsideBlockEffectType.FREEZE`), lava cauldrons clear it.
     pub ticks_frozen: i32,
     /// The cactus hits its `applyEffectsFromBlocks` met this tick, taken once it is stored.
     pub cactus_hits: u32,
+    /// `LavaCauldronBlock.entityInside` hurts pending on the stored cart.
+    pub lava_cauldron_hits: usize,
     pub items: Vec<Option<ItemStack>>,
     /// Furnace minecarts: fuel ticks and `MinecartFurnace.push`. Its y part
     /// stays between ticks (it sets the push's length), only saving drops it.
@@ -181,6 +202,10 @@ pub struct Minecart {
     /// blast's power at rest and its gain with the cart's speed.
     pub explosion_power: f32,
     pub explosion_speed_factor: f32,
+    /// TNT minecarts: `MinecartTNT.ignitionSource`'s causing entity, set by
+    /// the first hit or prime that carries one and read by every blast the
+    /// cart makes (fuse out, collision, fall).
+    pub ignition: Option<CartIgnition>,
     /// Hopper minecarts: an unpowered activator rail enables them.
     pub enabled: bool,
     /// Chest minecarts: the loot table rolled into `items` on load, saved
@@ -188,6 +213,14 @@ pub struct Minecart {
     pub loot: Option<horizon_client::save::PendingContainerLoot>,
     /// `Entity.firstTick`: not ticked yet (saved as `HasTicked`).
     pub first_tick: bool,
+    /// `first_tick` as it stood when the cart last ticked, kept for the
+    /// tick-end lava pass that runs after the tick cleared the flag itself.
+    /// Set at every tick's entry, on the server and rider paths alike.
+    pub first_tick_now: bool,
+    /// Where the cart stood right after the move of this tick (the old
+    /// behavior's `AbstractMinecart.move` runs `applyEffectsFromBlocks` there);
+    /// taken by the fire pass.
+    pub fire_move_at: Option<Vec3>,
     /// `Entity.isInWater` (`wasTouchingWater`): `AbstractMinecart.tick`
     /// updates it after the move (`updateFluidInteraction`), so the move
     /// goes by where the cart was a tick before, and a new cart's first
@@ -200,6 +233,8 @@ pub struct Minecart {
     /// `Entity.tickCount`, which `MinecartCommandBlock.activateMinecart`
     /// measures its `ACTIVATION_DELAY` against.
     pub tick_count: i32,
+    /// Server tick in which the cart last moved under its own tick.
+    pub last_tick: Option<u64>,
     /// `MinecartCommandBlock.lastActivated`.
     pub last_activated: i32,
     /// An activator rail asked for the command during this tick; it runs once
@@ -591,18 +626,23 @@ impl Minecart {
             no_gravity: false,
             ticks_frozen: 0,
             cactus_hits: 0,
+            lava_cauldron_hits: 0,
             items: vec![None; kind.slots()],
             fuel: 0,
             push: Vec3::ZERO,
             fuse: -1,
             explosion_power: DEFAULT_EXPLOSION_POWER,
             explosion_speed_factor: DEFAULT_EXPLOSION_SPEED_FACTOR,
+            ignition: None,
             enabled: true,
             loot: None,
             first_tick: true,
+            first_tick_now: false,
+            fire_move_at: None,
             in_water: false,
             command: horizon_client::command_block::CommandBlock::default(),
             tick_count: 0,
+            last_tick: None,
             last_activated: 0,
             command_due: false,
             // A fresh `BaseSpawner`, as `MinecartSpawner`'s constructor makes.
@@ -622,8 +662,10 @@ impl Minecart {
             Vec3::new(p.x + w, p.y + HEIGHT, p.z + w),
         )
     }
+    /// The horizontal speed as `sqrt(x * x + z * z)`: `hypot` rounds differently in the last
+    /// bit when both components are set (a cart on a curve or a diagonal push).
     pub fn horizontal(&self) -> f64 {
-        self.velocity.x.hypot(self.velocity.z)
+        self.velocity.horizontal_distance()
     }
     /// `AbstractContainerMenu.getRedstoneSignalFromContainer` of `slots`.
     pub fn container_signal(slots: &[Option<ItemStack>], items: &Items) -> i32 {
@@ -934,5 +976,25 @@ impl horizon_client::entity_rules::EntityRules for Minecart {
     /// `AbstractMinecart.getDefaultGravity`.
     fn get_default_gravity(&self) -> f64 {
         if self.in_water { 0.005 } else { 0.04 }
+    }
+}
+
+#[cfg(test)]
+mod horizontal_speed_tests {
+    use super::{CartKind, Minecart};
+    use horizon_core::geometry::Vec3;
+
+    /// Both components set: `sqrt(x * x + z * z)` is 1.5538481772378294 here. `hypot` depends on
+    /// the platform's libm: glibc's gives 1.5538481772378296, so this catches it on Linux only.
+    #[test]
+    fn a_carts_horizontal_speed_is_the_square_root_of_the_summed_squares() {
+        let mut cart = Minecart::new(1, CartKind::Rideable, Vec3::ZERO);
+        let (x, z) = (0.9948098104480063_f64, 1.1936488591464942_f64);
+        cart.velocity = Vec3::new(x, 0.0, z);
+        assert_eq!(
+            cart.horizontal().to_bits(),
+            (x * x + z * z).sqrt().to_bits()
+        );
+        assert_eq!(cart.horizontal(), 1.5538481772378294);
     }
 }

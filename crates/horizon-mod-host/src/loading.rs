@@ -9,6 +9,7 @@ pub fn main_with(
     built: &'static [mod_api::__private::native::BuiltMod],
     startup: horizon_client::entry::Startup,
 ) {
+    horizon_chunk_native::install();
     install_native_profile_spans();
     // Platform instrumentation must precede registration and the first mod guard.
     if let Err(error) = mod_api::__private::initialize() {
@@ -24,6 +25,10 @@ pub fn main_with(
         profiler_stop: mod_api::__private::profiler::stop,
         profiler_summary: mod_api::__private::profiler::summary,
         profiler_firefox_profile: mod_api::__private::profiler::firefox_profile,
+        profiler_rotate: mod_api::__private::profiler::rotate,
+        profiler_trace_set: mod_api::__private::profiler::trace_set,
+        profiler_trace_take: mod_api::__private::profiler::trace_take,
+        profiler_set_turn: mod_api::__private::profiler::set_turn,
     }) {
         eprintln!("Horizon: {error}");
         std::process::exit(1);
@@ -43,10 +48,12 @@ pub fn main_with(
         }
     };
     mod_render::render::install();
+    horizon_antidupe::install();
+    crate::mods_button::register();
     horizon_client::entry::start(
         native,
         |native, launch| {
-            let mut wasm =
+            let (mut wasm, packages) =
                 horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
             let mut mods = mods;
             mods.extend(std::mem::take(&mut wasm.mods));
@@ -82,10 +89,11 @@ pub fn main_with(
             let code_ids: std::collections::HashSet<_> =
                 mods.iter().map(|entry| entry.fields().id).collect();
             let settings = horizon_mod_package::mod_list::ModList::load(&launch.context.game_dir);
-            let content: Vec<_> = horizon_mod_package::selection::content_packages(
+            let content: Vec<_> = horizon_mod_package::selection::content_packages_with_snapshot(
                 &launch.context.game_dir,
                 &settings.enabled,
                 &launch.context.dev_mods,
+                Some(&packages),
             )
             .collect();
             let manifests: Vec<_> = code_manifests
@@ -147,9 +155,8 @@ pub fn main_with(
                 .filter(|&i| code_ids.contains(manifests[i].id.as_str()))
                 .map(|i| entries.remove(manifests[i].id.as_str()).unwrap())
                 .collect();
-            let ids: Vec<_> = mods.iter().map(|entry| entry.fields().id).collect();
             mod_api::__private::install(mods.into());
-            (ids, wasm)
+            (packages, wasm)
         },
         horizon_client::entry::CodeRuntime {
             initialize: horizon_mod_wasm::initialize,

@@ -123,6 +123,12 @@ So `src/game/world/autosave.rs` is `horizon_client::game::autosave` (`world/` is
 Any function of the game crate can take a mixin. A function in a crate below it, such as `horizon_world`, needs
 the marker `#[horizon_mod_api_macros::replaceable]` in its source. Otherwise, target a replaceable caller or callee.
 
+For a marked trait method below the game crate, put the marker on the method in the `impl` block and use
+the same `module::<Type as Trait>::method` target. The trait must be a game trait written by its declared
+name, and the implementation's crate must own the type. The target's trait name is its final path
+segment, so two implementations with the same type, trait name and method in one module share a
+target. Staging reports the conflict if either is marked.
+
 These functions are refused:
 
 - generic over types or consts, or inside an `impl` block that is;
@@ -159,7 +165,7 @@ A row the build can't apply stops the build, naming the mod, the row and the rea
 | `E_MIXIN_INDEX` | `<path>: …: the game build's SDK has no function index …`, or `functions.json describes game build <commit>, not <commit>` | The SDK on disk is damaged or another build's: fetch the SDK again. |
 | `E_OVERWRITE_CONFLICT` | from the tool: `OVERWRITE must be exclusive on <function>; competing injections: <mod>/<row>, …` | Keep only one of those mods installed. |
 | `E_LOOP_ENTRY_REPLACED` | see [Published loops](3-loops.md#errors) | |
-| `E_MIXINS_PATCH` | `tools/mixins/narrow-reference-rule.patch does not apply to horizon-mixins <commit>: <why>` | Not your mod: report it on the game. |
+| `E_MIXINS_PATCH` | `<patch> does not apply to horizon-mixins <commit>: <why>` | Not your mod: report it on the game. |
 
 The tool's own codes, such as `E_MATCH_COUNT` and `E_UNSUPPORTED_SITE`, mean a selector, count or binding
 does not fit the body; its docs list them. A helper with a wrong type is a compiler error under your mod's id.

@@ -70,9 +70,8 @@ impl Game<'_> {
                 r.glowing.remove(&id);
                 r.entities.remove(&id);
                 r.passenger_vehicles.remove(&(id as u32));
-                r.lerps.remove(&id);
+                r.forget_interpolation(id);
                 r.cart_lerps.remove(&id);
-                r.stepped.remove(&id);
                 r.head_lerps.remove(&id);
                 r.pending_items.remove(&id);
             }
@@ -354,7 +353,7 @@ mod tests {
                     (0.0, 0.0),
                 ));
             } else {
-                game.spawn_entity(id, kind, [0.0, 64.0, 0.0], [0.0; 3]);
+                game.spawn_entity(id, u128::from(id as u32), kind, [0.0, 64.0, 0.0], [0.0; 3]);
             }
         }
         for id in [49, 50] {

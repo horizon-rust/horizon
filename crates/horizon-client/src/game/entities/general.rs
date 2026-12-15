@@ -37,11 +37,17 @@ pub struct GeneralEntityRecord {
     pub rotation: [f32; 2],
     /// The entity's UUID, the identity a reload continues.
     pub uuid: [i32; 4],
+    /// The entity's custom name (`CustomName`), if set.
+    pub custom_name: Option<horizon_client::text::Text>,
+    /// Whether the entity's custom name shows at any distance (`CustomNameVisible`).
+    pub custom_name_visible: bool,
     /// The type envelope: which registered type owns the payload, at which
     /// schema version, with which bounded payload bytes.
     pub envelope: GeneralTypeEnvelope,
     /// The entities riding this one, stored inside its record.
     pub passengers: Vec<GeneralEntityRecord>,
+    /// Vanilla `Entity` base state (`Fire`, `Silent`, `Glowing`, `NoGravity`, `Invulnerable`).
+    pub base: super::native_entity_base::EntityBaseState,
 }
 
 /// The mod-owned half of a record: the registered type's namespaced key, the
@@ -211,12 +217,26 @@ mod format {
     pub const ROTATION: &str = "Rotation";
     /// `UUID`: four ints.
     pub const UUID: &str = "UUID";
+    /// `CustomName`: optional text component.
+    pub const CUSTOM_NAME: &str = "CustomName";
+    /// `CustomNameVisible`: boolean byte, written only when true.
+    pub const CUSTOM_NAME_VISIBLE: &str = "CustomNameVisible";
     /// The payload's schema version, a short.
     pub const PAYLOAD_VERSION: &str = "PayloadVersion";
     /// The payload bytes, a byte array.
     pub const PAYLOAD: &str = "Payload";
     /// `Passengers`: the riding records, stored inside their vehicle's.
     pub const PASSENGERS: &str = "Passengers";
+    /// `Fire`: remaining fire ticks, a short.
+    pub const FIRE: &str = "Fire";
+    /// `Silent`: whether the entity is silent, a byte.
+    pub const SILENT: &str = "Silent";
+    /// `Glowing`: whether the entity has the glowing tag, a byte.
+    pub const GLOWING: &str = "Glowing";
+    /// `NoGravity`: whether gravity is disabled, a byte.
+    pub const NO_GRAVITY: &str = "NoGravity";
+    /// `Invulnerable`: whether the entity is permanently invulnerable, a byte.
+    pub const INVULNERABLE: &str = "Invulnerable";
 }
 
 fn doubles(values: [f64; 3]) -> Tag {
@@ -264,6 +284,15 @@ impl GeneralEntityRecord {
             ),
         );
         map.insert(format::UUID.into(), Tag::IntArray(self.uuid.to_vec()));
+        if let Some(name) = &self.custom_name {
+            map.insert(
+                format::CUSTOM_NAME.into(),
+                horizon_client::scoreboard::json_to_tag(&name.component()),
+            );
+        }
+        if self.custom_name_visible {
+            map.insert(format::CUSTOM_NAME_VISIBLE.into(), Tag::Byte(1));
+        }
         map.insert(
             format::PAYLOAD_VERSION.into(),
             Tag::Short(i16::from_ne_bytes(
@@ -279,6 +308,24 @@ impl GeneralEntityRecord {
                 format::PASSENGERS.into(),
                 Tag::List(self.passengers.iter().map(Self::to_tag).collect()),
             );
+        }
+        let fire = self
+            .base
+            .fire_ticks
+            .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        map.insert(format::FIRE.into(), Tag::Short(fire));
+        map.insert(
+            format::INVULNERABLE.into(),
+            Tag::Byte(i8::from(self.base.invulnerable)),
+        );
+        if self.base.silent {
+            map.insert(format::SILENT.into(), Tag::Byte(1));
+        }
+        if self.base.glowing {
+            map.insert(format::GLOWING.into(), Tag::Byte(1));
+        }
+        if self.base.no_gravity {
+            map.insert(format::NO_GRAVITY.into(), Tag::Byte(1));
         }
         Tag::Compound(map)
     }
@@ -308,6 +355,23 @@ fn data_nesting(tag: &Tag, passengers_key: &horizon_core::nbt::JavaString) -> u3
         }
         _ => 1,
     }
+}
+
+/// Whether a `CustomName` tag is shallow enough that the record carrying it
+/// still loads back: the record root adds one nesting level over its deepest
+/// value, so the name itself must nest no deeper than
+/// [`limits::MAX_NESTING`] minus one. A name past that would save and then
+/// make the whole record refuse to load (and the entity vanish on reload),
+/// so the setter refuses it instead.
+pub(crate) fn custom_name_loadable(tag: &Tag) -> bool {
+    fn deepest(tag: &Tag) -> u32 {
+        match tag {
+            Tag::Compound(map) => 1 + map.values().map(deepest).max().unwrap_or(0),
+            Tag::List(values) => 1 + values.iter().map(deepest).max().unwrap_or(0),
+            _ => 1,
+        }
+    }
+    deepest(tag) < limits::MAX_NESTING
 }
 
 /// The encoded NBT size of a tag, as its writer emits it (name payloads
@@ -388,6 +452,10 @@ fn record_from_compound(tag: &Tag) -> Result<GeneralEntityRecord, GeneralRecordE
             });
         }
     };
+    let custom_name = tag
+        .get(format::CUSTOM_NAME)
+        .map(horizon_client::entity_nbt::name_text);
+    let custom_name_visible = horizon_client::entity_nbt::flag(tag, format::CUSTOM_NAME_VISIBLE);
     let payload_version = match tag.get(format::PAYLOAD_VERSION) {
         None => 0,
         Some(Tag::Short(version)) => u16::from_ne_bytes(version.to_ne_bytes()),
@@ -420,17 +488,30 @@ fn record_from_compound(tag: &Tag) -> Result<GeneralEntityRecord, GeneralRecordE
             });
         }
     };
+    let fire_ticks = horizon_client::save::number(tag.get(format::FIRE)).unwrap_or(0) as i32;
+    let flag =
+        |field: &str| horizon_client::save::number(tag.get(field)).is_some_and(|v| v as i8 != 0);
+    let base = super::native_entity_base::EntityBaseState {
+        fire_ticks,
+        silent: flag(format::SILENT),
+        glowing: flag(format::GLOWING),
+        no_gravity: flag(format::NO_GRAVITY),
+        invulnerable: flag(format::INVULNERABLE),
+    };
     Ok(GeneralEntityRecord {
         position,
         velocity,
         rotation,
         uuid,
+        custom_name,
+        custom_name_visible,
         envelope: GeneralTypeEnvelope {
             type_key: type_key.to_string_lossy(),
             payload_version,
             payload_bytes,
         },
         passengers,
+        base,
     })
 }
 
@@ -493,10 +574,22 @@ impl GeneralTypeCatalog {
         (entry.width, entry.height)
     }
 
+    /// The type's declared spawn category (`EntityType.getCategory`), which
+    /// the natural spawning caps and `entity_classification` count it under.
+    pub fn category(&self, slot: usize) -> mod_api::GeneralEntityCategory {
+        self.entries[slot].category
+    }
+
     /// The type's declared save policy, the writer of a record consults: a
     /// `noSave` type's rows produce zero persisted records.
     pub fn save_policy(&self, slot: usize) -> mod_api::GeneralSavePolicy {
         self.entries[slot].save_policy
+    }
+
+    /// The type's declared payload schema version, which a freshly spawned
+    /// row carries.
+    pub fn payload_version(&self, slot: usize) -> u16 {
+        self.entries[slot].payload_version
     }
 }
 
@@ -534,6 +627,18 @@ pub fn general_type_catalog() -> &'static GeneralTypeCatalog {
     })
 }
 
+/// The vanilla category a general type counts under (`EntityType.getCategory`).
+pub fn mob_category(category: mod_api::GeneralEntityCategory) -> mod_api::MobCategory {
+    use mod_api::{GeneralEntityCategory as G, MobCategory as M};
+    match category {
+        G::Monster => M::Monster,
+        G::Creature => M::Creature,
+        G::WaterCreature => M::WaterCreature,
+        // `Misc`, and any category this build doesn't know.
+        _ => M::Misc,
+    }
+}
+
 /// The engine's live general rows (arismoko/horizon#792): identity, join identity, type
 /// slot, common state and the attachment holder. No runtime slot or pointer
 /// persists; identity-to-row lookup stays with `EntityTable`
@@ -563,12 +668,18 @@ pub struct GeneralRow {
     pub payload_version: u16,
     /// The record's payload bytes, held as loaded and written back unchanged.
     pub payload_bytes: Vec<u8>,
+    /// The entity's custom name (`Entity.DATA_CUSTOM_NAME`), if set.
+    pub custom_name: Option<horizon_client::text::Text>,
+    /// Whether the entity's custom name shows at any distance (`Entity.DATA_CUSTOM_NAME_VISIBLE`).
+    pub custom_name_visible: bool,
     /// The row whose vehicle this one rides (`None` for a root): a rider
     /// saves inside its root's record, never as its own.
     pub mount: Option<u32>,
     /// The entity-owned attachment registration lifetime (arismoko/horizon#796: the sole
     /// Part-data store; there is no parallel entity data map).
     pub attachment_lifetime: horizon_mod_runtime::attachments::AttachmentLifetime,
+    /// Vanilla `Entity` base state (`Fire`, `Silent`, `Glowing`, `NoGravity`, `Invulnerable`).
+    pub base: super::native_entity_base::EntityBaseState,
 }
 
 impl EntityRules for GeneralRow {}
@@ -588,10 +699,21 @@ pub struct GeneralStore {
     /// The rows' rider adjacency, reused across the level's entity passes
     /// (`tick.rs` refreshes it).
     pub riders: RiderIndex,
-    /// How many times a live row's mount was rewritten (`entity_stop_riding`
-    /// is the only path): each change retires the rider adjacency, which the
+    /// How many times a live row's mount was rewritten (`entity_stop_riding`,
+    /// or its vehicle's removal sweep): each change retires the rider adjacency, which the
     /// rows' own write stamp does not see.
     pub mount_writes: u64,
+    /// The level's tick walk is running: it reads rows by place, so a
+    /// removal sweep from inside one of its callbacks leaves discarded rows
+    /// queued (and not live) until a sweep after the walk, and a cross-level
+    /// tree teleport from inside one refuses until after the walk.
+    pub walking: bool,
+    /// The rows the ongoing walk has already processed, by place: a rider
+    /// whose vehicle is discarded mid-pass gets off at the discard and
+    /// would otherwise meet the root walk again as a root and tick twice.
+    /// Sized to the rows at the pass's start and cleared each pass, its
+    /// capacity reused like the rider index's buffers.
+    pub walked: Vec<bool>,
 }
 
 /// Root-to-rider adjacency of the general rows, as a first-child and
@@ -671,9 +793,9 @@ impl Game<'_> {
     ) -> Option<GeneralEntityRecord> {
         let rows = &self.resident_entities.general.rows;
         let row = rows.iter().find(|row| row.id == id)?;
-        if general_type_catalog().save_policy(row.type_slot) == mod_api::GeneralSavePolicy::NoSave
-            || !visited.insert(row.id)
-        {
+        let no_save =
+            general_type_catalog().save_policy(row.type_slot) == mod_api::GeneralSavePolicy::NoSave;
+        if no_save || self.persist.unsaved.contains(&row.id) || !visited.insert(row.id) {
             return None;
         }
         let mut record = GeneralEntityRecord {
@@ -681,12 +803,15 @@ impl Game<'_> {
             velocity: [row.velocity.x, row.velocity.y, row.velocity.z],
             rotation: row.rotation,
             uuid: row.uuid,
+            custom_name: row.custom_name.clone(),
+            custom_name_visible: row.custom_name_visible,
             envelope: GeneralTypeEnvelope {
                 type_key: general_type_catalog().key(row.type_slot).to_owned(),
                 payload_version: row.payload_version,
                 payload_bytes: row.payload_bytes.clone(),
             },
             passengers: Vec::new(),
+            base: row.base,
         };
         for rider in rows.iter().filter(|row| row.mount == Some(id)) {
             if let Some(rider_record) = self.general_row_record(rider.id, visited) {
@@ -815,6 +940,18 @@ impl Game<'_> {
         if source == destination {
             return Ok(false);
         }
+        // The tick walk reads rows by place against a captured length:
+        // taking the tree out of the list here would shrink it under the
+        // walk, as a sweep inside the walk would. The removal sweep can
+        // defer because it is queued; a teleport answers its caller, so it
+        // refuses instead and the tree stays whole for a retry after the
+        // walk.
+        if self.resident_entities.general.walking {
+            return Err(
+                "a general entity tree cannot change level during the general entity tick walk"
+                    .to_owned(),
+            );
+        }
         // The whole tree, root first, each row exactly once: a mount link
         // this walk cannot reach from the root is not the tree's.
         let rows = &self.resident_entities.general.rows;
@@ -930,6 +1067,52 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// A fresh row of the declared type `slot` (`new Entity(type, level)`,
+    /// `setPos`, `setDeltaMovement`, `setYRot`, `setXRot`,
+    /// `Level.addFreshEntity`): a new random UUID, `velocity`, `rotation` (yaw
+    /// and pitch, the pitch wrapped and clamped as `setXRot` does) and no
+    /// payload bytes at the type's declared payload version. The type
+    /// constructs it, then it joins through the boundary every fresh spawn
+    /// takes (`native_joins_flush`, not loaded from disk) and ticks from the
+    /// next pass. Its id, or None when a mod kept it out (inside a
+    /// transaction that is only known at the root commit, so the id returns).
+    pub(in crate::game) fn spawn_fresh_general_row(
+        &mut self,
+        slot: usize,
+        pos: [f64; 3],
+        velocity: [f64; 3],
+        rotation: [f32; 2],
+    ) -> Option<u32> {
+        let catalog = general_type_catalog();
+        self.next_entity += 1;
+        let id = self.next_entity;
+        // `Entity.<init>`: the UUID comes with the entity, before it joins.
+        let uuid = horizon_client::save::random_uuid();
+        self.persist.uuids.insert(id, uuid);
+        self.initialize_entity(mod_api::Holder::Entity(id), catalog.key(slot));
+        let position = Vec3::new(pos[0], pos[1], pos[2]);
+        self.resident_entities.general.rows.push(GeneralRow {
+            id,
+            uuid,
+            join: JoinSeq::UNJOINED,
+            type_slot: slot,
+            previous: position,
+            position,
+            velocity: Vec3::new(velocity[0], velocity[1], velocity[2]),
+            rotation: [rotation[0], super::commands::entity_pitch(rotation[1])],
+            fall_distance: 0.0,
+            payload_version: catalog.payload_version(slot),
+            payload_bytes: Vec::new(),
+            custom_name: None,
+            custom_name_visible: false,
+            mount: None,
+            attachment_lifetime: Default::default(),
+            base: Default::default(),
+        });
+        // A mod can keep it out: it is then taken out again here.
+        self.native_joins_flush(false, id).then_some(id)
+    }
+
     /// Insert one record as a row (and, recursively, its riders as rows of
     /// their vehicle): the same join list a fresh spawn pushes into, the
     /// same remember (`persist.uuids`, the saved attachments) every loaded
@@ -965,8 +1148,11 @@ impl Game<'_> {
             fall_distance: 0.0,
             payload_version: record.envelope.payload_version,
             payload_bytes: record.envelope.payload_bytes,
+            custom_name: record.custom_name,
+            custom_name_visible: record.custom_name_visible,
             mount,
             attachment_lifetime: Default::default(),
+            base: record.base,
         };
         self.bind_saved_entity_attachments(id, &mut row.attachment_lifetime);
         self.resident_entities.general.rows.push(row);
@@ -1111,12 +1297,20 @@ fn chunk_of(at: Vec3) -> ChunkKey {
 mod tick;
 
 #[cfg(test)]
+#[path = "general/category_tests.rs"]
+mod category_tests;
+
+#[cfg(test)]
 #[path = "general/save_load_tests.rs"]
 mod save_load_tests;
 
 #[cfg(test)]
 #[path = "general/tick_tests.rs"]
 mod tick_tests;
+
+#[cfg(test)]
+#[path = "general/spawn_tests.rs"]
+mod spawn_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1128,12 +1322,15 @@ mod tests {
             velocity: [0.0, 0.0, 0.0],
             rotation: [0.0, 0.0],
             uuid,
+            custom_name: None,
+            custom_name_visible: false,
             envelope: GeneralTypeEnvelope {
                 type_key: type_key.to_owned(),
                 payload_version: 1,
                 payload_bytes: Vec::new(),
             },
             passengers: Vec::new(),
+            base: Default::default(),
         }
     }
 
@@ -1392,8 +1589,11 @@ mod tests {
             fall_distance: 0.0,
             payload_version: 1,
             payload_bytes: Vec::new(),
+            custom_name: None,
+            custom_name_visible: false,
             mount: None,
             attachment_lifetime: Default::default(),
+            base: Default::default(),
         });
         let mut table = EntityTable::new(journal);
         let EntityLookup::Found { location, .. } =
@@ -1459,7 +1659,10 @@ mod tests {
         let mut root = record([1, 2, 3, 4], "mymod:robot");
         root.position = [40_000_000.0, -30_000_000.0, 3.0000512e7];
         let decoded = record_from_compound(&root.to_tag()).unwrap();
-        assert_eq!(decoded.position, [30_000_512.0, -20_000_000.0, 30_000_512.0]);
+        assert_eq!(
+            decoded.position,
+            [30_000_512.0, -20_000_000.0, 30_000_512.0]
+        );
     }
 
     /// The writer names the fields the format fixes: the common fields under
@@ -1535,6 +1738,27 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// A custom name the record can carry loads back with it: the name tag
+    /// itself may nest to one below the bound (the record root is the last
+    /// level), and past that the setter refuses it rather than saving a
+    /// record its own loader rejects.
+    #[test]
+    fn custom_name_loadable_stops_at_the_record_bound() {
+        let nested = |levels: u32| {
+            let mut tag = Tag::String("x".into());
+            for _ in 0..levels {
+                let mut next = Tag::Compound(Default::default());
+                if let Tag::Compound(map) = &mut next {
+                    map.insert("extra".into(), tag);
+                }
+                tag = next;
+            }
+            tag
+        };
+        assert!(custom_name_loadable(&nested(limits::MAX_NESTING - 2)));
+        assert!(!custom_name_loadable(&nested(limits::MAX_NESTING - 1)));
     }
 
     /// A field of the wrong shape refuses the whole record as a malformed
@@ -1636,5 +1860,42 @@ mod tests {
             1,
             "one payload byte must add one encoded byte"
         );
+    }
+
+    #[test]
+    fn record_round_trips_custom_name_and_visibility() {
+        let mut named = record([1, 2, 3, 4], "mymod:robot");
+        named.custom_name = Some(horizon_client::text::Text::colored("Gizmo", 0x55FF55));
+        named.custom_name_visible = true;
+        let tag = named.to_tag();
+        assert!(tag.get(format::CUSTOM_NAME).is_some());
+        assert_eq!(tag.get(format::CUSTOM_NAME_VISIBLE), Some(&Tag::Byte(1)));
+        assert_eq!(record_from_compound(&tag), Ok(named));
+
+        let unnamed = record([5, 6, 7, 8], "mymod:robot");
+        let plain_tag = unnamed.to_tag();
+        assert!(plain_tag.get(format::CUSTOM_NAME).is_none());
+        assert!(plain_tag.get(format::CUSTOM_NAME_VISIBLE).is_none());
+        assert_eq!(record_from_compound(&plain_tag), Ok(unnamed));
+    }
+
+    #[test]
+    fn general_entity_record_round_trips_base_state_tags() {
+        let mut original = record([7, 8, 9, 10], "mymod:robot");
+        original.base = super::super::native_entity_base::EntityBaseState {
+            fire_ticks: 42,
+            silent: true,
+            glowing: true,
+            no_gravity: true,
+            invulnerable: true,
+        };
+        let tag = original.to_tag();
+        assert_eq!(horizon_client::save::number(tag.get("Fire")), Some(42));
+        assert!(horizon_client::entity_nbt::flag(&tag, "Silent"));
+        assert!(horizon_client::entity_nbt::flag(&tag, "Glowing"));
+        assert!(horizon_client::entity_nbt::flag(&tag, "NoGravity"));
+        assert!(horizon_client::entity_nbt::flag(&tag, "Invulnerable"));
+        let decoded = record_from_compound(&tag).unwrap();
+        assert_eq!(decoded.base, original.base);
     }
 }

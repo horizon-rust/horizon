@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Check a visible primed TNT's crosshair pick against the pinned LocalPlayer.pick."""
+"""Check a visible primed TNT's crosshair pick against the pinned LocalPlayer.pick, and a use click's packets with a
+wind charge behind and in front of it against the pinned Minecraft.startUseItem. Also checks falling-block picks
+and camera root-vehicle chain exclusion against the same pinned pick."""
 import argparse
 import os
 from pathlib import Path
@@ -18,6 +20,12 @@ TEST = ('game::remote::interaction_event_tests::primed_tnt_crosshair_tests::'
         'the_crosshair_picks_only_visible_in_reach_primed_tnt')
 PREFIX = 'tnt-crosshair: '
 CASES = ('open', 'wall', 'nearer_cow', 'farther_cow', 'out_of_reach', 'removed')
+# After the cases: `pick <order> <entity>`, then `use <order> <packet> <hand> [<entity>]` for each packet of the click.
+ORDERS = ('tnt_first', 'charge_first')
+# Then: `falling <case> <entity>` for a FallingBlockEntity pick, and `chain <case> <entity>` for a pick where the
+# falling block and the camera share (or do not share) a root vehicle.
+FALLING_CASES = ('open', 'nearer_cow', 'farther_cow', 'wall', 'out_of_reach')
+CHAIN_CASES = ('copassenger', 'root', 'unrelated')
 
 
 def main():
@@ -37,7 +45,7 @@ def main():
         lab.ROOT / 'crates/horizon-client/src/game' / source for source in [
             'network/remote_vehicles.rs', 'network/remote/interaction_actions.rs',
             'network/remote/interaction_prediction.rs', 'network/remote/primed_tnt_crosshair_tests.rs',
-            'entities/tnt.rs', 'items/hand.rs'
+            'entities/tnt.rs', 'entities/pick_entity.rs', 'items/hand.rs'
         ]
     )]
     hashes = base.source_hashes(sources)
@@ -53,9 +61,19 @@ def main():
     lines = [line.removeprefix(PREFIX) for line in output.splitlines() if line.startswith(PREFIX)]
     actual = build / 'rust.txt'
     actual.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    if tuple(line.split()[0] for line in expected.read_text(encoding='utf-8').splitlines()) != CASES:
+    vanilla = expected.read_text(encoding='utf-8').splitlines()
+    if tuple(line.split()[0] for line in vanilla[:len(CASES)]) != CASES:
         raise AssertionError('Vanilla oracle did not cover every pick case')
-    matched = harness.compare(expected, actual, len(CASES))
+    clicks = vanilla[len(CASES):]
+    if [line.split()[:2] for line in clicks if line.startswith('pick ')] != [['pick', order] for order in ORDERS]:
+        raise AssertionError('Vanilla oracle did not pick for every order of the wind charge and the TNT')
+    if tuple(line.split()[1] for line in clicks if line.startswith('falling ')) != FALLING_CASES:
+        raise AssertionError('Vanilla oracle did not cover every falling-block pick case')
+    if tuple(line.split()[1] for line in clicks if line.startswith('chain ')) != CHAIN_CASES:
+        raise AssertionError('Vanilla oracle did not cover every camera root-vehicle chain case')
+    # Fixed words the oracle and the test print (no game data), so they may show in the run's log.
+    print('The pinned client:', *clicks, sep='\n  ')
+    matched = harness.compare(expected, actual, len(vanilla))
     base.ensure_sources_unchanged(sources, hashes)
     lab.write_json(report, dict(
         schema=1, minecraft=lock['minecraft']['version'], cases=matched,

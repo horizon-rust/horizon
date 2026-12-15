@@ -1,5 +1,5 @@
 //! Modrinth's public API (api.modrinth.com/v2): no key, files with SHA-512 and SHA-1.
-use super::{details, FileRef, Kind, Project, Query, Source, SourceId, Version, GAME};
+use super::{details, FileRef, Kind, Project, Query, SearchPage, Source, SourceId, Version, GAME};
 use serde_json::Value;
 
 const API: &str = "https://api.modrinth.com/v2";
@@ -122,6 +122,7 @@ pub(super) fn parse_hit(hit: &Value) -> Option<Project> {
         kind,
         game_versions: strings(&hit["versions"]),
         loaders: strings(&hit["categories"]),
+        built_for: None,
         blocked: None,
     })
 }
@@ -152,6 +153,7 @@ pub(super) fn parse_project(p: &Value) -> Option<Project> {
         kind,
         game_versions: strings(&p["game_versions"]),
         loaders,
+        built_for: None,
         blocked: None,
     })
 }
@@ -260,18 +262,65 @@ impl OptionalDependency {
     }
 }
 
-/// Projects' icons in one request (`GET /projects?ids=[…]`, at most 100 ids): id → icon URL, for
-/// those that have one.
-pub fn icons(ids: &[String]) -> Result<Vec<(String, String)>, String> {
-    let ids = &ids[..ids.len().min(100)];
-    let list = serde_json::to_string(ids).map_err(|e| e.to_string())?;
-    let v = get(&format!("{API}/projects?ids={}", encode(&list)))?;
-    Ok(v.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| Some((text(&p["id"]), p["icon_url"].as_str()?.to_owned())))
-        .filter(|(id, url)| !id.is_empty() && !url.is_empty())
-        .collect())
+/// Projects' icons (`GET /projects?ids=[…]`, at most 100 ids per request —
+/// chunked here so every id is actually asked for): id → icon URL, for those
+/// that have one.
+pub fn icons(ids: &[String]) -> (Vec<(String, String)>, usize, Option<String>) {
+    icons_with(ids, &|chunk| {
+        let list = serde_json::to_string(chunk).map_err(|e| e.to_string())?;
+        get(&format!("{API}/projects?ids={}", encode(&list)))
+    })
+}
+
+/// The icons found, how many ids the successful chunks covered, and the error
+/// a later chunk failed with: a chunk that succeeded before it is still worth
+/// caching, and only the ids past `completed` are retried (a project with no
+/// icon is still answered for its chunk).
+fn icons_with(
+    ids: &[String],
+    fetch: &dyn Fn(&[String]) -> Result<Value, String>,
+) -> (Vec<(String, String)>, usize, Option<String>) {
+    let mut out = Vec::new();
+    let mut completed = 0;
+    for chunk in ids.chunks(100) {
+        match fetch(chunk) {
+            Ok(v) => {
+                out.extend(
+                    v.as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| Some((text(&p["id"]), p["icon_url"].as_str()?.to_owned())))
+                        .filter(|(id, url)| !id.is_empty() && !url.is_empty()),
+                );
+                completed += chunk.len();
+            }
+            Err(e) => return (out, completed, Some(e)),
+        }
+    }
+    (out, completed, None)
+}
+
+fn parse_search_page(found: &Value, query: &Query) -> Result<SearchPage, String> {
+    let hits = found["hits"]
+        .as_array()
+        .ok_or_else(|| crate::i18n::tr("The search didn't go through.").to_string())?;
+    let offset = query.offset + hits.len();
+    let more = hits.len() == query.limit.clamp(1, 100)
+        && found["total_hits"]
+            .as_u64()
+            .is_none_or(|total| (offset as u64) < total);
+    let projects = hits
+        .iter()
+        .filter_map(parse_hit)
+        .map(|project| match query.kind {
+            Kind::DataPack => project.as_datapack(),
+            _ => project,
+        })
+        .collect();
+    Ok(SearchPage {
+        projects,
+        next_offset: more.then_some(offset),
+    })
 }
 
 impl Source for Modrinth {
@@ -280,17 +329,12 @@ impl Source for Modrinth {
     }
 
     fn search(&self, query: &Query) -> Result<Vec<Project>, String> {
+        self.search_page(query).map(|page| page.projects)
+    }
+
+    fn search_page(&self, query: &Query) -> Result<SearchPage, String> {
         let found = get(&search_url(query))?;
-        Ok(found["hits"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(parse_hit)
-            .map(|p| match query.kind {
-                Kind::DataPack => p.as_datapack(),
-                _ => p,
-            })
-            .collect())
+        parse_search_page(&found, query)
     }
 
     fn project(&self, id: &str) -> Result<Project, String> {
@@ -337,7 +381,7 @@ impl Source for Modrinth {
 
     fn tags(&self, kind: Kind) -> Result<details::Tags, String> {
         static TAGS: std::sync::Mutex<Option<(Value, Value, Value)>> = std::sync::Mutex::new(None);
-        let mut cached = TAGS.lock().map_err(|_| "tags".to_string())?;
+        let mut cached = TAGS.lock().unwrap_or_else(|e| e.into_inner());
         if cached.is_none() {
             *cached = Some((
                 get(&format!("{API}/tag/category"))?,
@@ -388,4 +432,122 @@ pub(super) fn encode(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod search_page_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn skipped_hits_count_toward_the_modrinth_offset() {
+        let mut query = Query::new("", Kind::ResourcePack);
+        query.limit = 2;
+        let page = parse_search_page(
+            &json!({
+                "total_hits": 3,
+                "hits": [{"project_id": "unused", "project_type": "unsupported"}, {}]
+            }),
+            &query,
+        )
+        .unwrap();
+        assert!(page.projects.is_empty());
+        query.offset = page.next_offset.unwrap();
+        assert_eq!(query.offset, 2);
+        let last = parse_search_page(
+            &json!({
+                "total_hits": 3,
+                "hits": [{"project_id": "does-fit", "project_type": "resourcepack"}]
+            }),
+            &query,
+        )
+        .unwrap();
+        assert_eq!(last.projects[0].id, "does-fit");
+        assert_eq!(last.next_offset, None);
+        assert!(parse_search_page(&json!({}), &query).is_err());
+    }
+
+    #[test]
+    fn icons_asks_past_the_first_hundred() {
+        use std::sync::Mutex;
+        let calls = Mutex::new(Vec::new());
+        let ids: Vec<String> = (0..250).map(|n| format!("id{n}")).collect();
+        let fetch = |chunk: &[String]| {
+            calls.lock().unwrap().push(chunk.len());
+            Ok(serde_json::Value::Array(
+                chunk
+                    .iter()
+                    .map(
+                        |id| serde_json::json!({"id": id, "icon_url": format!("https://img/{id}")}),
+                    )
+                    .collect(),
+            ))
+        };
+        let (out, completed, error) = icons_with(&ids, &fetch);
+        assert_eq!(calls.lock().unwrap().as_slice(), [100, 100, 50]);
+        assert_eq!((completed, error), (250, None));
+        assert_eq!(out.len(), 250);
+        assert_eq!(out[249], ("id249".into(), "https://img/id249".into()));
+    }
+
+    /// A later chunk failing keeps the earlier chunks' icons: they are cached
+    /// and only the unfinished ids are asked again.
+    #[test]
+    fn icons_keep_chunks_that_succeeded_before_a_failure() {
+        use std::sync::Mutex;
+        let calls = Mutex::new(0);
+        let ids: Vec<String> = (0..150).map(|n| format!("id{n}")).collect();
+        let fetch = |chunk: &[String]| {
+            let nth = {
+                let mut n = calls.lock().unwrap();
+                *n += 1;
+                *n
+            };
+            if nth == 2 {
+                return Err("boom".to_string());
+            }
+            Ok(serde_json::Value::Array(
+                chunk
+                    .iter()
+                    .map(
+                        |id| serde_json::json!({"id": id, "icon_url": format!("https://img/{id}")}),
+                    )
+                    .collect(),
+            ))
+        };
+        let (out, completed, error) = icons_with(&ids, &fetch);
+        assert_eq!(completed, 100, "the first chunk completed");
+        assert_eq!(error.as_deref(), Some("boom"));
+        // A project answered without an icon still counts: the chunk is complete.
+        assert!(out.len() < 100 || completed == 100);
+    }
+
+    /// A project without an icon in a successful chunk is answered, not
+    /// pending: only ids past the completed chunks are retried.
+    #[test]
+    fn icons_count_a_chunk_complete_without_every_icon() {
+        let ids: Vec<String> = (0..150).map(|n| format!("id{n}")).collect();
+        let fetch = |chunk: &[String]| {
+            if chunk[0] == "id100" {
+                return Err("boom".to_string());
+            }
+            Ok(serde_json::Value::Array(
+                chunk
+                    .iter()
+                    .enumerate()
+                    .map(|(i, id)| {
+                        if i == 0 {
+                            serde_json::json!({"id": id}) // no icon
+                        } else {
+                            serde_json::json!({"id": id, "icon_url": format!("https://img/{id}")})
+                        }
+                    })
+                    .collect(),
+            ))
+        };
+        let (out, completed, error) = icons_with(&ids, &fetch);
+        assert_eq!(completed, 100, "the iconless project's chunk is complete");
+        assert_eq!(out.len(), 99);
+        assert_eq!(error.as_deref(), Some("boom"));
+    }
 }

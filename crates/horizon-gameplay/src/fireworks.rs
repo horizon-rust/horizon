@@ -48,10 +48,18 @@ pub struct Rocket {
     /// `Entity.onGround`: whether its last move was stopped going down (or
     /// the one it was loaded with, until it moves).
     pub on_ground: bool,
+    /// `Entity.horizontalCollision`: whether the last move was stopped on X
+    /// or Z. `FireworkRocketEntity.tick` uses it to drop horizontal thrust.
+    pub horizontal_collision: bool,
     /// `Projectile.hasBeenShot`: its first tick posts `projectile_shoot`.
     pub has_been_shot: bool,
+    /// `Projectile.canBreak`: the decoded adventure-mode break predicate,
+    /// kept from its save; a launched rocket takes none from its stack.
+    pub can_break: Option<horizon_core::nbt::Tag>,
     /// `Entity.isSilent`: no launch sound.
     pub silent: bool,
+    /// `Entity.remainingFireTicks`: the saved `Fire`.
+    pub fire_ticks: i32,
     /// `Entity.fallDistance`.
     pub fall_distance: f64,
     /// `Entity.stuckSpeedMultiplier`: a cobweb or powder snow it went through
@@ -88,9 +96,12 @@ impl Rocket {
             item,
             random: horizon_client::projectiles::unique_random(position),
             on_ground: false,
+            horizontal_collision: false,
             // The server posts the shot.
             has_been_shot: true,
+            can_break: None,
             silent: false,
+            fire_ticks: 0,
             fall_distance: 0.0,
             stuck: Vec3::ZERO,
             was_touching_water: false,
@@ -127,6 +138,8 @@ impl Rocket {
                 left_owner: self.left_owner,
                 on_ground: self.on_ground,
                 has_been_shot: self.has_been_shot,
+                can_break: self.can_break.as_ref(),
+                fire_ticks: self.fire_ticks,
                 fall_distance: self.fall_distance,
             },
             uuid,
@@ -160,8 +173,11 @@ impl Rocket {
             item,
             random: horizon_client::projectiles::unique_random(r.position),
             on_ground: r.on_ground,
+            horizontal_collision: false,
             has_been_shot: r.has_been_shot,
+            can_break: r.can_break,
             silent: r.silent,
+            fire_ticks: r.fire_ticks,
             fall_distance: r.fall_distance,
             stuck: Vec3::ZERO,
             was_touching_water: false,
@@ -175,7 +191,9 @@ impl Rocket {
         let loaded = Self::from_nbt(r);
         self.rotation = loaded.rotation;
         self.has_been_shot = loaded.has_been_shot;
+        self.can_break = loaded.can_break;
         self.silent = loaded.silent;
+        self.fire_ticks = loaded.fire_ticks;
         self.position = loaded.position;
         self.previous = loaded.position;
         self.velocity = loaded.velocity;
@@ -222,6 +240,11 @@ impl Rocket {
             horizon_client::arrows::lerp_rotation(old[1], atan2(v.y, horizontal)),
         ];
     }
+    /// `FireworkRocketEntity.tick`: horizontal thrust is 1.0 while the
+    /// previous move hit a wall, otherwise 1.15.
+    pub fn horizontal_acceleration(&self) -> f64 {
+        if self.horizontal_collision { 1.0 } else { 1.15 }
+    }
     /// The move of a rocket attached to no entity: sped up and rising, or an
     /// angled one's own motion.
     pub fn next_motion(&self) -> Vec3 {
@@ -229,9 +252,9 @@ impl Rocket {
             self.velocity
         } else {
             Vec3::new(
-                self.velocity.x * 1.15,
+                self.velocity.x * self.horizontal_acceleration(),
                 self.velocity.y + 0.04,
-                self.velocity.z * 1.15,
+                self.velocity.z * self.horizontal_acceleration(),
             )
         }
     }
@@ -284,6 +307,7 @@ impl Rocket {
         let horizontal = (moved.x - wanted.x).abs() > 1e-7 || (moved.z - wanted.z).abs() > 1e-7;
         // Entity.move: on the ground when a move down was stopped.
         self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
+        self.horizontal_collision = horizontal;
         self.position = Vec3::new(
             self.position.x + moved.x,
             self.position.y + moved.y,

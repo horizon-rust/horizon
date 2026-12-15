@@ -27,6 +27,7 @@ impl Game<'_> {
                 return;
             }
         };
+        let banners = self.stations().banners.synced(&registries).map(Arc::new);
         // The server's biomes the game lacks (a world data pack's) join the
         // game's table, from the data it sent: colours, meshing and the
         // chunk format all go through that table. The window's own server
@@ -53,9 +54,11 @@ impl Game<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        self.server_items = self.server_items(&registries);
+        let items = self.server_items(&registries);
+        self.set_server_items(items);
         if let Some(r) = self.remote.as_mut() {
             r.enchantments = enchantments;
+            r.banners = banners;
             let bits = ceil_log2(biomes.len());
             let column = r.chunk_format.layout();
             r.chunk_format =
@@ -63,6 +66,7 @@ impl Game<'_> {
             r.registries = registries;
             r.resolve_clocks();
         }
+        self.sync_enchantment_registries();
         self.invalidate_tagged_shader_ids();
     }
     /// Switch to a (possibly new) dimension: a fresh client level.
@@ -101,11 +105,24 @@ impl Game<'_> {
         // A Horizon server's bulk edit sends whole columns with the light
         // from before its relight; any other server's packet light is final.
         let relight_resent = r.quiet_commands;
-        let format = r.level_format(spawn, self.res.environment());
+        let dimension_name = r
+            .registries
+            .name("minecraft:dimension_type", spawn.dimension_type)
+            .unwrap_or("minecraft:overworld");
+        let base = self.res.environment_of(dimension_name);
+        let format = r.level_format(spawn, base);
         let (dimension, shape) = (format.dimension, format.shape);
         r.chunk_format = format.chunk_format;
         r.level_facts = format.facts;
-        r.level_environment = format.environment;
+        let packed = self.pack.environment_of(&spawn.dimension);
+        r.level_environment = format
+            .environment
+            .zip(format.type_data)
+            .map(|(base, data)| {
+                level_format::LevelEnvironment::new(base, data, &spawn.dimension, packed)
+            });
+        // A same-level respawn may replace the type without changing the clock or rain.
+        self.sky_darken_memo.set(None);
         r.dimension = dimension;
         r.resolve_clocks();
         self.world.day_time = r.clock_time(r.default_clock);
@@ -124,11 +141,18 @@ impl Game<'_> {
         // `LevelLoadingScreen`.
         r.level_load.start_client_load(client_millis(), reason);
         r.level_load.set_transition_screen(transition_screen);
-        // A replacement LocalPlayer has a fresh ambient mood and sendPosition baseline.
+        // A replacement LocalPlayer has fresh drop, ambient mood and sendPosition state.
+        r.creative_drops = 0;
         self.ambience.moodiness = 0.0;
         r.position_sender = Default::default();
         r.predictions.clear();
         self.set_mode_id(spawn.game_type);
+        // handleLogin / handleRespawn: `MultiPlayerGameMode.setLocalMode(gameType,
+        // previousGameType.orElse(null))` takes the server's previous mode as it is,
+        // not the one the client happened to leave.
+        self.previous_mode = spawn
+            .previous_game_type
+            .map(crate::game::game_mode::mode_from_id);
         self.dim = Dim::from_id(&spawn.dimension);
         self.audio.set_world(&spawn.dimension);
         // ClientPacketListener.handleLogin / handleRespawn: the server's
@@ -148,11 +172,7 @@ impl Game<'_> {
             streaming.remote = true;
             streaming.radius = self.streaming.radius;
             self.streaming = streaming;
-            let (time, day, weather) = (
-                self.world.game_time,
-                self.world.day_time,
-                self.world.weather,
-            );
+            let (time, day) = (self.world.game_time, self.world.day_time);
             self.reset_client_world(spawn.seed);
             // Entity IDs belong to this ClientLevel, not the connection. A
             // same-level respawn keeps it; a replacement invalidates handles.
@@ -161,7 +181,6 @@ impl Game<'_> {
             self.world.shape = shape;
             self.world.game_time = time;
             self.world.day_time = day;
-            self.world.weather = weather;
             self.mobs.clear();
             self.clear_remote_objects();
             self.clear_remote_projectiles();
@@ -169,10 +188,12 @@ impl Game<'_> {
             self.clear_client_particles();
             if let Some(r) = self.remote.as_mut() {
                 r.entities.clear();
+                r.entity_mirror.clear();
                 r.passenger_vehicles.clear();
                 r.lerps.clear();
                 r.cart_lerps.clear();
                 r.stepped.clear();
+                r.vehicle_step = None;
                 r.head_lerps.clear();
                 r.pending_items.clear();
                 // The entity ids are the old world's; the new dimension's
@@ -183,7 +204,7 @@ impl Game<'_> {
                 // A new ClientLevel: a new chunk storage, centred on 0, 0.
                 r.chunk_center = (0, 0);
             }
-            self.clear_lod();
+            self.clear_lod_for_world_entry();
             self.pending_uploads.clear();
             if let Some(renderer) = self.renderer.as_mut() {
                 renderer.clear_sections(self.world.layout());
@@ -287,12 +308,18 @@ impl Game<'_> {
         for &(x, z) in &freed_at {
             self.client_chunk_unload(x, z, keep_terrain);
         }
+        // A window's columns leave only when the server says so (`SetChunkCacheRadius`,
+        // `ForgetLevelChunk`): a render distance shrink's release waits for these unloads and a
+        // quiet spell after them (`update_world`, #19332).
+        if self.release_when_settled && !freed_at.is_empty() {
+            self.release_last_unload = Some(std::time::Instant::now());
+        }
         let freed =
             horizon_client::streaming::Streaming::take_remote_columns(&mut self.world, gone);
         self.streaming.forget_columns(&mut self.world, gone);
         if keep_terrain && let Some(lod) = &mut self.lod {
             for chunk in &freed {
-                lod.observe(chunk.clone(), self.res.facts());
+                lod.observe(chunk, self.res.facts());
             }
         }
         if let Some(renderer) = self.renderer.as_mut() {

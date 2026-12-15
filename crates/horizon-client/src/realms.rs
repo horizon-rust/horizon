@@ -255,6 +255,10 @@ fn extend_link(server: &RealmServer, profile: u128, expired: bool) -> String {
     }
 }
 
+/// `RealmsSettingsTab`'s two `EditBox`es both call `setMaxLength(32)`: a refill
+/// (`EditBox.setValue`) and typing alike keep at most 32 UTF-16 units.
+const SETTINGS_FIELD_MAX_UNITS: usize = 32;
+
 /// `RealmsSettingsTab`'s fields: the name, the description and the region preference,
 /// as the player is editing them.
 #[derive(Clone, Debug, PartialEq)]
@@ -287,9 +291,15 @@ impl SettingsDraft {
                 )
             },
         );
+        // `EditBox.setValue` on refill keeps at most the box's 32 UTF-16
+        // units, so a longer server name or description opens truncated
+        // and saves truncated, exactly as the fields hold it while editing.
         Self {
-            name: server.name.clone(),
-            description: server.motd.clone(),
+            name: horizon_client_render::ui::utf16_prefix(&server.name, SETTINGS_FIELD_MAX_UNITS),
+            description: horizon_client_render::ui::utf16_prefix(
+                &server.motd,
+                SETTINGS_FIELD_MAX_UNITS,
+            ),
             preference,
             region,
             on_description: false,
@@ -1579,7 +1589,7 @@ fn create_temporary_world(world: &CreatedWorld) -> std::result::Result<PathBuf, 
         if let Some(pack_dir) = &world.pack_dir {
             // `Files.move(tempDataPackDir, worldFolder.resolve("datapacks"))`; the
             // Create World screen's temporary folder is gone afterwards.
-            crate::datapack::install(pack_dir, &dir, &world.data_packs.0)?;
+            crate::datapack::install(pack_dir, &dir)?;
             let _ = std::fs::remove_dir_all(pack_dir);
         }
         Ok(())
@@ -1683,7 +1693,8 @@ fn reset_tile(cx: f32, top: f32, i: usize) -> (f32, f32) {
     (cx - 122.0 + column * 92.0, top + row * 85.0)
 }
 
-/// `Unit.humanReadable`: binary units, a tenth at GB (`mco.upload.failed.too_big`).
+/// `Unit.humanReadable`: binary units, a tenth at GB (`mco.upload.failed.too_big`), rounded
+/// half-up with Java's fixed-point formatter.
 fn human_readable(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
     if bytes < 1024 {
@@ -1695,11 +1706,17 @@ fn human_readable(bytes: u64) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    if unit == UNITS.len() - 1 {
-        format!("{value:.1} {}", UNITS[unit])
-    } else {
-        format!("{value:.0} {}", UNITS[unit])
-    }
+    let decimals = usize::from(unit == UNITS.len() - 1);
+    format!(
+        "{} {}",
+        horizon_core::java_number::format_fixed(value, decimals),
+        UNITS[unit]
+    )
+}
+
+/// Realms upload/download percentage text (`String.format(Locale.ROOT, "%.1f", fraction * 100.0)`).
+fn transfer_percent(fraction: f64) -> String {
+    horizon_core::java_number::format_fixed(fraction * 100.0, 1)
 }
 
 /// The row `y` falls on in a list that starts at `top` and has scrolled `offset` pixels.
@@ -1892,7 +1909,7 @@ impl Screen {
             else {
                 return None;
             };
-            profile.textures()?
+            profile.textures(crate::skins::profile_property_keys())?
         };
         let textures = crate::skins::unpack(&value, signature, crate::skins::texture_uris());
         let url = textures.skin?;
@@ -3092,9 +3109,17 @@ impl Screen {
                 settings: Some(draft),
                 ..
             } => Some(if draft.on_description {
-                (REALMS_SETTINGS_DESC, &mut draft.description, 32)
+                (
+                    REALMS_SETTINGS_DESC,
+                    &mut draft.description,
+                    SETTINGS_FIELD_MAX_UNITS,
+                )
             } else {
-                (REALMS_SETTINGS_NAME, &mut draft.name, 32)
+                (
+                    REALMS_SETTINGS_NAME,
+                    &mut draft.name,
+                    SETTINGS_FIELD_MAX_UNITS,
+                )
             }),
             _ => None,
         }
@@ -3281,14 +3306,18 @@ impl Screen {
         }
     }
 
-    /// `AbstractSliderButton.onRelease`.
-    pub fn release(&mut self) {
+    /// `AbstractSliderButton.onRelease`: the held slider is let go and its down
+    /// sound plays. True when a slider was held, so the caller plays the click
+    /// (the settings column's scrollbar release stays silent, as in options).
+    pub fn release(&mut self) -> bool {
+        let held = self.settings_slider.is_some() || self.other_slider.is_some();
         self.settings_slider = None;
         self.other_slider = None;
         self.settings_scroll.release();
         if let SubScreen::Configure { players_scroll, .. } = &mut self.subscreen {
             players_scroll.release();
         }
+        held
     }
 
     /// Escape: a sub-screen goes back to the list (cancelling a join); the list goes back to
@@ -4628,6 +4657,10 @@ impl Screen {
             };
             let world_dir = saves.join(&world.folder);
             spawn(move || {
+                let archive = upload::pack_world(&world_dir, &progress)?;
+                if progress.is_cancelled() {
+                    return Err(upload::UploadError::Cancelled);
+                }
                 // `RealmsUploadScreen.init`'s tasks: `RealmCreationTask` (initializeRealm) runs
                 // first, then the slot switch, then the upload itself.
                 if let Some((name, description)) = creation.as_ref() {
@@ -4635,13 +4668,16 @@ impl Screen {
                         .initialize_realm(server.id, name, description)
                         .map_err(|e| upload::UploadError::Failed(e.text()))?;
                 }
+                if progress.is_cancelled() {
+                    return Err(upload::UploadError::Cancelled);
+                }
                 // `RealmsUploadScreen.init`: `SwitchSlotTask` first, when the slot isn't active.
                 if slot != active {
                     client
                         .switch_slot(server.id, slot)
                         .map_err(|e| upload::UploadError::Failed(e.text()))?;
                 }
-                upload::upload_world(&client, server.id, &realm_slot, &world_dir, &progress)
+                upload::upload_archive(&client, server.id, &realm_slot, archive, &progress)
             })
         });
         self.subscreen = SubScreen::Uploading {
@@ -4732,11 +4768,13 @@ impl Screen {
         kind: ResetKind,
         creation: Option<(String, String)>,
     ) {
-        let worlds = self
+        let mut worlds = self
             .saves
             .as_deref()
             .map(crate::title::list_worlds)
             .unwrap_or_default();
+        // LevelSummary.canUpload excludes worlds that require manual conversion.
+        worlds.retain(|world| !world.manual_conversion);
         self.subscreen = SubScreen::UploadSelect {
             server,
             slot,
@@ -8046,13 +8084,16 @@ impl Screen {
                     GREY,
                     true,
                 );
-                caret.draw(
+                let rect = [cx - 100.0, content_y + 13.0, 200.0, 20.0];
+                let hovered = crate::ui::hovered(cursor, rect[0], rect[1], rect[2], rect[3]);
+                caret.draw_hovered(
                     batch,
                     atlas,
                     (REALMS_INVITE_CODE, code, 32),
-                    [cx - 100.0, content_y + 13.0, 200.0, 20.0],
+                    rect,
                     true,
                     focused_at,
+                    hovered,
                 );
                 // `EditBox.setHint` draws only while the box is not focused; this screen
                 // focuses the box on open, so the hint never shows.
@@ -8492,7 +8533,7 @@ impl Screen {
                         15.0,
                         0xFF80_8080,
                     );
-                    let percent = format!("{:.1}", percentage * 100.0);
+                    let percent = transfer_percent(percentage);
                     centered(
                         batch,
                         atlas,
@@ -9062,14 +9103,22 @@ impl Screen {
                                 true,
                             );
                             let name_rect = [left, widget_y(0), 212.0, 20.0];
-                            caret.draw_color(
+                            let hovered = crate::ui::hovered(
+                                cursor,
+                                name_rect[0],
+                                name_rect[1],
+                                name_rect[2],
+                                name_rect[3],
+                            ) && (view_top..view_bottom).contains(&cursor.1);
+                            caret.draw_color_hovered(
                                 batch,
                                 atlas,
-                                (REALMS_SETTINGS_NAME, &draft.name, 32),
+                                (REALMS_SETTINGS_NAME, &draft.name, SETTINGS_FIELD_MAX_UNITS),
                                 name_rect,
                                 !draft.on_description,
                                 focused_at,
                                 if name_ok { 0xFFE0_E0E0 } else { 0xFFDF_5050 },
+                                hovered,
                             );
                             // The validation tooltip is drawn by `draw_tooltip`, after
                             // every widget and the scrollbar.
@@ -9081,13 +9130,26 @@ impl Screen {
                                 GREY,
                                 true,
                             );
-                            caret.draw(
+                            let desc_rect = [left, widget_y(1), 212.0, 20.0];
+                            let hovered = crate::ui::hovered(
+                                cursor,
+                                desc_rect[0],
+                                desc_rect[1],
+                                desc_rect[2],
+                                desc_rect[3],
+                            ) && (view_top..view_bottom).contains(&cursor.1);
+                            caret.draw_hovered(
                                 batch,
                                 atlas,
-                                (REALMS_SETTINGS_DESC, &draft.description, 32),
-                                [left, widget_y(1), 212.0, 20.0],
+                                (
+                                    REALMS_SETTINGS_DESC,
+                                    &draft.description,
+                                    SETTINGS_FIELD_MAX_UNITS,
+                                ),
+                                desc_rect,
                                 draft.on_description,
                                 focused_at,
+                                hovered,
                             );
                             if let Some(Ok(config)) = tier.as_ref() {
                                 // `createDistanceOption`: a slider over the range, its value
@@ -9389,13 +9451,16 @@ impl Screen {
                     u32::MAX,
                     true,
                 );
-                caret.draw(
+                let rect = [cx - 75.0, content_top + 13.0, 150.0, 20.0];
+                let hovered = crate::ui::hovered(cursor, rect[0], rect[1], rect[2], rect[3]);
+                caret.draw_hovered(
                     batch,
                     atlas,
                     (REALMS_SLOT_NAME, name, 32),
-                    [cx - 75.0, content_top + 13.0, 150.0, 20.0],
+                    rect,
                     true,
                     focused_at,
+                    hovered,
                 );
                 let off = *spawn_protection == 0;
                 let label = crate::lang::tr(
@@ -9677,13 +9742,16 @@ impl Screen {
                     GREY,
                     true,
                 );
-                caret.draw(
+                let rect = [cx - 100.0, 76.0, 200.0, 20.0];
+                let hovered = crate::ui::hovered(cursor, rect[0], rect[1], rect[2], rect[3]);
+                caret.draw_hovered(
                     batch,
                     atlas,
                     (REALMS_PLAYER_NAME, name, 32),
-                    [cx - 100.0, 76.0, 200.0, 20.0],
+                    rect,
                     true,
                     focused_at,
+                    hovered,
                 );
                 // `showMessage`: the inviting text is grey (-6250336), an error red.
                 let status = if job.is_some() {
@@ -10654,13 +10722,16 @@ impl Screen {
                     u32::MAX,
                     true,
                 );
-                caret.draw(
+                let rect = [left, content_y + 13.0, 210.0, 20.0];
+                let hovered = crate::ui::hovered(cursor, rect[0], rect[1], rect[2], rect[3]);
+                caret.draw_hovered(
                     batch,
                     atlas,
                     (REALMS_CREATE_NAME, name, 32),
-                    [left, content_y + 13.0, 210.0, 20.0],
+                    rect,
                     !*on_description,
                     focused_at,
+                    hovered,
                 );
                 batch.text(
                     atlas,
@@ -10670,13 +10741,16 @@ impl Screen {
                     u32::MAX,
                     true,
                 );
-                caret.draw(
+                let rect = [left, content_y + 54.0, 210.0, 20.0];
+                let hovered = crate::ui::hovered(cursor, rect[0], rect[1], rect[2], rect[3]);
+                caret.draw_hovered(
                     batch,
                     atlas,
                     (REALMS_CREATE_DESC, description, 32),
-                    [left, content_y + 54.0, 210.0, 20.0],
+                    rect,
                     *on_description,
                     focused_at,
+                    hovered,
                 );
                 if let Some(e) = error {
                     for (i, line) in wrap_lines(e, atlas, w - 40.0).iter().enumerate() {
@@ -10702,13 +10776,16 @@ impl Screen {
                     0.0,
                     u32::MAX,
                 );
-                caret.draw(
+                let rect = [cx - 100.0, 13.0, 200.0, 20.0];
+                let hovered = crate::ui::hovered(cursor, rect[0], rect[1], rect[2], rect[3]);
+                caret.draw_hovered(
                     batch,
                     atlas,
                     (REALMS_UPLOAD_SEARCH, query, 32),
-                    [cx - 100.0, 13.0, 200.0, 20.0],
+                    rect,
                     true,
                     focused_at,
+                    hovered,
                 );
                 if query.is_empty() {
                     batch.text(
@@ -10885,7 +10962,7 @@ impl Screen {
                         15.0,
                         0xFF80_8080,
                     );
-                    let percent = format!("{:.1}", percentage * 100.0);
+                    let percent = transfer_percent(percentage);
                     centered(
                         batch,
                         atlas,

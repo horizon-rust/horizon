@@ -15,7 +15,10 @@ impl Game<'_> {
     /// `extractSlot` of slot `slot` holding `stack` at (x, y): during a quick
     /// craft drag a dragged slot shows what it would hold over a white
     /// highlight (its count yellow when the slot caps it), and hides while
-    /// it is the drag's only slot.
+    /// it is the drag's only slot. The mod screen's empty-slot icon shows
+    /// only when nothing displays in the slot and the slot itself is empty:
+    /// a preview of zero items still shows it, a filled slot hidden by the
+    /// drag does not.
     pub(super) fn draw_slot_item(
         &self,
         batch: &mut HudBatch,
@@ -26,8 +29,8 @@ impl Game<'_> {
         y: f32,
     ) {
         let carried;
-        let (stack, capped) = match drag.and_then(|d| d.slots.get(&slot)) {
-            Some(None) => return,
+        let (shown, capped) = match drag.and_then(|d| d.slots.get(&slot)) {
+            Some(None | Some((0, _))) => (None, false),
             Some(Some((count, capped))) => {
                 batch.fill(&self.gui.atlas, x, y, 16.0, 16.0, rgba(255, 255, 255, 128));
                 carried = self
@@ -38,10 +41,14 @@ impl Game<'_> {
             }
             None => (stack.as_ref(), false),
         };
-        if let Some(stack) = stack {
+        if let Some(stack) = shown {
             self.draw_item_model(batch, stack, x, y);
             let text = capped.then(|| format!("\u{a7}e{}", stack.count));
             self.draw_item_decorations(batch, stack, x, y, text);
+        } else if stack.is_none()
+            && let Some(icon) = self.native_screen_slot_icon(slot)
+        {
+            batch.sprite_scaled(&self.gui.atlas, icon, x, y, 16.0, 16.0, u32::MAX);
         }
     }
     /// `extractCarriedItem`: the carried stack at the cursor, showing what a
@@ -104,6 +111,19 @@ impl Game<'_> {
         y: f32,
         count_text: Option<String>,
     ) {
+        self.paint_item_decorations(batch, stack, x, y, count_text);
+        self.native_item_decorations(stack, x, y, batch);
+    }
+
+    /// The stock decorations, shared by normal item draws and standalone redraws.
+    pub(super) fn paint_item_decorations(
+        &self,
+        batch: &mut HudBatch,
+        stack: &ItemStack,
+        x: f32,
+        y: f32,
+        count_text: Option<String>,
+    ) {
         // GuiGraphicsExtractor.itemDecorations, laid out at the origin and
         // moved to (x, y): the damage bar, the cooldown shade and the count.
         let info = self.items().get(&stack.item);
@@ -131,18 +151,8 @@ impl Game<'_> {
             bar,
             cooldown: self.cooldowns.percent(&cooldown, partial),
         };
-        let mut draws = vec![hud_layout::GuiDraw::Push(vec![
-            hud_layout::PoseOp::Translate(x, y),
-        ])];
-        draws.extend(hud_overlays::item_decorations(
-            0,
-            0,
-            &decorations,
-            &self.gui.atlas.font,
-        ));
-        draws.push(hud_layout::GuiDraw::Pop);
-        hud_layout::paint(batch, &self.gui.atlas, &draws);
-        self.native_item_decorations(stack, x, y, batch);
+        let draws = hud_overlays::item_decorations(0, 0, &decorations, &self.gui.atlas.font);
+        hud_layout::paint_translated(batch, &self.gui.atlas, &draws, [x, y]);
     }
     /// The open container screen's player-inventory origin (`getXOrigin`/
     /// `getYOrigin`): the build's, or the frame's own arithmetic with no
@@ -389,9 +399,15 @@ impl Game<'_> {
     pub(super) fn craft_recipe(&self) -> Option<(String, ItemStack)> {
         let n = self.craft_size;
         let grid: Vec<Option<ItemStack>> = (0..n * n).map(|i| self.craft_grid[i].clone()).collect();
-        let scale = |id: i32| self.maps.data.get(&id).map(|m| m.scale);
+        let scale = |id: i32| self.maps.data.get(id).map(|m| m.scale);
         self.recipes()
-            .find_with(&self.loop_context, &grid, n, &scale)
+            .find_for(
+                &self.loop_context,
+                horizon_client::crafting::Crafter::player(self.menu_env().player),
+                &grid,
+                n,
+                &scale,
+            )
             .map(|(name, result)| (name.to_owned(), result))
     }
     pub(super) fn draw_inventory_slots(&mut self, batch: &mut HudBatch, ox: f32, oy: f32) {
@@ -467,7 +483,14 @@ impl Game<'_> {
                             ("gui/container/smoker", "container.smoker", "Smoker")
                         }
                     };
-                    part(batch, tex, 0.0, 0.0, 176.0, 166.0, ox, oy);
+                    // `AbstractFurnaceScreen.extractBackground`: a standalone texture.
+                    batch.texture_blit_baked(
+                        atlas,
+                        tex,
+                        [ox, oy, 176.0, 166.0],
+                        [0.0; 2],
+                        [256.0; 2],
+                    );
                     self.draw_screen_phase(
                         batch,
                         horizon_client::screen_draw::RenderPhase::Background,
@@ -563,7 +586,14 @@ impl Game<'_> {
                     } else {
                         "gui/container/inventory"
                     };
-                    part(batch, texture, 0.0, 0.0, 176.0, 166.0, ox, oy);
+                    // `InventoryScreen.extractBackground` / `CraftingScreen.extractBackground`.
+                    batch.texture_blit_baked(
+                        atlas,
+                        texture,
+                        [ox, oy, 176.0, 166.0],
+                        [0.0; 2],
+                        [256.0; 2],
+                    );
                     self.draw_screen_phase(
                         batch,
                         horizon_client::screen_draw::RenderPhase::Background,

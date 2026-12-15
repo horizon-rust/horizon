@@ -131,6 +131,8 @@ mod tests {
                     attacker: Some(Who::Player),
                     from: Some([0.0; 3]),
                     attacker_species: None,
+                    direct: false,
+                    direct_on_fire: false,
                 };
                 let mut mob = sheep(game, player_blow);
                 // The last hurt by a player, so the death rolls experience.
@@ -141,7 +143,7 @@ mod tests {
                 game.mob_died(&mob);
                 assert_eq!(
                     *heard.lock().unwrap(),
-                    ["killed", "death", "loot", "xp", "post"]
+                    ["killed", "death", "xp", "loot", "post"]
                 );
                 {
                     let post = post.lock().unwrap();
@@ -165,6 +167,8 @@ mod tests {
                     attacker: None,
                     from: None,
                     attacker_species: None,
+                    direct: false,
+                    direct_on_fire: false,
                 };
                 let mob = sheep(game, fall);
                 game.mob_died(&mob);
@@ -183,6 +187,8 @@ mod tests {
                         attacker: None,
                         from: None,
                         attacker_species: None,
+                        direct: false,
+                        direct_on_fire: false,
                     },
                 );
                 mob.health = 20.0;
@@ -205,6 +211,8 @@ mod tests {
                         attacker: Some(Who::Player),
                         from: Some([0.0; 3]),
                         attacker_species: None,
+                        direct: false,
+                        direct_on_fire: false,
                     },
                 );
                 game.mob_died(&mob);
@@ -255,8 +263,8 @@ mod tests {
 
                 assert_eq!(
                     *heard.lock().unwrap(),
-                    ["death", "loot", "xp", "post"],
-                    "the inventory drop, the message and the experience ran before it"
+                    ["death", "xp", "loot", "post"],
+                    "the experience, the inventory drop and the message ran before it"
                 );
                 let post = post.lock().unwrap();
                 assert_eq!(post.entity, Some(id));
@@ -269,6 +277,39 @@ mod tests {
                         .any(|d| &*d.stack.item == "minecraft:stone"),
                     "the inventory was dropped before it"
                 );
+            });
+        });
+    }
+
+    struct OnlyMobDied(Arc<Mutex<Vec<u32>>>);
+
+    #[mod_api::__subscriptions]
+    impl Hooks for OnlyMobDied {
+        fn mob_died(&self, _: &mut dyn ServerHost, event: &mut mod_api::MobDiedEvent<'_>) {
+            self.0.lock().unwrap().push(event.entity);
+        }
+    }
+
+    /// A mod that subscribes to `mob_died` alone still hears a mob's death.
+    #[test]
+    #[ignore = "daily"]
+    fn mob_died_is_heard_without_a_living_death_subscription() {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let mods = vec![ModEntry::new("only", Box::new(OnlyMobDied(heard.clone())))].into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                game.load_server_loot();
+                let fall = Damage {
+                    kind: DamageKind::Fall,
+                    attacker: None,
+                    from: None,
+                    attacker_species: None,
+                    direct: false,
+                    direct_on_fire: false,
+                };
+                let mob = sheep(game, fall);
+                game.mob_died(&mob);
+                assert_eq!(*heard.lock().unwrap(), [mob.id]);
             });
         });
     }
@@ -307,7 +348,7 @@ mod tests {
                 game.kill_target(crate::game::commands::Target::Guest(1));
                 game.guest_die(0, 1);
 
-                assert_eq!(*heard.lock().unwrap(), ["death", "loot", "xp", "post"]);
+                assert_eq!(*heard.lock().unwrap(), ["death", "xp", "loot", "post"]);
                 let post = post.lock().unwrap();
                 assert_eq!(
                     post.drops_source.as_deref(),

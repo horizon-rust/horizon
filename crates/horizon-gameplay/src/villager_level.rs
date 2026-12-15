@@ -3,7 +3,7 @@
 use crate::mob_level::MobLevel;
 use horizon_client::{
     items::{ItemStack, Items},
-    mobs::{MobType, MobWorld, Seen, spawning::BiomeFacts},
+    mobs::{MobType, MobWorld, Seen, Who, spawning::BiomeFacts},
     stations::StationData,
 };
 use horizon_core::{geometry::Vec3, position::BlockPos};
@@ -38,14 +38,21 @@ pub trait VillagerLevel: MobLevel {
     /// the event, the crop's growth otherwise. The second is that answer (`Some(successful)`) or
     /// `None` when no mod canceled the event.
     fn bonemeal_grow(&mut self, pos: BlockPos, stack: &mut ItemStack) -> (bool, Option<bool>);
+    /// `UseBonemeal.pickNextTarget` for villager `id`, over the level as it
+    /// stands now (after the growth): the reservoir draws are the grow
+    /// tick's, before any later tick's, as vanilla draws them in `tick`.
+    fn bonemeal_pick(&mut self, id: u32) -> Option<[i32; 3]>;
     /// Queues a level event and plays what it asks for.
     fn level_event(&mut self, event: LevelEvent);
     /// The fill level of the composter at `pos`, if there is one.
     fn composter_level(&self, pos: [i32; 3]) -> Option<i32>;
     /// `WorkAtComposter.compostItems` for the villager at `mob`.
     fn compost_items(&mut self, mob: usize, pos: [i32; 3]);
-    /// The player behind the last hurt of the mob `id`, as a UUID.
-    fn hurt_by_player_uuid(&self, id: u32) -> Option<[i32; 4]>;
+    /// The UUID of `attacker` for a hurt event on mob `id` when the queued hit
+    /// carries none of its own: players through the remembered (latest) player
+    /// credit, mobs through their own entity UUID. A player hit stamped with
+    /// its attacker's UUID when it landed is used as-is by the caller.
+    fn hurt_by_uuid(&mut self, id: u32, attacker: Who) -> Option<[i32; 4]>;
     /// The UUID of a player by connection (None for the host).
     fn player_uuid_of(&self, who: Option<u32>) -> Option<[i32; 4]>;
     /// The connection of the guest acting now, if any.

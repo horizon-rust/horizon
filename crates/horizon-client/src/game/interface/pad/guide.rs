@@ -358,11 +358,20 @@ impl Game<'_> {
     /// `LivingEntity.isUsingItem`, by what letting go does.
     fn pad_guide_active(&self) -> Option<Active> {
         let (slot, _) = self.using?;
-        Some(match self.stack_in(slot).map(|s| &*s.item) {
-            Some("minecraft:bow") => Active::Shoot,
-            Some("minecraft:trident") => Active::Throw,
-            _ => Active::Stop,
-        })
+        let held = self.stack_in(slot);
+        Some(
+            if held.is_some_and(|s| {
+                self.items()
+                    .get(&s.item)
+                    .is_some_and(|i| i.is("minecraft:bow"))
+            }) {
+                Active::Shoot
+            } else if held.is_some_and(|s| &*s.item == "minecraft:trident") {
+                Active::Throw
+            } else {
+                Active::Stop
+            },
+        )
     }
 
     /// `Minecraft.hitResult` with what the buttons do to it, the block hit the held items may act
@@ -386,7 +395,7 @@ impl Game<'_> {
             };
             let picked = attack
                 .flatten()
-                .and_then(|id| self.entity_pick_result(id))
+                .and_then(|id| self.pick_result_of(id))
                 .is_some_and(|stack| self.pad_guide_can_pick(&stack));
             let target = Target::Entity {
                 attackable: attack.is_some(),
@@ -403,7 +412,7 @@ impl Game<'_> {
         } else {
             let held = self.held().cloned();
             let hands_full = self.stack_in(self.selected).is_some() || self.offhand.is_some();
-            let secondary = self.keys.held(Action::Sneak) && hands_full;
+            let secondary = self.pad_guide_click_sneaks() && hands_full;
             let ender_chest = &*self
                 .res
                 .facts()
@@ -417,7 +426,9 @@ impl Game<'_> {
             } else if !secondary && ender_chest && !self.pad_guide_block_covered(&hit) {
                 // EnderChestBlock has no menu provider but opens one: nothing solid on top.
                 Some(Verb::Open)
-            } else if self.block_takes_click(&hit, held.as_ref()) {
+            } else if !secondary && self.block_takes_click(&hit, held.as_ref()) {
+                // Sneaking with something in a hand skips the block, as the click itself does
+                // (Player.isSecondaryUseActive): a door stays shut and the item is used instead.
                 Some(Verb::Use)
             } else {
                 None
@@ -445,13 +456,24 @@ impl Game<'_> {
     /// The block keeps the click and nothing happens, so neither it nor the item gets a row:
     /// `InteractionResult.CONSUME`, which an empty lectern also returns for anything but a book
     /// (`LecternBlock.useWithoutItem`; `ItemTags.LECTERN_BOOKS`).
+    /// Whether a click on a block now would count as sneaking: the sneak bit the server last
+    /// heard, as the click itself reads it (`interaction_prediction.rs`), so the row matches LT
+    /// even in the tick a sneak starts or ends.
+    fn pad_guide_click_sneaks(&self) -> bool {
+        if self.remote.is_some() {
+            self.remote_shift_down()
+        } else {
+            self.keys.held(Action::Sneak)
+        }
+    }
+
     fn pad_guide_click_swallowed(
         &mut self,
         hit: &super::super::Hit,
         held: Option<&ItemStack>,
     ) -> bool {
         let hands_full = self.stack_in(self.selected).is_some() || self.offhand.is_some();
-        if self.keys.held(Action::Sneak) && hands_full {
+        if self.pad_guide_click_sneaks() && hands_full {
             return false;
         }
         let book = held.is_some_and(|s| {
@@ -601,6 +623,11 @@ impl Game<'_> {
             }
         }
         // Tools and materials pass; what's left has an `Item.use` of its own.
+        // A content mod's bow shoots like one (`BowItem.use`).
+        if info.is("minecraft:bow") {
+            self.pad_guide_has_ammo(&stack.item)?;
+            return Some(Verb::Shoot);
+        }
         Some(match id.as_str() {
             "firework_rocket" if gliding => Verb::Boost,
             "carrot_on_a_stick" | "warped_fungus_on_a_stick" => {
@@ -615,15 +642,11 @@ impl Game<'_> {
                 }
                 Verb::Boost
             }
-            "bow" => {
-                self.pad_guide_has_ammo(&id)?;
-                Verb::Shoot
-            }
             "crossbow" => {
                 if stack.data().is_some_and(|d| !d.charged.is_empty()) {
                     Verb::Shoot
                 } else {
-                    self.pad_guide_has_ammo(&id)?;
+                    self.pad_guide_has_ammo("minecraft:crossbow")?;
                     Verb::Load
                 }
             }
@@ -694,8 +717,7 @@ impl Game<'_> {
 
     /// `Player.getProjectile`, or a creative player's arrow.
     fn pad_guide_has_ammo(&self, weapon: &str) -> Option<()> {
-        let weapon = format!("minecraft:{weapon}");
-        (self.creative || self.projectile_slot(&weapon).is_some()).then_some(())
+        (self.creative || self.projectile_slot(weapon).is_some()).then_some(())
     }
 }
 

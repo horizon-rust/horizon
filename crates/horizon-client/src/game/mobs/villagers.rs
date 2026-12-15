@@ -9,7 +9,7 @@ use horizon_client::items::ItemStack;
 use horizon_client::{
     gossip::{self, GossipType},
     items::Items,
-    mobs::{Mob, MobType, MobWorld, Seen, spawning::BiomeFacts, villager, villager_brain},
+    mobs::{Mob, MobType, MobWorld, Seen, Who, spawning::BiomeFacts, villager, villager_brain},
     stations::StationData,
 };
 use horizon_core::geometry::Vec3;
@@ -338,6 +338,39 @@ impl VillagerLevel for Game<'_> {
         });
         (grown, ask.crop)
     }
+    fn bonemeal_pick(&mut self, id: u32) -> Option<[i32; 3]> {
+        let at = self.mobs.iter().find(|m| m.id == id)?.position;
+        let center = [
+            at.x.floor() as i32,
+            at.y.floor() as i32,
+            at.z.floor() as i32,
+        ];
+        let facts = self.res.facts();
+        let registry = self.pack.assets.registry;
+        let mut level = crate::health::DamageLevel::of(
+            &mut self.world,
+            registry,
+            None,
+            None,
+            &crate::health::DamageHooks::NONE,
+        );
+        // The valid blocks in `UseBonemeal.pickNextTarget`'s visiting order,
+        // read before the reservoir draws from the level's random.
+        let mut valids = Vec::new();
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    let p = [center[0] + x, center[1] + y, center[2] + z];
+                    let state = level.block(p);
+                    if villager::crop_at(facts, state) && !villager::ripe_at(facts, registry, state)
+                    {
+                        valids.push(p);
+                    }
+                }
+            }
+        }
+        villager_brain::pick_bonemeal_crop_at(center, level.random(), |p| valids.contains(&p))
+    }
     fn level_event(&mut self, event: horizon_world::level::LevelEvent) {
         self.level_events.push(event);
         let _ = self.process_level_events();
@@ -348,11 +381,14 @@ impl VillagerLevel for Game<'_> {
     fn compost_items(&mut self, mob: usize, pos: [i32; 3]) {
         self.villager_compost_items(mob, pos);
     }
-    fn hurt_by_player_uuid(&self, id: u32) -> Option<[i32; 4]> {
-        self.last_hurt_by_player.get(&id).and_then(|credit| {
-            self.resolve_player_credit(*credit)
-                .and_then(|who| self.player_uuid_of(who))
-        })
+    fn hurt_by_uuid(&mut self, id: u32, attacker: Who) -> Option<[i32; 4]> {
+        match attacker {
+            Who::Player => self.last_hurt_by_player.get(&id).and_then(|credit| {
+                self.resolve_player_credit(*credit)
+                    .and_then(|who| self.player_uuid_of(who))
+            }),
+            Who::Mob(mob_id) => Some(self.mob_uuid(mob_id)),
+        }
     }
     fn player_uuid_of(&self, who: Option<u32>) -> Option<[i32; 4]> {
         Game::player_uuid_of(self, who)
@@ -478,6 +514,10 @@ mod off_level_tests {
 #[cfg(test)]
 #[path = "tests/villager_witness_tests.rs"]
 mod witness_tests;
+
+#[cfg(test)]
+#[path = "tests/villager_hurt_gossip_tests.rs"]
+mod hurt_gossip_tests;
 
 #[cfg(test)]
 mod birth_tests {
@@ -615,6 +655,10 @@ mod birth_tests {
         assert_eq!(baby.extra.age, -24000);
         assert_eq!(baby.extra.variant, 2);
         assert_eq!(baby.extra.bed, Some(BED));
+        assert!(
+            horizon_client::mobs::villager::ext(baby).is_some_and(|e| e.data_finalized),
+            "Villager.getBreedOffspring marks the child finalized"
+        );
         assert_eq!(bed_owners(game), vec![baby.id]);
         assert_eq!(game.lan_entity_events, vec![(baby.id as i32, 12)]);
     }

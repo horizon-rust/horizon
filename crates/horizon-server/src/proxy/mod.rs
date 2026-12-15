@@ -15,10 +15,11 @@ mod wire;
 
 use horizon_server_launch::config::Config;
 use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -32,7 +33,9 @@ const SECRET_FILE: &str = "forwarding.secret";
 const OWN_SECRET: &str = ".horizon/proxy-forwarding.secret";
 /// How long a client may take over its handshake and login.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Bound a client write so holding or releasing this session cannot stall the rest of the proxy.
+/// Bound a client write before login (handshake, status, login) and during proxy-initiated
+/// holds/disconnects so a stalled peer cannot tie up the proxy; raised to `SEND_DEADLINE` for
+/// relayed play traffic once login completes.
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often held players are looked after.
 const TICK: Duration = if cfg!(test) {
@@ -56,6 +59,8 @@ pub struct Inner {
     /// Every player through the proxy.
     pub sessions: Mutex<Vec<Arc<session::Session>>>,
     log: Mutex<Box<dyn Fn(&str, &str) + Send>>,
+    /// The connections still before login: see [`Admission`].
+    admission: Admission,
 }
 
 /// Whether the game takes logins.
@@ -105,6 +110,95 @@ impl Inner {
             .clone()
     }
 
+    /// Runs `work` across every session matching `filter` concurrently, waiting at most `limit` so
+    /// a stalled client cannot hold up other players or the supervisor loop. When `cut_on_timeout`
+    /// is true, any session still unfinished at `limit` is closed immediately to unblock its writer.
+    fn fan_out_sessions(
+        &self,
+        thread_name: &str,
+        limit: Duration,
+        filter: impl Fn(&session::Session) -> bool,
+        work: impl Fn(&Arc<session::Session>) + Send + Sync + 'static,
+        cut_on_timeout: bool,
+    ) {
+        let targets: Vec<Arc<session::Session>> =
+            self.snapshot().into_iter().filter(|s| filter(s)).collect();
+        if targets.is_empty() {
+            return;
+        }
+        let work = Arc::new(work);
+        let pending = Arc::new((Mutex::new(targets.len()), Condvar::new()));
+        let mut tracked: Vec<(Arc<session::Session>, Arc<AtomicBool>)> =
+            Vec::with_capacity(targets.len());
+        for session in targets {
+            let done = Arc::new(AtomicBool::new(false));
+            let worker_session = session.clone();
+            let worker_done = done.clone();
+            let worker_pending = pending.clone();
+            let worker_work = work.clone();
+            let spawned = thread::Builder::new()
+                .name(thread_name.into())
+                .spawn(move || {
+                    struct Finish {
+                        done: Arc<AtomicBool>,
+                        pending: Arc<(Mutex<usize>, Condvar)>,
+                    }
+                    impl Drop for Finish {
+                        fn drop(&mut self) {
+                            self.done.store(true, Ordering::Release);
+                            let (lock, cv) = &*self.pending;
+                            let mut left = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            *left -= 1;
+                            if *left == 0 {
+                                cv.notify_all();
+                            }
+                        }
+                    }
+                    let _finish = Finish {
+                        done: worker_done,
+                        pending: worker_pending,
+                    };
+                    worker_work(&worker_session);
+                });
+            if spawned.is_ok() {
+                tracked.push((session, done));
+            } else {
+                if cut_on_timeout {
+                    session.force_close();
+                }
+                let (lock, cv) = &*pending;
+                let mut left = lock.lock().unwrap_or_else(|e| e.into_inner());
+                *left -= 1;
+                if *left == 0 {
+                    cv.notify_all();
+                }
+            }
+        }
+        let deadline = std::time::Instant::now() + limit;
+        let (lock, cv) = &*pending;
+        let mut left = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while *left > 0 {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            let (guard, wait_res) = cv
+                .wait_timeout(left, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            left = guard;
+            if wait_res.timed_out() {
+                break;
+            }
+        }
+        drop(left);
+        if cut_on_timeout {
+            for (session, done) in &tracked {
+                if !done.load(Ordering::Acquire) {
+                    session.force_close();
+                }
+            }
+        }
+    }
+
     /// The game is going away (a restart, a crash): every player is held, and the ones that come.
     fn stopping(&self, pid: Option<u32>) {
         let generation = {
@@ -115,9 +209,13 @@ impl Inner {
             gate.phase = Gate::Holding;
             gate.generation
         };
-        for s in self.snapshot() {
-            s.hold_game(generation);
-        }
+        self.fan_out_sessions(
+            "proxy-hold",
+            CLIENT_WRITE_TIMEOUT,
+            |s| s.needs_hold_game(generation),
+            move |s| s.hold_game(generation),
+            false,
+        );
     }
 
     fn game_up(&self) {
@@ -137,10 +235,17 @@ impl Inner {
     /// The game stopped and will not be started again: the players are sent away.
     fn release_all(&self) {
         self.gate().phase = Gate::Holding;
-        let reason = wire::translated("horizon.proxy.stopped", "The server was stopped");
-        for s in self.snapshot() {
-            s.disconnect(&reason);
-        }
+        let reason = Arc::new(wire::translated(
+            "horizon.proxy.stopped",
+            "The server was stopped",
+        ));
+        self.fan_out_sessions(
+            "proxy-disconnect",
+            CLIENT_WRITE_TIMEOUT,
+            |s| !s.is_ended(),
+            move |s| s.disconnect(&reason),
+            true,
+        );
     }
 
     pub fn note(&self, level: &str, line: &str) {
@@ -155,6 +260,26 @@ pub struct Proxy {
 }
 
 /// Starts listening on the public address. `dir` is the server folder; `log` receives (level, line).
+/// The address RCON and the query use, and tell clients: the game's own
+/// `server-ip`, unless the proxy rewrote it to loopback for the game alone.
+pub(crate) fn public_ip<'a>(
+    config: &'a horizon_server_launch::config::Config,
+    server_ip: &'a str,
+) -> &'a str {
+    if proxied(config) {
+        config.server.bind.as_str()
+    } else {
+        server_ip
+    }
+}
+
+/// `[proxy] enabled` as the supervisor applies it: with an automatic
+/// `game_port` it allocates one in memory and the stored value stays 0, while
+/// the file the game reads is still rewritten to loopback.
+fn proxied(config: &horizon_server_launch::config::Config) -> bool {
+    config.proxy.enabled
+}
+
 pub fn start(
     dir: &Path,
     config: &Config,
@@ -193,6 +318,7 @@ pub fn start(
         hold: Duration::from_secs(u64::from(config.proxy.hold_seconds)),
         sessions: Mutex::new(Vec::new()),
         log: Mutex::new(Box::new(log)),
+        admission: Admission::new(config.server.max_players as usize),
     });
     let accepting = inner.clone();
     thread::Builder::new()
@@ -339,21 +465,111 @@ pub fn remove_own_secret(dir: &Path) {
     }
 }
 
+/// Connections from one source (an IPv6 /64 counts as one) still before login at once, as the game's own
+/// per-address limit.
+const PER_SOURCE: usize = 10;
+/// Connections before login beyond the player limit, as the game's spare places for logins and pings.
+const SPARE_CONNECTIONS: usize = 64;
+
+/// Who counts as one source: an IPv4 address, or an IPv6 /64 (one subscriber holds a whole prefix).
+fn source(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !(u64::MAX as u128))),
+        v4 => v4,
+    }
+}
+
+/// Whether many players may come from `ip`: a tunnel, a container's port forward or the local network
+/// hands them all over from one address.
+fn shared_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
+/// Caps the connections that have not logged in yet, so silent ones can't take a thread each without end.
+/// Players that logged in are not counted: they are the game's players and its own limits apply.
+struct Admission {
+    open: Arc<std::sync::atomic::AtomicUsize>,
+    by_source: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    most: usize,
+}
+
+impl Admission {
+    fn new(max_players: usize) -> Self {
+        Self {
+            open: Arc::default(),
+            by_source: Arc::default(),
+            most: max_players.saturating_add(SPARE_CONNECTIONS),
+        }
+    }
+
+    /// A place for a connection from `ip`, or None when its source or the proxy has its most.
+    fn take(&self, ip: IpAddr) -> Option<Place> {
+        // Judge the address itself: grouping an IPv6 address into its /64 turns `::1` into `::`,
+        // which is no longer loopback.
+        let exempt = shared_address(ip.to_canonical());
+        let key = source(ip);
+        let mut by = self.by_source.lock().unwrap_or_else(|e| e.into_inner());
+        if !exempt && by.get(&key).copied().unwrap_or(0) >= PER_SOURCE {
+            return None;
+        }
+        let slot = crate::http::Slot::take(&self.open, self.most)?;
+        if !exempt {
+            *by.entry(key).or_default() += 1;
+        }
+        Some(Place {
+            _slot: slot,
+            by_source: self.by_source.clone(),
+            counted: (!exempt).then_some(key),
+        })
+    }
+}
+
+/// A connection's place before login, given back when dropped.
+struct Place {
+    _slot: crate::http::Slot,
+    by_source: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    counted: Option<IpAddr>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let Some(key) = self.counted else { return };
+        let mut by = self.by_source.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = by.get_mut(&key) {
+            *n -= 1;
+            if *n == 0 {
+                by.remove(&key);
+            }
+        }
+    }
+}
+
 fn accept(listener: TcpListener, inner: &Arc<Inner>) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
+        let Some(place) = stream
+            .peer_addr()
+            .ok()
+            .and_then(|a| inner.admission.take(a.ip()))
+        else {
+            // Closed before it costs a thread.
+            continue;
+        };
         let inner = inner.clone();
         let _ = thread::Builder::new()
             .name("Proxy client".into())
             .spawn(move || {
-                if let Err(e) = serve(stream, &inner) {
+                if let Err(e) = serve(stream, &inner, place) {
                     inner.note("DEBUG", &format!("A connection to the proxy ended: {e}"));
                 }
             });
     }
 }
 
-fn serve(stream: TcpStream, inner: &Arc<Inner>) -> Result<(), String> {
+fn serve(stream: TcpStream, inner: &Arc<Inner>, place: Place) -> Result<(), String> {
     stream
         .set_write_timeout(Some(CLIENT_WRITE_TIMEOUT))
         .map_err(|e| e.to_string())?;
@@ -363,9 +579,12 @@ fn serve(stream: TcpStream, inner: &Arc<Inner>) -> Result<(), String> {
         .set_read_timeout(Some(HANDSHAKE_TIMEOUT))
         .map_err(|e| e.to_string())?;
     // The timeout above is per read: this one ends the whole handshake and login.
-    let deadline = Deadline::start(&c, HANDSHAKE_TIMEOUT)?;
+    let deadline = Deadline::start(&c, HANDSHAKE_TIMEOUT, place)?;
     let e = |e: wire::Error| e.to_string();
-    let (id, payload) = c.recv().map_err(e)?;
+    // A port check or a scanner that connects and hangs up is no error.
+    let Some((id, payload)) = recv_unless_closed(&mut c)? else {
+        return Ok(());
+    };
     let hello =
         handshake::decode_intention(id, &payload, handshake::PROXY_HOST_LIMIT).map_err(e)?;
     match hello.intent {
@@ -395,10 +614,12 @@ fn serve(stream: TcpStream, inner: &Arc<Inner>) -> Result<(), String> {
 struct Deadline {
     done: Arc<AtomicBool>,
     watcher: thread::Thread,
+    /// Held until login is over: [`Admission`] counts only connections before it.
+    _place: Place,
 }
 
 impl Deadline {
-    fn start(c: &Connection, limit: Duration) -> Result<Deadline, String> {
+    fn start(c: &Connection, limit: Duration, place: Place) -> Result<Deadline, String> {
         let closer = c.reader.closer().map_err(|e| e.to_string())?;
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
@@ -418,6 +639,7 @@ impl Deadline {
         Ok(Deadline {
             done,
             watcher: watcher.thread().clone(),
+            _place: place,
         })
     }
 }
@@ -460,13 +682,26 @@ fn serve_login(
     }
 }
 
+/// The next packet, or None when the client hung up between packets: the normal end of a server list ping
+/// or a port check, which vanilla doesn't log.
+fn recv_unless_closed(c: &mut Connection) -> Result<Option<(i32, Vec<u8>)>, String> {
+    match c.recv() {
+        Ok(packet) => Ok(Some(packet)),
+        Err(err) if err.is_end_of_stream() => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
 /// The server list: the game's own answer, or one that says it is restarting.
 fn serve_status(c: &mut Connection, inner: &Arc<Inner>, protocol: i32) -> Result<(), String> {
     let e = |e: wire::Error| e.to_string();
     // Like vanilla: one status request, then pings.
     let mut answered = false;
     loop {
-        let (id, payload) = c.recv().map_err(e)?;
+        // Many server lists close after the answer without a ping, as vanilla allows.
+        let Some((id, payload)) = recv_unless_closed(c)? else {
+            return Ok(());
+        };
         match status::Serverbound::decode(id, &payload).map_err(e)? {
             status::Serverbound::StatusRequest(_) if answered => {
                 return Err("a second status request".into());
@@ -537,5 +772,33 @@ mod tests {
         remove_own_secret(&dir);
         assert!(!dir.join(SECRET_FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_source_has_its_share_of_places_an_ipv6_prefix_counts_as_one_and_places_come_back() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let admission = Admission::new(100);
+        let mut held: Vec<Place> = (0..PER_SOURCE)
+            .map(|_| admission.take(ip("203.0.113.7")).unwrap())
+            .collect();
+        assert!(admission.take(ip("203.0.113.7")).is_none());
+        assert!(admission.take(ip("198.51.100.2")).is_some());
+        // Local addresses (a tunnel or a container hands everyone over from one) have no share.
+        let local: Vec<Place> = (0..PER_SOURCE + 5)
+            .map(|_| admission.take(ip("127.0.0.1")).unwrap())
+            .collect();
+        let v6: Vec<Place> = (0..PER_SOURCE)
+            .map(|i| admission.take(ip(&format!("2001:db8:1:2::{i:x}"))).unwrap())
+            .collect();
+        assert!(admission.take(ip("2001:db8:1:2:ffff::1")).is_none());
+        assert!(admission.take(ip("2001:db8:1:3::1")).is_some());
+        let loopback6: Vec<Place> = (0..PER_SOURCE + 5)
+            .map(|_| admission.take(ip("::1")).unwrap())
+            .collect();
+        held.pop();
+        assert!(admission.take(ip("203.0.113.7")).is_some());
+        drop((held, local, v6, loopback6));
+        assert_eq!(admission.open.load(Ordering::SeqCst), 0);
+        assert!(admission.by_source.lock().unwrap().is_empty());
     }
 }

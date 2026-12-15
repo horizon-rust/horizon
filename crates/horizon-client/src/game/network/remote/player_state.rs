@@ -228,12 +228,21 @@ impl Game<'_> {
             self.send(packet);
         }
         for (slot, stack) in creative_slots {
-            let item = self.to_network(&stack);
-            self.send(S::SetCreativeModeSlot(play::SetCreativeModeSlot {
-                slot,
-                item,
-            }));
+            self.send_creative_slot(slot, stack);
         }
+    }
+    /// `MultiPlayerGameMode.handleCreativeModeItemAdd`: the connection's
+    /// enabled features apply to immediate edits, the tick's diff and drops.
+    pub(super) fn send_creative_slot(&self, slot: i16, stack: Option<ItemStack>) -> bool {
+        let id = stack.as_ref().map_or("minecraft:air", |s| &*s.item);
+        if !self.item_enabled(id) {
+            return false;
+        }
+        let item = self.to_network(&stack);
+        self.send_play(S::SetCreativeModeSlot(play::SetCreativeModeSlot {
+            slot,
+            item,
+        }))
     }
     pub(super) fn creative_stacks_body(&self) -> Vec<Option<ItemStack>> {
         creative_sync_stacks(&self.inventory, &self.offhand, &self.armor)
@@ -259,11 +268,7 @@ impl Game<'_> {
             }
         }
         for (slot, stack) in changed {
-            let item = self.to_network(&stack);
-            self.send(S::SetCreativeModeSlot(play::SetCreativeModeSlot {
-                slot,
-                item,
-            }));
+            self.send_creative_slot(slot, stack);
         }
     }
     /// Inventory as the server last described it.
@@ -280,5 +285,87 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             mark_synced(&mut r.synced, before, now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_protocol::packets::play::MinecartStep;
+
+    fn step(position: [f64; 3], weight: f32) -> MinecartStep {
+        MinecartStep {
+            position,
+            movement: [0.0; 3],
+            yaw: 0,
+            pitch: 0,
+            weight,
+        }
+    }
+
+    /// `Camera.alignWithEntity`'s `NewMinecartBehavior` branch through the
+    /// window's own path: the steps arrive as `MoveMinecartAlongTrack`
+    /// (the packet the integrated server's hub sends every tracking client,
+    /// its host window included, from the steps the server cart recorded),
+    /// queue on the window cart's playback, and play over 3 ticks. Three
+    /// quarters through the batch the rider's camera sits at the curve's
+    /// midpoint (halfway from the corner (1, 0, 0) toward (1, 0, 1) on an
+    /// east-then-south path), not on the straight line between the tick
+    /// endpoints. The playback moves only the window's cart mirror: the
+    /// authoritative server cart is never touched from here.
+    #[test]
+    #[ignore = "daily"]
+    fn a_ridden_carts_packet_steps_play_the_curve_for_the_riders_camera() {
+        use horizon_protocol::connection::Pipe;
+        use horizon_protocol::packets::play::{self, Clientbound as C};
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "Rider").unwrap();
+            // A client's features are the server's, sent at join
+            // (`enabled_feature_ids` reads `remote.features` while connected).
+            let remote = game.remote.as_mut().unwrap();
+            if !remote
+                .features
+                .iter()
+                .any(|f| f == "minecraft:minecart_improvements")
+            {
+                let mut features = remote.features.to_vec();
+                features.push("minecraft:minecart_improvements".into());
+                remote.features = features.into();
+            }
+            game.carts.push(crate::game::minecarts::Minecart::new(
+                7,
+                crate::game::minecarts::CartKind::Rideable,
+                Vec3::ZERO,
+            ));
+            game.riding = Some(7);
+            // No steps yet: the camera has no curved path to sample.
+            assert!(game.remote_minecart_rider_position(1.0).is_none());
+            game.handle_packet(C::MoveMinecartAlongTrack(play::MoveMinecartAlongTrack {
+                id: 7,
+                steps: vec![step([1.0, 0.0, 0.0], 1.0), step([1.0, 0.0, 1.0], 1.0)],
+            }))
+            .unwrap();
+            // First tick of the batch: a third played by its end.
+            game.tick_remote_entities(true);
+            let first = game
+                .remote_minecart_rider_position(1.0)
+                .expect("the packet's steps play");
+            assert!((first[0] - 2.0 / 3.0).abs() < 1e-6, "{first:?}");
+            assert_eq!(first[2], 0.0);
+            assert!(
+                (first[1] - crate::game::minecarts::SEAT).abs() < 1e-6,
+                "{first:?}"
+            );
+            // Third tick at a quarter: alpha 3/4 over the batch, halfway
+            // between the east and south steps (the curve's midpoint).
+            game.tick_remote_entities(true);
+            game.tick_remote_entities(true);
+            let mid = game
+                .remote_minecart_rider_position(0.25)
+                .expect("the batch is still playing");
+            assert!((mid[0] - 1.0).abs() < 1e-6, "{mid:?}");
+            assert!((mid[2] - 0.5).abs() < 1e-6, "{mid:?}");
+        });
     }
 }
