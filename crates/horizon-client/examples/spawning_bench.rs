@@ -454,16 +454,14 @@ fn difficulty() -> LocalDifficulty {
 /// counting and obstruction. Mirrors the game's serial pass
 /// (`finalize_spawned`): group data threaded through the pack, created
 /// jockeys added beside it.
-#[allow(clippy::too_many_arguments)]
 fn create_and_finalize(
     w: &World<'_>,
-    entity: &str,
-    position: [f64; 3],
-    yaw: f32,
-    group_index: u32,
+    request: &SpawnRequest<'_>,
     random: &mut LegacyRandom,
     by_kind: &mut BTreeMap<String, u64>,
 ) -> Option<Spawned> {
+    let entity = request.entity;
+    let position = request.position;
     let t0 = Instant::now();
     let arc = w.s.arcs.get(entity)?.clone();
     let id = w.s.next_id.get();
@@ -472,9 +470,9 @@ fn create_and_finalize(
         id,
         arc,
         Vec3::new(position[0], position[1], position[2]),
-        yaw,
+        request.yaw,
     );
-    let group = if group_index == 0 {
+    let group = if request.group_index == 0 {
         None
     } else {
         w.fin_group.borrow_mut().take()
@@ -796,15 +794,7 @@ fn run_scenario(
         cap_ns += t0.elapsed().as_nanos();
         let categories = state.filtered_categories(true, true);
         let mut spawn_cb = |l: &World, r: &SpawnRequest, rng: &mut LegacyRandom| {
-            create_and_finalize(
-                l,
-                r.entity,
-                r.position,
-                r.yaw,
-                r.group_index,
-                rng,
-                &mut by_kind,
-            )
+            create_and_finalize(l, r, rng, &mut by_kind)
         };
         let mut trace_cb = |e: Event<'_>| match e {
             Event::Try(..) => tries += 1,
