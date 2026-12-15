@@ -233,11 +233,7 @@ impl Entities {
                         }
                         let id = entities[m.index].id;
                         let tracked = &states.at(m.slot).tracked;
-                        if v.tracker
-                            .seen
-                            .insert(id, Arc::clone(tracked))
-                            .is_none()
-                        {
+                        if v.tracker.seen.insert(id, Arc::clone(tracked)).is_none() {
                             v.tracker.events.push(TrackEvent {
                                 start: true,
                                 entity: id,
