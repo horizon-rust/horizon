@@ -38,9 +38,28 @@ mod tests {
             let entity = event.entity.entity();
             let air = entity.air_supply(host);
             let max_air = entity.max_air_supply(host);
-            let place = ItemPlace::Equipment {
-                entity: self.target_id,
-                slot: self.edit_slot,
+            let place = if let Some(player) = host
+                .players()
+                .acting_player()
+                .filter(|p| p.entity().id() == self.target_id)
+            {
+                let slot = match self.edit_slot {
+                    EquipmentSlot::Feet => 100,
+                    EquipmentSlot::Legs => 101,
+                    EquipmentSlot::Chest => 102,
+                    EquipmentSlot::Head => 103,
+                    EquipmentSlot::OffHand => -106,
+                    other => panic!("unsupported player equipment slot {other:?}"),
+                };
+                ItemPlace::PlayerSlot {
+                    player: player.uuid(),
+                    slot,
+                }
+            } else {
+                ItemPlace::Equipment {
+                    entity: self.target_id,
+                    slot: self.edit_slot,
+                }
             };
             let mut named = ItemStack::new("minecraft:diamond_helmet", 1);
             named.data_mut().custom_name = Some(Tag::String("breathe-edited".into()));
