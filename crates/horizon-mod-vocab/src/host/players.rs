@@ -16,6 +16,14 @@ pub trait PlayersHost {
     /// outer players whose records are displaced return None.
     #[access(WorldOnly)]
     fn player(&self, uuid: u128) -> Option<PlayerRef>;
+    /// Side: both.
+    /// The player whose action a hook hears, as their state is swapped in
+    /// (`run_mod_command`, a guest packet turn, `PlayerRef::clone_item_stack`):
+    /// None outside such a hook. A read-only hook such as `clone_item_stack`
+    /// names the requesting player this way.
+    #[access(WorldOnly)]
+    #[game_method(native_acting_player)]
+    fn acting_player(&self) -> Option<PlayerRef>;
 }
 /// The server host's methods of the `players` area, implemented by the game and reached through [`ServerHost`].
 #[horizon_mod_api_macros::host_area]
@@ -50,6 +58,19 @@ pub trait PlayersServerHost {
     /// outside a `run_mod_command` listener.
     #[access(WorldOnly)]
     fn mod_command_raw(&self) -> Option<String>;
+    /// Side: server.
+    /// Fail the mod command whose `run_mod_command` listeners are running with
+    /// `message`, through normal command failure output: red failure text,
+    /// silent-source suppression, and `execute store result`/`success` of `0`.
+    /// The first failure recorded for a command wins: later calls for the same
+    /// command return `false` and keep the first message, so return
+    /// `Flow::Cancel` too to keep later listeners from running. Leaving the
+    /// failure unset and cancelling succeeds with result `1`; leaving both
+    /// unset reports an unknown command. True when this call recorded the
+    /// failure; false outside a `run_mod_command` listener, or when one is
+    /// already recorded.
+    #[access(WorldOnly)]
+    fn mod_command_fail(&mut self, message: Text) -> Result<bool, TextFormError>;
     /// Side: server.
     /// Read a real player's inventory by UUID. Reads live slots when they are online,
     /// or the existing player file after pending saves finish. Refuses while the
@@ -559,6 +580,11 @@ pub trait PlayersBackend {
     /// Non-finite partial ticks return `None`; finite partials are not restricted.
     fn player_attack_strength_scale(&self, player: PlayerRef, partial: f32) -> Option<f32>;
     /// Side: server.
+    /// `LivingEntity.attackStrengthTicker`: ticks since the player's last attack or item swap,
+    /// read as an integer (not synced to clients). None for a stale or unavailable player.
+    #[access(WorldOnly)]
+    fn player_attack_strength_ticker(&self, player: PlayerRef) -> Option<i32>;
+    /// Side: server.
     /// `Player.takeXpDelay`: the ticks before the player can take the next
     /// experience orb.
     #[access(WorldOnly)]
@@ -896,6 +922,32 @@ pub trait PlayersBackend {
     /// with no connection (a fake player), and on a client.
     #[access(WorldOnly)]
     fn player_outbound_queue(&self, player: PlayerRef) -> Option<OutboundQueue>;
+    /// Side: both.
+    /// The four collision flags Java Edition 26.3 `Entity.move` leaves behind on a player:
+    /// horizontal, vertical, vertical below and minor horizontal. Copies retained player motion
+    /// without rescanning collisions. Covers the local player's client prediction and a
+    /// server-owned body (integrated-server host or fake player) that ran the local move path.
+    /// Returns `None` for connected server guests (including during their turn: packet moves
+    /// commit position and ground state, not all four flags), non-local players on a client,
+    /// stale/unavailable handles, and when no player body exists.
+    #[access(WorldOnly)]
+    fn player_collision_flags(&self, player: PlayerRef) -> Option<PlayerCollisionFlags>;
+    /// Side: both.
+    /// The supporting block retained from the player's last move (`Entity.mainSupportingBlockPos`)
+    /// without rescanning collisions. Returns `Some(Some(pos))` when supported, `Some(None)` when
+    /// the player is live with no retained support (for example airborne or before any move), and
+    /// `None` for a stale or unavailable player or a non-local player on a client.
+    #[access(WorldOnly)]
+    fn player_supporting_block(&self, player: PlayerRef) -> Option<Option<[i32; 3]>>;
+    /// Side: both.
+    /// The block the player stands on (`Entity.getOnPos()`): the retained supporting block when
+    /// present, otherwise the feet block offset downward by `1.0E-5F`, without rescanning
+    /// collisions. On a server, uses retained guest support when present and the guest's
+    /// authoritative position for the feet fallback even before any guest motion is stored; on a
+    /// client, uses local prediction. Returns `None` for a stale or unavailable player or a
+    /// non-local player on a client.
+    #[access(WorldOnly)]
+    fn player_on_block(&self, player: PlayerRef) -> Option<[i32; 3]>;
 }
 /// The handles' client reads of the `players` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
@@ -1405,6 +1457,23 @@ pub trait PlayersBackendMut {
     #[access(WorldOnly)]
     fn player_set_exp_cooldown(&mut self, player: PlayerRef, ticks: u32) -> bool;
     /// Side: server.
+    /// Sets `LivingEntity.attackStrengthTicker` to `ticks` (not synced to clients).
+    /// False for a stale or unavailable player, or on a client.
+    #[access(WorldOnly)]
+    fn player_set_attack_strength_ticker(&mut self, player: PlayerRef, ticks: i32) -> bool;
+    /// Side: server.
+    /// `Player.attack(target)` for a connected or fake player, from its start, on `target`:
+    /// runs the engine's melee path without the packet's spectator, reach, border or kick checks
+    /// and without swinging the arm. Returns `Ok(true)` once past `cannotAttack`, `Ok(false)` when
+    /// canceled by `attack_entity` or stopped by `cannotAttack`, or `Err(AttackRefused)` when
+    /// refused before running.
+    #[access(WorldOnly)]
+    fn player_attack(
+        &mut self,
+        player: PlayerRef,
+        target: EntityRef,
+    ) -> Result<bool, AttackRefused>;
+    /// Side: server.
     /// Sets the player's `WardenSpawnTracker.cooldownTicks`: sculk shriekers
     /// they set off, or set off near them, don't warn for `ticks` ticks. Each
     /// player has a tracker of their own; the others' are unchanged.
@@ -1490,6 +1559,13 @@ pub trait PlayersBackendMut {
         location: Option<GlobalPos>,
     ) -> bool;
     /// Side: server.
+    /// `Player.setSimulationDistance`: tells that player's client how far around them entities are
+    /// simulated, from 2 to 32 chunks (`ClientboundSetSimulationDistancePacket`). Only their client
+    /// changes: the server's simulation distance and the other players keep theirs. False when the
+    /// value is outside 2 to 32 or the player is not on here.
+    #[access(WorldOnly)]
+    fn player_set_simulation_distance(&mut self, player: PlayerRef, chunks: i32) -> bool;
+    /// Side: server.
     /// `FoodData.eat(nutrition, saturationModifier)`: adds `nutrition` to
     /// the food level (0 to 20) and `nutrition * modifier * 2` to the
     /// saturation, which stays at most the food level.
@@ -1552,6 +1628,24 @@ pub trait PlayersBackendMut {
     /// running in that player's own turn): call it from the next `server_tick` instead.
     #[access(WorldOnly)]
     fn player_crafting_changed(&mut self, player: PlayerRef) -> bool;
+    /// Side: server.
+    /// The swap-hands key for a mod's call: the main-hand and off-hand stacks trade places, as
+    /// the F key does for a player who is not a spectator. The inventory sync tells the
+    /// client. Returns `true` when the hands were swapped. `false` for a spectator, a client,
+    /// and a stale or dead handle, with nothing changed. The call is not a key press: the
+    /// `player_swap_hands` hook is not heard for it, and it does not stop an item in use.
+    #[access(WorldOnly)]
+    fn player_swap_hands(&mut self, player: PlayerRef) -> bool;
+    /// Side: server.
+    /// `Player#dropItem(boolean)` (`Player.drop(true)`, the drop key): throws the player's
+    /// selected stack from their eyes along their view, the whole stack when `whole_stack` is
+    /// true and one item otherwise. It takes the same path as the drop key: a held item's
+    /// `on_dropped_by_player` part and listeners may keep the stack, and the removal is not
+    /// predicted by any client, so the next inventory sync shows it. Returns `true` when a
+    /// stack was thrown. `false` for an empty hand, a spectator, a stack kept by a part or a
+    /// listener, and a refused handle: a stale or dead player, or a client.
+    #[access(WorldOnly)]
+    fn player_drop_selected(&mut self, player: PlayerRef, whole_stack: bool) -> bool;
     /// Side: server.
     /// `Player.drop(stack, false, thrown_by_player)`: `stack` is thrown from the player's eyes
     /// along their view as an item entity, with the main hand swinging and `item_toss` asked
@@ -1759,6 +1853,20 @@ pub trait PlayersBackendMut {
         state: BlockState,
     ) -> Result<(), PlayerWorldRefusal>;
     /// Side: server.
+    /// Sends that player the block the world has at `pos` in `level` now, as a
+    /// `ClientboundBlockUpdatePacket` (Paper's `Player.sendBlockChange` with the block's own
+    /// data): the undo of an earlier `show_block` at that position. The world is not changed.
+    /// Refuses, sending nothing, with `PlayerWorldRefusal`: `Client`, `Stale` (no player behind
+    /// the handle), `NoConnection` (a fake player), `StaleLevel` (a level of an earlier open of
+    /// the world), `OtherLevel` (not the level in place, where the player is), `OutOfWorld` (y
+    /// outside the world), `NotLoaded` (the chunk at `pos` is not loaded) and `PositionNotSendable`.
+    #[access(WorldOnly)]
+    fn player_revert_block_change(
+        &mut self,
+        player: PlayerRef,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Result<(), PlayerWorldRefusal>;
     /// Offers that player's client a resource pack while they play
     /// (`ClientboundResourcePackPushPacket`; Paper's `Player.sendResourcePacks`). The client
     /// downloads `pack.url`, checks it against `pack.sha1` when that is not empty, and asks the
@@ -1855,6 +1963,21 @@ pub trait PlayersBackendMut {
         slot: u32,
         stack: ItemStack,
     ) -> Result<(), PlayerDataRefusal>;
+    /// Side: server.
+    /// Takes everything the player carries (`player_inventory_slots`' slots 0 to 42: main
+    /// inventory, armour, off hand, body and saddle) out of them in one write and returns it
+    /// as `player_inventory_slots` lists it, the slots now empty: a grave collecting a keep-
+    /// inventory player's items. It is the one write a dead player allows, as their inventory
+    /// is still theirs until they respawn; `player_set_inventory_slot` refuses `Dead`. The
+    /// client is sent the slots with the tick's inventory sync, and equipment effects follow
+    /// as for `player_set_inventory_slot`. Refuses, taking nothing: `Stale` (no online player
+    /// behind the handle) and `Client`. A player carrying nothing returns an empty list.
+    /// An open transaction journals this write; an abort restores the items.
+    #[access(WorldOnly)]
+    fn player_take_inventory(
+        &mut self,
+        player: PlayerRef,
+    ) -> Result<Vec<(u32, ItemStack)>, PlayerDataRefusal>;
     /// Side: server.
     /// `PlayerEnderChestContainer.setItem(slot, stack)`: `stack` (None empties it) in ender
     /// chest slot `slot` (0 to 26). A player looking into their ender chest is sent the slot
@@ -2012,6 +2135,12 @@ pub trait PlayersBackendMut {
     #[access(WorldOnly)]
     fn player_select_entities(&mut self, player: PlayerRef, token: &str) -> Option<Vec<EntityRef>>;
     /// Side: server.
+    /// Sets whether a server player or guest is sneaking (`Player#setSneaking`): the shift-key
+    /// state the crouching pose and hitbox follow, as a guest's own sneak key sets it. A fake
+    /// player takes it too, which is how a bot is shown crouched. False for a stale handle, a
+    /// client, or a player the server does not hold in place.
+    #[access(WorldOnly)]
+    fn player_set_sneaking(&mut self, player: PlayerRef, sneaking: bool) -> bool;
     /// Runs every mod's `anvil_update` listeners for `player` at `pos` with `update`'s inputs,
     /// vanilla result and starting edits, in that player's turn (`CommonHooks.onAnvilUpdate`).
     /// Returns `Some(updated)` with the listeners' edits, or `None` when a listener cancelled,

@@ -30,8 +30,8 @@ use horizon_core::geometry::{Aabb, Vec3};
 use horizon_items::items::ItemStack;
 use horizon_world::registry::BlockStateId;
 use mod_api::{
-    BlockFace, BlockShapeKind, BlockUpdateFlags, ClipBlock, ClipFluid, ClipHit, DimensionKey,
-    EntityRayHit, EntityRef, LevelRef, NeighbourUpdate,
+    BlockFace, BlockShapeKind, BlockUpdateFlags, ClipBlock, ClipFluid, ClipHit, CollisionContext,
+    DimensionKey, EntityRayHit, EntityRef, LevelRef, NeighbourUpdate,
 };
 
 /// The engine's direction of a mod API block face.
@@ -91,12 +91,12 @@ impl Game<'_> {
         if !remote.logged_in || self.native_lifecycle.epoch() != Some(entity.epoch()) {
             return None;
         }
-        remote.tracked_entity(i32::try_from(entity.id()).ok()?)
+        remote.tracked_entity(super::entity_id_to_wire(entity.id()))
     }
 
     /// The tracked display's position at the current interpolation tick.
     fn native_client_display_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
-        let id = i32::try_from(entity.id()).ok()?;
+        let id = super::entity_id_to_wire(entity.id());
         let display = self.text_displays.get(&id)?;
         self.native_client_tracked(entity)?;
         Some(display.position().to_array())
@@ -125,7 +125,7 @@ impl Game<'_> {
     pub(super) fn native_client_entity_target(&self, entity: EntityRef) -> Option<Target> {
         let remote = self.remote.as_ref().filter(|r| r.logged_in)?;
         (self.native_lifecycle.epoch() == Some(entity.epoch())).then_some(())?;
-        let id = i32::try_from(entity.id()).ok()?;
+        let id = super::entity_id_to_wire(entity.id());
         if id == remote.entity_id {
             return self.player.as_ref().map(|_| Target::Player);
         }
@@ -155,6 +155,9 @@ impl Game<'_> {
     /// this window's own player included. API 373.
     pub(super) fn entity(&self, id: u32) -> Option<EntityRef> {
         let entity = EntityRef::new(self.native_lifecycle.epoch()?, id);
+        if self.constructing_kind(entity).is_some() {
+            return Some(entity);
+        }
         (self.native_entity_read_target(entity).is_some()
             || self.native_client_tracked(entity).is_some())
         .then_some(entity)
@@ -349,10 +352,8 @@ impl Game<'_> {
                 }
                 guest.bounds()
             };
-            if bounds.intersects(body)
-                && let Ok(id) = u32::try_from(guest.entity_id)
-            {
-                ids.push(id);
+            if bounds.intersects(body) {
+                ids.push(super::wire_entity_id_to_u32(guest.entity_id));
             }
         }
         self.append_dragon_query_ids(bounds, true, &mut ids);
@@ -376,24 +377,34 @@ impl Game<'_> {
             };
         }
         let all = entity_lists_of!(self);
-        // The primed TNT, which can number in the tens of thousands, come from the TNT list's cell grid: only
-        // those whose position is within a block of the box are looked at, each checked as the walk checks it, and
-        // they stand in the list order between the lists before and after theirs.
-        let candidates = {
-            let (lo, hi) = (bounds.min_position(), bounds.max_position());
-            self.tnts.grid_indices(
-                [lo.x, lo.y, lo.z],
-                [hi.x, hi.y, hi.z],
-                horizon_gameplay::tnt::PrimedTnt::SIZE + 0.02,
-            )
+        // The primed TNT and the dropped items, which can number in the tens of thousands, come from their lists'
+        // cell grids: only those whose position is within reach of the box are looked at, each checked as the
+        // walk checks it, and they stand in the list order between the lists before and after theirs
+        let grid = |lo: Vec3, hi: Vec3| {
+            let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+            Some((
+                self.dropped.grid_indices(
+                    lo,
+                    hi,
+                    horizon_client::entities::ItemEntity::WIDTH + 0.02,
+                )?,
+                self.tnts
+                    .grid_indices(lo, hi, horizon_gameplay::tnt::PrimedTnt::SIZE + 0.02)?,
+            ))
         };
+        let candidates = grid(bounds.min_position(), bounds.max_position());
         let mut ids = Vec::new();
-        let Some(candidates) = candidates else {
+        let Some((items, tnts)) = candidates else {
             scan!(all, ids);
             return ids;
         };
-        let (mut head, mut tail) = (all, all);
-        // Before the TNT list: mobs, items, boats, carts, armor stands.
+        // Mobs before the items; boats, carts and armor stands between the items and the TNT; falling blocks,
+        // orbs, projectiles, rockets, tridents and general rows after the TNT.
+        let (mut head, mut middle, mut tail) = (all, all, all);
+        head.dropped = &[];
+        head.boats = &[];
+        head.carts = &[];
+        head.armor_stands = &[];
         head.tnts = &[];
         head.falling = &[];
         head.orbs = &[];
@@ -401,7 +412,15 @@ impl Game<'_> {
         head.rockets = &[];
         head.tridents = &[];
         head.general = &[];
-        // After it: falling blocks, orbs, projectiles, rockets, tridents, general rows.
+        middle.mobs = &[];
+        middle.dropped = &[];
+        middle.tnts = &[];
+        middle.falling = &[];
+        middle.orbs = &[];
+        middle.projectiles = &[];
+        middle.rockets = &[];
+        middle.tridents = &[];
+        middle.general = &[];
         tail.mobs = &[];
         tail.dropped = &[];
         tail.boats = &[];
@@ -409,7 +428,14 @@ impl Game<'_> {
         tail.armor_stands = &[];
         tail.tnts = &[];
         scan!(head, ids);
-        for i in candidates {
+        for i in items {
+            let entity = &self.dropped[i];
+            if entity.id() != 0 && !entity.is_removed() && bounds.intersects(entity.bounds()) {
+                ids.push(entity.id());
+            }
+        }
+        scan!(middle, ids);
+        for i in tnts {
             let entity = &self.tnts[i];
             if entity.id() != 0 && !entity.is_removed() && bounds.intersects(entity.bounds()) {
                 ids.push(entity.id());
@@ -432,10 +458,10 @@ impl Game<'_> {
         let mut ids = self.listed_entities_in(bounds);
         let first_display = ids.len();
         ids.extend(self.text_displays.keys().filter_map(|&id| {
-            if id <= 0 {
+            if id == 0 {
                 return None;
             }
-            let id = id as u32;
+            let id = super::wire_entity_id_to_u32(id);
             let handle = EntityRef::new(level.epoch(), id);
             bounds
                 .intersects(self.native_client_display_bounds(handle)?)
@@ -446,9 +472,8 @@ impl Game<'_> {
         if self.mode_id() != 3
             && let Some(player) = &self.player
             && bounds.intersects(player.bounds())
-            && let Ok(id) = u32::try_from(remote.entity_id)
         {
-            ids.push(id);
+            ids.push(super::wire_entity_id_to_u32(remote.entity_id));
         }
         self.append_dragon_query_ids(bounds, true, &mut ids);
         Some(
@@ -1022,6 +1047,24 @@ impl Game<'_> {
         };
         Some(self.state_shape_boxes(world, anims, state, pos, kind))
     }
+    /// Clip a ray against collider or outline shapes, without fluids, in the world
+    /// `native_level_view_world` reads, with an empty collision context. The legacy
+    /// form of `level_clip_typed`: a miss answers the miss hit, and an unloaded
+    /// column, a stale level or a non-finite ray answers None.
+    pub(super) fn level_clip(
+        &self,
+        level: LevelRef,
+        from: [f64; 3],
+        to: [f64; 3],
+        blocks: ClipBlock,
+        fluids: ClipFluid,
+    ) -> Option<ClipHit> {
+        Self::clip_outcome_to_legacy_hit(
+            self.level_clip_typed(level, from, to, blocks, fluids, CollisionContext::Empty),
+            from,
+            to,
+        )
+    }
 
     /// Gameplay's face support in the current or a parked server level, including
     /// live block entities for dynamic shapes. None for stale or closed levels,
@@ -1065,75 +1108,6 @@ impl Game<'_> {
         })
     }
 
-    /// Clip an empty-context ray against collider or outline shapes, without fluids, in the
-    /// world `native_level_view_world` reads. None on failed reads, dynamic shapes, invalid
-    /// rays or traversal limits.
-    pub(super) fn level_clip(
-        &self,
-        level: LevelRef,
-        from: [f64; 3],
-        to: [f64; 3],
-        blocks: ClipBlock,
-        fluids: ClipFluid,
-    ) -> Option<ClipHit> {
-        use horizon_client::collisions::SceneCollisions;
-        use horizon_core::geometry::Direction;
-        use horizon_world::{
-            collision_context::CollisionContext,
-            world_ray::{RayBlockMode, RayFluidMode, clip_world},
-        };
-        let world = self.native_level_view_world(level)?;
-        let mut rays = super::explosion::ColliderRays {
-            scene: SceneCollisions {
-                world,
-                binding: self.collision,
-                subject: None,
-            },
-            context: CollisionContext::empty(false),
-            clip_data: Some(super::explosion::ClipData {
-                facts: self.res.facts(),
-                behaviours: self.res.behaviours(),
-                tables: &self.pack.context.tables,
-                registry: self.pack.assets.registry,
-            }),
-        };
-        let mode = match blocks {
-            ClipBlock::Collider => RayBlockMode::Collider,
-            ClipBlock::Outline => RayBlockMode::Outline,
-            _ => unreachable!("ClipBlock: unhandled variant"),
-        };
-        let fluid = match fluids {
-            ClipFluid::None => RayFluidMode::None,
-            _ => unreachable!("ClipFluid: unhandled variant"),
-        };
-        let result = clip_world(
-            &mut rays,
-            Vec3::new(from[0], from[1], from[2]),
-            Vec3::new(to[0], to[1], to[2]),
-            mode,
-            fluid,
-            4096,
-        )
-        .ok()?;
-        let h = result.hit;
-        let face = match h.direction {
-            Direction::Down => BlockFace::Down,
-            Direction::Up => BlockFace::Up,
-            Direction::North => BlockFace::North,
-            Direction::South => BlockFace::South,
-            Direction::West => BlockFace::West,
-            Direction::East => BlockFace::East,
-        };
-        Some(ClipHit {
-            miss: result.miss,
-            block: [h.block.x, h.block.y, h.block.z],
-            face,
-            location: [h.location.x, h.location.y, h.location.z],
-            inside: h.inside,
-            world_border: false,
-        })
-    }
-
     /// The entity's position (`Entity.position`): its feet, the middle of
     /// its box for a painting or an item frame.
     pub(super) fn entity_position(&self, entity: EntityRef) -> Option<[f64; 3]> {
@@ -1173,6 +1147,11 @@ impl Game<'_> {
     /// The entity's type (`Entity.getType`): `minecraft:zombie`. API
     /// 373.
     pub(super) fn entity_kind(&self, entity: EntityRef) -> Option<mod_api::EntityTypeKey> {
+        // During its AddEntity dispatch the packet type wins, even over a
+        // stale occupant an id reuse is replacing.
+        if let Some(kind) = self.constructing_kind(entity) {
+            return mod_api::__private::resolved_entity_type_key(kind);
+        }
         match self.native_entity_read_target(entity) {
             Some(target) => self.native_entity_kind_key(target),
             None => {
@@ -1186,7 +1165,7 @@ impl Game<'_> {
     /// handle. On a client, the one the server added it with. API 410.
     pub(super) fn entity_known_uuid(&self, entity: EntityRef) -> Option<u128> {
         if let Some(r) = &self.remote {
-            let id = i32::try_from(entity.id()).ok()?;
+            let id = super::entity_id_to_wire(entity.id());
             if self.native_entity_read_target(entity).is_none()
                 && self.native_client_tracked(entity).is_none()
             {
@@ -1954,6 +1933,109 @@ pub(super) mod tests {
                 assert_eq!(dropped, harvest, "{block}: drops {drop}");
             }
             std::fs::remove_dir_all(scratch).unwrap();
+        });
+    }
+
+    /// A block part's `destroy_progress` answer replaces the dig's progress, read from the
+    /// state's properties (#21830); a negative answer never breaks the block; a part scaling the
+    /// vanilla answer it is told halves it; a state the part leaves unanswered and a block
+    /// without a part keep vanilla's rule; and an answer on an unbreakable block (hardness
+    /// -1) breaks it on the dig tick, where an unanswered one only counts ticks.
+    #[test]
+    #[ignore = "daily"]
+    fn a_block_part_answers_the_digs_progress_from_the_state() {
+        use horizon_client::{chunk::Chunk, motion::PlayerMotion};
+        use horizon_core::geometry::Vec3;
+        use std::sync::Arc;
+
+        mod_platform::__private::part_tests::destroy_progress_game_thread();
+        with_game(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 62.0, 4.5)).unwrap());
+            game.player.as_mut().unwrap().ground.on_ground = true;
+            game.creative = false;
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let registry = game.pack.assets.registry;
+            let pos = [5, 63, 4];
+            let lit = |lit: &str| {
+                registry
+                    .resolve(&horizon_world::chunk::BlockState {
+                        name: "minecraft:furnace".into(),
+                        properties: [("facing", "north"), ("lit", lit)]
+                            .into_iter()
+                            .map(|(key, value)| (key.into(), value.into()))
+                            .collect(),
+                    })
+                    .unwrap()
+            };
+            // (state, progress): vanilla's is 1 / hardness / 100 by hand for a block that
+            // needs a pickaxe (furnace 3.5, cobblestone 2.0).
+            for (state, progress, what) in [
+                (lit("true"), 1.0_f32, "lit furnace: the part's answer"),
+                (lit("false"), 1.0 / 3.5 / 100.0, "unlit furnace: unanswered, vanilla's"),
+                (registry.default_state("minecraft:stone").unwrap(), 0.0, "stone: negative is 0"),
+                // Dirt by hand: 1 / 0.5 / 30 vanilla, halved by the part.
+                (
+                    registry.default_state("minecraft:dirt").unwrap(),
+                    1.0 / 0.5 / 30.0 * 0.5,
+                    "dirt: half the vanilla answer the part is told",
+                ),
+                (
+                    registry.default_state("minecraft:cobblestone").unwrap(),
+                    1.0 / 2.0 / 100.0,
+                    "cobblestone: no part, vanilla's",
+                ),
+                (
+                    registry.default_state("minecraft:bedrock").unwrap(),
+                    1.0,
+                    "bedrock (hardness -1): the part's answer",
+                ),
+                (
+                    registry.default_state("minecraft:barrier").unwrap(),
+                    0.0,
+                    "barrier (hardness -1, no part): vanilla's 0",
+                ),
+            ] {
+                game.world.set(pos[0], pos[1], pos[2], state).unwrap();
+                assert_eq!(game.destroy_progress(pos), progress, "{what}");
+            }
+            // The dig tick itself: an answered unbreakable block breaks at once, an
+            // unanswered one keeps counting ticks and stays.
+            let hit = |pos: [i32; 3]| crate::game::Hit {
+                inside: false,
+                pos,
+                face: [0, 1, 0],
+                point: [f64::from(pos[0]) + 0.5, f64::from(pos[1]) + 1.0, f64::from(pos[2]) + 0.5],
+            };
+            game.left = true;
+            let bedrock = registry.default_state("minecraft:bedrock").unwrap();
+            game.world.set(pos[0], pos[1], pos[2], bedrock).unwrap();
+            game.forced_hit = Some(hit(pos));
+            game.tick_mining().unwrap();
+            game.forced_hit = None;
+            assert_ne!(
+                game.world.block(pos[0], pos[1], pos[2]),
+                bedrock,
+                "bedrock: the part's answer breaks it on the dig tick"
+            );
+            let barrier = registry.default_state("minecraft:barrier").unwrap();
+            game.world.set(pos[0], pos[1], pos[2], barrier).unwrap();
+            game.mining = None;
+            game.destroy_delay = 0;
+            game.forced_hit = Some(hit(pos));
+            game.tick_mining().unwrap();
+            game.forced_hit = None;
+            assert_eq!(
+                game.world.block(pos[0], pos[1], pos[2]),
+                barrier,
+                "barrier: unanswered, the dig tick does not break it"
+            );
+            assert_eq!(
+                game.mining.as_ref().map(|m| m.ticks),
+                Some(1),
+                "barrier: its destroy tick is still counted"
+            );
         });
     }
 
@@ -3218,6 +3300,7 @@ pub(super) mod tests {
                         food_exhaustion: 0.0,
                         food_tick_timer: 0,
                         ticks_frozen: 0,
+                        tick_count: 0,
                         invulnerable: false,
                         invulnerable_time: 0,
                         impulse: Default::default(),
@@ -4457,7 +4540,10 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn level_clip_reads_parked_world_and_refuses_unloaded() {
         use horizon_client::chunk::Chunk;
-        use mod_api::{BlockFace as Face, ClipBlock as Block, ClipFluid as Fluid};
+        use mod_api::{
+            BlockFace as Face, ClipBlock as Block, ClipError, ClipFluid as Fluid, ClipOutcome,
+            CollisionContext,
+        };
         use std::sync::Arc;
         with_game(|game| {
             game.world
@@ -4474,63 +4560,102 @@ pub(super) mod tests {
             let from = [0.5, 64.5, 0.5];
             let to = [2.5, 64.5, 0.5];
             for mode in [Block::Collider, Block::Outline] {
-                let hit = level.clip(game, from, to, mode, Fluid::None).unwrap();
+                let ClipOutcome::Hit(hit) = level
+                    .clip_typed(game, from, to, mode, Fluid::None, CollisionContext::Empty)
+                    .unwrap()
+                else {
+                    panic!("expected clip hit");
+                };
                 assert!(!hit.miss);
                 assert_eq!(hit.block, [1, 64, 0]);
                 assert_eq!(hit.face, Face::West);
                 assert_eq!(hit.location, [1.0, 64.5, 0.5]);
                 assert!(!hit.inside && !hit.world_border);
             }
-            assert!(
-                level
-                    .clip(
-                        game,
-                        [15.5, 64.5, 0.5],
-                        [17.5, 64.5, 0.5],
-                        Block::Collider,
-                        Fluid::None
-                    )
-                    .is_none()
+            assert_eq!(
+                level.clip_typed(
+                    game,
+                    [15.5, 64.5, 0.5],
+                    [17.5, 64.5, 0.5],
+                    Block::Collider,
+                    Fluid::None,
+                    CollisionContext::Empty,
+                ),
+                Ok(ClipOutcome::Unloaded { at: [16, 64, 0] })
             );
-            let miss = level
-                .clip(
+            assert_eq!(
+                level.clip_typed(
                     game,
                     [0.5, 67.5, 0.5],
                     [2.5, 67.5, 0.5],
                     Block::Collider,
                     Fluid::None,
-                )
-                .unwrap();
-            assert!(miss.miss);
-            let inside = level
-                .clip(
+                    CollisionContext::Empty,
+                ),
+                Ok(ClipOutcome::Miss)
+            );
+            // Cells outside build height inside a loaded column read as air.
+            assert_eq!(
+                level.clip_typed(
+                    game,
+                    [0.5, f64::from(game.world.top_y()) + 5.5, 0.5],
+                    [2.5, f64::from(game.world.top_y()) + 5.5, 0.5],
+                    Block::Collider,
+                    Fluid::None,
+                    CollisionContext::Empty,
+                ),
+                Ok(ClipOutcome::Miss)
+            );
+            let ClipOutcome::Hit(inside) = level
+                .clip_typed(
                     game,
                     [1.5, 64.5, 0.5],
                     [2.5, 64.5, 0.5],
                     Block::Collider,
                     Fluid::None,
+                    CollisionContext::Empty,
                 )
-                .unwrap();
+                .unwrap()
+            else {
+                panic!("expected inside clip hit");
+            };
             assert!(inside.inside && !inside.miss);
-            assert!(
-                level
-                    .clip(
-                        game,
-                        [f64::NAN, 64.0, 0.0],
-                        to,
-                        Block::Collider,
-                        Fluid::None
-                    )
-                    .is_none()
+            assert_eq!(
+                level.clip_typed(
+                    game,
+                    [f64::NAN, 64.0, 0.0],
+                    to,
+                    Block::Collider,
+                    Fluid::None,
+                    CollisionContext::Empty,
+                ),
+                Err(ClipError::NonFiniteRay)
+            );
+            assert_eq!(
+                level.clip_typed(
+                    game,
+                    from,
+                    [f64::INFINITY, 64.0, 0.0],
+                    Block::Collider,
+                    Fluid::None,
+                    CollisionContext::Empty,
+                ),
+                Err(ClipError::NonFiniteRay)
             );
             let stale = mod_api::LevelRef::new(
                 mod_api::WorldEpoch::new(level.epoch().get() + 1),
                 level.dimension(),
             );
-            assert!(
-                stale
-                    .clip(game, from, to, Block::Collider, Fluid::None)
-                    .is_none()
+            assert_eq!(
+                stale.clip_typed(
+                    game,
+                    from,
+                    to,
+                    Block::Collider,
+                    Fluid::None,
+                    CollisionContext::Empty,
+                ),
+                Err(ClipError::StaleLevel)
             );
             use horizon_world::world_ray::RayWorld;
             let mut ordinary = super::super::explosion::ColliderRays {
@@ -4565,9 +4690,19 @@ pub(super) mod tests {
             let b = facts.outline[0];
             let y = 64.0 + offset[1] + (b[1] + b[4]) / 2.0;
             let z = 4.0 + offset[2] + (b[2] + b[5]) / 2.0;
-            let plant_hit = level
-                .clip(game, [3.0, y, z], [5.0, y, z], Block::Outline, Fluid::None)
-                .unwrap();
+            let ClipOutcome::Hit(plant_hit) = level
+                .clip_typed(
+                    game,
+                    [3.0, y, z],
+                    [5.0, y, z],
+                    Block::Outline,
+                    Fluid::None,
+                    CollisionContext::Empty,
+                )
+                .unwrap()
+            else {
+                panic!("expected plant outline hit");
+            };
             assert_eq!(plant_hit.block, [4, 64, 4]);
             assert!((plant_hit.location[0] - (4.0 + offset[0] + b[0])).abs() < 1e-9);
             let cauldron = game
@@ -4577,29 +4712,41 @@ pub(super) mod tests {
                 .default_state("minecraft:cauldron")
                 .unwrap();
             game.world.set(0, 64, 2, cauldron).unwrap();
-            let bowl = level
-                .clip(
+            let ClipOutcome::Hit(bowl) = level
+                .clip_typed(
                     game,
                     [0.5, 65.27, 0.5],
                     [0.5, 64.85, 3.5],
                     Block::Outline,
                     Fluid::None,
+                    CollisionContext::Empty,
                 )
-                .unwrap();
+                .unwrap()
+            else {
+                panic!("expected cauldron outline hit");
+            };
             assert!(!bowl.miss);
             assert_eq!(bowl.block, [0, 64, 2]);
             assert_eq!(bowl.face, Face::Up);
+            super::super::native_clip::assert_entity_collision_context_clips(game, level);
             assert!(
                 game.enter_command_level(super::super::Dim::Nether)
                     .is_some()
             );
-            assert_eq!(
-                level
-                    .clip(game, from, to, Block::Collider, Fluid::None)
-                    .unwrap()
-                    .block,
-                [1, 64, 0]
-            );
+            let ClipOutcome::Hit(parked) = level
+                .clip_typed(
+                    game,
+                    from,
+                    to,
+                    Block::Collider,
+                    Fluid::None,
+                    CollisionContext::Empty,
+                )
+                .unwrap()
+            else {
+                panic!("expected parked world hit");
+            };
+            assert_eq!(parked.block, [1, 64, 0]);
         });
     }
 
@@ -5211,6 +5358,53 @@ pub(super) mod tests {
             assert_eq!(ids(game, stale, [-1.0; 3], [3.0; 3]), None);
             game.remote.as_mut().unwrap().logged_in = false;
             assert_eq!(ids(game, level, [-1.0; 3], [3.0; 3]), None);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn client_entity_lookups_resolve_high_bit_entity_and_player_ids() {
+        use super::super::execution_role::ExecutionRole;
+        use horizon_core::geometry::Vec3;
+        use horizon_protocol::connection::Pipe;
+
+        with_game(|game| {
+            let player_id: u32 = 0x8000_0007;
+            let mob_id: u32 = 0x8000_0015;
+            game.options.execution_role = ExecutionRole::Client;
+            game.options.dedicated = None;
+            let (client, _server) = Pipe::pair();
+            game.connect_local(client, "HighBitClientTest").unwrap();
+            let remote = game.remote.as_mut().unwrap();
+            remote.logged_in = true;
+            remote.entity_id = super::super::entity_id_to_wire(player_id);
+            remote.profile = 42;
+            game.player =
+                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.spawn_entity(
+                super::super::entity_id_to_wire(mob_id),
+                u128::from(mob_id),
+                "minecraft:pig",
+                [2.0, 0.0, 0.0],
+                [0.0; 3],
+            );
+
+            let player_entity = game.entity(player_id).expect("high-bit local player");
+            let mob_entity = game.entity(mob_id).expect("high-bit tracked mob");
+            assert_eq!(player_entity.id(), player_id);
+            assert_eq!(mob_entity.id(), mob_id);
+            assert_eq!(game.player(42).map(|p| p.entity().id()), Some(player_id),);
+            assert_eq!(game.entity_known_uuid(player_entity), Some(42));
+            assert!(game.entity_name(player_entity).is_some());
+
+            let level = game.level("minecraft:overworld").unwrap();
+            let found: Vec<u32> = level
+                .entities_in(game, [-1.0, -1.0, -1.0], [3.0, 2.0, 1.0])
+                .expect("client entities_in")
+                .into_iter()
+                .map(|e| e.id())
+                .collect();
+            assert_eq!(found, vec![mob_id, player_id]);
         });
     }
 
