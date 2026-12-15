@@ -21,7 +21,9 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use horizon_client_render::mesher::packed;
-use horizon_client_render::mesher::{OPAQUE_LAYER, QuadLook, SectionMesh, TerrainSource, TerrainVertex};
+use horizon_client_render::mesher::{
+    OPAQUE_LAYER, QuadLook, SectionMesh, TerrainSource, TerrainVertex,
+};
 
 /// Hash of every run's output on the unmodified base tree, seeded after the
 /// first base measurement. 0 disables the check (first measurement only).
@@ -95,18 +97,46 @@ impl Rng {
 /// `dir` of block (`bx`, `by`, `bz`), corners in mesh order.
 fn face_quad(bx: f32, by: f32, bz: f32, dir: usize, layer: u16, seed: u32) -> [TerrainVertex; 4] {
     let corners: [[f32; 3]; 4] = match dir % 6 {
-        0 => [[bx, by, bz], [bx, by, bz + 1.0], [bx + 1.0, by, bz + 1.0], [bx + 1.0, by, bz]],
-        1 => [[bx, by + 1.0, bz], [bx + 1.0, by + 1.0, bz], [bx + 1.0, by + 1.0, bz + 1.0], [bx, by + 1.0, bz + 1.0]],
-        2 => [[bx, by, bz], [bx + 1.0, by, bz], [bx + 1.0, by + 1.0, bz], [bx, by + 1.0, bz]],
-        3 => [[bx, by, bz + 1.0], [bx, by, bz], [bx, by + 1.0, bz], [bx, by + 1.0, bz + 1.0]],
-        4 => [[bx + 1.0, by, bz], [bx + 1.0, by, bz + 1.0], [bx + 1.0, by + 1.0, bz + 1.0], [bx + 1.0, by + 1.0, bz]],
-        _ => [[bx + 1.0, by, bz + 1.0], [bx, by, bz + 1.0], [bx, by + 1.0, bz + 1.0], [bx + 1.0, by + 1.0, bz + 1.0]],
+        0 => [
+            [bx, by, bz],
+            [bx, by, bz + 1.0],
+            [bx + 1.0, by, bz + 1.0],
+            [bx + 1.0, by, bz],
+        ],
+        1 => [
+            [bx, by + 1.0, bz],
+            [bx + 1.0, by + 1.0, bz],
+            [bx + 1.0, by + 1.0, bz + 1.0],
+            [bx, by + 1.0, bz + 1.0],
+        ],
+        2 => [
+            [bx, by, bz],
+            [bx + 1.0, by, bz],
+            [bx + 1.0, by + 1.0, bz],
+            [bx, by + 1.0, bz],
+        ],
+        3 => [
+            [bx, by, bz + 1.0],
+            [bx, by, bz],
+            [bx, by + 1.0, bz],
+            [bx, by + 1.0, bz + 1.0],
+        ],
+        4 => [
+            [bx + 1.0, by, bz],
+            [bx + 1.0, by, bz + 1.0],
+            [bx + 1.0, by + 1.0, bz + 1.0],
+            [bx + 1.0, by + 1.0, bz],
+        ],
+        _ => [
+            [bx + 1.0, by, bz + 1.0],
+            [bx, by, bz + 1.0],
+            [bx, by + 1.0, bz + 1.0],
+            [bx + 1.0, by + 1.0, bz + 1.0],
+        ],
     };
     let gray = 128 + (seed % 128);
     let color = (gray << 16) | (gray << 8) | gray | 0xFF00_0000;
-    corners.map(|pos| {
-        TerrainVertex::new(pos, [0.25, 0.75], layer, color, 0xF0F0)
-    })
+    corners.map(|pos| TerrainVertex::new(pos, [0.25, 0.75], layer, color, 0xF0F0))
 }
 
 fn template(quads: usize, seed: u64) -> SectionMesh {
@@ -122,9 +152,13 @@ fn template(quads: usize, seed: u64) -> SectionMesh {
         let bz = ((r >> 16) % 16) as f32;
         let dir = (r >> 24) as usize;
         let layer = if i % 5 == 0 { 3 } else { OPAQUE_LAYER | 3 };
-        mesh.solid.extend(face_quad(bx, by, bz, dir, layer, i as u32));
+        mesh.solid
+            .extend(face_quad(bx, by, bz, dir, layer, i as u32));
         mesh.solid_sources.push(TerrainSource::default());
-        mesh.solid_looks.push(QuadLook([(i as u32).wrapping_mul(2654435761), (i as u32) * 97]));
+        mesh.solid_looks.push(QuadLook([
+            (i as u32).wrapping_mul(2654435761),
+            (i as u32) * 97,
+        ]));
     }
     mesh
 }
@@ -200,8 +234,9 @@ fn run_phase(quads_per_mesh: usize, mesh_count: usize, seed: u64, hash: &mut u64
     let pre_build = LIVE.load(Ordering::Relaxed);
     // Build every output mesh before the counting window opens, so the
     // window measures only the production sort (and the scratch it grows).
-    let mut meshes: Vec<SectionMesh> =
-        (0..mesh_count).map(|_| template(quads_per_mesh, seed)).collect();
+    let mut meshes: Vec<SectionMesh> = (0..mesh_count)
+        .map(|_| template(quads_per_mesh, seed))
+        .collect();
 
     let base = LIVE.load(Ordering::Relaxed);
     PEAK.store(base, Ordering::Relaxed);
@@ -255,7 +290,12 @@ fn main() {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut results = Vec::new();
     for &(quads, count) in phases {
-        results.push(run_phase(quads, count, 0x9E37_79B9_7F4A_7C15 ^ quads as u64, &mut hash));
+        results.push(run_phase(
+            quads,
+            count,
+            0x9E37_79B9_7F4A_7C15 ^ quads as u64,
+            &mut hash,
+        ));
     }
 
     let total_peak: usize = results.iter().map(|p| p.peak_live_delta).sum();

@@ -901,10 +901,10 @@ fn sort_with(
 }
 
 fn sort_with_compact_limit(
-    solid: &mut Vec<TerrainVertex>,
-    tints: &mut Vec<u32>,
-    sources: &mut Vec<TerrainSource>,
-    looks: &mut Vec<QuadLook>,
+    solid: &mut [TerrainVertex],
+    tints: &mut [u32],
+    sources: &mut [TerrainSource],
+    looks: &mut [QuadLook],
     grouped: bool,
     scratch: &mut SortScratch,
     compact_limit: usize,
