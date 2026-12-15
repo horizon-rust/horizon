@@ -177,6 +177,16 @@ pub trait ClientRenderClientHost {
     fn block_sprites(&self, blocks: &[BlockState]) -> Vec<Option<BlockSprites>>;
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
+    /// For a client mod: the sprites each item's default GUI model draws (resource packs
+    /// included), resolved for a default stack with no components at seed 0.
+    /// `ItemSprites::layers` lists every distinct `(texture, tint_index)` pair drawn by the
+    /// resolved layers' baked quads in draw order; `ItemSprites::particle` is the first layer's
+    /// particle sprite. Layers drawn by a special model renderer have no quads and add nothing.
+    /// `None` for an unknown item.
+    #[access(PublishedResources)]
+    fn item_sprites(&self, items: &[ItemKey]) -> Vec<Option<ItemSprites>>;
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: each texture's sprite by name (`minecraft:block/stone`, `block/stone`), none for one no
     /// model uses. API 380.
     #[access(PublishedResources)]
@@ -198,8 +208,8 @@ pub trait ClientRenderClientHost {
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: where GUI sprite `sprite` lies in the GUI atlas and its size, none for one the atlas lacks
-    /// (a server's metrics-only atlas lacks them all). The atlas names vanilla's sprites by path alone
-    /// (`gui/sprites/container/slot`) and a mod's with its namespace (`mymod:gui/panel`).
+    /// (a server's metrics-only atlas lacks them all). Looked up by GUI sprite id (`container/slot`,
+    /// `minecraft:container/slot`, or a mod's `mymod:panel`), as well as dynamic textures and registered atlas sprites.
     #[access(PublishedResources)]
     fn gui_sprite(&self, sprite: &Identifier) -> Option<AtlasRegion>;
     /// Side: client.
@@ -211,6 +221,30 @@ pub trait ClientRenderClientHost {
     /// client shows, and for a stale handle.
     #[access(WorldOnly)]
     fn player_skin(&self, entity: EntityRef) -> Option<PlayerSkin>;
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
+    /// Still-fluid appearance (stitched blocks-atlas sprite key, `0xAARRGGBB` tint, and block
+    /// light level `0..=15`) resolved for `fluid`, matching [`BlockEntityDrawContext::fluid_box`].
+    ///
+    /// Returns `None` for empty (`amount == 0` or `minecraft:empty`) or unresolved fluids, before
+    /// the blocks atlas is loaded, or on restricted/partial client hosts without fluid-render
+    /// state. Flowing fluid IDs (`minecraft:flowing_water`, `minecraft:flowing_lava`, and a mod
+    /// fluid's flowing form) resolve to their source fluid's still appearance. Stack components
+    /// do not affect the answer.
+    ///
+    /// A mod fluid's appearance is its declared look alone (`data/<mod>/horizon/fluid/<name>.json`
+    /// sprite and tint, light 0): a registered fluid model does not override the sprite here as it
+    /// does in the world and item fluid rendering, and a look naming no sprite — or one the atlas
+    /// lacks — answers `missingno` at the look's tint. A fluid with no declared look answers
+    /// `None`. `fluid_box` itself still draws only `minecraft:water` and `minecraft:lava`.
+    ///
+    /// Pass `look.sprite` directly to [`texture_sprites`](Self::texture_sprites) (for
+    /// `WorldDrawn::block_sprites`), not `quad`/`cube` (which look up the GUI atlas). Callers
+    /// drawing per frame should cache the result and invalidate when
+    /// [`block_sprites_version`](Self::block_sprites_version) changes.
+    #[access(PublishedResources)]
+    #[default_on_unavailable]
+    fn fluid_look(&self, fluid: &FluidStack) -> Option<FluidLook>;
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: changes each time the resources load (a resource pack turned on or off can move every
