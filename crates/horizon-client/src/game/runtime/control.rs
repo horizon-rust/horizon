@@ -989,6 +989,19 @@ impl Game<'_> {
                 }
                 ok()
             }
+            // hs-engine legacy-ui: `legacy [on|off]` sets the Legacy UI style, and reports it.
+            "legacy" => {
+                match words.get(1).copied() {
+                    Some("on") => self.settings.extras.legacy_ui = true,
+                    Some("off") => self.settings.extras.legacy_ui = false,
+                    _ => {}
+                }
+                Ok(Some(json!({
+                    "legacy": self.settings.extras.legacy_ui,
+                    "boost": self.settings.legacy_boost,
+                    "screen": format!("{:?}", self.screen),
+                })))
+            }
             // The real event, so focus loss reaches all that a window's does (the radial menu
             // cancels, held keys go).
             "pad" if words.get(1) == Some(&"focus") => {

@@ -290,6 +290,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             None,
                             "How much speed, sprinting and status effects change the field of view.",
                         ),
+                        e(crate::extras::Item::LegacyUi, None),
                     ],
                 ),
             ],

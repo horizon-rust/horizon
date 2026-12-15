@@ -5278,6 +5278,7 @@ impl Game<'_> {
         batch
     }
     fn hud_into(&mut self, size: [u32; 2], batch: &mut HudBatch) {
+        self.sync_legacy_boost();
         // Off a world (title, options, Win, a prompt before joining) the HUD shows nothing to
         // keep clear of; `hud_layers_into` fills it in once the world's HUD draws.
         let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());

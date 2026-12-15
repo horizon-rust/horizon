@@ -36,10 +36,25 @@ pub struct GuiSize {
     pub size: [u32; 2],
 }
 
+/// Set in `max_scale` (hs-engine `legacy-ui`): one scale larger than `calculate_scale` gives, as far as the
+/// view keeps `LEGACY_MIN_HEIGHT` GUI pixels, so a container screen's slots, text and tooltips come out bigger.
+pub const LEGACY_BOOST: u32 = 1 << 16;
+/// The least GUI height a boosted scale leaves (a 166 px inventory plus its hint row).
+pub const LEGACY_MIN_HEIGHT: i32 = 176;
+
 impl GuiSize {
     pub fn new(framebuffer: [u32; 2], max_scale: u32, enforce_unicode: bool) -> Self {
+        let boost = max_scale & LEGACY_BOOST != 0;
+        let max_scale = max_scale & !LEGACY_BOOST;
         let framebuffer = framebuffer.map(|v| v as i32);
-        let scale = calculate_scale(framebuffer, max_scale as i32, enforce_unicode);
+        let mut scale = calculate_scale(framebuffer, max_scale as i32, enforce_unicode);
+        if boost && max_scale == 0 {
+            let step = if enforce_unicode { 2 } else { 1 };
+            let bigger = scale + step;
+            if framebuffer[1] / bigger >= LEGACY_MIN_HEIGHT && framebuffer[0] / bigger >= 240 {
+                scale = bigger;
+            }
+        }
         Self {
             scale: scale as u32,
             size: gui_scaled_size(framebuffer, scale).map(|v| v as u32),
