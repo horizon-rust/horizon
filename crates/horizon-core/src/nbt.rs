@@ -569,22 +569,31 @@ impl<'a> Reader<'a, '_> {
                 Tag::String(value)
             }
 
+            // `count` has already shown the whole array fits the input and the byte
+            // limit, so one bulk take replaces a bounds-checked take per element; the
+            // heap charge stays before any element is read, as before.
             11 => {
                 let len = self.count(4)?;
                 self.charge(4 * len as u64)?;
+                let bytes = self.take(len * 4)?;
                 let mut values = Vec::with_capacity(len);
-                for _ in 0..len {
-                    values.push(i32::from_be_bytes(self.number()?));
-                }
+                values.extend(
+                    bytes
+                        .chunks_exact(4)
+                        .map(|chunk| i32::from_be_bytes(chunk.try_into().unwrap())),
+                );
                 Tag::IntArray(values)
             }
             12 => {
                 let len = self.count(8)?;
                 self.charge(8 * len as u64)?;
+                let bytes = self.take(len * 8)?;
                 let mut values = Vec::with_capacity(len);
-                for _ in 0..len {
-                    values.push(i64::from_be_bytes(self.number()?));
-                }
+                values.extend(
+                    bytes
+                        .chunks_exact(8)
+                        .map(|chunk| i64::from_be_bytes(chunk.try_into().unwrap())),
+                );
                 Tag::LongArray(values)
             }
             _ => return Err(self.error("unknown tag type")),
