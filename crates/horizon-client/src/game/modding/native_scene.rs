@@ -565,10 +565,7 @@ impl Game<'_> {
                 }
             }
         }
-        let anim = |
-            pos: [i32; 3],
-            kind: horizon_client::block_entity_render::AnimKind,
-        | {
+        let anim = |pos: [i32; 3], kind: horizon_client::block_entity_render::AnimKind| {
             let sherds = if kind == horizon_client::block_entity_render::AnimKind::DecoratedPot {
                 pot_sherds
                     .get(&(pos[0], pos[1], pos[2]))
@@ -594,7 +591,7 @@ impl Game<'_> {
             }
         };
         let lid = |_| 0.0;
-        let sign = |pos| match scene_world.block_entities.get(&(pos[0], pos[1], pos[2])) {
+        let sign = |pos: [i32; 3]| match scene_world.block_entities.get(&(pos[0], pos[1], pos[2])) {
             Some(BlockEntity::Sign(sign)) => Some(sign),
             _ => None,
         };
