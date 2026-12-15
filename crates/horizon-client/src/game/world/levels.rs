@@ -2295,6 +2295,7 @@ impl Game<'_> {
         &mut self,
         wait: bool,
         publish_provenance: bool,
+        notify_regions: bool,
     ) -> Result<()> {
         if self.levels.parked.is_empty() {
             return Ok(());
@@ -2307,7 +2308,9 @@ impl Game<'_> {
             // (a ticket from another level's save hook, a viewed area), so the drop stays with
             // `close_idle_levels`, which checks. It re-saves and re-closes at its next pass.
             self.enter_level(dim)?;
-            if let Err(error) = self.save_level_pass(wait, wait, publish_provenance) {
+            if let Err(error) =
+                self.save_level_pass_inner(wait, wait, publish_provenance, notify_regions)
+            {
                 if error.is::<horizon_client::save::StorageFailed>() {
                     self.enter_level(back)?;
                 }

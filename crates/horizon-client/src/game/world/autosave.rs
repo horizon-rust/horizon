@@ -205,10 +205,24 @@ impl Game<'_> {
         // The chunk bytes are written first, as vanilla does. Keep their ledger seals pending
         // until save_game_metadata has durably written the matching player files, so a crash in
         // between cannot make an older player file look authoritative without an alert.
-        self.save_level_pass(wait, wait, false)?;
-        self.save_parked_levels(wait, false)?;
+        self.save_level_pass_inner(wait, wait, false, false)?;
+        self.save_parked_levels(wait, false, false)?;
+        // Only after all server-side level writes succeed, advance the save round once and post
+        // it to every active resident region so regions can save in parallel with metadata/players.
+        let region_round = if self.has_active_resident_regions() {
+            let round = self.ask_regions_to_save(wait);
+            self.dispatch_region_save_ask(false);
+            Some(round)
+        } else {
+            None
+        };
         self.save_game_metadata()?;
         let players_finished = self.finish_player_autosaves(wait)?;
+        if wait
+            && let Some(round) = region_round
+        {
+            self.wait_for_region_saves(round);
+        }
         if players_finished {
             let pending = std::mem::take(&mut self.pending_provenance_saves);
             self.publish_provenance_census(

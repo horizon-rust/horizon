@@ -714,17 +714,33 @@ impl Game<'_> {
         durable: bool,
         publish_provenance: bool,
     ) -> Result<()> {
+        self.save_level_pass_inner(drain, durable, publish_provenance, true)
+    }
+
+    pub(super) fn save_level_pass_inner(
+        &mut self,
+        drain: bool,
+        durable: bool,
+        publish_provenance: bool,
+        notify_regions: bool,
+    ) -> Result<()> {
         let region = self.regions.worker;
-        if region || self.regions_hold_levels() {
-            self.regions.entities_before_save = Some(self.live_entity_ids().len());
-            if !region {
-                self.ask_regions_to_save(durable);
-            }
-        } else {
-            self.regions.entities_before_save = self.entities_with_residents();
+        let region_gen = self.region_write_generation();
+        if !self.region_write_allowed(region_gen) {
+            return Err(super::region_saves::RegionAbandoned.into());
+        }
+        // Check save admission before advancing any save round or touching state.
+        self.admit_level_save()?;
+        let terminal = drain;
+        if terminal {
+            // Force-adopt every queued, held, and waiting parcel for this dimension before
+            // counting or saving entities so no crossed entity is left stranded outside disk.
+            self.adopt_parcels_for_terminal_write();
+        }
+        if !region && !self.regions_hold_levels() {
             self.land_residents();
         }
-        self.admit_level_save()?;
+        self.regions.entities_before_save = Some(self.expected_saveable_entity_count(terminal));
         if !region {
             self.save_border();
             self.save_chunk_tickets()?;
@@ -740,10 +756,16 @@ impl Game<'_> {
                 .prepare_save(&mut self.world, drain, deadline)
             {
                 horizon_client::streaming::SaveStep::Full(chunk) => {
+                    if !self.region_write_allowed(region_gen) {
+                        return Err(super::region_saves::RegionAbandoned.into());
+                    }
                     self.native_late_full_chunk_snapshot(&chunk);
                     self.streaming.save_finished(chunk);
                 }
                 horizon_client::streaming::SaveStep::Protos(protos) => {
+                    if !self.region_write_allowed(region_gen) {
+                        return Err(super::region_saves::RegionAbandoned.into());
+                    }
                     self.native_proto_snapshots(&protos);
                     self.streaming.finish_save(protos, drain);
                     break;
@@ -758,23 +780,37 @@ impl Game<'_> {
         if !region {
             self.save.save_attachments(&self.world.attachments)?;
         }
+        if !self.region_write_allowed(region_gen) {
+            return Err(super::region_saves::RegionAbandoned.into());
+        }
         for key in &keys {
             self.world.modified.remove(key);
         }
         let chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
         self.native_full_chunk_snapshots(&chunks);
         self.install_poi_claim_snapshot();
-        self.save
-            .save_later(&chunks, self.pack.assets.registry, world_biomes!(self))?;
+        if !self.region_write_allowed(region_gen) {
+            return Err(super::region_saves::RegionAbandoned.into());
+        }
+        let fence = self.regions.abandoned.as_deref();
+        self.save.save_later_fenced(
+            &chunks,
+            self.pack.assets.registry,
+            world_biomes!(self),
+            fence,
+        )?;
         // Prepare entities while the chunk writer runs, then use one barrier.
         if !drain {
             self.world.modified.autosaved(&keys, Instant::now());
         }
-        self.save_entities(false)?;
+        self.save_entities_with(false, terminal)?;
         if !region {
             self.save_raids();
         }
         if durable || census.is_some() {
+            if !self.region_write_allowed(region_gen) {
+                return Err(super::region_saves::RegionAbandoned.into());
+            }
             self.save.flush()?;
         }
         if let Some(census) = census {
@@ -786,6 +822,12 @@ impl Game<'_> {
         }
         if !region && mod_api::__private::listened(mod_api::HookId::LevelSave) {
             self.native_level_save(self.dim.id());
+        }
+        // Only after the server's own write succeeds, advance the save round and notify resident
+        // regions (waiting boundedly when `durable` is set).
+        if notify_regions && !region && self.has_active_resident_regions() {
+            self.ask_regions_to_save(durable);
+            self.dispatch_region_save_ask(durable);
         }
         Ok(())
     }
