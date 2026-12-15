@@ -1281,6 +1281,54 @@ pub trait EntitiesBackendMut {
         bounds: Option<[[f64; 3]; 2]>,
     ) -> bool;
     /// Side: server.
+    /// Moves a declared general entity by `delta` the way `Entity.move(MoverType.SELF, delta)`
+    /// moves a vehicle: against the blocks' collision shapes one axis at a time (Y first, then
+    /// the longer of X and Z), and, when it stood on the ground or was stopped while falling and a
+    /// horizontal axis was cut short, over a step of up to `step_height` blocks
+    /// (`Entity.collide`'s `maxUpStep`). The entity's box is its effective width and height around
+    /// its position; entities, the world border and a block's own contact effects are not part of
+    /// it. The `entity_move` hook hears the move first (`MoverType.SELF`) and may cancel or
+    /// replace `delta`. The entity's position is written and its velocity set to the applied
+    /// movement; clients see it on the next tracking update, as for `entity_teleport_to`. None for
+    /// another kind of entity, a stale handle, a `delta` or `step_height` that is not finite (or a
+    /// negative step), a rider (move its vehicle) and a level that is not the one in place.
+    #[access(WorldOnly)]
+    fn entity_move_with_collision(
+        &mut self,
+        entity: EntityRef,
+        delta: [f64; 3],
+        step_height: f64,
+    ) -> Option<EntityMoved>;
+    /// Side: server.
+    /// Hitches a declared general entity behind `puller` (a player, a mob, a general entity of
+    /// the same level). From then on, each tick, before the entity's own `general_entity_tick`,
+    /// the engine runs what Nifty Carts' `AbstractDrawnEntity.pulledTick` does: it turns the entity to
+    /// the line to the hitch (the puller's position moved `spec.hitch` along its yaw), lets it fall,
+    /// and moves it with `entity_move_with_collision` so the distance to the hitch settles at the
+    /// rest distance (`max(spec.spacing + half the puller's width, spec.minimum_rest)`), ignoring
+    /// differences inside `spec.slack`. The tow ends, and the entity stops following, when the
+    /// puller is gone, farther than `spec.release_before` beyond the rest distance before the move or
+    /// `spec.release_after` after it, or a wall stopped the move and blocks the line to the puller
+    /// (see [`TowEnd`]); `entity_tow_state` then says why. A mod's own `general_entity_tick` runs
+    /// after the move and reads the result. A tow is not saved: the mod hitches again when it
+    /// loads. Replaces an earlier tow of the entity. False for another kind of entity, a stale
+    /// handle or puller, the entity itself, a puller in another level, a rider, or a `spec` with a
+    /// number that is not finite or is negative.
+    #[access(WorldOnly)]
+    fn entity_tow(&mut self, entity: EntityRef, puller: EntityRef, spec: TowSpec) -> bool;
+    /// Side: server.
+    /// Lets a declared general entity go from its puller, however the tow stands (running or
+    /// ended): the entity keeps its position and stops following. False when it had no tow, for a stale
+    /// handle or another kind of entity.
+    #[access(WorldOnly)]
+    fn entity_untow(&mut self, entity: EntityRef) -> bool;
+    /// Side: server.
+    /// The entity's tow as the last tick left it: the puller, the distance to the hitch, the last
+    /// move and, once the engine let go, why. None when it is not towed (or never was), for a
+    /// stale handle or another kind of entity.
+    #[access(WorldOnly)]
+    fn entity_tow_state(&mut self, entity: EntityRef) -> Option<TowState>;
+    /// Side: server.
     /// Sets the mob's no-gravity flag (`Entity.setNoGravity`). Returns false for players and guests.
     #[access(WorldOnly)]
     fn entity_set_no_gravity(&mut self, entity: EntityRef, no_gravity: bool) -> bool;

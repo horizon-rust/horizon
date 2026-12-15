@@ -42,6 +42,7 @@ impl Game<'_> {
         // `begin_ordered_ticks`' cutoff: a row numbered at or above `born`
         // joined during this tick and first ticks the next.
         let born = self.ordered.born;
+        self.prune_tows();
         let catalog = general_type_catalog();
         // One bit per type slot, resolved once per pass. The rows keep plain
         // slots, so the walk itself never names a type until a part hears it.
@@ -117,6 +118,7 @@ impl Game<'_> {
                     if row.base.fire_ticks > 0 {
                         row.base.fire_ticks -= 1;
                     }
+                    self.tick_tow(id);
                     if subscribed.get(slot).copied().unwrap_or(false)
                         && let Some(epoch) = epoch
                     {

@@ -729,6 +729,9 @@ pub struct GeneralStore {
     /// Sized to the rows at the pass's start and cleared each pass, its
     /// capacity reused like the rider index's buffers.
     pub walked: Vec<bool>,
+    /// The rows a mod hitched behind another entity (`entity_tow`), by row id: the tick walk
+    /// follows each before the row's own tick. Not saved.
+    pub tows: FxHashMap<u32, tow::TowEntry>,
 }
 
 /// Root-to-rider adjacency of the general rows, as a first-child and
@@ -1339,6 +1342,8 @@ fn chunk_of(at: Vec3) -> ChunkKey {
 
 #[path = "general/tick.rs"]
 mod tick;
+#[path = "general/tow.rs"]
+pub(in crate::game) mod tow;
 
 #[cfg(test)]
 #[path = "general/category_tests.rs"]
@@ -1359,6 +1364,10 @@ mod spawn_tests;
 #[cfg(test)]
 #[path = "general/pick_tests.rs"]
 mod pick_tests;
+
+#[cfg(test)]
+#[path = "general/tow_tests.rs"]
+mod tow_tests;
 
 #[cfg(test)]
 mod tests {
