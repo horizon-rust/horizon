@@ -301,12 +301,22 @@ impl Game<'_> {
         direct: Option<Target>,
     ) -> horizon_client::health::Attack {
         let attacker = causing.and_then(|t| self.network_entity_id(t));
-        let mut attack = self.attack_of(attacker.unwrap_or(0));
+        let mut attack = self.command_attack(attacker.unwrap_or(0), direct);
         attack.living_cause = match causing {
             Some(Target::Player | Target::Guest(_)) if attacker.is_some() => Some(Who::Player),
             Some(Target::Mob(id)) => Some(Who::Mob(id)),
             _ => None,
         };
+        attack
+    }
+
+    /// `DamageCommand.damage`: an explicit direct entity keeps its actual class and weapon.
+    fn command_attack(
+        &self,
+        attacker: i32,
+        direct: Option<Target>,
+    ) -> horizon_client::health::Attack {
+        let mut attack = self.attack_of(attacker);
         attack.direct = Some(
             direct
                 .and_then(|target| self.network_entity_id(target))
