@@ -172,6 +172,39 @@ fn convention_members_follow_material_overrides_without_a_content_marker() {
 }
 
 #[test]
+fn only_valid_replacements_clear_convention_members() {
+    let root = std::env::temp_dir().join(format!("horizon-tag-replace-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join(crate::content_namespaces::MARKER),
+        br#"["fixture"]"#,
+    )
+    .unwrap();
+    for (kind, path, seed) in [
+        ("item", "ingots/gold", "minecraft:gold_ingot"),
+        ("block", "ores/iron", "minecraft:iron_ore"),
+        ("fluid", "water", "minecraft:water"),
+        ("enchantment", "increase_block_drops", "minecraft:fortune"),
+    ] {
+        let file = root.join(format!("data/c/tags/{kind}/{path}.json"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, br#"{"replace":true,"values":"invalid"}"#).unwrap();
+        let id = format!("c:{path}");
+        let files = [tag(
+            kind,
+            &id,
+            vec![json!({"replace":true,"values":[false]})],
+        )];
+        let loaded = load_tag_lists(&root, kind, &PackOverlay::new(&files)).unwrap();
+        assert!(loaded[&id].iter().any(|entry| entry == seed), "{kind}");
+        let files = [tag(kind, &id, vec![json!({"replace":true,"values":[]})])];
+        let cleared = load_tag_lists(&root, kind, &PackOverlay::new(&files)).unwrap();
+        assert!(cleared[&id].is_empty(), "{kind}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn vanilla_convention_item_tags_are_below_content_mod_tags() {
     let root = std::env::temp_dir().join(format!(
         "horizon-convention-item-tags-{}",

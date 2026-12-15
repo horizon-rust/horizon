@@ -39,15 +39,6 @@ pub(crate) mod work_budget {
     }
 }
 
-/// One source in a tag's stack. Built-ins can be consumed without creating
-/// a JSON tree and serializing it back through the file codec.
-pub enum TagResource {
-    /// A filtered child or unavailable registry member contributes nothing.
-    Convention(&'static [&'static str]),
-    /// A file from the resource root or a pack, with its own required flags.
-    File(Value),
-}
-
 /// A tag's entries over its layers, in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TagLayers(Vec<Entry>);
@@ -68,24 +59,6 @@ pub fn entry_id(entry: &Value) -> Option<&str> {
 }
 
 impl TagLayers {
-    /// Append one source before expanding nested references.
-    pub fn push_resource(&mut self, resource: &TagResource) {
-        match resource {
-            TagResource::File(file) => self.push(file),
-            TagResource::Convention(entries) => {
-                self.0.extend(entries.iter().map(|id| Entry {
-                    id: if id.contains(':') {
-                        (*id).to_owned()
-                    } else {
-                        format!("minecraft:{id}")
-                    },
-                    remove: false,
-                    required: false,
-                }));
-            }
-        }
-    }
-
     /// The layers of one file.
     pub fn from_file(file: &Value) -> Self {
         let mut layers = Self::default();

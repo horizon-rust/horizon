@@ -11,7 +11,7 @@ use horizon_world::registry::{BlockRegistry, BlockStateId};
 use horizon_world::{
     item_defaults::ItemDefaults,
     loot::{MAX_LOOT_LEVEL, PackOverlay},
-    tag_layers::TagLayers,
+    worldgen::tags::TagDefinitions,
 };
 use serde_json::Value;
 use std::{
@@ -781,44 +781,63 @@ pub(crate) fn load_tag_lists(
     kind: &str,
     overlay: &PackOverlay,
 ) -> Result<HashMap<String, Vec<String>>> {
-    let mut raw: HashMap<String, TagLayers> = HashMap::new();
     let namespaces = if kind == "enchantment" {
         // Enchantment registries also load loose definitions in unmarked roots.
         horizon_world::json_folder::namespaces(&root.join("data"))
     } else {
         crate::content_namespaces::tag_namespaces(root)
     };
-    visit_tag_files(root, &namespaces, kind, overlay, |id, file| {
-        raw.entry(id).or_default().push_resource(&file);
-    })?;
+    let definitions = load_tag_definitions(root, &namespaces, kind, overlay);
     let known = frozen_registry_ids(root, kind);
-    Ok(TagLayers::resolve_all(raw, |id| {
-        known.as_ref().is_none_or(|ids| ids.contains(id))
-    }))
+    Ok(definitions
+        .build_resources(|id| {
+            known
+                .as_ref()
+                .is_none_or(|ids| ids.contains(id))
+                .then(|| id.to_owned())
+        })
+        .into_iter()
+        .collect())
 }
 
 /// The same resource stack for gameplay and network binding. Resolve only
 /// after all layers have been visited: a higher file can change a nested tag.
-pub fn visit_tag_files(
+pub fn load_tag_definitions(
     root: &Path,
     namespaces: &[String],
     kind: &str,
     overlay: &PackOverlay,
-    mut push: impl FnMut(String, horizon_world::tag_layers::TagResource),
-) -> Result<()> {
-    use horizon_world::tag_layers::TagResource;
+) -> TagDefinitions {
+    let mut definitions = TagDefinitions::default();
     let folder = format!("tags/{kind}");
     for (id, entries) in horizon_core::convention_tags::defaults(kind) {
-        if !overlay.hides_id(&folder, id) {
-            push(id.to_owned(), TagResource::Convention(entries));
+        if !overlay.hides_id(&folder, id)
+            && let Err(e) = definitions.add_convention(id, entries)
+        {
+            log::warn!("Horizon: convention tag {id} skipped: {e}");
         }
     }
+    let mut apply = |id: &str, bytes: &[u8], source: &str| {
+        let result = std::str::from_utf8(bytes)
+            .map_err(|e| e.to_string())
+            .and_then(|json| {
+                definitions
+                    .apply_json(id, source, json)
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(e) = result {
+            log::warn!("Horizon: tag {id} from {source} skipped: {e}");
+        }
+    };
     for namespace in namespaces {
         let dir = root.join("data").join(namespace).join(&folder);
         let files = match horizon_world::json_folder::read(&dir) {
             Ok(files) => files,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                log::warn!("Horizon: tag directory {} skipped: {e}", dir.display());
+                continue;
+            }
         };
         for file in &files.files {
             if !overlay.hidden.is_empty()
@@ -840,17 +859,7 @@ pub fn visit_tag_files(
                     continue;
                 }
             };
-            let v: Value = match serde_json::from_slice(bytes) {
-                Ok(v) => v,
-                Err(e) => {
-                    log::warn!(
-                        "Horizon: tag {tag} from {} skipped: {e}",
-                        file.path.display()
-                    );
-                    continue;
-                }
-            };
-            push(tag, TagResource::File(v));
+            apply(&tag, bytes, namespace);
         }
     }
     // The packs' entries join the game's own, in pack order; a `replace`
@@ -861,17 +870,10 @@ pub fn visit_tag_files(
     // map is keyed by.
     for (id, files) in overlay.tag_kind(kind) {
         for bytes in files {
-            // A malformed pack file is skipped with a warning naming its
-            // tag, as in vanilla's `TagLoader.load`.
-            match serde_json::from_slice::<Value>(bytes) {
-                Ok(v) => push(id.clone(), TagResource::File(v)),
-                Err(e) => {
-                    log::warn!("Horizon: tag {id} from a data pack skipped: {e}");
-                }
-            }
+            apply(&id, bytes, "data pack");
         }
     }
-    Ok(())
+    definitions
 }
 /// The fluids the loaded mods declared with `declare_fluid`, plugged in by
 /// the game layer at startup (an engine crate cannot depend on the mod
