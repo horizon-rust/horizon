@@ -1346,7 +1346,9 @@ fn write_into(
     // doubling to it; on error below the length is truncated as before.
     let mut budget = limits.max_bytes;
     let mut estimate = size_take(&mut budget, 1);
-    if tag.id() != 0 && let Some(name) = name {
+    if tag.id() != 0
+        && let Some(name) = name
+    {
         estimate += size_take(&mut budget, string_size_estimate(name));
     }
     estimate += size_estimate(tag, 0, limits.max_depth, &mut budget);
