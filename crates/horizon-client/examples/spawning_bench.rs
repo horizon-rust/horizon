@@ -6,15 +6,24 @@
 //! changes the end-state hash and fails the run.
 //!
 //!     cargo run --release -p horizon-client-lib --example spawning_bench -- \
-//!         .local/horizon-client/26.3 [--json] [--small] [--ticks N] [--iters N] [--seed N]
+//!         .local/horizon-client/26.3 [--json] [--small] [--ticks N] [--iters N]
+//!         [--seed N] [--repeats N] [--expect-hash NAME=HASH]...
+//!         [--expect-creation-checksum HASH]
 //!
 //! `--small` is for callgrind: one tick over a 5x5 chunk grid and a short
 //! creation phase. The full run is 60 ticks over each scenario's grid.
 //! Every scenario repeats five times (two under `--small`); every repeat's
 //! end-state hash must match the first's, or the process exits non-zero.
-//! Reported phase times are the minimum across repeats: contention on a
-//! shared VM only ever adds time, so the minimum is the uncontended cost
-//! (compare base and branch binaries back to back, as with any bench here).
+//! That is a repeat-determinism check only: a change that alters outcomes
+//! deterministically still passes it. To gate on outcomes matching a
+//! recorded baseline (capture the hashes/checksum from a run's output),
+//! pass `--expect-hash NAME=HASH` per scenario and/or
+//! `--expect-creation-checksum HASH`; a mismatch then exits non-zero
+//! before anything is printed. Reported phase times are the minimum
+//! across repeats (validation is each repeat's own loop−creation,
+//! minimum taken afterwards): contention on a shared VM only ever adds
+//! time, so the minimum is the uncontended cost (compare base and branch
+//! binaries back to back, as with any bench here).
 //!
 //! Vanilla rules the fixture relies on (`NaturalSpawner`,
 //! `mobs::spawn_selection`; see tools/test_natural_spawn_parity.py):
@@ -489,29 +498,34 @@ fn create_and_finalize(
     *w.fin_group.borrow_mut() = out_group;
     let created = std::mem::take(&mut cx.created);
     let bounds = mob.bounds();
+    // Stop the creation clock before any bench bookkeeping (hashing, the
+    // per-kind tally, recording entities): the timed region is Mob::new +
+    // finalizeSpawn only, so the phases stay comparable across changes
+    // that touch the bookkeeping.
+    let elapsed_ns = t0.elapsed().as_nanos();
     let category = w.mob_type(entity).map_or(Category::Misc, |(_, _, _, c)| c);
-    let mut stats = w.stats.borrow_mut();
-    mix_mob(&mut stats.hash, &mob);
+    {
+        let mut stats = w.stats.borrow_mut();
+        mix_mob(&mut stats.hash, &mob);
+        for c in &created {
+            mix_mob(&mut stats.hash, c);
+        }
+        stats.created += 1;
+        stats.create_ns += elapsed_ns;
+    }
     *by_kind.entry(entity.to_owned()).or_insert(0) += 1;
     for c in &created {
-        mix_mob(&mut stats.hash, c);
-        let cb = c.bounds();
         let cc = w
             .mob_type(&c.kind.id)
             .map_or(Category::Misc, |(_, _, _, cat)| cat);
-        drop(stats);
         w.entities.borrow_mut().push(Ent {
             entity: c.kind.id.clone(),
             block: block_of(c.position),
             category: cc,
-            bounds: cb,
+            bounds: c.bounds(),
             persistent: c.persistent,
         });
-        stats = w.stats.borrow_mut();
     }
-    stats.created += 1;
-    stats.create_ns += t0.elapsed().as_nanos();
-    drop(stats);
     w.entities.borrow_mut().push(Ent {
         entity: entity.to_owned(),
         block: [
@@ -681,6 +695,9 @@ struct Outcome {
     cap_ns: u128,
     loop_ns: u128,
     create_ns: u128,
+    /// This repeat's own `loop_ns - create_ns`, taken before any
+    /// cross-repeat aggregation (see the reporting in `main`).
+    validation_ns: u128,
     chunk_ticks: u64,
     ticks: u32,
     chunks: usize,
@@ -758,7 +775,16 @@ fn run_scenario(
         position: def.player,
         spectator: false,
     }];
-    let spawnable = chunks.len() as i32;
+    // Full mode: this grid's chunk count. Small mode walks a 5x5 subset
+    // but passes 289 (one player's full natural-spawn square), so the
+    // global caps stay representative — at 25 chunks the monster cap
+    // would collapse to 70*25/289 = 6 and a preset crowd would saturate
+    // it before the first tick.
+    let spawnable = if radius == def.radius {
+        chunks.len() as i32
+    } else {
+        289
+    };
     let mut random = LegacyRandom::new(seed);
     let mut buffers = SpawnBuffers::default();
     let mut cap_ns: u128 = 0;
@@ -843,6 +869,7 @@ fn run_scenario(
         cap_ns,
         loop_ns,
         create_ns,
+        validation_ns: loop_ns.saturating_sub(create_ns),
         chunk_ticks: chunks.len() as u64 * u64::from(ticks),
         ticks,
         chunks: chunks.len(),
@@ -879,8 +906,13 @@ fn run_creation(shared: &Shared<'_>, world: &World<'_>, seed: i64, iters: u32) -
         3_600_000,
         horizon_client::mobs::spawning::MOON_BRIGHTNESS[0],
     );
-    let t0 = Instant::now();
+    // Timed per iteration, stopped before the checksum mixing: the
+    // reported time is Mob::new + finalizeSpawn only (plus one
+    // Instant::now pair per spawn, the same on both sides of any
+    // comparison), never the bookkeeping that keeps the work alive.
+    let mut total_ns: u128 = 0;
     for i in 0..iters {
+        let t0 = Instant::now();
         let kind = &kinds[(i as usize) % kinds.len()];
         let mut mob = Mob::new(
             i.wrapping_add(1),
@@ -898,12 +930,47 @@ fn run_creation(shared: &Shared<'_>, world: &World<'_>, seed: i64, iters: u32) -
             jockey_rider: None,
         };
         finalize::finalize(&mut cx, &mut mob, Reason::Natural, None);
+        total_ns += t0.elapsed().as_nanos();
         mix_mob(&mut checksum, &mob);
         for c in &cx.created {
             mix_mob(&mut checksum, c);
         }
     }
-    (t0.elapsed().as_nanos(), checksum)
+    (total_ns, checksum)
+}
+
+/// The next argument as an option's value. Missing, or another option
+/// (`--ticks --json`), is a usage error, never a silent default.
+fn next_value(args: &mut std::env::Args, flag: &str) -> String {
+    match args.next() {
+        Some(v) if !v.starts_with("--") => v,
+        other => {
+            eprintln!(
+                "spawning_bench: {flag} requires a value, got {}",
+                other.as_deref().unwrap_or("<missing>")
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
+fn parse_numeric<T>(args: &mut std::env::Args, flag: &str) -> T
+where
+    T: std::str::FromStr,
+{
+    let v = next_value(args, flag);
+    v.parse::<T>().unwrap_or_else(|_| {
+        eprintln!("spawning_bench: invalid value for {flag}: {v}");
+        std::process::exit(2);
+    })
+}
+
+fn parse_hash(s: &str, flag: &str) -> u64 {
+    let hex = s.strip_prefix("0x").unwrap_or(s);
+    u64::from_str_radix(hex, 16).unwrap_or_else(|_| {
+        eprintln!("spawning_bench: invalid hash for {flag}: {s}");
+        std::process::exit(2);
+    })
 }
 
 fn json_escape(s: &str) -> String {
@@ -918,15 +985,34 @@ fn main() -> horizon_client::Result<()> {
     let mut repeats: u32 = 5;
     let mut iters: u32 = 50_000;
     let mut seed: i64 = SEED;
-    let mut args = std::env::args().skip(1);
+    let mut expected_hashes: Vec<(String, u64)> = Vec::new();
+    let mut expected_creation: Option<u64> = None;
+    let mut args = std::env::args();
+    let _ = args.next();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--json" => json = true,
             "--small" => small = true,
-            "--ticks" => ticks = args.next().and_then(|v| v.parse().ok()).unwrap_or(ticks),
-            "--repeats" => repeats = args.next().and_then(|v| v.parse().ok()).unwrap_or(repeats),
-            "--iters" => iters = args.next().and_then(|v| v.parse().ok()).unwrap_or(iters),
-            "--seed" => seed = args.next().and_then(|v| v.parse().ok()).unwrap_or(seed),
+            "--ticks" => ticks = parse_numeric(&mut args, "--ticks"),
+            "--repeats" => repeats = parse_numeric(&mut args, "--repeats"),
+            "--iters" => iters = parse_numeric(&mut args, "--iters"),
+            "--seed" => seed = parse_numeric(&mut args, "--seed"),
+            "--expect-hash" => {
+                let v = next_value(&mut args, "--expect-hash");
+                let (name, hash) = v.split_once('=').unwrap_or_else(|| {
+                    eprintln!("spawning_bench: --expect-hash wants NAME=HASH, got {v}");
+                    std::process::exit(2);
+                });
+                if !SCENARIOS.iter().any(|d| d.name == name) {
+                    eprintln!("spawning_bench: --expect-hash for unknown scenario {name}");
+                    std::process::exit(2);
+                }
+                expected_hashes.push((name.to_owned(), parse_hash(hash, "--expect-hash")));
+            }
+            "--expect-creation-checksum" => {
+                let v = next_value(&mut args, "--expect-creation-checksum");
+                expected_creation = Some(parse_hash(&v, "--expect-creation-checksum"));
+            }
             other if !other.starts_with("--") && resources.is_none() => {
                 resources = Some(other.to_owned())
             }
@@ -941,9 +1027,12 @@ fn main() -> horizon_client::Result<()> {
         iters = 2_000;
         repeats = 2;
     }
-    let repeats = repeats.max(1);
+    if ticks == 0 || iters == 0 || repeats == 0 {
+        eprintln!("spawning_bench: --ticks, --iters and --repeats must be at least 1");
+        std::process::exit(2);
+    }
     let root = Path::new(resources.as_deref().ok_or(
-        "usage: spawning_bench RESOURCES [--json] [--small] [--ticks N] [--iters N] [--seed N]",
+        "usage: spawning_bench RESOURCES [--json] [--small] [--ticks N] [--iters N] [--seed N] [--repeats N] [--expect-hash NAME=HASH]... [--expect-creation-checksum HASH]",
     )?);
     let assets = Assets::load(root)?;
     let registry = assets.registry;
@@ -1016,10 +1105,15 @@ fn main() -> horizon_client::Result<()> {
         let caps: Vec<u128> = runs.iter().map(|o| o.cap_ns).collect();
         let loops: Vec<u128> = runs.iter().map(|o| o.loop_ns).collect();
         let creates: Vec<u128> = runs.iter().map(|o| o.create_ns).collect();
+        let validations: Vec<u128> = runs.iter().map(|o| o.validation_ns).collect();
         let mut reported = runs.pop().expect("at least one repeat");
         reported.cap_ns = best_ns(&caps);
         reported.loop_ns = best_ns(&loops);
         reported.create_ns = best_ns(&creates);
+        // Each reported phase is the minimum of that phase's per-repeat
+        // values, validation included: never a difference of two other
+        // repeats' minima, which need not come from any timed repeat.
+        reported.validation_ns = best_ns(&validations);
         results.push((def, reported));
     }
 
@@ -1062,6 +1156,31 @@ fn main() -> horizon_client::Result<()> {
     }
     let create_ns = best_ns(&create_runs.iter().map(|&(ns, _)| ns).collect::<Vec<_>>());
 
+    // Baseline gate, only when the caller supplied one: repeat
+    // determinism (checked above) cannot tell a behaviour change from a
+    // refactor, a supplied baseline can. Mismatch fails before output.
+    for (name, want) in &expected_hashes {
+        let got = results
+            .iter()
+            .find(|(d, _)| d.name == name.as_str())
+            .map(|(_, o)| o.hash)
+            .expect("scenario validated at parse time");
+        if got != *want {
+            eprintln!(
+                "spawning_bench: hash mismatch for {name}: expected {want:016x}, got {got:016x}"
+            );
+            std::process::exit(1);
+        }
+    }
+    if let Some(want) = expected_creation {
+        if want != create_sum {
+            eprintln!(
+                "spawning_bench: creation checksum mismatch: expected {want:016x}, got {create_sum:016x}"
+            );
+            std::process::exit(1);
+        }
+    }
+
     let f64_ = |v: u128| v as f64;
     if json {
         let mut out = String::from("{\"bench\":\"spawning\",\"seed\":");
@@ -1071,7 +1190,7 @@ fn main() -> horizon_client::Result<()> {
             if i > 0 {
                 out.push(',');
             }
-            let validation_ns = o.loop_ns.saturating_sub(o.create_ns);
+            let validation_ns = o.validation_ns;
             out.push_str(&format!(
                 "{{\"name\":\"{}\",\"dimension\":\"{}\",\"biome\":\"{}\",\"sky\":{},\"ticks\":{},\"chunks\":{},\"chunk_ticks\":{},\"tries\":{},\"tests\":{},\"starts\":{},\"local_ok\":{},\"local_no\":{},\"spawns\":{},\"cap_counting_ns\":{},\"spawn_loop_ns\":{},\"validation_ns\":{},\"creation_finalize_ns\":{},\"creation_ns_per_spawn\":{:.1},\"hash\":\"{:016x}\",\"by_kind\":{{",
                 json_escape(def.name),
@@ -1108,7 +1227,7 @@ fn main() -> horizon_client::Result<()> {
     }
 
     for (def, o) in &results {
-        let validation_ns = o.loop_ns.saturating_sub(o.create_ns);
+        let validation_ns = o.validation_ns;
         let per_chunk_tick = |ns: u128| f64_(ns) / o.chunk_ticks.max(1) as f64;
         println!(
             "{} hash={:016x} spawns={} tries={} tests={} starts={} local_ok={} local_no={} \
