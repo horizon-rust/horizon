@@ -309,8 +309,9 @@ struct Run {
     hash: u64,
     events: u64,
     counts: Counts,
-    /// Default-state grass blocks standing at the end (placed plus any
-    /// the spreading ticks grew into the bare dirt strip).
+    /// Grass blocks (any state of the block, snowy or not) standing at
+    /// the end: placed plus any the spreading ticks grew into the bare
+    /// dirt strip, which sit under snow and so are `snowy=true`.
     grass_end: u64,
 }
 
@@ -364,12 +365,16 @@ fn run_once(
     let mut hash = DefaultHasher::new();
     let mut ids = [0u32; 4096];
     let mut grass_end = 0u64;
+    let grass_block = behaviours.block(BlockStateId(st.grass));
     for &(x, z) in &keys {
         (x, z).hash(&mut hash);
         let chunk = &level.chunks[&(x, z)];
         for section in &chunk.sections {
             section.unpack(&mut ids);
-            grass_end += ids.iter().filter(|&&id| id == st.grass).count() as u64;
+            grass_end += ids
+                .iter()
+                .filter(|&&id| behaviours.block(BlockStateId(id)) == grass_block)
+                .count() as u64;
             ids.hash(&mut hash);
         }
     }
