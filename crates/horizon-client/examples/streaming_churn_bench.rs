@@ -194,11 +194,7 @@ fn end_hash(streaming: &Streaming, world: &World) -> u64 {
 }
 
 /// One full replay: settle, run the scripted rounds, hash the end state.
-fn replay(
-    context: &Arc<WorkerContext>,
-    params: &Params,
-    rounds: usize,
-) -> Result<Repeat, Error> {
+fn replay(context: &Arc<WorkerContext>, params: &Params, rounds: usize) -> Result<Repeat, Error> {
     let mut streaming = Streaming::new(Arc::new(InstantGen), context.clone(), 1);
     streaming.mesh = false;
     streaming.radius = params.radius;
@@ -295,7 +291,10 @@ fn median(values: &mut [f64]) -> f64 {
 
 /// The `palette_bench` reporting shape: samples, median, MAD, MAD/median.
 fn stats(samples: &[f64]) -> Value {
-    assert!(!samples.is_empty(), "benchmark must record at least one sample");
+    assert!(
+        !samples.is_empty(),
+        "benchmark must record at least one sample"
+    );
     let mut scratch = samples.to_vec();
     let middle = median(&mut scratch);
     for (deviation, &sample) in scratch.iter_mut().zip(samples) {
@@ -379,9 +378,9 @@ fn main() -> Result<(), Error> {
     }
     let root = match resources {
         Some(root) => root,
-        None => std::env::var_os("HORIZON_TEST_RESOURCES").map(PathBuf::from).unwrap_or_else(|| {
-            PathBuf::from(".local/horizon-client/26.3")
-        }),
+        None => std::env::var_os("HORIZON_TEST_RESOURCES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(".local/horizon-client/26.3")),
     };
     if !root.join("items.json").exists() {
         return Err(format!(
@@ -397,11 +396,9 @@ fn main() -> Result<(), Error> {
 
     // Setup outside every timed region: the asset tables a streamer needs.
     let assets = Arc::new(Assets::load(&root)?);
-    let render = Arc::new(
-        assets.reload(&horizon_assets::resource_source::ResourceRoot::directory(
-            root.to_path_buf(),
-        ))?,
-    );
+    let render = Arc::new(assets.reload(
+        &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
+    )?);
     let facts = BlockFacts::load(&root, assets.registry)?;
     let visibility = models::load_visibility(&root, assets.registry)?;
     let biomes = Arc::new(Biomes::load(
@@ -506,7 +503,10 @@ fn main() -> Result<(), Error> {
         println!(
             "hash {:016x} ({} uniques over {} repeats, warmup {:016x}), hashes_match={}, columns_final={}",
             repeats[0].hash,
-            hashes.iter().collect::<std::collections::HashSet<_>>().len(),
+            hashes
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
             params.repeats,
             warmup.hash,
             hashes_match,
