@@ -195,20 +195,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ms = elapsed.as_secs_f64() * 1000.0;
     if json {
         println!(
-            "{{\"mode\":\"{}\",\"root\":\"{}\",\"models\":{},\"resolved\":{},\"decode_errors\":{},\"resolve_errors\":{},\"bake_errors\":{},\"hash_errors\":{},\"quads_per_rep\":{},\"reps\":{},\"ms\":{:.3},\"checksum\":\"{:016x}\",\"hash\":\"{:016x}\"}}",
-            if small { "small" } else { "full" },
-            root.display(),
-            total_models,
-            resolved.len(),
-            decode_errors,
-            resolve_errors,
-            bake_errors,
-            hash_errors,
-            quads_per_rep,
-            reps,
-            ms,
-            checksum,
-            hash,
+            "{}",
+            serde_json::json!({
+                "mode": if small { "small" } else { "full" },
+                "root": root.display().to_string(),
+                "models": total_models,
+                "resolved": resolved.len(),
+                "decode_errors": decode_errors,
+                "resolve_errors": resolve_errors,
+                "bake_errors": bake_errors,
+                "hash_errors": hash_errors,
+                "quads_per_rep": quads_per_rep,
+                "reps": reps,
+                "ms": ms,
+                "checksum": format!("{checksum:016x}"),
+                "hash": format!("{hash:016x}"),
+            })
         );
     } else {
         println!(
