@@ -10,7 +10,7 @@ from pathlib import Path
 
 def units(html: str) -> list[dict]:
     """The report's unit list: Cargo embeds it as `const UNIT_DATA = [...];`."""
-    match = re.search(r"const UNIT_DATA = (\[.*?\]);\n", html, re.S)
+    match = re.search(r"const UNIT_DATA = (\[.*?\]);", html, re.S)
     if match is None:
         raise ValueError("no UNIT_DATA in the Cargo timings report")
     return json.loads(match.group(1))
