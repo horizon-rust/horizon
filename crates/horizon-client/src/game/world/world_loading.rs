@@ -14,6 +14,11 @@ pub(super) struct WorldRequest {
     /// The account the world opens under, for an integrated server
     /// (`IntegratedServer.getSingleplayerProfile`): its name and UUID.
     owner: Option<(String, u128)>,
+    /// A dedicated server's new world: its initial data packs' feature flags and selection
+    /// (`configurePackRepository` in init mode), taken before anything reads the world's packs;
+    /// the selection becomes level.dat's `DataPacks`, as `configureRepositoryWithSelection`
+    /// saves it.
+    initial_packs: Option<(Vec<String>, horizon_client::datapack::Selection)>,
 }
 
 pub(super) struct PreparedWorld {
@@ -66,7 +71,19 @@ impl WorldRequest {
             create: create.cloned(),
             rule_registry,
             owner: None,
+            initial_packs: None,
         })
+    }
+
+    /// A new world's feature flags and data pack selection from a dedicated server's initial
+    /// data packs. Ignored for a world that already has its level data.
+    pub fn with_initial_packs(
+        mut self,
+        features: Vec<String>,
+        data_packs: horizon_client::datapack::Selection,
+    ) -> Self {
+        self.initial_packs = Some((features, data_packs));
+        self
     }
 
     /// The account this world opens under (`IntegratedServer.getSingleplayerProfile`):
@@ -132,6 +149,7 @@ impl WorldRequest {
             create,
             rule_registry,
             owner,
+            initial_packs,
         } = self;
         let name = name.as_deref();
         horizon_client::biome::Biomes::forget_missing_warnings();
@@ -262,6 +280,18 @@ impl WorldRequest {
                 .copy_with_features(&level.enabled_features)
                 .by_name();
         }
+        // A dedicated server's new world: its initial packs' flags and selection, before the
+        // live features, the generator and the rules read them; the rules follow them as
+        // Create World's do, and the selection is level.dat's `DataPacks` from the first save.
+        if created && let Some((features, data_packs)) = initial_packs {
+            level.game_rules = horizon_client::gamerules::GameRules::with_registry(
+                level.rule_registry.clone(),
+                &features,
+            )
+            .by_name();
+            level.enabled_features = features.into();
+            level.data_packs = Some(data_packs);
+        }
         // Worlds made without the Create New World screen (--world, the
         // control socket) take its default: commands on for Creative only.
         if created {
@@ -305,6 +335,7 @@ impl WorldRequest {
             &save_root,
             &options.resources,
             res.biomes(),
+            &level.enabled_features,
             &pack.additional_data,
         );
         Dim::set_extra(shapes.extra.iter().map(|level| level.id));
@@ -822,14 +853,12 @@ pub(super) fn level_shapes(
     world_root: &std::path::Path,
     resources: &std::path::Path,
     biomes: &horizon_client::biome::Biomes,
+    enabled_features: &[String],
     additional: &[Arc<horizon_client::datapack::DataPack>],
 ) -> horizon_client::chunk::LevelShapes {
     let packs = super::pack_finders::data_repository(world_root, resources, additional);
-    let enabled_features = horizon_client::save::Level::read(world_root)
-        .map(|l| l.enabled_features)
-        .unwrap_or_default();
     let saved = horizon_client::save::data_pack_selection(world_root);
-    let enabled = horizon_client::datapack::enabled_ids(saved.as_ref(), &packs, &enabled_features);
+    let enabled = horizon_client::datapack::enabled_ids(saved.as_ref(), &packs, enabled_features);
     let enabled: Vec<_> = enabled
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))
@@ -1716,6 +1745,7 @@ mod tests {
         with_game(|game| {
             let request = WorldRequest {
                 owner: None,
+                initial_packs: None,
                 save_root: dir.clone(),
                 folder: "test".into(),
                 name: Some("test".into()),
@@ -2140,6 +2170,7 @@ mod tests {
                 };
                 let request = WorldRequest {
                     owner: None,
+                    initial_packs: None,
                     save_root: world.clone(),
                     folder: "world".into(),
                     name: Some("Generator type fixture".into()),
@@ -2227,6 +2258,7 @@ mod tests {
                     with_game_role(root.clone(), role, |game| {
                         let request = WorldRequest {
                             owner: None,
+                            initial_packs: None,
                             save_root: world.clone(),
                             folder: "world".into(),
                             name: Some("Region fixture".into()),
@@ -2347,6 +2379,7 @@ mod tests {
             seed: Some(7),
             creative: false,
             create: Some(create),
+            initial_packs: None,
             owner: None,
             rule_registry: Level::default().rule_registry,
         };
@@ -2375,6 +2408,98 @@ mod tests {
             .iter()
             .all(|id| id != "file/off")
         );
+    }
+
+    /// A dedicated server's new world (`configurePackRepository` init mode): the initial
+    /// selection and its flags are the world's from the first save — level.dat's `DataPacks`
+    /// names the selected experiment and keeps the initially disabled pack off, instead of
+    /// the default selection `Level::write` falls back to.
+    #[test]
+    #[ignore = "daily"]
+    fn a_new_worlds_initial_packs_are_its_level_dat_selection() {
+        let resources = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let settings = Settings::default();
+        let loaded = load_resources(
+            horizon_assets::resource_source::ResourceRoot::directory(resources.clone()),
+            Vec::new(),
+            None,
+            &resources,
+            &settings,
+            Instant::now(),
+            false,
+            execution_role::ExecutionRole::DedicatedServer,
+            &Progress::new(),
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+        options.resources = resources.clone();
+        options.execution_role = execution_role::ExecutionRole::DedicatedServer;
+        let scratch = tempfile::tempdir().unwrap();
+        let save_root = scratch.path().join("world");
+        // The packs an owner left in the new world's folder before its first start.
+        let format = horizon_core::version::DATA_PACK_FORMAT;
+        for name in ["on", "off"] {
+            let pack = save_root.join("datapacks").join(name);
+            std::fs::create_dir_all(&pack).unwrap();
+            let meta = serde_json::json!({"pack": {
+                "description": "fixture",
+                "min_format": [format.0, format.1], "max_format": [format.0, format.1]
+            }});
+            std::fs::write(pack.join("pack.mcmeta"), meta.to_string()).unwrap();
+        }
+        // `initial_selection` for `initial-enabled-packs=vanilla,trade_rebalance` with
+        // `file/off` initially disabled (pinned in datapack.rs).
+        let selection: horizon_client::datapack::Selection = (
+            ["vanilla", "trade_rebalance", "file/on"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            ["file/off"].iter().map(|s| s.to_string()).collect(),
+        );
+        let features = ["minecraft:trade_rebalance", "minecraft:vanilla"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        let request = WorldRequest {
+            save_root: save_root.clone(),
+            folder: "world".into(),
+            name: Some("Created".into()),
+            seed: Some(7),
+            creative: false,
+            create: None,
+            initial_packs: Some((features, selection.clone())),
+            owner: None,
+            rule_registry: Level::default().rule_registry,
+        };
+        let prepared = request
+            .prepare(
+                &loaded.resources,
+                &loaded.pack,
+                &options,
+                &settings,
+                &horizon_world::datafix::progress::UpgradeProgress::new(),
+            )
+            .unwrap();
+        assert_eq!(prepared.level.data_packs, Some(selection.clone()));
+        assert!(
+            prepared
+                .level
+                .enabled_features
+                .iter()
+                .any(|f| f == "minecraft:trade_rebalance"),
+            "{:?}",
+            prepared.level.enabled_features
+        );
+        let saved = horizon_client::save::data_pack_selection(&save_root).unwrap();
+        assert_eq!(saved, selection, "level.dat keeps the initial selection");
+        let enabled = horizon_client::datapack::enabled_ids(
+            Some(&saved),
+            &horizon_client::datapack::discover(&save_root),
+            &prepared.level.enabled_features,
+        );
+        assert!(enabled.iter().any(|id| id == "file/on"), "{enabled:?}");
+        assert!(enabled.iter().all(|id| id != "file/off"), "{enabled:?}");
     }
 }
 
@@ -2460,6 +2585,7 @@ mod unused_feature_startup_tests {
                 creative: false,
                 create: None,
                 owner: None,
+                initial_packs: None,
                 rule_registry: Level::default().rule_registry,
             };
             let result = request.prepare(
@@ -2575,6 +2701,7 @@ mod unused_feature_preservation_tests {
             creative: false,
             create: None,
             owner: None,
+            initial_packs: None,
             rule_registry: Level::default().rule_registry,
         };
         assert!(
