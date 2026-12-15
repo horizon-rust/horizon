@@ -2141,6 +2141,9 @@ pub struct ArmorStand {
     pub yaw: f32,
     /// `yBodyRotO`: the body's yaw at the start of the tick.
     pub previous_yaw: f32,
+    /// `Entity.xRotO`: the pitch at the start of the tick, snapped with
+    /// `previous_yaw` so a previous rotation never mixes two poses.
+    pub previous_pitch: f32,
     /// Every `EquipmentSlot`, by ordinal: mainhand, offhand, feet, legs, chest,
     /// head, body, saddle. Vanilla's `canUseSlot` refuses body and saddle only
     /// for interaction; `setItemSlot` and the save keep them.
@@ -2429,6 +2432,7 @@ impl ArmorStand {
     pub fn interpolate(&mut self, step: Option<(Vec3, f32)>) {
         self.previous = self.position;
         self.previous_yaw = self.yaw;
+        self.previous_pitch = self.pitch;
         if let Some((at, yaw)) = step {
             self.position = at;
             self.yaw += crate::camera::wrap_degrees(yaw - self.yaw);
@@ -2441,6 +2445,7 @@ impl ArmorStand {
         self.previous = at;
         self.yaw = yaw;
         self.previous_yaw = yaw;
+        self.previous_pitch = self.pitch;
     }
     pub fn new(id: u32, position: Vec3, yaw: f32) -> Self {
         Self {
@@ -2462,6 +2467,7 @@ impl ArmorStand {
             on_ground: false,
             yaw,
             previous_yaw: yaw,
+            previous_pitch: 0.0,
             equipment: Default::default(),
             small: false,
             show_arms: false,

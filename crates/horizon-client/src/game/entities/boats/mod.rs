@@ -382,6 +382,7 @@ impl Game<'_> {
         b.last_tick = Some(self.ticks);
         b.previous = b.position;
         b.previous_yaw = b.yaw;
+        b.previous_pitch = b.pitch;
         // Entity.baseTick ends with Leashable.tickLeash, on a server only
         // (a ridden boat's lead ticks in `tick_boats`).
         if !controlled && self.remote.is_none() {
@@ -1295,6 +1296,7 @@ impl Game<'_> {
             self.boats.update(i, |b| {
                 b.yaw = yaw;
                 b.previous_yaw = yaw;
+                b.previous_pitch = b.pitch;
             });
         }
     }
