@@ -869,6 +869,7 @@ impl Launcher {
                 }
                 result
             };
+            horizon_launcher::launcher_log::info("Play: starting the game");
             play_step::say(&tx, "starting the game", tr("Starting the game…").into());
             let _ = tx.send(Msg::Session(session));
         });

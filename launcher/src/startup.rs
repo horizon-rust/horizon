@@ -87,6 +87,11 @@ fn run_launcher() {
     // folders and records the error, which Settings shows with Retry and Use the default folder.
     // It keeps the migration lease for the life of the process.
     let _location_error = horizon_launcher::data_location::startup();
+    // Only the desktop startup here. CLI operations opt in after parsing, so inspecting
+    // the log never pushes the line being investigated out of its tail.
+    if std::env::args_os().nth(1).is_none() {
+        horizon_launcher::launcher_log::start();
+    }
     perf::process_started();
     backend::exe_path();
     if let Some(code) = horizon_launcher::update_handoff::run() {
@@ -110,6 +115,7 @@ fn run_launcher() {
             std::process::exit(code);
         }
     }
+    horizon_launcher::launcher_log::info("Opening the launcher window");
     // The GPU's texture limit, which caps the pictures made from disk (`picture_cache`).
     horizon_launcher::pictures::probe_gpu_limit();
     gpui_platform::application()
