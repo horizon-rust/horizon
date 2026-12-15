@@ -1,12 +1,17 @@
 //! Deterministic hot-path hook-dispatch benchmark. Run optimized, never as a timing
 //! assertion in CI:
-//! cargo build -p horizon-mod-api --profile fast --example mod_hooks_bench
+//! cargo build -p horizon-mod-vocab --profile fast --example mod_hooks_bench
+//! This package on purpose: horizon-mod-api's dev-dependency enables
+//! horizon-mod-vocab/testing, which resolver = "2" would unify into an example
+//! build there, measuring the test `listened()` lookup instead of production. This
+//! package's graph has no `testing` feature (verify with
+//! `cargo tree -p horizon-mod-vocab -i horizon-mod-vocab -e features`, or check the
+//! binary has no `TEST_MODS` symbol). The mod-facing facade (`mod_api`, a
+//! dev-dependency here) is what the listener implements against, as mods do.
 //! One process installs exactly one scenario (production installs are once-per-process,
 //! so 0/1/many listeners are separate invocations):
 //! target/fast/examples/mod_hooks_bench --listeners 0|1|16 [--iters N] [--samples N]
 //!     [--warmup N] [--json] [--callgrind]
-//! Build WITHOUT the `testing` feature for production numbers: with `testing`,
-//! `listened()` takes the test table lookup instead of the production fast path.
 //! Every phase is checked for exact determinism (per-iteration output sum, listener
 //! call count, and a rolling hash identical across samples); any mismatch exits 1.
 use mod_api::*;
@@ -90,6 +95,21 @@ struct Phase {
     hash: u64,
 }
 
+fn flag_value(args: &mut impl Iterator<Item = String>, flag: &str) -> String {
+    args.next().unwrap_or_else(|| {
+        eprintln!("missing value for {flag}");
+        std::process::exit(2);
+    })
+}
+
+fn flag_parsed<T: std::str::FromStr>(args: &mut impl Iterator<Item = String>, flag: &str) -> T {
+    let raw = flag_value(args, flag);
+    raw.parse().unwrap_or_else(|_| {
+        eprintln!("bad value for {flag}: {raw}");
+        std::process::exit(2);
+    })
+}
+
 fn parse_args() -> Config {
     let mut config = Config {
         listeners: 1,
@@ -102,15 +122,10 @@ fn parse_args() -> Config {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--listeners" => {
-                config.listeners = args
-                    .next()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(usize::MAX)
-            }
-            "--iters" => config.iterations = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
-            "--samples" => config.samples = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
-            "--warmup" => config.warmup = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            "--listeners" => config.listeners = flag_parsed(&mut args, "--listeners"),
+            "--iters" => config.iterations = flag_parsed(&mut args, "--iters"),
+            "--samples" => config.samples = flag_parsed(&mut args, "--samples"),
+            "--warmup" => config.warmup = flag_parsed(&mut args, "--warmup"),
             "--json" => config.json = true,
             "--callgrind" => callgrind = true,
             "--help" | "-h" => {
@@ -126,11 +141,7 @@ fn parse_args() -> Config {
             }
         }
     }
-    if config.listeners == usize::MAX
-        || config.iterations < 100
-        || config.samples == 0
-        || config.samples > 99
-    {
+    if config.iterations < 100 || config.samples == 0 || config.samples > 99 {
         eprintln!("bad --listeners/--iters/--samples value");
         std::process::exit(2);
     }
@@ -208,7 +219,7 @@ fn bench(
 
 fn main() {
     if cfg!(debug_assertions) {
-        eprintln!("run with --profile fast or --release, e.g. build without the `testing` feature");
+        eprintln!("run with --profile fast or --release (see the header for the build command)");
         std::process::exit(2);
     }
     let config = parse_args();
