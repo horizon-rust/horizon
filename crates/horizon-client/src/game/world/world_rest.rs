@@ -76,7 +76,7 @@ pub(super) fn load_world_rest(
             items,
             recipes,
             stations,
-            horizon_gameplay::class_tags::used_by_recipes(&sources),
+            class_tags::used_by_recipes(&sources),
         ))
     };
     let load_behaviours = || {

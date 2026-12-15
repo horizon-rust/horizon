@@ -1632,7 +1632,7 @@ struct Game<'a> {
     /// Blocks the server shows for a moment (`ClientboundAddTransientBlockPacket`).
     transient_blocks: transient_blocks::TransientBlocks,
     paintings: horizon_client::join_seq::JoinList<horizon_client::entities::Painting>,
-    painting_variants: horizon_gameplay::paintings::PaintingVariants,
+    painting_variants: paintings::PaintingVariants,
     item_frames: horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>,
     frame_model: frames::FrameModel,
     glow_frame_model: frames::FrameModel,
@@ -4394,7 +4394,7 @@ impl Game<'_> {
         }
         // `ShulkerBoxBlock.useWithoutItem` asks for the lid's room before
         // `openMenu`, so a box that cannot open never reaches the lock.
-        if horizon_client::containers::is_shulker_block(&name) && !self.shulker_can_open(pos) {
+        if storage::is_shulker_box(&name) && !self.shulker_can_open(pos) {
             return;
         }
         // `BaseContainerBlockEntity.createMenu`: a lock the opener cannot
@@ -4405,8 +4405,8 @@ impl Game<'_> {
             None => {}
             Some(storage::ContainerRefusal::CarrierFence) => return,
             Some(storage::ContainerRefusal::Locked) => {
-                if let Some(stat) = horizon_gameplay::storage::open_stat(&name)
-                    .or_else(|| stations::station_open_stat(&name))
+                if let Some(stat) =
+                    storage::open_stat(&name).or_else(|| stations::station_open_stat(&name))
                 {
                     self.award_custom_stat(stat, 1);
                 }
@@ -4489,7 +4489,7 @@ impl Game<'_> {
                     None,
                 );
             }
-            if let Some(stat) = horizon_gameplay::storage::open_stat(&name) {
+            if let Some(stat) = storage::open_stat(&name) {
                 self.award_custom_stat(stat, 1);
             }
             // Opening a piglin-guarded container angers the piglins who see it.
@@ -4598,10 +4598,9 @@ impl Game<'_> {
         // breaking player (`RandomizableContainer.unpackLootTable`): luck,
         // this-entity and the generate-loot trigger. Other containers
         // unpack playerless on break, and a creative break never drops.
-        let loot_player = (!self.creative
-            && horizon_client::containers::is_shulker_block(&facts.name))
-        .then(|| self.breaking_player())
-        .flatten();
+        let loot_player = (!self.creative && storage::is_shulker_box(&facts.name))
+            .then(|| self.breaking_player())
+            .flatten();
         self.unpack_loot(container_loot::LootTarget::Block(key), loot_player);
         let loot_entity = if self.creative {
             None
@@ -7767,8 +7766,7 @@ impl Game<'_> {
             let registry = self.pack.assets.registry;
             let old = registry.state(clicked);
             if let Some(state) = self.honeycomb_waxed(clicked) {
-                let other = old
-                    .and_then(|old| horizon_gameplay::storage::chest_connected_pos(old, hit.pos));
+                let other = old.and_then(|old| storage::chest_connected_pos(old, hit.pos));
                 // HoneycombItem.useOn: ITEM_USED_ON_BLOCK before the swap.
                 self.trigger_block("minecraft:item_used_on_block", hit.pos, stack);
                 self.level_set(hit.pos, state)?;
@@ -12854,7 +12852,7 @@ fn reset_world_progress(adv: &mut advancements::AdvState, stats: &mut stats::Sta
     *stats = Default::default();
 }
 
-use horizon_client::motion::closest_space::closest_space_nudge;
+pub(crate) use closest_space::closest_space_nudge;
 #[cfg(test)]
 use inventory_input::drop_whole_stack;
 use subtitles::{Subtitles, in_game_ui, subtitles};

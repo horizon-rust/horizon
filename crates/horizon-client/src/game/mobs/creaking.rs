@@ -1,7 +1,7 @@
 //! The creaking heart block entity in the game: `mobs::creaking_heart`
 //! ticks each heart (spawning, letting go of and bleeding for its creaking)
 //! and this applies what it reports to the world, the mobs and the speakers.
-use super::{Game, creatures::seen};
+use super::{Game, creatures::seen, persist::EntityUuids};
 use horizon_client::{
     Result,
     chunk_map::{ChunkMap, ChunkMembershipDelta},
@@ -17,7 +17,6 @@ use horizon_core::{
     position::BlockPos,
     random::{LevelRandom, RandomSource},
 };
-use horizon_gameplay::entity_uuids::EntityUuids;
 use horizon_world::registry::BlockStateId;
 use std::sync::Arc;
 

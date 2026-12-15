@@ -3,10 +3,11 @@
 //! the vanilla dispense behaviours Horizon has entities for, and container
 //! comparator signals (`AbstractContainerMenu.getRedstoneSignalFromContainer`).
 mod loot_access;
-use super::{Game, composter::is_composter, spill};
+use super::{Game, composter::is_composter, spill, storage::is_shulker_box};
 use horizon_core::nbt::Tag;
 use mod_api::__private::game::*;
 
+pub(in crate::game) mod cauldron_contents;
 #[cfg(test)]
 mod contents_changed_tests;
 mod crafter;
@@ -21,7 +22,7 @@ mod tank_reopen_tests;
 use horizon_client::{
     Result,
     block_contact::sweep_movement_segments,
-    containers::{BlockEntity, HOPPER_SLOTS, ModContainer, is_shulker_block},
+    containers::{BlockEntity, HOPPER_SLOTS, ModContainer},
     fast_hash::FxHashMap,
     items::{ItemStack, Items},
     mobs::Mob,
@@ -343,7 +344,7 @@ impl Containers<'_> {
             (BlockEntity::ChiseledBookshelf(_), _) => Kind::Bookshelf,
             (BlockEntity::Jukebox(_), _) => Kind::Jukebox,
             (_, "minecraft:hopper") => Kind::Hopper,
-            (_, n) if is_shulker_block(n) => Kind::Shulker,
+            (_, n) if is_shulker_box(n) => Kind::Shulker,
             _ => Kind::Generic,
         };
         if horizon_client::containers::is_chest_block(name) {
@@ -489,7 +490,7 @@ impl Containers<'_> {
                         .is_some_and(|i| i.compostable.is_some())
             }
             // ShulkerBoxBlockEntity.canPlaceItemThroughFace
-            Kind::Shulker => !is_shulker_block(&stack.item),
+            Kind::Shulker => !is_shulker_box(&stack.item),
             Kind::Crafter => match self.world.block_entities.get(&view.parts[0].0) {
                 Some(BlockEntity::Crafter(c)) => slot < 9 && !c.disabled[slot],
                 _ => false,

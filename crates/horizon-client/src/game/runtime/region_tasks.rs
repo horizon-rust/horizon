@@ -760,7 +760,7 @@ impl Game<'_> {
                 arrival.position,
                 rotation,
                 true,
-                horizon_gameplay::vehicle_teleport::TeleportMotion::Stop,
+                super::vehicle_teleport::TeleportMotion::Stop,
             )
             .unwrap_or(false);
         if !moved {

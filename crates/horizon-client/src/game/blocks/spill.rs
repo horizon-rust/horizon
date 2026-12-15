@@ -4,10 +4,10 @@
 //! moment vanilla draws them. The item entities they make are added to the
 //! world as soon as the behaviour returns, within the same tick.
 use super::api_values::TryIntoApi;
-use super::{Game, GameLevel, Screen};
+use super::{Game, GameLevel, Screen, storage::is_shulker_box};
 use horizon_client::{
     block_entity_item, block_entity_nbt,
-    containers::{Banner, BlockEntity, is_shulker_block},
+    containers::{Banner, BlockEntity},
     furnace::FurnaceCooking,
     item_data,
     items::{BlockLootRoll, ItemStack, Items},
@@ -54,7 +54,7 @@ impl Pending {
         let key = (pos[0], pos[1], pos[2]);
         let name = world.block_names.get(&key).cloned();
         self.record(pos, entity, block, name, world.block_lock(key));
-        if is_shulker_block(block) {
+        if is_shulker_box(block) {
             let id = world.block_stack_id(key);
             if id.is_tracked() {
                 self.shulker_ids.insert(pos, id);
@@ -89,7 +89,7 @@ impl Pending {
         // the bees, and shulker tables the actual external lock. This is the
         // supported vanilla class policy, not a selected-table include filter.
         let include: &[&str] = match entity {
-            BlockEntity::Chest(_) if is_shulker_block(block) => &["minecraft:lock"],
+            BlockEntity::Chest(_) if is_shulker_box(block) => &["minecraft:lock"],
             BlockEntity::Skull(_) if block.starts_with("minecraft:player_") => &[
                 "minecraft:profile",
                 "minecraft:note_block_sound",
@@ -104,7 +104,7 @@ impl Pending {
         if !include.is_empty() {
             let mut saved =
                 save::block_entity_encode::encode((pos[0], pos[1], pos[2]), entity, block);
-            if is_shulker_block(block)
+            if is_shulker_box(block)
                 && let (Some(lock), Tag::Compound(tag)) = (lock, &mut saved)
             {
                 tag.insert("lock".into(), lock.clone());
@@ -119,7 +119,7 @@ impl Pending {
                 self.copied.insert(pos, (item, patch));
             }
         }
-        if is_shulker_block(block)
+        if is_shulker_box(block)
             && let BlockEntity::Chest(items) = entity
         {
             let kept = items
@@ -132,12 +132,12 @@ impl Pending {
     }
     /// Copy what was remembered for `pos` into a drop of the block.
     pub(super) fn attach(&mut self, pos: [i32; 3], stack: &mut ItemStack) {
-        if is_shulker_block(&stack.item)
+        if is_shulker_box(&stack.item)
             && let Some(id) = self.shulker_ids.remove(&pos)
         {
             stack.stack_id = id;
         }
-        if is_shulker_block(&stack.item)
+        if is_shulker_box(&stack.item)
             && let Some(contents) = self.shulker.remove(&pos)
             && !contents.is_empty()
         {

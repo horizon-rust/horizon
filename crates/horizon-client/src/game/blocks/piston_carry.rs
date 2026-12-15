@@ -89,9 +89,7 @@ impl GameLevel<'_> {
         let partner = self
             .registry
             .state(self.world.block(from.0, from.1, from.2))
-            .and_then(|state| {
-                horizon_gameplay::storage::chest_connected_pos(state, [from.0, from.1, from.2])
-            })
+            .and_then(|state| super::storage::chest_connected_pos(state, [from.0, from.1, from.2]))
             .map(|p| (p[0], p[1], p[2]));
         let mut data = super::piston_carry_state::take_position_data(self.world, from);
         let cached = self.positions.hoppers.remove(&from).map(|h| h.cooldown);

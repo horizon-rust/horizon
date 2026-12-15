@@ -3,13 +3,13 @@
 use super::{Arg, Context, Game, R, Target, err, wrap_degrees};
 use crate::game::living_attributes::AttributeWrite;
 use crate::game::minecarts::CartHit;
+use crate::game::vehicle_teleport::TeleportMotion;
 use horizon_client::{
     mobs::{Damage, DamageKind, MobEvent, NamedDamage, Who, finalize, spawn_rules},
     text::{self, Text},
 };
 use horizon_core::nbt::Tag;
 use horizon_core::random::RandomSource;
-use horizon_gameplay::vehicle_teleport::TeleportMotion;
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use horizon_world::attribute_map::ValueKind;
 use horizon_world::damage_source::Catalog as DamageCatalog;

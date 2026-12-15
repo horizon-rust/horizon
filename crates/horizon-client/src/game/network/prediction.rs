@@ -181,11 +181,7 @@ impl Game<'_> {
                 }
                 let run = |body: &mut PlayerMotion, keys, sprinting| {
                     // Game.sync_player_body's part that depends on the blocks.
-                    body.nudge = horizon_client::motion::closest_space::closest_space_nudge(
-                        body,
-                        &self.world,
-                        self.res.facts(),
-                    );
+                    body.nudge = super::closest_space_nudge(body, &self.world, self.res.facts());
                     MotionWorld {
                         entities: &[],
                         player: body,

@@ -1962,10 +1962,9 @@ impl Game<'_> {
         // All object-owned metadata moves, including rejected intermediate bodies;
         // ordinary destination queries still expose only admitted objects.
         for mut mob in self.move_entity_memory(source, id) {
-            mob.position =
-                horizon_gameplay::vehicle_teleport::passenger_destination(from, at, mob.position);
+            mob.position = super::vehicle_teleport::passenger_destination(from, at, mob.position);
             mob.previous = mob.position;
-            let [turned_yaw, pitch] = horizon_gameplay::vehicle_teleport::passenger_rotation(
+            let [turned_yaw, pitch] = super::vehicle_teleport::passenger_rotation(
                 rotation,
                 [yaw, rotation[1]],
                 [mob.yaw, mob.head_pitch],

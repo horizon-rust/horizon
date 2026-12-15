@@ -5,7 +5,6 @@ pub mod boat_models;
 pub mod entity_occlusion;
 pub mod leads;
 pub mod occlusion_culling;
-pub mod paintings;
 pub mod particle_culling;
 pub mod section_scene;
 pub mod transient_blocks;

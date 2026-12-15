@@ -143,7 +143,7 @@ impl Flags {
             Ok(Err(error)) => error.to_string(),
             Err(panic) => format!(
                 "the server thread panicked: {}",
-                horizon_gameplay::server_lifecycle::panic_message(panic.as_ref())
+                super::dedicated::panic_message(panic.as_ref())
             ),
         };
         *self.failure.lock().unwrap() = Some(message.clone());
@@ -975,7 +975,7 @@ impl Game<'_> {
             if let Err(payload) = finished {
                 log::error!(
                     "Horizon: the server capture could not be closed after the crash: {}",
-                    horizon_gameplay::server_lifecycle::panic_message(payload.as_ref())
+                    super::dedicated::panic_message(payload.as_ref())
                 );
             }
             self.tick_loop_crashed = true;
@@ -988,7 +988,7 @@ impl Game<'_> {
                 Err(payload) => {
                     log::error!(
                         "Horizon: crash shutdown panicked: {}",
-                        horizon_gameplay::server_lifecycle::panic_message(payload.as_ref())
+                        super::dedicated::panic_message(payload.as_ref())
                     );
                     self.settle_interrupted_players();
                 }

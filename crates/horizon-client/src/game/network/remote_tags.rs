@@ -56,7 +56,7 @@ impl Game<'_> {
             let tags = tags.iter().map(|(tag, ids)| (tag.clone(), members(ids)));
             items.set_tags(registry, tags.collect());
         }
-        horizon_gameplay::class_tags::install(&mut items, self.res.facts());
+        super::class_tags::install(&mut items, self.res.facts());
         // Rebuild scoped parts against the received tags before refreshing state-only facts.
         let mut part_items = self.items().clone();
         part_items.block_tags = items.block_tags.clone();

@@ -71,7 +71,7 @@ impl Game<'_> {
 #[allow(clippy::too_many_arguments)]
 fn push_item_entity_into(
     dropped: &mut horizon_client::join_seq::JoinList<ItemEntity>,
-    uuids: &mut horizon_gameplay::entity_uuids::EntityUuids,
+    uuids: &mut super::persist::EntityUuids,
     next_entity: &mut u32,
     stack: ItemStack,
     position: [f64; 3],
@@ -117,7 +117,7 @@ mod tests {
             ItemStack::new("minecraft:stone", 0),
         ] {
             let mut dropped = horizon_client::join_seq::JoinList::default();
-            let mut uuids = horizon_gameplay::entity_uuids::EntityUuids::default();
+            let mut uuids = super::super::persist::EntityUuids::default();
             let mut next_entity = 10;
             let result = push_item_entity_into(
                 &mut dropped,
@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn rejected_spawn_leaves_previous_drop_untouched() {
         let mut dropped = horizon_client::join_seq::JoinList::default();
-        let mut uuids = horizon_gameplay::entity_uuids::EntityUuids::default();
+        let mut uuids = super::super::persist::EntityUuids::default();
         let mut next_entity = 10;
         let (existing_id, _) = push_item_entity_into(
             &mut dropped,

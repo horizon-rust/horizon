@@ -2,23 +2,17 @@
 //! (`Entity.interact`'s leash part), fence knots (`LeadItem.useOn` and
 //! `LeashFenceKnotEntity.interact`), loading and saving who holds what,
 //! breaking, and drawing the rope (`LeashFeatureRenderer`) and the knot.
-use super::{Game, commands::Target};
+use super::{Game, boats::Boat, commands::Target};
 use horizon_client::actions::Action;
-use horizon_client::mobs::MobEvent;
+use horizon_client::mobs::{Mob, MobEvent};
 use horizon_client::{
-    fast_hash::FxHashSet,
+    fast_hash::{FxHashMap, FxHashSet},
     items::ItemStack,
     mesher::Vertex,
-    mobs::leash::{self, Holder},
+    mobs::leash::{self, Holder, Pending},
     pose::Pose,
 };
-use horizon_client_gameplay::leads::{
-    BoatRope, abgr, leash_ends, pack_light, rope_hold_angles, rot_y,
-};
 use horizon_core::nbt::Tag;
-use horizon_gameplay::leads::{
-    LeashInteraction, held_by_acting_player, resolve_pending_leash, write_mob_leash_tag,
-};
 use mod_api::LootDrops;
 
 /// Natural fence knot: the fence is its authoritative position, not a render cache.
@@ -33,6 +27,377 @@ pub(super) struct Knot {
 }
 horizon_client::impl_joined!(Knot);
 horizon_mod_runtime::impl_attachment_lifetime!(Knot);
+
+/// The item context of a leash success (`InteractionResult.Success`): tying
+/// held mobs to this one and the holder's detach are `withoutItem`, so item
+/// criteria see an empty hand; shears and a new lead keep the used item.
+pub(super) enum LeashInteraction {
+    WithItem,
+    WithoutItem,
+}
+
+/// `Vec3.yRot(angle)`.
+/// `LocalPlayer.getRopeHoldPosition`'s `Mth.lerp(partialTick * 0.5F, getYRot(),
+/// yRotO)` and the same for the pitch, in radians.
+fn rope_hold_angles(now: (f32, f32), old: (f32, f32), alpha: f32) -> (f64, f64) {
+    let t = alpha * 0.5;
+    let lerp = |a: f32, b: f32| a + t * (b - a);
+    (
+        f64::from(lerp(now.0, old.0) * (std::f32::consts::PI / 180.0)),
+        f64::from(lerp(now.1, old.1) * (std::f32::consts::PI / 180.0)),
+    )
+}
+fn rot_y(v: glam::DVec3, angle: f64) -> glam::DVec3 {
+    let (s, c) = (angle.sin(), angle.cos());
+    glam::DVec3::new(v.x * c + v.z * s, v.y, v.z * c - v.x * s)
+}
+/// `Entity.getRopeHoldPosition` of a boat: 0.7 of its eye height (0.5625) up.
+fn boat_hold() -> glam::DVec3 {
+    glam::DVec3::new(0.0, f64::from(0.5625_f32) * 0.7, 0.0)
+}
+fn pack_light(light: u8) -> u32 {
+    (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8)
+}
+fn abgr(r: f32, g: f32, b: f32) -> u32 {
+    let c = |v: f32| (v * 255.0) as u32 & 255;
+    0xFF00_0000 | c(b) << 16 | c(g) << 8 | c(r)
+}
+/// One leashed entity's rope, as `EntityRenderer.extractRenderState` reads it.
+struct Rope {
+    holder: Holder,
+    /// `getPosition(partialTicks)`.
+    here: glam::DVec3,
+    /// `getPreciseBodyRotation` in radians.
+    body: f64,
+    /// `getLeashOffset`.
+    offset: [f64; 3],
+    /// `getQuadLeashOffsets`, when the entity supports a quad lead.
+    quad: Option<[[f64; 3]; 4]>,
+}
+
+/// One leashed entity's rope ends, resolved: the one lead, or the four of a quad lead.
+enum RopeEnds {
+    /// Start, end, and whether the lead hangs slack (curved) or is straight.
+    Single(glam::DVec3, glam::DVec3, bool),
+    /// `getQuadLeashHolderOffsets` to `getQuadLeashOffsets`, all straight.
+    Quad([(glam::DVec3, glam::DVec3); 4]),
+}
+
+impl RopeEnds {
+    /// The pair the rope's light is averaged over (`ends[0]` before).
+    fn first(&self) -> (glam::DVec3, glam::DVec3) {
+        match self {
+            Self::Single(start, end, _) => (*start, *end),
+            Self::Quad(pairs) => pairs[0],
+        }
+    }
+
+    /// Each lead: start, end, slack.
+    fn for_each(&self, mut f: impl FnMut(glam::DVec3, glam::DVec3, bool)) {
+        match self {
+            Self::Single(start, end, slack) => f(*start, *end, *slack),
+            Self::Quad(pairs) => pairs.iter().for_each(|&(start, end)| f(start, end, false)),
+        }
+    }
+}
+
+/// How many distinct holder ids are checked from a stack array before
+/// spilling into a map.
+const HOLDER_SMALL: usize = 8;
+
+/// The holder ids one frame's ropes name, with the index of each once found.
+/// One scan of the list resolves all of them, misses included: a farm's
+/// ropes often share a few holders, and many may name one that is gone.
+struct HolderIndex {
+    small: [(u32, Option<usize>); HOLDER_SMALL],
+    len: usize,
+    spilled: Option<FxHashMap<u32, Option<usize>>>,
+    missing: usize,
+}
+
+impl HolderIndex {
+    fn from_ids(ids: impl Iterator<Item = u32>) -> Self {
+        let mut index = Self {
+            small: [(0, None); HOLDER_SMALL],
+            len: 0,
+            spilled: None,
+            missing: 0,
+        };
+        for id in ids {
+            index.want(id);
+        }
+        index
+    }
+
+    fn want(&mut self, id: u32) {
+        if let Some(map) = &mut self.spilled {
+            if let std::collections::hash_map::Entry::Vacant(e) = map.entry(id) {
+                e.insert(None);
+                self.missing += 1;
+            }
+            return;
+        }
+        if self.small[..self.len]
+            .iter()
+            .any(|&(wanted, _)| wanted == id)
+        {
+            return;
+        }
+        if self.len < HOLDER_SMALL {
+            self.small[self.len] = (id, None);
+            self.len += 1;
+            self.missing += 1;
+            return;
+        }
+        let mut map: FxHashMap<u32, Option<usize>> =
+            self.small[..self.len].iter().copied().collect();
+        map.entry(id).or_insert(None);
+        self.spilled = Some(map);
+        self.missing += 1;
+    }
+
+    /// One scan of `items`, stopping once every wanted id is found. The first
+    /// item with an id wins, as `iter().find` does.
+    fn resolve<T>(&mut self, items: &[T], id_of: impl Fn(&T) -> u32) {
+        if self.missing == 0 {
+            return;
+        }
+        for (index, item) in items.iter().enumerate() {
+            let id = id_of(item);
+            if let Some(map) = &mut self.spilled {
+                if let Some(slot) = map.get_mut(&id)
+                    && slot.is_none()
+                {
+                    *slot = Some(index);
+                    self.missing -= 1;
+                }
+            } else {
+                for slot in &mut self.small[..self.len] {
+                    if slot.1.is_none() && slot.0 == id {
+                        slot.1 = Some(index);
+                        self.missing -= 1;
+                        break;
+                    }
+                }
+            }
+            if self.missing == 0 {
+                return;
+            }
+        }
+    }
+
+    fn get(&self, id: u32) -> Option<usize> {
+        if let Some(map) = &self.spilled {
+            return map.get(&id).copied().flatten();
+        }
+        self.small[..self.len]
+            .iter()
+            .find(|&&(wanted, _)| wanted == id)
+            .and_then(|&(_, index)| index)
+    }
+}
+
+/// Resolves one frame's leashed mobs and boats into the rope ends to draw and
+/// the fence knots they hang on. `canceled` is `Game::render_canceled` and
+/// `player_hold` is `player_rope_hold`, asked only when the player holds a rope.
+fn leash_ends(
+    mobs: &[Mob],
+    boats: &[Boat],
+    alpha: f64,
+    canceled: impl Fn(u32) -> bool,
+    player_hold: &mut dyn FnMut() -> Option<glam::DVec3>,
+) -> (Vec<RopeEnds>, Vec<[i32; 3]>) {
+    let lerp3 = |a: horizon_core::geometry::Vec3, b: horizon_core::geometry::Vec3| {
+        glam::DVec3::new(
+            a.x + (b.x - a.x) * alpha,
+            a.y + (b.y - a.y) * alpha,
+            a.z + (b.z - a.z) * alpha,
+        )
+    };
+    let body_of = |previous: f32, current: f32| {
+        f64::from(previous + horizon_client::mobs::living::wrap(current - previous) * alpha as f32)
+            .to_radians()
+    };
+    let mut knots: Vec<[i32; 3]> = Vec::new();
+    let mut knot_set: FxHashSet<[i32; 3]> = FxHashSet::default();
+    let mut ropes: Vec<Rope> = Vec::new();
+    // EntityRenderer.extractRenderState: a leashed mob or boat (an
+    // `AbstractBoat` is `Leashable` too) with where it hangs.
+    for m in mobs {
+        let Some(holder) = m.extra.leash else {
+            continue;
+        };
+        // A mob a mod's pre hook canceled draws no lead (it is part of the mob's own
+        // render), but the fence knot it hangs from is an entity of its own.
+        if canceled(m.id) {
+            if let Holder::Knot(p) = holder
+                && knot_set.insert(p)
+            {
+                knots.push(p);
+            }
+            continue;
+        }
+        ropes.push(Rope {
+            holder,
+            here: lerp3(m.previous, m.position),
+            body: body_of(m.previous_body_yaw, m.body_yaw),
+            offset: leash::leash_offset(m),
+            quad: leash::supports_quad_leash(m.species()).then(|| leash::quad_leash_offsets(m)),
+        });
+    }
+    for b in boats {
+        if let Some(holder) = b.leash {
+            ropes.push(Rope {
+                holder,
+                here: lerp3(b.previous, b.position),
+                // Entity.getPreciseBodyRotation: the boat's yaw.
+                body: body_of(b.previous_yaw, b.yaw),
+                offset: leash::boat_leash_offset(),
+                quad: Some(leash::boat_quad_leash_offsets()),
+            });
+        }
+    }
+    let mut mob_index = HolderIndex::from_ids(ropes.iter().filter_map(|r| match r.holder {
+        Holder::Mob(id) => Some(id),
+        _ => None,
+    }));
+    let mut boat_index = HolderIndex::from_ids(ropes.iter().filter_map(|r| match r.holder {
+        Holder::Boat(id) => Some(id),
+        _ => None,
+    }));
+    mob_index.resolve(mobs, |m| m.id);
+    boat_index.resolve(boats, |b| b.id);
+    let mut ends: Vec<RopeEnds> = Vec::new();
+    for Rope {
+        holder,
+        here,
+        body,
+        offset,
+        quad,
+    } in ropes
+    {
+        // One lead from the leash offset to the holder's rope hold
+        // position, or, when the holder is a happy ghast and the leashee
+        // supports a quad lead, four from `getQuadLeashOffsets` to
+        // `getQuadLeashHolderOffsets`.
+        let offset = rot_y(glam::DVec3::from_array(offset), -body);
+        let start = here + offset;
+        let end = match holder {
+            Holder::Knot(p) => {
+                if knot_set.insert(p) {
+                    knots.push(p);
+                }
+                glam::DVec3::new(
+                    f64::from(p[0]) + 0.5,
+                    f64::from(p[1]) + 0.375 + 0.2,
+                    f64::from(p[2]) + 0.5,
+                )
+            }
+            Holder::Mob(id) => {
+                let Some(o) = mob_index.get(id).map(|i| &mobs[i]) else {
+                    continue;
+                };
+                if let Some(offsets) = quad
+                    && let Some(holder_points) = leash::quad_holder_offsets(o)
+                {
+                    let roper_body = body_of(o.previous_body_yaw, o.body_yaw);
+                    let holder_pos = lerp3(o.previous, o.position);
+                    let mut pairs = [(glam::DVec3::ZERO, glam::DVec3::ZERO); 4];
+                    for (pair, (mine, theirs)) in
+                        pairs.iter_mut().zip(offsets.into_iter().zip(holder_points))
+                    {
+                        let start = here + rot_y(glam::DVec3::from_array(mine), -body);
+                        let end = holder_pos + rot_y(glam::DVec3::from_array(theirs), -roper_body);
+                        *pair = (start, end);
+                    }
+                    ends.push(RopeEnds::Quad(pairs));
+                    continue;
+                }
+                lerp3(o.previous, o.position) + glam::DVec3::new(0.0, o.eye_height() * 0.7, 0.0)
+            }
+            Holder::Boat(id) => {
+                let Some(o) = boat_index.get(id).map(|i| &boats[i]) else {
+                    continue;
+                };
+                lerp3(o.previous, o.position) + boat_hold()
+            }
+            Holder::Player => {
+                let Some(hold) = player_hold() else {
+                    continue;
+                };
+                hold
+            }
+        };
+        ends.push(RopeEnds::Single(start, end, true));
+    }
+    (ends, knots)
+}
+/// Whether a mob's lead is held by `acting` (`getLeashHolder() == player`).
+fn held_by_acting_player(
+    leash: Option<Holder>,
+    leash_player: Option<[i32; 4]>,
+    acting: [i32; 4],
+) -> bool {
+    leash == Some(Holder::Player) && leash_player.is_none_or(|p| p == acting)
+}
+
+/// Resolve a `Pending` leash holder loaded from NBT.
+fn resolve_pending_leash(
+    pending: Pending,
+    player_uuid: [i32; 4],
+    owner_uuid: Option<[i32; 4]>,
+    is_guest: impl FnOnce([i32; 4]) -> bool,
+    mob_by_uuid: impl FnOnce([i32; 4]) -> Option<u32>,
+    boat_by_uuid: impl FnOnce([i32; 4]) -> Option<u32>,
+    knot_by_uuid: impl FnOnce([i32; 4]) -> Option<[i32; 3]>,
+) -> Option<(Holder, Option<[i32; 4]>)> {
+    match pending {
+        Pending::Knot(p) => Some((Holder::Knot(p), None)),
+        Pending::Uuid(u) if is_guest(u) || owner_uuid == Some(u) => Some((Holder::Player, Some(u))),
+        // Old integrated worlds wrote offline_uuid("Player") for every holder.
+        // Only that known sentinel can be mapped to the integrated owner; a
+        // different level player UUID may belong to somebody else. Old guest
+        // leashes lost their real UUID, so this owner recovery is best effort.
+        Pending::Uuid(u)
+            if u == player_uuid
+                && u == horizon_client::lan::playerdata::uuid_ints(
+                    horizon_protocol::crypto::offline_uuid("Player"),
+                )
+                && owner_uuid.is_some() =>
+        {
+            Some((Holder::Player, owner_uuid))
+        }
+        // `Leashable.restoreLeashFromSave`: `ServerLevel.getEntity(uuid)`, a
+        // leash knot included.
+        Pending::Uuid(u) => mob_by_uuid(u)
+            .map(|id| (Holder::Mob(id), None))
+            .or_else(|| boat_by_uuid(u).map(|id| (Holder::Boat(id), None)))
+            .or_else(|| knot_by_uuid(u).map(|p| (Holder::Knot(p), None))),
+    }
+}
+
+/// Write a mob's `leash` NBT entry into `tag`.
+fn write_mob_leash_tag(
+    tag: &mut Tag,
+    holder: Option<Holder>,
+    pending: Option<Pending>,
+    leash_player: Option<[i32; 4]>,
+    level_player_uuid: Option<[i32; 4]>,
+    mob_uuid: impl FnOnce(u32) -> [i32; 4],
+) {
+    let Tag::Compound(map) = tag else { return };
+    map.remove(&"leash".into());
+    let value = horizon_gameplay::leads::saved_leash(
+        holder,
+        pending,
+        leash_player,
+        level_player_uuid,
+        mob_uuid,
+    );
+    if let Some(v) = value {
+        map.insert("leash".into(), v);
+    }
+}
 
 impl Game<'_> {
     /// The fences the live leads of the level in place hang on, as a set.
@@ -749,14 +1114,6 @@ impl Game<'_> {
         let (ropes, knots) = leash_ends(
             &self.mobs,
             &self.boats,
-            |b| BoatRope {
-                id: b.id,
-                leash: b.leash,
-                previous: b.previous,
-                position: b.position,
-                previous_yaw: b.previous_yaw,
-                yaw: b.yaw,
-            },
             alpha,
             |id| self.render_canceled(id),
             &mut hold,
@@ -929,29 +1286,7 @@ impl Game<'_> {
                 self.rope_rot_old.1 + t * (self.pitch - self.rope_rot_old.1),
                 self.rope_rot_old.0 + t * (self.yaw - self.rope_rot_old.0),
             );
-            let movement = p.velocity;
-            let speed_len = movement.x * movement.x + movement.z * movement.z;
-            let look_len = look.x * look.x + look.z * look.z;
-            let z_rot = if speed_len > 0.0 && look_len > 0.0 {
-                let dot =
-                    (movement.x * look.x + movement.z * look.z) / (speed_len * look_len).sqrt();
-                let sign = movement.x * look.z - movement.z * look.x;
-                // Math.signum: 0 for 0.
-                let signum = if sign > 0.0 {
-                    1.0
-                } else if sign < 0.0 {
-                    -1.0
-                } else {
-                    0.0
-                };
-                f64::from((signum * horizon_core::jmath::acos(dot)) as f32)
-            } else {
-                0.0
-            };
-            // Vec3(xOff, -0.11, 0.85).zRot(-zRot).xRot(-xRot).yRot(-yRot).
-            let v = glam::DVec3::new(0.22 * hand_dir, -0.11, 0.85);
-            let (s, c) = ((-z_rot).sin(), (-z_rot).cos());
-            let v = glam::DVec3::new(v.x * c + v.y * s, v.y * c - v.x * s, v.z);
+            let v = horizon_client_gameplay::leads::flight_offset(hand_dir, p.velocity, look);
             return pos + rot_y(x_rotated(v), -y_rot);
         }
         // LivingEntity.isVisuallySwimming.
@@ -966,6 +1301,178 @@ impl Game<'_> {
             if crouching { -0.2 } else { 0.07 },
         );
         pos + rot_y(v, -y_rot)
+    }
+}
+
+#[cfg(test)]
+mod rope_hold_tests {
+    use super::{
+        Holder, Pending, Tag, held_by_acting_player, leash, resolve_pending_leash,
+        rope_hold_angles, write_mob_leash_tag,
+    };
+    use horizon_client::lan::playerdata::uuid_ints;
+    use horizon_protocol::crypto::offline_uuid;
+
+    #[test]
+    fn rope_hold_angles_lerp_by_half_the_partial_tick() {
+        // Mth.lerp(pt * 0.5, yRot, yRotO): at pt 1 the view is halfway to the old one.
+        let (y, x) = rope_hold_angles((90.0, 20.0), (50.0, 0.0), 1.0);
+        assert!((y - 70.0_f64.to_radians()).abs() < 1e-6);
+        assert!((x - 10.0_f64.to_radians()).abs() < 1e-6);
+        let (y, _) = rope_hold_angles((90.0, 20.0), (50.0, 0.0), 0.0);
+        assert!((y - 90.0_f64.to_radians()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn player_leash_survives_save_and_reopen_for_owner_and_guest() {
+        // Integrated servers initialize `level.player_uuid` to `offline_uuid("Player")`,
+        // while the single-player owner joins `hub.guests` under their actual profile UUID.
+        let level_player_uuid = uuid_ints(offline_uuid("Player"));
+        let owner_uuid = uuid_ints(offline_uuid("Player46606"));
+        let guest_uuid = uuid_ints(offline_uuid("Alex"));
+
+        for acting in [owner_uuid, guest_uuid] {
+            let mut tag = Tag::Compound(Default::default());
+            write_mob_leash_tag(
+                &mut tag,
+                Some(Holder::Player),
+                None,
+                Some(acting),
+                Some(level_player_uuid),
+                |_| [0; 4],
+            );
+            let pending = leash::pending_from_nbt(tag.get("leash")).expect("saved leash tag");
+            assert_eq!(pending, Pending::Uuid(acting));
+
+            let (holder, restored_player) = resolve_pending_leash(
+                pending,
+                level_player_uuid,
+                Some(owner_uuid),
+                |u| u == owner_uuid || u == guest_uuid,
+                |_| None,
+                |_| None,
+                |_| None,
+            )
+            .expect("restored player leash");
+            assert_eq!(holder, Holder::Player);
+            assert_eq!(restored_player, Some(acting));
+            assert!(held_by_acting_player(Some(holder), restored_player, acting));
+            let other = if acting == owner_uuid {
+                guest_uuid
+            } else {
+                owner_uuid
+            };
+            assert!(!held_by_acting_player(Some(holder), restored_player, other));
+        }
+    }
+
+    #[test]
+    fn legacy_singleplayer_uuid_leash_restores_to_integrated_owner() {
+        let level_player_uuid = uuid_ints(offline_uuid("Player"));
+        let owner_uuid = uuid_ints(offline_uuid("Player46606"));
+
+        let (holder, restored_player) = resolve_pending_leash(
+            Pending::Uuid(level_player_uuid),
+            level_player_uuid,
+            Some(owner_uuid),
+            |_| false,
+            |_| None,
+            |_| None,
+            |_| None,
+        )
+        .expect("restored legacy singleplayer leash");
+        assert_eq!(holder, Holder::Player);
+        assert_eq!(restored_player, Some(owner_uuid));
+        assert!(held_by_acting_player(
+            Some(holder),
+            restored_player,
+            owner_uuid
+        ));
+    }
+
+    #[test]
+    fn an_absent_players_uuid_is_not_reassigned_to_the_owner() {
+        let owner = uuid_ints(offline_uuid("LeashOwner"));
+        let absent = uuid_ints(offline_uuid("Alex"));
+        // Even an imported world's player UUID is not evidence of ownership.
+        for level in [uuid_ints(offline_uuid("Player")), absent] {
+            assert!(
+                resolve_pending_leash(
+                    Pending::Uuid(absent),
+                    level,
+                    Some(owner),
+                    |_| false,
+                    |_| None,
+                    |_| None,
+                    |_| None,
+                )
+                .is_none()
+            );
+        }
+        // An entity with that UUID still resolves as an entity, not the owner.
+        assert_eq!(
+            resolve_pending_leash(
+                Pending::Uuid(absent),
+                absent,
+                Some(owner),
+                |_| false,
+                |u| (u == absent).then_some(17),
+                |_| None,
+                |_| None,
+            ),
+            Some((Holder::Mob(17), None))
+        );
+    }
+
+    /// #13113: a leash knot's UUID resolves to the knot's fence post, as
+    /// `ServerLevel.getEntity` finds the knot like any entity.
+    #[test]
+    fn a_leash_knots_uuid_resolves_to_its_post() {
+        let knot = [7193, 0, 0, 1];
+        let post = [4, 64, 6];
+        let player = uuid_ints(offline_uuid("Player"));
+        assert_eq!(
+            resolve_pending_leash(
+                Pending::Uuid(knot),
+                player,
+                None,
+                |_| false,
+                |_| None,
+                |_| None,
+                |u| (u == knot).then_some(post),
+            ),
+            Some((Holder::Knot(post), None))
+        );
+        // An entity that holds the UUID wins, as nothing else can share it.
+        assert_eq!(
+            resolve_pending_leash(
+                Pending::Uuid(knot),
+                player,
+                None,
+                |_| false,
+                |u| (u == knot).then_some(17),
+                |_| None,
+                |_| Some(post),
+            ),
+            Some((Holder::Mob(17), None))
+        );
+    }
+
+    #[test]
+    fn legacy_player_uuid_without_an_integrated_owner_stays_pending() {
+        let legacy = uuid_ints(offline_uuid("Player"));
+        assert!(
+            resolve_pending_leash(
+                Pending::Uuid(legacy),
+                legacy,
+                None,
+                |_| false,
+                |_| None,
+                |_| None,
+                |_| None,
+            )
+            .is_none()
+        );
     }
 }
 
@@ -1147,3 +1654,44 @@ mod attach_tests {
 #[cfg(test)]
 #[path = "tests/leash_knot_uuid_tests.rs"]
 mod leash_knot_uuid_tests;
+
+#[cfg(test)]
+mod holder_index_tests {
+    use super::HolderIndex;
+
+    /// Look up `wanted` in `items` through the index, one answer per wanted id.
+    fn look_up(items: &[u32], wanted: &[u32]) -> Vec<Option<usize>> {
+        let mut index = HolderIndex::from_ids(wanted.iter().copied());
+        index.resolve(items, |&id| id);
+        wanted.iter().map(|&id| index.get(id)).collect()
+    }
+
+    /// The index answers as `iter().find` does: the first item with the id,
+    /// and nothing for an id the list doesn't have.
+    #[test]
+    fn each_id_resolves_to_its_first_item_as_a_linear_search_does() {
+        let items = [7, 3, 9, 12, 3];
+        assert_eq!(look_up(&items, &[9, 3, 4]), vec![Some(2), Some(1), None]);
+        // A wanted id named twice is one lookup, answered the same both times.
+        assert_eq!(look_up(&items, &[3, 3]), vec![Some(1), Some(1)]);
+    }
+
+    /// More holders than the stack array holds spill into a map without
+    /// changing an answer, misses included.
+    #[test]
+    fn more_holders_than_the_stack_array_spill_to_a_map() {
+        let count = super::HOLDER_SMALL + 32;
+        let items: Vec<u32> = (0..count as u32 + 10).collect();
+        let wanted: Vec<u32> = (0..count as u32).chain([999]).collect();
+        let mut index = HolderIndex::from_ids(wanted.iter().copied());
+        assert!(
+            index.spilled.is_some(),
+            "more wanted ids than the stack array holds"
+        );
+        index.resolve(&items, |&id| id);
+        for &id in &wanted[..count] {
+            assert_eq!(index.get(id), Some(id as usize), "id {id}");
+        }
+        assert_eq!(index.get(999), None, "an absent holder stays absent");
+    }
+}

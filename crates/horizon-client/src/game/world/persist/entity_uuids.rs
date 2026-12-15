@@ -4,13 +4,13 @@ use mod_api::DimensionKey;
 use std::{collections::HashMap, ops::Deref};
 
 #[derive(Default)]
-pub struct EntityUuids {
+pub(in crate::game) struct EntityUuids {
     by_id: HashMap<u32, [i32; 4]>,
     binding: Option<(Journal, DimensionKey)>,
 }
 
 impl EntityUuids {
-    pub fn bind(&mut self, journal: &Journal, dimension: DimensionKey) {
+    pub(in crate::game) fn bind(&mut self, journal: &Journal, dimension: DimensionKey) {
         if let Some((old, previous)) = &self.binding
             && old.same_epoch(journal)
         {
@@ -25,7 +25,7 @@ impl EntityUuids {
         }
     }
 
-    pub fn insert(&mut self, id: u32, uuid: [i32; 4]) -> Option<[i32; 4]> {
+    pub(in crate::game) fn insert(&mut self, id: u32, uuid: [i32; 4]) -> Option<[i32; 4]> {
         let previous = self.by_id.insert(id, uuid);
         if previous != Some(uuid)
             && let Some((journal, dimension)) = &self.binding
@@ -35,7 +35,11 @@ impl EntityUuids {
         previous
     }
 
-    pub fn get_or_insert_with(&mut self, id: u32, make: impl FnOnce() -> [i32; 4]) -> [i32; 4] {
+    pub(in crate::game) fn get_or_insert_with(
+        &mut self,
+        id: u32,
+        make: impl FnOnce() -> [i32; 4],
+    ) -> [i32; 4] {
         if let Some(&uuid) = self.by_id.get(&id) {
             return uuid;
         }
@@ -44,7 +48,7 @@ impl EntityUuids {
         uuid
     }
 
-    pub fn remove(&mut self, id: &u32) -> Option<[i32; 4]> {
+    pub(in crate::game) fn remove(&mut self, id: &u32) -> Option<[i32; 4]> {
         let previous = self.by_id.remove(id)?;
         if let Some((journal, dimension)) = &self.binding {
             journal.set_saved_uuid(*dimension, *id, None);
@@ -52,7 +56,7 @@ impl EntityUuids {
         Some(previous)
     }
 
-    pub fn retain(&mut self, mut keep: impl FnMut(&u32, &[i32; 4]) -> bool) {
+    pub(in crate::game) fn retain(&mut self, mut keep: impl FnMut(&u32, &[i32; 4]) -> bool) {
         self.by_id.retain(|id, uuid| {
             let kept = keep(id, uuid);
             if !kept && let Some((journal, dimension)) = &self.binding {
@@ -62,7 +66,7 @@ impl EntityUuids {
         });
     }
 
-    pub fn append(&mut self, other: &mut Self) {
+    pub(in crate::game) fn append(&mut self, other: &mut Self) {
         for (id, uuid) in other.by_id.drain() {
             if let Some((journal, dimension)) = &other.binding {
                 journal.set_saved_uuid(*dimension, id, None);

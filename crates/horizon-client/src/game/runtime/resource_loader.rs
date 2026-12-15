@@ -7,7 +7,7 @@ use super::*;
 /// CPU-only startup data, owned by one loader generation. No file reads or
 /// model baking are needed when the event loop installs this bundle.
 pub(super) struct GameCpuResources {
-    pub(super) painting_variants: horizon_gameplay::paintings::PaintingVariants,
+    pub(super) painting_variants: paintings::PaintingVariants,
     pub(super) frame_model: frames::FrameModel,
     pub(super) glow_frame_model: frames::FrameModel,
     pub(super) map_frame_model: frames::FrameModel,
@@ -88,7 +88,7 @@ impl GameCpuResources {
             creative_screen,
         ) = std::thread::scope(|scope| {
             let painting_variants = named_scope(scope, "game_cpu.paintings", move || {
-                horizon_gameplay::paintings::PaintingVariants::load(root)
+                paintings::PaintingVariants::load(root)
             });
             let frames = named_scope(scope, "game_cpu.frames", move || {
                 frames::bake_frames(resources.source())

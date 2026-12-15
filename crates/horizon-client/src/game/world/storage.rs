@@ -3,13 +3,34 @@
 //! player's `PlayerEnderChestContainer`, saved as `EnderItems`).
 use super::Game;
 use horizon_client::{
-    containers::{BlockEntity, default_name_key, is_chest_block, is_shulker_block},
+    containers::{BlockEntity, ChestHalf, default_name_key, is_chest_block, is_shulker_block},
     items::ItemStack,
     text::Text,
 };
 use horizon_core::random::RandomSource;
-use horizon_gameplay::storage::{chest_half, facing_step};
 
+pub(super) fn is_shulker_box(name: &str) -> bool {
+    is_shulker_block(name)
+}
+/// The custom statistic a container block's `useWithoutItem` awards when it
+/// opens: `ChestBlock.getOpenChestStat` is `Stats.OPEN_CHEST` for every chest
+/// block (`CopperChestBlock` extends `ChestBlock` and does not override it),
+/// with `TrappedChestBlock`'s `TRIGGER_TRAPPED_CHEST` the only override;
+/// `BarrelBlock` awards `OPEN_BARREL`, `ShulkerBoxBlock` `OPEN_SHULKER_BOX`,
+/// and a hopper, dropper or dispenser `INSPECT_HOPPER`/`_DROPPER`/`_DISPENSER`.
+/// The ender chest's `OPEN_ENDERCHEST` comes from its own path.
+pub(super) fn open_stat(name: &str) -> Option<&'static str> {
+    match name {
+        "minecraft:trapped_chest" => Some("trigger_trapped_chest"),
+        "minecraft:barrel" => Some("open_barrel"),
+        "minecraft:hopper" => Some("inspect_hopper"),
+        "minecraft:dropper" => Some("inspect_dropper"),
+        "minecraft:dispenser" => Some("inspect_dispenser"),
+        n if is_chest_block(n) => Some("open_chest"),
+        n if is_shulker_box(n) => Some("open_shulker_box"),
+        _ => None,
+    }
+}
 /// Why a container's menu did not open.
 pub(super) enum ContainerRefusal {
     /// A carrier transfer holds this cell: its block entity's container
@@ -173,19 +194,9 @@ impl Game<'_> {
         self.send_overlay_message(Text::translate("container.isLocked", &[title]));
         // `Level.playSound(null, pos, SoundEvents.CHEST_LOCKED, BLOCKS, 1, 1)`:
         // the block's centre, or between the halves of a double chest.
-        let at = match (halves[0], halves[1]) {
-            (Some(first), Some(second)) => [
-                f64::from(first.0 + second.0) / 2.0 + 0.5,
-                f64::from(first.1) + 0.5,
-                f64::from(first.2 + second.2) / 2.0 + 0.5,
-            ],
-            (Some(one), None) => [
-                f64::from(one.0) + 0.5,
-                f64::from(one.1) + 0.5,
-                f64::from(one.2) + 0.5,
-            ],
-            _ => [0.0; 3],
-        };
+        let at = halves[0].map_or([0.0; 3], |first| {
+            horizon_gameplay::storage::chest_center(first, halves[1])
+        });
         self.audio
             .play("minecraft:block.chest.locked", Some(at), 1.0, 1.0);
         Some(ContainerRefusal::Locked)
@@ -193,9 +204,9 @@ impl Game<'_> {
     /// ShulkerBoxSlot.mayPlace: no shulker box inside a shulker box.
     pub(super) fn refuses(&self, slot: usize, stack: &ItemStack) -> bool {
         (300..400).contains(&slot)
-            && is_shulker_block(&stack.item)
+            && is_shulker_box(&stack.item)
             && self.container.is_some_and(|k| {
-                is_shulker_block(&self.res.facts().get(self.world.block(k.0, k.1, k.2)).name)
+                is_shulker_box(&self.res.facts().get(self.world.block(k.0, k.1, k.2)).name)
             })
     }
     /// Opening an ender chest shows the player's ender inventory in its place.
@@ -251,6 +262,36 @@ impl Game<'_> {
 
 // ---- chest menus: double chests, titles and shift-click ----
 
+/// A chest block state's half: its block, `type` and `facing`.
+fn chest_half(state: &horizon_world::chunk::BlockState) -> Option<ChestHalf<'_>> {
+    Some(ChestHalf {
+        block: &state.name,
+        kind: state.properties.get("type")?,
+        facing: state.properties.get("facing")?,
+    })
+}
+fn facing_step(facing: &str) -> (i32, i32) {
+    match facing {
+        "north" => (0, -1),
+        "south" => (0, 1),
+        "west" => (-1, 0),
+        _ => (1, 0),
+    }
+}
+
+/// `ChestBlock.getConnectedBlockPos` for a chest whose `type` is not single:
+/// where its other half belongs, whatever stands there now.
+pub(super) fn chest_connected_pos(
+    state: &horizon_world::chunk::BlockState,
+    pos: [i32; 3],
+) -> Option<[i32; 3]> {
+    if !is_chest_block(&state.name) {
+        return None;
+    }
+    let (dx, dz) = chest_half(state)?.connected_step()?;
+    Some([pos[0] + dx, pos[1], pos[2] + dz])
+}
+
 impl Game<'_> {
     /// The other half of the open double chest and whether the open one is
     /// the right half (`ChestBlock.getConnectedDirection`).
@@ -276,15 +317,10 @@ impl Game<'_> {
     /// 0.5 and pitch 0.9 to 1.0. A double chest sounds once from the middle of
     /// both halves, a barrel from the face it opens on.
     pub(super) fn container_sound(&mut self, sound: &str, key: (i32, i32, i32), name: &str) {
-        let mut at = [
-            f64::from(key.0) + 0.5,
-            f64::from(key.1) + 0.5,
-            f64::from(key.2) + 0.5,
-        ];
-        if let Some((other, _)) = self.chest_partner(key) {
-            at[0] = f64::from(key.0 + other.0) / 2.0 + 0.5;
-            at[2] = f64::from(key.2 + other.2) / 2.0 + 0.5;
-        } else if name == "minecraft:barrel"
+        let other = self.chest_partner(key).map(|(pos, _)| pos);
+        let mut at = horizon_gameplay::storage::chest_center(key, other);
+        if other.is_none()
+            && name == "minecraft:barrel"
             && let Some(state) = self
                 .pack
                 .assets
@@ -319,30 +355,9 @@ impl Game<'_> {
             .get(self.world.block(key.0, key.1, key.2))
             .name
             .clone();
-        let sound = if is_shulker_block(&name) {
-            if open {
-                "minecraft:block.shulker_box.open"
-            } else {
-                "minecraft:block.shulker_box.close"
-            }
-        } else if &*name == "minecraft:ender_chest" {
-            if open {
-                "minecraft:block.ender_chest.open"
-            } else {
-                "minecraft:block.ender_chest.close"
-            }
-        } else if name.contains("chest") {
-            horizon_client::mobs::transport_items::chest_hinge_sound(&name, open)
-        } else if &*name == "minecraft:barrel" {
-            if open {
-                "minecraft:block.barrel.open"
-            } else {
-                "minecraft:block.barrel.close"
-            }
-        } else {
-            return;
-        };
-        self.container_sound(sound, key, &name);
+        if let Some(sound) = horizon_gameplay::storage::edge_sound(&name, open) {
+            self.container_sound(sound, key, &name);
+        }
     }
     /// The other half of a double chest at `key`, for neighbour updates.
     pub(super) fn chest_other_half(&self, key: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
@@ -463,7 +478,7 @@ impl Game<'_> {
     pub(super) fn container_block_is_shulker(&self) -> bool {
         self.container_block()
             .as_deref()
-            .is_some_and(is_shulker_block)
+            .is_some_and(is_shulker_box)
     }
     fn container_block(&self) -> Option<std::sync::Arc<str>> {
         let k = self.container?;
@@ -522,7 +537,7 @@ impl Game<'_> {
         if self
             .container_block()
             .as_deref()
-            .is_some_and(is_shulker_block)
+            .is_some_and(is_shulker_box)
         {
             // `ShulkerBoxScreen.extractBackground`.
             batch.texture_blit(
@@ -754,6 +769,48 @@ mod tests {
         place(&mut game, (10, 64, 12), "minecraft:stone");
         game.spectator_open_menu([10, 64, 12]);
         assert!(nothing_open(&game), "stone opened");
+    }
+
+    #[test]
+    fn double_chest_halves_connect_around_the_facing() {
+        let half = |kind, facing| ChestHalf {
+            block: "minecraft:chest",
+            kind,
+            facing,
+        };
+        // A left half facing north connects east, a right half west.
+        assert_eq!(half("left", "north").connected_step(), Some((1, 0)));
+        assert_eq!(half("right", "north").connected_step(), Some((-1, 0)));
+        assert_eq!(half("left", "south").connected_step(), Some((-1, 0)));
+        assert_eq!(half("right", "east").connected_step(), Some((0, -1)));
+        assert_eq!(half("single", "east").connected_step(), None);
+    }
+    #[test]
+    fn copper_chests_join_like_chests() {
+        let half = |block, kind| ChestHalf {
+            block,
+            kind,
+            facing: "north",
+        };
+        for block in [
+            "minecraft:chest",
+            "minecraft:trapped_chest",
+            "minecraft:copper_chest",
+            "minecraft:waxed_weathered_copper_chest",
+        ] {
+            assert!(is_chest_block(block));
+            assert!(half(block, "left").pairs_with(&half(block, "right")));
+        }
+        // ChestBlock.combine needs the same block on both halves.
+        let copper = half("minecraft:copper_chest", "left");
+        assert!(!copper.pairs_with(&half("minecraft:exposed_copper_chest", "right")));
+        assert!(!is_chest_block("minecraft:ender_chest"));
+    }
+    #[test]
+    fn shulker_boxes_are_recognised_by_name() {
+        assert!(is_shulker_box("minecraft:red_shulker_box"));
+        assert!(is_shulker_box("minecraft:shulker_box"));
+        assert!(!is_shulker_box("minecraft:chest"));
     }
 }
 

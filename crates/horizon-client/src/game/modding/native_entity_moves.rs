@@ -7,9 +7,9 @@ use super::entity::{Entity as _, EntityHandle, with_entity, with_entity_mut};
 use super::{
     Dim, Game,
     commands::{Target, entity_pitch},
+    vehicle_teleport::TeleportMotion,
 };
 use horizon_core::geometry::Vec3;
-use horizon_gameplay::vehicle_teleport::TeleportMotion;
 use mod_api::{EntityRef, PlayerRef};
 
 /// `Level.isInSpawnableBounds` and `/tp`'s limits: 30,000,000 blocks out,
