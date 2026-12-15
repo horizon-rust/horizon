@@ -215,6 +215,41 @@ fn walk(dir: &Path, out: &mut BTreeMap<String, Value>, enchantment: bool) {
     }
 }
 
+/// Tags the content-mod namespaces beside `minecraft` contribute for one
+/// registry kind, keyed `<ns>:<path>`: the same namespaces the item tag
+/// loader reads (`tag_namespaces`), so a vanilla tag referencing a mod
+/// tag (`#farmersdelight:canvas_signs`) resolves instead of being
+/// dropped. `root` is the `minecraft` namespace dir
+/// (`<resources>/data/minecraft`); outside a built content root the
+/// marker is absent and this is empty.
+fn content_namespace_tags(root: &Path, kind: &str) -> Vec<(String, Value)> {
+    let Some(resources) = root.parent().and_then(|data| data.parent()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for namespace in horizon_items::content_namespaces::tag_namespaces(resources) {
+        if namespace == "minecraft" {
+            continue;
+        }
+        let mut files = BTreeMap::new();
+        walk(
+            &resources
+                .join("data")
+                .join(&namespace)
+                .join("tags")
+                .join(kind),
+            &mut files,
+            false,
+        );
+        out.extend(
+            files
+                .into_iter()
+                .map(|(name, value)| (format!("{namespace}:{name}"), value)),
+        );
+    }
+    out
+}
+
 fn valid_resource_id(s: &str) -> bool {
     match s.split_once(':') {
         Some((ns, path)) => {
@@ -1192,6 +1227,13 @@ impl SyncData {
                 layers.entry(id).or_default().push(value);
             }
         }
+        // Content-mod namespaces beside minecraft's, under the same pack
+        // filter: a vanilla tag referencing one resolves here.
+        for (id, value) in content_namespace_tags(root, kind) {
+            if !overlay.hides_id(&folder, &id) {
+                layers.entry(id).or_default().push(value);
+            }
+        }
         for (id, packs) in overlay.tag_kind(kind) {
             for bytes in packs {
                 if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
@@ -1315,22 +1357,25 @@ impl SyncData {
             .collect();
         keys.sort();
         for key in keys {
-            let dir = tag_root.join(key.trim_start_matches("minecraft:"));
-            if !dir.is_dir() {
-                continue;
-            }
+            let kind = key.trim_start_matches("minecraft:");
+            let dir = tag_root.join(kind);
             let mut files = BTreeMap::new();
-            walk(&dir, &mut files, false);
-            if files.is_empty() {
+            if dir.is_dir() {
+                walk(&dir, &mut files, false);
+            }
+            let mut layers: BTreeMap<String, Vec<Value>> = files
+                .into_iter()
+                .map(|(name, value)| (format!("minecraft:{name}"), vec![value]))
+                .collect();
+            for (id, value) in content_namespace_tags(root, kind) {
+                layers.entry(id).or_default().push(value);
+            }
+            if layers.is_empty() {
                 continue;
             }
             let Some(names) = Self::registry_names(builtin, dynamic, &key) else {
                 continue;
             };
-            let layers: BTreeMap<String, Vec<Value>> = files
-                .into_iter()
-                .map(|(name, value)| (format!("minecraft:{name}"), vec![value]))
-                .collect();
             let tags = Self::synced_tag_entries(layers, &names);
             if !tags.is_empty() {
                 registries.push(RegistryTags {
@@ -1908,6 +1953,82 @@ mod tests {
             1,
             "one entry per registry"
         );
+    }
+
+    /// #24797: a vanilla tag referencing a content mod's tag resolves from
+    /// the mod namespace's files in the built root, in both the initial
+    /// load and the pack merge; a genuinely missing reference still drops
+    /// the referring tag.
+    #[test]
+    fn a_vanilla_tag_referencing_a_content_mod_tag_survives() {
+        let resources =
+            std::env::temp_dir().join(format!("horizon-synced-mod-tags-{}", std::process::id()));
+        let mc = resources.join("data/minecraft/tags/item");
+        let fm = resources.join("data/farmersdelight/tags/item");
+        std::fs::create_dir_all(&mc).unwrap();
+        std::fs::create_dir_all(&fm).unwrap();
+        std::fs::write(
+            mc.join("signs.json"),
+            r##"{"values":["#farmersdelight:canvas_signs"]}"##,
+        )
+        .unwrap();
+        std::fs::write(
+            mc.join("broken.json"),
+            r##"{"values":["#farmersdelight:missing"]}"##,
+        )
+        .unwrap();
+        std::fs::write(
+            fm.join("canvas_signs.json"),
+            r#"{"values":["minecraft:stick"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            resources.join(horizon_items::content_namespaces::MARKER),
+            r#"["farmersdelight"]"#,
+        )
+        .unwrap();
+        let root = resources.join("data/minecraft");
+        let builtin = Builtin {
+            registries: HashMap::from([(
+                "minecraft:item".to_owned(),
+                horizon_protocol::registry::Ids::from_names(vec!["minecraft:stick".to_owned()]),
+            )]),
+        };
+        let dynamic = Dynamic::default();
+        let sent = |tags: &UpdateTags, name: &str| {
+            tags.registries
+                .iter()
+                .find(|r| r.registry == "minecraft:item")
+                .and_then(|r| r.tags.iter().find(|t| t.name == name))
+                .map(|t| t.ids.clone())
+        };
+        let loaded = SyncData::load_tags(
+            &root,
+            &builtin,
+            &dynamic,
+            &horizon_world::conditions::LoadConditions::vanilla(),
+        );
+        assert_eq!(sent(&loaded, "minecraft:signs"), Some(vec![0]));
+        assert_eq!(sent(&loaded, "farmersdelight:canvas_signs"), Some(vec![0]));
+        assert_eq!(sent(&loaded, "minecraft:broken"), None);
+        let overlay_files: Vec<(String, Vec<Vec<u8>>)> = Vec::new();
+        let overlay = horizon_world::loot::PackOverlay::new(&overlay_files);
+        let mut merged = UpdateTags {
+            registries: Vec::new(),
+        };
+        SyncData::merge_registry_tags(
+            &mut merged,
+            &root,
+            &overlay,
+            &builtin,
+            &dynamic,
+            "minecraft:item",
+            "item",
+        );
+        assert_eq!(sent(&merged, "minecraft:signs"), Some(vec![0]));
+        assert_eq!(sent(&merged, "farmersdelight:canvas_signs"), Some(vec![0]));
+        assert_eq!(sent(&merged, "minecraft:broken"), None);
+        let _ = std::fs::remove_dir_all(&resources);
     }
 
     /// RegistrySynchronization.packRegistry: a client that knows the core
