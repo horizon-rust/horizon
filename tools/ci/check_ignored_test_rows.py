@@ -74,11 +74,9 @@ def target_kind(member, path):
     return "bin" if inside == "src/main.rs" else "lib"
 
 
-# An `#[ignore...]` attribute as `rust_tests.functions` sees it in blanked text, and the raw-text form that
-# must precede it (whitespace and comments blank to spaces; the `.*?` still reaches past a nested comment).
+# An `#[ignore...]` attribute as `rust_tests.functions` sees it in blanked text (comments and strings
+# already blank to spaces there, so no raw-text search is needed before it).
 IGNORE_ATTR = re.compile(r"#\s*\[\s*ignore(?![\w:])")
-_GAP = r"(?:\s|//[^\n]*|/\*.*?\*/)*"
-RAW_IGNORE_ATTR = re.compile(r"#" + _GAP + r"\[" + _GAP + r"ignore(?![\w:])", re.S)
 _WHITESPACE = re.compile(r"\s+")
 
 
@@ -91,7 +89,23 @@ def ignored_in_file(path, source, packages, kind):
     candidates = {}
     seen = set()
     for attribute in IGNORE_ATTR.finditer(text):
-        match = rust_tests.FN.search(text, attribute.start())
+        # The attributed function is the first `fn` outside any attribute's arguments: an intervening
+        # attribute can carry a `fn` token tree (`#[cfg_attr(any(), custom(fn fake()))]` before the real
+        # `#[test] fn`), which is inside that attribute's `[...]` and must not be taken for it.
+        match = None
+        depth = 0
+        position = attribute.start()
+        for candidate in rust_tests.FN.finditer(text, attribute.start()):
+            for char in text[position:candidate.start()]:
+                if char == "[":
+                    depth += 1
+                elif char == "]" and depth:
+                    depth -= 1
+            position = candidate.start()
+            if depth:
+                continue
+            match = candidate
+            break
         if match is None or match.start() in seen:
             continue
         seen.add(match.start())
@@ -145,7 +159,7 @@ def ignored_functions(root=ROOT):
         if folder is None:
             continue
         source = (root / path).read_text(errors="replace")
-        if "ignore" not in source or not RAW_IGNORE_ATTR.search(source):
+        if "ignore" not in source:
             continue
         found.extend(ignored_in_file(path, source, owners[folder], target_kind(folder, path)))
     return found
