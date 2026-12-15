@@ -572,6 +572,17 @@ impl RenderEntityBounds for Cushion {
     }
 }
 
+impl RenderEntityBounds for GeneralRow {
+    fn render_id(&self) -> u32 {
+        self.id
+    }
+
+    fn render_bounds(&self, alpha: f64) -> Aabb {
+        let at = self.previous.lerp(self.position, alpha);
+        self.render_cull_bounds(at)
+    }
+}
+
 /// Whether this projectile still lives its list's tick: an arrow's state was
 /// not removed. A thrown projectile leaves its list through the batch's own
 /// keep flags, not a field of its own.
@@ -809,6 +820,7 @@ mod render_bounds_tests {
             random: horizon_core::random::EntityRandom::own(
                 horizon_core::random::LegacyRandom::new(0),
             ),
+            size_answer: None,
         };
         let bounds = frame.render_bounds(1.0);
         assert!(bounds.min_position().x <= -0.71875);
@@ -1386,6 +1398,26 @@ pub(super) use with_entity;
 mod list_borrows;
 pub(super) use list_borrows::entity_lists_of;
 pub(crate) use list_borrows::{borrow_level_list, borrow_lists};
+/// Borrow the acting player's live body (disjoint from `mobs`, `dragon`, and `world`).
+macro_rules! acting_player_body_of {
+    ($game:ident) => {
+        $game.player.as_ref().map(|p| {
+            horizon_client::health::LivingBody::Player(horizon_client::health::PlayerBody {
+                entity_id: p.entity_id,
+                uuid: $game.lan_acting_uuid,
+                health: p.health.health(),
+                absorption: p.health.absorption(),
+                attributes: Some(&p.attributes),
+                effects: Some(&$game.potions.effects),
+                main_hand: $game.inventory.get($game.selected).and_then(|s| s.as_ref()),
+                off_hand: $game.offhand.as_ref(),
+                attachments: Some(&$game.player_state.attachments),
+            })
+        })
+    };
+}
+pub(super) use acting_player_body_of;
+
 /// The level `$game` ticks, lent to a hit's damage hooks with its block registry and merged
 /// tag tables, so a mob or the player beside them can take the hit. With `$attack` (an
 /// [`Attack`](horizon_client::health::Attack) the site took first), the level of that attack.
@@ -1399,6 +1431,9 @@ macro_rules! damage_level_of {
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,
         )
+        .with_attributes(&$game.motion.attributes)
+        .with_epoch($game.native_lifecycle.epoch())
+        .with_entity_attachments(&$game.entity_attachments)
         .attacked_by($game.combat.attack())
     };
     ($game:ident, $attack:expr) => {
@@ -1409,6 +1444,9 @@ macro_rules! damage_level_of {
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,
         )
+        .with_attributes(&$game.motion.attributes)
+        .with_epoch($game.native_lifecycle.epoch())
+        .with_entity_attachments(&$game.entity_attachments)
         .attacked_by($attack)
     };
     ($game:ident) => {
@@ -1419,6 +1457,9 @@ macro_rules! damage_level_of {
             Some(&$game.pack.block_registries),
             &$game.damage_hooks,
         )
+        .with_attributes(&$game.motion.attributes)
+        .with_epoch($game.native_lifecycle.epoch())
+        .with_entity_attachments(&$game.entity_attachments)
     };
 }
 pub(super) use damage_level_of;
@@ -1884,7 +1925,8 @@ impl Entity for ItemEntity {
     }
     stored_motion!();
     fn portal_size(&self) -> Option<(f32, f32)> {
-        Some((0.25, 0.25))
+        let [w, h, _] = self.dims();
+        Some((w, h))
     }
     fn selector_target(&self) -> Option<Target> {
         Some(Target::Item(self.id))
@@ -1968,7 +2010,8 @@ impl Entity for ExperienceOrb {
     }
     stored_motion!();
     fn portal_size(&self) -> Option<(f32, f32)> {
-        Some((0.5, 0.5))
+        let [w, h, _] = self.dims();
+        Some((w, h))
     }
     fn selector_target(&self) -> Option<Target> {
         Some(Target::Orb(self.id))
@@ -2020,7 +2063,9 @@ impl Entity for Boat {
         let yaw = if yaw.is_finite() { yaw } else { previous[0] };
         let pitch = if pitch.is_nan() { previous[1] } else { pitch };
         self.yaw = yaw;
+        self.previous_yaw = yaw;
         self.pitch = pitch.clamp(-90.0, 90.0);
+        self.previous_pitch = self.pitch;
     }
     fn native_type(&self) -> Cow<'static, str> {
         self.entity_type().into()
@@ -2058,12 +2103,13 @@ impl Entity for Boat {
     fn is_vehicle(&self) -> bool {
         true
     }
-    /// `Boat.getEyeY`: the top of the 0.5625 box.
+    /// `Boat.getEyeY`: the top of the 0.5625 box, or the `entity_size` answer's eye height.
     fn fluid_eye_y(&self) -> f64 {
-        self.position.y + super::boats::HEIGHT
+        self.position.y + self.eye_height()
     }
     fn portal_size(&self) -> Option<(f32, f32)> {
-        Some((super::boats::WIDTH as f32, super::boats::HEIGHT as f32))
+        let [w, h, _] = self.dims();
+        Some((w, h))
     }
     fn can_use_portal(&self, game: &Game<'_>) -> bool {
         game.vehicle_can_use_portal(self.id)
@@ -2154,10 +2200,8 @@ impl Entity for Minecart {
         true
     }
     fn portal_size(&self) -> Option<(f32, f32)> {
-        Some((
-            super::minecarts::WIDTH as f32,
-            super::minecarts::HEIGHT as f32,
-        ))
+        let [w, h, _] = self.dims();
+        Some((w, h))
     }
     fn can_use_portal(&self, game: &Game<'_>) -> bool {
         game.vehicle_can_use_portal(self.id)
@@ -2219,6 +2263,7 @@ impl Entity for ArmorStand {
         self.yaw = yaw;
         self.previous_yaw = yaw;
         self.pitch = pitch.clamp(-90.0, 90.0);
+        self.previous_pitch = self.pitch;
     }
     fn fluid_eye_y(&self) -> f64 {
         ArmorStand::fluid_eye_y(self)
@@ -2405,7 +2450,8 @@ impl Entity for PrimedTnt {
     }
     /// `PrimedTnt` is 0.98 across.
     fn portal_size(&self) -> Option<(f32, f32)> {
-        Some((0.98, 0.98))
+        let [w, h, _] = self.dims();
+        Some((w, h))
     }
     fn can_use_portal(&self, game: &Game<'_>) -> bool {
         game.tnt_can_use_portal(self.id)
@@ -2506,7 +2552,7 @@ impl Entity for FallingBlock {
         Some(Target::Falling(self.id))
     }
     fn bounds(&self) -> Aabb {
-        horizon_client::falling_block::bounds(self.position)
+        FallingBlock::bounds(self)
     }
 }
 
@@ -2649,7 +2695,7 @@ impl Entity for Projectile {
         !self.stuck && !self.kind.ignores_blast()
     }
     fn explosion_eye_height(&self) -> f64 {
-        self.kind.eye_height()
+        self.eye_height()
     }
     fn push_from_explosion(&mut self, push: Vec3) {
         if let Some(summed) = finite_velocity_add(self.velocity, push) {
@@ -2751,7 +2797,10 @@ impl Entity for Rocket {
     stored_motion!();
     /// A rocket that carries its owner stays.
     fn portal_size(&self) -> Option<(f32, f32)> {
-        (self.attached_to.is_none() && !self.attached).then_some((0.25, 0.25))
+        (self.attached_to.is_none() && !self.attached).then(|| {
+            let [w, h, _] = self.dims();
+            (w, h)
+        })
     }
     fn portal_from(&self) -> Option<Vec3> {
         Some(self.previous)
@@ -2833,7 +2882,8 @@ impl Entity for ThrownTrident {
     }
     stored_motion!();
     fn portal_size(&self) -> Option<(f32, f32)> {
-        Some((0.5, 0.5))
+        let [w, h, _] = self.dims();
+        Some((w, h))
     }
     fn portal_from(&self) -> Option<Vec3> {
         Some(self.previous)
@@ -2848,16 +2898,12 @@ impl Entity for ThrownTrident {
     fn pushed_by_explosion(&self) -> bool {
         !self.in_ground
     }
-    /// `EntityType.TRIDENT`: eyes at 0.13.
+    /// `EntityType.TRIDENT`: eyes at 0.13, or the `entity_size` answer's eye height.
     fn explosion_eye_height(&self) -> f64 {
-        f64::from(0.13_f32)
+        self.eye_height()
     }
     fn bounds(&self) -> Aabb {
-        let p = self.position;
-        Aabb::new(
-            Vec3::new(p.x - 0.25, p.y, p.z - 0.25),
-            Vec3::new(p.x + 0.25, p.y + 0.5, p.z + 0.25),
-        )
+        ThrownTrident::bounds(self)
     }
     /// `AbstractArrow.noPhysics`, set once a loyal trident turns back. Its own
     /// field is the write's store, so `stored` is None for a trident.
@@ -3252,6 +3298,7 @@ mod set_rotation_tests {
             rotation: [0.0, 0.0],
             following: None,
             fire_ticks: 0,
+            size_answer: None,
         };
         orb.set_rotation([90.0, 10.0]);
         assert_eq!(orb.rotation(), [90.0, 10.0]);
