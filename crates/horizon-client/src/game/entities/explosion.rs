@@ -1203,6 +1203,7 @@ impl Game<'_> {
         damage_type: &str,
         interaction: BlockInteraction,
         blocks: &[[i32; 3]],
+        entity: Option<(u32, &'static str)>,
     ) -> Vec<(u32, [f64; 3])> {
         if radius < 1.0e-5 {
             return Vec::new();
@@ -1345,6 +1346,24 @@ impl Game<'_> {
         // entity `blast_by` names), read once for the walk as the
         // DamageSource was made.
         let damage_owner = self.blast_damage_owner(blast_by);
+        // DamageSources.explosion(direct, causing): a fresh source for the
+        // whole walk, never the outer attack that happened to start it.
+        let direct = entity
+            .map(|(id, _)| id)
+            .or(self.combat.explosion_direct)
+            .or(exploding);
+        let mut attack =
+            self.entity_attack(blast_by, direct.and_then(|id| self.level_entity(id as i32)));
+        // A ticking projectile or a just-removed exploder may no longer
+        // be in the resident list. Its source still names that entity.
+        if let Some(id) = direct {
+            attack.direct = Some(id as i32);
+            if self.combat.attack().projectile == attack.direct {
+                attack.projectile = attack.direct;
+                attack.projectile_is_large_fireball =
+                    self.combat.attack().projectile_is_large_fireball;
+            }
+        }
         let mut destroyed_contents = Vec::new();
         let provenance = self.lan.as_ref().is_some_and(|lan| lan.hub.provenance_on());
         let mut gone = Vec::new();
@@ -1425,69 +1444,30 @@ impl Game<'_> {
                         // (`Creeper.killedEntity`).
                         let source = horizon_client::mobs::Damage {
                             kind,
-                            // A projectile's owner (`getIndirectSourceEntity`),
-                            // else the exploding mob itself.
-                            attacker: self
-                                .combat
-                                .explicit_explosion_cause
-                                .as_ref()
-                                .and_then(|c| c.as_ref())
-                                .filter(|c| c.player)
-                                .map(|_| Who::Player)
-                                .or_else(|| {
-                                    let player = self.combat.blast_owner_player
-                                        && self.combat.explicit_explosion_cause.is_none();
-                                    player.then_some(Who::Player)
-                                })
-                                .or_else(|| {
-                                    attacker
-                                        .as_ref()
-                                        .map(|&(id, _)| id)
-                                        .filter(|&o| o != m.id)
-                                        .filter(|_| {
-                                            self.combat
-                                                .explicit_explosion_cause
-                                                .as_ref()
-                                                .is_none_or(|c| {
-                                                    c.as_ref().is_some_and(|c| c.species.is_some())
-                                                })
-                                        })
-                                        .map(horizon_client::mobs::Who::Mob)
-                                }),
+                            attacker: attack.living_cause.filter(|&who| who != Who::Mob(m.id)),
                             from: Some(center),
                             attacker_species: cause,
                             // `DamageSources.explosion(direct, causing)`: the
                             // exploding entity is the direct entity even when
                             // nothing caused it (an ownerless primed TNT,
                             // cart or crystal); a bed's blast has neither.
-                            direct: self.combat.explosion_direct.is_some()
-                                || self.combat.explosion_source.is_some(),
+                            direct: direct.is_some(),
                             direct_on_fire: false,
                         };
-                        // `DamageSource.isDirect`: a blast's direct entity is the
-                        // one that exploded, so only a mob's own blast (a creeper's,
-                        // a wither's) is its causing entity's direct hit; a primed
-                        // TNT's, a projectile's or a crystal's is not.
-                        let own_blast = self.combat.blast_owner.is_none()
-                            && self.combat.explosion_owner.is_none()
-                            && self.combat.explicit_explosion_cause.is_none();
-                        m.indirect_blast = source.attacker.is_some()
-                            && !(own_blast && source.attacker == exploding.map(Who::Mob));
                         // The push resists `EXPLOSION_KNOCKBACK_RESISTANCE`
                         // (`blast_hit`), not `KNOCKBACK_RESISTANCE`: its base is
                         // 0 for every mob type, so iron golems and ravagers are pushed.
                         let victim = m.id;
                         let hurt = hurt_mob(
-                            crate::game::entity::damage_level_of!(self, scoped),
+                            crate::game::entity::damage_level_of!(self, &attack),
                             m,
                             hurtable,
                             cause,
                             (amount, source),
                         );
-                        self.mobs[i].indirect_blast = false;
                         if hurt {
                             if source.attacker == Some(Who::Player) {
-                                let guest = self.combat.blast_guest;
+                                let guest = damage_owner.2;
                                 if let Some(uuid) = self.player_uuid_of(guest) {
                                     self.last_hurt_by_player.insert(
                                         victim,
@@ -2053,8 +2033,14 @@ impl Game<'_> {
         let outer = std::mem::take(&mut self.combat.blast_hit_list);
         let outer_ids = std::mem::take(&mut self.combat.blast_hit_ids);
         self.explosion_detonate(center, radius, &mut targets);
-        let pushed =
-            self.explosion_hurt_entities(center, radius, damage_type, interaction, &targets);
+        let pushed = self.explosion_hurt_entities(
+            center,
+            radius,
+            damage_type,
+            interaction,
+            &targets,
+            source.entity,
+        );
         self.combat.blast_hit_list = outer;
         self.combat.blast_hit_ids = outer_ids;
         self.explosion_block_step(&mut targets, radius, interaction, fire, &start)?;
@@ -2493,6 +2479,7 @@ impl Game<'_> {
                     "minecraft:explosion",
                     BlockInteraction::Destroy,
                     &[],
+                    None,
                 );
                 let mut remaining: Vec<_> = self
                     .dropped

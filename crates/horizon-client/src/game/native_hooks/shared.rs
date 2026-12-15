@@ -1631,12 +1631,8 @@ impl Game<'_> {
         Attack {
             attacker,
             held,
-            projectile: None,
-            projectile_is_arrow: false,
-            direct: None,
-            position: None,
-            projectile_weapon: None,
             player_uuid,
+            ..Default::default()
         }
     }
     /// [`Self::attack_of`] for the attacker a damage source names: the player, a mob, or (none)

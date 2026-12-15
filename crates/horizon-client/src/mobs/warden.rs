@@ -9,7 +9,7 @@ use super::{
     path::PathType,
     warden_brain::{self, Brain},
 };
-use crate::health::{Attack, DamageLevel, mob_source};
+use crate::health::{Attack, DamageLevel};
 use crate::sculk::{self, Context, Info};
 use horizon_core::geometry::{Vec3, trig::Mth};
 use horizon_protocol::entity_data::PositionSource;
@@ -330,7 +330,7 @@ pub struct Warden {
     /// `getClientAngerLevel`, synchronised once a second.
     pub client_anger: i32,
     /// Attackers noted by `hurtServer` and not yet reacted to.
-    hurt_by: Vec<(Option<Who>, bool)>,
+    hurt_by: Vec<(Who, bool)>,
 }
 impl Warden {
     pub fn target(&self) -> Option<Who> {
@@ -524,14 +524,11 @@ pub fn hurt(m: &mut Mob, source: &Damage, attack: &Attack) {
     if m.no_ai || digging_or_emerging(m) {
         return;
     }
-    // `DamageSource.isDirect`: the direct entity is the causing one, whatever the type. A hit
-    // through a projectile (an arrow, a firework rocket, a thrown potion, a llama's spit) is
-    // not, and neither is a blast of something else than its causing entity (a primed TNT, an
-    // end crystal).
-    let hit = mob_source(source, attack);
-    let direct = hit.direct == hit.causing && !m.indirect_blast;
-    if let Some(st) = m.extra.warden.as_mut() {
-        st.hurt_by.push((source.attacker, direct));
+    let entities = attack.mob_entities(source);
+    if let Some(attacker) = entities.causing
+        && let Some(st) = m.extra.warden.as_mut()
+    {
+        st.hurt_by.push((attacker, entities.is_direct));
     }
 }
 /// The rest of `Warden.hurtServer`.
@@ -542,17 +539,16 @@ fn handle_hurt(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         .as_mut()
         .map(|st| std::mem::take(&mut st.hurt_by))
         .unwrap_or_default();
-    for (attacker, direct) in hurt {
+    for (who, direct) in hurt {
         increase_anger(
             m,
             w,
-            attacker,
+            Some(who),
             AngerLevel::Angry.minimum() + ON_HURT_ANGER_BOOST,
             false,
             events,
         );
         if !warden_brain::mem(m).attack_target.present()
-            && let Some(who) = attacker
             && let Some(p) = position_of(w, who)
             && (direct || m.distance_sqr(p) < 25.0)
         {
@@ -1215,7 +1211,7 @@ mod tests {
         };
         hurt(&mut m, &source, &attack);
         let st = m.extra.warden.as_ref().expect("a warden's state");
-        assert_eq!(st.hurt_by, [(Some(Who::Mob(1)), false)]);
+        assert_eq!(st.hurt_by, [(Who::Mob(1), false)]);
     }
 
     /// `/damage ... minecraft:trident by @s` makes the player both the direct
@@ -1236,7 +1232,7 @@ mod tests {
         };
         hurt(&mut m, &source, &attack);
         let st = m.extra.warden.as_ref().expect("a warden's state");
-        assert_eq!(st.hurt_by, [(Some(Who::Player), true)]);
+        assert_eq!(st.hurt_by, [(Who::Player, true)]);
     }
 
     /// `Warden.hurtServer` targets its attacker at once from any range only
@@ -1294,22 +1290,83 @@ mod tests {
             ),
             ("lit TNT's blast", blast, true, false),
         ];
-        for (what, source, indirect_blast, direct) in cases {
+        for (what, source, tnt, direct) in cases {
             let mut m = Mob::new(1, crate::mobs::sensor_scan_tests::kind(), Vec3::ZERO, 0.0);
             register(&mut m);
-            m.indirect_blast = indirect_blast;
-            // Every hit here that isn't direct and isn't a blast comes through a projectile.
-            // A creeper's own blast names the creeper as its direct entity too
-            // (`damageSources().explosion(this, this)`).
             let attack = Attack {
-                projectile: (!direct && !indirect_blast).then_some(3),
-                direct: (direct && source.kind == DamageKind::Explosion).then_some(2),
+                attacker: 7,
+                projectile: (!direct && !tnt).then_some(3),
+                direct: (source.kind == DamageKind::Explosion).then_some(if tnt { 4 } else { 2 }),
                 ..Default::default()
             };
             hurt(&mut m, &source, &attack);
             let st = m.extra.warden.as_ref().unwrap();
-            assert_eq!(st.hurt_by, [(source.attacker, direct)], "{what}");
+            assert_eq!(st.hurt_by, [(source.attacker.unwrap(), direct)], "{what}");
         }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn hurt_angers_the_cause_but_only_direct_or_close_hits_skip_the_roar() {
+        let cow = Mob::new(
+            9,
+            crate::mobs::sensor_scan_tests::kind(),
+            Vec3::new(9.0, 0.0, 0.0),
+            0.0,
+        );
+        let others = [cow.seen(None, &crate::items::Items::empty())];
+        assert!(crate::mobs::world::with_test_world(
+            &others,
+            |world, types| {
+                let mut world = world.clone();
+                world.player = Some(crate::mobs::world::test_player(Vec3::new(10.0, 0.0, 0.0)));
+                let kind = std::sync::Arc::new(types.types["minecraft:warden"].clone());
+                let named = DamageKind::Named(crate::mobs::NamedDamage::new("test:impact", 0));
+                for (cause, damage, direct, projectile, target) in [
+                    (Who::Mob(9), DamageKind::MobAttack, None, None, true),
+                    (Who::Player, DamageKind::Arrow, None, Some(12), false),
+                    (Who::Mob(9), DamageKind::Explosion, Some(9), None, true),
+                    (Who::Mob(9), DamageKind::Explosion, Some(20), None, false),
+                    (Who::Player, named, Some(9), None, false),
+                    (Who::Player, named, Some(7), None, true),
+                ] {
+                    let mut m = Mob::new(1, kind.clone(), Vec3::ZERO, 0.0);
+                    register(&mut m);
+                    let away = [1, 2, 3, 4];
+                    m.extra.warden.as_mut().unwrap().anger =
+                        AngerManagement::from_saved([(away, 35)]);
+                    let attack = Attack {
+                        attacker: if cause == Who::Player { 7 } else { 9 },
+                        living_cause: direct.map(|_| cause),
+                        direct,
+                        projectile,
+                        ..Default::default()
+                    };
+                    let source = Damage {
+                        attacker: direct.is_none().then_some(cause),
+                        ..Damage::of(damage)
+                    };
+                    let mut level = crate::health::TestLevel::new(0);
+                    assert!(m.damage(&mut level.level().attacked_by(&attack), 1.0, source));
+                    handle_hurt(&mut m, &world, &mut Vec::new());
+                    let state = m.extra.warden.as_ref().unwrap();
+                    assert_eq!(state.anger.suspects(), &[cause]);
+                    assert_eq!(state.anger.anger_of(cause), 100);
+                    assert_eq!(state.target(), target.then_some(cause), "{source:?}");
+                    assert_eq!(state.anger.unloaded().next(), Some((away, 35)));
+                    if !target {
+                        // The same indirect hit inside five blocks sets a target,
+                        // even though the living damage cooldown refuses it.
+                        m.position = Vec3::new(7.0, 0.0, 0.0);
+                        assert!(!m.damage(&mut level.level().attacked_by(&attack), 1.0, source));
+                        handle_hurt(&mut m, &world, &mut Vec::new());
+                        let state = m.extra.warden.as_ref().unwrap();
+                        assert_eq!(state.target(), Some(cause));
+                        assert_eq!(state.anger.anger_of(cause), 150);
+                    }
+                }
+            }
+        ));
     }
 
     #[test]

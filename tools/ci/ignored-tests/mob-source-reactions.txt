@@ -1,0 +1,3 @@
+horizon-client game::native_hit_attempt_tests::ghast_reflection_requires_a_live_player_cause_and_checks_immunity_once lib daily resources
+horizon-client-lib mobs::creaking::tests::heart_hurt_requires_a_living_direct_projectile_or_responsible_player lib daily resources
+horizon-client-lib mobs::warden::tests::hurt_angers_the_cause_but_only_direct_or_close_hits_skip_the_roar lib daily resources
