@@ -482,11 +482,21 @@ fn build_large_network(b: &Behaviours, ids: &Ids, cfg: &Config, w: &mut World) {
             w.wire(b, ids, link_x, 64, z + 2);
         }
     }
-    // Diagonal (staircase in plan) branch off the last row.
-    for i in 1..=10 {
-        w.wire(b, ids, 50 + i, 64, last_z + i / 2);
+    // Diagonal branch off the last row: a staircase in plan, alternating
+    // south/east steps. Wires connect only to face-adjacent neighbours
+    // (`wire_connection_state` queries the four horizontal sides), so a
+    // purely diagonal placement would conduct nothing. Tapped just past
+    // the row's last repeater (x = 46, power 15) so the 8-wire branch
+    // still reaches its lamp at power 7.
+    let mut branch_x = 46;
+    let mut branch_z = last_z;
+    for _ in 0..4 {
+        branch_z += 1;
+        w.wire(b, ids, branch_x, 64, branch_z);
+        branch_x += 1;
+        w.wire(b, ids, branch_x, 64, branch_z);
     }
-    w.set(b, pos(61, 64, last_z + 5), ids.lamp);
+    w.set(b, pos(branch_x + 1, 64, branch_z), ids.lamp);
 }
 
 struct Phase {
