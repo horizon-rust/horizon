@@ -271,12 +271,8 @@ impl Renderer {
             });
         }
         if !views.views().is_empty() {
-            self.uploads.buffer(
-                encoder,
-                &self.globals,
-                0,
-                bytemuck::bytes_of(&globals),
-            );
+            self.uploads
+                .buffer(encoder, &self.globals, 0, bytemuck::bytes_of(&globals));
         }
         self.world_views.targets = targets;
         self.world_views.capture_target = capture_target;

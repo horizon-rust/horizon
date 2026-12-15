@@ -44,25 +44,25 @@ fn pack_sun_and_moon_properties_control_independent_pixels() {
         (-1.0, 0.0, 0xff0000ff, crate::mesher::VERY_BRIGHT),
         (0.0, 1.0, 0xff00ff00, crate::mesher::LOW),
     ]
-        .into_iter()
-        .flat_map(|(left, right, color, tier)| {
-            [
-                [left, -1.0, 0.0],
-                [right, -1.0, 0.0],
-                [right, 1.0, 0.0],
-                [left, 1.0, 0.0],
-            ]
-            .map(|pos| super::super::Vertex {
-                pos,
-                color,
-                uv: [0.0; 2],
-                layer: 2 | u32::from(tier) << 16,
-                light: 0,
-                normal: [0; 4],
-                glint_uv: [0.0; 2],
-            })
+    .into_iter()
+    .flat_map(|(left, right, color, tier)| {
+        [
+            [left, -1.0, 0.0],
+            [right, -1.0, 0.0],
+            [right, 1.0, 0.0],
+            [left, 1.0, 0.0],
+        ]
+        .map(|pos| super::super::Vertex {
+            pos,
+            color,
+            uv: [0.0; 2],
+            layer: 2 | u32::from(tier) << 16,
+            light: 0,
+            normal: [0; 4],
+            glint_uv: [0.0; 2],
         })
-        .collect();
+    })
+    .collect();
     let frame = frame(&hud, &vertices);
     let red = [255, 0, 0];
     let green = [0, 255, 0];
@@ -382,11 +382,7 @@ fn pack_visibility_selects_geometry_without_changing_order_or_unrelated_parts() 
         vertex.layer = 2 | u32::from(tier) << 16;
         [vertex; 4]
     };
-    let celestial = [
-        quad(crate::mesher::VERY_BRIGHT),
-        quad(crate::mesher::LOW),
-    ]
-    .concat();
+    let celestial = [quad(crate::mesher::VERY_BRIGHT), quad(crate::mesher::LOW)].concat();
     let mut frame = frame(&hud, &celestial);
     frame.sky.sunrise_color[3] = 1.0;
     frame.stars = Some((Mat4::IDENTITY, 1.0));
@@ -500,7 +496,7 @@ fn a_pack_switch_and_a_pack_sky_each_hide_their_own_body() {
         moon,
         ..Default::default()
     };
-    let hud = HudBatch::new(
+    let hud = crate::hud::HudBatch::new(
         [8, 1],
         crate::hud::GuiScale {
             requested: 0,
@@ -524,7 +520,13 @@ fn a_pack_switch_and_a_pack_sky_each_hide_their_own_body() {
     let mut hidden_frame = frame(&hud, &[]);
     hidden_frame.celestial_visibility.hide_sun = true;
     assert_eq!(
-        visible_bodies(&sun_and_moon, false, (false, false), switches(true, true), &hidden_frame),
+        visible_bodies(
+            &sun_and_moon,
+            false,
+            (false, false),
+            switches(true, true),
+            &hidden_frame,
+        ),
         6..12
     );
     let mut sun_missing = frame(&hud, &sun_and_moon[4..]);
@@ -552,8 +554,14 @@ fn a_pack_switch_and_a_pack_sky_each_hide_their_own_body() {
     assert!(!hidden_moon.iter().any(|part| part.stage == "MOON"));
     hidden_frame.celestial_visibility.hide_moon = true;
     assert!(
-        visible_bodies(&sun_and_moon, false, (false, false), switches(true, true), &hidden_frame)
-            .is_empty()
+        visible_bodies(
+            &sun_and_moon,
+            false,
+            (false, false),
+            switches(true, true),
+            &hidden_frame,
+        )
+        .is_empty()
     );
     // The End's flashes are neither a sun nor a moon: they keep their whole range.
     let flashes = [quad(VERY_BRIGHT), quad(VERY_BRIGHT)].concat();

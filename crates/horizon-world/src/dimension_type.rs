@@ -805,7 +805,8 @@ mod level_type_tests {
                 }
             }
         });
-        let facts = DimensionFacts::patched(DimensionFacts::overworld(), "test:sky", &json).unwrap();
+        let facts =
+            DimensionFacts::patched(DimensionFacts::overworld(), "test:sky", &json).unwrap();
         assert!(facts.hide_sun && !facts.hide_moon && facts.hide_sunrise);
         let inherited = DimensionFacts::patched(
             &facts,

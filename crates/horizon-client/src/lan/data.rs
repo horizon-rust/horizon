@@ -1792,13 +1792,15 @@ mod tests {
             overworld,
             false,
         )];
-        let dimension = |id: &str| ModDimension {
-            id: id.into(),
-            stem: String::new(),
-            dimension_type:
-                r#"{"min_y":-128,"height":448,"horizon":{"sky":{"hide_sun":true,"hide_moon":true,"hide_sunrise":true}},"attributes":{"minecraft:gameplay/fast_lava":true}}"#
-                    .into(),
-            sea_level: None,
+        let dimension = |id: &str| {
+            ModDimension {
+                id: id.into(),
+                stem: String::new(),
+                dimension_type:
+                    r#"{"min_y":-128,"height":448,"horizon":{"sky":{"hide_sun":true,"hide_moon":true,"hide_sunrise":true}},"attributes":{"minecraft:gameplay/fast_lava":true}}"#
+                        .into(),
+                sea_level: None,
+            }
         };
         mod_dimension_types(
             &[dimension("test:pocket"), dimension("test:packed")],

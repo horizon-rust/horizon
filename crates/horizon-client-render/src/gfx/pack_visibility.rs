@@ -65,20 +65,20 @@ pub(super) fn visible_bodies(
     visibility: SkyVisibility,
     frame: &Frame<'_>,
 ) -> std::ops::Range<u32> {
-    let hide = |own: bool, shown: bool, mod_hidden: bool| {
-        !end_sky && (own || !shown || mod_hidden)
-    };
+    let hide = |own: bool, shown: bool, mod_hidden: bool| !end_sky && (own || !shown || mod_hidden);
     super::celestial::bodies(
         quads,
         hide(own_sun, visibility.sun, frame.celestial_visibility.hide_sun),
-        hide(own_moon, visibility.moon, frame.celestial_visibility.hide_moon),
+        hide(
+            own_moon,
+            visibility.moon,
+            frame.celestial_visibility.hide_moon,
+        ),
     )
 }
 
 fn sunrise_visible(frame: &Frame<'_>, visibility: SkyVisibility) -> bool {
-    frame.sky.sunrise_color[3] > 0.001
-        && visibility.sky
-        && !frame.celestial_visibility.hide_sunrise
+    frame.sky.sunrise_color[3] > 0.001 && visibility.sky && !frame.celestial_visibility.hide_sunrise
 }
 
 /// Native sunrise and void submission share the vanilla sky visibility request. Keeping
