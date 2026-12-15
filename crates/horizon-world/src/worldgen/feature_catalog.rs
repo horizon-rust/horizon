@@ -23,7 +23,37 @@ pub struct FeatureCatalog {
     /// only on this immutable catalog, never on block bindings, so a hit
     /// replays the same text and charges the same budget a fresh expansion
     /// would. Errors are not cached.
-    expanded: Mutex<BTreeMap<(bool, String), (String, usize, usize)>>,
+    expanded: Mutex<ExpandedCache>,
+}
+/// Bounds on the expansion cache: total retained expanded text, entry count,
+/// and the largest single expansion worth retaining. Vanilla's named working
+/// set is a few MiB; past the caps the cache clears wholesale (misses simply
+/// re-expand, so semantics are unaffected) instead of retaining a data
+/// pack's expanded trees for the catalog's lifetime.
+const MAX_EXPANDED_BYTES: usize = 32 * 1024 * 1024;
+const MAX_EXPANDED_ENTRIES: usize = 16384;
+const MAX_EXPANDED_ENTRY_BYTES: usize = 1024 * 1024;
+struct ExpandedCache {
+    entries: BTreeMap<(bool, String), (String, usize, usize)>,
+    bytes: usize,
+}
+impl ExpandedCache {
+    fn insert(&mut self, key: (bool, String), entry: (String, usize, usize)) {
+        if entry.0.len() > MAX_EXPANDED_ENTRY_BYTES {
+            return;
+        }
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes -= old.0.len();
+        }
+        if self.bytes + entry.0.len() > MAX_EXPANDED_BYTES
+            || self.entries.len() >= MAX_EXPANDED_ENTRIES
+        {
+            self.entries.clear();
+            self.bytes = 0;
+        }
+        self.bytes += entry.0.len();
+        self.entries.insert(key, entry);
+    }
 }
 struct Expansion {
     remaining: usize,
@@ -99,7 +129,10 @@ impl FeatureCatalog {
                 .filter_map(|(name, values)| values.is_empty().then_some(name.clone()))
                 .collect(),
             tags: built.tags,
-            expanded: Mutex::new(BTreeMap::new()),
+            expanded: Mutex::new(ExpandedCache {
+                entries: BTreeMap::new(),
+                bytes: 0,
+            }),
         })
     }
     pub(super) fn feature_names(&self) -> impl Iterator<Item = &str> {
@@ -185,11 +218,11 @@ impl FeatureCatalog {
             )));
         }
         let cached = {
-            let expanded = self
+            let cache = self
                 .expanded
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            expanded.get(&key).cloned()
+            cache.entries.get(&key).cloned()
         };
         if let Some((json, visits, height)) = cached {
             work.charge(depth + 1, visits, height)?;
