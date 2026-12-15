@@ -1290,6 +1290,9 @@ struct Game<'a> {
     text_patches: std::cell::RefCell<Vec<horizon_client::font::Patch>>,
     /// Prepared block-entity copies for this frame, in entity-stream order.
     prepared_model_draws: std::cell::RefCell<Vec<horizon_client::gfx::PreparedModelDraw>>,
+    /// This frame's particle quads as records, when the renderer expands them
+    /// (`Renderer::expands_particles`); empty otherwise.
+    particle_quads: horizon_client::gfx::ParticleQuads,
     world_geometry: Option<horizon_client::world_geometry::WorldGeometry>,
     /// `DebugRenderer.renderers`: the ids `debug_renderer_draw` is asked about.
     debug_renderers: Vec<String>,
@@ -6689,6 +6692,8 @@ impl Game<'_> {
         fov_degrees: f32,
         out: &mut Vec<Vertex>,
     ) {
+        // Records no renderer took (`stage_particle_quads`) were an earlier frame's.
+        self.particle_quads.clear();
         self.apply_mod_particle_clear();
         if self.client_particle_count() == 0 {
             return;
@@ -6709,13 +6714,25 @@ impl Game<'_> {
         self.mark_material(particles, "", particle);
         let world = &self.world;
         let particle_mode = self.settings.horizon.particle_culling;
+        // Where the renderer expands them (`HORIZON_PARTICLES_GPU`, `Renderer::expands_particles`),
+        // the camera-facing quads go to it as records instead of into `out`.
+        let mut quads = std::mem::take(&mut self.particle_quads);
+        let records = self
+            .renderer
+            .as_ref()
+            .is_some_and(|renderer| renderer.expands_particles())
+            .then_some(&mut quads);
         if particle_mode == horizon_client::graphics::ParticleCullingMode::Off {
-            self.particles.render(
+            // Vanilla's own test, whatever the setting says: no quad for a particle outside the
+            // camera's frustum pulled back 3 blocks (`ParticleEngine.extract`, #7255).
+            self.particles.render_quads_in_view(
                 camera,
                 self.particle_rotation(),
                 alpha as f32,
+                self.view_frustum.as_ref(),
                 &|b| world.light(b[0], b[1], b[2]),
                 out,
+                records,
             );
         } else {
             let frustum = self.view_frustum;
@@ -6729,7 +6746,7 @@ impl Game<'_> {
             });
             {
                 let mut particle_culling = self.particle_occlusion_context(camera);
-                self.particles.render_culled(
+                self.particles.render_quads_culled(
                     camera,
                     self.particle_rotation(),
                     alpha as f32,
@@ -6739,10 +6756,14 @@ impl Game<'_> {
                     &mut |min, max| particle_culling.hidden(min, max),
                     &|b| world.light(b[0], b[1], b[2]),
                     out,
+                    records,
                 );
             }
             self.finish_async_particle_culling();
         }
+        // Prepared copies staged from here on draw after the particles.
+        quads.draws_before = self.prepared_model_draws.borrow().len() as u32;
+        self.particle_quads = quads;
         self.lit_particles(particles..out.len());
         self.mark_entity(out.len(), "minecraft:item");
         self.pickup_item_geometry(camera, alpha, out);
@@ -6763,6 +6784,7 @@ impl Game<'_> {
         if self.mod_clear_particles.get() {
             self.apply_mod_particle_clear();
             out.truncate(first);
+            self.particle_quads.clear();
             {
                 let mut frame = self.skin_frame.borrow_mut();
                 frame.truncate(skin);
@@ -7067,6 +7089,12 @@ impl Game<'_> {
         // The ride the player's file names, once the vehicle is in the world.
         self.pending_vehicle = level.root_vehicle;
         self.level = level;
+        self.cmds.waypoint_icons.clear();
+        if let Some(icon) = Self::waypoint_icon_from_saved(self.level.player_extra.as_ref()) {
+            self.cmds
+                .waypoint_icons
+                .insert(commands::Target::Player, icon);
+        }
         // `WorldLoader`: the selection `configurePackRepository` made is the world data's.
         self.record_pack_selection();
         self.check_mod_mismatch();
@@ -7084,10 +7112,9 @@ impl Game<'_> {
             path: save_root.join("icon.png"),
             last_attempt: None,
         });
-        self.world_flat = horizon_client::save::WorldGen::read(&save_root)
-            .is_some_and(|w| w.preset == horizon_client::save::WorldPreset::Flat);
-        self.world_debug = horizon_client::save::WorldGen::read(&save_root)
-            .is_some_and(|w| w.preset == horizon_client::save::WorldPreset::Debug);
+        let wg = self.level.world_gen(&save_root);
+        self.world_flat = wg.is_some_and(|w| w.preset == horizon_client::save::WorldPreset::Flat);
+        self.world_debug = wg.is_some_and(|w| w.preset == horizon_client::save::WorldPreset::Debug);
         self.block_ticks = self.levels.new_ticks(self.level.seed as i32);
         self.tick_chunks.clear();
         self.clear_entities();
@@ -9244,6 +9271,14 @@ impl Game<'_> {
             post_biome: Some(post_of(biome)),
         });
         self.end_flash_sky(&mut sky, alpha);
+        // Shader pack uniforms can be absent, and use the world's weather rather than the
+        // camera's. Resource pack lighting always follows the view, even without shaders.
+        sky.lightmap_world = match self.dim {
+            Dim::Overworld => 0,
+            Dim::Nether => -1,
+            Dim::End => 1,
+            Dim::Extra(_) => 2,
+        };
         if self.flash > 0 && !self.settings.file.bool("hideLightningFlashes") {
             // ClientLevel's flash layer while skyFlashTime > 0: the sky colour
             // moves 22% of the way to (0.8, 0.8, 1.0).
@@ -9251,6 +9286,7 @@ impl Game<'_> {
             sky.sky_color =
                 std::array::from_fn(|i| sky.sky_color[i] + (flash[i] - sky.sky_color[i]) * 0.22);
             sky.sky_light_factor = 1.0;
+            sky.lightning_flash = true;
         }
         pr.lap("pr_environment");
         // FishingHookRenderer's line, then DebugRenderer: chunk borders and
@@ -9829,6 +9865,7 @@ impl Game<'_> {
                 );
                 self.native_shaders.hand_over(renderer);
                 renderer.stage_prepared_draws(&prepared_draws);
+                renderer.stage_particle_quads(&mut self.particle_quads);
                 consume(renderer, &frame)
             }
             None => Err("renderer".into()),
@@ -11934,6 +11971,7 @@ impl<'a> Game<'a> {
             live_scenes: Default::default(),
             text_patches: Default::default(),
             prepared_model_draws: Default::default(),
+            particle_quads: Default::default(),
             world_geometry: Some(Default::default()),
             debug_renderers: Vec::new(),
             debug_renderers_version: None,
@@ -12719,7 +12757,11 @@ pub(crate) fn run_with(
     let audio = if !options.execution_role.is_client() || options.headless {
         Audio::silent(&loaded.pack.source)
     } else {
-        Audio::with_device(&loaded.pack.source, &early_settings.sound_device)
+        Audio::with_device(
+            &loaded.pack.source,
+            &early_settings.sound_device,
+            early_settings.directional_audio(),
+        )
     };
     let resources = loaded.resources;
     let game = start_game(
