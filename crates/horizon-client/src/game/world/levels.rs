@@ -1247,10 +1247,10 @@ impl Game<'_> {
             h.hub.set_dimension(target.id());
         }
         let level = self.level(target.id());
-        if let Some(h) = self.lan.as_mut() {
-            if let Some(level) = level {
-                h.hub.encoder.mod_level = level;
-            }
+        if let Some(h) = self.lan.as_mut()
+            && let Some(level) = level
+        {
+            h.hub.encoder.mod_level = level;
         }
         self.sync_hub_clocks();
         Ok(())
