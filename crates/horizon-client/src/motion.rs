@@ -2741,11 +2741,28 @@ impl MotionWorld<'_, '_, '_> {
     /// displacement. Run the normal player physics, then refresh the actual
     /// support under the new footprint (including a step with no requested Y).
     pub fn move_player_displacement(&mut self, gate: &MoveGate) -> Result<()> {
-        if !self.player.ground.on_ground {
-            self.refresh_displacement_support()?;
+        self.move_player_displacement_with(gate, Self::refresh_displacement_support)
+    }
+
+    fn move_player_displacement_with(
+        &mut self,
+        gate: &MoveGate,
+        refresh_after: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let saved_player = self.player.clone();
+        let pending_len = crate::block_contact::pending_len();
+        let result = (|| {
+            if !self.player.ground.on_ground {
+                self.refresh_displacement_support()?;
+            }
+            entity_move::move_entity(self, MoverType::SelfMovement, gate.delta())?;
+            refresh_after(self)
+        })();
+        if result.is_err() {
+            *self.player = saved_player;
+            crate::block_contact::truncate_pending(pending_len);
         }
-        entity_move::move_entity(self, MoverType::SelfMovement, gate.delta())?;
-        self.refresh_displacement_support()
+        result
     }
 
     /// Apply the server's resolved translation in this player's predicted frame,

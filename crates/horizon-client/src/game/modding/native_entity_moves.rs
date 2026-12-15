@@ -90,6 +90,7 @@ impl Game<'_> {
             return false;
         }
         let saved_player = player.clone();
+        let pending_len = horizon_client::block_contact::pending_len();
         let from = saved_player.position;
         let gate = self.entity_move(MoveWho::Player, MoverType::SelfMovement, delta);
         if gate.skipped() || !in_bounds(from.add_vector(gate.delta()).components()) {
@@ -99,9 +100,10 @@ impl Game<'_> {
         let player = self.player.as_mut().unwrap();
         let at = player.position;
         if result.is_err() || !in_bounds(at.components()) {
-            // An unsuccessful sweep must not leave partial physics mutations or a
-            // position discrepancy for teleport handling.
+            // An unsuccessful sweep must not leave partial physics mutations,
+            // queued block-contact writes, or a position discrepancy for teleport handling.
             *player = saved_player;
+            horizon_client::block_contact::truncate_pending(pending_len);
             return false;
         }
         let on_ground = player.ground.on_ground;
@@ -126,6 +128,7 @@ impl Game<'_> {
         );
         if result.is_err() {
             *self.player.as_mut().unwrap() = saved_player;
+            horizon_client::block_contact::truncate_pending(pending_len);
             sender.close();
             return false;
         }
