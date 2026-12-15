@@ -247,30 +247,24 @@ pub(super) fn skip(
 }
 
 /// What the client made of `cell` met in full: whether it tracks every entity of it (but its
-/// own), for the next time. `tracked` is how many it tracked, `started` whether it started
-/// tracking any.
+/// own), for the next time. `members` and `own` are the cell's total and own-entity counts;
+/// `tracked` is how many it tracked, `started` whether it started tracking any.
 pub(super) fn record(
     v: &mut Viewer,
     cell: (i32, i32),
     stat: &Stat,
-    members: &[u32],
-    probes: &[Probe],
+    members: usize,
+    own: usize,
     (tracked, started): (usize, bool),
 ) {
-    if v.sources.is_none() && stat.plain && !started {
-        let own = members
-            .iter()
-            .filter(|&&m| probes[m as usize].id == v.entity_id)
-            .count();
-        if tracked == members.len() - own {
-            let ver = Verified {
-                epoch: stat.epoch,
-                entity_id: v.entity_id,
-                own: own as u32,
-            };
-            v.tracker.verified.insert(cell, ver);
-            return;
-        }
+    if v.sources.is_none() && stat.plain && !started && tracked == members - own {
+        let ver = Verified {
+            epoch: stat.epoch,
+            entity_id: v.entity_id,
+            own: own as u32,
+        };
+        v.tracker.verified.insert(key(cell), ver);
+        return;
     }
     drop_cell(v, cell);
 }

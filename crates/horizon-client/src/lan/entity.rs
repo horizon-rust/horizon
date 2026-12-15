@@ -1720,12 +1720,15 @@ impl Entities {
                                 continue;
                             }
                             let (kept_before, starts_before) = (kept, starts.len());
+                            let mut own = 0;
                             for &index in members {
                                 let index = index as usize;
                                 let p = &probes[index];
-                                if p.id == v.entity_id
-                                    || !sees(v, p, chunks, held, Some(&mut touched))
-                                {
+                                if p.id == v.entity_id {
+                                    own += 1;
+                                    continue;
+                                }
+                                if !sees(v, p, chunks, held, Some(&mut touched)) {
                                     continue;
                                 }
                                 if v.tracker.seen.contains_key(&p.id) {
@@ -1740,7 +1743,7 @@ impl Entities {
                             }
                             if cells_on {
                                 let met = (kept - kept_before, starts.len() != starts_before);
-                                cells::record(v, (cx, cz), stat, members, probes, met);
+                                cells::record(v, (cx, cz), stat, members.len(), own, met);
                             }
                         }
                     } else if v.tracker.seen.len() * 4 > probes.len() {
