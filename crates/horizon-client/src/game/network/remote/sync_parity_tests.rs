@@ -271,6 +271,46 @@ fn frost(game: &mut Game<'_>) {
     }
 }
 
+/// A mod can cancel death and restore the same guest's health after the
+/// server has already sent zero. No Respawn or new position accompanies it.
+#[test]
+#[ignore = "daily"]
+fn restored_health_restarts_the_same_body_after_death_removal() {
+    with_client_game(|game| {
+        let (mut peer, _writer) = connect_menu_test(game);
+        spawn_menu_test(game);
+        ready(game);
+        flush(game, &mut peer);
+        let health = |value| {
+            C::SetHealth(play::SetHealth {
+                health: value,
+                food: 20,
+                saturation: 5.0,
+            })
+        };
+        let turn = |game: &mut Game<'_>, peer: &mut ConnReader| {
+            game.yaw += 1.0;
+            game.tick_remote().unwrap();
+            receive(peer)
+                .iter()
+                .any(|p| matches!(p, S::MovePlayerRot(_) | S::MovePlayerPosRot(_)))
+        };
+        for _ in 0..2 {
+            game.handle_packet(health(0.0)).unwrap();
+            for tick in 1..=21 {
+                assert_eq!(turn(game, &mut peer), tick < 20, "dead tick {tick}");
+            }
+            game.handle_packet(health(5.0)).unwrap();
+            let body = game.player.as_mut().unwrap();
+            let before = body.position.y;
+            body.velocity.y = -0.5;
+            assert!(turn(game, &mut peer), "the server receives the new look");
+            assert!(game.player.as_ref().unwrap().position.y < before);
+            assert_eq!(game.screen, Screen::Playing);
+        }
+    });
+}
+
 #[test]
 #[ignore = "parity harness: tools/test_remote_sync_parity.py runs it"]
 fn connected_player_sync() {
