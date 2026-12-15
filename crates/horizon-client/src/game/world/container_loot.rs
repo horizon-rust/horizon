@@ -162,6 +162,14 @@ impl Game<'_> {
         let Some(loot) = self.server_loot.get() else {
             return;
         };
+        // A table that is not loaded yet must not consume the pending entry:
+        // the roll cannot start, so a later retry may still succeed.
+        if let LootTarget::Block(key) = target
+            && let Some(pending) = self.world.block_entity_extras(key).pending_loot
+            && !loot.has_table(&pending.table_id())
+        {
+            return;
+        }
         let (pending, pos, occupied) = match target {
             LootTarget::Block(key) => {
                 let Some(pending) = take_block_pending(&mut self.world, key) else {
@@ -598,6 +606,13 @@ impl super::GameLevel<'_> {
         let Some(loot) = self.loot.as_ref() else {
             return;
         };
+        // As in `Game::unpack_loot`: an unloaded table cannot start a roll,
+        // so leave the pending entry for a later retry.
+        if let Some(pending) = self.world.block_entity_extras(key).pending_loot
+            && !loot.has_table(&pending.table_id())
+        {
+            return;
+        }
         let Some(pending) = take_block_pending(self.world, key) else {
             return;
         };
