@@ -738,6 +738,8 @@ impl Game<'_> {
                 result: &mut result,
             });
             if let Some(replaced) = result.and_then(|r| r.try_into_engine(self.items()).ok()) {
+                // The old env borrows self, which the hook needed mutably: a fresh one is enough for a result slot.
+                let env = self.menu_env();
                 menu.set_slot(&env, 3, Some(replaced));
             }
         }
