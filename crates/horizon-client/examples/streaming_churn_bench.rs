@@ -31,8 +31,11 @@
 //! Timing: each scripted step mutates the ticket state (centre, `extra`
 //! or forced set) and runs exactly one `Streaming::update`; that mutation
 //! plus update is the timed op for its phase (`join`, `leave`,
-//! `teleport`, `ticket`, `unload`). Between steps the bench drains
-//! untimed -- pumping `update` until the streamer is idle and the column
+//! `teleport`, `ticket`, `unload`), measured in this thread's CPU time
+//! (`spans::thread_cpu`, falling back to wall time) so worker and
+//! scheduler noise stay out of the coordinator's own cost. Between steps
+//! the bench drains untimed -- pumping `update` until the streamer is
+//! idle and the column
 //! count is stable -- so every timed op starts from a settled state and
 //! worker generation never leaks into a phase. `settle_ms` reports the
 //! drained time per repeat as a diagnostic only.
@@ -213,14 +216,21 @@ fn replay(
     };
 
     // One timed step: mutate the ticket state, run a single update, then
-    // drain untimed so the next step starts settled.
+    // drain untimed so the next step starts settled. Timed in this
+    // thread's CPU time (wall as fallback where there is no CPU clock).
     macro_rules! step {
         ($phase:expr, $mutate:block) => {{
-            let started = Instant::now();
+            let cpu_start = horizon_client::spans::thread_cpu();
+            let wall_start = Instant::now();
             $mutate
             let (uploads, gone) = streaming.update(&mut world);
             streaming.free(uploads);
-            repeat.phase_ns[$phase] += started.elapsed().as_secs_f64() * 1e9;
+            let spent = match cpu_start {
+                Some(start) => horizon_client::spans::thread_cpu()
+                    .map_or_else(|| wall_start.elapsed(), |end| end.saturating_sub(start)),
+                None => wall_start.elapsed(),
+            };
+            repeat.phase_ns[$phase] += spent.as_secs_f64() * 1e9;
             repeat.ops[$phase] += 1;
             repeat.unloaded[$phase] += gone.len() as u64;
             black_box(gone.len());
