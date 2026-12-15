@@ -2921,6 +2921,7 @@ mod tests {
             value: 3,
             age: 0,
             on_ground: true,
+            support: Default::default(),
             count: 1,
             fire_ticks: 0,
             ticks: 0,

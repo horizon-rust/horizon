@@ -1134,6 +1134,7 @@ mod tests {
                     velocity: Vec3::ZERO,
                     fuse: 80,
                     on_ground: false,
+                    support: Default::default(),
                     in_water: false,
                     stuck: Vec3::ZERO,
                     fall_distance: 0.0,

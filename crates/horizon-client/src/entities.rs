@@ -74,6 +74,52 @@ pub fn move_applies(wanted: Vec3, moved: Vec3) -> bool {
     moved_sq > 1.0e-7 || wanted.length_squared() - moved_sq < 1.0e-7
 }
 
+/// `Entity.checkSupportingBlock` for a nonliving body. The caller has applied
+/// the move already, so the retry backs up only the resolved horizontal step.
+/// No movement argument is `setOnGround` (e.g. /tp), not a zero-vector move.
+pub fn check_body_support(
+    scene: &mut SceneCollisions,
+    position: Vec3,
+    bounds: Aabb,
+    on_ground: bool,
+    movement: Option<Vec3>,
+    support: &mut horizon_world::ground_support::GroundState,
+) {
+    let context = horizon_world::collision_context::CollisionContext::position(position.y);
+    let _ = support.check_support(on_ground, bounds, movement, |foot| {
+        horizon_world::ground_support::find_supporting_block(
+            scene, context, position, foot, 1_000_000,
+        )
+    });
+}
+
+/// `Entity.getOnPos` in the item, orb and TNT tick paths without a movement
+/// registry. The selected column can differ from the one under the centre.
+pub fn body_on_pos(
+    world: &World,
+    facts: &BlockFacts,
+    position: Vec3,
+    support: Option<BlockPos>,
+    offset: f32,
+) -> BlockPos {
+    let y = (position.y - f64::from(offset)).floor_i32();
+    let Some(p) = support else {
+        return BlockPos::new(position.x.floor_i32(), y, position.z.floor_i32());
+    };
+    if y == p.y {
+        return p;
+    }
+    let state = facts.get(world.block(p.x, p.y, p.z));
+    if (offset <= 0.5 && state.has_class("FenceBlock"))
+        || state.has_class("WallBlock")
+        || state.has_class("FenceGateBlock")
+    {
+        p
+    } else {
+        BlockPos::new(p.x, y, p.z)
+    }
+}
+
 /// `SlimeBlock.stepOn`: a slow walk or slide on slime drags the horizontal
 /// speed (`0.4 + |dy| * 0.2`); a fast vertical speed leaves it alone.
 pub fn slime_step_on_scale(velocity_y: f64) -> Option<f64> {
@@ -263,6 +309,7 @@ pub struct ItemEntity {
     pub previous: Vec3,
     pub velocity: Vec3,
     pub on_ground: bool,
+    pub support: horizon_world::ground_support::GroundState,
     /// `Entity.fallDistance`: grown by each move down outside water, handed to the block's
     /// `fallOn` on landing ([`ItemStep::landed`]), then reset.
     pub fall_distance: f64,
@@ -736,8 +783,13 @@ impl ItemEntity {
             // the block's friction as a float, then widened for the scale.
             let mut friction = 0.98_f32;
             if self.on_ground {
-                let below =
-                    BlockPos::containing(self.position.subtract(Vec3::new(0.0, 0.999_999, 0.0)));
+                let below = body_on_pos(
+                    world,
+                    facts,
+                    self.position,
+                    self.support.supporting_block,
+                    0.999_999,
+                );
                 friction *= block_friction(context, self.id, "minecraft:item", world, facts, below);
             }
             let friction = f64::from(friction);
@@ -757,11 +809,13 @@ impl ItemEntity {
             // (Game::sweep_item_inside), where the level host for a part's
             // contact is: the item's own tick sees the world read-only.
             if self.on_ground {
-                let p = BlockPos::containing(self.position.add_vector(Vec3::new(
-                    0.0,
-                    -f64::from(0.2_f32),
-                    0.0,
-                )));
+                let p = body_on_pos(
+                    world,
+                    facts,
+                    self.position,
+                    self.support.supporting_block,
+                    0.2,
+                );
                 let state = world.block(p.x, p.y, p.z);
                 crate::block_contact::step_on(
                     &facts.get(state).name,
@@ -814,11 +868,13 @@ impl ItemEntity {
         if !self.on_ground {
             return;
         }
-        let p = BlockPos::containing(self.position.add_vector(Vec3::new(
-            0.0,
-            -f64::from(0.2_f32),
-            0.0,
-        )));
+        let p = body_on_pos(
+            world,
+            facts,
+            self.position,
+            self.support.supporting_block,
+            0.2,
+        );
         if &*facts.get(world.block(p.x, p.y, p.z)).name != "minecraft:slime_block" {
             return;
         }
@@ -836,6 +892,7 @@ impl ItemEntity {
         self.velocity = horizon_world::piston_push::bounce_velocity(movement, self.velocity);
         self.on_ground = false;
         self.needs_sync = true;
+        self.support = Default::default();
     }
     /// `HoneyBlock.entityInside` for the honey blocks this item's box is in
     /// (`Entity.checkInsideBlocks`, deflated by `1.0E-5`). Slide sounds and
@@ -998,6 +1055,7 @@ pub struct ExperienceOrb {
     pub value: i32,
     pub age: u32,
     pub on_ground: bool,
+    pub support: horizon_world::ground_support::GroundState,
     /// `ExperienceOrb.count`: orbs merged into this one; each pickup gives
     /// `value` once and takes one off.
     pub count: u32,
@@ -1046,6 +1104,7 @@ impl ExperienceOrb {
             value,
             age: 0,
             on_ground: false,
+            support: Default::default(),
             count: 1,
             ticks: 0,
             health: 5,
@@ -1391,15 +1450,18 @@ impl ExperienceOrb {
         // Entity.collide: the world border's walls and the entities that
         // `canBeCollidedWith` it (a boat, a shulker) stop the orb too.
         let border = border.map(|b| (b, [self.position.x, self.position.z]));
-        let moved = crate::move_gate::scene_resolve_in_border_with(
+        let mut collisions = crate::collisions::EntityCollisions {
+            blocks: scene,
+            entities,
+            border,
+        };
+        let moved = crate::move_gate::entities_resolve(
             &mut gate,
-            scene,
+            &mut collisions,
             bounds,
             wanted,
             0.0,
             self.on_ground,
-            border,
-            entities,
         )
         .unwrap_or(Vec3::ZERO);
         let from = self.position;
@@ -1408,7 +1470,20 @@ impl ExperienceOrb {
             self.position.y + moved.y,
             self.position.z + moved.z,
         ));
-        self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
+        if !gate.skipped()
+            && (wanted.y != 0.0
+                || context.side() == horizon_world::native_load_context::LoopSide::Server)
+        {
+            self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
+            check_body_support(
+                &mut collisions.blocks,
+                self.position,
+                self.bounds(),
+                self.on_ground,
+                Some(moved),
+                &mut self.support,
+            );
+        }
         // Entity.move's restituteMovementAfterCollisions, an orb's bounciness
         // 0: each collided axis's velocity is zeroed — x and z by Mth.equal's
         // 1.0E-5, y exactly.
@@ -1457,8 +1532,13 @@ impl ExperienceOrb {
         // friction multiplied in as a float, widened once for the scale.
         let mut friction = 0.98_f32;
         if self.on_ground {
-            let below =
-                BlockPos::containing(self.position.subtract(Vec3::new(0.0, 0.999_999, 0.0)));
+            let below = body_on_pos(
+                world,
+                facts,
+                self.position,
+                self.support.supporting_block,
+                0.999_999,
+            );
             let kind = "minecraft:experience_orb";
             friction *= block_friction(context, self.id, kind, world, facts, below);
         }
@@ -3008,6 +3088,7 @@ mod fire_environment_tests {
             previous: at,
             velocity: Vec3::ZERO,
             on_ground: false,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 0,
@@ -3228,6 +3309,7 @@ mod destroyed_bundle_environment_tests {
             previous: at,
             velocity: Vec3::ZERO,
             on_ground: false,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 0,
@@ -3339,6 +3421,7 @@ mod merge_tests {
             previous: at,
             velocity: Vec3::ZERO,
             on_ground: true,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age,
@@ -3726,6 +3809,7 @@ mod world_border_tests {
                 value: 1,
                 age: 0,
                 on_ground: true,
+                support: Default::default(),
                 count: 1,
                 ticks: 0,
                 health: 5,
@@ -3970,6 +4054,7 @@ mod honey_slide_tests {
             previous: at,
             velocity: Vec3::new(vx, vy, vz),
             on_ground: false,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 10,
@@ -4229,6 +4314,7 @@ mod slime_bounce_tests {
             previous: at,
             velocity: Vec3::ZERO,
             on_ground: true,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 10,
@@ -5277,6 +5363,7 @@ mod item_destroyed_tests {
             previous: Vec3::new(8.5, 64.0, 8.5),
             velocity: Vec3::ZERO,
             on_ground: false,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 0,
@@ -5396,6 +5483,7 @@ mod render_light_tests {
             value: 3,
             age: 0,
             on_ground: false,
+            support: Default::default(),
             count: 1,
             ticks: 0,
             health: 5,
@@ -5485,6 +5573,7 @@ mod dropped_item_light_tests {
             previous: Vec3::new(0.5, previous_y, 0.5),
             velocity: Vec3::ZERO,
             on_ground: false,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 0,
@@ -5728,6 +5817,7 @@ mod orb_lava_tests {
             value: 1,
             age: 0,
             on_ground: false,
+            support: Default::default(),
             count: 1,
             ticks: 0,
             health,

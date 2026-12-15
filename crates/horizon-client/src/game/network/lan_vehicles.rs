@@ -805,6 +805,18 @@ impl Game<'_> {
             b.previous_yaw = b.yaw;
             b.yaw = p.yaw;
             b.on_ground = p.on_ground;
+            horizon_client::entities::check_body_support(
+                &mut SceneCollisions {
+                    world: &self.world,
+                    binding: self.collision,
+                    subject: None,
+                },
+                b.position,
+                b.bounds(),
+                b.on_ground,
+                Some(b.velocity),
+                &mut b.support,
+            );
         });
         self.record_boat_end_portal_contact(id, old, reached, target, moved_box);
         // handleMoveVehicle's `vehicle.move` counts the fall

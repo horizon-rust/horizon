@@ -1843,6 +1843,7 @@ fn item_entities_round_trip() {
         thrower: Some([5, 6, 7, 8]),
         previous: Vec3::ZERO,
         on_ground: true,
+        support: Default::default(),
         age: 120,
         pickup_delay: 10,
         ..ItemEntity::new(
@@ -2487,6 +2488,7 @@ fn orbs_save_and_load_their_fire() {
         value: 7,
         age: 3,
         on_ground: false,
+        support: Default::default(),
         count: 1,
         ticks: 0,
         health: 5,

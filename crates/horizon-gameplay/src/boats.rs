@@ -95,6 +95,7 @@ pub struct Boat {
     /// left, right, up, down
     pub input: [bool; 4],
     pub on_ground: bool,
+    pub support: horizon_world::ground_support::GroundState,
     /// `Entity.fallDistance`: counted by `AbstractBoat.checkFallDamage`, saved
     /// and loaded (`fall_distance`).
     pub fall_distance: f64,
@@ -205,6 +206,7 @@ impl Boat {
             listed_passengers: Vec::new(),
             input: [false; 4],
             on_ground: false,
+            support: Default::default(),
             fall_distance: 0.0,
             last_yd: 0.0,
             stuck: Vec3::ZERO,

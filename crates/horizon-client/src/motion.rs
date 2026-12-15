@@ -3578,7 +3578,7 @@ pub fn block_jump_factor_at(
     )
 }
 /// `Entity.getOnPosLegacy` with the world's bound fence and wall tags.
-pub(crate) fn legacy_block_support_at(
+pub fn legacy_block_support_at(
     world: &World,
     properties: &BoundMovementProperties,
     position: Vec3,

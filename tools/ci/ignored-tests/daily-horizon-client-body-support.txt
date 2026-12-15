@@ -1,0 +1,3 @@
+horizon-client game::piston_push::h255_mob_piston_ground_tests::a_client_zero_move_keeps_the_last_vertical_contact lib daily resources
+horizon-client game::piston_push::lid_push_tests::item_and_orb_keep_the_landing_surface_for_friction lib daily resources
+horizon-client game::piston_push::lid_push_tests::pushed_bodies_keep_the_landing_block_until_the_next_move lib daily resources

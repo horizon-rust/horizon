@@ -93,6 +93,7 @@ mod tests {
             previous: at,
             velocity: Vec3::new(0.2, -0.04, 0.0),
             on_ground: true,
+            support: Default::default(),
             fall_distance: 0.0,
             age: 0,
             pickup_delay: 0,

@@ -454,8 +454,9 @@ impl Game<'_> {
             if fall > 0.0 {
                 // Entity.checkFallDamage: the block's fallOn, then HIT_GROUND.
                 let (id, position, bounds) = (o.id, o.position, o.bounds());
-                self.non_living_fall_on(id, position, bounds, fall);
-                self.post_landing_event(position, bounds, false);
+                let support = o.support.supporting_block;
+                self.non_living_fall_on(id, position, bounds, support, fall);
+                self.post_landing_event(position, support, false);
             }
             fall = 0.0;
         }

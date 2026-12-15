@@ -23,6 +23,7 @@ pub struct PrimedTnt {
     pub velocity: Vec3,
     pub fuse: i32,
     pub on_ground: bool,
+    pub support: horizon_world::ground_support::GroundState,
     /// `Entity.fallDistance` (`fall_distance` in its save).
     pub fall_distance: f64,
     /// `Entity.stuckSpeedMultiplier`: set by powder snow or a cobweb it is
@@ -126,11 +127,14 @@ impl PrimedTnt {
     ) -> Vec<BlockPos> {
         if self.on_ground {
             // SlimeBlock.stepOn, before the blocks it is inside.
-            let under = world.block(
-                self.position.x.floor() as i32,
-                (self.position.y - f64::from(0.2_f32)).floor() as i32,
-                self.position.z.floor() as i32,
+            let p = horizon_client::entities::body_on_pos(
+                world,
+                facts,
+                self.position,
+                self.support.supporting_block,
+                0.2,
             );
+            let under = world.block(p.x, p.y, p.z);
             if &*facts.get(under).name == "minecraft:slime_block"
                 && let Some(scale) = horizon_client::entities::slime_step_on_scale(self.velocity.y)
             {
@@ -258,7 +262,20 @@ impl PrimedTnt {
                 self.position.z + moved.z,
             );
         }
-        self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
+        if !gate.skipped()
+            && (wanted.y != 0.0
+                || context.side() == horizon_world::native_load_context::LoopSide::Server)
+        {
+            self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
+            horizon_client::entities::check_body_support(
+                &mut collisions.blocks,
+                self.position,
+                self.bounds(),
+                self.on_ground,
+                Some(moved),
+                &mut self.support,
+            );
+        }
         let landed = self.check_fall_damage(moved.y);
         if moved.x != wanted.x {
             self.velocity.x = 0.0;
@@ -268,11 +285,14 @@ impl PrimedTnt {
         }
         if moved.y != wanted.y {
             // Entity.restituteMovementAfterCollisions: slime bounces it.
-            let below = world.block(
-                self.position.x.floor() as i32,
-                (self.position.y - f64::from(1.0e-5_f32)).floor() as i32,
-                self.position.z.floor() as i32,
+            let p = horizon_client::entities::body_on_pos(
+                world,
+                facts,
+                self.position,
+                self.support.supporting_block,
+                0.2,
             );
+            let below = world.block(p.x, p.y, p.z);
             // Restitution reads the velocity, at rest after a stuck move.
             self.velocity.y = horizon_client::entities::vertical_collision_velocity(
                 self.velocity.y,
@@ -290,7 +310,7 @@ impl PrimedTnt {
                 blocks,
                 context,
                 self.position,
-                None,
+                self.support.supporting_block,
             );
             self.velocity = horizon_world::entity_move::scale_by_block_speed(self.velocity, factor);
         }

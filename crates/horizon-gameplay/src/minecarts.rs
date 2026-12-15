@@ -169,6 +169,7 @@ pub struct Minecart {
     /// `AbstractMinecart.onRails`: transitions into rails need a position snap.
     pub on_rails: bool,
     pub on_ground: bool,
+    pub support: horizon_world::ground_support::GroundState,
     pub horizontal_collision: bool,
     pub fall_distance: f64,
     /// The squared speed `MinecartTNT.causeFallDamage` blows up with, set by
@@ -613,6 +614,7 @@ impl Minecart {
             flipped: false,
             on_rails: false,
             on_ground: false,
+            support: Default::default(),
             horizontal_collision: false,
             fall_distance: 0.0,
             fall_blast: None,
@@ -870,6 +872,9 @@ impl Minecart {
         };
         // Entity.load: OnGround and fall_distance, as saved.
         (c.on_ground, c.fall_distance) = horizon_client::entity_nbt::ground_from_nbt(tag);
+        if !c.on_ground {
+            c.support = Default::default();
+        }
         c.ticks_frozen = saved_ticks_frozen(tag);
         c.flipped = flag("FlippedRotation", false);
         c.first_tick = flag("HasTicked", false);

@@ -82,7 +82,21 @@ impl Game<'_> {
                     c.position.z + moved.z,
                 );
             }
-            c.on_ground = delta.y < 0.0 && moved.y > delta.y;
+            if !gate.skipped()
+                && (delta.y != 0.0
+                    || self.loop_context.side()
+                        == horizon_world::native_load_context::LoopSide::Server)
+            {
+                c.on_ground = delta.y < 0.0 && moved.y > delta.y;
+                horizon_client::entities::check_body_support(
+                    &mut scene.blocks,
+                    c.position,
+                    c.bounds(),
+                    c.on_ground,
+                    Some(moved),
+                    &mut c.support,
+                );
+            }
             // Entity.restituteMovementAfterCollisions: Mth.equal uses a
             // 1e-5 tolerance on x/z (exact on y), so a tiny clip is not a
             // collision. TNT carts use horizontalCollision to detonate.

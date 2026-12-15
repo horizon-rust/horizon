@@ -287,7 +287,7 @@ impl Game<'_> {
                 self.apply_item_splash(splash);
             }
             if let Some((fall, at, bounds, _)) = landed {
-                self.non_living_fall_on(item.id, at, bounds, fall);
+                self.non_living_fall_on(item.id, at, bounds, item.support.supporting_block, fall);
             }
             for splash in entered {
                 self.apply_item_splash(splash);
@@ -327,7 +327,7 @@ impl Game<'_> {
                 continue;
             }
             if merging && !no_physics {
-                self.item_landing_event(item.id, item.previous, item.position, item.on_ground);
+                self.item_landing_event(item);
                 self.entity_powder_snow_particles(
                     item.previous,
                     item.position,
@@ -806,6 +806,7 @@ impl Game<'_> {
             value: value as i32,
             age: 0,
             on_ground: false,
+            support: Default::default(),
             count: 1,
             ticks: 0,
             health: 5,

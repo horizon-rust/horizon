@@ -125,12 +125,16 @@ impl Game<'_> {
     fn falling_block_landed(&mut self, f: &mut FallingBlock) {
         if f.fall_distance > 0.0 {
             let bounds = horizon_client::falling_block::bounds(f.position);
-            if let Some(distance) =
-                self.non_living_fall_on(f.id, f.position, bounds, f.fall_distance)
-            {
+            if let Some(distance) = self.non_living_fall_on(
+                f.id,
+                f.position,
+                bounds,
+                f.support.supporting_block,
+                f.fall_distance,
+            ) {
                 self.falling_block_impact(f, distance);
             }
-            self.post_landing_event(f.position, bounds, false);
+            self.post_landing_event(f.position, f.support.supporting_block, false);
         }
         f.fall_distance = 0.0;
     }
@@ -251,13 +255,23 @@ impl Game<'_> {
             f.position.y + movement.y,
             f.position.z + movement.z,
         );
-        let on_ground = wanted.y < 0.0 && movement.y != wanted.y;
-        f.on_ground = on_ground;
         if movement.y < 0.0 {
             f.fall_distance -= f64::from(movement.y as f32);
         }
         let from = f.position;
         f.position = next;
+        if !gate.skipped() {
+            f.on_ground = wanted.y < 0.0 && movement.y != wanted.y;
+            horizon_client::entities::check_body_support(
+                &mut collisions.blocks,
+                f.position,
+                horizon_client::falling_block::bounds(f.position),
+                f.on_ground,
+                Some(movement),
+                &mut f.support,
+            );
+        }
+        let on_ground = f.on_ground;
         // Entity.move stops it on the axes it collided on.
         if movement.x != wanted.x {
             f.velocity.x = 0.0;

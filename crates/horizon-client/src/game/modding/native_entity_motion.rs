@@ -383,9 +383,8 @@ impl Game<'_> {
         let [yaw, pitch] = self.entity_rotation(entity)?;
         Some(turned_view_vector(yaw, pitch, -90.0))
     }
-    /// `Entity.mainSupportingBlockPos` of an entity on the ground: the player's own, kept
-    /// as it moved, or the one `Entity.checkSupportingBlock` finds under the box of any
-    /// other that stands.
+    /// `Entity.mainSupportingBlockPos`: read the last move, not the shape of
+    /// the world at query time. Guest and living queries keep their own paths.
     fn native_supporting_block(&self, entity: EntityRef, t: Target) -> Option<BlockPos> {
         if t == Target::Player
             && let Some(player) = &self.player
@@ -401,7 +400,11 @@ impl Game<'_> {
                 g.bounds(),
             ),
             None => {
-                with_entity!(self, self.native_walk_entity(entity.id())?, e => (e.position(), e.bounds()))
+                let handle = self.native_walk_entity(entity.id())?;
+                if !matches!(handle, EntityHandle::Mob(_) | EntityHandle::ArmorStand(_)) {
+                    return with_entity!(self, handle, e => e.move_support());
+                }
+                with_entity!(self, handle, e => (e.position(), e.bounds()))
             }
         };
         self.supporting_block(position, bounds)
