@@ -1877,6 +1877,8 @@ struct Game<'a> {
     native_input: native_claimed_items::ModInput,
     /// The native lifecycle bookkeeping.
     native_lifecycle: native_lifecycle::NativeLifecycle,
+    /// The cell a deferred client block notification is currently showing to mods.
+    client_block_notice: Cell<Option<([i32; 3], BlockStateId)>>,
     resident_entities: resident_state::ResidentEntities,
     /// The mobs lent to the hook calls running now, before they join a level
     /// (game/modding/native_unspawned_mob.rs).
@@ -3402,7 +3404,7 @@ impl Game<'_> {
         };
         let result = f(self.res.behaviours(), &mut level, &mut self.block_ticks);
         for (pos, old, new) in level.client_block_changes {
-            self.client_block_changed(pos, old, new, false);
+            self.deferred_client_block_changed(pos, old, new);
         }
         self.flush_spill();
         if self.lan.is_some() {
@@ -12258,6 +12260,7 @@ impl<'a> Game<'a> {
             native_shaders: Default::default(),
             native_input: Default::default(),
             native_lifecycle: Default::default(),
+            client_block_notice: Cell::new(None),
             resident_entities: Default::default(),
             lent_mobs: Default::default(),
             held_out: Vec::with_capacity(4),

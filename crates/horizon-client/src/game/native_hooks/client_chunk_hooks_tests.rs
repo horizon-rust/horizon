@@ -49,6 +49,7 @@ impl Hooks for Probe {
         let pos = [event.pos.x, event.pos.y, event.pos.z];
         let level = host.level(event.dimension).unwrap();
         assert_eq!(level.block_state(host, pos), Some(event.new));
+        assert_eq!(level.block(host, pos), Some(event.new.block()));
         CHANGES.lock().unwrap().push((
             event.dimension.to_owned(),
             pos,
@@ -338,37 +339,59 @@ fn a_client_reports_the_piston_replay_before_the_matching_update() {
                 properties: [("facing".to_owned(), "east".to_owned())].into(),
             })
             .unwrap();
-        game.world.set(2, 64, 9, piston).unwrap();
-        let blocks = game
+        let registry = game.pack.assets.registry;
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        let torch = registry.default_state("minecraft:torch").unwrap();
+        let block = game
             .remote
             .as_ref()
             .unwrap()
             .builtin
             .get("minecraft:block")
+            .unwrap()
+            .id("minecraft:piston")
             .unwrap();
-        game.handle_packet(C::BlockEvent(play::BlockEvent {
-            pos: [2, 64, 9],
-            b0: 0,
-            b1: Direction::East as u8,
-            block: blocks.id("minecraft:piston").unwrap(),
-        }))
-        .unwrap();
-        let arm = [3, 64, 9];
-        let heard = changes();
-        let (_, _, old, new, predicted) = heard.iter().find(|c| c.1 == arm).unwrap();
-        assert_eq!(
-            mod_api::__private::block_key_id(old.block()),
-            Some("minecraft:air")
-        );
-        assert_eq!(
-            mod_api::__private::block_key_id(new.block()),
-            Some("minecraft:moving_piston")
-        );
-        assert!(!predicted);
-        let state = game.world.block(3, 64, 9).0 as i32;
-        game.handle_packet(C::BlockUpdate(play::BlockUpdate { pos: arm, state }))
+        for z in [9, 12] {
+            game.world.set(2, 64, z, piston).unwrap();
+            let arm = [3, 64, z];
+            let mut expected = Vec::new();
+            if z == 12 {
+                // Both writes to the arm cell are deferred until the replay finishes.
+                game.world.set(3, 63, z, stone).unwrap();
+                game.world.set(3, 64, z, torch).unwrap();
+                expected.push(("minecraft:torch", "minecraft:air", false));
+            }
+            expected.push(("minecraft:air", "minecraft:moving_piston", false));
+            game.handle_packet(C::BlockEvent(play::BlockEvent {
+                pos: [2, 64, z],
+                b0: 0,
+                b1: Direction::East as u8,
+                block,
+            }))
             .unwrap();
-        assert!(changes().is_empty());
+            let id = |state: BlockState| mod_api::__private::block_key_id(state.block()).unwrap();
+            let heard: Vec<_> = changes()
+                .into_iter()
+                .filter(|c| c.1 == arm)
+                .map(|(_, _, old, new, predicted)| (id(old), id(new), predicted))
+                .collect();
+            assert_eq!(heard, expected);
+
+            let state = game.world.block(3, 64, z).0 as i32;
+            game.handle_packet(C::BlockUpdate(play::BlockUpdate { pos: arm, state }))
+                .unwrap();
+            assert!(changes().is_empty());
+            // A subsequent server write must read the live world again.
+            game.handle_packet(C::BlockUpdate(play::BlockUpdate {
+                pos: arm,
+                state: game.world.air.0 as i32,
+            }))
+            .unwrap();
+            let heard = changes();
+            assert_eq!(heard.len(), 1);
+            assert_eq!(id(heard[0].2), "minecraft:moving_piston");
+            assert_eq!(id(heard[0].3), "minecraft:air");
+        }
     });
 }
 

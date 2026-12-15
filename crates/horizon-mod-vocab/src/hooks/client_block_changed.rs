@@ -3,6 +3,8 @@
 pub trait Hooks {
     /// A block at `pos` in a loaded column of the client's `dimension` changed
     /// from `old` to `new`. The read-only client host sees the applied write.
+    /// If one block event writes a cell several times, each callback reads
+    /// its own `new` at `pos` through `level.block_state`, in write order.
     /// `predicted` is true for a local prediction, false for a server update,
     /// a correction or a replayed block event. A held update is not heard until
     /// it changes the level. Equal states and whole chunk packets are not heard.
