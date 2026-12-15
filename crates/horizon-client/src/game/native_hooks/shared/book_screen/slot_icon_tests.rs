@@ -200,10 +200,27 @@ fn block_screen_draw_delivers_open_block_position_and_none_for_positionless_menu
     let mods: mod_api::Mods = vec![ModEntry::new("pos_mod", Box::new(PosMod))].into();
     mod_platform::testing::with_mods(mods, || {
         crate::game::native_entity_refs::tests::with_client_game(|game| {
-            // The client host names its shown level only once logged in.
-            let remote = game.remote.as_mut().unwrap();
-            remote.logged_in = true;
-            remote.level = "minecraft:overworld".into();
+            // The client host names its shown level only once logged in:
+            // connect and enter the overworld as the loopback client tests do.
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "PosProbe").unwrap();
+            game.enter_remote_dimension(
+                &horizon_protocol::packets::play::SpawnInfo {
+                    dimension_type: 0,
+                    dimension: "minecraft:overworld".into(),
+                    seed: 0,
+                    game_type: 1,
+                    previous_game_type: None,
+                    debug: false,
+                    flat: true,
+                    last_death: None,
+                    portal_cooldown: 0,
+                    sea_level: 63,
+                },
+                false,
+                horizon_client::level_loading::Reason::Other,
+            );
+            game.remote.as_mut().unwrap().logged_in = true;
             let pos = (4, 65, 2);
             game.world
                 .chunks
