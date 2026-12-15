@@ -5,6 +5,7 @@ use super::api_values::{TryIntoEngine, block_metadata_table};
 use horizon_client::blocks::BlockFacts;
 use horizon_client::command::{Reader, args::Registries, block};
 use horizon_client::items::{ItemStack, Items};
+use horizon_world::block_collision::BlockCollisionRegistry;
 use horizon_world::chunk::BlockState;
 use horizon_world::fluid::{FluidKind, FluidState as EngineFluidState};
 use horizon_world::level::{
@@ -12,10 +13,10 @@ use horizon_world::level::{
 };
 use horizon_world::registry::{BlockRegistry, BlockStateId};
 use mod_api::{
-    BlockEntityTypeKey, BlockKey, BlockSoundType, BlockStateError, BlockStateRange,
+    BlockEntityTypeKey, BlockKey, BlockLanding, BlockSoundType, BlockStateError, BlockStateRange,
     BlockStateRecord, EffectKey, EnchantmentKey, EntityTypeKey, FluidDefinition, FluidKey,
-    FluidState, FluidStateError, FluidTypeProperties, ItemKey, MenuKey, PushReaction,
-    StateConstraint, StateMatchError, StateProperty,
+    FluidState, FluidStateError, FluidTypeProperties, Identifier, ItemKey, MenuKey, PathType,
+    PushReaction, StateCollision, StateConstraint, StateMatchError, StateProperty,
 };
 use std::sync::{Arc, Mutex};
 
@@ -29,6 +30,10 @@ pub(in crate::game) struct BlockTables<'a> {
     pub behaviours: &'a Behaviours,
     pub items: &'a Items,
     pub motion: &'a horizon_client::motion::MotionResources,
+    pub collision: &'a BlockCollisionRegistry<'a>,
+    pub mob_data: Option<&'a horizon_client::mobs::MobData>,
+    pub stations: &'a horizon_client::stations::StationData,
+    pub profession_declarations: Option<&'a [(String, mod_api::ProfessionDefinition)]>,
 }
 
 impl BlockTables<'_> {
@@ -214,6 +219,33 @@ impl BlockTables<'_> {
         Some(self.facts.get(state).friction)
     }
 
+    pub(super) fn block_state_collision(&self, state: BlockStateId) -> Option<StateCollision> {
+        self.registry.state(state)?;
+        let Some(shape) = self.collision.empty_context_shape(state).ok()? else {
+            return Some(StateCollision::Positional);
+        };
+        let boxes = super::native_block_state_reads::voxel_shape_boxes(&shape);
+        Some(if self.collision.has_context_rule(state) {
+            StateCollision::Contextual(boxes)
+        } else {
+            StateCollision::Fixed(boxes)
+        })
+    }
+
+    pub(super) fn block_state_landing(&self, state: BlockStateId) -> Option<BlockLanding> {
+        self.registry.state(state)?;
+        let coefficients = self.motion.blocks.get(state).ok()?.coefficients;
+        Some(BlockLanding::new(
+            coefficients.bounce_restitution,
+            coefficients.fall_distance_reduction,
+        ))
+    }
+
+    pub(super) fn block_state_path_type(&self, state: BlockStateId) -> Option<PathType> {
+        self.registry.state(state)?;
+        Some(self.mob_data?.path_type(state))
+    }
+
     pub(super) fn block_state_speed_factor(&self, state: BlockStateId) -> Option<f32> {
         self.registry.state(state)?;
         Some(self.motion.blocks.get(state).ok()?.coefficients.speed_factor)
@@ -275,6 +307,36 @@ impl BlockTables<'_> {
         self.registry.state(state)?;
         let name = &self.facts.get(state).name;
         Some(self.items.correct_for_drops(Some(stack), name))
+    }
+
+    pub(super) fn block_state_poi_type(&self, state: BlockStateId) -> Option<Identifier> {
+        let state = self.registry.state(state)?;
+        let table = &self.stations.professions;
+        if let Some(id) = table.pois.classify(state).and_then(|k| table.pois.name(k)) {
+            return Identifier::parse(id).ok();
+        }
+        // A remote join never stages `world_tables`, so `stations` is the
+        // vanilla startup snapshot and its POI snapshot holds no custom
+        // profession workstations (those are compiled in by
+        // `prepare_professions` for a local world). The declarations the
+        // remote join already collected (`client_professions`) name the same
+        // workstations, so read them directly when they are initialized;
+        // never initialize them here, or an early read would cache an empty
+        // collection ahead of mod registration. Vanilla and
+        // `extend_poi_types` states already answered above, so this only
+        // fills the custom-workstation gap.
+        let declarations = self.profession_declarations?;
+        declarations
+            .iter()
+            .flat_map(|(_, definition)| &definition.workstations)
+            .find_map(|workstation| {
+                (workstation.block.to_string() == state.name
+                    && workstation
+                        .properties
+                        .iter()
+                        .all(|(key, value)| state.properties.get(key) == Some(value)))
+                .then(|| workstation.poi.0.clone())
+            })
     }
 
     pub(super) fn block_state_push_reaction(&self, state: BlockStateId) -> Option<PushReaction> {
@@ -490,6 +552,27 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
         );
         self.block_state_friction(state.try_into_engine(&()).ok()?)
     }
+    fn block_state_collision(&self, state: mod_api::BlockState) -> Option<StateCollision> {
+        mod_api::__private::check_access(
+            "block_state_collision",
+            mod_api::__private::LoadAccess::Metadata,
+        );
+        self.block_state_collision(state.try_into_engine(&()).ok()?)
+    }
+    fn block_state_landing(&self, state: mod_api::BlockState) -> Option<BlockLanding> {
+        mod_api::__private::check_access(
+            "block_state_landing",
+            mod_api::__private::LoadAccess::Metadata,
+        );
+        self.block_state_landing(state.try_into_engine(&()).ok()?)
+    }
+    fn block_state_path_type(&self, state: mod_api::BlockState) -> Option<PathType> {
+        mod_api::__private::check_access(
+            "block_state_path_type",
+            mod_api::__private::LoadAccess::Metadata,
+        );
+        self.block_state_path_type(state.try_into_engine(&()).ok()?)
+    }
     fn block_state_speed_factor(&self, state: mod_api::BlockState) -> Option<f32> {
         mod_api::__private::check_access(
             "block_state_speed_factor",
@@ -566,6 +649,13 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
         let stack = stack.try_into_engine(self.items).ok()?;
         self.block_state_correct_tool_for_drops(state, &stack)
     }
+    fn block_state_poi_type(&self, state: mod_api::BlockState) -> Option<Identifier> {
+        mod_api::__private::check_access(
+            "block_state_poi_type",
+            mod_api::__private::LoadAccess::Metadata,
+        );
+        self.block_state_poi_type(state.try_into_engine(&()).ok()?)
+    }
     fn block_state_push_reaction(&self, state: mod_api::BlockState) -> Option<PushReaction> {
         mod_api::__private::check_access(
             "block_state_push_reaction",
@@ -591,6 +681,10 @@ impl Game<'_> {
             behaviours: self.res.behaviours(),
             items: self.items(),
             motion: self.motion,
+            collision: self.collision,
+            mob_data: self.res.rest.get().map(|rest| &rest.mob_data),
+            stations: self.stations(),
+            profession_declarations: self.mods.profession_declarations.get().map(Vec::as_slice),
         }
     }
 
