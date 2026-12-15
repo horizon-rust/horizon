@@ -27,6 +27,10 @@ pub struct Variant {
     pub id: String,
     pub texture: String,
     pub baby_texture: String,
+    /// An emissive (full bright) second layer drawn over the body, `glow_texture` of the file.
+    pub glow_texture: Option<String>,
+    /// A custom name that makes the body tinted by the rainbow (a `jeb_` sheep's colours), `rainbow_name` of the file.
+    pub rainbow_name: Option<String>,
     pub spawn_weight: u32,
     pub breed_weight: u32,
 }
@@ -63,6 +67,8 @@ pub fn parse(id: &str, text: &str) -> Result<Variant, String> {
         id: id.to_owned(),
         texture,
         baby_texture,
+        glow_texture: doc["glow_texture"].as_str().map(|t| t.trim_start_matches("minecraft:").to_owned()),
+        rainbow_name: doc["rainbow_name"].as_str().map(str::to_owned),
         spawn_weight: weight("spawn_weight"),
         breed_weight: weight("breed_weight").min(BREED_DENOMINATOR as u32),
     })
@@ -113,6 +119,19 @@ pub fn texture(index: u8, baby: bool) -> Option<String> {
     Some(if baby { &v.baby_texture } else { &v.texture }.clone())
 }
 
+/// The emissive layer texture of a mod's variant, if it has one.
+pub fn glow_texture(index: u8) -> Option<String> {
+    let extra = extra();
+    extra.get(usize::from(index).checked_sub(VANILLA.len())?)?.glow_texture.clone()
+}
+
+/// Whether the variant's body is rainbow tinted for an axolotl with this custom name.
+pub fn rainbow(index: u8, custom_name: Option<&str>) -> bool {
+    let extra = extra();
+    let Some(v) = usize::from(index).checked_sub(VANILLA.len()).and_then(|i| extra.get(i)) else { return false };
+    v.rainbow_name.as_deref().is_some_and(|n| Some(n) == custom_name)
+}
+
 /// What `finalizeSpawn` draws from: vanilla's four, then the mods' `spawn_weight`s. Without a
 /// mod's it is `bound` 4 and index = draw, as vanilla draws.
 pub fn spawn_bound() -> i32 {
@@ -160,6 +179,8 @@ mod tests {
             id: id.into(),
             texture: format!("{id}_tex"),
             baby_texture: format!("{id}_baby"),
+            glow_texture: None,
+            rainbow_name: None,
             spawn_weight: spawn,
             breed_weight: breed,
         }
@@ -195,5 +216,7 @@ mod tests {
         let v = parse("zed:a", r#"{"texture":"zed:entity/a","spawn_weight":2}"#).unwrap();
         assert_eq!((v.baby_texture.as_str(), v.spawn_weight, v.breed_weight), ("zed:entity/a", 2, 0));
         assert!(parse("zed:a", r#"{"spawn_weight":2}"#).is_err());
+        let g = parse("zed:g", r#"{"texture":"zed:entity/g","glow_texture":"zed:entity/g_gl","rainbow_name":"party"}"#).unwrap();
+        assert_eq!((g.glow_texture.as_deref(), g.rainbow_name.as_deref()), (Some("zed:entity/g_gl"), Some("party")));
     }
 }
