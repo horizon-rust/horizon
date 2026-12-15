@@ -378,9 +378,9 @@ fn targetable(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
 /// as the goal path's `valid_target` already does.
 fn can_attack(m: &Mob, w: &MobWorld, who: Who) -> bool {
     match who {
-        Who::Player => w
-            .selected_player()
-            .is_some_and(|p| p.alive && !p.invulnerable && !p.creative && !p.spectator),
+        Who::Player => w.selected_player().is_some_and(|p| {
+            p.alive && !p.invulnerable && !p.creative && !p.spectator && !p.hidden
+        }),
         Who::Mob(id) => {
             let Some(s) = w.seen(id) else { return false };
             s.alive
@@ -474,7 +474,7 @@ fn sense_breeze_attack(m: &mut Mob, w: &MobWorld) {
         let shown = match who {
             Who::Player => w
                 .selected_player()
-                .is_some_and(|p| !p.creative && !p.spectator),
+                .is_some_and(|p| !p.creative && !p.spectator && !p.hidden),
             Who::Mob(_) => true,
         };
         shown && attackable(m, w, who)

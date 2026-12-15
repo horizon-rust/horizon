@@ -208,7 +208,7 @@ impl MobWorld<'_> {
         let mut near: Vec<(PlayerKey, f64)> = self
             .level_players()
             .filter(|&(key, _)| free || self.selected_key() == Some(key))
-            .filter(|(_, p)| !p.spectator)
+            .filter(|(_, p)| !p.spectator && !p.hidden)
             .map(|(key, p)| (key, m.distance_sqr(p.position)))
             .filter(|&(_, d)| d < range * range)
             .collect();

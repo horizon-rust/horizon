@@ -53,7 +53,7 @@ pub fn stared_at(m: &Mob, w: &MobWorld) -> bool {
     let Some(p) = w.selected_player() else {
         return false;
     };
-    if !p.alive || super::ai::wears_gaze_disguise(p.head.as_deref(), w) {
+    if !p.alive || p.hidden || super::ai::wears_gaze_disguise(p.head.as_deref(), w) {
         return false;
     }
     let look = p.look;
@@ -426,6 +426,7 @@ impl Goal for LookForPlayer {
             p.alive
                 && !p.creative
                 && !p.spectator
+                && !p.hidden
                 && m.distance_sqr(p.position) <= m.attrs.follow_range.powi(2)
                 && anger_inducing(m, w)
                 // startAggroTargetConditions is forCombat(): in sight (a stare is).
@@ -453,6 +454,9 @@ impl Goal for LookForPlayer {
         let Some(p) = cx.w.selected_player().cloned() else {
             return false;
         };
+        if p.hidden {
+            return false;
+        }
         if self.pending {
             if !anger_inducing(m, cx.w) {
                 return false;

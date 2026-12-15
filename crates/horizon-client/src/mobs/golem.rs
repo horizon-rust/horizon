@@ -241,7 +241,7 @@ fn defended_from(m: &mut Mob, w: &MobWorld, b: horizon_core::geometry::Aabb) -> 
     let Some(p) = w.selected_player() else {
         return false;
     };
-    if !p.alive || p.creative || p.spectator {
+    if !p.alive || p.creative || p.spectator || p.hidden {
         return false;
     }
     let range = (64.0 * p.visibility_percent(m.species())).max(2.0);
@@ -323,7 +323,7 @@ impl Goal for DefendVillage {
         let spares = m.spares_players(cx.w);
         m.target_info(cx.w).is_some_and(|t| {
             t.alive
-                && !(t.is_player && (t.creative || spares))
+                && !(t.is_player && (t.creative || !t.can_be_seen_as_enemy || spares))
                 && m.position.distance_squared(t.position) <= 64.0 * 64.0
         })
     }

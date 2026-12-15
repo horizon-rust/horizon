@@ -516,6 +516,7 @@ fn sense_entities(m: &mut Mob, w: &MobWorld) {
     }
     if let Some(p) = w.selected_player()
         && p.alive
+        && !p.hidden
         && p.bounds.intersects(area)
     {
         found.push((Who::Player, m.distance_sqr(p.position)));
