@@ -1,5 +1,6 @@
 use super::*;
 use crate::game::minecarts::{CartKind, Minecart};
+use crate::game::remote::PassengerSeat;
 use horizon_client::projectiles::{Projectile, ProjectileKind};
 use horizon_core::position::BlockPos;
 
