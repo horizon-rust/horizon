@@ -627,11 +627,18 @@ impl Game<'_> {
                     return;
                 };
                 host.hub.ack(conn, p.sequence);
+                // Judged by the teleport state when the packet was read, not after the acceptance behind it.
+                host.hub
+                    .guests
+                    .update(gi, |g| g.use_on_waiting = g.use_on_waits.pop_front());
                 let hit = Hit::from_use_item_on(&p);
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
                 // An item put in a decorated pot: the ledger sees the hand and the pot.
                 let observation = self.provenance_pot_before(conn, hit.pos);
                 let _ = self.guest_use_item_on(conn, gi, hit, hand);
+                if let Some(host) = self.lan.as_mut() {
+                    host.hub.guests.update(gi, |g| g.use_on_waiting = None);
+                }
                 if let Some(observation) = observation {
                     self.provenance_player_after(observation, Cause::Place, None);
                 }
@@ -642,6 +649,31 @@ impl Game<'_> {
                 };
                 host.hub.ack(conn, p.sequence);
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
+                // A `UseItem` notice: the held item's id (minecraft:air only if a client sent
+                // `UseItem` holding nothing; vanilla clients send none with an empty hand).
+                let (player, name, item) = {
+                    let Some(host) = self.lan.as_ref() else {
+                        return;
+                    };
+                    let g = &host.hub.guests[gi];
+                    let held = if hand == Hand::Off {
+                        g.offhand.as_ref()
+                    } else {
+                        g.inventory.get(g.selected).and_then(Option::as_ref)
+                    };
+                    let item = held.map_or_else(|| "minecraft:air".to_owned(), |s| s.item.to_string());
+                    (g.uuid, g.name.clone(), item)
+                };
+                let hand_name = if hand == Hand::Off { "offhand" } else { "mainhand" };
+                // Inside the guest's turn, as documented: listeners see the guest swapped in.
+                let _ = self.as_guest(conn, |g| {
+                    g.native_player_air_right_click(mod_api::__private::PlayerAirRightClickCall {
+                        player,
+                        name: &name,
+                        hand: hand_name,
+                        item: &item,
+                    });
+                });
                 let _ = self.guest_use_item(conn, gi, hand, Some((p.yaw, p.pitch)));
                 // What the use slows, for the prediction's replay of the tick it came in.
                 self.guest_use_judged(conn, p.sequence);
@@ -999,9 +1031,10 @@ impl Game<'_> {
                     self.global_change(crate::game::global_tick::Change::Difficulty {
                         difficulty: self.ui.difficulty,
                     });
+                    // As for /difficulty, Mob.checkDespawn applies each type's Peaceful rule.
                     if self.ui.difficulty == 0 {
                         self.mobs.retain(|m| {
-                            let keep = !m.hostile();
+                            let keep = m.kind.allowed_in_peaceful();
                             if !keep {
                                 self.last_hurt_by_player.remove(&m.id);
                             }
@@ -1271,18 +1304,11 @@ impl Game<'_> {
                 .menu
                 .as_ref()
                 .map(|m| m.window)
-                .or_else(|| {
-                    menus
-                        .and_then(|m| m.crafting.table.as_ref())
-                        .map(|t| t.0)
-                })
+                .or_else(|| menus.and_then(|m| m.crafting.table.as_ref()).map(|t| t.0))
                 .or_else(|| menus.and_then(|m| m.station.as_ref()).map(|s| s.window))
                 .or_else(|| play.and_then(|p| p.merchant.as_ref()).map(|m| m.window))
                 .or_else(|| play.and_then(|p| p.lectern.as_ref()).map(|l| l.window))
-                .or_else(|| {
-                    play.and_then(|p| p.mount_window.as_ref())
-                        .map(|m| m.window)
-                })
+                .or_else(|| play.and_then(|p| p.mount_window.as_ref()).map(|m| m.window))
                 .unwrap_or(0)
         };
         if container == current {
