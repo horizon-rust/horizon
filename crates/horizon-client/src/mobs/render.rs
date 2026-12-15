@@ -291,7 +291,7 @@ fn build_pose_edit(part: &Part, poses: &Poses) -> mod_api::FrameModelPoseEdit {
     mod_api::FrameModelPoseEdit::new(out)
 }
 
-fn fire_living_model_posed(m: &Mob, alpha: f32, model_key: &str, part: &Part, poses: &mut Poses) {
+pub fn fire_living_model_posed(m: &Mob, alpha: f32, model_key: &str, part: &Part, poses: &mut Poses) {
     if !mod_api::__private::listened(mod_api::HookId::LivingModelPosed) {
         return;
     }
