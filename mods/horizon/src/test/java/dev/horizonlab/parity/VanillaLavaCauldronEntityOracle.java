@@ -36,7 +36,10 @@ public final class VanillaLavaCauldronEntityOracle {
                 default -> throw new IllegalArgumentException(line);
             };
             entity.setPos(Double.parseDouble(f[2]), Double.parseDouble(f[3]), 0.5);
-            if (mode.equals("immune") || mode.equals("long")) entity.setInvulnerableTime(20);
+            boolean rain = mode.equals("rain");
+            if (mode.equals("immune") || mode.equals("long") || (rain && entity instanceof VehicleEntity)) {
+                entity.setInvulnerableTime(20);
+            }
             if (mode.equals("long")) entity.setRemainingFireTicks(420);
             entity.setSilent(mode.equals("silent"));
             entity.setTicksFrozen(33);
@@ -45,12 +48,16 @@ public final class VanillaLavaCauldronEntityOracle {
             int passes = entity instanceof VehicleEntity ? 2 : 1;
             for (int pass = 0; pass < passes && !entity.isRemoved(); pass++) {
                 VanillaLavaCauldronItemOracle.apply(level, entity);
+                // Entity.applyEffectsFromBlocks ends the pass by testing for
+                // rain at the feet or box top. The exposed sky starts at y=1.
+                if (rain && entity.getBoundingBox().maxY >= 1) entity.clearFire();
             }
-            if (mode.equals("afterburn")) {
+            if (rain && entity instanceof ExperienceOrb) level.primary = Blocks.AIR.defaultBlockState();
+            if (mode.equals("afterburn") || (rain && entity instanceof ExperienceOrb)) {
                 // Next baseTick: isInLava is false for a cauldron.
                 int fire = entity.getRemainingFireTicks();
                 if (fire > 0 && fire % 20 == 0) entity.hurtServer(level, level.damage.onFire(), 1);
-                entity.setRemainingFireTicks(fire - 1);
+                if (fire > 0) entity.setRemainingFireTicks(fire - 1);
                 if (!entity.isRemoved()) VanillaLavaCauldronItemOracle.apply(level, entity);
             }
             int value = entity instanceof ExperienceOrb ? health.getInt(entity)

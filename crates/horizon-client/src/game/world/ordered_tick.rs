@@ -412,11 +412,17 @@ impl Game<'_> {
                     // PowderSnowBlock.entityInside during the move, before an
                     // orb that is done is removed.
                     let snow = (o.previous, o.position, o.bounds(), o.velocity);
-                    if step.clear_freeze
-                        && let Some(horizon_core::nbt::Tag::Compound(raw)) =
+                    if step.clear_freeze {
+                        if let Some(horizon_core::nbt::Tag::Compound(raw)) =
                             self.persist.raw.get_mut(&orb_id)
-                    {
-                        raw.remove(&"TicksFrozen".into());
+                        {
+                            raw.remove(&"TicksFrozen".into());
+                        }
+                        // Entity.applyEffectsFromBlocks checks rain at the new
+                        // position after all the cauldron hits, before next baseTick.
+                        if self.in_rain(snow.1, snow.2.max_position().y) {
+                            self.orbs[i].fire_ticks = 0;
+                        }
                     }
                     self.entity_powder_snow_particles(snow.0, snow.1, snow.2, snow.3, false);
                     // Its move is filed at once, also for an orb about to go.
@@ -544,12 +550,27 @@ mod tests {
             let lava = block("minecraft:lava_cauldron");
             let empty = block("minecraft:cauldron");
             let air = block("minecraft:air");
+            game.install_live_features();
+            let plains = u32::from(game.res.biomes().id("minecraft:plains"));
+            let chunk = Arc::make_mut(game.world.chunks.get_mut(&(0, 0)).unwrap());
+            for section in &mut chunk.sections {
+                let section = Arc::make_mut(section);
+                for i in 0..64 {
+                    section.biomes.set(i, plains);
+                }
+            }
             // The daily run checks the same cases without requiring the Java
             // harness. Only the differential run requests a copy of the results.
             let mut check = |kind: &str, mode: &str, x: f64, y: f64, expected, sounds| {
                 let line = format!("{kind}\t{mode}\t{x}\t{y}");
                 let x = 8.0 + x;
                 let y = 64.0 + y;
+                game.world.weather.raining = mode == "rain";
+                game.world.weather.rain_level = if mode == "rain" {
+                    (1.0, 1.0)
+                } else {
+                    (0.0, 0.0)
+                };
                 game.world
                     .set(8, 64, 8, if mode == "empty" { empty } else { lava })
                     .unwrap();
@@ -557,6 +578,7 @@ mod tests {
                     .set(9, 64, 8, if mode == "pair" { lava } else { air })
                     .unwrap();
                 let flags = match mode {
+                    "rain" if matches!(kind, "oak_boat" | "minecart") => ",Invulnerable:1b",
                     "immune" => ",Invulnerable:1b",
                     "long" => ",Invulnerable:1b,Fire:420s",
                     "silent" => ",Silent:1b",
@@ -569,7 +591,11 @@ mod tests {
                 game.ordered.announced = JoinSeq::MAX;
                 game.begin_ordered_ticks();
                 game.run_ordered_ticks(JoinSeq::MAX, false).unwrap();
-                if mode == "afterburn" {
+                if mode == "rain" && kind == "experience_orb" {
+                    assert_eq!(game.orbs[0].fire_ticks, 0);
+                    game.world.set(8, 64, 8, air).unwrap();
+                }
+                if mode == "afterburn" || (mode == "rain" && kind == "experience_orb") {
                     game.begin_ordered_ticks();
                     game.run_ordered_ticks(JoinSeq::MAX, false).unwrap();
                 }
@@ -648,6 +674,12 @@ mod tests {
                 check(kind, "silent", 0.5, 0.5, hit, 0);
                 check(kind, "above", 0.5, 1.0, untouched, 0);
                 check(kind, "outside", 2.0, 0.5, untouched, 0);
+                // The top of the box is exposed, the feet are in the basin.
+                if kind == "experience_orb" {
+                    check(kind, "rain", 0.5, 0.75, Some((1, 0, 0)), 1);
+                } else {
+                    check(kind, "rain", 0.5, 0.75, Some((0, 0, 0)), 0);
+                }
                 if matches!(kind, "falling_block" | "minecart") {
                     check(kind, "long", 0.5, 0.5, Some((0, 420, 0)), 0);
                 }

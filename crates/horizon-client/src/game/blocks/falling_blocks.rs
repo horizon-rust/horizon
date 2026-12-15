@@ -344,6 +344,14 @@ impl Game<'_> {
                     vanilla,
                 );
             }
+            let top = horizon_client::falling_block::bounds(f.position)
+                .max_position()
+                .y;
+            if self.in_rain(f.position, top)
+                && let Tag::Compound(fields) = raw
+            {
+                fields.remove(&"Fire".into());
+            }
         }
         for pos in tops {
             self.bubble_column_particles(pos);

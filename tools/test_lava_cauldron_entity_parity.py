@@ -22,6 +22,7 @@ def cases():
             yield (kind, mode, .5, .5)
         yield (kind, 'above', .5, 1)
         yield (kind, 'outside', 2, .5)
+        yield (kind, 'rain', .5, .75)
         if kind in ('falling_block', 'minecart'):
             yield (kind, 'long', .5, .5)
     yield ('experience_orb', 'surface', .5, .9375)
