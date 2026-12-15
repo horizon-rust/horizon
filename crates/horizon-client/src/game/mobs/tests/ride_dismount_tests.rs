@@ -418,7 +418,6 @@ fn a_general_row_aboard_a_ghast_blocks_both_goggles_edges() {
     let pig = "0000ca3e-0000-0000-0000-000000000008";
     game.resident_entities.general.rows.push(GeneralRow {
         id: 90_000,
-        age: 0,
         uuid: [0, 0, 0, 90],
         join: horizon_client::join_seq::JoinSeq::UNJOINED,
         type_slot: 0,

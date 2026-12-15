@@ -493,7 +493,7 @@ impl Game<'_> {
                     .rows
                     .iter()
                     .find(|r| r.id == id)?
-                    .age
+                    .age as i32
             }
             _ => return None,
         })

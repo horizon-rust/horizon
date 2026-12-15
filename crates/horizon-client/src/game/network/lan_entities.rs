@@ -1913,7 +1913,6 @@ mod interaction_meta_tests {
             dimensions_override: None,
             render_bounds_override: None,
             fall_distance: 0.0,
-            age: 0,
             payload_version: 1,
             payload_bytes: Vec::new(),
             custom_name: None,

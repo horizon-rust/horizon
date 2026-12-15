@@ -208,7 +208,6 @@ impl Game<'_> {
                 }
             }
             if ticks {
-                row.age = row.age.wrapping_add(1);
                 if subscribed.get(slot).copied().unwrap_or(false)
                     && let Some(epoch) = epoch
                 {

@@ -675,8 +675,6 @@ pub struct GeneralRow {
     pub render_bounds_override: Option<[[f64; 3]; 2]>,
     /// How far the row has fallen; stage 3's load and stage 4's tick own it.
     pub fall_distance: f64,
-    /// `Entity.tickCount`: ticks this row has ticked, wrapping like vanilla's `int`.
-    pub age: i32,
     /// The payload's schema version, as the record carried it and the writer
     /// returns it: no decoder owns it before stage 4.
     pub payload_version: u16,
@@ -1143,7 +1141,6 @@ impl Game<'_> {
             dimensions_override: None,
             render_bounds_override: None,
             fall_distance: 0.0,
-            age: 0,
             payload_version: catalog.payload_version(slot),
             payload_bytes: Vec::new(),
             custom_name: None,
@@ -1193,7 +1190,6 @@ impl Game<'_> {
             dimensions_override: None,
             render_bounds_override: None,
             fall_distance: 0.0,
-            age: 0,
             payload_version: record.envelope.payload_version,
             payload_bytes: record.envelope.payload_bytes,
             custom_name: record.custom_name,
@@ -1666,7 +1662,6 @@ mod tests {
             dimensions_override: None,
             render_bounds_override: None,
             fall_distance: 0.0,
-            age: 0,
             payload_version: 1,
             payload_bytes: Vec::new(),
             custom_name: None,

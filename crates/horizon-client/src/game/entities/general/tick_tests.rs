@@ -937,7 +937,7 @@ fn a_canceled_passenger_still_follows_and_his_passengers_tick() {
             .iter_mut()
             .find(|row| row.id == root)
             .unwrap()
-            .age = i32::MAX;
+            .age = i32::MAX as u32;
         tick(game);
         // The accepted root tick wrapped MAX to MIN; both riders advanced once.
         let epoch = game.native_lifecycle.epoch().unwrap();
