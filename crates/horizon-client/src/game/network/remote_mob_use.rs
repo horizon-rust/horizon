@@ -140,8 +140,7 @@ impl Game<'_> {
                     && (matches!(
                         item,
                         "minecraft:bucket" | "minecraft:bowl" | "minecraft:shears"
-                    ) || m.extra.variant == 1
-                        && horizon_client::flowers::stew_effect(item).is_some())
+                    ) || m.extra.variant == 1 && self.res.items().stew_effects(item).is_some())
             }
             Species::Sheep if !act => {
                 item == "minecraft:shears" || self.sheep_would_take_dye(i, hand)
@@ -226,7 +225,7 @@ impl Game<'_> {
             .remote
             .as_ref()
             .into_iter()
-            .flat_map(|r| r.passenger_vehicles.values().copied());
+            .flat_map(|r| r.passenger_vehicles.values().map(|seat| seat.vehicle));
         mob_has_remote_passenger(
             m.id,
             self.riding,

@@ -22,6 +22,9 @@ pub(in crate::game) struct GuestMenus {
     /// Menu and block entity generations that own a `startOpen`. Taken before
     /// `stopOpen` so neither a nested close nor a replacement can consume it.
     pub(in crate::game) opener: Option<(u64, Option<u64>)>,
+    /// A blockless ender chest requested by the acting player. The turn returns their
+    /// inventory, cursor and old menu owners before the new screen is sent.
+    pub(in crate::game) ender_request: Option<super::native_player_ender_chest::EnderRequest>,
     /// The storage a mod backed its open menu's slots with (`player_back_mod_menu_slots`);
     /// None for every menu no mod backed.
     pub(in crate::game) slot_places: Option<super::native_menu_places::MenuSlotPlaces>,
