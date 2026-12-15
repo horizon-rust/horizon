@@ -362,8 +362,7 @@ fn a_bed_rule_naming_no_error_message_reports_nothing() {
             // Midday: `when_dark` cannot be slept in now.
             game.world.day_time = 6000;
             let head = place_bed(&mut game, 4, "minecraft:red_bed");
-            game.player =
-                Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 3.5)).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 3.5)).unwrap());
             game.try_sleep(head);
             assert_eq!(game.sleeping, None, "the player stayed up");
             assert_eq!(
@@ -424,8 +423,7 @@ fn a_straw_bed_reads_the_straw_rule_not_the_bed_rule() {
             let red = place_bed(&mut game, 4, "minecraft:red_bed");
             assert!(!game.beds_destroy_on_use(red));
             game.titles.overlay = None;
-            game.player =
-                Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 3.5)).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 64.0, 3.5)).unwrap());
             game.try_sleep(red);
             assert_eq!(game.sleeping, None, "the player stayed up");
             assert_eq!(

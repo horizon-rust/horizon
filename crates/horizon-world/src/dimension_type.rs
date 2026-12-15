@@ -754,10 +754,7 @@ mod tests {
         .unwrap();
         assert_eq!(silent.error_message, None);
         let no_sleep = serde_json::json!({"translate": "block.minecraft.bed.no_sleep"});
-        assert_eq!(
-            BedRule::can_sleep_when_dark().error_message,
-            Some(no_sleep.clone())
-        );
+        assert_eq!(BedRule::can_sleep_when_dark().error_message, Some(no_sleep.clone()));
         assert_eq!(BedRule::destroy_on_leave().error_message, Some(no_sleep));
         assert_eq!(BedRule::destroy_on_use().error_message, None);
     }

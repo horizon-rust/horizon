@@ -3428,7 +3428,7 @@ mod container_drop_tests {
                 .unwrap();
             game.world.set(8, 64, 8, snow).unwrap();
             let mut cart = Minecart::new(1, CartKind::Rideable, Vec3::new(8.5, 64.0, 8.5));
-            game.cart_block_effects(&mut cart);
+            game.cart_block_effects(&mut cart, None);
             assert_eq!(cart.ticks_frozen, 1, "powder snow froze the cart once");
             cart.ticks_frozen = 37;
             game.carts.push(cart);
