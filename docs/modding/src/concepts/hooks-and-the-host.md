@@ -189,7 +189,8 @@ it advances the stream used by client effects and local sounds, even in single p
 Client draws never advance the server's stream, so don't assume both sides draw the
 same value when predicting movement.
 
-`LevelTicksHost` adds scheduling through
+`LevelRandomHost` provides vanilla's `Level.random` so
+mod draws come in vanilla's order. Damage listeners (`living_incoming_damage`, `living_damage_pre`, `living_damage_post`) can call `level.hit()` on their `LevelRandomHost` to borrow a `HitHost` with read-only live views of the victim (`HitHost::victim`) and causing entity (`HitHost::causing`) as `LivingView`s, plus read-only access to their attachments via `view.holder()` (writes refuse with `AttachmentError::ReadOnlyHolder`). On wasm, `level.hit()` returns `None`: live bodies cannot cross the guest boundary. `LevelTicksHost` adds scheduling through
 `schedule_block_tick` and `schedule_fluid_tick`, while
 `LevelWriteHost` adds random access, `set_block`, `set_block_property`, `play_sound` and
 `send_particles` and `level_event` (`levelEvent`, queued in order with the write's own events).
