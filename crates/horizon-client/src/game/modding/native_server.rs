@@ -8037,7 +8037,10 @@ fn match_far_players_for_selector(
         || selector.sort != horizon_client::command::args::Sort::Arbitrary
         || selector.world_limited()
         || selector.token.is_some()
-        || !selector.types.is_empty()
+        || selector
+            .types
+            .iter()
+            .any(|(ty, neg)| *neg || ty != "minecraft:player")
         || !selector.tags.is_empty()
         || selector.level.is_some()
         || selector.x_rotation.is_some()
@@ -8111,7 +8114,7 @@ mod network_settings_tests {
 
     #[test]
     fn far_player_selector_resolves_name_nickname_uuid_and_at_a() {
-        use horizon_client::command::args::Selector;
+        use horizon_client::command::{Reader, Registries, args::Selector, selector};
         use horizon_client::lan::{
             Joined, Lan, NetConfig, PlayerSender,
             chunks::ChunkEncoder,
@@ -8239,18 +8242,43 @@ mod network_settings_tests {
         assert_eq!(by_uuid.len(), 1);
         assert_eq!(by_uuid[0].uuid(), 22);
 
-        // Unbounded `@a` includes Bob while skipping local Alice (UUID 11).
+        let reg = Registries::default();
+        let parse_selector = |src: &str| {
+            let mut reader = Reader::new(src);
+            let parsed = selector::parse(&mut reader, &reg, true).unwrap();
+            assert!(!reader.can_read());
+            parsed
+        };
+
+        // Unbounded `@a` (parsed through the real selector parser, which populates
+        // `types: [("minecraft:player", false)]`) includes Bob while skipping local Alice (UUID 11).
         let at_a = match_far_players_for_selector(
             &region_a,
             epoch,
-            &Selector {
-                kind: 'a',
-                ..Selector::default()
-            },
+            &parse_selector("@a"),
             true,
             &[11],
         );
         assert_eq!(at_a.len(), 1);
         assert_eq!(at_a[0].uuid(), 22);
+
+        // Negated or non-player type filters must not match far players.
+        let negated_player = match_far_players_for_selector(
+            &region_a,
+            epoch,
+            &parse_selector("@a[type=!player]"),
+            true,
+            &[11],
+        );
+        assert!(negated_player.is_empty());
+
+        let non_player = match_far_players_for_selector(
+            &region_a,
+            epoch,
+            &parse_selector("@a[type=zombie]"),
+            true,
+            &[11],
+        );
+        assert!(non_player.is_empty());
     }
 }
