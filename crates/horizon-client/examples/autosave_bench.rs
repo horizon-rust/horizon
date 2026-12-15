@@ -7,10 +7,10 @@
 //! deterministic synthetic chunks (no prepared game resources: the block
 //! registry and biomes are built in-memory, as in `save_batch_bench`):
 //!
-//! - `enqueue_snapshot`: tick-thread CPU to snapshot-register-submit every
-//!   generation of the working set on an idle writer.
+//! - `enqueue_snapshot`: time to snapshot-register-submit every generation
+//!   of the working set (four passes over them) on an idle writer.
 //! - `enqueue_under_load`: the same while a filler batch keeps the writer
-//!   busy (CPU time, so backpressure waits are not counted as tick work).
+//!   busy (wall time, so any backpressure wait is counted as tick delay).
 //! - `load_under_write`: loading the working set while its writes are still
 //!   queued (loads see the pending snapshot).
 //! - `coalesce_flush`: wall time to `flush()` after several generations of
@@ -27,7 +27,6 @@ use horizon_client::{
     biome::Biomes,
     chunk::{BIOME_STRATEGY, Chunk, LevelShape, block_strategy},
     save::SaveDir,
-    spans::thread_cpu,
 };
 use horizon_core::{nbt::Tag, paletted::PalettedContainer};
 use horizon_world::{DATA_VERSION, registry::BlockRegistry};
@@ -35,7 +34,7 @@ use std::{
     hint::black_box,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 type Error = Box<dyn std::error::Error>;
@@ -188,32 +187,24 @@ fn stats(samples: &[f64]) -> serde_json::Value {
     })
 }
 
-/// A timed region: thread CPU when the platform offers it (the tick
-/// thread's own work, excluding backpressure waits), wall time otherwise.
+/// A timed region, wall time. (No thread-CPU clock: the rustix vdso path
+/// behind it segfaults under callgrind, and `--small` must profile clean.)
 struct Timer {
     wall: Instant,
-    cpu: Option<Duration>,
-    cpu_name: &'static str,
 }
 
 impl Timer {
     fn start() -> Self {
         Self {
             wall: Instant::now(),
-            cpu: thread_cpu(),
-            cpu_name: "cpu",
         }
     }
 
     /// `(milliseconds, timer name)` for the region just run.
     fn elapsed(&self) -> (f64, &'static str) {
-        match (self.cpu, thread_cpu()) {
-            (Some(start), Some(end)) => ((end - start).as_secs_f64() * 1e3, self.cpu_name),
-            _ => (self.wall.elapsed().as_secs_f64() * 1e3, "wall"),
-        }
+        (self.elapsed_wall(), "wall")
     }
 
-    /// Wall time regardless of CPU availability (waiting for the disk).
     fn elapsed_wall(&self) -> f64 {
         self.wall.elapsed().as_secs_f64() * 1e3
     }
