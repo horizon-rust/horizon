@@ -9,7 +9,9 @@
 //!
 //! `<resources>` is a prepared vanilla root (or `$HORIZON_TEST_RESOURCES`); it
 //! supplies the block registry and mesh/light tables only — the terrain is
-//! generated here, deterministically, and lit on insertion (`insert_remote`).
+//! generated here, deterministically, and lit before insertion, so each edit
+//! takes the inline-relight path (`World::set` records a `light_edits` entry
+//! only for a lit chunk).
 //! Each repeat replays the same edit sequence on a fresh world; the mesh output
 //! is hashed (key-sorted, so upload order cannot change it) and every repeat
 //! must produce the same hash. Times are the median over repeats, split into the
@@ -19,7 +21,7 @@ use horizon_client_render::{
     assets::Assets,
     biome::Biomes,
     chunk::Chunk,
-    light::LightTables,
+    light::{LightTables, apply_lighting, light_chunk},
     mesher::{MeshTables, TerrainVertex},
     models,
     streaming::{ChunkGenerator, Proto, Streaming, WorkerContext},
@@ -188,10 +190,13 @@ fn main() -> Result<(), Error> {
         streaming.remote = true;
         streaming.mesh = true;
         let mut world = World::new(air, 0);
-        // 5x5 columns of deterministic terrain, inserted lit (as a server's
-        // columns arrive); only the inner 3x3 is ever meshed.
-        for cz in -2..=2 {
-            for cx in -2..=2 {
+        // 6x6 columns of deterministic terrain. Edits live in columns -1..=0;
+        // a corner edit there marks sections in columns -2..=1, and a column
+        // is only ready to mesh when all nine of its neighbours are lit, so
+        // the halo must reach -3..=2 for every affected column to be ready.
+        let mut chunks: Vec<Chunk> = Vec::with_capacity(36);
+        for cz in -3..=2 {
+            for cx in -3..=2 {
                 let mut chunk = Chunk::empty(cx, cz);
                 for lz in 0..16 {
                     for lx in 0..16 {
@@ -201,8 +206,29 @@ fn main() -> Result<(), Error> {
                         }
                     }
                 }
-                streaming.insert_remote(&mut world, chunk);
+                chunks.push(chunk);
             }
+        }
+        // Light the terrain before insertion (as a server's columns arrive
+        // lit): `insert_remote` marks `Streaming::lit`, but only a chunk
+        // whose own `lit` is set makes `World::set` record a `light_edits`
+        // entry — otherwise `mesh_immediate` never enters its inline
+        // relighting and the timings omit the relight workload.
+        for i in 0..chunks.len() {
+            let (cx, cz) = (chunks[i].x, chunks[i].z);
+            let region: [[Option<&Chunk>; 3]; 3] = std::array::from_fn(|dz| {
+                std::array::from_fn(|dx| {
+                    chunks
+                        .iter()
+                        .find(|c| c.x == cx + dx as i32 - 1 && c.z == cz + dz as i32 - 1)
+                })
+            });
+            let lights = light_chunk(&region, &context.light, streaming.sky_light);
+            apply_lighting(&mut chunks[i], lights);
+            chunks[i].lit = true;
+        }
+        for chunk in chunks {
+            streaming.insert_remote(&mut world, chunk);
         }
         world.dirty_sections.clear();
 
