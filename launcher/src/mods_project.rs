@@ -906,7 +906,9 @@ impl Launcher {
             caps(if checking {
                 tr("Checking")
             } else {
-                tr(support.label())
+                self.mods
+                    .fit_label(&p)
+                    .unwrap_or_else(|| tr(support.label()))
             })
             .flex_none()
             .text_color(color),
@@ -1099,7 +1101,7 @@ impl Launcher {
                 Some(Err(e)) => notice(e.clone(), &t),
                 Some(Ok(list)) => version_list.column(
                     &self.content_scroll.handle,
-                    list.len().min(50),
+                    list.len().min(browser::horizon::fit::VISIBLE_VERSIONS),
                     8.,
                     |_| false,
                     |i| {
@@ -1120,6 +1122,37 @@ impl Launcher {
                         if let Some(f) = file {
                             detail.push(format!("{} · {:.1} MB", f.name, f.size as f64 / 1e6));
                         }
+                        if let Some(report) = self.mods.about(&p).and_then(|a| a.report(v)) {
+                            detail.insert(0, report.target.clone());
+                            let title = format!("{} {}", p.title, v.number);
+                            let report = report.clone();
+                            let row = index_row(
+                                i + 1,
+                                v.number.clone(),
+                                Some(detail.join(" · ").into_any_element()),
+                                Some(
+                                    caps(report.verdict.label())
+                                        .text_color(t.muted)
+                                        .into_any_element(),
+                                ),
+                                &t,
+                            );
+                            return div()
+                                .id(("mods-release-fit", i))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.surface))
+                                .child(row)
+                                .on_click(move |_, window, cx| {
+                                    drop(window.prompt(
+                                        gpui::PromptLevel::Info,
+                                        &title,
+                                        Some(&report.details()),
+                                        &[tr("Close")],
+                                        cx,
+                                    ));
+                                })
+                                .into_any_element();
+                        }
                         index_row(
                             i + 1,
                             v.number.clone(),
@@ -1131,6 +1164,7 @@ impl Launcher {
                             }),
                             &t,
                         )
+                        .into_any_element()
                     },
                 ),
             },

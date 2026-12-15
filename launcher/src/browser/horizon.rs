@@ -419,6 +419,26 @@ pub fn trust_and_capabilities(
     let Some(p) = index.project(id) else {
         return Vec::new();
     };
+    let mut lines = trust(&index, p);
+    if p.kind == index::Kind::NativeMod {
+        if let Some(v) = installable(&index, p) {
+            let pin = v.api.split('/').nth(1).unwrap_or_default();
+            lines.push(
+                instance
+                    .and_then(|i| crate::native_fit::line(i, pin))
+                    .unwrap_or_else(|| {
+                        trf(
+                            "Built for {build}",
+                            &[("build", &crate::native_mods::sdk_cache::known_name(pin))],
+                        )
+                    }),
+            );
+        }
+    }
+    lines
+}
+
+fn trust(index: &Index, p: &index::Project) -> Vec<String> {
     // Shown to players: in their words, through `tr`; the policy is a link beside them
     // ([`POLICY`]), not a bare address in the text.
     let mut lines = vec![if official(p) {
@@ -440,21 +460,8 @@ pub fn trust_and_capabilities(
         lines.push(
             tr("Native code: it is built into the game and runs with full access to your computer. Its source was reviewed before it was listed").to_string(),
         );
-        if let Some(v) = p.versions.iter().find(|v| v.game == GAME) {
-            let pin = v.api.split('/').nth(1).unwrap_or_default();
-            lines.push(
-                instance
-                    .and_then(|i| crate::native_fit::line(i, pin))
-                    .unwrap_or_else(|| {
-                        trf(
-                            "Built for {build}",
-                            &[("build", &crate::native_mods::sdk_cache::known_name(pin))],
-                        )
-                    }),
-            );
-        }
     }
-    if let Some(v) = p.versions.first().filter(|_| p.kind == index::Kind::Mod) {
+    if let Some(v) = installable(index, p).filter(|_| p.kind == index::Kind::Mod) {
         lines.extend(
             v.capabilities
                 .known()
@@ -1425,6 +1432,7 @@ fn before_play_with(home: &Path, sync: impl FnOnce(&Path) -> Option<String>) {
 }
 
 pub mod auto;
+pub mod fit;
 pub(super) mod list;
 pub mod pack;
 #[cfg(test)]

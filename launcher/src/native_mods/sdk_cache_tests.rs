@@ -106,6 +106,43 @@ fn publish(
     fs::write(folder.join(SIGNATURE_V2), &signature).unwrap();
 }
 
+impl LocalFit {
+    /// A signed SDK kept on disk, with no release server available while browsing.
+    pub(crate) fn for_registry_test(dir: &Path, commit: &str, hash: &str) -> Self {
+        let surface = serde_json::json!({
+            "schema": mod_surface::SCHEMA, "hash": "test",
+            "functions": [{"id":"fn:give", "hash":hash, "signature":"fn give()", "wasm":true}]
+        })
+        .to_string();
+        let mut metadata = index_of(
+            &[("surface.json", surface.as_bytes())],
+            rust_toolchain::VERSION,
+        );
+        metadata.build.commit = commit.into();
+        let key = SigningKey::generate().unwrap().0;
+        let mut base = Base::test_base(dir.join("server"));
+        base.keys.push(key.public());
+        base.kept_keys.push(key.public());
+        let release = tag(commit);
+        publish(
+            &dir.join("server"),
+            &release,
+            &release,
+            &key,
+            metadata.to_json().as_bytes(),
+            &[],
+        );
+        let sdk = index_in(&dir.join("kept"), &base, commit).unwrap();
+        fs::write(sdk.dir.join("surface.json"), surface).unwrap();
+        Self::new(
+            commit.to_owned(),
+            Some(metadata.content_api),
+            Some(sdk),
+            base,
+        )
+    }
+}
+
 struct Fixture {
     scratch: tempfile::TempDir,
     key: SigningKey,

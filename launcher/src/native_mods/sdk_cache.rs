@@ -1227,7 +1227,9 @@ fn build_of_in(kept: &Path, version: &str, base: &Base) -> Result<String, Refusa
     let proof = kept.join(format!("{version}.proof"));
     if let Ok(text) = fs::read_to_string(&file) {
         let commit = text.trim();
-        if super::is_revision(commit) && kept_vouched(base, version, channel, &proof, commit) {
+        if super::is_revision(commit)
+            && kept_proof(base, version, channel, &proof, commit).is_some()
+        {
             return Ok(commit.to_owned());
         }
     }
@@ -1312,26 +1314,23 @@ fn build_of_in(kept: &Path, version: &str, base: &Base) -> Result<String, Refusa
     Ok(commit)
 }
 
-/// Whether the index kept in `proof` names `commit` and is still vouched for: at the current
+/// The index kept in `proof` when it names `commit` and is still vouched for: at the current
 /// list's pin when the list names `version`, else signed for it by today's release keys.
-fn kept_vouched(
+fn kept_proof(
     base: &Base,
     version: &str,
     channel: Option<horizon_release_sign::Channel>,
     proof: &Path,
     commit: &str,
-) -> bool {
+) -> Option<Vec<u8>> {
     let read = |name: &str| fs::read(proof.join(name)).ok();
-    let Some(bytes) = read(INDEX) else {
-        return false;
-    };
-    if Index::build_of(&bytes).map(|b| b.commit).ok().as_deref() != Some(commit) {
-        return false;
+    let bytes = read(INDEX)?;
+    if Index::build_of(&bytes).ok()?.commit != commit {
+        return None;
     }
     if let Some(listed) = base.listed_tag(version) {
-        return listed
-            .file(INDEX)
-            .is_some_and(|pin| pinned(&bytes, pin).is_ok());
+        pinned(&bytes, listed.file(INDEX)?).ok()?;
+        return Some(bytes);
     }
     let sums = read(SUMS);
     let signature = read(signature_of(channel)).map(|b| String::from_utf8_lossy(&b).into_owned());
@@ -1350,7 +1349,11 @@ fn kept_vouched(
         }
     }
     .is_ok_and(|signed| signed == sha256(&bytes))
+    .then_some(bytes)
 }
+
+mod local_fit;
+pub(crate) use local_fit::LocalFit;
 
 /// The signature a game build's sums carry: a channel's binds the exact version.
 fn signature_of(channel: Option<horizon_release_sign::Channel>) -> &'static str {
