@@ -954,7 +954,7 @@ fn layers_into(m: &Mob, age: f32, worn: &WornArmor, v: &mut Vec<Layer>) {
             {
                 push(v, model.clone().into_owned(), texture, abgr(jeb_wool_rgb(age)), false);
             }
-            if let Some(glow) = super::axolotl_variants::glow_texture(m.extra.variant) {
+            if let Some(glow) = super::axolotl_variants::glow_texture(m.extra.variant, m.is_baby()) {
                 push(v, model.into_owned(), glow, white, true);
             }
         }

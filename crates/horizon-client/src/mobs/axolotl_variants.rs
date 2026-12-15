@@ -29,6 +29,8 @@ pub struct Variant {
     pub baby_texture: String,
     /// An emissive (full bright) second layer drawn over the body, `glow_texture` of the file.
     pub glow_texture: Option<String>,
+    /// The emissive layer of a baby (its own UV layout); defaults to `glow_texture`.
+    pub glow_baby_texture: Option<String>,
     /// A custom name that makes the body tinted by the rainbow (a `jeb_` sheep's colours), `rainbow_name` of the file.
     pub rainbow_name: Option<String>,
     pub spawn_weight: u32,
@@ -67,6 +69,7 @@ pub fn parse(id: &str, text: &str) -> Result<Variant, String> {
         id: id.to_owned(),
         texture,
         baby_texture,
+        glow_baby_texture: doc["glow_baby_texture"].as_str().or(doc["glow_texture"].as_str()).map(|t| t.trim_start_matches("minecraft:").to_owned()),
         glow_texture: doc["glow_texture"].as_str().map(|t| t.trim_start_matches("minecraft:").to_owned()),
         rainbow_name: doc["rainbow_name"].as_str().map(str::to_owned),
         spawn_weight: weight("spawn_weight"),
@@ -120,9 +123,10 @@ pub fn texture(index: u8, baby: bool) -> Option<String> {
 }
 
 /// The emissive layer texture of a mod's variant, if it has one.
-pub fn glow_texture(index: u8) -> Option<String> {
+pub fn glow_texture(index: u8, baby: bool) -> Option<String> {
     let extra = extra();
-    extra.get(usize::from(index).checked_sub(VANILLA.len())?)?.glow_texture.clone()
+    let v = extra.get(usize::from(index).checked_sub(VANILLA.len())?)?;
+    if baby { &v.glow_baby_texture } else { &v.glow_texture }.clone()
 }
 
 /// Whether the variant's body is rainbow tinted for an axolotl with this custom name.
@@ -180,6 +184,7 @@ mod tests {
             texture: format!("{id}_tex"),
             baby_texture: format!("{id}_baby"),
             glow_texture: None,
+            glow_baby_texture: None,
             rainbow_name: None,
             spawn_weight: spawn,
             breed_weight: breed,
