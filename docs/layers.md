@@ -662,11 +662,12 @@ fails when:
   hook and generated helper numbering. A new host call may add its own guest forwarder: a wasm guest links a call
   by its name and signature hash, so the import positions after it may move, as may the record numbers of the types
   after one it brings in, as long as they keep their order. A handler trait (a mod's object the game calls back,
-  `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms; an existing
-  handler's stay as they were. Every other forwarder stays as it was. A hook a new change note in
-  `crates/horizon-mod-vocab/changes/` names may instead bump its version, as the surface gate accepts: its own
-  guest dispatch arm may change beside the other arms' unchanged match, and the surface report checks its new
-  shape.
+  `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms. A new
+  method on an existing held object must add both its named import and the matching dispatch arm with a fresh
+  id for that receiver and method. Every existing view, forwarder and dispatch arm stays as it was. A hook a new
+  change note in `crates/horizon-mod-vocab/changes/` names may instead bump its version, as the surface gate
+  accepts: its own guest dispatch arm may change beside the other arms' unchanged match, and the surface report
+  checks its new shape.
 
 A generated registration line for a new `crates/horizon-mod-api/src/parts/<name>.rs` module is accepted with that new source file.
 

@@ -80,6 +80,8 @@ pub mod panda;
 pub mod parrot;
 pub mod part_goals;
 pub mod path;
+#[cfg(test)]
+mod path_bench_tests;
 pub mod phantom;
 pub mod piglin;
 pub mod player_selection;
@@ -191,7 +193,7 @@ use crate::{
 };
 pub use data::MobData;
 use horizon_core::{
-    geometry::{Aabb, Vec3},
+    geometry::{Aabb, ShapeOp, Vec3},
     random::{EntityRandom, LegacyRandom, RandomSource},
 };
 use horizon_world::block_collision::BlockCollisionRegistry;
@@ -2407,12 +2409,14 @@ pub enum MobEvent {
         target: Who,
         player: Option<u32>,
     },
-    /// `StartHuntingHoglin` for a nearby adult piglin: it takes the hoglin as
-    /// its anger target (when it has none) and starts its `HUNTED_RECENTLY` wait.
+    /// `StartHuntingHoglin`: nearby adult hunters first receive the anger
+    /// target. The separate wait goes to visible adults after the broadcast.
     HuntHoglin {
         mob: u32,
         target: u32,
-        ticks: i32,
+    },
+    PiglinHuntWait {
+        mob: u32,
     },
     /// `HoglinAi.broadcastRetreat` and `PiglinAi.broadcastRetreat` for one
     /// adult that sees the broadcaster: it retreats from `from`, standing at
@@ -3243,7 +3247,7 @@ impl Mob {
                 .iter()
                 .map(|e| e.id.trim_start_matches("minecraft:"))
                 .collect(),
-            hunted_recently: m.species() == Species::Piglin && m.extra.ints[0] > 0,
+            hunted_recently: m.species() == Species::Piglin && m.extra.piglin.hunted_recently(),
             hurt_recently: m.species() == Species::Piglin && m.extra.piglin.hurt,
             huntable: m.species() == Species::Hoglin && !m.is_baby() && !m.extra.cannot_be_hunted,
             cannot_hunt: m.extra.piglin.cannot_hunt,
@@ -3404,17 +3408,84 @@ pub fn blocks_changed(m: &mut Mob, changed: &[[i32; 3]]) {
     }
 }
 /// The writes of `writes` that changed the block's collision shape, in order:
-/// `sendBlockUpdated` compares the two shapes once per write, not per mob.
+/// `sendBlockUpdated` compares the two shapes once per write, not per mob, with
+/// `Shapes.joinIsNotEmpty(old, new, BooleanOp.NOT_SAME)` — the shapes' symmetric
+/// difference, so a shape change whose bounds stay the same (a stair turning
+/// round) still asks for a recompute. A shape that cannot be resolved (or a
+/// join that overflows) falls back to the bounds compare.
 pub fn collision_changes(w: &MobWorld, writes: &[((i32, i32, i32), u32, u32)]) -> Vec<[i32; 3]> {
     writes
         .iter()
         .filter_map(|&((x, y, z), old, new)| {
             let at = [x, y, z];
-            let shape =
-                |state| w.collision_bounds_of(horizon_world::registry::BlockStateId(state), at);
-            (shape(old) != shape(new)).then_some(at)
+            let old_state = horizon_world::registry::BlockStateId(old);
+            let new_state = horizon_world::registry::BlockStateId(new);
+            let changed = match (
+                w.collision_shape_of(old_state, at),
+                w.collision_shape_of(new_state, at),
+            ) {
+                (Some(old_shape), Some(new_shape)) => old_shape
+                    .join_is_not_empty(&new_shape, ShapeOp::XOR)
+                    .unwrap_or_else(|_| old_shape.bounds() != new_shape.bounds()),
+                _ => w.collision_bounds_of(old_state, at) != w.collision_bounds_of(new_state, at),
+            };
+            changed.then_some(at)
         })
         .collect()
+}
+#[cfg(test)]
+mod collision_shape_tests {
+    use super::collision_changes;
+
+    /// `ServerLevel.sendBlockUpdated` asks for a recompute when
+    /// `Shapes.joinIsNotEmpty(old, new, BooleanOp.NOT_SAME)`: the shapes'
+    /// symmetric difference, not their bounds. Opposite-facing stairs keep
+    /// the full-cube bounds but swap which half is missing, so only the
+    /// shape compare sees the change; the same shape in another block (oak
+    /// stairs for stone stairs, facing alike) asks for nothing.
+    #[test]
+    #[ignore = "daily"]
+    fn a_shape_change_with_the_same_bounds_is_a_collision_change() {
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        assert!(crate::mobs::world::with_resource_test_world(
+            &root,
+            &[],
+            true,
+            true,
+            |_, _| {},
+            |world, _| {
+                let registry = world.registry;
+                let facing = |name: &str, facing: &str| {
+                    registry
+                        .tolerant_state_id(name, &[("facing", facing)])
+                        .unwrap()
+                        .0
+                };
+                let north = facing("minecraft:oak_stairs", "north");
+                let south = facing("minecraft:oak_stairs", "south");
+                let stone_north = facing("minecraft:stone_stairs", "north");
+                let stone = registry.default_state("minecraft:stone").unwrap().0;
+                let air = registry.default_state("minecraft:air").unwrap().0;
+                // The premise: opposite stairs have the same bounds, so a
+                // bounds compare cannot tell them apart.
+                let at = [0, 0, 0];
+                let north_id = horizon_world::registry::BlockStateId(north);
+                let south_id = horizon_world::registry::BlockStateId(south);
+                assert_eq!(
+                    world.collision_bounds_of(north_id, at),
+                    world.collision_bounds_of(south_id, at),
+                    "opposite stairs share bounds",
+                );
+                let writes = [
+                    ((0, 0, 0), north, south),
+                    ((1, 0, 0), north, north),
+                    ((2, 0, 0), north, stone_north),
+                    ((3, 0, 0), stone, air),
+                ];
+                assert_eq!(collision_changes(world, &writes), [[0, 0, 0], [3, 0, 0]]);
+            },
+        ));
+    }
 }
 /// Applies the brain memories a mob's tick set on other mobs (from event
 /// index `from` on), at once: vanilla sets them on the other entity during
@@ -5162,25 +5233,43 @@ impl Mob {
                 )
             }
         };
-        let (slot, effects) = if let Some(effects) = main {
-            (horizon_items::equipment::MAINHAND, effects)
-        } else if let Some(effects) = off {
-            (horizon_items::equipment::OFFHAND, effects)
+        let effects = if let Some((slot, effects)) = main
+            .map(|e| (horizon_items::equipment::MAINHAND, e))
+            .or_else(|| off.map(|e| (horizon_items::equipment::OFFHAND, e)))
+        {
+            if level.totem_canceled(
+                crate::health::Hurting::Mob(self, source),
+                slot == horizon_items::equipment::OFFHAND,
+            ) {
+                return false;
+            }
+            let remaining = self.extra.slot_stack(slot).cloned().and_then(|mut s| {
+                s.count -= 1;
+                (s.count > 0).then_some(s)
+            });
+            self.extra.set_slot_stack(slot, remaining);
+            self.extra.hand_protection = None;
+            effects
+        } else if let Some(stack) =
+            level.death_protection_item(crate::health::Hurting::Mob(self, source))
+        {
+            // The hook that supplied a non-hand stack owns consuming its slot.
+            let info = level.items().and_then(|items| items.get(&stack.item));
+            match stack.death_protection(info) {
+                Some(effects) => effects.to_vec(),
+                None if info.is_none()
+                    && stack.item.as_ref() == TOTEM
+                    && stack
+                        .data()
+                        .is_none_or(|d| d.other("!minecraft:death_protection").is_none()) =>
+                {
+                    living::totem_death_effects()
+                }
+                None => Vec::new(),
+            }
         } else {
             return false;
         };
-        if level.totem_canceled(
-            crate::health::Hurting::Mob(self, source),
-            slot == horizon_items::equipment::OFFHAND,
-        ) {
-            return false;
-        }
-        let remaining = self.extra.slot_stack(slot).cloned().and_then(|mut s| {
-            s.count -= 1;
-            (s.count > 0).then_some(s)
-        });
-        self.extra.set_slot_stack(slot, remaining);
-        self.extra.hand_protection = None;
         self.health = 1.0;
         for effect in &effects {
             self.apply_consume_effect(level, effect);
@@ -7032,6 +7121,115 @@ mod totem_tests {
             Some("minecraft:totem_of_undying"),
             "the totem is still in the mouth"
         );
+    }
+
+    #[test]
+    fn non_hand_death_protection_fallback_saves_mob_when_supplied_and_respects_guards() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn supply(
+            _: crate::health::DamageLevel<'_>,
+            _: crate::health::Hurting<'_>,
+        ) -> Option<crate::items::ItemStack> {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            Some(crate::items::ItemStack::new(
+                "minecraft:totem_of_undying",
+                1,
+            ))
+        }
+        fn decline(
+            _: crate::health::DamageLevel<'_>,
+            _: crate::health::Hurting<'_>,
+        ) -> Option<crate::items::ItemStack> {
+            None
+        }
+        fn cancel_hand(
+            _: crate::health::DamageLevel<'_>,
+            _: crate::health::Hurting<'_>,
+            _: bool,
+        ) -> bool {
+            true
+        }
+
+        // Empty hands + supplied stack -> mob survives at 1 health with totem effects.
+        CALLS.store(0, Ordering::Relaxed);
+        let mut test_level = crate::health::TestLevel::with_hooks(
+            0,
+            crate::health::DamageHooks {
+                death_protection: Some(supply),
+                ..crate::health::DamageHooks::NONE
+            },
+        );
+        let mut m = fox();
+        assert!(m.damage(
+            &mut test_level.level(),
+            1000.0,
+            Damage::of(DamageKind::Generic)
+        ));
+        assert!(m.alive());
+        assert_eq!(m.health, 1.0);
+        assert_eq!(CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            m.extra.effects,
+            vec![
+                crate::mobs::StoredEffect::new("minecraft:regeneration", 900, 1),
+                crate::mobs::StoredEffect::new("minecraft:absorption", 100, 1),
+                crate::mobs::StoredEffect::new("minecraft:fire_resistance", 800, 0),
+            ]
+        );
+        assert!(
+            m.outbox
+                .iter()
+                .any(|e| matches!(e, MobEvent::EntityEvent { event: 35, .. }))
+        );
+
+        // Empty hands + None answer -> mob dies.
+        let mut decline_level = crate::health::TestLevel::with_hooks(
+            0,
+            crate::health::DamageHooks {
+                death_protection: Some(decline),
+                ..crate::health::DamageHooks::NONE
+            },
+        );
+        let mut m2 = fox();
+        assert!(m2.damage(
+            &mut decline_level.level(),
+            1000.0,
+            Damage::of(DamageKind::Generic)
+        ));
+        assert!(!m2.alive());
+
+        // Bypasses invulnerability -> fallback is never called and mob dies.
+        CALLS.store(0, Ordering::Relaxed);
+        let mut m3 = fox();
+        assert!(m3.damage(
+            &mut test_level.level(),
+            1000.0,
+            Damage::of(DamageKind::GenericKill)
+        ));
+        assert!(!m3.alive());
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+
+        // Hand totem canceled by living_use_totem -> fallback is NOT called.
+        CALLS.store(0, Ordering::Relaxed);
+        let mut cancel_level = crate::health::TestLevel::with_hooks(
+            0,
+            crate::health::DamageHooks {
+                totem: Some(cancel_hand),
+                death_protection: Some(supply),
+                ..crate::health::DamageHooks::NONE
+            },
+        );
+        let mut m4 = fox();
+        m4.extra
+            .set_main_hand(Some("minecraft:totem_of_undying".into()));
+        assert!(m4.damage(
+            &mut cancel_level.level(),
+            1000.0,
+            Damage::of(DamageKind::Generic)
+        ));
+        assert!(!m4.alive());
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
     }
 }
 #[cfg(test)]
