@@ -1279,7 +1279,6 @@ fn rocket_and_trident_round_trip() {
             // `putShort` wraps: 70_000 fire ticks save as the short 4464.
             fire_ticks: 70_000,
             fall_distance: 2.5,
-            can_break: None,
         },
         [1, 2, 3, 4],
         None,
@@ -1317,7 +1316,6 @@ fn rocket_and_trident_round_trip() {
             fall_distance: 0.0,
             sound_event: TRIDENT_HIT_GROUND,
             item: &trident,
-            can_break: None,
         },
         [1, 2, 3, 4],
         None,
@@ -2629,7 +2627,6 @@ fn summoned_trident_defaults_are_not_pickable_or_already_shot() {
             fall_distance: 0.0,
             sound_event: TRIDENT_HIT_GROUND,
             item: &trident,
-            can_break: None,
         },
         [0; 4],
         Some(&raw),

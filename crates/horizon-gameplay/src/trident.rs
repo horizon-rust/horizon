@@ -212,7 +212,6 @@ impl ThrownTrident {
             first_tick: true,
             canceled_impact_inside: false,
             last_state: None,
-            can_break: None,
         }
     }
     /// The check that opens `AbstractArrow.tick`, with `inside` its answer: a
