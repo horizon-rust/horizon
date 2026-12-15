@@ -93,6 +93,35 @@ impl Launcher {
             this.go(Page::Settings);
             cx.notify();
         }));
+        // Direct-launch button for Official Horizon SMP (hidden when official_server is empty).
+        let smp = self.official_smp_address().map(|addr| {
+            let addr = addr.to_owned();
+            let players = self.official_smp_players();
+            let action = self.official_smp_action();
+            let el = shell::action("topbar-smp", shell::Action::Quiet, &t)
+                .px(px(12.))
+                .gap(px(7.))
+                .child(
+                    div()
+                        .relative()
+                        .child(blocks::icon("play", 14., shell::c(n.accent_hi))),
+                )
+                .child(shell::label(tr("Horizon SMP")).whitespace_nowrap())
+                .children(players.map(|count| {
+                    div()
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().text_color(shell::c(n.muted)).child("·"))
+                        .child(
+                            crate::glass_ui::tabular(shell::label(thousands(count)))
+                                .text_color(shell::c(n.ink))
+                                .whitespace_nowrap(),
+                        )
+                }));
+            self.apply_smp_click(el, action, &addr, players, cx)
+        });
         // Subtle Sponsor link in the top bar so Versions stays focused on builds.
         let sponsor = (!self.links.sponsor.is_empty()).then(|| {
             let url = self.links.sponsor.clone();
@@ -137,6 +166,7 @@ impl Launcher {
                     .items_center()
                     .gap(px(8.))
                     .children(build_log)
+                    .children(smp)
                     .children(sponsor)
                     .child(account)
                     .child(settings),

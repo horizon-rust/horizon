@@ -1370,5 +1370,11 @@
   "You have no single-player world yet: play one first, or choose New world.": "You have no single-player world yet: play one first, or choose New world.",
   "Other builds": "Other builds",
   "Last updated {date}": "Last updated {date}",
-  "Engine version: {label}": "Engine version: {label}"
+  "Engine version: {label}": "Engine version: {label}",
+  "Horizon SMP": "Horizon SMP",
+  "SMP": "SMP",
+  "{count} online": "{count}명 온라인",
+  "Join Official Horizon SMP ({count} online)": "공식 Horizon SMP 참여 ({count}명 온라인)",
+  "Join Official Horizon SMP ({address})": "공식 Horizon SMP 참여 ({address})",
+  "Wait for the game to finish starting or installing": "게임 시작 또는 설치가 완료될 때까지 기다려 주세요"
 }
