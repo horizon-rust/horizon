@@ -12,7 +12,7 @@ copied back as soon as the job finishes and a paired comparison is printed.
         --example tag_lookup_bench --pairs 4
     python3 tools/startup_bench_helper.py --crate horizon-client-lib \\
         --example shared_json_startup_profile --pairs 2 \\
-        --example-arg ~/.local/horizon-client/26.3 --example-arg baseline
+        --example-arg <prepared resources dir> --example-arg baseline
 
 The metric is external wall time of the example process (one warmup run per
 label is discarded). Examples that print their own timings keep their raw
@@ -41,9 +41,13 @@ import sys
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+try:
+    from tools import lab
+except ImportError:
+    import lab
 LOCAL_DATA_CANDIDATES = [
-    ROOT / ".local/horizon-client/26.3",
-    pathlib.Path("/home/bob/Documents/horizon/.local/horizon-client/26.3"),
+    lab.RESOURCES,
+    pathlib.Path("/home/bob/Documents/horizon/.local") / "horizon-client" / lab.VERSION,
 ]
 
 
@@ -115,7 +119,7 @@ def ssh_for_box(box_id):
 
 
 def sync_game_data(box_id):
-    """Copy the prepared game files to ~/.local/horizon-client/26.3 on the box."""
+    """Copy the prepared game files to ~/.local/horizon-client/<version> on the box."""
     src = next((p for p in LOCAL_DATA_CANDIDATES if p.exists()), None)
     if src is None:
         log("WARNING: no prepared game data found locally; skipping data sync "
@@ -123,7 +127,7 @@ def sync_game_data(box_id):
         return
     ssh, host, _ = ssh_for_box(box_id)
     run_local(ssh + [host, "mkdir -p ~/.local/horizon-client"], timeout=120, check=True)
-    log(f"syncing game data {src} -> {host}:.local/horizon-client/26.3")
+    log(f"syncing game data {src} -> {host}:.local/horizon-client/{lab.VERSION}")
     p = run_local(["rsync", "-a", "--timeout=120", "-e", " ".join(ssh), str(src), f"{host}:.local/horizon-client/"],
                   timeout=900)
     if p.returncode != 0:
