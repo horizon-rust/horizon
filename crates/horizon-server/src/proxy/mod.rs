@@ -33,7 +33,8 @@ const SECRET_FILE: &str = "forwarding.secret";
 const OWN_SECRET: &str = ".horizon/proxy-forwarding.secret";
 /// How long a client may take over its handshake and login.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Bound a client write so holding or releasing this session cannot stall the rest of the proxy.
+/// Bound a client write before login (handshake, status, login) so a stalled unauthenticated
+/// peer cannot tie up the proxy; raised to `SEND_DEADLINE` once login completes.
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often held players are looked after.
 const TICK: Duration = if cfg!(test) {
