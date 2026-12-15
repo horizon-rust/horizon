@@ -2,6 +2,8 @@
 //! imports, so the launcher can copy it into a patched build). Vanilla values: nothing changes without a mod.
 use horizon_world::food::Difficulty;
 use horizon_world::living_air::ClimbMotion;
+use crate::items::Items;
+use crate::mobs::Mob;
 
 /// The difficulty `FoodData.tick` reads (Peaceful Hunger answers another one); the world's by default.
 #[horizon_mod_api_macros::replaceable]
@@ -25,4 +27,27 @@ pub fn hive_occupant_limit(vanilla: usize) -> usize {
 #[horizon_mod_api_macros::replaceable]
 pub fn climb_motion(vanilla: ClimbMotion) -> ClimbMotion {
     vanilla
+}
+
+/// A villager's food value of `item` (`Villager.FOOD_POINTS`): the `villager_food` component's, 0 for a non-food. Smarter Farmers
+/// widens it to every non-meat food.
+#[horizon_mod_api_macros::replaceable]
+pub fn villager_food_points(items: &Items, item: &str, vanilla: i32) -> i32 {
+    let _ = (items, item);
+    vanilla
+}
+
+/// Whether villager `m` picks up and walks to the dropped `item` (`Villager.wantsToPickUp`); `vanilla` is the engine's answer
+/// (food, the profession's requested items, `#minecraft:villager_picks_up`).
+#[horizon_mod_api_macros::replaceable]
+pub fn villager_wants_item(m: &Mob, items: &Items, item: &str, vanilla: bool) -> bool {
+    let _ = (m, items, item);
+    vanilla
+}
+
+/// Whether the sweet berry bush pricks mob `m` (`SweetBerryBushBlock.entityInside`); vanilla: always (the bush still slows it).
+#[horizon_mod_api_macros::replaceable]
+pub fn berry_bush_pricks(m: &Mob) -> bool {
+    let _ = m;
+    true
 }
