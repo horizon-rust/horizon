@@ -52,9 +52,16 @@ Exit code is the driver's. Driver output is teed to `<out-dir>.driver.log`
 box loses nothing but time — rerun on a new box; a new box rebuilds. For
 chunkload retries, pick a **fresh** `--out-dir` (or omit it, for a new
 timestamped `benchmarks/chunk-loading/<run-id>/`): that driver rejects a
-nonempty `--out` dir left by the failed run (exit 2). Keep the old dir — its
-copied JSONs stay valid for `tools/chunk_loading_bench.py --compare-only
-<old-dir>`.
+nonempty `--out` dir left by the failed run (exit 2). If the failed run used
+an explicit `--run-id` (via `--driver-arg=--run-id=...`), the retry must
+also omit or change that ID — reusing it reselects the same directory and
+exits 2. Keep the old dir for partial results, with this caveat: after a
+poll failure there is no `sequence.json`, and `--compare-only <old-dir>`
+scans only top-level JSONs, so it prints an empty `NO-WIN` and ignores the
+copied runs (the driver's own "compare-only {out}" hint is wrong on this
+path). Point it at the wrapped per-run files instead:
+`tools/chunk_loading_bench.py --compare-only <old-dir>/runs` (verified: this
+reads `runs/<seq>-<label>.json`), or compare two wrapped files directly.
 
 Timeouts: if chunkload times out, it prints that the detached job continues
 on the box with a poll command. The wrapper honours that even for a box it

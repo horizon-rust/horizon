@@ -201,7 +201,7 @@ if [ "$WITH_DATA" = 1 ]; then
   # copied elsewhere would silently go unused. DATA_DIR is source only.
   DATA_VER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["minecraft"]["version"])' "$ROOT/research-lock.json")" \
     || die "cannot read minecraft.version from research-lock.json"
-  case "$DATA_VER" in *[!A-Za-z0-9._-]*|"") die "implausible pinned minecraft version: $DATA_VER" ;; esac
+  case "$DATA_VER" in *[!A-Za-z0-9._-]*|""|"."|"..") die "implausible pinned minecraft version: $DATA_VER" ;; esac
   DATA_DIR="${DATA_DIR:-${HORIZON_TEST_RESOURCES:-$HOME/Documents/horizon/.local/horizon-client/$DATA_VER}}"
   [ -d "$DATA_DIR" ] || die "--with-data but data dir missing: $DATA_DIR"
   "${SSH[@]}" "mkdir -p ~/.local/horizon-client/$DATA_VER" || die "cannot create box data dir"
