@@ -41,6 +41,13 @@ impl Forward {
         SIGNALS.get(pending.trailing_zeros() as usize).copied()
     }
 
+    /// Stop intercepting before the last read: a signal caught after the last
+    /// child poll must still determine the CLI's exit code.
+    pub(crate) fn finish(mut self) -> Option<i32> {
+        self.restore();
+        self.pending()
+    }
+
     /// Forward exact requests and reap. Set group only for a child spawned with process_group(0).
     /// Ownership stays here until reaping, so the delivery id cannot be reused in this interval.
     pub fn wait(&self, child: &mut Child, group: bool) -> io::Result<i32> {
@@ -79,13 +86,19 @@ pub fn exit_code(status: ExitStatus) -> io::Result<i32> {
 #[cfg(test)]
 mod tests;
 
-impl Drop for Forward {
-    fn drop(&mut self) {
-        for (signal, previous) in self.0.iter().rev() {
+impl Forward {
+    fn restore(&mut self) {
+        for (signal, previous) in self.0.drain(..).rev() {
             // SAFETY: these exact prior actions were returned by successful sigaction calls.
             unsafe {
-                libc::sigaction(*signal, previous, std::ptr::null_mut());
+                libc::sigaction(signal, &previous, std::ptr::null_mut());
             }
         }
+    }
+}
+
+impl Drop for Forward {
+    fn drop(&mut self) {
+        self.restore();
     }
 }

@@ -501,6 +501,9 @@ impl Launcher {
         if let Some(job) = &self.prepare_job {
             job.cancel();
             self.play_when_prepared = None;
+            if self.native_prepare_first.is_some() {
+                self.cancel_dependent_build(&backend::prepared_in(&job.tag));
+            }
         }
     }
 

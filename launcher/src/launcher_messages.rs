@@ -550,7 +550,9 @@ impl Launcher {
                             let (ended, error) =
                                 (tag.map(backend::prepared_in), self.prepare_error.clone());
                             if cancelled {
-                                horizon_launcher::mojang::CANCEL.store(false, Ordering::Relaxed);
+                                if let Some(base) = ended.as_deref() {
+                                    self.cancel_dependent_build(base);
+                                }
                             }
                             self.start_next_install();
                             self.native_look_again(ended.as_deref(), error.as_deref());

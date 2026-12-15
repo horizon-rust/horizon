@@ -220,6 +220,16 @@ impl Launcher {
         });
     }
 
+    /// Drop the pending request before an install or the preparation's Exit
+    /// can notice that the files are ready and start the cancelled build.
+    pub(super) fn cancel_dependent_build(&mut self, base: &str) {
+        if prepare_first::cancel_for(&mut self.native_prepare_first, base) {
+            self.play_after_build = None;
+            self.native_step = None;
+            self.native_done = Some(tr(native_mods::CANCELLED).into());
+        }
+    }
+
     /// The build card's Stop: the build under way, or one waiting for a preparation. A
     /// preparation this build started stops too, as Home's Cancel stops it; one the player
     /// started goes on.

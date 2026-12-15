@@ -14,8 +14,8 @@ fn actor(dir: &Path, role: &str) -> Command {
     cmd
 }
 
-/// The launcher has process-wide download cancellation. Run the owner in a
-/// separate process too, so no other test sees it cancel a preparation.
+/// Isolate the CLI's signal handlers and the Java Edition download flag
+/// from the rest of the test suite.
 #[test]
 #[ignore = "daily"]
 fn preparer_tree() {
@@ -33,8 +33,18 @@ fn preparer_tree() {
         return;
     };
     if role == "owner" {
+        #[cfg(unix)]
+        check_interrupts();
         for case in ["cancel", "quit", "drop", "early-exit"] {
+            // Starting Prepare must not reset an existing Java cancellation;
+            // stopping it must not cancel an active Java download either.
+            let java_cancelled = case == "early-exit";
+            crate::mojang::CANCEL.store(java_cancelled, Ordering::Relaxed);
             check_stop(case);
+            assert_eq!(
+                crate::mojang::CANCEL.load(Ordering::Relaxed),
+                java_cancelled
+            );
         }
         File::create("owner-finished").unwrap();
         return;
@@ -71,6 +81,36 @@ fn preparer_tree() {
     }
     // A broken stop fails the test without leaving a permanent orphan behind.
     std::thread::sleep(Duration::from_secs(10));
+}
+
+#[cfg(unix)]
+fn check_interrupts() {
+    let forward = crate::process::supervisor::Forward::install().unwrap();
+    assert_eq!(forward.pending(), None);
+    // SAFETY: this isolated owner installed the CLI handler. Deliver INT
+    // synchronously between the last poll and the handoff to the caller.
+    assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+    assert_eq!(forward.finish(), Some(libc::SIGINT));
+
+    // A real interrupt during a child must reach the CLI and prevent the
+    // next probe from starting, even when the child ignores termination.
+    let stop = Stop::Terminal(Cell::new(None), AtomicBool::new(false));
+    let cmd = actor(Path::new("."), "interrupt");
+    let mut interrupt = |_: bool, line: String| {
+        if line.ends_with("ready") {
+            // SAFETY: execute has installed Forward in this isolated owner.
+            assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        }
+    };
+    assert_eq!(
+        execute(cmd, Some(&mut interrupt), &stop).unwrap_err(),
+        cancelled()
+    );
+    assert_eq!(stop.interrupt_code(), Some(130));
+    assert_eq!(
+        execute(Command::new("not-a-probe"), None, &stop).unwrap_err(),
+        cancelled()
+    );
 }
 
 fn check_stop(case: &'static str) {

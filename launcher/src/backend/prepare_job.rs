@@ -27,7 +27,6 @@ struct Control {
 impl Control {
     fn cancel(&self) {
         self.stopped.store(true, Ordering::Release);
-        crate::mojang::CANCEL.store(true, Ordering::Relaxed);
     }
 
     fn shutdown(&self) {
@@ -83,7 +82,6 @@ impl Preparation {
             done: Mutex::new(done),
         });
         *ACTIVE.lock().unwrap() = Arc::downgrade(&control);
-        crate::mojang::CANCEL.store(false, Ordering::Relaxed);
         let job = Self {
             tag: tag.clone(),
             control: control.clone(),
@@ -128,31 +126,42 @@ pub fn cancelled() -> String {
 
 pub(super) enum Stop<'a> {
     Window(&'a AtomicBool),
-    Terminal(&'a Cell<Option<i32>>),
+    Terminal(Cell<Option<i32>>, AtomicBool),
 }
 
 impl Stop<'_> {
-    pub(super) fn requested(&self) -> bool {
+    pub(super) fn downloads(&self) -> &AtomicBool {
         match self {
-            Self::Window(flag) => flag.load(Ordering::Acquire),
-            Self::Terminal(signal) => signal.get().is_some(),
+            Self::Window(flag) => flag,
+            Self::Terminal(_, flag) => flag,
+        }
+    }
+
+    pub(super) fn requested(&self) -> bool {
+        self.downloads().load(Ordering::Acquire)
+    }
+
+    fn interrupt_code(&self) -> Option<i32> {
+        match self {
+            Self::Window(_) => None,
+            Self::Terminal(signal, _) => signal.get().map(|number| 128 + number),
         }
     }
 }
 
 /// The CLI keeps the terminal's stdout and stderr, and the preparer's exit code.
 pub fn attached(tag: &str, minecraft: &Path, from: MinecraftFrom) -> Result<i32, String> {
-    let signal = Cell::new(None);
+    let stop = Stop::Terminal(Cell::new(None), AtomicBool::new(false));
     let result = run(
         tag,
         minecraft,
         from,
         &|line| eprintln!("{line}"),
         None,
-        &Stop::Terminal(&signal),
+        &stop,
     );
-    if let Some(number) = signal.get() {
-        return Ok(128 + number);
+    if let Some(code) = stop.interrupt_code() {
+        return Ok(code);
     }
     let status = result?;
     #[cfg(unix)]
@@ -293,7 +302,7 @@ pub(super) fn probe(cmd: Command, stop: &Stop<'_>) -> io::Result<std::process::O
 
 pub(super) fn execute(
     mut cmd: Command,
-    mut output: Option<&mut Lines<'_>>,
+    output: Option<&mut Lines<'_>>,
     stop: &Stop<'_>,
 ) -> Result<ExitStatus, String> {
     if stop.requested() {
@@ -316,14 +325,27 @@ pub(super) fn execute(
     // Intercept CLI signals only while we own a child. During other work
     // (notably a download) Ctrl+C must keep its normal immediate effect.
     #[cfg(unix)]
-    let signals = match stop {
-        Stop::Terminal(signal) => Some((
-            crate::process::supervisor::Forward::install().map_err(fail)?,
-            signal,
-        )),
-        Stop::Window(_) => None,
-    };
-    let (mut child, tree) = tree::spawn(cmd).map_err(fail)?;
+    if let Stop::Terminal(signal, flag) = stop {
+        let forward = crate::process::supervisor::Forward::install().map_err(fail)?;
+        let result = supervise(cmd, output, || forward.pending().is_some(), fail);
+        // Account for signals caught during reaping or even a failed spawn.
+        if let Some(number) = forward.finish() {
+            signal.set(Some(number));
+            flag.store(true, Ordering::Release);
+            return Err(cancelled());
+        }
+        return result;
+    }
+    supervise(cmd, output, || stop.requested(), fail)
+}
+
+fn supervise(
+    cmd: Command,
+    mut output: Option<&mut Lines<'_>>,
+    stopped: impl Fn() -> bool,
+    fail: impl Fn(io::Error) -> String,
+) -> Result<ExitStatus, String> {
+    let (mut child, tree) = tree::spawn(cmd).map_err(&fail)?;
     let (tx, rx) = mpsc::sync_channel(64);
     if let Some(stdout) = child.stdout.take() {
         read_pipe(stdout, false, tx.clone());
@@ -337,13 +359,7 @@ pub(super) fn execute(
     let mut status = None;
     let mut drained_by = None;
     loop {
-        #[cfg(unix)]
-        if let Some((forward, signal)) = &signals {
-            if let Some(number) = forward.pending() {
-                signal.set(Some(number));
-            }
-        }
-        if stop.requested() || error.is_some() {
+        if stopped() || error.is_some() {
             break;
         }
         if let Some(deadline) = drained_by {
@@ -405,7 +421,7 @@ pub(super) fn execute(
             }
         }
     }
-    if stop.requested() {
+    if stopped() {
         Err(cancelled())
     } else if let Some(error) = error {
         Err(error)
@@ -466,7 +482,7 @@ mod tree {
             let mut info: libc::siginfo_t = std::mem::zeroed();
             if libc::waitid(
                 libc::P_PID,
-                child.id(),
+                child.id() as libc::id_t,
                 &mut info,
                 libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             ) == 0

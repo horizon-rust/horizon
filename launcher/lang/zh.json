@@ -134,6 +134,7 @@
   "Can't reach {host}. It may be off, or its SSH port closed.": "无法连接到 {host}。它可能已关机，或 SSH 端口已关闭。",
   "Can't read {name}'s sign-in: {why}": "无法读取 {name} 的登录信息：{why}",
   "Cancel": "取消",
+  "Cancel preparation": "取消准备",
   "Cannot read or write jar cache {path}: {error}. Check the file and its permissions before retrying.": "无法读写 JAR 缓存 {path}：{error}。请检查文件及其权限后重试。",
   "Categories": "分类",
   "Changes apply the next time it starts. Worlds stay where they are.": "更改将在下次启动时生效。世界保持原处。",

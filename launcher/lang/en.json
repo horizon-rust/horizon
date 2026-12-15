@@ -172,6 +172,7 @@
   "Can't reach {host}. It may be off, or its SSH port closed.": "Can't reach {host}. It may be off, or its SSH port closed.",
   "Can't read {name}'s sign-in: {why}": "Can't read {name}'s sign-in: {why}",
   "Cancel": "Cancel",
+  "Cancel preparation": "Cancel preparation",
   "Cannot read or write jar cache {path}: {error}. Check the file and its permissions before retrying.": "Cannot read or write jar cache {path}: {error}. Check the file and its permissions before retrying.",
   "Categories": "Categories",
   "Change the version in instance settings": "Change the version in instance settings",
