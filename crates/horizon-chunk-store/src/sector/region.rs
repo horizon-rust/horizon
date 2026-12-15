@@ -212,21 +212,48 @@ fn key_of(kind: u8, slot: usize, rx: i32, rz: i32) -> Key {
     )
 }
 
-/// A `len`-byte buffer for a positional read that overwrites every byte
-/// before any of it is inspected: spare capacity, not a zero-filled
-/// `vec![0u8; len]`. Callers must not read the buffer unless the read
-/// filled it completely (both guard on a full read before hashing or
-/// returning it); on a short or failed read it is dropped unread.
-fn read_buffer(len: usize) -> Vec<u8> {
-    let mut bytes: Vec<MaybeUninit<u8>> = Vec::with_capacity(len);
-    // SAFETY: capacity is at least `len`, and `MaybeUninit<u8>` needs no
-    // initialization and has no drop glue, so extending the length over
-    // spare capacity is sound provided the caller overwrites all `len`
-    // bytes before reading any and discards the buffer unread otherwise,
-    // as both callers do. `MaybeUninit<u8>` has the same layout as `u8`,
-    // so the transmute below only drops the wrapper.
-    unsafe { bytes.set_len(len) };
-    unsafe { std::mem::transmute::<Vec<MaybeUninit<u8>>, Vec<u8>>(bytes) }
+/// Spare-capacity storage for a positional read that fills every byte
+/// before any of it is inspected: not a zero-filled `vec![0u8; len]`.
+/// The storage stays `MaybeUninit<u8>` until `finish`, so uninitialized
+/// bytes are never exposed as a `Vec<u8>` a caller could read; `finish`
+/// is sound only after a read verified to have filled the whole buffer,
+/// and a short or failed read drops the storage unread.
+struct ReadBuffer {
+    spare: Vec<MaybeUninit<u8>>,
+}
+
+impl ReadBuffer {
+    fn new(len: usize) -> Self {
+        let mut spare: Vec<MaybeUninit<u8>> = Vec::with_capacity(len);
+        // SAFETY: capacity is at least `len`, and `MaybeUninit<u8>` needs
+        // no initialization and has no drop glue.
+        unsafe { spare.set_len(len) };
+        Self { spare }
+    }
+
+    fn len(&self) -> usize {
+        self.spare.len()
+    }
+
+    /// The write target for the filling read. `VFile::read_at` writes
+    /// through this slice and reports how many bytes it filled; the
+    /// contents must not be read until `finish` after a complete read.
+    fn as_mut_bytes(&mut self) -> &mut [u8] {
+        // SAFETY: `MaybeUninit<u8>` has the same layout as `u8`. The
+        // slice is handed to a read that only writes to it, and callers
+        // do not read from it before `finish`.
+        unsafe { std::mem::transmute::<&mut [MaybeUninit<u8>], &mut [u8]>(&mut self.spare) }
+    }
+
+    /// Convert to the filled buffer. Sound only when a read has
+    /// initialized every byte (a complete `read_exact_at`, or `read_at`
+    /// reporting `len` bytes written).
+    fn finish(self) -> Vec<u8> {
+        // SAFETY: the caller verified every byte was initialized by the
+        // filling read, and `MaybeUninit<u8>` has the same layout as
+        // `u8`, so this only drops the wrapper.
+        unsafe { std::mem::transmute::<Vec<MaybeUninit<u8>>, Vec<u8>>(self.spare) }
+    }
 }
 
 /// The index a root points to; `None` when it is missing, cut short or fails its
@@ -243,13 +270,14 @@ fn read_index(
     if root.index_len as usize > max || root.index_unit == 0 {
         return Ok(None);
     }
-    let mut bytes = read_buffer(root.index_len as usize);
+    let mut buffer = ReadBuffer::new(root.index_len as usize);
     let at = (root.index_unit as u64) << root.unit_shift;
-    match read_exact_at(file, &mut bytes, at) {
+    match read_exact_at(file, buffer.as_mut_bytes(), at) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(e) => return Err(e),
     }
+    let bytes = buffer.finish();
     if format::index_hash(&bytes, rx, rz) != root.index_hash {
         return Ok(None);
     }
@@ -730,10 +758,15 @@ impl Region {
                 }
                 continue;
             }
-            let mut bytes = read_buffer(len as usize);
-            let got = self.file.read_at(&mut bytes, (unit as u64) << self.shift)?;
-            if got == bytes.len() && record_hash(key, &bytes) == entry.1 {
-                return Ok(Some(bytes));
+            let mut buffer = ReadBuffer::new(len as usize);
+            let got = self
+                .file
+                .read_at(buffer.as_mut_bytes(), (unit as u64) << self.shift)?;
+            if got == buffer.len() {
+                let bytes = buffer.finish();
+                if record_hash(key, &bytes) == entry.1 {
+                    return Ok(Some(bytes));
+                }
             }
             // The writer may have moved the record and reused its extent meanwhile.
             snapshot = table.snapshot(slot);
