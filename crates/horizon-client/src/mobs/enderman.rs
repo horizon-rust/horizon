@@ -441,6 +441,9 @@ impl Goal for LookForPlayer {
         let Some(p) = cx.w.selected_player().cloned() else {
             return false;
         };
+        if p.hidden {
+            return false;
+        }
         if self.pending {
             if !anger_inducing(m, cx.w) {
                 return false;
@@ -450,7 +453,7 @@ impl Goal for LookForPlayer {
         }
         // continueAggroTargetConditions: forCombat().ignoreLineOfSight(),
         // which has no range: the target is kept however far it goes.
-        p.alive && !p.creative && !p.spectator && !p.hidden && m.ai.target == Some(Who::Player)
+        p.alive && !p.creative && !p.spectator && m.ai.target == Some(Who::Player)
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
         let Some(p) = cx.w.selected_player().cloned() else {

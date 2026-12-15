@@ -228,11 +228,7 @@ impl Goal for DefendTrader {
             || t.is_player
                 && (t.creative
                     || !t.can_be_seen_as_enemy
-                    || cx
-                        .w
-                        .player
-                        .as_ref()
-                        .is_some_and(|p| p.spectator || p.hidden))
+                    || cx.w.selected_player().is_some_and(|p| p.spectator))
         {
             return false;
         }
