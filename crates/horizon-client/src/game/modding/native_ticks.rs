@@ -441,17 +441,47 @@ mod tests {
         };
         use std::sync::{Arc, Mutex};
 
+        /// Records the block contacts a projectile sweeps, with the swept
+        /// entity's position, and pushes it along +x on each contact.
+        #[derive(Clone, Default)]
+        struct ContactPart {
+            contacts: Arc<Mutex<Vec<([i32; 3], [f64; 3])>>>,
+        }
+        #[mod_api::horizon_part]
+        impl mod_api::BlockPart for ContactPart {
+            fn entity_inside(
+                &self,
+                host: &mut dyn mod_api::LevelRandomHost,
+                event: &mut mod_api::EntityInsideEvent<'_>,
+            ) {
+                let swept = host.swept_entity().map(|s| s.position).unwrap_or_default();
+                self.contacts
+                    .lock()
+                    .unwrap()
+                    .push(([event.pos.x, event.pos.y, event.pos.z], swept));
+                event.run_after(
+                    mod_api::InsideEffect::Freeze,
+                    mod_api::EntityWrite::Push([1.0, 0.0, 0.0]),
+                );
+            }
+        }
+
         struct ProjMod {
             each: bool,
             cancel_id: Option<u32>,
             move_mob_after: Option<(u32, u32, [f64; 3])>,
             log: Arc<Mutex<Vec<(u32, String, &'static str)>>>,
+            part: Option<ContactPart>,
         }
         #[mod_api::__subscriptions]
         impl Hooks for ProjMod {
             fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
                 if self.each {
                     r.entity_tick_each("minecraft:arrow");
+                }
+                if let Some(part) = &self.part {
+                    let stone = r.block_key("minecraft:stone");
+                    r.block_part(stone, part.clone());
                 }
             }
             fn entity_tick_listened(
@@ -504,6 +534,7 @@ mod tests {
                 cancel_id: Some(403),
                 move_mob_after: Some((401, 450, [2.0, 64.0, 8.0])),
                 log: log.clone(),
+                part: None,
             }),
         )]
         .into();
@@ -584,6 +615,7 @@ mod tests {
                 cancel_id: None,
                 move_mob_after: None,
                 log: batch_log.clone(),
+                part: None,
             }),
         )]
         .into();
@@ -619,6 +651,114 @@ mod tests {
                         (411, "minecraft:snowball".to_owned(), "post"),
                         (412, "minecraft:snowball".to_owned(), "post"),
                     ]
+                );
+            });
+        });
+
+        // 3) A canceled projectile is out of the contact sweep: arrow 431 sits
+        //    in stone but its canceled tick records no contact and takes no
+        //    push, while the uncanceled arrow 432 in its own stone block is
+        //    swept and pushed.
+        let contacts: Arc<Mutex<Vec<([i32; 3], [f64; 3])>>> = Arc::new(Mutex::new(Vec::new()));
+        let contact_log: Arc<Mutex<Vec<(u32, String, &'static str)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let mods3: Mods = vec![ModEntry::new(
+            "proj_cancel_contact_test",
+            Box::new(ProjMod {
+                each: true,
+                cancel_id: Some(431),
+                move_mob_after: None,
+                log: contact_log,
+                part: Some(ContactPart {
+                    contacts: contacts.clone(),
+                }),
+            }),
+        )]
+        .into();
+        mod_api::testing::with_parts_scope(|| {
+            mod_platform::testing::with_mods(mods3.clone(), || {
+                // Parts install before the game opens, so it publishes the
+                // block index with this part (the entity-inside tests' order).
+                install_parts(&mods3).unwrap();
+                let mut resources = None;
+                let mut game = crate::game::native_machines::tests::server_game(&mut resources);
+                game.options.dedicated = Some(Vec::new());
+                // The dedicated fixture stops short of the open that resolves
+                // parts; publish the by-state part table as with_game does.
+                crate::game::native_entity_refs::tests::resolve_parts(&game).unwrap();
+                let _ = horizon_client::block_contact::HOOKS
+                    .set(crate::game::native_hooks::BLOCK_CONTACT_HOOKS);
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                game.world.set(2, 65, 2, stone).unwrap();
+                game.world.set(5, 65, 2, stone).unwrap();
+
+                let resting_arrow = |id: u32, at: Vec3| {
+                    let mut a = Projectile::new(
+                        ProjectileKind::Arrow {
+                            base_damage: 2.0,
+                            critical: false,
+                            effect: None,
+                        },
+                        at,
+                        None,
+                    );
+                    a.id = id;
+                    a.previous = at;
+                    a.velocity = Vec3::ZERO;
+                    a
+                };
+                game.creatures.projectiles.extend([
+                    resting_arrow(431, Vec3::new(2.5, 65.0, 2.5)),
+                    resting_arrow(432, Vec3::new(5.5, 65.0, 2.5)),
+                ]);
+                game.next_entity = 500;
+                game.ticked_entities_through = 500;
+
+                let dim = game.dim.id();
+                horizon_client::block_contact::in_level(Some(dim), || {
+                    game.tick_projectiles().unwrap();
+                });
+
+                let seen = contacts.lock().unwrap();
+                assert!(
+                    !seen.iter().any(|(pos, _)| *pos == [2, 65, 2]),
+                    "canceled arrow 431 must not be swept: {seen:?}"
+                );
+                assert!(
+                    seen.iter()
+                        .any(|(pos, p)| *pos == [5, 65, 2] && p[0] > 4.0 && p[0] < 6.0),
+                    "control arrow 432 must be swept: {seen:?}"
+                );
+                drop(seen);
+                let canceled = game
+                    .creatures
+                    .projectiles
+                    .iter()
+                    .find(|p| p.id == 431)
+                    .expect("canceled arrow stays");
+                assert_eq!(
+                    canceled.velocity,
+                    Vec3::ZERO,
+                    "no contact push reaches a canceled projectile"
+                );
+                let control = game
+                    .creatures
+                    .projectiles
+                    .iter()
+                    .find(|p| p.id == 432)
+                    .expect("control arrow stays");
+                assert!(
+                    control.velocity.x > 0.0,
+                    "the part's push reaches the uncanceled arrow: {:?}",
+                    control.velocity
                 );
             });
         });

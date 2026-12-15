@@ -5378,6 +5378,11 @@ impl Game<'_> {
             if last_ticked_join.is_none_or(|last| projectiles[i].join > last) {
                 continue;
             }
+            // A canceled tick skips the flight and its block contacts alike:
+            // `applyEffectsFromBlocks` is part of the tick that did not run.
+            if round.canceled(projectiles[i].id) {
+                continue;
+            }
             let mut swept = None;
             projectiles.update(i, |p| {
                 swept = Some((p.previous, p.position));
