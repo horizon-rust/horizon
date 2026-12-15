@@ -3,11 +3,15 @@
 //! default, it changes nothing.
 //!
 //! A villager is *stuck* when it rides something, or when no horizontal neighbour is walkable (see
-//! [`is_stuck`]). The rule is rechecked every `check_interval` ticks, staggered by the villager's id
-//! so a hall of villagers does not all recheck on one tick. A stuck villager skips
-//! `Villager.customServerAiStep`'s brain (sensors, behaviours, activity changes, gossip, sleep,
-//! farming, breeding, panic, POI searches), but keeps gravity, damage, despawn, trading and its XP,
-//! and `Villager.restock` on `WorkAtPoi`'s schedule (see [`skips_brain`]).
+//! [`is_stuck`]). Only an employed, trade-locked (`xp > 0 || villager_level > 1`), job-site-holding,
+//! non-breeding adult villager is lobotomized; babies, unemployed or untraded (re-rollable)
+//! villagers, villagers with a pending or missing job site, and villagers that can breed or are
+//! actively breeding keep their brain even when stuck. The movement check is rechecked every
+//! `check_interval` ticks, staggered by the villager's id so a hall of villagers does not all
+//! recheck on one tick. A lobotomized villager skips `Villager.customServerAiStep`'s brain
+//! (sensors, behaviours, activity changes, gossip, sleep, farming, panic, POI searches), but keeps
+//! gravity, damage, despawn, trading and its XP, and `Villager.restock` on `WorkAtPoi`'s schedule
+//! (see [`skips_brain`]).
 use super::super::villager_brain;
 use super::super::{Mob, MobEvent, MobWorld};
 use horizon_core::geometry::Vec3;
@@ -126,17 +130,51 @@ pub fn brain_tick(
     }
 }
 
-/// `WorkAtPoi.start`'s restock for a villager whose brain is off: the job site it remembers (the
-/// brain's memory, else what it was saved or loaded with), if it is still a workstation of its own
-/// profession (`PoiFilter::Held`) and within `WorkAtPoi`'s 1.73 blocks of the villager.
-fn restock_at_job_site(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
-    let site = match villager_brain::mem_ref(m) {
+fn remembered_job_site(m: &Mob) -> Option<[i32; 3]> {
+    match villager_brain::mem_ref(m) {
         Some(mem) => mem.job_site.value(),
         None => match super::ext(m).and_then(|e| e.saved_memories.as_deref()) {
             Some(saved) => saved.job_site.value(),
             None => m.extra.home,
         },
-    };
+    }
+}
+
+/// Whether this villager still needs its brain even when stuck in a small cell or vehicle.
+/// Only an employed, trade-locked (`xp > 0 || level > 1`), job-site-holding, non-breeding adult
+/// villager stays lobotomized.
+fn needs_brain(m: &Mob, w: &MobWorld) -> bool {
+    if m.is_baby() {
+        return true;
+    }
+    let employed = w
+        .professions
+        .state_index(&m.extra.profession)
+        .is_some_and(|p| p != usize::from(super::NONE) && p != usize::from(super::NITWIT));
+    if !employed {
+        return true;
+    }
+    let trade_locked = super::xp(m) > 0 || m.extra.villager_level > 1;
+    if !trade_locked {
+        return true;
+    }
+    if villager_brain::has_potential_job_site(m) || remembered_job_site(m).is_none() {
+        return true;
+    }
+    let can_breed = super::can_breed_in(m, w)
+        || (w.items.is_none()
+            && m.species() == super::super::Species::Villager
+            && m.extra.age == 0
+            && !super::sleeping(m)
+            && super::ext(m).is_some_and(|e| e.food_level >= 12));
+    can_breed || villager_brain::has_breed_target(m) || villager_brain::is_making_love(m)
+}
+
+/// `WorkAtPoi.start`'s restock for a villager whose brain is off: the job site it remembers (the
+/// brain's memory, else what it was saved or loaded with), if it is still a workstation of its own
+/// profession (`PoiFilter::Held`) and within `WorkAtPoi`'s 1.73 blocks of the villager.
+fn restock_at_job_site(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
+    let site = remembered_job_site(m);
     let own_job_site = |p: [i32; 3]| {
         w.professions
             .state_index(&m.extra.profession)
@@ -169,6 +207,12 @@ pub fn skips_brain(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) -> boo
 
 /// `skips_brain` with the setting on, rechecking every `interval` ticks.
 fn step(m: &mut Mob, w: &MobWorld, interval: i64, events: &mut Vec<MobEvent>) -> bool {
+    if needs_brain(m, w) {
+        if let Some(e) = m.extra.villager.as_deref_mut() {
+            e.lobotomized = None;
+        }
+        return false;
+    }
     let phase = (w.game_time + i64::from(m.id)) % interval == 0;
     let stuck = match super::ext(m).and_then(|e| e.lobotomized) {
         Some(stuck) if !phase => stuck,
