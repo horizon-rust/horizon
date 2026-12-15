@@ -595,7 +595,7 @@ impl Game<'_> {
             Some(BlockEntity::Sign(sign)) => Some(sign),
             _ => None,
         };
-        let banner = |pos, visit: &mut dyn FnMut(&str, u32)| {
+        let banner = |pos: [i32; 3], visit: &mut dyn FnMut(&str, u32)| {
             let Some(BlockEntity::Banner(banner)) =
                 scene_world.block_entities.get(&(pos[0], pos[1], pos[2]))
             else {
@@ -606,7 +606,7 @@ impl Game<'_> {
                 visit(&texture, horizon_client::banner::dye_rgb(&layer.color));
             }
         };
-        let skull = |pos| {
+        let skull = |pos: [i32; 3]| {
             let Some(BlockEntity::Skull(skull)) =
                 scene_world.block_entities.get(&(pos[0], pos[1], pos[2]))
             else {
