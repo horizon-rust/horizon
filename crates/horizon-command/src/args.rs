@@ -1932,6 +1932,10 @@ impl ArgType {
                         check_bounds(v, min, max, "long", start, reader)?;
                         reader.string[start..reader.cursor].to_owned()
                     }
+                    CustomArgumentKind::Id => {
+                        read_identifier(reader)?;
+                        reader.string[start..reader.cursor].to_owned()
+                    }
                 };
                 match (custom.parse)(&text) {
                     Ok(value) => Arg::Custom {

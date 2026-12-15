@@ -1,7 +1,7 @@
 //! Native command usage parsing, report-tree construction, and dispatcher registration.
 use super::argument_kinds::{
     self, CommandArguments, TOKEN, UNCENTERED, argument_type, bounded_parser, int_bounds_json,
-    long_bounds_json, parser, resource_parser,
+    long_bounds_json, parser, resource_or_tag_parser, resource_parser,
 };
 use horizon_client::command::Dispatcher;
 use serde_json::{Map, Value, json};
@@ -45,6 +45,11 @@ pub(super) fn usage_nodes(
         let resource = kind
             .strip_prefix("resource:")
             .map(|registry| resource_parser(registry).map_err(|e| format!("`{usage}`: {e}")))
+            .or_else(|| {
+                kind.strip_prefix("resource_or_tag:").map(|registry| {
+                    resource_or_tag_parser(registry).map_err(|e| format!("`{usage}`: {e}"))
+                })
+            })
             .transpose()?;
         let bounded = match resource {
             Some(_) => None,
@@ -94,6 +99,14 @@ pub(super) fn usage_nodes(
                     }
                     mod_api::CommandArgumentKind::Quotable => {
                         ("brigadier:string", json!({"type": "phrase"}), false)
+                    }
+                    mod_api::CommandArgumentKind::Id if as_token => {
+                        return Err(format!(
+                            "`{usage}`: `token:{kind}` needs a Word type, `{kind}` takes an identifier"
+                        ));
+                    }
+                    mod_api::CommandArgumentKind::Id => {
+                        ("minecraft:resource_location", Value::Null, false)
                     }
                     mod_api::CommandArgumentKind::Integer { .. } if as_token => {
                         return Err(format!(

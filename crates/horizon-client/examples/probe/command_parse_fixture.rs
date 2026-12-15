@@ -41,7 +41,7 @@ fn parser_id(ty: &ArgType) -> String {
         ArgType::Double { .. } => "brigadier:double".into(),
         ArgType::Word | ArgType::Str | ArgType::Greedy => "brigadier:string".into(),
         // A mod's registered type never appears in vanilla's tree; it goes over the wire as the
-        // Brigadier string it degrades to.
+        // vanilla parser it degrades to.
         ArgType::Custom(custom) => match custom.kind() {
             CustomArgumentKind::Word
             | CustomArgumentKind::Greedy
@@ -49,6 +49,7 @@ fn parser_id(ty: &ArgType) -> String {
             | CustomArgumentKind::Quotable => "brigadier:string".into(),
             CustomArgumentKind::Integer { .. } => "brigadier:integer".into(),
             CustomArgumentKind::Long { .. } => "brigadier:long".into(),
+            CustomArgumentKind::Id => "minecraft:resource_location".into(),
         },
         ArgType::Entity { .. } => "minecraft:entity".into(),
         ArgType::BlockPos => "minecraft:block_pos".into(),

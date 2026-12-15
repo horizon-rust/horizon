@@ -15,6 +15,10 @@ pub enum CustomArgumentKind {
     Token,
     /// A word or a quoted phrase.
     Quotable,
+    /// One vanilla identifier (`minecraft:resource_location`): lowercase ASCII letters and digits,
+    /// and `_ - . : /`, stopping at the first other character. The parser receives the original
+    /// spelling as written.
+    Id,
     /// A 32-bit signed integer bounded to `[min, max]`, validated before `parse` sees the digits.
     Integer { min: i32, max: i32 },
     /// A 64-bit signed integer bounded to `[min, max]`, validated before `parse` sees the digits.
