@@ -311,6 +311,110 @@ fn movement_input_disabled_listener_keeps_vanilla_keys() {
     );
 }
 
+/// `Minecraft.tick`: the player travels before the extending block sweeps it.
+/// The server sees the result, not a pre-push move followed by a correction.
+#[test]
+#[ignore = "daily"]
+fn piston_after_travel_reports_the_resolved_move_once() {
+    use crate::game::native_client_session::tests::logged_client;
+    use horizon_core::{geometry::Direction, position::BlockPos};
+    use horizon_protocol::{connection::Connection, packets::play::Serverbound as S};
+    use horizon_world::level::pistons::MovingPiston;
+
+    with_client_game(|game| {
+        let mut server = Connection::local(logged_client(game));
+        server
+            .reader
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        local_rotation_tests::finish_login(&mut server);
+        let remote = game.remote.as_mut().unwrap();
+        remote.loaded_sent = true;
+        remote.level_load.finish();
+        game.title = None;
+        game.screen = Screen::Playing;
+        let state = |name| game.pack.assets.registry.default_state(name).unwrap();
+        let stone = state("minecraft:stone");
+        let slime = state("minecraft:slime_block");
+        let moving = state("minecraft:moving_piston");
+        let mut chunk = Chunk::empty(0, 0);
+        for z in [4, 7, 10, 13] {
+            chunk.set(5, 63, z, stone.0);
+            chunk.set(5, if z == 13 { 65 } else { 64 }, z, moving.0);
+        }
+        chunk.set(6, 64, 7, stone.0);
+        chunk.set(6, 65, 7, stone.0);
+        chunk.set(5, 65, 10, moving.0);
+        game.streaming.insert_remote(&mut game.world, chunk);
+
+        let mut trace = Vec::new();
+        let half = f64::from(0.3_f32);
+        for (z, expected_x, flags, vx) in [
+            (4, 5.5 + half + 0.01, 0, 1.0),
+            (7, 6.0 - half, 2, 0.0),
+            (10, 5.5 + 0.51, 0, 0.0),
+            (13, 5.5, 1, 0.0),
+        ] {
+            let start = Vec3::new(5.5, 64.0, f64::from(z) + 0.5);
+            let mut player = PlayerMotion::new(game.motion, start).unwrap();
+            player.velocity.y = -0.08;
+            player.ground.on_ground = true;
+            game.player = Some(player);
+            let mut extend = |y, direction, moved_state, progress| {
+                game.block_ticks.load_moving_piston(
+                    BlockPos::new(5, y, z),
+                    MovingPiston {
+                        moved_state,
+                        direction,
+                        extending: true,
+                        source: false,
+                        progress,
+                        progress_o: progress,
+                        last_ticked: 0,
+                        death_ticks: 0,
+                        id: 0,
+                    },
+                );
+            };
+            match z {
+                10 => {
+                    // Different progress: together the two pushes ask for more than 0.51.
+                    // Keep the head clear during travel so the player doesn't start crawling.
+                    extend(65, Direction::East, stone, 0.0);
+                    extend(64, Direction::East, stone, 0.5);
+                }
+                13 => extend(65, Direction::Down, stone, 0.0),
+                _ => extend(64, Direction::East, slime, 0.0),
+            }
+            game.sync_moving_pistons();
+            game.tick_remote().unwrap();
+
+            let mut moves = Vec::new();
+            loop {
+                let (id, payload) = server.recv().unwrap();
+                match S::decode(id, &payload).unwrap() {
+                    S::MovePlayerPos(p) => moves.push(([p.x, p.y, p.z], p.flags)),
+                    S::MovePlayerPosRot(p) => moves.push(([p.x, p.y, p.z], p.flags)),
+                    S::MovePlayerRot(_) | S::MovePlayerStatus(_) => {
+                        panic!("unexpected extra movement for lane {z}")
+                    }
+                    S::ClientTickEnd(_) => break,
+                    _ => {}
+                }
+            }
+            let player = game.player.as_ref().unwrap();
+            assert_eq!(game.previous_position, start, "travel origin in lane {z}");
+            assert_eq!(moves, [([expected_x, 64.0, start.z], flags)], "lane {z}");
+            assert_eq!(player.position.components(), moves[0].0);
+            assert_eq!(player.velocity.x, vx, "slime launch in lane {z}");
+            trace.push((moves[0].0, moves[0].1, player.velocity.x));
+        }
+        if let Some(path) = std::env::var_os("HORIZON_PLAYER_PISTON_TRACE") {
+            std::fs::write(path, serde_json::to_vec(&trace).unwrap()).unwrap();
+        }
+    });
+}
+
 #[path = "controller_stick_tests.rs"]
 mod controller_stick_tests;
 
