@@ -81,11 +81,25 @@ impl ClimbingWorld for MotionWorld<'_, '_, '_> {
 }
 
 impl MotionWorld<'_, '_, '_> {
-    /// The player's climbing numbers (`LivingAirWorld::climb_motion`): vanilla's. Replaceable so a
+    /// The player's climbing numbers (`LivingAirWorld::climb_motion`): vanilla's, through the
+    /// `climb_motion_in` knob with the player's state. Replaceable so a
     /// native mod can change them (an inherent method, as a trait method below the game crate is
     /// not a target yet).
     fn climbing_motion(&mut self) -> Result<ClimbMotion> {
-        Ok(crate::gameplay_knobs::climb_motion(ClimbMotion::VANILLA))
+        let p = &self.player;
+        let context = crate::gameplay_knobs::ClimbContext {
+            pitch: p.pitch,
+            velocity_y: p.velocity.y,
+            on_ground: p.ground.on_ground,
+            shift_key_down: p.shift_key_down,
+            forward_impulse: p.applied_input[1],
+            strafe_impulse: p.applied_input[0],
+            client_side: p.client_side,
+        };
+        Ok(crate::gameplay_knobs::climb_motion_in(
+            ClimbMotion::VANILLA,
+            &context,
+        ))
     }
 }
 
