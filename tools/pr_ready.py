@@ -615,19 +615,36 @@ def mark_timings(steps):
 
 
 def timings_base(step):
-    """The target directory the shell fragment falls back to when CARGO_TARGET_DIR is unset."""
+    """The target directory the shell fragment falls back to when cargo metadata cannot be asked."""
     return step.timings_dir.removesuffix("/cargo-timings")
+
+
+def timings_workspace(step):
+    """The workspace directory whose cargo writes this step's report ("" for the root workspace)."""
+    return timings_base(step).removesuffix("/target")
+
+
+def timings_target_dir(step, environment=None):
+    """Where cargo writes this step's reports: its own target_directory (CARGO_TARGET_DIR and cargo config
+    honoured, as on a box whose config points elsewhere), else the conventional <workspace>/target."""
+    env = os.environ if environment is None else environment
+    workspace = ROOT / timings_workspace(step) if timings_workspace(step) else ROOT
+    try:
+        output = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=workspace,
+                                capture_output=True, text=True, env=env, timeout=60).stdout
+        target = json.loads(output)["target_directory"]
+        if target:
+            return Path(target)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        pass
+    target = Path(env.get("CARGO_TARGET_DIR") or timings_base(step))
+    return target if target.is_absolute() else ROOT / target
 
 
 def collect_timings(step, environment=None):
     """Summarise a finished step's report for the block (the Windows runner, where no shell fragment ran):
     copies cargo-timing.html to the step's preserved name and returns the summary lines, [] if there is none."""
-    env = os.environ if environment is None else environment
-    target = env.get("CARGO_TARGET_DIR") or timings_base(step)
-    directory = Path(target)
-    if not directory.is_absolute():
-        directory = ROOT / directory
-    directory = directory / "cargo-timings"
+    directory = timings_target_dir(step, environment) / "cargo-timings"
     report = directory / "cargo-timing.html"
     try:
         text = report.read_text(encoding="utf-8")
@@ -1027,12 +1044,19 @@ def run_script(steps, host, verbose):
         if getattr(step, "timings", False):
             # Clear Cargo's report first so only this step's own report is summarised (tools/parity.py does the
             # same), then keep a per-step copy and report its slowest units back between the step's markers.
-            directory = f'"${{CARGO_TARGET_DIR:-{timings_base(step)}}}/cargo-timings"'
+            # The target directory is cargo's own (cargo metadata), honouring CARGO_TARGET_DIR and config.
+            workspace = timings_workspace(step)
+            metadata = "cargo metadata --no-deps --format-version 1"
+            if workspace:
+                metadata = f"(cd {shlex.quote(workspace)} && {metadata})"
             preserved = f"$timings_dir/cargo-timing-{step.timings_slug}.html"
-            clear = f"timings_dir={directory}; rm -f \"$timings_dir/cargo-timing.html\"\n"
+            clear = (f"timings_target=$({metadata} 2>/dev/null | python3 -c \"import json,sys; "
+                     f"print(json.load(sys.stdin).get('target_directory', ''))\" 2>/dev/null); "
+                     f"timings_dir=\"${{timings_target:-${{CARGO_TARGET_DIR:-{timings_base(step)}}}}}/cargo-timings\"; "
+                     f"rm -f \"$timings_dir/cargo-timing.html\"\n")
             summary = (f'if [ -f "$timings_dir/cargo-timing.html" ]; then '
                        f'cp "$timings_dir/cargo-timing.html" "{preserved}" 2>/dev/null || true; '
-                       f'python3 tools/ci/cargo_timings.py "{preserved}" --top {TIMINGS_TOP} 2>/dev/null '
+                       f'python3 tools/ci/cargo_timings.py "{preserved}" --top {TIMINGS_TOP} '
                        f'| sed "s|^|@@pr_ready:timings:{index}:|" || true; fi\n:\n')
         parts.append(f"{clear}echo '@@pr_ready:begin:{index}'; started=$(date +%s)\n( {step.command}\n) 2>&1 < /dev/null\n"
                      f"status=$?;\n{summary}echo; echo \"@@pr_ready:end:{index}:$status:$(( $(date +%s) - started ))\"")
@@ -1155,9 +1179,8 @@ def run_windows(steps, verbose, environment=None):
                     if command[at] == "cargo" and command[at + 1] in ("test", "build", "clippy"):
                         command.insert(at + 2, "--timings")
                         break
-            target = Path(env.get("CARGO_TARGET_DIR") or timings_base(step))
             try:
-                ((target if target.is_absolute() else ROOT / target) / "cargo-timings" / "cargo-timing.html").unlink(missing_ok=True)
+                (timings_target_dir(step, env) / "cargo-timings" / "cargo-timing.html").unlink(missing_ok=True)
             except OSError:
                 pass
         if step.name.endswith("clippy") and first_clippy:
