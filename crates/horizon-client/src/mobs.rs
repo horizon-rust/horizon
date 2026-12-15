@@ -1338,6 +1338,8 @@ pub struct Extra {
     pub swing_stab: bool,
     pub flag: bool,
     pub flag2: bool,
+    /// `Bat.DATA_ID_FLAGS`: only bit zero is resting; save and sync the entire byte.
+    pub bat_flags: i8,
     /// `AbstractHorse`'s `Bred` save flag: nothing sets it at runtime (no
     /// vanilla code calls `setBred` outside `readAdditionalSaveData`), so only
     /// a save or `/summon` gives it, and `followMommy` reads it.
@@ -3288,6 +3290,12 @@ impl PendingPushes {
         }
     }
     const LIST_MAX: usize = 64;
+    /// Drop every queued push, keeping the list's and map's allocations for
+    /// the next tick's pushes (a `Default` here would free them per tick).
+    pub fn clear(&mut self) {
+        self.list.clear();
+        self.by_mob.clear();
+    }
     /// Whether every queued push has been consumed or retired with its target.
     pub fn is_empty(&self) -> bool {
         self.list.is_empty() && self.by_mob.is_empty()
