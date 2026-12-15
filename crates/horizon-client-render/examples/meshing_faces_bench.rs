@@ -416,7 +416,6 @@ fn main() {
     }
     let root = resources
         .or_else(|| std::env::var_os("HORIZON_TEST_RESOURCES").map(std::path::PathBuf::from))
-        .filter(|p| p.exists())
         .unwrap_or_else(|| {
             let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
             let home_path = home.unwrap_or_default().join(".local/horizon-client/26.3");
