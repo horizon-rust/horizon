@@ -2482,7 +2482,9 @@ impl Remote {
         if !self.enforces_secure_chat {
             return Some(false);
         }
-        can_validate_profile_keys(&self.services_keys.lock().unwrap_or_else(|e| e.into_inner()))
+        can_validate_profile_keys(
+            &self.services_keys.lock().unwrap_or_else(|e| e.into_inner()),
+        )
     }
     /// `PlayerInfo.getMessageValidator().updateAndValidate(message)` for `message.sender`.
     fn validate_chat(
@@ -2523,7 +2525,8 @@ impl Remote {
             ServicesKeys::Ready(sets) => sets.player_certificate.is_empty(),
             ServicesKeys::Pending => false,
         };
-        if missing_certificate_keys && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
+        if missing_certificate_keys
+            && self.chat_sessions.get(&sender).is_some_and(Option::is_some)
         {
             log::warn!(
                 "Ignoring chat session from {sender:032x} due to missing Services public key"

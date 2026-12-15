@@ -6762,6 +6762,9 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
         let remote = game.remote.as_mut().unwrap();
         remote.entity_id = 10;
         remote.logged_in = true;
+        // As after a real Login: the overworld is the heard level, so a
+        // same-dimension Respawn keeps the level (and its tracked entities).
+        remote.heard_level = Some("minecraft:overworld".into());
         for (id, kind) in [
             (30, "minecraft:horse"),
             (31, "minecraft:pig"),
@@ -6821,6 +6824,8 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
         game.remote.as_mut().unwrap().first_passenger = true;
         game.riding = Some(31); // saddled pig cannot jump
         assert_eq!((&*game as &dyn ClientHost).jumpable_vehicle(), None);
+        // Past the stand-up transition, or refuse_to_move would still hold.
+        game.mobs[2].age = 100;
         game.riding = Some(32); // standing saddled camel can jump
         assert_eq!(
             (&*game as &dyn ClientHost).jumpable_vehicle(),
@@ -6866,16 +6871,48 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
             portal_cooldown: 0,
             sea_level: 63,
         };
-        game.handle_packet(C::Respawn(play::Respawn { spawn, keep: 0 }))
+        game.handle_packet(C::Respawn(play::Respawn { spawn: spawn.clone(), keep: 0 }))
             .unwrap();
-        assert_eq!(player_ref.tick_count(game), Some(0));
-        assert_eq!(horse_ref.tick_count(game), Some(2));
+        // Respawn replaces the LocalPlayer (and its listener epoch): read the
+        // counters through fresh handles, placing the player if it was dropped.
+        if game.player.is_none() {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+            game.player.as_mut().unwrap().entity_id = 10;
+        }
+        assert_eq!(game.entity(10).unwrap().tick_count(game), Some(0));
+        assert_eq!(game.entity(30).unwrap().tick_count(game), Some(2));
         if let Some(path) = std::env::var_os("HORIZON_CLIENT_COUNT_TRACE") {
+            let respawned = [game.entity(10).unwrap(), game.entity(30).unwrap(), game.entity(31).unwrap()]
+                .map(|entity| entity.tick_count(game).unwrap());
             std::fs::write(
                 path,
-                serde_json::to_vec(&[running, frozen, counts(game)]).unwrap(),
+                serde_json::to_vec(&[running, frozen, respawned]).unwrap(),
             )
             .unwrap();
         }
+
+        // A fresh Login also starts the replacement LocalPlayer at 0: advance
+        // past the respawn reset first, so a retained count would read 1.
+        game.tick_remote_player_body(true, false).unwrap();
+        assert_eq!(game.entity(10).unwrap().tick_count(game), Some(1));
+        game.handle_packet(C::Login(play::Login {
+            player_id: 10,
+            hardcore: false,
+            levels: vec!["minecraft:overworld".into()],
+            max_players: 1,
+            chunk_radius: 2,
+            simulation_distance: 2,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            limited_crafting: false,
+            spawn,
+            online_mode: false,
+            enforces_secure_chat: false,
+        }))
+        .unwrap();
+        // Login leaves the window playerless until the spawn placement packet.
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        game.player.as_mut().unwrap().entity_id = 10;
+        assert_eq!(game.entity(10).unwrap().tick_count(game), Some(0));
     });
 }

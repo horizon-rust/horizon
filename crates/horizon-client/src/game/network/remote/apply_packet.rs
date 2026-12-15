@@ -103,6 +103,8 @@ impl Game<'_> {
                     r.carried.set(Some(0));
                     // handleLogin makes a new ClientLevel: its predictions count from 0.
                     r.sequence = 0;
+                    // handleLogin: the new LocalPlayer starts at tickCount 0.
+                    r.own_tick_count = 0;
                     r.own_invisible = false;
                     r.own_glowing = false;
                     r.own_on_fire = false;
@@ -1953,13 +1955,16 @@ impl Game<'_> {
                                         Signature::Unsigned,
                                         skins::texture_uris(),
                                     );
-                                    r.skin_textures.entry(e.uuid).or_insert(
-                                        super::StoredTextures {
+                                    r.skin_textures
+                                        .entry(e.uuid)
+                                        .or_insert(super::StoredTextures {
                                             textures,
-                                            property: Some((t.value.clone(), t.signature.clone())),
+                                            property: Some((
+                                                t.value.clone(),
+                                                t.signature.clone(),
+                                            )),
                                             verified: false,
-                                        },
-                                    );
+                                        });
                                 }
                             }
                         }
