@@ -224,7 +224,9 @@ The opening, then Play ([clip](docs/opening.webm)):
   (`javaVersion`: its major exactly, Java 8 before that field), found among Mojang's runtimes Horizon
   downloaded (`minecraft/runtime/` in its data folder, the one preparing uses) and the Java homes installed
   on this computer, read from their `release` files without starting them; when none has that major,
-  Mojang's runtime is downloaded; an instance may name its own Java home instead.
+  Mojang's runtime is downloaded; an instance may name its own Java home instead. Mojang publishes no Linux
+  ARM64 runtime, so on Linux ARM64 nothing is downloaded: install a Java of the major the version asks for
+  (Java 25 for the game) from your distribution, and Horizon finds it among the installed Java homes.
   `horizon-launcher java [list|install]`.
 - **Multiplayer**: Home lists the selected instance's servers, the game's own Multiplayer list
   (`servers.dat`, each with the picture the game last saw). **Join** starts the game straight into

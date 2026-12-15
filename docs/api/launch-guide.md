@@ -60,6 +60,8 @@ Preparing reads, for the `minecraft` version above:
 - the **server jar**, the first time only. No launcher keeps it: download it from the version JSON's
   `downloads.server` for the signed-in owner, as `horizon-launcher` does;
 - a **Java** of `java_major`. A Java your launcher manages goes in with `--java-home`.
+  Mojang publishes no Linux ARM64 runtime, so there the player installs a Java of that major themselves (Java 25
+  today) and the launcher must find it or be told its `--java-home`; nothing is downloaded.
 
 Every file is checked against the pins in `research-lock.json`, so a wrong or damaged one is refused, not used.
 
