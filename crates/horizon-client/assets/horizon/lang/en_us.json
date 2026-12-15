@@ -74,6 +74,8 @@
   "horizon.controller.guide.drop": "Drop Item",
   "horizon.controller.guide.swap": "Swap Hands",
   "horizon.controller.guide.take": "Take",
+  "horizon.controller.guide.craft": "Craft",
+  "horizon.controller.guide.craft_filter": "All recipes",
   "horizon.controller.guide.take_half": "Take Half",
   "horizon.controller.guide.put": "Put Down",
   "horizon.controller.guide.put_one": "Put One",

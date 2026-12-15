@@ -455,10 +455,19 @@ impl Game<'_> {
         if self.draw_station(batch) {
             return;
         }
+        if self.legacy_craft_active() {
+            self.draw_legacy_crafting(batch);
+            self.draw_screen_phase(batch, horizon_client::screen_draw::RenderPhase::Foreground);
+            return;
+        }
         let (ox, oy) = self.inventory_origin(batch);
         {
             let atlas = &self.gui.atlas;
             self.render_transparent_background("inventory", batch);
+            if self.legacy_ui() {
+                let width = self.native_screen_width().unwrap_or(176.0);
+                self.draw_legacy_frame(batch, [ox, oy, width, self.screen_height()]);
+            }
             let part = |batch: &mut HudBatch,
                         name: &str,
                         sx: f32,

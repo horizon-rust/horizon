@@ -160,7 +160,11 @@ impl Game<'_> {
     fn pad_menu_guide_facts(&mut self, batch: &HudBatch) -> MenuFacts {
         let creative = self.screen == Screen::Creative;
         // The creative grid's items aren't slots: there, only what the screen's buttons do.
-        let under = if creative || self.spectator() {
+        let under = if self.legacy_craft_active() {
+            Under::Craft {
+                ready: self.legacy_craft_selected_craftable(),
+            }
+        } else if creative || self.spectator() {
             Under::Nothing
         } else if self.recipe_under_pointer().is_some() {
             Under::Recipe {
@@ -204,7 +208,7 @@ impl Game<'_> {
             under,
             carrying: self.carried.is_some(),
             book: self.pad_recipe_book_showing(),
-            tabs: creative,
+            tabs: creative || self.legacy_craft_active(),
         }
     }
 

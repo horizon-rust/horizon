@@ -851,6 +851,10 @@ impl Game<'_> {
         }
         // The pad takes the focus back from the keyboard.
         self.pad.menu.keyboard = false;
+        // The Legacy crafting screen (hs-engine legacy-ui) takes its own buttons first.
+        if !self.prompt_open() && self.legacy_craft_button(button) {
+            return Ok(());
+        }
         // A with LT held over the crafting book is LT + A: LT coming up changes no category.
         if button == Button::South
             && let Some(trigger) = &mut self.pad.menu.trigger
@@ -2429,6 +2433,9 @@ impl Game<'_> {
         let Some((x, y)) = self.pad.menu.pos else {
             return;
         };
+        if self.legacy_craft_active() {
+            return;
+        }
         if self.pad_focus_mode()
             && let Some(focus) = self.pad.menu.focus
         {
@@ -2437,6 +2444,13 @@ impl Game<'_> {
             return;
         }
         self.draw_pad_action_glyphs(batch);
+        // Legacy UI: a large frame round the slot or control the pointer is on, in place of the crosshair.
+        if self.legacy_screen()
+            && let Some(rect) = self.legacy_focus_rect()
+        {
+            self.draw_legacy_focus(batch, rect);
+            return;
+        }
         // A crosshair centred on the point it clicks: inventories, and a
         // screen with nothing to focus.
         use horizon_client::pad_cursor;

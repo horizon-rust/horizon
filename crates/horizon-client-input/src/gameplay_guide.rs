@@ -300,6 +300,9 @@ pub enum Under {
     },
     /// One of the recipe book's other controls.
     Control,
+    /// The Legacy crafting screen (hs-engine legacy-ui): A crafts the selected recipe, Y toggles
+    /// the craftable-only list.
+    Craft { ready: bool },
 }
 
 /// What an inventory's rows are resolved from.
@@ -368,6 +371,14 @@ pub fn resolve_menu(f: &MenuFacts) -> Guide {
         .flatten()
         .collect(),
         Under::Control => vec![Row::new(Confirm, "horizon.controller.guide.select")],
+        Under::Craft { ready } => {
+            let mut rows = Vec::new();
+            if ready {
+                rows.push(Row::new(Confirm, "horizon.controller.guide.craft"));
+            }
+            rows.push(Row::new(Extra, "horizon.controller.guide.craft_filter"));
+            rows
+        }
     };
     let screen = [
         f.book.then_some(Row::pair(

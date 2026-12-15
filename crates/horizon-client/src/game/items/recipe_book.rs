@@ -6,6 +6,8 @@
 //! rewards; the open and filter settings are saved with the player.
 #[path = "recipe_book/mod_screen.rs"]
 mod mod_screen;
+#[path = "recipe_book/legacy_crafting.rs"]
+mod legacy_crafting;
 
 #[cfg(test)]
 #[path = "recipe_book/animation_draw_tests.rs"]
@@ -84,6 +86,8 @@ pub(super) struct RecipeUi {
     #[cfg(test)]
     pub(super) test_viewport: Option<[u32; 2]>,
     custom: mod_screen::ModRecipeUi,
+    /// The Legacy UI style's crafting screen (`legacy_crafting.rs`).
+    legacy: legacy_crafting::LegacyCraft,
     /// The last authoritative property-set and stonecutter generation.
     pub(super) server_properties: crate::recipe_book::ServerRecipeProperties,
     book: Option<Book>,
@@ -853,6 +857,9 @@ impl Game<'_> {
     /// A click while a screen with a recipe book is open; true when the book
     /// used it.
     pub(super) fn recipe_book_click(&mut self, right: bool) -> bool {
+        if self.legacy_craft_click() {
+            return true;
+        }
         if self.native_screen_shown() {
             return self.mod_book_click(right);
         }
