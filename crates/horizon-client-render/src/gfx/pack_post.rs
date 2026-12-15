@@ -3528,6 +3528,12 @@ impl PackPost {
                 .chain(weather.iter().take(1).flatten())
                 .chain(hand.iter().map(|h| &h.0))
                 .chain(&hand_water)
+                .chain(
+                    mod_passes
+                        .iter()
+                        .filter(|m| m.slot != horizon_shaders::ModPassSlot::Shadow)
+                        .map(|m| &m.pass),
+                )
                 .find(touched)
                 .map(|_| true)
                 .or_else(|| passes.iter().find(touched).map(|_| true));

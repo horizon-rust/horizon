@@ -190,4 +190,79 @@ mod tests {
         assert!(iface.uniforms.iter().any(|u| u.name == "prevModCustomTime"));
         assert!(iface.samplers.iter().any(|s| s.name == "modAuxDepth"));
     }
+
+    #[test]
+    fn conflicting_previous_uniform_mappings_are_dropped_with_a_note() {
+        let files = [(
+            "shaders/gbuffers_terrain.fsh",
+            "#version 120\nvoid main() { gl_FragData[0] = vec4(1.0); }\n",
+        )];
+        let pack =
+            Pack::from_zip_bytes("mod-prev-conflict-test", crate::pack::tests::zip(&files))
+                .unwrap();
+        let mut macros = Macros::standard();
+        let (properties, _) = crate::read_properties(&pack, &mut macros);
+        let request = |slot: usize, uniforms: Vec<(String, Option<String>)>| ModProgramRequest {
+            pipeline_slot: slot,
+            id: format!("mymod:p{slot}"),
+            programs: Vec::new(),
+            slot: ModPassSlot::AfterOpaqueGbuffers,
+            defines: Vec::new(),
+            depth_target_id: None,
+            depth_sampler: None,
+            write_depth: false,
+            through_walls: false,
+            uniforms,
+            glsl_declarations: None,
+            glsl_vertex_body: None,
+            default_blend: None,
+        };
+        // Identical repeated mappings stay tracked once.
+        let shared = load_post(
+            &pack,
+            "",
+            &properties,
+            &macros,
+            &GameInputs {
+                mod_programs: vec![
+                    request(0, vec![("timeA".into(), Some("prevTime".into()))]),
+                    request(1, vec![("timeA".into(), Some("prevTime".into()))]),
+                ],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            shared.mod_uniform_previous,
+            vec![("prevTime".into(), "timeA".into())]
+        );
+        // The same previous name bound to two different currents is dropped for both,
+        // with a note, instead of silently keeping the first.
+        let conflicted = load_post(
+            &pack,
+            "",
+            &properties,
+            &macros,
+            &GameInputs {
+                mod_programs: vec![
+                    request(0, vec![("timeA".into(), Some("prevTime".into()))]),
+                    request(1, vec![("timeB".into(), Some("prevTime".into()))]),
+                    request(2, vec![("timeA".into(), Some("prevTime".into()))]),
+                ],
+                ..Default::default()
+            },
+        );
+        assert!(
+            conflicted.mod_uniform_previous.is_empty(),
+            "{:?}",
+            conflicted.mod_uniform_previous
+        );
+        assert!(
+            conflicted
+                .notes
+                .iter()
+                .any(|n| n.contains("prevTime") && n.contains("timeA") && n.contains("timeB")),
+            "{:?}",
+            conflicted.notes
+        );
+    }
 }

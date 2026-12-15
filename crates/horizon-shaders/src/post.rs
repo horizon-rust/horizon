@@ -833,21 +833,60 @@ pub fn load_post(
         mod_uniform_previous: Vec::new(),
     };
     let mut macros_with_mods = macros.clone();
+    // Previous-uniform names and depth samplers whose declarations disagree are dropped
+    // entirely (with a note) rather than silently keeping the first mapping: a shared name
+    // bound to the wrong source reads another pipeline's previous frame. Registration
+    // validation refuses such pipelines outright; this guards unvalidated requests.
+    let mut conflicted_previous: Vec<String> = Vec::new();
+    let mut conflicted_samplers: Vec<String> = Vec::new();
     for req in &inputs.mod_programs {
         for (name, value) in &req.defines {
             macros_with_mods.define(name, value);
         }
         if let (Some(sampler), Some(id)) = (&req.depth_sampler, &req.depth_target_id)
-            && !post.mod_depth_samplers.iter().any(|(s, _)| s == sampler)
+            && !conflicted_samplers.contains(sampler)
         {
-            post.mod_depth_samplers.push((sampler.clone(), id.clone()));
+            match post
+                .mod_depth_samplers
+                .iter()
+                .position(|(s, _)| s == sampler)
+            {
+                Some(pos) if post.mod_depth_samplers[pos].1 != *id => {
+                    let first = post.mod_depth_samplers[pos].1.clone();
+                    post.mod_depth_samplers.remove(pos);
+                    conflicted_samplers.push(sampler.clone());
+                    post.notes.push(format!(
+                        "mod depth sampler `{sampler}` declared for both `{first}` and \
+                         `{id}`; its depth target is left unbound"
+                    ));
+                }
+                Some(_) => {}
+                None => post.mod_depth_samplers.push((sampler.clone(), id.clone())),
+            }
         }
         for (current, prev) in &req.uniforms {
-            if let Some(prev) = prev
-                && !post.mod_uniform_previous.iter().any(|(p, _)| p == prev)
+            let Some(prev) = prev else { continue };
+            if conflicted_previous.contains(prev) {
+                continue;
+            }
+            match post
+                .mod_uniform_previous
+                .iter()
+                .position(|(p, _)| p == prev)
             {
-                post.mod_uniform_previous
-                    .push((prev.clone(), current.clone()));
+                Some(pos) if post.mod_uniform_previous[pos].1 != *current => {
+                    let first = post.mod_uniform_previous[pos].1.clone();
+                    post.mod_uniform_previous.remove(pos);
+                    conflicted_previous.push(prev.clone());
+                    post.notes.push(format!(
+                        "mod previous uniform `{prev}` declared for both `{first}` and \
+                         `{current}`; it is left untracked"
+                    ));
+                }
+                Some(_) => {}
+                None => post
+                    .mod_uniform_previous
+                    .push((prev.clone(), current.clone())),
             }
         }
     }
