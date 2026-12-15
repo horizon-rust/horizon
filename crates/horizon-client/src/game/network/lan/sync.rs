@@ -2,7 +2,7 @@
 use super::Game;
 use horizon_client::{
     crafting::ResolvedSources,
-    lan::data::{FrozenRegistries, SyncData},
+    lan::data::{FrozenDamage, SyncData},
 };
 use horizon_world::item_defaults::ItemData;
 use std::sync::{Arc, Mutex};
@@ -154,13 +154,13 @@ pub(super) struct Synced {
 #[derive(Default)]
 pub(super) struct SyncCache {
     pub(super) data: Option<Synced>,
-    pub(super) frozen: Option<FrozenRegistries>,
+    pub(super) damage: Option<FrozenDamage>,
     pub(super) world_packs: bool,
 }
 
 static SYNC: Mutex<SyncCache> = Mutex::new(SyncCache {
     data: None,
-    frozen: None,
+    damage: None,
     world_packs: false,
 });
 
@@ -192,8 +192,8 @@ pub(super) fn cached_sync_data(
     let load = || {
         let sources =
             server_sources(root, item_data, overlay).map_err(|error| error.to_string())?;
-        match &sync.frozen {
-            Some(frozen) => SyncData::load_with_registries(
+        match &sync.damage {
+            Some(frozen) => SyncData::load_with_frozen_damage(
                 root,
                 overlay,
                 frozen,
@@ -246,7 +246,7 @@ pub(super) fn initialize_world_sync_data(
     {
         sync.data = None;
     }
-    sync.frozen = Some(FrozenRegistries::new(damage, overlay, world));
+    sync.damage = Some(FrozenDamage::new(damage, overlay, world));
     if overlay.kind("damage_type").next().is_some() {
         cached_sync_data(sync, root, overlay, item_data)?;
     }
@@ -379,7 +379,7 @@ pub(in crate::game) struct SyncPreload {
 pub(in crate::game) fn preload_sync_data(item_data: &Arc<ItemData>) -> Option<SyncPreload> {
     let generation = item_data.defaults().generation();
     if !SYNC.try_lock().is_ok_and(|sync| {
-        sync.frozen.is_none()
+        sync.damage.is_none()
             && sync
                 .data
                 .as_ref()

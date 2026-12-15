@@ -1973,7 +1973,9 @@ struct Game<'a> {
     structure_templates: HashMap<String, Option<structure_blocks::TemplateEntry>>,
     structure_spawns: horizon_client::mobs::spawn_selection::StructureSpawns,
     /// The resolved batches and test functions of the open world.
-    test_defs: Option<test_instances::Tests>,
+    test_defs: test_instances::Tests,
+    /// An empty registry after world open is authoritative, not a prepared-data lookup.
+    test_defs_snapshot: bool,
     test_timelines: HashMap<Dim, (Vec<String>, Environment)>,
     /// `GameTestBlockHighlightRenderer.markers`: block, text, removal time.
     test_highlights: HashMap<(i32, i32, i32), (String, std::time::Instant)>,
@@ -12305,7 +12307,8 @@ impl<'a> Game<'a> {
             command_block_screen: None,
             block_editor: None,
             structure_templates: HashMap::new(),
-            test_defs: None,
+            test_defs: Default::default(),
+            test_defs_snapshot: false,
             test_timelines: HashMap::new(),
             test_highlights: HashMap::new(),
             game_tests: game_tests::GameTests::default(),

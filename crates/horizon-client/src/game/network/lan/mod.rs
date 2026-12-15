@@ -4763,7 +4763,7 @@ mod tests {
             )
             .unwrap();
             assert!(cache.data.is_none(), "{key} must not eagerly load SyncData");
-            assert!(cache.frozen.is_some());
+            assert!(cache.damage.is_some());
         }
         let mut empty = SyncCache::default();
         initialize_world_sync_data(

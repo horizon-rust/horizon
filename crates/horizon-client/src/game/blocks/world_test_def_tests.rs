@@ -426,6 +426,7 @@ fn a_world_keeps_the_test_instances_it_opened_with() {
     // No world opened yet: the game's own data, as before.
     let builtin = game.test_def("minecraft:always_pass").expect("built in");
     assert!(!builtin.block_based, "the built-in function test");
+    assert!(game.test_environment(&builtin.environment).is_some());
     // World opening publishes its data packs before snapshotting test instances.
     game.reload_datapacks(false, &game.level.enabled_features.clone())
         .unwrap();

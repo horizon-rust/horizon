@@ -11,7 +11,7 @@ use horizon_client::{
         spawn_rules::{self, SpawnLevel},
         spawn_selection::{Heightmap, NaturalLevel},
     },
-    patrol::{Member, PatrolLevel, PatrolSpawner},
+    patrol::{GameplayAttributes, Member, PatrolLevel, PatrolSpawner},
     raid::{self, Action, BarName, RaidLevel, RaidPlayer, RaiderInfo, RaiderType, Raids, Spawn},
     random_source,
 };
@@ -40,6 +40,8 @@ pub(super) struct Raiding {
     unseeded: Option<Vec<(i32, usize)>>,
     /// The last raider hurt each raid's bar has seen (`Raider.hurtServer`).
     bar_hurts: HashMap<i32, u64>,
+    /// Standalone levels without world registries use the prepared patrol tracks.
+    attributes: std::sync::OnceLock<Box<GameplayAttributes>>,
     /// Beds near each raid's centre, rescanned now and then (`HOME` points
     /// of interest for `RaiderMoveThroughVillageGoal`).
     homes: HashMap<i32, (i64, std::sync::Arc<Vec<[i32; 3]>>)>,
@@ -404,19 +406,29 @@ impl Game<'_> {
             }
         }
     }
+    fn gameplay_attributes(&self) -> &GameplayAttributes {
+        self.raiding
+            .attributes
+            .get_or_init(|| Box::new(GameplayAttributes::load(&self.options.resources)))
+    }
+
     /// `EnvironmentAttributeSystem.getValue`: the dimension, biome and
     /// ordered tracks, each on its own world clock.
     fn gameplay_attribute(&self, key: &str, at: [i32; 3]) -> bool {
-        let env = self.dim_environment();
         let biome = self
             .world
             .chunks
             .get(&(at[0] >> 4, at[2] >> 4))
-            .map(|column| {
-                &world_biomes!(self)
-                    .get(column.biome(at[0], at[1], at[2]))
-                    .attributes
-            });
+            .map(|column| world_biomes!(self).get(column.biome(at[0], at[1], at[2])));
+        let Some(env) = self.bound_environment(self.dim) else {
+            return self.gameplay_attributes().value(
+                key,
+                &self.dimension_type().id,
+                biome.map_or("", |b| &b.name),
+                self.world.day_time,
+            );
+        };
+        let biome = biome.map(|b| &b.attributes);
         let clock = |name: &str| self.named_clock_time(name);
         !matches!(
             env.value_at(key, &clock, self.weather_levels(1.0), biome, biome),

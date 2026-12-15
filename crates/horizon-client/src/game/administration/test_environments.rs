@@ -163,8 +163,21 @@ impl Environment {
 }
 
 impl Game<'_> {
+    /// Standalone test queries before the first world has opened.
+    fn read_test_environment_json(&self, id: &str) -> Option<Json> {
+        self.prepared_test_json("test_environment", id)
+    }
+
     pub(super) fn test_environment(&self, id: &str) -> Option<Environment> {
-        self.active_tests()?.environments.get(id).cloned()
+        if let Some(tests) = self.active_tests() {
+            return tests.environments.get(id).cloned();
+        }
+        parse(
+            &self.read_test_environment_json(id)?,
+            &|name| self.read_test_environment_json(name),
+            0,
+            &self.ui.rules,
+        )
     }
 
     /// `TestEnvironmentDefinition.activate(server, level)`: `level` is the

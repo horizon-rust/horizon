@@ -270,7 +270,7 @@ impl Game<'_> {
     pub(super) fn active_tests(&self) -> Option<&Tests> {
         match &self.remote {
             Some(remote) => remote.tests.as_ref(),
-            None => self.test_defs.as_ref(),
+            None => self.test_defs_snapshot.then_some(&self.test_defs),
         }
     }
 
@@ -335,20 +335,28 @@ impl Game<'_> {
             .entry("minecraft:test_instance".into())
             .or_default()
             .ids = ids;
-        self.test_defs = Some(tests);
+        self.test_defs = tests;
+        self.test_defs_snapshot = true;
         Ok(())
     }
     fn read_test_def(&self, id: &str) -> Option<TestDef> {
-        let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+        parse_test_def(&self.prepared_test_json("test_instance", id)?)
+    }
+
+    pub(super) fn prepared_test_json(&self, kind: &str, id: &str) -> Option<serde_json::Value> {
+        let id = parse_identifier(id)?;
+        let (ns, path) = id.split_once(':')?;
+        if path.split('/').any(|p| matches!(p, "" | "." | "..")) {
+            return None;
+        }
         let file = self
             .options
             .resources
             .join("data")
             .join(ns)
-            .join("test_instance")
+            .join(kind)
             .join(format!("{path}.json"));
-        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-        parse_test_def(&json)
+        serde_json::from_slice(&std::fs::read(file).ok()?).ok()
     }
 
     pub(super) fn test_instance_at(&self, pos: Pos) -> Option<&TestInstanceBlock> {

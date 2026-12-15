@@ -141,14 +141,14 @@ struct Entries {
     from_pack: Vec<bool>,
 }
 
-/// Registries bound for gameplay at world entry. The rest of the wire data
-/// can remain lazy, even across a reload before the first guest joins.
-pub struct FrozenRegistries {
+/// Damage IDs and the world definitions bound against that same catalog.
+/// Keep them together even if the first guest joins only after a reload.
+pub struct FrozenDamage {
     damage: Entries,
     world: Option<std::sync::Arc<world::Definitions>>,
 }
 
-impl FrozenRegistries {
+impl FrozenDamage {
     pub fn new(
         catalog: &horizon_world::damage_source::Catalog,
         overlay: &horizon_world::loot::PackOverlay<'_>,
@@ -631,10 +631,10 @@ impl SyncData {
     }
 
     /// First lazy load after world entry, even after `/reload` before the first hub.
-    pub fn load_with_registries(
+    pub fn load_with_frozen_damage(
         resources: &Path,
         overlay: &horizon_world::loot::PackOverlay,
-        frozen: &FrozenRegistries,
+        frozen: &FrozenDamage,
         defaults: &horizon_world::item_defaults::ItemDefaults,
         sources: &crate::crafting::ResolvedSources,
     ) -> Result<Self, String> {
@@ -655,7 +655,7 @@ impl SyncData {
         overlay: &horizon_world::loot::PackOverlay,
         biomes: Option<&crate::biome::Biomes>,
         kept: Option<&Self>,
-        frozen: Option<&FrozenRegistries>,
+        frozen: Option<&FrozenDamage>,
         same_files: bool,
         defaults: &horizon_world::item_defaults::ItemDefaults,
         sources: &crate::crafting::ResolvedSources,
