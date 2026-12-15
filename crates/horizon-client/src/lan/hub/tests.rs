@@ -1574,6 +1574,7 @@ fn a_mod_menus_equipment_slots_show_the_guests_armour_and_off_hand() {
             craft: None,
             links: Vec::new(),
             asks_still_valid: false,
+            block_entity_generation: None,
         });
     });
     hub.resend_menu(hub.guests[0].conn, 1, &world);

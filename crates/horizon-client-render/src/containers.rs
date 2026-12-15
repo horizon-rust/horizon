@@ -106,9 +106,7 @@ pub type ModMenuTypeEntry = (
 );
 
 impl From<ModMenuTypeEntry> for ModMenuType {
-    fn from(
-        (id, slots, data_slots, results, inputs, crafting, links): ModMenuTypeEntry,
-    ) -> Self {
+    fn from((id, slots, data_slots, results, inputs, crafting, links): ModMenuTypeEntry) -> Self {
         Self {
             id: Box::leak(id.into_boxed_str()),
             slots,

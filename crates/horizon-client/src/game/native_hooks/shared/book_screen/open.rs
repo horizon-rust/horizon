@@ -186,7 +186,7 @@ impl Game<'_> {
                 log::warn!(
                     "Horizon: screen for {menu} must have finite armor and offhand coordinates"
                 );
-                return;
+                return Ok(());
             }
             let slot_icons = resolve_screen_slot_icons_in(&self.gui.atlas.sprites, menu, &screen)
                 .ok_or(())?;
