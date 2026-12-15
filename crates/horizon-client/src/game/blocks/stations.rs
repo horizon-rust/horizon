@@ -1439,7 +1439,8 @@ impl Game<'_> {
         edit.focused = true;
         edit.text_color = u32::MAX;
         edit.max_length = anvil::NAME_CHARS;
-        edit.draw(batch, &self.gui.atlas, None);
+        let hovered = edit.hovered_at(self.cursor);
+        edit.draw_hovered(batch, &self.gui.atlas, None, hovered);
     }
 
     // ---------------------------------------------------------------- drawing
@@ -1570,9 +1571,7 @@ impl Game<'_> {
         name
     }
     /// `ItemStack.getHoverName` as plain text: the custom name, a part's
-    /// `item_name`, else vanilla's hover name (potion/tipped arrow contents,
-    /// written book title, player head, `item_name` component, ominous banner,
-    /// or the item's name).
+    /// `item_name`, else vanilla's hover name (see `stations::hover_name`).
     pub(in crate::game) fn stack_hover_name(&self, stack: &ItemStack) -> String {
         if let Some(n) = stack.custom_name() {
             return n;
@@ -1774,7 +1773,7 @@ impl Game<'_> {
         // BannerPatternLayers.addToTooltip: up to six layer names.
         if display.shows("minecraft:banner_patterns") {
             for layer in horizon_client::banner::tooltip_layers(stack).iter().take(6) {
-                let key = self.stations().banners.layer_key(layer);
+                let key = self.active_banners().layer_key(layer);
                 push(
                     &mut lines,
                     self.translate_with_fallback(&key, &key),
