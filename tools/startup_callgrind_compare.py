@@ -10,7 +10,7 @@ compares the total Ir counts. Wall time is not used: Ir is deterministic
 for a deterministic example, so one run per side is enough.
 
     python3 tools/startup_callgrind_compare.py --crate horizon-world \\
-        --example tag_lookup_bench --example-arg --repeats --example-arg 1
+        --example tag_lookup_bench -- --repeats 1
 
 Exits NON-ZERO when valgrind is unavailable (3), the job fails (2), or the
 total Ir count is missing from either callgrind file (4) -- a missing count
@@ -35,7 +35,7 @@ ROOT = H.ROOT
 
 
 def job_script(runid, crate, example, exargs, run_timeout, checkout=""):
-    exargs_sh = " ".join("'" + a.replace("'", "'\\''") + "'" for a in exargs)
+    exargs_sh = H.shell_args(exargs)
     return f"""#!/bin/bash
 set -u
 W=$HOME/bench/{runid}; OUT=$W/out; mkdir -p $OUT
@@ -108,6 +108,8 @@ def top_functions(annotate_file, n=12):
                 if out:
                     break
                 continue
+            if set(s) == {"-"} or s.startswith("Ir file:") or s == "Ir":
+                continue
             out.append(s)
             if len(out) >= n:
                 break
@@ -144,7 +146,12 @@ def main(argv=None):
         _, _, checkout = H.ssh_for_box(box_id)
         H.launch_job(box_id, runid, job_script(runid, a.crate, a.example, a.example_arg, a.run_timeout, checkout))
         done = H.wait_job(box_id, runid, a.timeout_min)
-        H.copy_back(box_id, runid, outdir)
+        if done is None:
+            keep = True  # job still running on the box; do not stop it
+        if H.copy_back(box_id, runid, outdir) is None:
+            H.log(f"ERROR: results were not transferred from the box; not comparing (box {box_id}, "
+                  f"~/bench/{runid}/ on the box)")
+            return 2
         status = (outdir / "out/status.txt").read_text(errors="replace").strip() if (outdir / "out/status.txt").exists() else ""
         if "valgrind unavailable" in status:
             H.log("ERROR: valgrind could not be installed on the box (sudo -n apt-get install -y valgrind failed). "

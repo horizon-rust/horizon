@@ -139,7 +139,25 @@ def ensure_box(box_id):
     if not box_id:
         box_id = warmup_box()
     ssh_for_box(box_id)
+    # A reused box with an existing connection file skips ssh_for_box's
+    # first-contact sync; force one sync now so builds see local sources.
+    testbox_run(box_id, "true", timeout=300)
     return box_id
+
+
+def shell_args(exargs):
+    """Shell-quote example args for the box job script. A leading `~/` is
+    expanded by the BOX's shell ($HOME), not the local one."""
+    parts = []
+    for a in exargs:
+        if a == "~":
+            parts.append('"$HOME"')
+        elif a.startswith("~/"):
+            rest = a[2:].replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+            parts.append(f'"$HOME/{rest}"')
+        else:
+            parts.append("'" + a.replace("'", "'\\''") + "'")
+    return " ".join(parts)
 
 
 # ------------------------------------------------------------- remote jobs --
@@ -189,7 +207,8 @@ def copy_back(box_id, runid, local_out):
     p = run_local(["rsync", "-a", "--timeout=120", "-e", " ".join(ssh),
                    f"{host}:bench/{runid}/", str(local_out) + "/"], timeout=900)
     if p.returncode != 0:
-        log(f"WARNING: rsync back failed ({p.returncode}):\n{p.stderr[-2000:]}")
+        log(f"ERROR: rsync back failed ({p.returncode}); results are missing or stale:\n{p.stderr[-2000:]}")
+        return None
     return local_out
 
 
@@ -240,7 +259,7 @@ print("RUNS_OK")
 
 
 def build_job_script(runid, crate, example, pairs, exargs, run_timeout, keep_targets, checkout=""):
-    exargs_sh = " ".join("'" + a.replace("'", "'\\''") + "'" for a in exargs)
+    exargs_sh = shell_args(exargs)
     return f"""#!/bin/bash
 set -u
 W=$HOME/bench/{runid}; OUT=$W/out; mkdir -p $OUT
@@ -328,7 +347,12 @@ def main(argv=None):
         script = build_job_script(runid, a.crate, a.example, a.pairs, a.example_arg, a.run_timeout, a.keep_targets, checkout)
         launch_job(box_id, runid, script)
         done = wait_job(box_id, runid, a.timeout_min)
-        copy_back(box_id, runid, outdir)
+        if done is None:
+            keep = True  # job still running on the box; do not stop it
+        if copy_back(box_id, runid, outdir) is None:
+            log(f"ERROR: results were not transferred from the box; not comparing (box {box_id}, "
+                f"~/bench/{runid}/ on the box)")
+            return 2
         results_file = outdir / "out/results.jsonl"
         sha_file = outdir / "out/sha256.txt"
         sha_note = "sha256 missing (job failed before copying binaries)"
