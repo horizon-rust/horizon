@@ -144,27 +144,34 @@ struct Entries {
     from_pack: Vec<bool>,
 }
 
-/// `ChatType`'s two decorations: how a message shows in the chat, and what the narrator says of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Decoration {
-    Chat,
-    Narration,
+/// `Style.Serializer.MAP_CODEC` ignores unknown keys. In particular, component
+/// content like `text` or `extra` cannot replace or extend the translation.
+fn chat_style_field(key: &str) -> bool {
+    matches!(
+        key,
+        "color"
+            | "shadow_color"
+            | "bold"
+            | "italic"
+            | "underlined"
+            | "strikethrough"
+            | "obfuscated"
+            | "click_event"
+            | "hover_event"
+            | "insertion"
+            | "font"
+    )
 }
 
-/// `ChatTypeDecoration.decorate` and `ChatTypeDecoration.resolveParameters`:
-/// use the same style and parameter order on the server and receiving clients.
-pub fn chat_type_decorate(
-    chat_type: Option<&Tag>,
-    decoration: Decoration,
+/// `ChatTypeDecoration.resolveParameters`: apply one decoration's style and
+/// ordered parameters identically on the server and receiving clients.
+pub fn decorate_chat_component(
+    decoration: Option<&Tag>,
+    default_key: &str,
     bound: &ChatTypeBound,
     content: &Value,
 ) -> Value {
     use crate::scoreboard::tag_to_json;
-    let (field, default_key) = match decoration {
-        Decoration::Chat => ("chat", "chat.type.text"),
-        Decoration::Narration => ("narration", "chat.type.text.narrate"),
-    };
-    let decoration = chat_type.and_then(|t| t.get(field));
     let key = match decoration.and_then(|d| d.get("translation_key")) {
         Some(Tag::String(s)) => s.to_string_lossy(),
         _ => default_key.into(),
@@ -187,13 +194,18 @@ pub fn chat_type_decorate(
             .collect(),
         _ => vec![parameter("sender"), parameter("content")],
     };
-    let mut component = match decoration.and_then(|d| d.get("style")) {
-        Some(style @ Tag::Compound(_)) => tag_to_json(style),
-        _ => serde_json::json!({}),
-    };
-    component["translate"] = key.into();
-    component["with"] = with.into();
-    component
+    let mut component = serde_json::Map::new();
+    if let Some(Tag::Compound(style)) = decoration.and_then(|d| d.get("style")) {
+        for (name, value) in style {
+            let name = name.to_string_lossy();
+            if chat_style_field(&name) {
+                component.insert(name, tag_to_json(value));
+            }
+        }
+    }
+    component.insert("translate".into(), key.into());
+    component.insert("with".into(), with.into());
+    Value::Object(component)
 }
 
 /// The damage registry already bound for gameplay at world entry. Keeping
@@ -413,9 +425,11 @@ fn validate_banner_pattern(value: &Value) -> Result<(), String> {
 
 /// `ChatType.DIRECT_CODEC` and `ChatTypeDecoration.CODEC`: both decorations
 /// are required, and their parameter lists are ordered (possibly empty).
-fn validate_chat_type(value: &Value) -> Result<(), String> {
+fn validate_chat_type(value: &mut Value) -> Result<(), String> {
     for field in ["chat", "narration"] {
-        let decoration = &value[field];
+        let decoration = value
+            .get_mut(field)
+            .ok_or_else(|| format!("missing {field} decoration"))?;
         if !decoration["translation_key"].is_string() {
             return Err(format!("{field} requires a translation_key"));
         }
@@ -428,16 +442,22 @@ fn validate_chat_type(value: &Value) -> Result<(), String> {
         {
             return Err(format!("invalid {field} parameter"));
         }
-        if let Some(style) = decoration.get("style")
-            && !style.is_object()
-        {
-            return Err(format!("{field} style must be an object"));
+        if let Some(style) = decoration.get_mut("style") {
+            let style = style
+                .as_object_mut()
+                .ok_or_else(|| format!("{field} style must be an object"))?;
+            if let Some(color) = style.get("color")
+                && !color.as_str().is_some_and(crate::component::is_color)
+            {
+                return Err(format!("invalid {field} style color"));
+            }
+            style.retain(|name, _| chat_style_field(name));
         }
     }
     Ok(())
 }
 
-fn validate_pack_entry(dir: &str, value: &Value) -> Result<(), String> {
+fn validate_pack_entry(dir: &str, value: &mut Value) -> Result<(), String> {
     match dir {
         "painting_variant" => validate_painting_variant(value),
         "instrument" => validate_instrument(value),
@@ -468,7 +488,7 @@ fn pack_entries(
             continue;
         };
         let top = horizon_world::loot::PackOverlay::top(files);
-        let value = match serde_json::from_slice::<Value>(top) {
+        let mut value = match serde_json::from_slice::<Value>(top) {
             Ok(value) => value,
             Err(e) => {
                 refusals.push(format!("{dir} {id}: {e}"));
@@ -482,7 +502,7 @@ fn pack_entries(
             entries.retain(|(k, ..)| *k != key);
             continue;
         }
-        if let Err(e) = validate_pack_entry(dir, &value) {
+        if let Err(e) = validate_pack_entry(dir, &mut value) {
             refusals.push(format!("{dir} {id}: {e}"));
             continue;
         }
@@ -1109,9 +1129,9 @@ impl SyncData {
         if !*types.from_pack.get(id)? {
             return None;
         }
-        Some(crate::scoreboard::comp_text(&chat_type_decorate(
-            types.data.get(id),
-            Decoration::Chat,
+        Some(crate::scoreboard::comp_text(&decorate_chat_component(
+            types.data[id].get("chat"),
+            "chat.type.text",
             bound,
             &content(),
         )))
@@ -2330,8 +2350,10 @@ mod tests {
             let path = dir.join(format!("data/{id}.json"));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let definition = serde_json::json!({
-                "chat": {"translation_key": key, "parameters": ["content", "target", "sender"]},
-                "narration": {"translation_key": "pack.narrate", "parameters": []}
+                "chat": {"translation_key": key, "parameters": ["content", "target", "sender"],
+                    "style": {"text": "PREFIX", "extra": ["suffix"], "color": "gold"}},
+                "narration": {"translation_key": "pack.narrate", "parameters": [],
+                    "style": {"text": "not spoken", "color": "#ffffff"}}
             });
             std::fs::write(path, definition.to_string()).unwrap();
         }
@@ -2365,6 +2387,11 @@ mod tests {
                 wire.get("chat").unwrap().get("translation_key"),
                 Some(&Tag::String(key.into()))
             );
+            for field in ["chat", "narration"] {
+                let style = wire.get(field).unwrap().get("style").unwrap();
+                assert!(style.get("text").is_none() && style.get("extra").is_none());
+                assert!(style.get("color").is_some());
+            }
             let bound = ChatTypeBound {
                 chat_type: ChatTypeHolder::Registry(sync.id("minecraft:chat_type", id).unwrap()),
                 name: Tag::String("Alice".into()),
@@ -2373,6 +2400,8 @@ mod tests {
             let line = sync.pack_chat(&bound, || "hi".into()).unwrap();
             let component = line.component_view();
             assert_eq!(component["translate"], key);
+            assert_eq!(component["color"], "gold");
+            assert!(component.get("text").is_none() && component.get("extra").is_none());
             assert_eq!(
                 component["with"],
                 serde_json::json!([{"text":"hi"}, {"text":"Red"}, {"text":"Alice"}])
@@ -2417,6 +2446,14 @@ mod tests {
                 "chat_type/test:no_narration".to_owned(),
                 vec![br#"{"chat":{"translation_key":"t","parameters":[]}}"#.to_vec()],
             ),
+            (
+                "chat_type/test:bad_color".to_owned(),
+                vec![br#"{"chat":{"translation_key":"t","parameters":[],"style":{"color":"not_a_color"}},"narration":{"translation_key":"n","parameters":[]}}"#.to_vec()],
+            ),
+            (
+                "chat_type/test:overflow".to_owned(),
+                vec![br##"{"chat":{"translation_key":"t","parameters":[]},"narration":{"translation_key":"n","parameters":[],"style":{"color":"#1000000"}}}"##.to_vec()],
+            ),
         ];
         let err = SyncData::load(
             root.path(),
@@ -2434,6 +2471,8 @@ mod tests {
             "banner_pattern test:no_key",
             "chat_type test:bad_parameter",
             "chat_type test:no_narration",
+            "chat_type test:bad_color: invalid chat style color",
+            "chat_type test:overflow: invalid narration style color",
         ] {
             assert!(
                 err.contains(expected),
@@ -2464,9 +2503,9 @@ mod tests {
                 r#"{"asset_id":"test:b","translation_key":""}"#,
             ),
         ] {
-            let value: Value = serde_json::from_str(body).unwrap();
+            let mut value: Value = serde_json::from_str(body).unwrap();
             assert!(
-                validate_pack_entry(dir, &value).is_ok(),
+                validate_pack_entry(dir, &mut value).is_ok(),
                 "{dir} should accept vanilla-valid {body}"
             );
         }
@@ -2497,9 +2536,9 @@ mod tests {
                 r#"{"sound_event":"test:horn","use_duration":1.0,"range":1.0,"description":{}}"#,
             ),
         ] {
-            let value: Value = serde_json::from_str(body).unwrap();
+            let mut value: Value = serde_json::from_str(body).unwrap();
             assert!(
-                validate_pack_entry(dir, &value).is_err(),
+                validate_pack_entry(dir, &mut value).is_err(),
                 "{dir} should refuse vanilla-invalid {body}"
             );
         }

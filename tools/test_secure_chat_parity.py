@@ -220,7 +220,8 @@ def install_chat_types(directory):
         path = pack / 'data' / namespace / 'chat_type' / f'{name}.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
-            'chat': {'translation_key': key, 'parameters': params, 'style': {'italic': True}},
+            'chat': {'translation_key': key, 'parameters': params,
+                     'style': {'italic': True, 'color': 'gold', 'text': 'ignored', 'extra': ['ignored']}},
             'narration': {'translation_key': 'chat.type.text.narrate', 'parameters': ['sender', 'content']}}))
 
 

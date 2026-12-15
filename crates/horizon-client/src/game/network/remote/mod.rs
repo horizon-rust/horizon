@@ -37,7 +37,7 @@ use horizon_client::{
     entities::{Experience, ExperienceOrb, ItemEntity},
     hud::HudBatch,
     items::ItemStack,
-    lan::data::{BIOME_REGISTRY, Decoration, chat_type_decorate, client_biomes},
+    lan::data::{BIOME_REGISTRY, client_biomes, decorate_chat_component},
     menu::Input,
     mobs::{Mob, MobType, Who},
     motion::{MotionWorld, PlayerMotion},
@@ -98,6 +98,31 @@ mod tables;
 pub(super) use super::villager_client::builtin_registries;
 
 mod chat_queue;
+
+/// `ChatType`'s two decorations: how a message shows in the chat, and what the narrator says of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Decoration {
+    Chat,
+    Narration,
+}
+
+/// `ChatTypeDecoration.decorate` of a chat type's `chat` or `narration`
+/// entry: its translation, with the sender, the target or the message as its
+/// parameters, in its style. A chat type the registry lacks decorates as
+/// `minecraft:chat` (`chat.type.text`, narrated `chat.type.text.narrate`).
+fn chat_type_decorate(
+    chat_type: Option<&Tag>,
+    decoration: Decoration,
+    bound: &play::ChatTypeBound,
+    content: &serde_json::Value,
+) -> serde_json::Value {
+    let (field, default_key) = match decoration {
+        Decoration::Chat => ("chat", "chat.type.text"),
+        Decoration::Narration => ("narration", "chat.type.text.narrate"),
+    };
+    let decoration = chat_type.and_then(|t| t.get(field));
+    decorate_chat_component(decoration, default_key, bound, content)
+}
 
 /// A text component the server sent, for the HUD.
 pub(super) fn remote_text(tag: &Tag) -> horizon_client::text::Text {

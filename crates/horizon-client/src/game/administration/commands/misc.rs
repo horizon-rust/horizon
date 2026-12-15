@@ -147,14 +147,10 @@ impl Game<'_> {
         }
         Ok(value)
     }
-    /// `TeamMsgCommand.register` and `TeamMsgCommand.sendMessage`: the sender
-    /// and every player on its team hear the same message with different bound types.
-    pub(in crate::game) fn cmd_teammsg(
-        &mut self,
-        ctx: &Context,
-        mut signed: Option<horizon_client::lan::hub::chat::ChatMessage>,
-    ) -> R<i32> {
-        use horizon_client::lan::data::component_nbt;
+    /// `/teammsg`: the sender and every player on its team hear the message.
+    pub(super) fn cmd_teammsg(&mut self, ctx: &Context) -> R<i32> {
+        // TeamMsgCommand.register: unlike a direct signed player command, the
+        // dispatcher can have an entity source from `execute as`, or none at all.
         let entity = match self.command_source {
             Some(s) => s.entity,
             None => Some(Target::Player),
@@ -162,6 +158,18 @@ impl Game<'_> {
         let Some(entity) = entity else {
             return Err(err("permissions.requires.entity", &[]));
         };
+        self.send_team_message(entity, ctx, None)
+    }
+
+    /// `TeamMsgCommand.sendMessage`: the sender and every player on its
+    /// team hear the same message with different bound types.
+    pub(in crate::game) fn send_team_message(
+        &mut self,
+        entity: Target,
+        ctx: &Context,
+        mut signed: Option<horizon_client::lan::hub::chat::ChatMessage>,
+    ) -> R<i32> {
+        use horizon_client::lan::data::component_nbt;
         let Some(holder) = self.holder_name(entity) else {
             return Err(err("permissions.requires.entity", &[]));
         };

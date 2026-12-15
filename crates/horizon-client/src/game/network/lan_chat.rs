@@ -2,7 +2,7 @@
 //! packets (ServerGamePacketListenerImpl.handleChatCommand and
 //! handleSignedChatCommand), and the message commands whose text they sign
 //! (SayCommand, EmoteCommands, MsgCommand, TeamMsgCommand), relayed by the hub as chat.
-use super::Game;
+use super::{Game, commands::Target};
 use horizon_client::{
     command::{Arg, ParseResults},
     lan::{
@@ -218,7 +218,7 @@ impl Game<'_> {
             return self
                 .as_guest(conn, |game| {
                     let level = std::mem::replace(&mut game.ui.registries.permission, permission);
-                    let result = game.cmd_teammsg(context, Some(message));
+                    let result = game.send_team_message(Target::Player, context, Some(message));
                     game.ui.registries.permission = level;
                     result.is_ok()
                 })
