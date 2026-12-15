@@ -3477,6 +3477,7 @@ impl Game<'_> {
                 }
                 events
             };
+            self.flush_dirty_node_sight();
             self.wake_woken_guests();
             let Some(host) = self.lan.take() else {
                 return;

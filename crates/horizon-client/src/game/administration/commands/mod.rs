@@ -4356,7 +4356,11 @@ impl Game<'_> {
         let players: Vec<(u128, String)> = if let Some(acting) = self.lan_acting {
             self.lan
                 .as_ref()
-                .map(|h| h.hub.visible_online_players(h.hub.guest(acting)))
+                .and_then(|h| {
+                    h.hub
+                        .guest(acting)
+                        .map(|viewer| h.hub.visible_online_players(Some(viewer)))
+                })
                 .unwrap_or_default()
         } else if let Some((remote_conn, permission)) = self
             .regions

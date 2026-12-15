@@ -1874,7 +1874,10 @@ impl Game<'_> {
             return false;
         };
         // Pull any cross-region node hide first so replacing it refreshes local sight too.
-        let had_node = host.hub.sync_shared_names() || host.hub.node_hidden.contains_key(&uuid);
+        let synced = host.hub.sync_shared_names();
+        let had_node = host.hub.take_node_sight_dirty()
+            | synced
+            | host.hub.node_hidden.contains_key(&uuid);
         // Every hub of the server takes it (with regions on, the other regions at their next tick).
         // A level replaces any hide by a permission node (`player_hide_node`).
         host.hub.set_hidden(uuid, level);

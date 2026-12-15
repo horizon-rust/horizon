@@ -76,7 +76,8 @@ fn hidden_advancement_broadcast_only_reaches_actor_and_seeing_viewers() {
     );
 
     // 2. Node-based hide (`player_hide_node` at Hub::NODE_HIDDEN): Alice and NodeViewer (granted) see it; Staff & normal do not.
-    hub.hidden.insert(2, Hub::NODE_HIDDEN);
+    let node = mod_api::PermissionNode::new("staff.see", mod_api::PermissionValueType::Boolean);
+    assert!(hub.set_node_hidden(2, Some(node)));
     hub.update_guest(4, |g| {
         let mut sees = FxHashSet::default();
         sees.insert(2);
@@ -102,7 +103,7 @@ fn hidden_advancement_broadcast_only_reaches_actor_and_seeing_viewers() {
     );
 
     // 3. Unhidden control: every placed guest receives it.
-    hub.hidden.remove(&2);
+    assert!(hub.set_node_hidden(2, None));
     drain(&[&normal_rx, &alice_rx, &staff_rx, &node_rx]);
     hub.system_message_about(2, msg, |_| true);
     assert!(received_system_chat(&alice_rx));
@@ -199,7 +200,8 @@ fn viewer_sees_guest_blocks_unseen_hidden_and_entity_hidden_targets() {
     assert!(hub.viewer_sees_guest(hub.guest(3).unwrap(), hub.guest(2).unwrap()));
 
     // Node-hidden: only granted NodeViewer sees Alice.
-    hub.hidden.insert(2, Hub::NODE_HIDDEN);
+    let node = mod_api::PermissionNode::new("staff.see", mod_api::PermissionValueType::Boolean);
+    assert!(hub.set_node_hidden(2, Some(node)));
     hub.update_guest(4, |g| {
         let mut sees = FxHashSet::default();
         sees.insert(2);
@@ -210,7 +212,7 @@ fn viewer_sees_guest_blocks_unseen_hidden_and_entity_hidden_targets() {
     assert!(hub.viewer_sees_guest(hub.guest(4).unwrap(), hub.guest(2).unwrap()));
 
     // Per-viewer entity hiding (`entity_set_visible_to(false)`) also blocks sight.
-    hub.hidden.remove(&2);
+    assert!(hub.set_node_hidden(2, None));
     assert_eq!(hub.set_entity_hidden_from(1, 2, true), Some(true));
     assert!(!hub.viewer_sees_guest(hub.guest(1).unwrap(), hub.guest(2).unwrap()));
     assert!(hub.viewer_sees_guest(hub.guest(3).unwrap(), hub.guest(2).unwrap()));
@@ -377,4 +379,121 @@ fn list_reply_for_includes_far_region_players_and_filters_hidden_for_viewers() {
     // Vanished Staff in Region C still sees themselves and every other region's players (4).
     let staff_reply = hub_c.list_reply_for(hub_c.guest(12), false);
     assert_eq!(list_count(&staff_reply), 4);
+}
+
+#[test]
+fn tick_level_sync_closes_stale_node_sight_and_marks_node_sight_dirty() {
+    let (mut hub_b, _dummy_rx) = hub_with_a_guest();
+    let _ = hub_b.guests.remove(0);
+    let _staff_rx = add_named_guest(&mut hub_b, 2, "Staff", 3);
+    hub_b.publish_guest(&hub_b.guests[0]);
+
+    let mut hub_a = hub_b.region_shell();
+    let viewer_rx = add_named_guest(&mut hub_a, 3, "NodeViewer", 0);
+    hub_a.publish_guest(&hub_a.guests[0]);
+
+    let node = mod_api::PermissionNode::new("staff.see", mod_api::PermissionValueType::Boolean);
+    assert!(hub_a.set_node_hidden(2, Some(node.clone())));
+    hub_a.update_guest(3, |g| {
+        let mut sees = FxHashSet::default();
+        sees.insert(2);
+        g.tracker.set_sees_hidden(sees);
+    });
+    let _ = hub_a.take_node_sight_dirty();
+    assert!(hub_a.sees_from(hub_a.guest(3).unwrap(), 2));
+    assert!(!hub_a.node_sight_dirty());
+
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    let border = crate::worldborder::WorldBorder::default();
+    let mut next_entity = 100;
+    let mut ctx = TickCtx {
+        sea_level: 63,
+        world: &mut world,
+        entities: &[],
+        next_entity: &mut next_entity,
+        spawn: [0.5, 64.0, 0.5],
+        spawn_angle: [0.0; 2],
+        spawn_dimension: "minecraft:overworld",
+        difficulty: 2,
+        difficulty_locked: false,
+        clock_rate: 1.0,
+        tick_rate: 20.0,
+        tick_frozen: false,
+        tick_steps: Default::default(),
+        collision: None,
+        border: &border,
+        streaming: None,
+    };
+
+    // Direction 1: Hub B replaces the node hide with a plain level hide (level 3).
+    // Run only Hub A's tick sync (no `refresh_node_sight`), leaving stale `sees_hidden(2)`.
+    hub_b.set_hidden(2, Some(3));
+    drain(&[&viewer_rx]);
+    let _ = hub_a.tick_level(&mut ctx);
+
+    assert!(
+        !hub_a.sees_from(hub_a.guest(3).unwrap(), 2),
+        "stale tracker.sees_hidden must not bypass a plain level hide before refresh_node_sight"
+    );
+    assert!(
+        hub_a.guest(3).unwrap().tab_hidden.contains(&2),
+        "tick_level's sync_hidden must hide the level-hidden player from the stale node viewer"
+    );
+    assert!(
+        sent(&viewer_rx)
+            .iter()
+            .any(|p| matches!(p, C::PlayerInfoRemove(r) if r.uuids == vec![2])),
+        "tick_level must emit PlayerInfoRemove when node hide becomes plain level hide"
+    );
+    assert!(
+        hub_a.node_sight_dirty(),
+        "tick_level must retain the node_sight_dirty signal when a node hide is replaced"
+    );
+    assert!(hub_a.take_node_sight_dirty());
+    assert!(!hub_a.node_sight_dirty());
+
+    // Direction 2: Hub B sets a node hide -> Hub A's tick sync marks node_sight_dirty.
+    hub_a.update_guest(3, |g| {
+        g.tracker.set_sees_hidden(FxHashSet::default());
+    });
+    assert!(hub_b.set_node_hidden(2, Some(node)));
+    let _ = hub_a.tick_level(&mut ctx);
+
+    assert!(hub_a.node_hidden.contains_key(&2));
+    assert!(
+        hub_a.node_sight_dirty(),
+        "tick_level must set node_sight_dirty when another hub sets a node hide"
+    );
+    assert!(hub_a.take_node_sight_dirty());
+    assert!(!hub_a.node_sight_dirty());
+}
+
+#[test]
+fn clear_node_hidden_clears_newly_synced_shared_hides_without_leaking() {
+    let (mut hub_a, _dummy_rx) = hub_with_a_guest();
+    let mut hub_b = hub_a.region_shell();
+    let node = mod_api::PermissionNode::new("staff.see", mod_api::PermissionValueType::Boolean);
+
+    assert!(hub_a.set_node_hidden(10, Some(node.clone())));
+    assert!(hub_b.set_node_hidden(20, Some(node)));
+    hub_b.set_hidden(30, Some(3));
+
+    // Hub A clears all node hides without having synced Hub B's node hide for 20 yet.
+    hub_a.clear_node_hidden();
+
+    assert!(hub_a.node_hidden.is_empty());
+    assert!(
+        !hub_a.hidden.contains_key(&10) && !hub_a.hidden.contains_key(&20),
+        "both local and newly synced shared node hides must be cleared from hidden"
+    );
+    assert_eq!(
+        hub_a.hidden.get(&30),
+        Some(&3),
+        "plain level hides must remain intact"
+    );
+
+    assert!(hub_b.sync_shared_names());
+    assert!(hub_b.node_hidden.is_empty());
+    assert!(!hub_b.hidden.contains_key(&10) && !hub_b.hidden.contains_key(&20));
+    assert_eq!(hub_b.hidden.get(&30), Some(&3));
 }

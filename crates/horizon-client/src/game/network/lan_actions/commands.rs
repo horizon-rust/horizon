@@ -86,9 +86,10 @@ impl Game<'_> {
                 );
                 return;
             }
-            let content = host
-                .hub
-                .list_reply_for(host.hub.guest(conn), words.len() == 2);
+            let Some(viewer) = host.hub.guest(conn) else {
+                return;
+            };
+            let content = host.hub.list_reply_for(Some(viewer), words.len() == 2);
             host.hub.send_to(
                 conn,
                 &C::SystemChat(play::SystemChat {

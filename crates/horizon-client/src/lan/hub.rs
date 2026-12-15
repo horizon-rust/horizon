@@ -575,6 +575,9 @@ pub struct Hub {
     /// taken in (`sync_shared_names`).
     hub_number: u64,
     names_seen: u64,
+    /// Whether `sync_shared_names` pulled a `node_hidden` change whose local viewer `sees_hidden`
+    /// sets still need `Game::refresh_node_sight`.
+    node_sight_dirty: bool,
     /// Chat lines said by players of this hub that players away in resident regions have to be sent too: the
     /// server's thread carries them there ([`RegionChat`]). Only filled while regions are resident.
     pub region_chat_out: Vec<chat::RegionChat>,
@@ -1286,6 +1289,7 @@ impl Hub {
             region_shell: false,
             hub_number,
             names_seen: 0,
+            node_sight_dirty: false,
             region_chat_out: Vec::new(),
             replay: Vec::new(),
             entities: Default::default(),
@@ -2209,7 +2213,9 @@ impl Hub {
     /// viewers the game found it grants (`Tracker::sees_hidden`).
     pub fn sees_from(&self, viewer: &Guest, uuid: u128) -> bool {
         self.sees(viewer.permission, uuid)
-            || (viewer.tracker.sees_hidden(uuid) && !self.is_refreshing(uuid))
+            || (self.node_hidden.contains_key(&uuid)
+                && viewer.tracker.sees_hidden(uuid)
+                && !self.is_refreshing(uuid))
     }
 
     /// Whether `viewer` can see `target` as a live entity (neither hidden by vanish level/node
@@ -2643,6 +2649,7 @@ impl Hub {
             self.guests[i].sender.send(newcomer);
         } else {
             let level = self.hidden.get(&uuid).copied();
+            let node_hidden = self.node_hidden.contains_key(&uuid);
             if level.is_none() {
                 self.send_to_roster_others(&newcomer);
             }
@@ -2652,7 +2659,9 @@ impl Hub {
             // adds a player only with its list entry).
             self.guests.update_all(|g| {
                 if (g.placed || g.held) && g.participates_online() {
-                    if level.is_some_and(|l| g.permission < l && !g.tracker.sees_hidden(uuid)) {
+                    if level.is_some_and(|l| {
+                        g.permission < l && !(node_hidden && g.tracker.sees_hidden(uuid))
+                    }) {
                         g.tab_hidden.insert(uuid);
                     } else {
                         g.sender.send(newcomer.clone());
@@ -2805,9 +2814,12 @@ impl Hub {
         })
         .encode();
         let level = self.hidden.get(&uuid).copied();
+        let node_hidden = self.node_hidden.contains_key(&uuid);
         self.guests.update_all(|g| {
             if g.participates_online() && (g.placed || g.held) {
-                if level.is_some_and(|l| g.permission < l && !g.tracker.sees_hidden(uuid)) {
+                if level.is_some_and(|l| {
+                    g.permission < l && !(node_hidden && g.tracker.sees_hidden(uuid))
+                }) {
                     g.tab_hidden.insert(uuid);
                 } else {
                     g.sender.send(newcomer.clone());
@@ -3742,7 +3754,7 @@ impl Hub {
             }
         }
         crate::spans::time("lan_containers", || self.sync_containers(ctx.world));
-        let _ = self.sync_shared_names();
+        self.node_sight_dirty |= self.sync_shared_names();
         self.sync_hidden();
         crate::spans::time("lan_track_entities", || self.track_entities(ctx));
         crate::spans::time("lan_player_state", || {
@@ -7057,12 +7069,16 @@ impl Hub {
             }
             None => {
                 // Pull any node hide another hub set earlier in this tick before checking.
-                let _ = self.sync_shared_names();
+                self.node_sight_dirty |= self.sync_shared_names();
                 // Only a node hide is cleared: a level a mod set with `player_hide` is its own.
                 if self.node_hidden.remove(&uuid).is_some() {
-                    self.hidden.remove(&uuid);
+                    if self.hidden.get(&uuid) == Some(&Self::NODE_HIDDEN) {
+                        self.hidden.remove(&uuid);
+                    }
                     self.lan.shared.change_names(self.hub_number, uuid, |n| {
-                        if n.node_hidden.remove(&uuid).is_some() {
+                        if n.node_hidden.remove(&uuid).is_some()
+                            && n.hidden.get(&uuid) == Some(&Self::NODE_HIDDEN)
+                        {
                             n.hidden.remove(&uuid);
                         }
                     });
@@ -7074,13 +7090,37 @@ impl Hub {
         }
     }
 
+    /// Whether a shared `node_hidden` change was synced since the last
+    /// [`Self::take_node_sight_dirty`].
+    pub fn node_sight_dirty(&self) -> bool {
+        self.node_sight_dirty
+    }
+
+    /// Returns and clears whether a shared `node_hidden` change requires refreshing local viewers'
+    /// `sees_hidden` sets (`Game::refresh_node_sight`).
+    pub fn take_node_sight_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.node_sight_dirty, false)
+    }
+
     /// Clears every node hide kept on this hub (when the server closes its permission service).
     pub fn clear_node_hidden(&mut self) {
+        self.node_sight_dirty |= self.sync_shared_names();
         let uuids: Vec<u128> = self.node_hidden.keys().copied().collect();
         for uuid in uuids {
-            self.set_node_hidden(uuid, None);
+            if self.node_hidden.remove(&uuid).is_some() {
+                self.node_sight_dirty = true;
+                if self.hidden.get(&uuid) == Some(&Self::NODE_HIDDEN) {
+                    self.hidden.remove(&uuid);
+                }
+                self.lan.shared.change_names(self.hub_number, uuid, |n| {
+                    if n.node_hidden.remove(&uuid).is_some()
+                        && n.hidden.get(&uuid) == Some(&Self::NODE_HIDDEN)
+                    {
+                        n.hidden.remove(&uuid);
+                    }
+                });
+            }
         }
-        self.node_hidden.clear();
     }
 
     /// Takes in the nicknames, Tab list names, hides and node hides another hub of the server set
@@ -7170,6 +7210,9 @@ impl Hub {
             if shown && let Some(name) = self.online_name(uuid) {
                 self.send_display_name(uuid, &name);
             }
+        }
+        if node_hidden_changed {
+            self.node_sight_dirty = true;
         }
         node_hidden_changed
     }
