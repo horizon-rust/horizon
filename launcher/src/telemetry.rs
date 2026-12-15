@@ -763,10 +763,14 @@ fn scrub_json(value: &mut serde_json::Value, scrubber: &Scrubber) {
 /// oversized or malformed files this path is handed (a report that passes validation is at
 /// most the kind's 128 KiB).
 pub fn benchmark_report(path: &Path) -> Result<Item, String> {
+    benchmark_report_with(path, &scrubber())
+}
+
+fn benchmark_report_with(path: &Path, scrubber: &Scrubber) -> Result<Item, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut report: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(file))
         .map_err(|e| format!("{}: not a JSON report ({e})", path.display()))?;
-    scrub_json(&mut report, &scrubber());
+    scrub_json(&mut report, scrubber);
     let item = Item::new(
         Source::Launcher,
         backend::VERSION,
@@ -1051,7 +1055,7 @@ mod tests {
             r#"{"note":"at /home/someuser999/save, mail ana.b@example.org from 192.168.1.20:25565 uuid 069a79f4-44e9-4726-a5be-fca90e38aaf5","seed":"12345","nested":{"k":[1,"vulkan"]},"/home/someuser999":1}"#,
         )
         .unwrap();
-        let item = benchmark_report(&path).unwrap();
+        let item = benchmark_report_with(&path, &Scrubber::bare()).unwrap();
         let Payload::Benchmark(report) = item.payload else {
             panic!("a benchmark item");
         };
@@ -1065,11 +1069,11 @@ mod tests {
             })
         );
         std::fs::write(&path, "[1, 2]").unwrap();
-        assert!(benchmark_report(&path)
+        assert!(benchmark_report_with(&path, &Scrubber::bare())
             .unwrap_err()
             .contains("a benchmark report is a JSON object"));
         std::fs::write(&path, "not json").unwrap();
-        assert!(benchmark_report(&path)
+        assert!(benchmark_report_with(&path, &Scrubber::bare())
             .unwrap_err()
             .contains("not a JSON report"));
         std::fs::remove_dir_all(&dir).unwrap();
