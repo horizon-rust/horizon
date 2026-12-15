@@ -1172,13 +1172,13 @@ fn main() -> horizon_client::Result<()> {
             std::process::exit(1);
         }
     }
-    if let Some(want) = expected_creation {
-        if want != create_sum {
-            eprintln!(
-                "spawning_bench: creation checksum mismatch: expected {want:016x}, got {create_sum:016x}"
-            );
-            std::process::exit(1);
-        }
+    if let Some(want) = expected_creation
+        && want != create_sum
+    {
+        eprintln!(
+            "spawning_bench: creation checksum mismatch: expected {want:016x}, got {create_sum:016x}"
+        );
+        std::process::exit(1);
     }
 
     let f64_ = |v: u128| v as f64;
