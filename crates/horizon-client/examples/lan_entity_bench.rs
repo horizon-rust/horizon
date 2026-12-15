@@ -20,7 +20,8 @@
 //! rotation, head and velocity changes), `metadata`, `attributes`,
 //! `equipment`, and `mixed` (all of them in one tick). `--small` is the
 //! fixed reduced workload for a profiler such as callgrind: 128 entities,
-//! one repeat, four measured ticks per phase.
+//! one repeat, four measured ticks per non-pairing phase (pairing keeps its
+//! eight one-tick scenes per repeat).
 
 extern crate horizon_client_lib as horizon_client;
 
@@ -133,46 +134,56 @@ impl Phase {
     }
 }
 
-/// Registry ids for the fixture kinds, the `kind` closure's answers.
+/// Registry ids for the fixture kinds, the `kind` closure's answers: the
+/// pinned 26.3 ids where `pinned_ids::entity_type` defines one, so the
+/// AddEntity kind field measures the bytes a real client is sent. That
+/// module holds only the types the protocol adapter needs (123 of them);
+/// the remaining fixture kinds — the fireball-ordnance, display and item
+/// kinds whose encode paths this bench exists to cover — have no pinned
+/// constant, and production resolves them from the `SyncData` entity-type
+/// registry, which needs prepared resources this resource-free bench does
+/// not load. Those keep distinct synthetic ids above the pinned range.
 fn kind_id(kind: &str) -> i32 {
+    use horizon_protocol::adapter::pinned_ids::entity_type as pinned;
     match kind {
-        "minecraft:zombie" => 1,
-        "minecraft:skeleton" => 2,
-        "minecraft:creeper" => 3,
-        "minecraft:spider" => 4,
-        "minecraft:pig" => 5,
-        "minecraft:cow" => 6,
-        "minecraft:sheep" => 7,
-        "minecraft:villager" => 8,
-        "minecraft:witch" => 9,
-        "minecraft:pillager" => 10,
-        "minecraft:arrow" => 11,
-        "minecraft:spectral_arrow" => 12,
-        "minecraft:trident" => 13,
-        "minecraft:snowball" => 14,
-        "minecraft:experience_bottle" => 15,
-        "minecraft:egg" => 16,
-        "minecraft:fireball" => 17,
-        "minecraft:small_fireball" => 18,
-        "minecraft:wind_charge" => 19,
-        "minecraft:breeze_wind_charge" => 20,
-        "minecraft:dragon_fireball" => 21,
-        "minecraft:wither_skull" => 22,
-        "minecraft:player" => 23,
-        "minecraft:mannequin" => 24,
-        "minecraft:tnt" => 25,
-        "minecraft:falling_block" => 26,
-        "minecraft:minecart" => 27,
-        "minecraft:oak_boat" => 28,
-        "minecraft:text_display" => 29,
-        "minecraft:item_display" => 30,
-        "minecraft:block_display" => 31,
-        "minecraft:armor_stand" => 32,
-        "minecraft:item_frame" => 33,
-        "minecraft:painting" => 34,
-        "minecraft:end_crystal" => 35,
-        "minecraft:area_effect_cloud" => 36,
-        "minecraft:item" => 37,
+        "minecraft:zombie" => pinned::ZOMBIE,
+        "minecraft:skeleton" => pinned::SKELETON,
+        "minecraft:creeper" => pinned::CREEPER,
+        "minecraft:spider" => pinned::SPIDER,
+        "minecraft:pig" => pinned::PIG,
+        "minecraft:cow" => pinned::COW,
+        "minecraft:sheep" => pinned::SHEEP,
+        "minecraft:villager" => pinned::VILLAGER,
+        "minecraft:witch" => pinned::WITCH,
+        "minecraft:pillager" => pinned::PILLAGER,
+        "minecraft:arrow" => pinned::ARROW,
+        "minecraft:spectral_arrow" => pinned::SPECTRAL_ARROW,
+        "minecraft:trident" => pinned::TRIDENT,
+        "minecraft:player" => pinned::PLAYER,
+        "minecraft:mannequin" => pinned::MANNEQUIN,
+        "minecraft:falling_block" => pinned::FALLING_BLOCK,
+        "minecraft:minecart" => pinned::MINECART,
+        "minecraft:oak_boat" => pinned::OAK_BOAT,
+        "minecraft:armor_stand" => pinned::ARMOR_STAND,
+        "minecraft:item_frame" => pinned::ITEM_FRAME,
+        "minecraft:painting" => pinned::PAINTING,
+        "minecraft:area_effect_cloud" => pinned::AREA_EFFECT_CLOUD,
+        // No pinned constant: synthetic ids (see above).
+        "minecraft:snowball" => 1000,
+        "minecraft:experience_bottle" => 1001,
+        "minecraft:egg" => 1002,
+        "minecraft:fireball" => 1003,
+        "minecraft:small_fireball" => 1004,
+        "minecraft:wind_charge" => 1005,
+        "minecraft:breeze_wind_charge" => 1006,
+        "minecraft:dragon_fireball" => 1007,
+        "minecraft:wither_skull" => 1008,
+        "minecraft:tnt" => 1009,
+        "minecraft:text_display" => 1010,
+        "minecraft:item_display" => 1011,
+        "minecraft:block_display" => 1012,
+        "minecraft:end_crystal" => 1013,
+        "minecraft:item" => 1014,
         other => {
             // Unreached for the fixture kinds; a stable bucket for any other.
             let mut h = 0i32;
@@ -723,7 +734,8 @@ fn mutate_metadata(scene: &mut Scene, s: u64) {
 }
 
 fn mutate_particle(p: &mut Particle, s: u64) {
-    p.id = ((p.id as u64 + 1) % 40) as i32;
+    // The id stays fixed: each particle type's payload shape is the one its
+    // id declares on the wire, so only the payload values change per tick.
     if let Some(data) = &mut p.data {
         match data {
             ParticleData::ColorScale(c, f) => {
@@ -885,9 +897,11 @@ fn stats(samples: &[f64]) -> Json {
 }
 
 const USAGE: &str = "usage: lan_entity_bench [--json] [--repeats N] [--ticks N] \
-                     [--entities N[,N...]]... [--small[=SECONDS]]\n\
-                     defaults: entities 128,2048; repeats 7; ticks 64 (pairing 1)\n\
-                     --small: entities 128, repeats 1, ticks 4 (pairing 1), for callgrind";
+                     [--entities N[,N...]]... [--small]\n\
+                     defaults: entities 128,2048; repeats 7; ticks 64 \
+                     (pairing 8 ticks/repeat, one per fresh scene)\n\
+                     --small: entities 128, repeats 1, ticks 4 \
+                     (pairing 8 ticks/repeat, one per fresh scene), for callgrind";
 
 fn parse_entities(text: &str) -> Result<Vec<usize>, Box<dyn Error>> {
     let mut out = Vec::new();
@@ -907,6 +921,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut repeats = 7usize;
     let mut repeats_explicit = false;
     let mut measured_ticks = 64usize;
+    let mut ticks_explicit = false;
     let mut entities: Option<Vec<usize>> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -931,22 +946,13 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .and_then(|a| a.parse().ok())
                     .filter(|&n| n > 0)
                     .ok_or("--ticks requires a positive integer")?;
+                ticks_explicit = true;
             }
             "--entities" => {
                 let text = args.next().ok_or("--entities requires a count")?;
                 entities
                     .get_or_insert_with(Vec::new)
                     .extend(parse_entities(&text)?);
-            }
-            _ if let Some(v) = arg.strip_prefix("--small=") => {
-                let secs: f64 = v.parse()?;
-                if !secs.is_finite() || secs < 0.0 {
-                    return Err(format!(
-                        "--small requires a finite, non-negative duration, got {v}"
-                    )
-                    .into());
-                }
-                small = true;
             }
             _ if let Some(v) = arg.strip_prefix("--repeats=") => {
                 repeats = v
@@ -962,6 +968,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .ok()
                     .filter(|&n| n > 0)
                     .ok_or("--ticks requires a positive integer")?;
+                ticks_explicit = true;
             }
             _ if let Some(v) = arg.strip_prefix("--entities=") => {
                 entities
@@ -978,7 +985,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         if entities.is_none() {
             entities = Some(vec![128]);
         }
-        if measured_ticks == 64 {
+        if !ticks_explicit {
             measured_ticks = 4;
         }
     }
@@ -1034,17 +1041,24 @@ fn main() -> Result<(), Box<dyn Error>> {
                 packet_samples.push(r.packets_per_tick);
                 byte_samples.push(r.bytes_per_tick);
             }
-            baselines.push(json!({
+            // Pairing's sample is `scenes_or_ticks` single pairing ticks,
+            // one per fresh scene; report that count, labelled as such.
+            let mut row = json!({
                 "entities": tracked,
                 "viewers": 1,
                 "phase": phase.name(),
-                "ticks_per_repeat": ticks,
+                "ticks_per_repeat": scenes_or_ticks,
                 "warmup_ticks": warmup + if phase == Phase::Pairing { 0 } else { 2 },
                 "ns_per_tick": stats(&samples),
                 "packets_per_tick": stats(&packet_samples),
                 "wire_bytes_per_tick": stats(&byte_samples),
                 "sha256": hash.expect("at least one repeat"),
-            }));
+            });
+            if phase == Phase::Pairing {
+                row["ticks_per_scene"] = json!(1);
+                row["scenes_per_repeat"] = json!(scenes_or_ticks);
+            }
+            baselines.push(row);
         }
     }
 
@@ -1062,7 +1076,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     } else {
         println!(
-            "LAN tracked-entity encode (ns/tick; {repeats} repeats, {} measured ticks/repeat, pairing 1)",
+            "LAN tracked-entity encode (ns/tick; {repeats} repeats, {} measured ticks/repeat, pairing 8 ticks/repeat at 1 tick per scene)",
             measured_ticks
         );
         for row in &baselines {
