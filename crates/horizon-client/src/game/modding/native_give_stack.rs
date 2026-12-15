@@ -1,5 +1,6 @@
 //! Whole stacks for server mods: one given to a player as `/give` gives it
-//! (`player_give_stack`), and one read from SNBT as a saved item is (`item_from_snbt`).
+//! (`player_give_stack`), and one read from SNBT as a saved item is (`item_from_snbt`) or
+//! written back to it (`item_to_snbt`).
 use super::Game;
 use horizon_client::{items::ItemStack, lan::playerdata};
 use mod_api::{PlayerDataRefusal, PlayerRef};
@@ -65,6 +66,21 @@ impl Game<'_> {
         }
         let stack = horizon_items::item_nbt::item_from_nbt(&tag)?;
         self.items().get(&stack.item).is_some().then_some(stack)
+    }
+
+    /// `ItemStack.CODEC` writing `stack` as a saved item, as SNBT (`Tag.toString`): the
+    /// compound `item_from_snbt` reads back to the same stack. None for what the codec does
+    /// not write or this world cannot read back: air, an item this world does not have, and a
+    /// count outside 1 to 99.
+    pub(super) fn item_to_snbt(&self, stack: &ItemStack) -> Option<String> {
+        if &*stack.item == "minecraft:air"
+            || !(1..=99).contains(&stack.count)
+            || self.items().get(&stack.item).is_none()
+        {
+            return None;
+        }
+        let tag = horizon_items::item_nbt::item_to_nbt_with_items(stack, self.items());
+        Some(horizon_client::snbt::to_snbt(&tag))
     }
 
     /// Encode an optional stack as vanilla `ItemStack.OPTIONAL_CODEC` JSON over `JsonOps`.

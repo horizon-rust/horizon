@@ -87,6 +87,15 @@ pub trait ItemsHost {
     #[access(WorldOnly)]
     fn item_from_snbt(&self, snbt: &str) -> Option<ItemStack>;
     /// Side: both.
+    /// `stack` written as an SNBT item compound (`id`, `count` and, when it has any,
+    /// `components`), as `ItemStack.CODEC` saves an item and `Tag.toString` prints it.
+    /// [`item_from_snbt`](Self::item_from_snbt) reads it back to the same stack. Components
+    /// the item has by default are left out, as a saved item leaves them out. Returns None for
+    /// what the codec does not write or this world cannot read back: air, an item this world
+    /// does not have, and a count outside 1 to 99.
+    #[access(WorldOnly)]
+    fn item_to_snbt(&self, stack: &ItemStack) -> Option<String>;
+    /// Side: both.
     /// The jukebox song facts (`JukeboxSong`) resolved from `stack`'s effective
     /// `minecraft:jukebox_playable` component (per-stack override, else item default),
     /// looked up in the loaded `minecraft:jukebox_song` registry (vanilla, data packs,
