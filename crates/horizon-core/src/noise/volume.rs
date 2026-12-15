@@ -106,7 +106,7 @@ impl DensityVolume {
                 return None;
             }
             let quotient = value / step;
-            (quotient.wrapping_mul(step) == value).then(|| quotient as usize)
+            (quotient.wrapping_mul(step) == value).then_some(quotient as usize)
         }
         let x = quotient(self.minimum[0], self.steps[0], self.sizes[0], position[0])?;
         let y = quotient(self.minimum[1], self.steps[1], self.sizes[1], position[1])?;
