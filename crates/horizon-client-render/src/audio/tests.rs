@@ -702,6 +702,28 @@ fn directional_audio_a_turn_crossfades_without_losing_the_delayed_ear() {
 }
 
 #[test]
+fn directional_audio_new_voice_burst_starts_at_zero_while_the_old_one_rings() {
+    let mut m = Mixer::default();
+    m.hrtf.enabled = true;
+    m.prepare_hrtf(2, 48_000);
+    let at = Some([-24., 0., 0.]);
+    // At 2:1, the first chunk overshoots by one input sample. Skip that
+    // sample in the next queued chunk, but not after the queue runs dry.
+    assert!(m.push_mod_audio("voice", 1, &[1.], 96_000, at));
+    assert!(m.push_mod_audio("voice", 1, &[1., 0.], 96_000, at));
+    let mut out = [0.; 256];
+    mix(&mut m, &mut out[..8], 2, 48_000);
+    assert!(m.push_mod_audio("voice", 1, &[0.5], 96_000, at));
+    mix(&mut m, &mut out[8..], 2, 48_000);
+
+    // KEMAR at +90°, half distance gain. The near ear hears tap 1 of
+    // the new burst over tap 5 of the old one; the old far ear peaks later.
+    assert!((out[3] - 0.5347016 * 0.5).abs() < 1e-5);
+    assert!((out[11] - (0.0472661 * 0.5 + 0.5347016 * 0.25)).abs() < 1e-5);
+    assert!((out[82] - 0.0897553 * 0.5).abs() < 1e-5);
+}
+
+#[test]
 fn directional_audio_drains_positioned_voice_after_its_chunk_finishes() {
     let mut m = Mixer::default();
     m.hrtf.enabled = true;

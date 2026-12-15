@@ -462,6 +462,11 @@ impl Mixer {
                 if waiting + added > MOD_AUDIO_SECONDS {
                     return false;
                 }
+                if s.chunks.is_empty() {
+                    // Only the previous burst's delayed samples are still playing.
+                    // A resampling overshoot belongs to an already queued chunk.
+                    s.played = 0.0;
+                }
                 if at.is_some() && self.hrtf.current().is_some() {
                     s.binaural.get_or_insert_with(hrtf::Voice::new);
                 }

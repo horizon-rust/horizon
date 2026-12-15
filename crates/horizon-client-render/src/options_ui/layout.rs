@@ -662,12 +662,9 @@ impl OptionsUi {
                             if let Some(b) = b {
                                 let at = (cx + 5.0, y + 2.0);
                                 out.push(if self.split_guest && b == Opt::DirectionalAudio {
-                                    let mut shown = s.clone();
-                                    shown.file.set(
-                                        "directionalAudio",
-                                        crate::options_file::V::Bool(self.split_directional),
-                                    );
-                                    inactive(option_widget(&shown, b, at.0, at.1, 150.0))
+                                    let label =
+                                        generic(b.caption(), on_off(self.split_directional));
+                                    inactive(button(at.0, at.1, 150.0, label, Act::Cycle(b)))
                                 } else {
                                     option_widget(s, b, at.0, at.1, 150.0)
                                 });
