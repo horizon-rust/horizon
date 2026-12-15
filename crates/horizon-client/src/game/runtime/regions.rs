@@ -1351,8 +1351,9 @@ impl Game<'_> {
             .absorb(&mut w.regions.saves, self.regions.worker);
         if !self.regions.worker {
             // Landing back onto the server game: its chunks are home and entity files are
-            // per-chunk, so force-adopt held/waiting parcels before any subsequent save.
-            self.adopt_parcels_for_terminal_write();
+            // per-chunk, so adopt held/waiting parcels and preserve `resave` for any parcel
+            // written in an earlier round than the server's last completed round.
+            self.adopt_parcels_for_landing();
         }
         // What the region's tick left for the server's game, after the server's own.
         self.level_events.append(&mut w.level_events);
@@ -2041,7 +2042,7 @@ impl Game<'_> {
             // Defence in depth: absorb any remaining crossing/save state before recycling the game.
             self.regions.crossing.absorb(&mut w.regions.crossing);
             self.regions.saves.absorb(&mut w.regions.saves, false);
-            self.adopt_parcels_for_terminal_write();
+            self.adopt_parcels_for_landing();
             self.regions.spares.give(w);
         }
         self.regions.prof.ended_empty();
@@ -2113,7 +2114,7 @@ impl Game<'_> {
             host.hub.release_away_conns(&conns);
             host.hub.restore_guest_order();
         }
-        self.adopt_parcels_for_terminal_write();
+        self.adopt_parcels_for_landing();
         self.bind_lan_residents();
         for w in back {
             self.regions.spares.give(w);
@@ -2240,6 +2241,41 @@ impl Game<'_> {
             }
             false
         });
+    }
+
+    /// How many entities the level in place holds now, with those lent to its resident regions (as a region holds
+    /// them when the server's thread holds its game, as it last reported them otherwise). Only this level's:
+    /// another level's regions hold entities this level's save never writes. `None` while none of its regions is
+    /// out.
+    #[allow(dead_code)]
+    pub(super) fn entities_with_residents(&self) -> Option<usize> {
+        let set = self
+            .regions
+            .resident
+            .get(&self.dim)
+            .filter(|set| !set.games.is_empty())?;
+        let lent: usize = set
+            .games
+            .iter()
+            .map(|s| {
+                s.game
+                    .as_ref()
+                    .map_or(s.entities, |w| w.live_entity_ids().len())
+            })
+            .sum();
+        Some(self.live_entity_ids().len() + lent)
+    }
+
+    /// Whether region multithreading or region state is active for this game.
+    /// When false (single-threaded mode with `[regions]` off), saves skip region entity
+    /// reconciliation and inventory scans completely for zero overhead.
+    pub(super) fn regions_active(&self) -> bool {
+        self.regions.worker
+            || self.regions_hold_levels()
+            || self.streaming.lent.is_some()
+            || self.regions.crossing.has_parcels()
+            || self.regions.crossing.adopted.load(Ordering::Relaxed) > 0
+            || region_threads_on()
     }
 
     /// Whether any non-stopped resident region currently holds part of a level.

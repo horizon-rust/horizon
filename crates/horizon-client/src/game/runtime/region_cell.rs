@@ -95,6 +95,8 @@ pub(super) struct CellState {
     thread: bool,
     /// Why its last tick failed: it ticks no more.
     failed: Option<String>,
+    /// The latest save round that failed to save (cleared when a save succeeds).
+    save_failed: Option<(u64, String)>,
     /// What its ticks found since the server's thread last read it.
     pub(super) report: Report,
     /// Work the server's thread left for its next tick, oldest first.
@@ -127,6 +129,9 @@ pub(super) enum SaveWait {
     Done(u64),
     /// Failed, retired, abandoned, or has no running thread: will not save further.
     Gone,
+    /// Save attempt for at least the requested round returned an error (will not be retried in a
+    /// tight wait loop).
+    Failed(String),
     /// Still active and has not yet finished the requested round (reports last completed round).
     Pending(u64),
 }
@@ -216,6 +221,7 @@ impl RegionCell {
         let start = {
             let mut st = self.lock();
             self.saved.store(game.regions.saves.saved, Ordering::Release);
+            st.save_failed = game.regions.saves.last_save_error.clone();
             st.game = Some(game);
             st.wanted = false;
             !std::mem::replace(&mut st.thread, true)
@@ -234,7 +240,8 @@ impl RegionCell {
 
     /// Checks a region cell's progress towards `target_round` during a durable `save-all flush`.
     /// If the region is parked waiting for the server thread (`wanted == true`), runs its inbox
-    /// and due save directly so `save-all flush` never stalls on a parked region.
+    /// and due save directly (guarded by `catch_unwind` so a panicking region task cannot crash
+    /// the server thread) so `save-all flush` never stalls on a parked region.
     pub(super) fn try_parked_save(&self, save: (u64, u64), target_round: u64) -> SaveWait {
         let mut st = self.lock();
         let saved = self.saved.load(Ordering::Acquire);
@@ -245,29 +252,56 @@ impl RegionCell {
         {
             return SaveWait::Gone;
         }
+        if let Some((round, err)) = &st.save_failed
+            && *round >= target_round
+        {
+            return SaveWait::Failed(err.clone());
+        }
         if st.wanted
             && let Some(mut w) = st.game.take()
         {
             let work = std::mem::take(&mut st.inbox);
             drop(st);
             let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
-            let _scope = w.regions.pass_owner.scope();
-            for job in work {
-                job(&mut w);
+            let scope = w.regions.pass_owner.scope();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for job in work {
+                    job(&mut w);
+                }
+                w.take_save_ask(save);
+                w.try_save_region_if_due()
+            }));
+            drop(scope);
+            match outcome {
+                Ok(step) => {
+                    let now_saved = w.regions.saves.saved;
+                    self.saved.store(now_saved, Ordering::Release);
+                    let mut st = self.lock();
+                    st.save_failed = w.regions.saves.last_save_error.clone();
+                    st.game = Some(w);
+                    drop(st);
+                    self.wake.notify_all();
+                    return match step {
+                        super::region_saves::RegionSaveStep::Abandoned => SaveWait::Gone,
+                        super::region_saves::RegionSaveStep::Failed(err) => SaveWait::Failed(err),
+                        super::region_saves::RegionSaveStep::Ok => {
+                            if now_saved >= target_round {
+                                SaveWait::Done(now_saved)
+                            } else {
+                                SaveWait::Pending(now_saved)
+                            }
+                        }
+                    };
+                }
+                Err(_) => {
+                    let mut st = self.lock();
+                    st.failed = Some("a parked region task panicked during save-all flush".to_owned());
+                    st.game = Some(w);
+                    drop(st);
+                    self.wake.notify_all();
+                    return SaveWait::Gone;
+                }
             }
-            w.take_save_ask(save);
-            w.save_region_if_due();
-            let now_saved = w.regions.saves.saved;
-            self.saved.store(now_saved, Ordering::Release);
-            let mut st = self.lock();
-            st.game = Some(w);
-            drop(st);
-            self.wake.notify_all();
-            return if now_saved >= target_round {
-                SaveWait::Done(now_saved)
-            } else {
-                SaveWait::Pending(now_saved)
-            };
         }
         SaveWait::Pending(saved)
     }
@@ -279,6 +313,7 @@ impl RegionCell {
         if self.saved.load(Ordering::Acquire) >= target_round
             || self.abandoned.load(Ordering::Acquire)
             || st.failed.is_some()
+            || st.save_failed.as_ref().is_some_and(|(r, _)| *r >= target_round)
             || st.retired
             || !st.thread
         {
@@ -294,6 +329,24 @@ impl RegionCell {
     pub(super) fn retire(&self) {
         self.lock().retired = true;
         self.wake.notify_all();
+    }
+
+    /// Records a failure reason on this cell (e.g. a caught panic during a server-driven parked
+    /// save) and wakes any waiters.
+    pub(super) fn mark_failed(&self, reason: String) {
+        self.lock().failed = Some(reason);
+        self.wake.notify_all();
+    }
+
+    /// Parks `game` inside this cell as a wanted, running region without spawning a worker thread.
+    #[cfg(test)]
+    pub(super) fn park_for_test(&self, game: Box<Game<'static>>) {
+        let mut st = self.lock();
+        st.game = Some(game);
+        st.wanted = true;
+        st.thread = true;
+        st.failed = None;
+        st.save_failed = None;
     }
 
     /// The watchdog's look at the region.
@@ -457,6 +510,7 @@ impl RegionCell {
                 return;
             }
             self.saved.store(w.regions.saves.saved, Ordering::Release);
+            st.save_failed = w.regions.saves.last_save_error.clone();
             if let Err(e) = result {
                 st.failed = Some(e);
             }

@@ -36,6 +36,16 @@ pub(super) fn is_region_abandoned_err(err: &(dyn std::error::Error + 'static)) -
     err.is::<RegionAbandoned>() || err.is::<horizon_client::save::WriteFenced>()
 }
 
+/// Outcome of attempting a region's due save (`Game::try_save_region_if_due`).
+pub(super) enum RegionSaveStep {
+    /// Nothing was due, or the due save completed successfully.
+    Ok,
+    /// The region was abandoned / fenced and will not write further.
+    Abandoned,
+    /// The save failed with an error; `SaveRounds::due` remains set for a future tick retry.
+    Failed(String),
+}
+
 /// The saves the server asked of its regions, and where a region stands with them.
 #[derive(Default)]
 pub(super) struct SaveRounds {
@@ -55,16 +65,23 @@ pub(super) struct SaveRounds {
     /// Entities taken in from a parcel the last round this game wrote left out: written again
     /// ([`Game::write_crossed_entities`]).
     pub(super) resave: bool,
+    /// The latest save round whose attempt failed (cleared once a save succeeds), surfaced to
+    /// `wait_for_region_saves` so a failed save breaks out cleanly instead of spinning.
+    pub(super) last_save_error: Option<(u64, String)>,
 }
 
 impl SaveRounds {
     /// Merges another region game's save state into this game's when absorbing or landing it.
     pub(super) fn absorb(&mut self, other: &mut SaveRounds, into_worker: bool) {
         if into_worker {
-            let min_saved = self.saved.min(other.saved);
-            let max_saved = self.saved.max(other.saved);
+            let self_saved = self.saved;
+            let self_saved_flush = self.saved_flush;
+            let other_saved = other.saved;
+            let other_saved_flush = other.saved_flush;
+            let min_saved = self_saved.min(other_saved);
+            let max_saved = self_saved.max(other_saved);
             self.saved = min_saved;
-            self.saved_flush &= other.saved_flush;
+            self.saved_flush = self_saved_flush && other_saved_flush;
             self.due = match (self.due, other.due) {
                 (Some((r1, f1)), Some((r2, f2))) => Some((r1.max(r2), f1 || f2)),
                 (Some(d), None) | (None, Some(d)) => Some(d),
@@ -72,10 +89,12 @@ impl SaveRounds {
             };
             if max_saved > min_saved {
                 let due_round = self.due.map_or(max_saved, |(r, _)| r.max(max_saved));
-                let due_flush = self.due.is_some_and(|(_, f)| f) || other.saved_flush;
+                let due_flush =
+                    self.due.is_some_and(|(_, f)| f) || self_saved_flush || other_saved_flush;
                 self.due = Some((due_round, due_flush));
             }
             self.resave |= other.resave;
+            self.last_save_error = None;
         } else {
             // Landing back into the server game: keep any pending resave without clobbering the
             // server's own `asked`/`completed` counters.
@@ -99,24 +118,16 @@ impl SaveRounds {
 }
 
 impl Game<'_> {
-    /// Whether this game is still authorized to commit writes for `generation`: false once the
-    /// watchdog has abandoned this region or its region generation changed.
-    pub(super) fn region_write_allowed(&self, generation: Option<u64>) -> bool {
-        if self.region_abandoned() {
-            return false;
-        }
-        match generation {
-            Some(expected) => self.regions.link.as_ref().is_none_or(|l| l.id == expected),
-            None => true,
-        }
-    }
-
-    /// Captures the current region generation when this game is a region worker.
-    pub(super) fn region_write_generation(&self) -> Option<u64> {
-        self.regions
-            .worker
-            .then(|| self.regions.link.as_ref().map(|l| l.id))
-            .flatten()
+    /// Whether this game is still authorized to commit writes to disk.
+    ///
+    /// Returns `false` once the watchdog has abandoned this region (`RegionCell::abandoned`,
+    /// written with `Ordering::Release` in `Game::let_region_go` before releasing the region's
+    /// sections, and read with `Ordering::Acquire` here and under `SaveDir::pending` inside
+    /// `SaveDir::register_fenced`). Each `RegionCell` owns a distinct `Arc<AtomicBool>` bound to
+    /// one region lifetime (cleared when recycled into `Spares`), so an abandoned region cannot
+    /// commit stale writes after let-go.
+    pub(super) fn region_write_allowed(&self) -> bool {
+        !self.region_abandoned()
     }
 
     /// Records that the server completed a save round and asks every resident region for its part,
@@ -172,28 +183,83 @@ impl Game<'_> {
 
     /// Boundedly waits for every non-stopped resident region across all levels to complete save
     /// round `target_round` (bounded by the region watchdog limit). Logs a warning naming any
-    /// region that did not finish in time.
+    /// region that failed, went away, or did not finish in time, without spinning on failed slots.
     pub(super) fn wait_for_region_saves(&mut self, target_round: u64) {
         let deadline = std::time::Instant::now() + super::region_cell::hang_limit();
         let save = self.save_ask();
+        let mut skipped: horizon_client::fast_hash::FxHashSet<super::region_map::RegionId> =
+            horizon_client::fast_hash::FxHashSet::default();
         loop {
             let mut pending: Vec<(Dim, super::region_map::RegionId, u64)> = Vec::new();
             let mut wait_cell: Option<std::sync::Arc<super::region_cell::RegionCell>> = None;
             for (&dim, set) in &mut self.regions.resident {
                 for slot in &mut set.games {
-                    if slot.stopped || slot.saved_round() >= target_round {
+                    if slot.stopped
+                        || slot.saved_round() >= target_round
+                        || skipped.contains(&slot.uid)
+                    {
                         continue;
                     }
                     // A region held by the server thread (e.g. parked for a pending merge via
                     // `slot.keep`) will not tick until the next server turn: run its due save now
-                    // while we hold exclusive access to its game.
+                    // while we hold exclusive access to its game, guarded against panics.
                     if let Some(w) = slot.game.as_deref_mut() {
-                        let _scope = w.regions.pass_owner.scope();
-                        w.take_save_ask(save);
-                        w.save_region_if_due();
-                        slot.save_saved = slot.save_saved.max(w.regions.saves.saved);
-                        if slot.saved_round() >= target_round {
-                            continue;
+                        let scope = w.regions.pass_owner.scope();
+                        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            w.take_save_ask(save);
+                            w.try_save_region_if_due()
+                        }));
+                        drop(scope);
+                        match outcome {
+                            Ok(RegionSaveStep::Ok) => {
+                                slot.save_saved = slot.save_saved.max(w.regions.saves.saved);
+                                if slot.saved_round() >= target_round {
+                                    continue;
+                                }
+                                if skipped.insert(slot.uid) {
+                                    log::warn!(
+                                        "regions: save-all flush could not advance parked region {} of {} \
+                                         to round {target_round} (saved={})",
+                                        slot.uid,
+                                        dim.id(),
+                                        slot.saved_round()
+                                    );
+                                }
+                                continue;
+                            }
+                            Ok(RegionSaveStep::Abandoned) => {
+                                if skipped.insert(slot.uid) {
+                                    log::warn!(
+                                        "regions: save-all flush skipped abandoned region {} of {} for round {target_round}",
+                                        slot.uid,
+                                        dim.id()
+                                    );
+                                }
+                                continue;
+                            }
+                            Ok(RegionSaveStep::Failed(err)) => {
+                                if skipped.insert(slot.uid) {
+                                    log::warn!(
+                                        "regions: save-all flush failed for parked region {} of {} on round {target_round}: {err}",
+                                        slot.uid,
+                                        dim.id()
+                                    );
+                                }
+                                continue;
+                            }
+                            Err(_) => {
+                                slot.cell.mark_failed(
+                                    "a parked region panicked during save-all flush".to_owned(),
+                                );
+                                if skipped.insert(slot.uid) {
+                                    log::warn!(
+                                        "regions: save-all flush caught panic in parked region {} of {} on round {target_round}",
+                                        slot.uid,
+                                        dim.id()
+                                    );
+                                }
+                                continue;
+                            }
                         }
                     } else {
                         match slot.cell.try_parked_save(save, target_round) {
@@ -202,6 +268,24 @@ impl Game<'_> {
                                 continue;
                             }
                             super::region_cell::SaveWait::Gone => {
+                                if skipped.insert(slot.uid) {
+                                    log::warn!(
+                                        "regions: save-all flush skipped region {} of {} for round {target_round} \
+                                         because it failed, retired, or was abandoned",
+                                        slot.uid,
+                                        dim.id()
+                                    );
+                                }
+                                continue;
+                            }
+                            super::region_cell::SaveWait::Failed(err) => {
+                                if skipped.insert(slot.uid) {
+                                    log::warn!(
+                                        "regions: save-all flush failed for region {} of {} on round {target_round}: {err}",
+                                        slot.uid,
+                                        dim.id()
+                                    );
+                                }
                                 continue;
                             }
                             super::region_cell::SaveWait::Pending(saved) => {
@@ -248,29 +332,43 @@ impl Game<'_> {
     /// A region's game, at the end of its tick on its own thread: the save it was asked for, if any. A region the
     /// watchdog let go writes nothing: its chunks are read again from disk.
     pub(super) fn save_region_if_due(&mut self) {
-        let region_gen = self.region_write_generation();
-        if !self.region_write_allowed(region_gen) {
-            return;
+        if let RegionSaveStep::Failed(e) = self.try_save_region_if_due() {
+            log::warn!(
+                "a region of {} did not save, tried again after its next tick: {e}",
+                self.dim.id()
+            );
+        }
+    }
+
+    /// Attempts the region's due save and reports whether it succeeded, was abandoned, or failed.
+    pub(super) fn try_save_region_if_due(&mut self) -> RegionSaveStep {
+        if !self.region_write_allowed() {
+            return RegionSaveStep::Abandoned;
         }
         let Some((round, flush)) = self.regions.saves.due else {
-            return;
+            return RegionSaveStep::Ok;
         };
-        match self.save_region(flush, region_gen) {
+        match self.save_region(flush) {
             Ok(()) => {
-                if !self.region_write_allowed(region_gen) {
-                    return;
+                if !self.region_write_allowed() {
+                    return RegionSaveStep::Abandoned;
                 }
                 self.regions.saves.saved = round;
                 self.regions.saves.saved_flush = flush;
                 self.regions.saves.due = None;
+                self.regions.saves.last_save_error = None;
                 // The parcels held for this round are taken in now that it is written without them.
                 self.release_held_parcels();
+                RegionSaveStep::Ok
             }
-            Err(e) if is_region_abandoned_err(&*e) || !self.region_write_allowed(region_gen) => {}
-            Err(e) => log::warn!(
-                "a region of {} did not save, tried again after its next tick: {e}",
-                self.dim.id()
-            ),
+            Err(e) if is_region_abandoned_err(&*e) || !self.region_write_allowed() => {
+                RegionSaveStep::Abandoned
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                self.regions.saves.last_save_error = Some((round, msg.clone()));
+                RegionSaveStep::Failed(msg)
+            }
         }
     }
 
@@ -288,9 +386,7 @@ impl Game<'_> {
     /// The entities this game holds, written again because a parcel taken in brought entities the last round it
     /// wrote left out (region_saves.rs). A region with a save due writes them in it at the end of this tick.
     pub(super) fn write_crossed_entities(&mut self) {
-        let region_gen = self.region_write_generation();
-        if !std::mem::take(&mut self.regions.saves.resave) || !self.region_write_allowed(region_gen)
-        {
+        if !std::mem::take(&mut self.regions.saves.resave) || !self.region_write_allowed() {
             return;
         }
         let saves = &self.regions.saves;
@@ -303,13 +399,13 @@ impl Game<'_> {
             saves.completed > 0 && saves.flush == saves.completed
         };
         let written = self.save_entities(false).and_then(|()| {
-            if !self.region_write_allowed(region_gen) {
+            if !self.region_write_allowed() {
                 return Err(RegionAbandoned.into());
             }
             if flush { self.save.flush() } else { Ok(()) }
         });
         if let Err(e) = written {
-            if is_region_abandoned_err(&*e) || !self.region_write_allowed(region_gen) {
+            if is_region_abandoned_err(&*e) || !self.region_write_allowed() {
                 return;
             }
             log::warn!(
@@ -328,8 +424,7 @@ impl Game<'_> {
     /// own are, and its part of the level is written with its chunks on disk. A region the watchdog let go writes
     /// nothing.
     pub(super) fn stop_region(&mut self) {
-        let region_gen = self.region_write_generation();
-        if !self.region_write_allowed(region_gen) {
+        if !self.region_write_allowed() {
             return;
         }
         self.native_players_leaving();
@@ -349,8 +444,8 @@ impl Game<'_> {
         // Force-adopt every queued, held, and waiting parcel before the terminal write so no
         // crossed entity is left stranded outside the entity lists.
         self.adopt_parcels_for_terminal_write();
-        if let Err(e) = self.save_level_pass(true, true, true) {
-            if is_region_abandoned_err(&*e) || !self.region_write_allowed(region_gen) {
+        if let Err(e) = self.save_level_pass_inner(true, true, true, true, true) {
+            if is_region_abandoned_err(&*e) || !self.region_write_allowed() {
                 return;
             }
             log::error!(
@@ -358,34 +453,34 @@ impl Game<'_> {
                 self.dim.id()
             );
         }
-        if self.region_write_allowed(region_gen) {
+        if self.region_write_allowed() {
             self.save_region_level_data();
         }
     }
 
     /// A region's own save: its chunks and entities (`save_level_pass`, which leaves the level's data to the
     /// server), the raids and the dragon fight it owns, and the players it holds.
-    fn save_region(&mut self, flush: bool, region_gen: Option<u64>) -> Result<()> {
-        if !self.region_write_allowed(region_gen) {
+    fn save_region(&mut self, flush: bool) -> Result<()> {
+        if !self.region_write_allowed() {
             return Err(RegionAbandoned.into());
         }
         self.save_level_pass(false, flush, true)?;
-        if !self.region_write_allowed(region_gen) {
+        if !self.region_write_allowed() {
             return Err(RegionAbandoned.into());
         }
         self.save_region_level_data();
-        if !self.region_write_allowed(region_gen) {
+        if !self.region_write_allowed() {
             return Err(RegionAbandoned.into());
         }
-        self.save_region_players(region_gen);
+        self.save_region_players();
         Ok(())
     }
 
     /// `PlayerList.saveAll` for the players a region holds: each one's file, statistics and advancements, as the
     /// server's save does for its own (`save_game_metadata`). Waited for, so that a later write of a player
     /// handed to another region is never overtaken by this one.
-    fn save_region_players(&mut self, region_gen: Option<u64>) {
-        if !self.is_dedicated_server() || !self.region_write_allowed(region_gen) {
+    fn save_region_players(&mut self) {
+        if !self.is_dedicated_server() || !self.region_write_allowed() {
             return;
         }
         let abandoned = self.regions.abandoned.clone();
@@ -402,13 +497,13 @@ impl Game<'_> {
                 self.player_autosaves.enqueue(g, &self.world_root);
             }
         });
-        if !self.region_write_allowed(region_gen) {
+        if !self.region_write_allowed() {
             return;
         }
         if let Some(host) = self.lan.as_ref() {
             self.save_connected_guest_statistics(host);
             for guest in host.hub.guests.iter() {
-                if !self.region_write_allowed(region_gen) {
+                if !self.region_write_allowed() {
                     return;
                 }
                 if host.play.contains_key(&guest.conn) {
@@ -416,7 +511,7 @@ impl Game<'_> {
                 }
             }
         }
-        if self.region_write_allowed(region_gen) {
+        if self.region_write_allowed() {
             let _ = self.finish_player_autosaves(true);
         }
     }
@@ -453,9 +548,9 @@ mod tests {
         assert_eq!(b.due, None);
         assert!(!b.resave);
 
-        // When one half already wrote round 4 and the other only wrote round 2 with no due set,
-        // merging schedules round 4 so the merged region flushes the lagging half and releases
-        // any round-4 held parcels.
+        // When one half already wrote round 4 (with flush) and the other only wrote round 2 with
+        // no due set, merging schedules round 4 WITH flush preserved so the lagging half flushes
+        // when re-saving round 4 and releases any round-4 held parcels.
         let mut c = SaveRounds {
             saved: 4,
             saved_flush: true,
@@ -467,7 +562,36 @@ mod tests {
         };
         c.absorb(&mut d, true);
         assert_eq!(c.saved, 2);
-        assert_eq!(c.due, Some((4, false)));
+        assert_eq!(c.due, Some((4, true)));
+
+        // Symmetric direction: unflushed round 2 absorbing flushed round 4 also preserves flush.
+        let mut e = SaveRounds {
+            saved: 2,
+            ..SaveRounds::default()
+        };
+        let mut f = SaveRounds {
+            saved: 4,
+            saved_flush: true,
+            ..SaveRounds::default()
+        };
+        e.absorb(&mut f, true);
+        assert_eq!(e.saved, 2);
+        assert_eq!(e.due, Some((4, true)));
+
+        // Neither half flushed: merged round 4 stays non-flushed.
+        let mut g = SaveRounds {
+            saved: 4,
+            saved_flush: false,
+            ..SaveRounds::default()
+        };
+        let mut h = SaveRounds {
+            saved: 2,
+            saved_flush: false,
+            ..SaveRounds::default()
+        };
+        g.absorb(&mut h, true);
+        assert_eq!(g.saved, 2);
+        assert_eq!(g.due, Some((4, false)));
 
         // Inheriting on a split keeps the parent's completed save progress.
         let mut child = SaveRounds::default();

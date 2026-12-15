@@ -355,11 +355,12 @@ fn held_parcel_survives_stop_region_landing_and_spent_reuse() {
                 "held parcel entity reaches disk on stop_region"
             );
 
-            // Landing path (`take_region_back` onto server game) + save:
+            // Landing path (`take_region_back` onto server game) + save + `resave` preservation:
             let uuid_land = [9, 0, 0, 2];
             a.regions.worker = false;
             a.take_save_ask((2, 2));
-            // Simulate A having completed round 2 while B is still at saved=0.
+            // Simulate A having completed round 1 while B is still at saved=0, so the parcel is
+            // stamped with round 1 and held in B; then A completes round 2 without it.
             let round = a.ask_regions_to_save(true);
             assert!(round >= 1);
             b.regions.saves.saved = 0;
@@ -371,6 +372,9 @@ fn held_parcel_survives_stop_region_landing_and_spent_reuse() {
                 !mob_ids(&b).contains(&902),
                 "precondition: cow 902 is held in B"
             );
+            let round2 = a.ask_regions_to_save(true);
+            assert!(round2 > round);
+            a.regions.saves.resave = false;
             let b_chunks: Vec<_> = b
                 .world
                 .chunks
@@ -381,6 +385,10 @@ fn held_parcel_survives_stop_region_landing_and_spent_reuse() {
             assert!(
                 mob_ids(a).contains(&902),
                 "landing take_region_back force-adopts held parcels into server game"
+            );
+            assert!(
+                a.regions.saves.resave,
+                "landing a held parcel with parcel.saved < written must set resave = true"
             );
             a.save_entities(true).unwrap();
             assert_eq!(
@@ -681,6 +689,156 @@ fn let_region_go_rescues_held_parcels_and_fence_blocks_abandoned_writes() {
                 saved_copies(a, uuid_rescued),
                 1,
                 "rescued held parcel entity reached disk"
+            );
+        });
+    });
+}
+
+/// Regression for terminal vs non-shutdown saves: a live `save-all flush` (`drain = true`,
+/// `terminal_shutdown = false`) must NOT write a live limbo entity to an unheld chunk on disk or
+/// force-adopt round-gated held parcels, while a real `stop_region` shutdown MUST do both.
+#[test]
+#[ignore = "daily"]
+fn non_shutdown_save_all_does_not_write_limbo_entity_while_stop_region_does() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+            b.regions.worker = true;
+            b.save = std::sync::Arc::clone(&a.save);
+            let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
+
+            // Put B at saved=0 while A has saved round 1, then send a held parcel (cow 941) to B.
+            a.take_save_ask((1, 1));
+            a.save_region_if_due();
+            b.take_save_ask((1, 1));
+            let uuid_held = [9, 4, 0, 1];
+            a.mobs
+                .push(Mob::new(941, cow.clone(), Vec3::new(4.5, 64.0, 4.5), 0.0));
+            a.persist.uuids.insert(941, uuid_held);
+            cross(a, &mut b, FAR, &[941]);
+            assert!(!mob_ids(&b).contains(&941), "precondition: cow 941 is held");
+
+            // Unload B's far chunk from `world.chunks` while B still owns it in SectionMap, and
+            // place live limbo cow 940 inside that unheld chunk.
+            let far_chunk = (FAR as i32) >> 4;
+            let b_chunk = (far_chunk, 0);
+            b.world.chunks.remove(&b_chunk);
+            assert!(!b.world.chunks.contains_key(&b_chunk));
+            let uuid_limbo = [9, 4, 0, 0];
+            b.mobs
+                .push(Mob::new(940, cow, Vec3::new(FAR + 4.5, 64.0, 4.5), 0.0));
+            b.persist.uuids.insert(940, uuid_limbo);
+
+            // Non-shutdown `drain = true, durable = true` save (`save_level(true)` / `save-all flush`):
+            // must NOT write limbo cow 940 to the unheld chunk on disk and must NOT force-adopt
+            // round-gated held parcel cow 941.
+            b.save_level(true).unwrap();
+            assert_eq!(
+                saved_copies(&b, uuid_limbo),
+                0,
+                "non-shutdown save-all flush must not write a live limbo entity to an unheld chunk"
+            );
+            assert!(
+                !mob_ids(&b).contains(&941),
+                "non-shutdown save-all flush must not bypass round gating for held parcels"
+            );
+            assert_eq!(
+                saved_copies(&b, uuid_held),
+                0,
+                "round-gated held parcel must stay off disk during non-shutdown save"
+            );
+
+            // Real shutdown (`stop_region`): DOES force-adopt held parcels and write limbo entities.
+            b.stop_region();
+            assert_eq!(
+                saved_copies(&b, uuid_limbo),
+                1,
+                "real stop_region shutdown must write limbo entity to disk"
+            );
+            assert!(
+                mob_ids(&b).contains(&941),
+                "real stop_region shutdown must adopt held parcel"
+            );
+            assert_eq!(
+                saved_copies(&b, uuid_held),
+                1,
+                "real stop_region shutdown must write adopted held parcel to disk"
+            );
+        });
+    });
+}
+
+/// Regression for B4 wait-loop hardening: a failed parked region save breaks cleanly out of
+/// `wait_for_region_saves` without retrying until `hang_limit()`, and a panicking parked inbox
+/// task is caught by `try_parked_save` without crashing the server thread.
+#[test]
+#[ignore = "daily"]
+fn save_all_flush_handles_parked_panic_and_save_failure_without_spinning() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, shared, spares| {
+            spares.give(spare);
+            let born = a.region_topology().born.into_iter().next().unwrap();
+            let mut b = born.game;
+            b.regions.worker = true;
+            b.save = std::sync::Arc::clone(&a.save);
+            a.regions.worker = false;
+            a.regions.link = None;
+
+            // Sub-case 1: a parked region whose save fails (lifted entity pass on its PassOwner)
+            // breaks cleanly out of `wait_for_region_saves` instead of spinning for `hang_limit()`.
+            let slot = super::regions::Slot::new(b, born.id);
+            a.regions.resident.insert(
+                a.dim,
+                super::regions::ResidentSet {
+                    games: vec![slot],
+                    lent: std::sync::Arc::default(),
+                    shared: std::sync::Arc::clone(&shared),
+                },
+            );
+            let round = a.ask_regions_to_save(true);
+            let began = std::time::Instant::now();
+            super::region_cell::HANG_LIMIT.with(|limit| {
+                limit.set(Some(std::time::Duration::from_secs(10)));
+            });
+            {
+                let _scope = a
+                    .regions
+                    .resident
+                    .get(&a.dim)
+                    .unwrap()
+                    .games[0]
+                    .game
+                    .as_deref()
+                    .unwrap()
+                    .regions
+                    .pass_owner
+                    .scope();
+                let _lease = horizon_client::join_seq::visibility::PassLease::enter();
+                a.wait_for_region_saves(round);
+            }
+            super::region_cell::HANG_LIMIT.with(|limit| limit.set(None));
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(2),
+                "failed parked save must break out immediately without spinning to hang_limit: took {:?}",
+                began.elapsed()
+            );
+
+            // Sub-case 2: a panicking inbox task on a parked RegionCell is caught by
+            // `try_parked_save` without unwinding onto the server thread.
+            let mut set = a.regions.resident.remove(&a.dim).unwrap();
+            let mut slot = set.games.remove(0);
+            let b_game = slot.game.take().unwrap();
+            slot.cell.park_for_test(b_game);
+            slot.cell.post(|_| panic!("simulated region inbox panic"));
+            let wait = slot.cell.try_parked_save((round + 1, round + 1), round + 1);
+            assert!(
+                matches!(wait, super::region_cell::SaveWait::Gone),
+                "panicking parked inbox task must report SaveWait::Gone"
+            );
+            assert!(
+                matches!(slot.cell.watch(), super::region_cell::Watch::Failed(_, Some(_))),
+                "panicking parked inbox task must mark cell failed and retain game for watchdog rescue"
             );
         });
     });

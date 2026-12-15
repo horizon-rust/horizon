@@ -686,7 +686,7 @@ impl Game<'_> {
     /// Queue the level's snapshots for the writer and drain its generation, without waiting for
     /// the disk: what an idle close needs before it drops the level.
     pub(super) fn save_level_queued(&mut self) -> Result<()> {
-        self.save_level_pass(true, false, true)
+        self.save_level_pass_inner(true, false, true, true, true)
     }
 
     /// Publish the tickets the living villagers hold, so the POI records a
@@ -714,7 +714,7 @@ impl Game<'_> {
         durable: bool,
         publish_provenance: bool,
     ) -> Result<()> {
-        self.save_level_pass_inner(drain, durable, publish_provenance, true)
+        self.save_level_pass_inner(drain, durable, publish_provenance, true, false)
     }
 
     pub(super) fn save_level_pass_inner(
@@ -723,24 +723,25 @@ impl Game<'_> {
         durable: bool,
         publish_provenance: bool,
         notify_regions: bool,
+        terminal_shutdown: bool,
     ) -> Result<()> {
         let region = self.regions.worker;
-        let region_gen = self.region_write_generation();
-        if !self.region_write_allowed(region_gen) {
+        if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
         }
         // Check save admission before advancing any save round or touching state.
         self.admit_level_save()?;
-        let terminal = drain;
-        if terminal {
-            // Force-adopt every queued, held, and waiting parcel for this dimension before
-            // counting or saving entities so no crossed entity is left stranded outside disk.
+        if terminal_shutdown {
+            // Only on real shutdown / level close / `stop_region`: force-adopt every queued,
+            // held, and waiting parcel for this dimension so no crossed entity is left stranded
+            // outside disk. Non-shutdown `save-all` / `drain` must NOT bypass round gating or
+            // write live limbo entities to unheld chunks.
             self.adopt_parcels_for_terminal_write();
         }
         if !region && !self.regions_hold_levels() {
             self.land_residents();
         }
-        self.regions.entities_before_save = Some(self.expected_saveable_entity_count(terminal));
+        self.regions.entities_before_save = None;
         if !region {
             self.save_border();
             self.save_chunk_tickets()?;
@@ -756,14 +757,14 @@ impl Game<'_> {
                 .prepare_save(&mut self.world, drain, deadline)
             {
                 horizon_client::streaming::SaveStep::Full(chunk) => {
-                    if !self.region_write_allowed(region_gen) {
+                    if !self.region_write_allowed() {
                         return Err(super::region_saves::RegionAbandoned.into());
                     }
                     self.native_late_full_chunk_snapshot(&chunk);
                     self.streaming.save_finished(chunk);
                 }
                 horizon_client::streaming::SaveStep::Protos(protos) => {
-                    if !self.region_write_allowed(region_gen) {
+                    if !self.region_write_allowed() {
                         return Err(super::region_saves::RegionAbandoned.into());
                     }
                     self.native_proto_snapshots(&protos);
@@ -780,7 +781,7 @@ impl Game<'_> {
         if !region {
             self.save.save_attachments(&self.world.attachments)?;
         }
-        if !self.region_write_allowed(region_gen) {
+        if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
         }
         for key in &keys {
@@ -789,7 +790,7 @@ impl Game<'_> {
         let chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
         self.native_full_chunk_snapshots(&chunks);
         self.install_poi_claim_snapshot();
-        if !self.region_write_allowed(region_gen) {
+        if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
         }
         let fence = self.regions.abandoned.as_deref();
@@ -803,12 +804,12 @@ impl Game<'_> {
         if !drain {
             self.world.modified.autosaved(&keys, Instant::now());
         }
-        self.save_entities_with(false, terminal)?;
+        self.save_entities_with(false, terminal_shutdown)?;
         if !region {
             self.save_raids();
         }
         if durable || census.is_some() {
-            if !self.region_write_allowed(region_gen) {
+            if !self.region_write_allowed() {
                 return Err(super::region_saves::RegionAbandoned.into());
             }
             self.save.flush()?;

@@ -914,11 +914,25 @@ impl Game<'_> {
     }
 
     /// Force-adopts every queued, held, and waiting parcel for the level in place into this game's
-    /// live entity lists regardless of save round, so terminal saves (`stop_region`, landing,
-    /// shutdown) write every crossed entity to disk. Parcels for other dimensions remain in
-    /// `waiting` / `held` until those levels save.
+    /// live entity lists regardless of save round, so terminal shutdown writes (`stop_region`,
+    /// idle/parked level close, server exit) write every crossed entity to disk. Parcels for other
+    /// dimensions remain in `waiting` / `held` until those levels save.
     pub(super) fn adopt_parcels_for_terminal_write(&mut self) {
+        self.adopt_parcels_unconditionally(false);
+    }
+
+    /// Adopts every queued, held, and waiting parcel for the level in place when a region lands
+    /// back onto the server game (`take_region_back`, `land_resident_set`, `end_spent_region`).
+    /// Preserves crash-safety `resave = true` whenever an adopted parcel carries `parcel.saved <
+    /// written` (matching [`Game::adopt_parcel`]) so entities the sender saved without are written
+    /// promptly on the next tick instead of waiting until the next autosave.
+    pub(super) fn adopt_parcels_for_landing(&mut self) {
+        self.adopt_parcels_unconditionally(true);
+    }
+
+    fn adopt_parcels_unconditionally(&mut self, mark_resave: bool) {
         let dim = self.dim;
+        let written = self.save_round_written();
         let id = self
             .regions
             .link
@@ -927,6 +941,9 @@ impl Game<'_> {
         let tasks = std::sync::Arc::clone(&self.regions.tasks);
         for parcel in tasks.take_parcels(id) {
             if parcel.dim.is_none_or(|d| d == dim) {
+                if mark_resave && parcel.saved < written {
+                    self.regions.saves.resave = true;
+                }
                 self.adopt_parcel_now(parcel);
             } else {
                 self.regions.crossing.waiting.push(parcel);
@@ -939,6 +956,9 @@ impl Game<'_> {
                     .partition(|p| p.dim.is_none_or(|d| d == dim));
             self.regions.crossing.held = later;
             for parcel in now {
+                if mark_resave && parcel.saved < written {
+                    self.regions.saves.resave = true;
+                }
                 self.adopt_parcel_now(parcel);
             }
         }
@@ -949,6 +969,9 @@ impl Game<'_> {
                     .partition(|p| p.dim.is_none_or(|d| d == dim));
             self.regions.crossing.waiting = later;
             for parcel in now {
+                if mark_resave && parcel.saved < written {
+                    self.regions.saves.resave = true;
+                }
                 self.adopt_parcel_now(parcel);
             }
         }

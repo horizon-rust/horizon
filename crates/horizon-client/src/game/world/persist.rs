@@ -1479,7 +1479,7 @@ impl Game<'_> {
         // object memory also holds riders refused residency).
         if let Some(mob) = self.mob_object(id) {
             let v = mob.extra.mount?;
-            let there = self.mob_objects().any(|m| m.id == v)
+            let there = self.mob_object(v).is_some()
                 || self.boat_object(v).is_some()
                 || self.cart_object(v).is_some()
                 || self.passenger_present(v);
@@ -1492,6 +1492,9 @@ impl Game<'_> {
     /// `GeneralSavePolicy::NoSave` general row is still accounted for as its own chunk root.
     pub(super) fn save_vehicle_of(&self, id: u32) -> Option<u32> {
         let v = self.vehicle_of(id)?;
+        if let Some(index) = self.save_index() {
+            return (!index.is_no_save_general(v)).then_some(v);
+        }
         if let Some(row) = self
             .resident_entities
             .general
@@ -2098,7 +2101,7 @@ impl Game<'_> {
         keys: &HashSet<(i32, i32)>,
         remove: bool,
     ) -> Vec<((i32, i32), Vec<Tag>)> {
-        self.entity_chunks_with_ids(keys, remove).0
+        self.entity_chunks_inner(keys, remove, false).0
     }
 
     /// Like [`Game::entity_chunks`], also returning the exact set of entity ids serialized into
@@ -2107,6 +2110,18 @@ impl Game<'_> {
         &mut self,
         keys: &HashSet<(i32, i32)>,
         remove: bool,
+    ) -> (
+        Vec<((i32, i32), Vec<Tag>)>,
+        horizon_client::fast_hash::FxHashSet<u32>,
+    ) {
+        self.entity_chunks_inner(keys, remove, true)
+    }
+
+    fn entity_chunks_inner(
+        &mut self,
+        keys: &HashSet<(i32, i32)>,
+        remove: bool,
+        collect_written_ids: bool,
     ) -> (
         Vec<((i32, i32), Vec<Tag>)>,
         horizon_client::fast_hash::FxHashSet<u32>,
@@ -2131,7 +2146,7 @@ impl Game<'_> {
                 .as_ref()
                 .is_some_and(|host| host.hub.provenance_on());
         let (out, written_ids) = horizon_client::lan::provenance::maybe_disk_codec(active, || {
-            self.encode_entity_chunks(keys, remove)
+            self.encode_entity_chunks(keys, remove, collect_written_ids)
         });
         if remove {
             // Remove the live trees after their disk snapshots are complete.
@@ -2153,6 +2168,7 @@ impl Game<'_> {
         &mut self,
         keys: &HashSet<ChunkKey>,
         remove: bool,
+        collect_written_ids: bool,
     ) -> (
         HashMap<ChunkKey, Vec<Tag>>,
         horizon_client::fast_hash::FxHashSet<u32>,
@@ -2352,9 +2368,11 @@ impl Game<'_> {
         }
         let mut written_roots: Vec<u32> = Vec::new();
         for (key, mut tags) in roots {
-            for (id, _, tag) in &tags {
-                if self.saved_entity_is_root(tag) {
-                    written_roots.push(*id);
+            if collect_written_ids {
+                for (id, _, tag) in &tags {
+                    if self.saved_entity_is_root(tag) {
+                        written_roots.push(*id);
+                    }
                 }
             }
             // Reorder only the root-orb slots, then the root-item slots, so pickups
@@ -2416,9 +2434,11 @@ impl Game<'_> {
         }
         let mut written_ids: horizon_client::fast_hash::FxHashSet<u32> =
             horizon_client::fast_hash::FxHashSet::default();
-        for root_id in written_roots {
-            written_ids.insert(root_id);
-            written_ids.extend(self.passenger_tree(root_id));
+        if collect_written_ids {
+            for root_id in written_roots {
+                written_ids.insert(root_id);
+                written_ids.extend(self.passenger_tree(root_id));
+            }
         }
         self.end_save_index(indexed);
         (out, written_ids)
@@ -2435,14 +2455,36 @@ impl Game<'_> {
     /// (entities whose chunk is not currently in `world.chunks` and not owned by another live
     /// region are written under `chunk_of(position)`, merged with any existing on-disk entities
     /// in that chunk so unloaded entities are never clobbered).
+    ///
+    /// `terminal` must only be `true` on real shutdown / level close / `stop_region`, never on
+    /// live `save-all` or autosave passes. When no regions are active (`!self.regions_active()`),
+    /// region save reconciliation and inventory scans are skipped completely for zero overhead.
     pub(super) fn save_entities_with(&mut self, wait: bool, terminal: bool) -> Result<()> {
-        let region_gen = self.region_write_generation();
-        if !self.region_write_allowed(region_gen) {
+        if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
         }
         self.spawn_loaded_entities();
         self.unique_entity_uuids();
         let held_keys: HashSet<(i32, i32)> = self.world.chunks.keys().copied().collect();
+        if !self.regions_active() {
+            self.regions.entities_before_save = None;
+            let census = self.collect_entity_provenance(&held_keys);
+            let chunks = self.entity_chunks(&held_keys, false);
+            if !self.region_write_allowed() {
+                return Err(super::region_saves::RegionAbandoned.into());
+            }
+            self.prune_entity_memory();
+            let fence = self.regions.abandoned.as_deref();
+            self.save
+                .save_entities_fenced(chunks, wait || census.is_some(), fence)?;
+            if let Some(census) = census {
+                self.publish_provenance_census(horizon_core::provenance::Pass::Save, &census);
+            }
+            return Ok(());
+        }
+        // Build the save index once so both the entity inventory (`save_vehicle_of`) and
+        // `entity_chunks_with_ids` share the same O(1) lookup tables in a single O(N) pass.
+        let indexed = self.begin_save_index();
         let inventory = self.collect_save_entity_inventory();
         let mut keys = held_keys.clone();
         let mut extra_unheld: HashSet<(i32, i32)> = HashSet::new();
@@ -2459,6 +2501,7 @@ impl Game<'_> {
         }
         let census = self.collect_entity_provenance(&keys);
         let (mut chunks, written_ids) = self.entity_chunks_with_ids(&keys, false);
+        self.end_save_index(indexed);
         if !extra_unheld.is_empty() {
             // Never delete or clobber existing on-disk entities in chunks that were not loaded in
             // `world.chunks`: drop empty unheld chunks, and merge non-duplicate existing on-disk
@@ -2509,7 +2552,7 @@ impl Game<'_> {
                 audit.sample
             );
         }
-        if !self.region_write_allowed(region_gen) {
+        if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
         }
         self.prune_entity_memory();

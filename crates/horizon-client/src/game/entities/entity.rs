@@ -1722,6 +1722,23 @@ impl Game<'_> {
         });
         alive
     }
+    /// Bounded diagnostics for a region with live entities but no entity records.
+    #[allow(dead_code)]
+    pub(super) fn empty_entity_save_details(&self) -> Vec<String> {
+        let mut details = Vec::new();
+        for_each_entity!(entity_lists_of!(self), entity => {
+            if !entity.is_removed() && details.len() < 8 {
+                let pos = entity.position();
+                let key = ((pos.x.floor() as i32) >> 4, (pos.z.floor() as i32) >> 4);
+                let kind = std::any::type_name_of_val(entity).rsplit("::").next().unwrap_or("?");
+                let held = self.world.chunks.contains_key(&key);
+                let lent = self.streaming.lent.as_ref().is_some_and(|set| set.contains(&key));
+                details.push(format!("{kind} #{} held={held} lent={lent}", entity.id()));
+            }
+        });
+        details
+    }
+
     /// Live entity entry for save conservation and terminal limbo-chunk inclusion (B2/B3).
     pub(super) fn collect_save_entity_inventory(&self) -> Vec<SaveEntityEntry> {
         let mut out = Vec::new();
@@ -1871,7 +1888,8 @@ impl Game<'_> {
 
         // Riders save inside their root vehicle's chunk (or not at all if the root is retained
         // off-level or marked unsaved).
-        let pos_by_id: HashMap<u32, [f64; 3]> = out.iter().map(|e| (e.id, e.pos)).collect();
+        let pos_by_id: horizon_client::fast_hash::FxHashMap<u32, [f64; 3]> =
+            out.iter().map(|e| (e.id, e.pos)).collect();
         for entry in &mut out {
             if !entry.saveable {
                 continue;
@@ -1903,6 +1921,7 @@ impl Game<'_> {
 
     /// How many live entities this game alone is responsible for writing in a save (`terminal`:
     /// includes owned-but-unheld limbo chunks). Never counts lent chunks or resident regions.
+    #[cfg(test)]
     pub(super) fn expected_saveable_entity_count(&self, terminal: bool) -> usize {
         self.collect_save_entity_inventory()
             .into_iter()
