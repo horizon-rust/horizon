@@ -20,6 +20,12 @@ fn client_projection_omits_refused_patterns_but_registry_load_collects_them() {
         ("test:ragged".into(), shaped(json!(["A", "ABA", "A"]))),
         ("test:wide".into(), shaped(json!(["AAAA"]))),
         ("test:tall".into(), shaped(json!(["A", "A", "A", "A"]))),
+        ("test:undefined".into(), shaped(json!(["CZ"]))),
+        ("test:blank".into(), shaped(json!(["  "]))),
+        (
+            "test:malformed".into(),
+            json!({"type":"minecraft:crafting_shapeless", "ingredients":[42], "result":"torch"}),
+        ),
         ("test:plain".into(), shaped(json!(["A", "B"]))),
     ];
     let context = crate::test_resources::server_load();
@@ -36,6 +42,19 @@ fn client_projection_omits_refused_patterns_but_registry_load_collects_them() {
     for file in ["ragged.json", "wide.json", "tall.json"] {
         assert!(error.contains(file), "{error}");
     }
+    for (file, reason) in [
+        ("undefined.json", "undefined symbol"),
+        ("blank.json", "empty pattern"),
+        ("malformed.json", "invalid ingredient"),
+    ] {
+        assert!(
+            error
+                .lines()
+                .any(|line| line.contains(file) && line.contains(reason)),
+            "{error}"
+        );
+    }
+    assert!(!error.contains("plain.json"), "{error}");
     let recipes = Recipes::from_sources(
         root.path(),
         &Items::empty(),

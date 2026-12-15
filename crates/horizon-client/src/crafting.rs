@@ -2455,15 +2455,23 @@ pub(crate) mod tests {
         }
 
         let items = registry(&["stone", "stick"]);
-        let recipes = Recipes::load(
+        let error = Recipes::load(
             root.path(),
             &items,
             &PackOverlay::NONE,
             &crate::test_resources::server_load(),
         )
-        .unwrap();
-
-        assert!(recipes.crafting.is_empty());
+        .err()
+        .unwrap()
+        .to_string();
+        for file in ["item.json", "tag.json"] {
+            assert!(
+                error
+                    .lines()
+                    .any(|line| line.contains(file) && line.contains("invalid ingredient object")),
+                "{error}"
+            );
+        }
     }
 
     /// ItemStackTemplate.apply applies the result patch after the input patch.

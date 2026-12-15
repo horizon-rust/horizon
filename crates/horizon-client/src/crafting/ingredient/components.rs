@@ -316,8 +316,18 @@ fn item(name: &str, items: &Items) -> Result<(), String> {
 
 fn ingredient(value: &Value, items: &Items, bind: bool) -> Result<(), String> {
     match value {
-        Value::String(name) if bind && !name.starts_with('#') => item(name, items),
-        Value::Array(values) => values.iter().try_for_each(|v| ingredient(v, items, bind)),
+        Value::String(name) if bind => match name.strip_prefix('#') {
+            Some(tag) => horizon_core::identifier::Identifier::parse(tag)
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+            None => item(name, items),
+        },
+        Value::Array(values) => {
+            if bind && (values.is_empty() || !values.iter().all(Value::is_string)) {
+                return Err("expected a nonempty list of item ids".into());
+            }
+            values.iter().try_for_each(|v| ingredient(v, items, bind))
+        }
         Value::Object(object) => {
             let keys: &[&str] = match ingredient_kind(object) {
                 Some("neoforge:components") => {
@@ -327,17 +337,29 @@ fn ingredient(value: &Value, items: &Items, bind: bool) -> Result<(), String> {
                     }
                     &["items"]
                 }
-                Some("neoforge:compound" | "neoforge:intersection") => &["children", "ingredients"],
+                Some("neoforge:compound" | "neoforge:intersection") => {
+                    let children = object.get("children").or_else(|| object.get("ingredients"));
+                    let Some(children) =
+                        children.and_then(Value::as_array).filter(|c| !c.is_empty())
+                    else {
+                        return Err("expected a nonempty ingredient list".into());
+                    };
+                    return children.iter().try_for_each(|v| ingredient(v, items, bind));
+                }
                 Some("neoforge:difference") => &["base", "subtracted"],
                 Some("neoforge:custom_display") => &["base"],
-                // Brewing's item predicate. A mod's own payload is opaque.
-                None => &["item"],
+                // A custom ingredient's own payload is opaque to the server.
+                Some(kind) if is_custom(kind) => &[],
+                _ if bind => return Err(format!("invalid ingredient object {value}")),
                 _ => &[],
             };
-            keys.iter()
-                .filter_map(|key| object.get(*key))
-                .try_for_each(|v| ingredient(v, items, bind))
+            keys.iter().try_for_each(|key| match object.get(*key) {
+                Some(child) => ingredient(child, items, bind),
+                None if bind => Err(format!("missing ingredient {key}")),
+                None => Ok(()),
+            })
         }
+        _ if bind => Err(format!("invalid ingredient {value}")),
         _ => Ok(()),
     }
 }
@@ -354,6 +376,44 @@ fn check_persistent(patch: &Value, items: &Items) -> Result<(), String> {
                 && horizon_protocol::item::custom::id(&id).is_none())
         {
             return Err(format!("'{id}' is not a persistent component"));
+        }
+    }
+    Ok(())
+}
+
+/// `ShapedRecipePattern.unpack`: trimming the empty border preserves exactly
+/// the non-space symbols, so bind them without constructing another grid.
+fn shaped_keys(value: &Value) -> Result<(), String> {
+    let keys = value["key"].as_object().ok_or("missing or malformed key")?;
+    let pattern = value["pattern"]
+        .as_array()
+        .ok_or("missing or malformed pattern")?;
+    let mut occupied = false;
+    for row in pattern {
+        for symbol in row
+            .as_str()
+            .ok_or("invalid pattern row")?
+            .chars()
+            .filter(|&c| c != ' ')
+        {
+            occupied = true;
+            if !keys.contains_key(symbol.encode_utf8(&mut [0; 4]) as &str) {
+                return Err(format!("pattern references undefined symbol '{symbol}'"));
+            }
+        }
+    }
+    if !occupied {
+        return Err("empty pattern after trimming".into());
+    }
+    for key in keys.keys() {
+        if key == " " || key.encode_utf16().count() != 1 {
+            return Err(format!("invalid key symbol '{key}'"));
+        }
+        if !pattern
+            .iter()
+            .any(|row| row.as_str().is_some_and(|s| s.contains(key)))
+        {
+            return Err(format!("unused key symbol '{key}'"));
         }
     }
     Ok(())
@@ -395,11 +455,24 @@ pub(super) fn validate_recipe(value: &Value, items: &Items, bind: bool) -> Resul
             {
                 return Err("shapeless recipe requires 1 to 9 ingredients".into());
             }
-            ingredient(v, items, bind).map_err(|why| format!("{key}: {why}"))?;
+            let result = if *key == "ingredients" {
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .try_for_each(|child| ingredient(child, items, bind))
+            } else if kind == "brewing" {
+                ingredient(&v["item"], items, bind)
+            } else {
+                ingredient(v, items, bind)
+            };
+            result.map_err(|why| format!("{key}: {why}"))?;
         } else if bind && !(kind == "smithing_transform" && matches!(*key, "template" | "addition"))
         {
             return Err(format!("missing ingredient {key}"));
         }
+    }
+    if bind && kind == "crafting_shaped" {
+        shaped_keys(value)?;
     }
     let map = match kind {
         "crafting_shaped" => value.get("key"),

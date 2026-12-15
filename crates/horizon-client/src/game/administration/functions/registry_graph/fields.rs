@@ -6,6 +6,24 @@ pub(super) fn kind(name: &str) -> &str {
     name.strip_prefix("minecraft:").unwrap_or(name)
 }
 
+fn loot_extension(registry: &str, id: &str) -> bool {
+    if id.starts_with("minecraft:") {
+        return false;
+    }
+    match registry {
+        "minecraft:loot_condition_type" => {
+            matches!(
+                id,
+                "neoforge:loot_table_id" | "neoforge:can_item_perform_ability"
+            ) || mod_api::__private::listened(mod_api::HookId::LootCondition)
+        }
+        "minecraft:loot_function_type" => {
+            mod_api::__private::listened(mod_api::HookId::LootFunction)
+        }
+        _ => false,
+    }
+}
+
 fn value_kind(value: &Value) -> &str {
     value
         .get("type")
@@ -60,7 +78,9 @@ impl Fields {
         };
         if let Some(registries) = &self.registries {
             let ids = registries.ids(registry);
-            if !ids.is_empty() && ids.binary_search(&id).is_err() {
+            // Content packs append items in protocol order, not name order.
+            // Loot hooks dispatch non-vanilla types at roll time.
+            if !ids.is_empty() && !ids.contains(&id) && !loot_extension(registry, &id) {
                 self.errors
                     .push(format!("{path}.{key}: Unknown {registry} {id}"));
                 return false;

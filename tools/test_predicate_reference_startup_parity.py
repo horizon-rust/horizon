@@ -139,6 +139,18 @@ add_case('deferred_loot_reference', {
 add_case('bad_recipe_items', {
     'recipe/bad_input': {'type': 'minecraft:crafting_shapeless', 'ingredients': ['prg:missing_item'],
                          'result': 'minecraft:stick'},
+    'recipe/bad_ingredient': {'type': 'minecraft:crafting_shapeless', 'ingredients': [42],
+                              'result': 'minecraft:stick'},
+    'recipe/empty_direct': {'type': 'minecraft:crafting_shapeless', 'ingredients': [[]],
+                            'result': 'minecraft:stick'},
+    'recipe/legacy_item': {'type': 'minecraft:crafting_shapeless', 'ingredients': [{'item': 'stone'}],
+                           'result': 'minecraft:stick'},
+    'recipe/bad_key': {'type': 'minecraft:crafting_shaped', 'pattern': ['A'], 'key': {},
+                       'result': 'minecraft:stick'},
+    'recipe/unused_key': {'type': 'minecraft:crafting_shaped', 'pattern': ['A'],
+                          'key': {'A': 'stone', 'B': 'dirt'}, 'result': 'minecraft:stick'},
+    'recipe/empty_pattern': {'type': 'minecraft:crafting_shaped', 'pattern': [' '], 'key': {},
+                             'result': 'minecraft:stick'},
     'recipe/bad_output': {'type': 'minecraft:stonecutting', 'ingredient': 'minecraft:stone',
                           'result': {'id': 'prg:missing_result'}},
     'recipe/bad_patch': {'type': 'minecraft:smelting', 'ingredient': 'minecraft:stone',
@@ -389,7 +401,8 @@ DIAGNOSTICS = {
     'tag_missing': ['Unbound tags in registry ResourceKey[minecraft:root / minecraft:predicate]: [prg:none]'],
 }
 # A lone holder is reported as the list form's first element.
-DIAGNOSTICS['bad_recipe_items'] = ['bad_input', 'bad_output', 'bad_patch']
+DIAGNOSTICS['bad_recipe_items'] = ['bad_input', 'bad_output', 'bad_patch', 'bad_ingredient',
+                                   'bad_key', 'unused_key', 'empty_pattern', 'empty_direct', 'legacy_item']
 DIAGNOSTICS['broken_registries'] = ['bad_pool', 'bad_predicate', 'bad_float', 'bad_int',
                                      'bad_modifier', 'bad_slot', 'bad_criteria', 'bad_input']
 DIAGNOSTICS['single_missing'] = DIAGNOSTICS['missing']
