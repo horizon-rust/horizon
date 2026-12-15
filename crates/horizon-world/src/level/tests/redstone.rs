@@ -65,6 +65,7 @@ fn tripwire_hooks_attach_from_two_to_forty_one_blocks_apart() {
 /// not an attached one (whose bounds start at 1/16); a box entirely below the
 /// block's y, or entirely above the shape's top, presses neither.
 #[test]
+#[ignore = "daily"]
 fn a_tripwire_is_pressed_by_an_entity_reaching_into_its_shape_bounds() {
     use horizon_core::geometry::{Aabb, Vec3};
     // (attached, entity min/max y offset from the block's y in 1/16s, pressed)
