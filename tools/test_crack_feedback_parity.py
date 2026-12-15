@@ -3,10 +3,13 @@
 
 The Rust fixture checks encoded packets, current tool changes, accepted STOP and
 ABORT, and recipients inside, exactly at, and outside 32 blocks, the digger and
-another dimension. Java calls incrementDestroyProgress and real STOP/ABORT with
-controlled world/player providers. Observer distance is checked by the Rust
-integration fixture against ServerLevel.destroyBlockProgress's strict radius;
-Java networking and early-STOP delayed destruction are outside this harness.
+another dimension. It also checks that an out-of-reach STOP leaves the active dig
+and its START clock standing, and that the ABORT after it still ends that dig.
+Java calls incrementDestroyProgress and real STOP/ABORT with controlled
+world/player providers, including the out-of-reach STOP-then-ABORT sequence.
+Observer distance is checked by the Rust integration fixture against
+ServerLevel.destroyBlockProgress's strict radius; Java networking and early-STOP
+delayed destruction are outside this harness.
 
 Java also calls the real handleBlockBreakAction for all four destroy actions
 above the build limit, in reach (each is sent the block back and leaves the
@@ -74,7 +77,7 @@ def main():
                 check=True, timeout=1800)
     java = json.loads((build / 'java.json').read_text())
     rust = json.loads((build / 'rust.json').read_text())
-    if rust != java or len(java) != 7:
+    if rust != java or len(java) != 8:
         raise AssertionError(f'Crack sequence differs: Java {java}; Rust {rust}')
     above_java = (build / 'above-java.txt').read_text()
     above_rust = (build / 'above-rust.txt').read_text()
@@ -87,7 +90,7 @@ def main():
                                sources_sha256=hashes,
                                client_jar_sha256=lab.digest(jars['client'], 'sha256'),
                                scope=__doc__))
-    print(f'7 crack stages match vanilla; 5 observer destinations verified; '
+    print(f'8 crack stages match vanilla; 5 observer destinations verified; '
           f'6 above-build-limit actions match vanilla: {report}')
 
 
