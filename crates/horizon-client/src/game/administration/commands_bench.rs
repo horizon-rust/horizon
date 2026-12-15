@@ -107,10 +107,13 @@ fn phase_commands(phase: &str, iters: usize) -> Vec<String> {
                 5 => "time set 0".to_owned(),
                 6 => "weather thunder".to_owned(),
                 _ => {
+                    // doDaylightCycle is not a bool rule the command
+                    // accepts here; advance_time is (the hot-paths fixture
+                    // sets it by command), toggled from its reset `false`.
                     if (i / 8) % 2 == 0 {
-                        "gamerule doDaylightCycle false".to_owned()
+                        "gamerule advance_time true".to_owned()
                     } else {
-                        "gamerule doDaylightCycle true".to_owned()
+                        "gamerule advance_time false".to_owned()
                     }
                 }
             },
@@ -129,7 +132,9 @@ fn phase_commands(phase: &str, iters: usize) -> Vec<String> {
             "selector" => match i % 4 {
                 0 => "execute if entity @e[type=minecraft:cow,distance=..40] run time query gametime"
                     .to_owned(),
-                1 => "data get entity @p Health".to_owned(),
+                // @p resolve-and-run (a direct `data get entity @p …` finds
+                // no entity data for the fixture player).
+                1 => "execute if entity @p run time query gametime".to_owned(),
                 2 => "execute as @e[type=minecraft:pig,limit=1] run data get entity @s Health"
                     .to_owned(),
                 _ => "execute if entity @a[distance=..32] run time query gametime".to_owned(),
