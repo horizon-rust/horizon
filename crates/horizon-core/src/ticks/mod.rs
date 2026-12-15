@@ -132,6 +132,22 @@ impl ChunkTicks {
         self.trim();
         Some(tick)
     }
+    /// Reclaim excess `positions` capacity after settlement removed the
+    /// polled keys. `trim` cannot do this during collection, when the
+    /// polled keys are still in the set, and by settlement the queue may
+    /// already have shrunk below `trim`'s threshold, so a partially
+    /// drained chunk would otherwise keep its peak allocation until a
+    /// later mutation.
+    fn trim_positions(&mut self) {
+        let len = self.positions.len();
+        if len == 0 {
+            if self.positions.capacity() > 0 {
+                self.positions = FxHashSet::default();
+            }
+        } else if self.positions.capacity() >= 64 && len * 4 < self.positions.capacity() {
+            self.positions.shrink_to(len * 2);
+        }
+    }
     /// The queue and its position set give back what they no longer use: generation schedules thousands of
     /// ticks in a new chunk, and once they ran both kept their peak capacity for as long as the chunk stayed
     /// loaded. Shrinking keeps the queue's order.
@@ -291,6 +307,25 @@ mod tests {
         assert!(plain.values.is_empty());
         assert_eq!(chunk.queue.values.capacity(), 0);
         assert_eq!(chunk.positions.capacity(), 0);
+    }
+    #[test]
+    fn settlement_reclaims_position_capacity_of_a_partially_drained_chunk() {
+        let mut level = level();
+        for order in 0..3999_u32 {
+            assert_eq!(
+                level.schedule(tick(order, 0, 0, 0, i64::from(order))),
+                ScheduleResult::Added
+            );
+        }
+        assert_eq!(level.schedule(tick(3999, 0, 1000, 0, 3999)), ScheduleResult::Added);
+        let key = ChunkPos::new(0, 0).pack();
+        assert!(level.chunks[&key].positions.capacity() >= 64);
+        level.tick(0, 10_000, |_| true, |_, _| {}).unwrap();
+        assert_eq!(level.count(), 1);
+        assert!(level.has_scheduled(BlockPos::new(0, 64, 0), TickTypeId(3999)));
+        let chunk = &level.chunks[&key];
+        assert_eq!(chunk.positions.len(), 1);
+        assert!(chunk.positions.capacity() < 64);
     }
     #[test]
     fn due_chunks_compete_by_priority_not_trigger_time() {
@@ -1202,6 +1237,7 @@ impl LevelTicks {
                 index = entry.next;
             }
             chunk.polled_head = 0;
+            chunk.trim_positions();
         }
         polled.clear();
         self.polled_chunks = polled;
