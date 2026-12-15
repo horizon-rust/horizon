@@ -1828,23 +1828,25 @@ fn fresh_encode_is_canonical(
     }
     match name {
         None | Some(Tag::String(_)) | Some(Tag::List(_)) => {}
-        Some(Tag::Compound(c))
-            if !(c.len() == 1 && matches!(c.get(&"text".into()), Some(Tag::String(_)))) => {}
+        Some(tag @ Tag::Compound(c))
+            if !(c.len() == 1 && matches!(tag.get("text"), Some(Tag::String(_)))) => {}
         Some(_) => return false,
     }
     let Some(Tag::List(items)) = current.get("Items") else {
         return false;
     };
     items.iter().all(|entry| {
+        // `Tag::get` reuses a thread-local key buffer; looking the fields up
+        // on the entry builds no key strings per item.
+        let present = [
+            entry.get("Slot"),
+            entry.get("id"),
+            entry.get("count"),
+            entry.get("components"),
+        ];
         let Tag::Compound(map) = entry else {
             return false;
         };
-        let present = [
-            map.get(&"Slot".into()),
-            map.get(&"id".into()),
-            map.get(&"count".into()),
-            map.get(&"components".into()),
-        ];
         if map.len() != present.iter().filter(|v| v.is_some()).count() {
             return false;
         }
@@ -7694,6 +7696,18 @@ mod fresh_encode_canonical_tests {
             Some(&Tag::String("Box".into())),
             "canonical rewrites the lone-text compound to a plain string"
         );
+        // An item entry carrying a key the encoder never writes is not the
+        // tag canonical rebuilds, so the entry check refuses the skip.
+        let with_extra = {
+            let mut tag = fresh_tag(pos, &chest, "minecraft:chest", None);
+            if let Some(Tag::List(items)) = tag.get_mut("Items")
+                && let Some(Tag::Compound(entry)) = items.first_mut()
+            {
+                entry.insert("Damage".into(), Tag::Int(1));
+            }
+            tag
+        };
+        assert!(!fresh_encode_is_canonical(&chest, &with_extra, None));
         let mut furnace = crate::containers::BlockEntity::for_block("minecraft:furnace").unwrap();
         if let crate::containers::BlockEntity::Furnace(f) = &mut furnace {
             f.items[0] = Some(stack(3));
