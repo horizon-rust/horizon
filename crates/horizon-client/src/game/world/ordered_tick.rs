@@ -344,6 +344,11 @@ impl Game<'_> {
                         self.saved_refuses_damage(orb_id, "minecraft:lava", false),
                         self.saved_refuses_damage(orb_id, "minecraft:on_fire", false),
                     ];
+                    let silent = self
+                        .persist
+                        .raw
+                        .get(&orb_id)
+                        .is_some_and(|tag| horizon_client::entity_nbt::flag(tag, "Silent"));
                     let registry = self.pack.assets.registry;
                     let tags = world_items!(self);
                     let block_registries = &self.pack.block_registries;
@@ -372,7 +377,7 @@ impl Game<'_> {
                             Some(self.border.geometry()),
                             &self.res.motion().fluids,
                             &self.loop_context,
-                            &mut on_sound,
+                            if silent { None } else { Some(&mut on_sound) },
                             &nearby,
                             &mut |world, damage| {
                                 let (damage_type, vanilla) = if damage == "minecraft:on_fire" {
@@ -407,6 +412,12 @@ impl Game<'_> {
                     // PowderSnowBlock.entityInside during the move, before an
                     // orb that is done is removed.
                     let snow = (o.previous, o.position, o.bounds(), o.velocity);
+                    if step.clear_freeze
+                        && let Some(horizon_core::nbt::Tag::Compound(raw)) =
+                            self.persist.raw.get_mut(&orb_id)
+                    {
+                        raw.remove(&"TicksFrozen".into());
+                    }
                     self.entity_powder_snow_particles(snow.0, snow.1, snow.2, snow.3, false);
                     // Its move is filed at once, also for an orb about to go.
                     let (from, to) = (snow.0, snow.1);
@@ -510,6 +521,111 @@ mod tests {
             );
             assert_eq!(game.orbs.iter().map(|o| o.age).collect::<Vec<_>>(), [1, 1]);
         });
+    }
+
+    #[test]
+    #[ignore = "run by tools/test_lava_cauldron_entity_parity.py"]
+    fn lava_cauldron_entity_fixture() {
+        use crate::game::commands::Target;
+        use std::{fmt::Write as _, fs, path::PathBuf};
+        let work = PathBuf::from(std::env::var_os("HORIZON_CAULDRON_FIXTURE").unwrap());
+        let mut output = String::new();
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.build_registries();
+            game.set_allow_commands(true);
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            game.block_ticks
+                .add_empty_chunk(ChunkPos::new(0, 0))
+                .unwrap();
+            game.tickets.update(None);
+            let block = |name| game.pack.assets.registry.default_state(name).unwrap();
+            let lava = block("minecraft:lava_cauldron");
+            let empty = block("minecraft:cauldron");
+            let air = block("minecraft:air");
+            for line in fs::read_to_string(work.join("input.tsv")).unwrap().lines() {
+                let fields: Vec<_> = line.split('\t').collect();
+                let (kind, mode) = (fields[0], fields[1]);
+                let x = 8.0 + fields[2].parse::<f64>().unwrap();
+                let y = 64.0 + fields[3].parse::<f64>().unwrap();
+                game.world
+                    .set(8, 64, 8, if mode == "empty" { empty } else { lava })
+                    .unwrap();
+                game.world
+                    .set(9, 64, 8, if mode == "pair" { lava } else { air })
+                    .unwrap();
+                let flags = match mode {
+                    "immune" => ",Invulnerable:1b",
+                    "long" => ",Invulnerable:1b,Fire:420s",
+                    "silent" => ",Silent:1b",
+                    _ => "",
+                };
+                assert!(game.run_command(&format!(
+                    "summon {kind} {x} {y} 8.5 {{NoGravity:1b,TicksFrozen:33,Value:1,Time:1,BlockState:{{Name:\"minecraft:sand\"}}{flags}}}"
+                )), "{line}");
+                game.audio.capture = Some(Vec::new());
+                game.ordered.announced = JoinSeq::MAX;
+                game.begin_ordered_ticks();
+                game.run_ordered_ticks(JoinSeq::MAX, false).unwrap();
+                if mode == "afterburn" {
+                    game.begin_ordered_ticks();
+                    game.run_ordered_ticks(JoinSeq::MAX, false).unwrap();
+                }
+                game.tick_boats();
+                game.tick_carts();
+                let burns = game
+                    .audio
+                    .capture
+                    .take()
+                    .unwrap()
+                    .iter()
+                    .filter(|s| s.event == "minecraft:entity.generic.burn")
+                    .count();
+                let result = match kind {
+                    "experience_orb" => game.orbs.first().map(|o| (Target::Orb(o.id), o.health)),
+                    "falling_block" => game.falling.first().map(|f| (Target::Falling(f.id), 0)),
+                    "oak_boat" => game
+                        .boats
+                        .first()
+                        .map(|b| (Target::Boat(b.id), b.damage as i32)),
+                    "minecart" => game
+                        .carts
+                        .first()
+                        .map(|c| (Target::Cart(c.id), c.damage as i32)),
+                    _ => panic!("{line}"),
+                };
+                if let Some((target, value)) = result {
+                    let tag = game.command_target_nbt(target).unwrap();
+                    let fire = horizon_client::save::number(tag.get("Fire")).unwrap_or(0);
+                    let frozen = horizon_client::save::number(tag.get("TicksFrozen")).unwrap_or(0);
+                    writeln!(output, "{line}\t{value},{fire},{frozen}\t{burns}").unwrap();
+                } else {
+                    writeln!(output, "{line}\tremoved\t{burns}").unwrap();
+                }
+                if mode == "landing" {
+                    game.falling.update(0, |f| f.no_gravity = false);
+                    game.tick_one_falling(0, &[]).unwrap();
+                    assert!(game.falling.is_empty());
+                    assert!(game.dropped.is_empty());
+                    assert_eq!(game.world.block(8, 64, 8), lava);
+                    assert_eq!(
+                        game.world.block(8, 65, 8),
+                        game.pack
+                            .assets
+                            .registry
+                            .default_state("minecraft:sand")
+                            .unwrap()
+                    );
+                }
+                game.orbs.clear();
+                game.falling.clear();
+                game.boats.clear();
+                game.carts.clear();
+                game.dropped.clear();
+            }
+        });
+        fs::write(work.join("rust.tsv"), output).unwrap();
     }
 
     #[test]
