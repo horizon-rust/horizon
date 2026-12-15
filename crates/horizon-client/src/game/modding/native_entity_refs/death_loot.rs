@@ -765,17 +765,11 @@ mod tests {
             Err(DeathLootRefusal::NotLiving)
         );
 
-        // 5. Client refusal.
+        // 5. Client refusal. The client fixture tracks no entity, but the
+        // refusal precedes target resolution, so a current-epoch handle suffices.
         with_client_game(|client_game| {
-            let pig_id = client_game
-                .summon(
-                    client_game.dim.id(),
-                    "minecraft:pig",
-                    [8.5, 100.0, 8.5],
-                    Default::default(),
-                )
-                .unwrap();
-            let client_pig = client_game.entity(pig_id).unwrap();
+            let client_pig =
+                EntityRef::new(client_game.native_lifecycle.epoch().unwrap(), 4242);
             assert_eq!(
                 client_pig.roll_death_loot(
                     client_game,
