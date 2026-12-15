@@ -8,8 +8,6 @@ use horizon_core::geometry::VoxelShape;
 use horizon_world::registry::BlockStateId;
 use mod_api::{BlockLanding, Identifier, LevelRef, PathType, PlayerRef, StateCollision};
 
-use mod_api::{BlockLanding, Identifier, PathType, PlayerRef, StateCollision};
-
 /// Convert a [`VoxelShape`] into block-local `[min_x, min_y, min_z, max_x, max_y, max_z]` boxes.
 pub(in crate::game) fn voxel_shape_boxes(shape: &VoxelShape) -> Vec<[f64; 6]> {
     shape
