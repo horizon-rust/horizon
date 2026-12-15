@@ -6786,8 +6786,7 @@ fn orb_lava_contacts(
         let height = match lava(p) {
             None => return false,
             Some(OrbLava::Cauldron) => {
-                let inside =
-                    touches_lava_cauldron(p, dims.bounds(start), end.subtract(start));
+                let inside = touches_lava_cauldron(p, dims.bounds(start), end.subtract(start));
                 cauldron |= inside;
                 return inside;
             }
@@ -6795,7 +6794,8 @@ fn orb_lava_contacts(
         };
         let min = Vec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
         let fluid = Aabb::new(min, min.add_vector(Vec3::new(1.0, height, 1.0)));
-        dims.bounds(start).collided_along_vector(end.subtract(start), &[fluid])
+        dims.bounds(start)
+            .collided_along_vector(end.subtract(start), &[fluid])
     });
     (hits, cauldron)
 }

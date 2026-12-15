@@ -562,6 +562,7 @@ mod entity_size_tests {
             power: 4.0,
             used_portal: false,
             block_state: None,
+            ticks: 0,
             size_answer: None,
         };
         let tnt_v = tnt.vanilla_dims();
