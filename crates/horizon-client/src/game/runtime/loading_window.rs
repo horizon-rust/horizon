@@ -114,7 +114,8 @@ pub(super) fn build_renderer(
         atlas.stars_shader.as_deref(),
         atlas.sunrise_shader.as_deref(),
     );
-    renderer.set_lightmaps(atlas.lightmap_shader.as_deref(), assets.lightmaps.clone());
+    renderer.set_lightmap_shader(atlas.lightmap_shader.as_deref());
+    renderer.set_light_palettes(assets.lightmaps.clone());
     renderer.set_custom_sky(&*pack.custom_sky);
     renderer.set_shared_material_maps(&atlas.material_maps);
     let cit_glints = pack.item_renderer.cit.as_ref().map(|c| &c.glint_textures);

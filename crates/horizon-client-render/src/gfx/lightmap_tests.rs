@@ -52,7 +52,8 @@ fn lightmap_rows_follow_world_weather_flash_and_night_vision() {
         ..Sky::default()
     };
     let texel = |sky: &Sky, flicker, vision| {
-        let table = Renderer::lightmap_pixels(maps.as_deref(), sky, 0.0, 0.0, vision, flicker, 0.0);
+        let table =
+            Renderer::cpu_lightmap_pixels(maps.as_deref(), sky, 0.0, 0.0, vision, flicker, 0.0);
         table.as_chunks::<4>().0[3 * 16 + 7]
     };
     // Sky 3, block 7: day x=3 and neutral torch x=2.
@@ -90,7 +91,7 @@ fn lightmap_thunder_only_replaces_the_storm_fraction() {
             lightmap_weather: weather,
             ..Sky::default()
         };
-        Renderer::lightmap_pixels(maps.as_deref(), &sky, 0.0, 0.0, vision, 0.0, 0.0)
+        Renderer::cpu_lightmap_pixels(maps.as_deref(), &sky, 0.0, 0.0, vision, 0.0, 0.0)
     };
     assert_eq!(table((1.0, 0.25), 0.0)[..4], [30, 0, 80, 255]);
     // The unused storm palette lacks vision rows but must not suppress the base ones.
@@ -120,7 +121,7 @@ fn lightmap_without_a_matching_picture_keeps_vanilla() {
         ..Sky::default()
     };
     let table = |sky: &Sky, vision| {
-        Renderer::lightmap_pixels(maps.as_deref(), sky, 0.0, 0.0, vision, 0.0, 0.0)
+        Renderer::cpu_lightmap_pixels(maps.as_deref(), sky, 0.0, 0.0, vision, 0.0, 0.0)
     };
     // Invalid thunder falls back to rain; 32-row night vision uses the vanilla ambient floor.
     assert_eq!(table(&sky, 0.0)[..4], [80, 0, 80, 255]);
