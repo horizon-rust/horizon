@@ -948,6 +948,17 @@ impl Game<'_> {
         }
         // After the export: its damage type entry brings vanilla's tags, which the ids join.
         self.sync_damage_type_registry();
+        // The content mods' potions join vanilla's in `minecraft:potion` (`/give`'s `potion_contents`).
+        // Without the export's list the registry stays open to any id.
+        if let Some(entry) = self.ui.registries.by_registry.get_mut("minecraft:potion") {
+            for potion in horizon_client::brewing::mod_potions() {
+                let key = horizon_client::brewing::potion_key(potion);
+                if !entry.ids.contains(&key) {
+                    entry.ids.push(key);
+                }
+            }
+            entry.ids.sort();
+        }
         let reg = &mut self.ui.registries;
         // Native component names were validated and frozen before resources loaded.
         // The same inventory supplies both wire IDs and command components.

@@ -1133,6 +1133,7 @@ pub(super) fn content_root(
             .map(|m| (m.id.as_str(), &m.content.namespaces[..])),
     );
     register_mob_effects(&overlay.mods);
+    register_potions(&overlay.mods);
     resolve_particle_providers(overlay.root.source())?;
     mod_api::__private::resolve_effects(
         horizon_client_core::potions::all_effects()
@@ -1389,6 +1390,49 @@ fn announced_entry(
             // `Side` is open to new kinds; until the list carries one, such a mod stays local.
             _ => mod_list::Side::Client,
         },
+    }
+}
+
+/// The mods' potions (`Registries.POTION`) and brewing mixes (`PotionBrewing.Builder.addMix`) join
+/// vanilla's, once their effects are registered. Like the effects, the first root that declares
+/// any sets them until restart.
+fn register_potions(mods: &[horizon_client::mod_content::ContentMod]) {
+    use horizon_client::brewing::{self, ModBrewingMix};
+    let potions = horizon_client::mod_content::potions(mods);
+    let mixes = horizon_client::mod_content::brewing_mixes(mods);
+    if potions.is_empty() && mixes.is_empty() {
+        return;
+    }
+    let ids: Vec<&str> = potions.iter().map(|p| p.id.as_str()).collect();
+    for potion in &potions {
+        for effect in &potion.effects {
+            if brewing::effect(&effect.id).is_none() {
+                log::warn!(
+                    "Horizon: potion {}: unknown effect {}, it does nothing",
+                    potion.id,
+                    effect.id
+                );
+            }
+        }
+    }
+    let set = brewing::register_mod_potions(potions.iter().map(|p| {
+        (
+            p.id.clone(),
+            p.name.clone(),
+            p.effects
+                .iter()
+                .map(|e| (e.id.clone(), e.duration, i32::from(e.amplifier)))
+                .collect(),
+        )
+    }));
+    brewing::register_mod_brewing_mixes(mixes.iter().map(|m| ModBrewingMix {
+        id: m.id.clone(),
+        input: m.input.clone(),
+        ingredient: m.ingredient.clone(),
+        output: m.output.clone(),
+    }));
+    if !set && brewing::mod_potions().iter().map(|p| p.id).ne(ids) {
+        log::warn!("Horizon: the mods' potions changed; restart the game to use them");
     }
 }
 

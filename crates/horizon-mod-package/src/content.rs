@@ -1,7 +1,7 @@
 //! A content mod's `assets/` and `data/` (API 0.2, docs/modpacks.md): the
 //! files it adds to the game's resource tree, and the blocks, items, mob
 //! effects, entity types and menu types it declares in
-//! `data/<id>/horizon/{block,item,mob_effect,entity_type,menu}/`.
+//! `data/<id>/horizon/{block,item,mob_effect,potion,brewing_mix,entity_type,menu}/`.
 //!
 //! Content is data, not code: nothing here executes. What a mod
 //! may add is fenced instead. Its own namespaces (its id and the ones its
@@ -865,6 +865,51 @@ pub struct MobEffect {
     pub sort_order: Option<i32>,
 }
 
+/// One effect of a declared potion: `new MobEffectInstance(effect, duration, amplifier)`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PotionEffect {
+    /// A vanilla effect (`minecraft:speed`) or a mod's (`<namespace>:<path>`).
+    pub id: String,
+    /// Ticks (`-1`: infinite, as `MobEffectInstance.INFINITE_DURATION`).
+    pub duration: i32,
+    #[serde(default)]
+    pub amplifier: u8,
+}
+
+/// A potion the mod adds: what `new Potion(name, effects...)` takes. It is a `Registries.POTION` entry:
+/// splash, lingering and tipped arrow forms come from the potion contents' `potion` id.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Potion {
+    /// `<mod id>:<path>`.
+    #[serde(skip)]
+    pub id: String,
+    /// `Potion.name`: the suffix of `item.minecraft.potion.effect.<name>` (the path when absent), so
+    /// `long_night_vision` and `night_vision` share one.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub effects: Vec<PotionEffect>,
+}
+
+/// A brewing mix the mod adds: `PotionBrewing.Builder.addMix(input, ingredient, output)`. The game
+/// brews it in the potion, splash and lingering bottles alike, as vanilla's builder does, and takes the
+/// ingredient into the stand's top slot.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BrewingMix {
+    /// `<mod id>:<path>`.
+    #[serde(skip)]
+    pub id: String,
+    /// The potion in the bottle (`minecraft:awkward`, or a mod's potion).
+    pub input: String,
+    /// An item id, `#tag` or list of them (`Ingredient`'s `item` field).
+    pub ingredient: serde_json::Value,
+    /// The potion the bottle becomes.
+    pub output: String,
+}
+
 /// Vanilla's `DyeColor` names, by id.
 pub const DYE_COLORS: [&str; 16] = [
     "white",
@@ -1041,6 +1086,10 @@ pub struct Content {
     pub block_files: BTreeMap<String, String>,
     pub items: Vec<Item>,
     pub effects: Vec<MobEffect>,
+    /// Its potions, by id.
+    pub potions: Vec<Potion>,
+    /// Its brewing mixes, by id.
+    pub brewing_mixes: Vec<BrewingMix>,
     /// Its creative inventory tabs, by id.
     pub creative_tabs: Vec<CreativeTab>,
     /// How its fluids look, by id.
@@ -1177,6 +1226,8 @@ impl Content {
             block_files: BTreeMap::new(),
             items: Vec::new(),
             effects: Vec::new(),
+            potions: Vec::new(),
+            brewing_mixes: Vec::new(),
             creative_tabs: Vec::new(),
             fluids: Vec::new(),
             entity_types: Vec::new(),
@@ -1199,6 +1250,8 @@ impl Content {
             block_files: BTreeMap::new(),
             items: Vec::new(),
             effects: Vec::new(),
+            potions: Vec::new(),
+            brewing_mixes: Vec::new(),
             creative_tabs: Vec::new(),
             fluids: Vec::new(),
             entity_types: Vec::new(),
@@ -1356,6 +1409,8 @@ impl Content {
         let mut blocks = Vec::new();
         let mut items = Vec::new();
         let mut effects = Vec::new();
+        let mut potions = Vec::new();
+        let mut mixes = Vec::new();
         let mut tabs = Vec::new();
         let mut fluids = Vec::new();
         let mut types = Vec::new();
@@ -1395,6 +1450,10 @@ impl Content {
                 items.push((item, name.clone()));
             } else if let Some(effect) = parse("mob_effect") {
                 effects.push((effect, name.clone()));
+            } else if let Some(potion) = parse("potion") {
+                potions.push((potion, name.clone()));
+            } else if let Some(mix) = parse("brewing_mix") {
+                mixes.push((mix, name.clone()));
             } else if let Some(tab) = parse("creative_tab") {
                 tabs.push((tab, name.clone()));
             } else if let Some(fluid) = parse("fluid") {
@@ -1407,7 +1466,7 @@ impl Content {
                 vanilla_shapes.push(name.clone());
             } else {
                 return Err(format!(
-                    "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, creative_tab/, fluid/, entity_type/, menu/ and vanilla_block_shapes/*.json only"
+                    "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, potion/, brewing_mix/, creative_tab/, fluid/, entity_type/, menu/ and vanilla_block_shapes/*.json only"
                 ));
             }
         }
@@ -1506,6 +1565,18 @@ impl Content {
                 return Err(format!("{name}: color is RGB, 0 to 16777215 (0xFFFFFF)"));
             }
             self.effects.push(MobEffect { id: effect, ..file });
+        }
+        for (potion, name) in potions {
+            let file: Potion =
+                serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
+            check_potion(&file).map_err(|e| format!("{name}: {e}"))?;
+            self.potions.push(Potion { id: potion, ..file });
+        }
+        for (mix, name) in mixes {
+            let file: BrewingMix =
+                serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
+            check_brewing_mix(&file).map_err(|e| format!("{name}: {e}"))?;
+            self.brewing_mixes.push(BrewingMix { id: mix, ..file });
         }
         // After every item, so a remainder may be declared in a later file.
         for (name, rest) in remainders {
@@ -1765,6 +1836,66 @@ fn check_components(
 }
 
 /// An item's fields, as a file or code gives them.
+/// A potion declaration's shape: a valid name, and effects named by a namespaced id with a duration.
+fn check_potion(potion: &Potion) -> Result<(), String> {
+    if let Some(name) = &potion.name
+        && (name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_./-".contains(&b)))
+    {
+        return Err(format!(
+            "name {name:?} is no translation key suffix (a-z 0-9 _ . / -)"
+        ));
+    }
+    for effect in &potion.effects {
+        if !is_namespaced_id(&effect.id) {
+            return Err(format!("effect {:?} is no namespaced id", effect.id));
+        }
+        if effect.duration == 0 || effect.duration < -1 {
+            return Err(format!(
+                "effect {} lasts {} ticks (a positive number, or -1 for infinite)",
+                effect.id, effect.duration
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A brewing mix's shape: potions named by namespaced ids and an ingredient naming items.
+fn check_brewing_mix(mix: &BrewingMix) -> Result<(), String> {
+    for (field, id) in [("input", &mix.input), ("output", &mix.output)] {
+        if !is_namespaced_id(id) {
+            return Err(format!("{field} {id:?} is no namespaced potion id"));
+        }
+    }
+    let named = |v: &serde_json::Value| {
+        v.as_str().is_some_and(|s| {
+            let id = s.strip_prefix('#').unwrap_or(s);
+            !id.is_empty() && !id.contains(char::is_whitespace)
+        })
+    };
+    let ok = match &mix.ingredient {
+        serde_json::Value::Array(list) => !list.is_empty() && list.iter().all(named),
+        other => named(other),
+    };
+    if !ok {
+        return Err("ingredient is an item id, a #tag or a list of them".into());
+    }
+    Ok(())
+}
+
+/// `<namespace>:<path>` of lowercase ASCII, as `Identifier` takes.
+fn is_namespaced_id(id: &str) -> bool {
+    let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b);
+    id.split_once(':').is_some_and(|(ns, path)| {
+        !ns.is_empty()
+            && !path.is_empty()
+            && ns.bytes().all(ok)
+            && path.bytes().all(|b| ok(b) || b == b'/')
+    })
+}
+
 fn check_item(item: &Item) -> Result<(), String> {
     if !vanilla_id(&item.template) {
         return Err(format!(
@@ -2794,6 +2925,108 @@ capabilities = ["registries"]
         ] {
             let files: &[(&str, &[u8])] =
                 &[("data/ruby/horizon/mob_effect/a.json", file.as_bytes())];
+            let e = hmod(case, MANIFEST_TEXT, files).unwrap_err();
+            assert!(e.contains(why), "{case}: {e}");
+        }
+    }
+
+    #[test]
+    fn potions_and_brewing_mixes_are_declared_as_vanillas_registry_and_builder_take_them() {
+        let files: &[(&str, &[u8])] = &[
+            (
+                "data/ruby/horizon/potion/reaching.json",
+                br#"{"effects": [{"id": "ruby:reach", "duration": 72000}]}"#,
+            ),
+            (
+                "data/ruby/horizon/potion/strong_reaching.json",
+                br#"{"name": "reaching", "effects": [{"id": "ruby:reach", "duration": 36000, "amplifier": 1}]}"#,
+            ),
+            (
+                "data/ruby/horizon/brewing_mix/reaching.json",
+                br##"{"input": "minecraft:awkward", "ingredient": "ruby:crab_claw", "output": "ruby:reaching"}"##,
+            ),
+            (
+                "data/ruby/horizon/brewing_mix/strong_reaching.json",
+                br##"{"input": "ruby:reaching", "ingredient": ["minecraft:glowstone_dust", "#c:dusts/glowstone"], "output": "ruby:strong_reaching"}"##,
+            ),
+        ];
+        let content = hmod("potions", MANIFEST_TEXT, files).unwrap();
+        let potions: Vec<_> = content
+            .potions
+            .iter()
+            .map(|p| {
+                (
+                    p.id.as_str(),
+                    p.name.as_deref(),
+                    p.effects[0].duration,
+                    p.effects[0].amplifier,
+                )
+            })
+            .collect();
+        assert_eq!(
+            potions,
+            [
+                ("ruby:reaching", None, 72000, 0),
+                ("ruby:strong_reaching", Some("reaching"), 36000, 1),
+            ]
+        );
+        let mixes: Vec<_> = content
+            .brewing_mixes
+            .iter()
+            .map(|m| (m.id.as_str(), m.input.as_str(), m.output.as_str()))
+            .collect();
+        assert_eq!(
+            mixes,
+            [
+                ("ruby:reaching", "minecraft:awkward", "ruby:reaching"),
+                (
+                    "ruby:strong_reaching",
+                    "ruby:reaching",
+                    "ruby:strong_reaching"
+                ),
+            ]
+        );
+        for (case, path, file, why) in [
+            (
+                "potion-effect-id",
+                "potion",
+                r#"{"effects": [{"id": "reach", "duration": 1}]}"#,
+                "no namespaced id",
+            ),
+            (
+                "potion-zero",
+                "potion",
+                r#"{"effects": [{"id": "a:b", "duration": 0}]}"#,
+                "positive number",
+            ),
+            (
+                "potion-name",
+                "potion",
+                r#"{"name": "Bad Name"}"#,
+                "translation key",
+            ),
+            ("potion-key", "potion", r#"{"color": 1}"#, "unknown field"),
+            (
+                "mix-input",
+                "brewing_mix",
+                r##"{"input": "awkward", "ingredient": "a:b", "output": "a:c"}"##,
+                "no namespaced potion id",
+            ),
+            (
+                "mix-ingredient",
+                "brewing_mix",
+                r##"{"input": "a:a", "ingredient": [], "output": "a:c"}"##,
+                "ingredient is",
+            ),
+            (
+                "mix-missing",
+                "brewing_mix",
+                r##"{"input": "a:a", "output": "a:c"}"##,
+                "missing field",
+            ),
+        ] {
+            let name = format!("data/ruby/horizon/{path}/a.json");
+            let files: &[(&str, &[u8])] = &[(name.as_str(), file.as_bytes())];
             let e = hmod(case, MANIFEST_TEXT, files).unwrap_err();
             assert!(e.contains(why), "{case}: {e}");
         }

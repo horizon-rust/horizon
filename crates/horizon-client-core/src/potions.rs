@@ -345,8 +345,72 @@ pub const POTIONS: &[PotionDef] = &[
     p("infested", "infested", &[("infested", 3600, 0)]),
 ];
 pub fn potion(id: &str) -> Option<&'static PotionDef> {
+    if is_mod_effect(id) {
+        return mod_potion(id);
+    }
     let id = id.trim_start_matches("minecraft:");
     POTIONS.iter().find(|p| p.id == id)
+}
+/// The potions content mods declare, registered after vanilla's.
+static MOD_POTIONS: OnceLock<Vec<PotionDef>> = OnceLock::new();
+/// A mod potion as declared: `<ns>:<path>` id, its `Potion.name` (none: the path), and its effects
+/// as (effect id, duration ticks, amplifier).
+pub type ModPotion = (String, Option<String>, Vec<(String, i32, i32)>);
+/// Registers the content mods' potions (`Registries.POTION`), `<ns>:<path>` ids in registry order. The
+/// list is set once per process: false when it already was, and the potions stay those of the first
+/// call until the game restarts. A mod effect is named `<ns>:<path>`, a vanilla one with or without
+/// `minecraft:`.
+pub fn register_mod_potions(potions: impl IntoIterator<Item = ModPotion>) -> bool {
+    if MOD_POTIONS.get().is_some() {
+        return false;
+    }
+    let defs = potions
+        .into_iter()
+        .map(|(id, name, effects)| {
+            debug_assert!(id.contains(':'), "{id} has no namespace");
+            // `Potion.getName`: the explicit name, else the registered path.
+            let name =
+                name.unwrap_or_else(|| id.split_once(':').map_or(&id[..], |(_, p)| p).to_owned());
+            let effects: Vec<(&'static str, i32, i32)> = effects
+                .into_iter()
+                .map(|(effect, duration, amplifier)| {
+                    let effect = effect
+                        .strip_prefix("minecraft:")
+                        .unwrap_or(&effect)
+                        .to_owned();
+                    (&*Box::leak(effect.into_boxed_str()), duration, amplifier)
+                })
+                .collect();
+            PotionDef {
+                id: Box::leak(id.into_boxed_str()),
+                name: Box::leak(name.into_boxed_str()),
+                effects: Box::leak(effects.into_boxed_slice()),
+            }
+        })
+        .collect();
+    MOD_POTIONS.set(defs).is_ok()
+}
+/// The content mods' potions, in registry order.
+pub fn mod_potions() -> &'static [PotionDef] {
+    MOD_POTIONS.get().map_or(&[], Vec::as_slice)
+}
+/// Every registered potion: vanilla's, then the content mods'.
+pub fn all_potions() -> impl Iterator<Item = &'static PotionDef> {
+    POTIONS.iter().chain(mod_potions())
+}
+/// The registry id of a potion, `minecraft:` for vanilla's.
+pub fn potion_key(def: &PotionDef) -> String {
+    if def.id.contains(':') {
+        def.id.to_owned()
+    } else {
+        format!("minecraft:{}", def.id)
+    }
+}
+/// Out of line, so vanilla's lookups stay as they were.
+#[cold]
+#[inline(never)]
+fn mod_potion(id: &str) -> Option<&'static PotionDef> {
+    mod_potions().iter().find(|p| p.id == id)
 }
 /// `PotionContents.BASE_POTION_COLOR` (ARGB -13083194) as RGB.
 pub const BASE_POTION_COLOR: u32 = 0x385DC6;
@@ -451,5 +515,49 @@ mod tests {
         let ids: Vec<_> = all_effects().map(|e| e.id).collect();
         assert_eq!(ids.len(), EFFECTS.len() + 2);
         assert_eq!(ids.last(), Some(&"ruby:first"));
+    }
+
+    /// The only test that registers potions: the registry is set once per process.
+    #[test]
+    fn mod_potions_resolve_by_their_namespaced_id() {
+        assert!(register_mod_potions([
+            (
+                "ruby:reaching".to_owned(),
+                None,
+                vec![("minecraft:speed".to_owned(), 72000, 0)]
+            ),
+            (
+                "ruby:strong_reaching".to_owned(),
+                Some("reaching".to_owned()),
+                vec![("ruby:reach".to_owned(), 36000, 1)]
+            ),
+        ]));
+        assert!(!register_mod_potions([(
+            "ruby:late".to_owned(),
+            None,
+            vec![]
+        )]));
+        let reaching = potion("ruby:reaching").unwrap();
+        assert_eq!(
+            (reaching.name, reaching.effects),
+            ("reaching", &[("speed", 72000, 0)][..])
+        );
+        let strong = potion("ruby:strong_reaching").unwrap();
+        assert_eq!(
+            (strong.name, strong.effects),
+            ("reaching", &[("ruby:reach", 36000, 1)][..])
+        );
+        assert!(potion("ruby:late").is_none() && potion("reaching").is_none());
+        assert_eq!(potion("minecraft:swiftness").unwrap().id, "swiftness");
+        assert_eq!(potion_key(reaching), "ruby:reaching");
+        assert_eq!(
+            potion_key(potion("swiftness").unwrap()),
+            "minecraft:swiftness"
+        );
+        assert_eq!(all_potions().count(), POTIONS.len() + 2);
+        assert_eq!(
+            all_potions().last().map(|p| p.id),
+            Some("ruby:strong_reaching")
+        );
     }
 }

@@ -186,7 +186,7 @@ A jar reference supplies assets and data, not the original Java behavior: port t
 A content mod has capability `registries` and carries `assets/` and `data/` in the `.hmod`. It adds blocks and items
 by declaring them in `data/<id>/horizon/block/*.json` and `data/<id>/horizon/item/*.json`, each copying a vanilla
 template ([modpacks.md](https://github.com/horizon-rust/horizon/blob/main/docs/modpacks.md#registries-02-data-driven-blocks-items-and-mob-effects)), and creative tabs, mob
-effects, entity types and menu types (each below) in `creative_tab/`, `mob_effect/`, `entity_type/` and `menu/` beside
+effects, potions, brewing mixes, entity types and menu types (each below) in `creative_tab/`, `mob_effect/`, `potion/`, `brewing_mix/`, `entity_type/` and `menu/` beside
 them. `fluid/` gives a fluid a client look (`sprite`, an atlas sprite id, and `tint`, `0xAARRGGBB`, both optional), as
 NeoForge's `IClientFluidTypeExtensions`; the fluid needs no block, and a recipe page draws its well from it. Its `world`
 object makes it exist in the world: `{"world": {}}` adds the block `<id>:<path>`, a copy of `minecraft:water` that flows
@@ -692,6 +692,33 @@ Code mods read a registered type's classification with `effect_key.category(host
 which returns `EffectCategory::Beneficial`, `Harmful` or `Neutral`. For an active
 instance, use `active_effect.id.category(host)`. The read works on both sides and
 returns `None` before the effect registry is complete; it never guesses a category.
+
+A mod potion is declared in `data/<id>/horizon/potion/<name>.json` with what `new Potion(name, effects...)` takes, its
+effects (`id`, `duration` in ticks, `-1` for infinite, and an `amplifier`, 0 by default) and an optional `name`, the
+`Potion.name` that gives `item.minecraft.potion.effect.<name>` (the path when left out, so `long_x` and `strong_x` may
+share `x`'s):
+
+```json
+{ "effects": [{ "id": "ruby:reach", "duration": 72000 }] }
+```
+
+It is the potion `<id>:<name>`, a `Registries.POTION` entry: `potion_contents` names it (`/give @s potion[potion_contents="ruby:reaching"]`),
+saves and block entities keep the id, and the potion, splash potion, lingering potion and tipped arrow of it name,
+colour, tip and apply its effects as vanilla's do. A mod effect is named in full (`ruby:reach`), a vanilla one with or
+without `minecraft:`. The potion's name is the translation `item.minecraft.potion.effect.<name>` (and
+`splash_potion`, `lingering_potion`, `tipped_arrow`) from the mod's `assets/minecraft/lang/` or `assets/<id>/lang/`. Each potion
+converts like vanilla's: gunpowder makes it a splash potion and dragon's breath makes that a lingering one.
+
+A mod brewing mix is declared in `data/<id>/horizon/brewing_mix/<name>.json`, what `PotionBrewing.Builder.addMix(input,
+ingredient, output)` takes: the potions in and out and the ingredient (an item id, a `#tag` or a list of them):
+
+```json
+{ "input": "minecraft:awkward", "ingredient": "ruby:crab_claw", "output": "ruby:reaching" }
+```
+
+As vanilla's builder does, the game brews it in the potion, splash and lingering bottles alike, and the ingredient is
+accepted in the stand's top slot. A mod may instead ship `minecraft:brewing` recipe files in `data/<id>/recipe/brewing/`
+for one bottle only. Creative-tab entries for the potions are the tab file's.
 
 A mod entity type is declared in `data/<id>/horizon/entity_type/<name>.json`. It copies a vanilla type:
 `minecraft:snowball`, a thrown item projectile, or a living mob (below). A thrown type's `item` is one of the mod's own

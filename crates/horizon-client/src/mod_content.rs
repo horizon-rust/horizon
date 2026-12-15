@@ -21,8 +21,9 @@ use horizon_core::{
     nbt::{Compound, JavaString, Limits, Tag},
 };
 use horizon_mod_package::content::{
-    Block, BlockEntityType, BlockShapes, Content, CreativeTab, EntityType, FluidLook, MenuType,
-    MobEffect, Rarity, StateProperty, StateValues, VanillaBlockShapes, VanillaShape,
+    Block, BlockEntityType, BlockShapes, BrewingMix, Content, CreativeTab, EntityType, FluidLook,
+    MenuType, MobEffect, Potion, Rarity, StateProperty, StateValues, VanillaBlockShapes,
+    VanillaShape,
 };
 use horizon_mod_package::manifest::{
     JarInputsError, JarRef, collect_jar_requirements, missing_jars,
@@ -99,6 +100,23 @@ pub fn mob_effects_with_owners(mods: &[ContentMod]) -> Vec<(&str, &MobEffect)> {
         .collect();
     effects.sort_by(|(_, a), (_, b)| a.id.cmp(&b.id));
     effects
+}
+
+/// The mods' potions in registry order: by id, as effects are.
+pub fn potions(mods: &[ContentMod]) -> Vec<&Potion> {
+    let mut potions: Vec<&Potion> = mods.iter().flat_map(|m| &m.content.potions).collect();
+    potions.sort_by(|a, b| a.id.cmp(&b.id));
+    potions
+}
+
+/// The mods' brewing mixes in registry order: by id.
+pub fn brewing_mixes(mods: &[ContentMod]) -> Vec<&BrewingMix> {
+    let mut mixes: Vec<&BrewingMix> = mods
+        .iter()
+        .flat_map(|m| &m.content.brewing_mixes)
+        .collect();
+    mixes.sort_by(|a, b| a.id.cmp(&b.id));
+    mixes
 }
 
 /// The mods' fluids in registry order, by id as effects are. Each takes two

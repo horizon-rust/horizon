@@ -13,9 +13,10 @@ use serde_json::Value;
 use std::{collections::HashSet, path::Path};
 
 pub use horizon_client_core::potions::{
-    BASE_POTION_COLOR, Category, EFFECTS, EffectDef, POTIONS, PotionDef, all_effects,
-    description_id, effect, is_mod_effect, mod_effects, namespaced, potion, potion_color,
-    register_mod_effects, register_mod_effects_owned, set_pack_colors,
+    BASE_POTION_COLOR, Category, EFFECTS, EffectDef, ModPotion, POTIONS, PotionDef, all_effects,
+    all_potions, description_id, effect, is_mod_effect, mod_effects, mod_potions, namespaced,
+    potion, potion_color, potion_key, register_mod_effects, register_mod_effects_owned,
+    register_mod_potions, set_pack_colors,
 };
 /// `StringUtil.formatTickDuration`: mm:ss, or hh:mm:ss from an hour up, every
 /// field two digits.
@@ -274,6 +275,81 @@ pub struct BrewingRecipe {
     pub reagent: PotionIngredient,
     pub output: ItemStack,
 }
+/// A brewing mix a content mod declares: `PotionBrewing.Builder.addMix(input, ingredient, output)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModBrewingMix {
+    /// `<ns>:<path>`, the recipe's name.
+    pub id: String,
+    /// The potion in the bottle.
+    pub input: String,
+    /// `Ingredient`'s `item` field: an item id, `#tag` or list of them.
+    pub ingredient: Value,
+    /// The potion the bottle becomes.
+    pub output: String,
+}
+/// The content mods' brewing mixes, set once per process like their potions.
+static MOD_MIXES: std::sync::OnceLock<Vec<ModBrewingMix>> = std::sync::OnceLock::new();
+/// Registers the content mods' brewing mixes: false when they were set already.
+pub fn register_mod_brewing_mixes(mixes: impl IntoIterator<Item = ModBrewingMix>) -> bool {
+    MOD_MIXES.set(mixes.into_iter().collect()).is_ok()
+}
+/// The content mods' brewing mixes, in registry order.
+pub fn mod_brewing_mixes() -> &'static [ModBrewingMix] {
+    MOD_MIXES.get().map_or(&[], Vec::as_slice)
+}
+/// The three bottles `PotionBrewing.Builder` carries a mix into: a potion, a splash potion, a lingering one.
+const CONTAINERS: [&str; 3] = ["potion", "splash_potion", "lingering_potion"];
+/// What `PotionBrewing.Builder.build` adds for the mods' potions and mixes, as vanilla's brewing recipe
+/// files list them for its own: every mix in each of the three bottles (`from` + ingredient -> `to`), and for
+/// every potion the bottle conversions (gunpowder: potion to splash, dragon's breath: splash to lingering).
+pub fn mod_potion_recipes(
+    items: &Items,
+    potions: &[PotionDef],
+    mixes: &[ModBrewingMix],
+) -> Vec<BrewingRecipe> {
+    let output = |container: &str, potion: &str| {
+        ItemStack::new(&format!("minecraft:{container}"), 1).with_potion(potion)
+    };
+    let input = |container: &str, potion: &str| {
+        PotionIngredient::parse(
+            &serde_json::json!({
+                "item": format!("minecraft:{container}"),
+                "potion_contents": {"potions": potion},
+            }),
+            items,
+        )
+    };
+    let reagent =
+        |item: &Value| PotionIngredient::parse(&serde_json::json!({ "item": item }), items);
+    let mut recipes = Vec::new();
+    for potion in potions {
+        let key = potion_key(potion);
+        let (ns, path) = key.split_once(':').unwrap_or(("minecraft", &key));
+        for (from, ingredient, to) in [
+            ("potion", "gunpowder", "splash_potion"),
+            ("splash_potion", "dragon_breath", "lingering_potion"),
+        ] {
+            recipes.push(BrewingRecipe {
+                id: format!("{ns}:brewing/{from}_{path}_{ingredient}"),
+                input: input(from, &key),
+                reagent: reagent(&Value::from(format!("minecraft:{ingredient}"))),
+                output: output(to, &key),
+            });
+        }
+    }
+    for mix in mixes {
+        let (ns, path) = mix.id.split_once(':').unwrap_or(("minecraft", &mix.id));
+        for container in CONTAINERS {
+            recipes.push(BrewingRecipe {
+                id: format!("{ns}:brewing/{container}_{path}"),
+                input: input(container, &mix.input),
+                reagent: reagent(&mix.ingredient),
+                output: output(container, &mix.output),
+            });
+        }
+    }
+    recipes
+}
 #[derive(Clone)]
 pub struct Brewing {
     pub recipes: Vec<BrewingRecipe>,
@@ -316,6 +392,11 @@ impl Brewing {
                 output,
             });
         }
+        recipes.extend(mod_potion_recipes(
+            items,
+            mod_potions(),
+            mod_brewing_mixes(),
+        ));
         let reagents = recipes
             .iter()
             .flat_map(|r| r.reagent.items.iter().cloned())
@@ -846,6 +927,77 @@ mod tests {
         let t = tooltip(&poison, 1.0, 20.0, &|_| None);
         assert_eq!(t[0].0, "poison II (00:21)");
         assert_eq!(POTIONS.len(), 46);
+    }
+
+    /// `PotionBrewing.Builder`: a mod's mix brews in the potion, splash and lingering bottles, a mod's
+    /// potion converts to splash (gunpowder) and lingering (dragon's breath), and each ingredient is a
+    /// valid top-slot item.
+    #[test]
+    fn mod_potions_and_mixes_expand_into_the_three_bottles() {
+        let items = Items::for_tests(Default::default());
+        let potions = [PotionDef {
+            id: "ruby:reaching",
+            name: "reaching",
+            effects: &[("ruby:reach", 72000, 0)],
+        }];
+        let mixes = [ModBrewingMix {
+            id: "ruby:reaching".into(),
+            input: "minecraft:awkward".into(),
+            ingredient: Value::from("ruby:crab_claw"),
+            output: "ruby:reaching".into(),
+        }];
+        let recipes = mod_potion_recipes(&items, &potions, &mixes);
+        let ids: Vec<_> = recipes.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "ruby:brewing/potion_reaching_gunpowder",
+                "ruby:brewing/splash_potion_reaching_dragon_breath",
+                "ruby:brewing/potion_reaching",
+                "ruby:brewing/splash_potion_reaching",
+                "ruby:brewing/lingering_potion_reaching",
+            ]
+        );
+        let brewing = Brewing {
+            reagents: recipes
+                .iter()
+                .flat_map(|r| r.reagent.items.iter().cloned())
+                .collect(),
+            recipes,
+            inputs: HashSet::new(),
+        };
+        assert!(brewing.is_reagent(&ItemStack::new("ruby:crab_claw", 1)));
+        let bottle = |item: &str, potion: &str| ItemStack::new(item, 1).with_potion(potion);
+        let claw = ItemStack::new("ruby:crab_claw", 1);
+        for (container, input) in [
+            ("minecraft:potion", "minecraft:awkward"),
+            ("minecraft:splash_potion", "minecraft:awkward"),
+            ("minecraft:lingering_potion", "minecraft:awkward"),
+        ] {
+            let found = brewing.find(&bottle(container, input), &claw).unwrap();
+            assert_eq!(&*found.output.item, container);
+            assert_eq!(found.output.potion(), Some("ruby:reaching"));
+        }
+        assert!(
+            brewing
+                .find(&bottle("minecraft:potion", "minecraft:water"), &claw)
+                .is_none()
+        );
+        let splash = brewing
+            .find(
+                &bottle("minecraft:potion", "ruby:reaching"),
+                &ItemStack::new("minecraft:gunpowder", 1),
+            )
+            .unwrap();
+        assert_eq!(&*splash.output.item, "minecraft:splash_potion");
+        assert_eq!(splash.output.potion(), Some("ruby:reaching"));
+        let lingering = brewing
+            .find(
+                &bottle("minecraft:splash_potion", "ruby:reaching"),
+                &ItemStack::new("minecraft:dragon_breath", 1),
+            )
+            .unwrap();
+        assert_eq!(&*lingering.output.item, "minecraft:lingering_potion");
     }
 
     #[test]
