@@ -80,15 +80,6 @@ impl ClimbingWorld for MotionWorld<'_, '_, '_> {
     }
 }
 
-impl MotionWorld<'_, '_, '_> {
-    /// The player's climbing numbers (`LivingAirWorld::climb_motion`): vanilla's. Replaceable so a
-    /// native mod can change them (an inherent method, as a trait method below the game crate is
-    /// not a target yet).
-    fn climbing_motion(&mut self) -> Result<ClimbMotion> {
-        Ok(crate::gameplay_knobs::climb_motion(ClimbMotion::VANILLA))
-    }
-}
-
 impl LivingAirWorld for MotionWorld<'_, '_, '_> {
     type Error = Box<dyn std::error::Error>;
     fn movement_support_position(&mut self) -> Result<BlockPos> {
@@ -161,8 +152,9 @@ impl LivingAirWorld for MotionWorld<'_, '_, '_> {
                     .is_scaffolding_collision(state),
         )
     }
+    /// Vanilla's climbing numbers, which a native mod may replace (`gameplay_knobs::climb_motion`).
     fn climb_motion(&mut self) -> Result<ClimbMotion> {
-        self.climbing_motion()
+        Ok(crate::gameplay_knobs::climb_motion(ClimbMotion::VANILLA))
     }
     fn suppressing_ladder_slide(&mut self) -> Result<bool> {
         Ok(self.player.shift_key_down && !(self.player.client_side && self.player.flying))
