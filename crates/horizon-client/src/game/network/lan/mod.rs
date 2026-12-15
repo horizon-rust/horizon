@@ -2408,7 +2408,6 @@ impl Game<'_> {
             e.meta.push((8, serializer::INT, Value::Int(o.value)));
         }
         self.lan_object_states(out, drain_minecart_steps, after);
-        self.lan_general_states(out, after);
     }
 
     /// `LivingEntity.updateSynchronizedMobEffectParticles` while a native mod
