@@ -417,6 +417,9 @@ impl Arena {
         }
     }
 
+    /// A new page's source buffer: `Some(None)` when the arena keeps none, `None` when it
+    /// keeps them and there is no memory for this one, so the page is refused rather than
+    /// made without the records `copy` and `grow` would need (#24131).
     fn page_sources(&self, device: &wgpu::Device, capacity: u64) -> Option<Option<wgpu::Buffer>> {
         if self.attributes {
             return try_create(
@@ -429,11 +432,10 @@ impl Arena {
             )
             .map(Some);
         }
-        Some(
-            self.sources_enabled
-                .then(|| Self::source_buffer(device, capacity))
-                .flatten(),
-        )
+        match self.sources_enabled {
+            true => Self::source_buffer(device, capacity).map(Some),
+            false => Some(None),
+        }
     }
 
     fn source_buffer(device: &wgpu::Device, capacity: u64) -> Option<wgpu::Buffer> {
@@ -832,13 +834,6 @@ impl Arena {
     /// or while a pack reads quad sources, for its sources: `copy` would move the
     /// ranges without them, and the shrink waits instead.
     pub fn open_page(&mut self, device: &wgpu::Device, capacity: u64) -> bool {
-        let sources = match self.sources_enabled {
-            true => match Self::source_buffer(device, capacity) {
-                Some(sources) => Some(sources),
-                None => return false,
-            },
-            false => None,
-        };
         let Some(looks) = self.look_buffer(device, capacity) else {
             return false;
         };
