@@ -966,6 +966,80 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn portable_ender_chest_checks_health_before_and_after_the_open_hook() {
+        struct DrainOnOpen(mod_api::LivingRef);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for DrainOnOpen {
+            fn container_opened(
+                &self,
+                host: &mut dyn ServerHost,
+                _: &mut mod_api::ContainerOpenedEvent<'_>,
+            ) -> mod_api::Flow {
+                assert!(self.0.set_health(host, 0.0));
+                mod_api::Flow::Continue
+            }
+        }
+        struct DrainOnClose(mod_api::LivingRef);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for DrainOnClose {
+            fn player_container_close(
+                &self,
+                host: &mut dyn ServerHost,
+                _: &mut mod_api::PlayerContainerCloseEvent<'_>,
+            ) {
+                assert!(self.0.set_health(host, 0.0));
+            }
+        }
+        with_game(|game| {
+            let rx = watched_guest(game);
+            let player = game.player(123).unwrap();
+            let living = game.living(player.entity()).unwrap();
+            let old = open(game, 1, "old", MenuReplace::CloseFirst);
+            sent(&rx);
+
+            let drain = mod_api::ModEntry::new("drain", Box::new(DrainOnOpen(living)));
+            mod_platform::testing::with_mods(vec![drain].into(), || {
+                assert!(!player.open_ender_chest(game));
+            });
+            assert_eq!(living.health(game), Some(0.0));
+            assert!(!game.lan.as_ref().unwrap().hub.guest(1).unwrap().dead);
+            assert!(!player.open_ender_chest(game));
+
+            // Revival is visible before the guest record catches up. The rest of
+            // the item use can still take that health away before the turn ends.
+            game.as_guest(1, |game| {
+                assert!(living.set_health(game, 1.0));
+                assert!(player.open_ender_chest(game));
+                assert!(living.set_health(game, 0.0));
+            })
+            .unwrap();
+            assert_eq!(game.guest_open_windows(1), [old]);
+            assert!(
+                !sent(&rx)
+                    .iter()
+                    .any(|p| matches!(p, C::ContainerClose(_) | C::OpenScreen(_)))
+            );
+
+            game.as_guest(1, |game| {
+                assert!(living.set_health(game, 1.0));
+                assert!(player.open_ender_chest(game));
+            })
+            .unwrap();
+            assert!(sent(&rx).iter().any(|p| matches!(p, C::OpenScreen(_))));
+
+            let drain = mod_api::ModEntry::new("drain", Box::new(DrainOnClose(living)));
+            mod_platform::testing::with_mods(vec![drain].into(), || {
+                game.as_guest(1, |game| assert!(player.open_ender_chest(game)))
+                    .unwrap();
+            });
+            assert_eq!(living.health(game), Some(0.0));
+            assert!(!game.guest_window_open(1));
+            assert!(!sent(&rx).iter().any(|p| matches!(p, C::OpenScreen(_))));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn portable_ender_chest_uses_the_item_users_live_slots() {
         use mod_api::{HostSide, InteractionResult, ItemPart, Registrar, RegistrationContext};
 

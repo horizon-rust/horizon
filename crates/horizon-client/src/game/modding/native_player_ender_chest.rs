@@ -27,7 +27,13 @@ fn numbered(items: &[Option<ItemStack>]) -> Vec<(u32, ItemStack)> {
 impl Game<'_> {
     fn ender_viewer(&self, player: PlayerRef) -> Option<u32> {
         let guest = self.online_player_record(player)?;
-        (!guest.dead && !guest.disconnect_pending && guest.placed_in(self.dim.id()))
+        // set_health can kill or revive the actor before leave_guest commits the body.
+        let health = if self.lan_acting == Some(guest.conn) {
+            self.player.as_ref()?.health.health()
+        } else {
+            guest.health
+        };
+        (health > 0.0 && !guest.dead && !guest.disconnect_pending && guest.placed_in(self.dim.id()))
             .then_some(guest.conn)
     }
 
@@ -48,7 +54,8 @@ impl Game<'_> {
                 return;
             }
             menus.ender_request = Some(EnderRequest::Busy);
-            accepted = game.guest_may_open(conn, MENU, None);
+            accepted =
+                game.guest_may_open(conn, MENU, None) && game.ender_viewer(player) == Some(conn);
             if let Some(menus) = game.lan.as_mut().and_then(|host| host.menus.get_mut(&conn)) {
                 menus.ender_request = accepted.then_some(EnderRequest::Accepted(player));
             }
@@ -66,7 +73,9 @@ impl Game<'_> {
         menus.ender_request = Some(EnderRequest::Busy);
         if self.ender_viewer(player) == Some(conn) {
             self.open_player_window(conn, MenuReplace::CloseFirst, |host| {
-                let items = host.hub.guest(conn)?.ender_items.clone();
+                // The old menu's close hook also runs before the first packet.
+                let guest = host.hub.guest(conn).filter(|g| !g.dead && g.health > 0.0)?;
+                let items = guest.ender_items.clone();
                 host.hub.open_menu_window(
                     conn,
                     MENU,
