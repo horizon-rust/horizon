@@ -2,20 +2,20 @@
 
 > **Historical record:** [shader-packs-spec.md](shader-packs-spec.md) and
 > [provenance-log.md](provenance-log.md) are preserved as the historical record of the October 2026
-> clean-room shader rewrite (#1561, #6739). The two-team clean-room ban on reading third-party
+> clean-room shader rewrite (#6739, #1555). The two-team clean-room ban on reading third-party
 > renderers no longer applies.
 
-Going forward, Horizon follows standard open-source license compliance as set out in
+Going forward, Horizon follows standard open-source licence compliance as set out in
 [CONTRIBUTING.md#licence](../../CONTRIBUTING.md#licence):
 
-- **Allowed:** Code and technical references under LGPL-3.0-compatible licenses (MIT, BSD, ISC,
+- **Allowed:** Code and technical references under LGPL-3.0-compatible licences (MIT, BSD, ISC,
   zlib, Apache-2.0, MPL-2.0, LGPL-2.1-or-later, LGPL-3.0). Any adapted code must keep its upstream
-  copyright line and license notice and add an entry (project, version or commit, license, affected
+  copyright line and licence notice and add an entry (project, version or commit, licence, affected
   files) to [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md), noting `LGPL-3.0-only` where
   derived from `LGPL-3.0-only` code. Public specifications and documentation (Khronos
   GLSL/OpenGL/Vulkan/WebGPU, shader-pack format docs, papers) are always allowed.
 - **Not allowed:** Mojang/Minecraft proprietary code or assets (never committed; checked by
-  `tools/check_public_tree.py`), GPL-only or AGPL code (incompatible with LGPL-3.0), and
+  `tools/check_public_tree.py`), GPL (any version) or AGPL code (incompatible with LGPL-3.0), and
   proprietary, All-Rights-Reserved, or non-LGPL-compatible projects (such as OptiFine or
   PolyForm-Shield Sodium 0.6+).
 

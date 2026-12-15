@@ -48,7 +48,7 @@ doesn't solve" below).
 ## Where things stand (19 October 2026)
 
 The next section describes the design once every part is in place. Some parts are live, some are waiting to merge,
-and some are waiting for Ludovic:
+and some are waiting for an organisation owner:
 
 | Part | Today |
 | --- | --- |
@@ -61,7 +61,7 @@ and some are waiting for Ludovic:
 | Smoke test and release-blocker before publishing | **Live**: since 2026-10-23 every release is the latest at once (one channel, Ludovic's decision), so it is published only after its smoke test passed and while no `release-blocker` is open. The 6-hour beta of the old Alpha, then stable flow (#1012) is gone. |
 | Reports marked suspicious | **Partly**: the scan of Discord for agents does it. Kira's issues do it once its pull request merges. |
 | Code owners' review of the pipeline | **Not yet**: `.github/CODEOWNERS` and its protection (#1015) wait for the App, below. Until then pipeline changes merge like any other once `verify` passes. |
-| Agents on their own GitHub App | **Not yet**: prepared, waiting for Ludovic to create it. Agents still use his account. |
+| Agents on their own GitHub App | **Not yet**: prepared, waiting for an organisation owner to create it. Agents still use a maintainer's account. |
 | Mac mini releases from a clean checkout | **Waiting to merge** (#1024): see "What this doesn't solve". |
 
 ## What stops it now
@@ -208,7 +208,7 @@ pull requests switch each client over.
 - **Approving pipeline changes** (rare): a pull request touching a file in `.github/CODEOWNERS` needs approval from
   `@horizon-rust/council`.
 - **Holding releases back or speeding one up**: maintainers label an issue `release-blocker` to hold every release
-  until it is closed; the council controls `release-now` for immediate releases.
+  until it is closed; the Horizon Team labels a pull request `release-now` to release it as soon as it merges.
 - **Creating the GitHub App**: an organisation owner creates and installs the `horizon-agent` GitHub App.
 - **Fork pull requests**: their checks run only after a maintainer approves them, and they run on the parity runner only
   after a maintainer has read them and added `run-parity`.
@@ -225,8 +225,8 @@ For version-pinned records of what a source review actually covered, see
   is good. Against a bad change, the safety nets are the checks and harnesses, review, the release smoke test and
   the release-blocker label. Since the single channel there is no 6-hour beta: a change reaches every player
   within minutes of merging.
-- **Until agents switch to the App**, they still work with a maintainer's GitHub account, so nothing technical separates their
-  actions from the agent's. Code owners' reviews are switched on together with the App.
+- **Until agents switch to the App**, they still work with a maintainer's GitHub account, so nothing technical separates
+  the maintainer's actions from the agents'. Code owners' reviews are switched on together with the App.
 - **The Mac mini** builds the macOS release and also runs pull requests' parity checks: a pull request from this
   repository runs its code there before review, and a fork's does once a maintainer adds `run-parity`. Code
   running there as the runner's user could tamper with what the next release builds. Releases check out clean

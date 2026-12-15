@@ -117,7 +117,7 @@ is out, so label that pull request `release-now` (or ask the council to) once it
 
 ## Kira
 
-Kira runs on the project server and needs no contributor's machine.
+Kira runs on a maintainer-hosted server and needs no contributor's machine.
 
 - **Questions Kira can't answer** ("passed to the team") are listed in #kira-handoffs. Answer the member in their
   thread.
