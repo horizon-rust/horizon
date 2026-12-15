@@ -213,7 +213,7 @@ fn build_region(seed: u64) -> Vec<Chunk> {
                         9..=14 => 4, // leaves
                         _ => 1,      // stone
                     };
-                    c.set((i & 15) as i32, y, (i >> 4) as i32, v);
+                    c.set(i & 15, y, i >> 4, v);
                 }
             }
             c.set(8, 48, 8, 2);
