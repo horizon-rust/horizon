@@ -524,11 +524,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "run by tools/test_lava_cauldron_entity_parity.py"]
+    #[ignore = "daily"]
     fn lava_cauldron_entity_fixture() {
         use crate::game::commands::Target;
-        use std::{fmt::Write as _, fs, path::PathBuf};
-        let work = PathBuf::from(std::env::var_os("HORIZON_CAULDRON_FIXTURE").unwrap());
+        use std::fmt::Write as _;
+        let path = std::env::var_os("HORIZON_CAULDRON_OUTPUT");
         let mut output = String::new();
         super::super::native_entity_refs::tests::with_game(|game| {
             game.build_registries();
@@ -544,11 +544,12 @@ mod tests {
             let lava = block("minecraft:lava_cauldron");
             let empty = block("minecraft:cauldron");
             let air = block("minecraft:air");
-            for line in fs::read_to_string(work.join("input.tsv")).unwrap().lines() {
-                let fields: Vec<_> = line.split('\t').collect();
-                let (kind, mode) = (fields[0], fields[1]);
-                let x = 8.0 + fields[2].parse::<f64>().unwrap();
-                let y = 64.0 + fields[3].parse::<f64>().unwrap();
+            // The daily run checks the same cases without requiring the Java
+            // harness. Only the differential run requests a copy of the results.
+            let mut check = |kind: &str, mode: &str, x: f64, y: f64, expected, sounds| {
+                let line = format!("{kind}\t{mode}\t{x}\t{y}");
+                let x = 8.0 + x;
+                let y = 64.0 + y;
                 game.world
                     .set(8, 64, 8, if mode == "empty" { empty } else { lava })
                     .unwrap();
@@ -595,13 +596,19 @@ mod tests {
                         .map(|c| (Target::Cart(c.id), c.damage as i32)),
                     _ => panic!("{line}"),
                 };
-                if let Some((target, value)) = result {
+                let state = result.map(|(target, value)| {
                     let tag = game.command_target_nbt(target).unwrap();
                     let fire = horizon_client::save::number(tag.get("Fire")).unwrap_or(0);
                     let frozen = horizon_client::save::number(tag.get("TicksFrozen")).unwrap_or(0);
-                    writeln!(output, "{line}\t{value},{fire},{frozen}\t{burns}").unwrap();
-                } else {
-                    writeln!(output, "{line}\tremoved\t{burns}").unwrap();
+                    (value, fire, frozen)
+                });
+                assert_eq!((state, burns), (expected, sounds), "{line}");
+                if path.is_some() {
+                    if let Some((value, fire, frozen)) = state {
+                        writeln!(output, "{line}\t{value},{fire},{frozen}\t{burns}").unwrap();
+                    } else {
+                        writeln!(output, "{line}\tremoved\t{burns}").unwrap();
+                    }
                 }
                 if mode == "landing" {
                     game.falling.update(0, |f| f.no_gravity = false);
@@ -623,9 +630,45 @@ mod tests {
                 game.boats.clear();
                 game.carts.clear();
                 game.dropped.clear();
+            };
+
+            // (orb health or vehicle damage, fire ticks, frozen ticks), or removed.
+            let burned = Some((1, 300, 0));
+            let lit = Some((0, 300, 0));
+            for (kind, hit, sounds, initial) in [
+                ("experience_orb", burned, 1, 5),
+                ("falling_block", lit, 0, 0),
+                ("oak_boat", None, 2, 0),
+                ("minecart", None, 2, 0),
+            ] {
+                let untouched = Some((initial, 0, 33));
+                check(kind, "lava", 0.5, 0.5, hit, sounds);
+                check(kind, "empty", 0.5, 0.5, untouched, 0);
+                check(kind, "immune", 0.5, 0.5, Some((initial, 300, 0)), 0);
+                check(kind, "silent", 0.5, 0.5, hit, 0);
+                check(kind, "above", 0.5, 1.0, untouched, 0);
+                check(kind, "outside", 2.0, 0.5, untouched, 0);
+                if matches!(kind, "falling_block" | "minecart") {
+                    check(kind, "long", 0.5, 0.5, Some((0, 420, 0)), 0);
+                }
             }
+            check(
+                "experience_orb",
+                "surface",
+                0.5,
+                0.9375,
+                Some((5, 0, 33)),
+                0,
+            );
+            check("experience_orb", "below_surface", 0.5, 0.93749, burned, 1);
+            check("experience_orb", "pair", 0.9, 0.5, None, 2);
+            check("falling_block", "rim", 0.5, 0.96, lit, 0);
+            check("falling_block", "landing", 0.5, 1.0, Some((0, 0, 33)), 0);
+            check("experience_orb", "afterburn", 0.5, 0.5, None, 1);
         });
-        fs::write(work.join("rust.tsv"), output).unwrap();
+        if let Some(path) = path {
+            std::fs::write(path, output).unwrap();
+        }
     }
 
     #[test]
