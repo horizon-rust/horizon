@@ -134,6 +134,9 @@ impl TimerQueue {
     }
 }
 
+/// One successful server data reload, shared by every resident region.
+pub(super) type DataResources = Arc<[(ResourceSource, Option<PackFilter>)]>;
+
 #[derive(Default)]
 pub(super) struct FnState {
     pub store: DataStore,
@@ -144,7 +147,7 @@ pub(super) struct FnState {
     packs: Vec<Arc<DataPack>>,
     /// The published resource manager, lowest priority first. Keep each filter
     /// with its source: it hides lower layers but never the pack's own files.
-    resources: Arc<[(ResourceSource, Option<PackFilter>)]>,
+    resources: DataResources,
     /// Enabled pack ids, in load order (later overrides earlier).
     enabled: Vec<String>,
     loaded: bool,
@@ -164,13 +167,19 @@ pub(super) struct FnState {
     pack_changes_waiting: Vec<(String, Context)>,
 }
 impl FnState {
-    /// A region takes the server's command data once per successful reload.
-    /// Report a new generation even when only a template or filter changed.
-    pub(super) fn share_from(&mut self, from: &FnState) -> bool {
-        if self.loaded && Arc::ptr_eq(&self.resources, &from.resources) {
-            return false;
+    /// A region's game takes what the server's game loaded from the world's packs: the functions, their tags, the
+    /// predicates and item modifiers they name. A region never loads packs itself (a reload is the server
+    /// thread's); it is copied when the server's differs in size (a reload), not at every lend.
+    pub(super) fn share_from(&mut self, from: &FnState) {
+        let (a, b) = (&self.store, &from.store);
+        if self.loaded
+            && a.functions.len() == b.functions.len()
+            && a.function_tags.len() == b.function_tags.len()
+            && a.predicates.len() == b.predicates.len()
+            && a.item_modifiers.len() == b.item_modifiers.len()
+        {
+            return;
         }
-        self.resources = Arc::clone(&from.resources);
         self.store.functions.clone_from(&from.store.functions);
         self.store
             .function_tags
@@ -182,6 +191,20 @@ impl FnState {
         self.ticking = None;
         self.permission = from.permission;
         self.loaded = true;
+    }
+    /// Resident regions do not necessarily return to the server between
+    /// commands. Take the new sources before consulting even a cached miss.
+    pub(super) fn refresh_resources(&mut self, global: &super::global_tick::GlobalTick) -> bool {
+        let current = global
+            .template_sources
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if Arc::ptr_eq(&self.resources, &current) {
+            return false;
+        }
+        let next = Arc::clone(&current);
+        drop(current);
+        self.resources = next;
         true
     }
     /// Installs a reloaded store; what was resolved from the old one is dropped.
@@ -663,10 +686,20 @@ impl Game<'_> {
         }
         // The built-in source already includes passive content. Without
         // vanilla, only those content changes remain below the world packs.
-        self.fns.resources = std::iter::once(stack.builtin.as_ref().unwrap_or(&stack.content))
+        let resources = std::iter::once(stack.builtin.as_ref().unwrap_or(&stack.content))
             .chain(stack.enabled_packs())
             .map(|pack| (pack.source().clone(), pack.filter()))
             .collect();
+        if !self.regions.worker {
+            let mut published = self
+                .regions
+                .global
+                .template_sources
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *published = Arc::clone(&resources);
+        }
+        self.fns.resources = resources;
         self.fns.replace_store(store);
         self.sync_function_registries(stack);
     }
