@@ -1,0 +1,3 @@
+ids = ["method:GoalContext::shoot"]
+why = "Adds a goal's ranged shot: RangedAttackMob.performRangedAttack spawns a projectile owned by the mob (a content mod's thrown type, a snowball or a small fireball), shot with Projectile.shoot from the mob's random. Mod mobs on the blaze, cow, sheep and mule templates (also new in this change) need it to replace a template's attack with their own projectile, as Let's Do Brewery's beer elemental does."
+migrate = "Additive. Call it from a goal's tick; the shot joins the level when the mob's tick ends, as the template's own shots do. It answers false and shoots nothing for a kind it does not take."

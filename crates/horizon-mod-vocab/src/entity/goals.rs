@@ -305,6 +305,24 @@ impl<'a> GoalContext<'a> {
     pub fn jump(&mut self) {
         self.inner.jump()
     }
+    /// `RangedAttackMob.performRangedAttack`'s shot: a projectile of `kind`
+    /// leaves `from`, owned by this mob, with `Projectile.shoot(direction,
+    /// speed, inaccuracy)` drawn from the mob's random, and joins the level
+    /// when the mob's tick ends (as the template's own shots do). `kind` is a
+    /// content mod's thrown type (`"template": "minecraft:snowball"`), or
+    /// `minecraft:snowball`, or `minecraft:small_fireball` (which flies along
+    /// `direction` as a blaze's does; `speed` and `inaccuracy` unused). False,
+    /// and nothing shot, for another kind or numbers that are not finite.
+    pub fn shoot(
+        &mut self,
+        kind: &str,
+        from: [f64; 3],
+        direction: [f64; 3],
+        speed: f32,
+        inaccuracy: f32,
+    ) -> bool {
+        self.inner.shoot(kind, from, direction, speed, inaccuracy)
+    }
 }
 
 // hidden: a game-side helper, not part of the mod surface
@@ -328,6 +346,17 @@ pub trait GoalCxBackend {
     fn set_target(&mut self, target: Option<LivingRef>) -> bool;
     /// `GoalContext::jump`.
     fn jump(&mut self);
+    /// `GoalContext::shoot`.
+    fn shoot(
+        &mut self,
+        _kind: &str,
+        _from: [f64; 3],
+        _direction: [f64; 3],
+        _speed: f32,
+        _inaccuracy: f32,
+    ) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

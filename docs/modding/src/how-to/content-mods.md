@@ -741,14 +741,19 @@ baby age scaling and the template's extra baby factors; cube sizes, pufferfish a
 their renderer rules. The usual visibility, 32-block radius cap and distance fade still apply.
 
 A living type copies a mob, the way NeoForge's `EntityType.Builder.of(Zombie::new, ...)` makes a type of a vanilla
-class: `minecraft:zombie`, `minecraft:skeleton`, `minecraft:drowned`, `minecraft:villager`, `minecraft:wandering_trader`, or one of the tameable mobs
+class: `minecraft:zombie`, `minecraft:skeleton`, `minecraft:drowned`, `minecraft:villager`, `minecraft:wandering_trader`, `minecraft:cow`, `minecraft:sheep`, `minecraft:mule`, `minecraft:blaze`, or one of the tameable mobs
 (`TamableAnimal`), `minecraft:wolf`, `minecraft:cat` and `minecraft:parrot`. A tameable type tames with its template's
 item, then sits, follows and teleports to its owner, and fights for it, as its template does. Its owner, sitting state
 and its template's own fields (a wolf's collar, a cat's or a parrot's variant) save and load under the type's id. A
 tamed wolf type's hits are its owner's, as a wolf's are. A parrot type rides a player's shoulder and comes back off
 as itself; drawing it there is its mod's (an [entity layer](client/entity-layers.md)), as vanilla draws only its own
-parrot there. Every living type is tracked to clients as far, and as often, as its template. It has no `item` or
-`damage`. `attributes`
+parrot there. The farm animals `minecraft:cow` and `minecraft:sheep` breed, follow their template's food and are
+milked or sheared and eat grass as their template is; `minecraft:mule` is the chested horse (tamed by riding, saddle,
+chest, leash); `minecraft:blaze` hovers, falls slowly and shoots its small fireballs. A mod that wants another shot
+removes the template's attack goal (`GoalRegistrar::remove_goals`) and adds its own, which shoots with
+`GoalContext::shoot`: a content mod's thrown type, a snowball or a small fireball, owned by the mob. A living type
+may declare its own box (`width` and `height`, as `EntityType.Builder.sized` takes them). Every living type is
+tracked to clients as far, and as often, as its template. It has no `item` or `damage`. `attributes`
 sets default attribute values that differ from its template's (`EntityAttributeCreationEvent`), by attribute id, and
 only for attributes the template has; one it lacks stops the content root's build:
 

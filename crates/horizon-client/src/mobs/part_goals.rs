@@ -87,6 +87,10 @@ pub trait GoalHost {
     ) -> Option<bool>;
     /// Run `goal`'s `op` on the mob in hand with the tick's `MobWorld`, naming
     /// `mod_id`'s `part` in a panic. None where this side runs no mod goals.
+    ///
+    /// `events`: the tick's own events, where the goal's shots
+    /// (`GoalContext::shoot`) go as `MobEvent::Projectile`.
+    #[allow(clippy::too_many_arguments)]
     fn run_goal(
         &self,
         goal: &mut Box<dyn mod_api::Goal>,
@@ -95,6 +99,7 @@ pub trait GoalHost {
         op: GoalOp,
         mod_id: &'static str,
         part: &'static str,
+        events: &mut Vec<super::MobEvent>,
     ) -> Option<bool>;
     /// Run `behavior`'s `op` on the mob in hand with the tick's `MobWorld`,
     /// naming `mod_id`'s `part` in a panic, over the same mob-tick view a
@@ -245,7 +250,7 @@ impl ModGoal {
     fn run(&mut self, m: &mut Mob, cx: &mut Cx, op: GoalOp) -> Option<bool> {
         let goal = self.goal.as_mut()?;
         cx.w.goal_host?
-            .run_goal(goal, m, cx.w, op, self.mod_id, self.part)
+            .run_goal(goal, m, cx.w, op, self.mod_id, self.part, cx.events)
     }
 }
 

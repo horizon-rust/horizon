@@ -33,6 +33,8 @@ mod live_support;
 mod live_vehicle;
 #[cfg(test)]
 mod redirect_tests;
+#[cfg(test)]
+mod shoot_tests;
 
 /// What a mod goal runs with: the mob in hand, the tick's `MobWorld` (the
 /// [`mobs::part_goals::GoalHost`], the snapshot and the player view ride on
@@ -42,6 +44,9 @@ pub(super) struct GoalCx<'a, 'w> {
     m: &'a mut Mob,
     w: &'a MobWorld<'w>,
     host: &'a dyn Host,
+    /// The goal's shots (`GoalContext::shoot`), handed to the tick's events
+    /// when the goal call returns.
+    shots: Vec<horizon_client::projectiles::Projectile>,
 }
 
 /// What a handle names in the goal view: the ticking mob itself, the player
@@ -489,6 +494,58 @@ impl GoalCxBackend for GoalCx<'_, '_> {
         // handle writes it.
         self.m.ai.jump = true;
     }
+
+    fn shoot(
+        &mut self,
+        kind: &str,
+        from: [f64; 3],
+        direction: [f64; 3],
+        speed: f32,
+        inaccuracy: f32,
+    ) -> bool {
+        match goal_shot(self.m, kind, from, direction, speed, inaccuracy) {
+            Some(shot) => {
+                self.shots.push(shot);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// `GoalContext::shoot`'s projectile, owned by `m` and shot from its random;
+/// None for a kind it does not take or numbers that are not finite.
+fn goal_shot(
+    m: &mut Mob,
+    kind: &str,
+    from: [f64; 3],
+    direction: [f64; 3],
+    speed: f32,
+    inaccuracy: f32,
+) -> Option<horizon_client::projectiles::Projectile> {
+    use horizon_client::projectiles::{Projectile, ProjectileKind, thrown_type};
+    use horizon_core::geometry::Vec3;
+    let finite = from.iter().chain(direction.iter()).all(|v| v.is_finite())
+        && speed.is_finite()
+        && inaccuracy.is_finite();
+    if !finite || direction.iter().all(|v| *v == 0.0) {
+        return None;
+    }
+    let at = Vec3::new(from[0], from[1], from[2]);
+    let owner = Some(Who::Mob(m.id));
+    if kind == "minecraft:small_fireball" {
+        return Some(
+            Projectile::fireball(ProjectileKind::SmallFireball, at, owner, direction)
+                .shot_by(m.yaw, m.head_pitch),
+        );
+    }
+    let kind = match kind {
+        "minecraft:snowball" => ProjectileKind::Snowball,
+        id => ProjectileKind::Thrown(thrown_type(id)?),
+    };
+    let mut p = Projectile::new(kind, at, owner);
+    p.shoot(&mut m.random, direction, speed, inaccuracy);
+    Some(p)
 }
 
 impl BehaviorCxBackend for GoalCx<'_, '_> {
@@ -762,6 +819,7 @@ impl mobs::part_goals::GoalHost for Game<'_> {
         op: GoalOp,
         mod_id: &'static str,
         part: &'static str,
+        events: &mut Vec<mobs::MobEvent>,
     ) -> Option<bool> {
         let call = match op {
             GoalOp::CanUse => "goal_can_use",
@@ -770,14 +828,19 @@ impl mobs::part_goals::GoalHost for Game<'_> {
             GoalOp::Stop => "goal_stop",
             GoalOp::Tick => "goal_tick",
         };
-        let mut gcx = GoalCx { m, w, host: self };
+        let mut gcx = GoalCx {
+            m,
+            w,
+            host: self,
+            shots: Vec::new(),
+        };
         let mut context = mod_api::GoalContext::new(&mut gcx);
         let _guard = enter_native_mod(ModCall {
             id: mod_id,
             hook: call,
             part: Some(part),
         });
-        Some(match op {
+        let answer = match op {
             GoalOp::CanUse => goal.can_use(&mut context),
             GoalOp::CanContinue => goal.can_continue(&mut context),
             GoalOp::Start => {
@@ -792,7 +855,10 @@ impl mobs::part_goals::GoalHost for Game<'_> {
                 goal.tick(&mut context);
                 true
             }
-        })
+        };
+        drop(context);
+        events.extend(gcx.shots.drain(..).map(mobs::MobEvent::Projectile));
+        Some(answer)
     }
 
     fn run_behavior(
@@ -813,7 +879,12 @@ impl mobs::part_goals::GoalHost for Game<'_> {
         };
         // The same view a goal runs on (arismoko/horizon#824): one boundary, the brain's
         // memories typed on top.
-        let mut gcx = GoalCx { m, w, host: self };
+        let mut gcx = GoalCx {
+            m,
+            w,
+            host: self,
+            shots: Vec::new(),
+        };
         let mut context = mod_api::BehaviorCx::new(&mut gcx);
         let _guard = enter_native_mod(ModCall {
             id: mod_id,
@@ -866,6 +937,7 @@ impl Game<'_> {
             m: mob,
             w: &world,
             host: self,
+            shots: Vec::new(),
         };
         super::native_hooks::NativeHookHost { host: &context }
             .native_mob_despawn(dimension, entity, kind, pos, result);
@@ -902,6 +974,7 @@ impl Game<'_> {
             m: mob,
             w: world,
             host: self,
+            shots: Vec::new(),
         };
         let mut new_target = original;
         let mut cancel = false;

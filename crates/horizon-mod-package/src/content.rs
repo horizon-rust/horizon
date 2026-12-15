@@ -888,11 +888,15 @@ pub const DYE_COLORS: [&str; 16] = [
 /// the vanilla entity types a mod's type may copy: thrown item
 /// projectiles (`ThrowableItemProjectile`), then living mobs
 /// ([`LIVING_TEMPLATES`]).
-pub const ENTITY_TEMPLATES: [&str; 9] = [
+pub const ENTITY_TEMPLATES: [&str; 13] = [
     "minecraft:snowball",
+    "minecraft:blaze",
     "minecraft:cat",
+    "minecraft:cow",
     "minecraft:drowned",
+    "minecraft:mule",
     "minecraft:parrot",
+    "minecraft:sheep",
     "minecraft:skeleton",
     "minecraft:villager",
     "minecraft:wandering_trader",
@@ -907,10 +911,20 @@ pub const ENTITY_TEMPLATES: [&str; 9] = [
 /// which a native mod can replace (`register_goals`); a villager's is its
 /// brain. The cat, the parrot and the wolf are the tameable ones
 /// (`TamableAnimal`): a type copying one tames, sits and follows its owner.
-pub const LIVING_TEMPLATES: [&str; 8] = [
+/// The cow and the sheep are the plain farm animals (`Animal`: breeding,
+/// tempting, a cow milked with a bucket, a sheep sheared and eating grass);
+/// the mule is the chested horse (`AbstractChestedHorse`: tamed by riding,
+/// saddle, chest, leash); the blaze is the hovering ranged mob (slow fall,
+/// `BlazeAttackGoal`, which a mod may replace with its own goal shooting its
+/// own thrown type through `GoalContext::shoot`).
+pub const LIVING_TEMPLATES: [&str; 12] = [
+    "minecraft:blaze",
     "minecraft:cat",
+    "minecraft:cow",
     "minecraft:drowned",
+    "minecraft:mule",
     "minecraft:parrot",
+    "minecraft:sheep",
     "minecraft:skeleton",
     "minecraft:villager",
     "minecraft:wandering_trader",
@@ -3056,6 +3070,24 @@ capabilities = ["registries"]
                 "data/ruby/horizon/entity_type/tabby.json",
                 br#"{"template": "minecraft:cat"}"#,
             ),
+            // The farm animals, the chested horse and the hovering shooter.
+            (
+                "data/ruby/horizon/entity_type/buffalo.json",
+                br#"{"template": "minecraft:cow", "width": 1.2, "height": 1.6,
+                     "attributes": {"minecraft:max_health": 20}}"#,
+            ),
+            (
+                "data/ruby/horizon/entity_type/fleece.json",
+                br#"{"template": "minecraft:sheep"}"#,
+            ),
+            (
+                "data/ruby/horizon/entity_type/packer.json",
+                br#"{"template": "minecraft:mule"}"#,
+            ),
+            (
+                "data/ruby/horizon/entity_type/wisp.json",
+                br#"{"template": "minecraft:blaze", "width": 0.6, "height": 1.8}"#,
+            ),
         ];
         let content = hmod("living", MANIFEST_TEXT, files).unwrap();
         let types: Vec<_> = content
@@ -3082,6 +3114,13 @@ capabilities = ["registries"]
                     vec![("minecraft:max_health", 30.0)]
                 ),
                 (
+                    "ruby:buffalo",
+                    "minecraft:cow",
+                    true,
+                    vec![("minecraft:max_health", 20.0)]
+                ),
+                ("ruby:fleece", "minecraft:sheep", true, vec![]),
+                (
                     "ruby:ghoul",
                     "minecraft:zombie",
                     true,
@@ -3104,8 +3143,10 @@ capabilities = ["registries"]
                 ),
                 ("ruby:macaw", "minecraft:parrot", true, vec![]),
                 ("ruby:merchant", "minecraft:wandering_trader", true, vec![]),
+                ("ruby:packer", "minecraft:mule", true, vec![]),
                 ("ruby:settler", "minecraft:villager", true, vec![]),
                 ("ruby:tabby", "minecraft:cat", true, vec![]),
+                ("ruby:wisp", "minecraft:blaze", true, vec![]),
             ]
         );
         let zombie = |rest: &str| format!(r#"{{"template": "minecraft:zombie"{rest}}}"#);

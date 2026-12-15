@@ -43,6 +43,7 @@ fn scoped_host_reads_live_other_mob_before_stale_snapshot() {
             m: &mut actor,
             w: &world,
             host: game,
+            shots: Vec::new(),
         };
         assert_eq!(entity.rotation(&context), Some([37.0, -12.0]));
         assert_eq!(LivingRef::new(entity).max_health(&context), Some(73.0));
@@ -80,6 +81,7 @@ fn scoped_host_known_uuid_reads_none_for_goal_mobs_without_minting() {
             m: &mut actor,
             w: &world,
             host: game,
+            shots: Vec::new(),
         };
         // A fresh mob has no UUID: neither mob has been given one.
         assert!(!game.persist.uuids.contains_key(&9001));
@@ -126,6 +128,7 @@ fn scoped_host_known_uuid_answers_saved_uuids_for_goal_mobs() {
             m: &mut actor,
             w: &world,
             host: game,
+            shots: Vec::new(),
         };
         // Inside a goal the ticking mob and a disjoint live mob answer the
         // UUID the game already knows them by (#21548).
@@ -170,6 +173,7 @@ fn scoped_host_known_uuid_answers_snapshot_mobs_and_none_without_one() {
             m: &mut actor,
             w: &world,
             host: game,
+            shots: Vec::new(),
         };
         assert_eq!(
             own.known_uuid(&context),
@@ -234,6 +238,7 @@ fn scoped_host_known_uuid_still_answers_for_players_in_a_goal() {
             m: &mut actor,
             w: &world,
             host: game,
+            shots: Vec::new(),
         };
         let selected = context.lookup_player(12).expect("selected guest is online");
         let other = context.lookup_player(13).expect("other guest is online");
@@ -292,6 +297,7 @@ fn scoped_host_resolves_other_real_players_from_the_game() {
             m: &mut actor,
             w: &world,
             host: game,
+            shots: Vec::new(),
         };
         let player = context.lookup_player(13).expect("other guest is online");
         assert_eq!(player.entity().id(), 13);
