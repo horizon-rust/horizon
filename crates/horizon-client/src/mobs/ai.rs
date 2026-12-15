@@ -1681,7 +1681,10 @@ pub(crate) fn effects_from_blocks(
                 });
                 // The start box at a standstill: inside only where the shape
                 // says so (a cauldron's filled shape, not its whole cell), as
-                // the sweep below decides for the move itself.
+                // the sweep below decides for the move itself. A start in the
+                // gap above a cauldron's lava stays unvisited, so the sweep
+                // can still hit the filled shape when the mob moves down
+                // into it (#21770).
                 let inside_start = solid
                     && match crate::block_contact::InsideWalk::inside_shape(&mut inside, state, at)
                     {
@@ -1779,7 +1782,7 @@ fn apply_entity_write(
                     id,
                     duration,
                     amplifier: i32::from(amplifier),
-                    registry_index: None,
+                    registry_index: mod_api::__private::effect_index(effect),
                     show_icon: true,
                     pass_slot: None,
                 });
@@ -2838,11 +2841,7 @@ fn ai_step(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut 
         || (m.species() == Species::Ravager && super::ravager::immobile(m))
         || super::equine::immobile(m)
         || m.species() == Species::Mannequin;
-    if matches!(
-        m.species(),
-        Species::Piglin | Species::PiglinBrute | Species::Hoglin
-    ) && m.alive()
-    {
+    if m.species() == Species::PiglinBrute && m.alive() {
         super::piglin::before_goals(m, w, level.random(), events);
     }
     // `LivingEntity.applyInput` runs before the `isImmobile` zeroing, and a
@@ -3359,6 +3358,11 @@ pub(super) fn server_ai_step(
         super::equine::ridden_step(m, w.loop_context);
         return;
     }
+    // React to hits and dead targets before the selectors can replace them,
+    // but only on the turns that will actually run the brain.
+    if matches!(m.species(), Species::Piglin | Species::Hoglin) {
+        super::piglin::before_goals(m, w, level.random(), events);
+    }
     super::riders::drive(m, w);
     let tick_count = super::dab::selector_tick(m);
     let id_based = tick_count + i64::from(m.id);
@@ -3481,7 +3485,7 @@ fn custom_server_ai_step(m: &mut Mob, cx: &mut Cx) {
         Species::Bat => super::bat::server_ai_step(m, cx.w, cx.events),
         Species::Bee => super::bee::server_ai_step(m, cx),
         Species::Frog => super::frog::server_ai_step(m, cx.w),
-        // Hoglin and Piglin.customServerAiStep: the brain, then updateActivity.
+        // Hoglin and Piglin.customServerAiStep: brain, activity, conversion.
         Species::Piglin | Species::Hoglin => super::piglin::brain_step(m, cx),
         Species::Zoglin => super::piglin::zoglin_step(m, cx),
         _ => {}
@@ -3504,10 +3508,14 @@ fn species_ai_step(
         Species::Wolf => super::tame::ai_step(m, w, events),
         Species::Cat => super::tame::cat_ai_step(m, events),
         Species::IronGolem => super::golem::iron_ai_step(m, w),
-        Species::Piglin | Species::PiglinBrute | Species::Hoglin => {
-            super::piglin::ai_step(m, w, level.random(), events)
+        Species::Piglin | Species::PiglinBrute | Species::Hoglin | Species::Zoglin => {
+            if m.extra.anim_ticks > 0 {
+                m.extra.anim_ticks -= 1;
+            }
+            if m.species() == Species::PiglinBrute && m.alive() {
+                super::piglin::brute_step(m, w, level.random(), events);
+            }
         }
-        Species::Zoglin if m.extra.anim_ticks > 0 => m.extra.anim_ticks -= 1,
         s if super::equine::is_equine(s) => super::equine::ai_step(m, w, events),
         Species::Phantom => super::phantom::flap_sound(m, events),
         Species::Warden => super::warden::ai_step(m, events),
@@ -4134,7 +4142,7 @@ pub fn after_hurt(m: &mut Mob, source: &Damage, attack: &crate::health::Attack) 
     }
 }
 /// Mob.doHurtTarget: attack damage (+ species extras) to the target.
-pub use super::combat::do_hurt_target;
+pub use super::combat::{do_hurt_target, do_hurt_target_any};
 /// Mob.ate: `gameEvent(GameEvent.EAT)`, then (Sheep.ate) the wool grows back and a baby
 /// grows.
 pub fn ate(m: &mut Mob, events: &mut Vec<MobEvent>) {
@@ -7345,6 +7353,52 @@ mod burn_and_rose_tests {
             effects_from_blocks(&mut m, w, level, &mut events);
             assert_eq!(m.health, start - 4.0, "one lava hit");
             assert_eq!(m.fire_ticks, 300, "ignited to the full time");
+        });
+        assert!(ran, "the vanilla test resources must be available");
+    }
+
+    /// `LavaCauldronBlock.entityInside` on the move itself (#21770): a
+    /// chicken that falls into the cauldron this tick is ignited and hurt
+    /// by the inside walk, while one standing on top of it is not.
+    #[test]
+    #[ignore = "daily"]
+    fn a_chicken_falling_into_a_lava_cauldron_burns() {
+        let build = build_with("minecraft:lava_cauldron");
+        let mut test_level = crate::health::TestLevel::new(0);
+        let level = &mut test_level.level();
+        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
+            let chicken = |at: Vec3| {
+                let kind = Arc::new(types.types["minecraft:chicken"].clone());
+                let mut m = Mob::new(1, kind, at, 0.0);
+                register(&mut m);
+                m
+            };
+            // Falling in: the tick's move ends standing in the lava.
+            let mut falling = chicken(Vec3::new(0.5, 66.0, 0.5));
+            falling.position = Vec3::new(0.5, 64.25, 0.5);
+            let mut events = Vec::new();
+            let start = falling.health;
+            effects_from_blocks(&mut falling, w, level, &mut events);
+            assert_eq!(falling.health, start - 4.0, "one lava hit on landing in");
+            assert_eq!(falling.fire_ticks, 300, "ignited to the full time");
+            // Starting in the gap above the lava must not count as a hit
+            // or mask the contact when the chicken moves down.
+            let mut at_rim = chicken(Vec3::new(0.5, 64.97, 0.5));
+            effects_from_blocks(&mut at_rim, w, level, &mut events);
+            assert_eq!(at_rim.health, start);
+            assert_eq!(at_rim.fire_ticks, 0);
+            at_rim.position = Vec3::new(0.5, 64.25, 0.5);
+            effects_from_blocks(&mut at_rim, w, level, &mut events);
+            assert_eq!(at_rim.health, start - 4.0);
+            assert_eq!(at_rim.fire_ticks, 300);
+
+            // Standing on top is outside the filled shape.
+            let mut on_top = chicken(Vec3::new(0.5, 65.0, 0.5));
+            let top_start = on_top.health;
+            let mut events = Vec::new();
+            effects_from_blocks(&mut on_top, w, level, &mut events);
+            assert_eq!(on_top.health, top_start, "unhurt on top");
+            assert_eq!(on_top.fire_ticks, 0, "not ignited on top");
         });
         assert!(ran, "the vanilla test resources must be available");
     }
