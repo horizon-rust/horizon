@@ -717,6 +717,34 @@ fn build_with_behaviour_json(
     })
 }
 
+/// A fingerprint of a shape's boxes (order-independent): shapes `same_identity` joins
+/// fingerprint alike, and lookalikes only share a bucket to be told apart there, so the
+/// dedup in `build_with_gameplay` assigns ids exactly as the linear scan did.
+fn shape_fingerprint(shape: &VoxelShape) -> u64 {
+    use horizon_core::geometry::Axis;
+    let mut boxes: Vec<u64> = shape
+        .boxes()
+        .iter()
+        .map(|b| {
+            let mut hash = 0xcbf2_9ce4_8422_2325u64;
+            for axis in [Axis::X, Axis::Y, Axis::Z] {
+                for value in [b.min(axis), b.max(axis)] {
+                    hash ^= value.to_bits();
+                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            hash
+        })
+        .collect();
+    boxes.sort_unstable();
+    let mut hash = (boxes.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    for value in boxes {
+        hash ^= value;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 fn build_with_gameplay<G: GameplayStateSource>(
     registry: &BlockRegistry,
     root: &Path,
@@ -799,11 +827,12 @@ fn build_with_gameplay<G: GameplayStateSource>(
     let mut shape_ids = Vec::with_capacity(table.state_count());
     // `cached_shape` returns a reference into the collision table, so every
     // state using one entry yields the same pointer, and a clone of that
-    // entry keeps its identity. Index the first dedup result per entry
-    // pointer instead of rescanning `shapes` for every state; a first-seen
-    // pointer still takes the scan below, so indices (and their order) are
-    // exactly what the scan alone produced.
+    // entry keeps its identity. Memoize the dedup result per entry pointer
+    // so repeats skip even the fingerprint; a first-seen entry still takes
+    // the fingerprint bucket scan below, which assigns ids exactly as the
+    // linear scan did.
     let mut by_entry: FxHashMap<usize, usize> = FxHashMap::default();
+    let mut by_fingerprint: HashMap<u64, Vec<usize>> = HashMap::new();
     for id in 0..table.state_count() {
         let Some(shape) = cached.cached_shape(BlockStateId(id as u32))? else {
             shape_ids.push(-1);
@@ -813,11 +842,19 @@ fn build_with_gameplay<G: GameplayStateSource>(
         let index = match by_entry.get(&entry) {
             Some(&index) => index,
             None => {
-                let index = match shapes.iter().position(|s| s.same_identity(shape)) {
+                let fingerprint = shape_fingerprint(shape);
+                let index = match by_fingerprint.get(&fingerprint).and_then(|candidates| {
+                    candidates
+                        .iter()
+                        .copied()
+                        .find(|&index| shapes[index].same_identity(shape))
+                }) {
                     Some(index) => index,
                     None => {
+                        let index = shapes.len();
                         shapes.push(shape.clone());
-                        shapes.len() - 1
+                        by_fingerprint.entry(fingerprint).or_default().push(index);
+                        index
                     }
                 };
                 by_entry.insert(entry, index);
