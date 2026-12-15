@@ -288,6 +288,7 @@ impl Game<'_> {
         self.streaming
             .extra
             .extend(waiting.into_iter().map(|chunk| (chunk, 0)));
+        self.streaming.hold_unknown_tickets();
         self.streaming.upload_backlog = self.pending_uploads.len();
         let result = self.commit_chunk_streaming();
         self.streaming.extra.truncate(areas);
@@ -342,6 +343,118 @@ impl Game<'_> {
         }
         (uploads, unloaded)
     }
+    /// Synchronously load or generate `key` to `FULL` status (resident and lit) in any open
+    /// server level (`dimension`), in place or parked, without switching the acting level.
+    /// Pumps generation and light jobs until ready, asks `dynamic_light` cells, and fires
+    /// `chunk_load` for any newly loaded columns while they are resident and before returning.
+    pub(in crate::game) fn load_full_chunk(&mut self, dimension: &str, key: (i32, i32)) -> bool {
+        use horizon_client::streaming::{FullColumnStart, PumpColumn};
+        if dimension == self.dim.id() {
+            match self.streaming.begin_full_column(&mut self.world, key) {
+                FullColumnStart::Ready => return true,
+                FullColumnStart::Unavailable => return false,
+                FullColumnStart::Loading => {}
+            }
+            loop {
+                let step = self.streaming.pump_column(&mut self.world, key);
+                if !self.world.loaded_chunks.is_empty() {
+                    self.finish_loaded_chunks();
+                    self.ask_loaded_light_emission();
+                    self.native_chunks_loaded();
+                }
+                match step {
+                    // The emission asks above may have queued a relight of a column pump
+                    // already counted ready; succeed only once that relight has landed.
+                    PumpColumn::Ready if self.streaming.full_column_ready(&self.world, key) => {
+                        self.streaming.end_full_column(key, true);
+                        return true;
+                    }
+                    PumpColumn::Failed => {
+                        self.streaming.end_full_column(key, false);
+                        return false;
+                    }
+                    PumpColumn::Ready | PumpColumn::Progress => {}
+                }
+            }
+        }
+        let start = {
+            let Some(parked) = self.levels.parked_mut_of(dimension) else {
+                return false;
+            };
+            parked.streaming.begin_full_column(&mut parked.world, key)
+        };
+        match start {
+            FullColumnStart::Ready => return true,
+            FullColumnStart::Unavailable => return false,
+            FullColumnStart::Loading => {}
+        }
+        loop {
+            let (step, newly_loaded) = {
+                let Some(parked) = self.levels.parked_mut_of(dimension) else {
+                    return false;
+                };
+                let step = parked.streaming.pump_column(&mut parked.world, key);
+                let newly_loaded = std::mem::take(&mut parked.world.loaded_chunks);
+                (step, newly_loaded)
+            };
+            if !newly_loaded.is_empty() {
+                self.finish_parked_loaded_chunks(dimension, &newly_loaded);
+            }
+            for &(x, z, _) in &newly_loaded {
+                self.ask_parked_chunk_light_emission(dimension, (x, z));
+            }
+            for (x, z, new) in newly_loaded {
+                self.native_chunk_load(dimension, [x, z], new);
+            }
+            match step {
+                // As in place: succeed only once any relight the emission asks queued
+                // has landed.
+                PumpColumn::Ready
+                    if self
+                        .levels
+                        .parked_of(dimension)
+                        .is_some_and(|parked| {
+                            parked.streaming.full_column_ready(&parked.world, key)
+                        }) =>
+                {
+                    if let Some(parked) = self.levels.parked_mut_of(dimension) {
+                        parked.streaming.end_full_column(key, true);
+                    }
+                    return true;
+                }
+                PumpColumn::Failed => {
+                    if let Some(parked) = self.levels.parked_mut_of(dimension) {
+                        parked.streaming.end_full_column(key, false);
+                    }
+                    return false;
+                }
+                PumpColumn::Ready | PumpColumn::Progress => {}
+            }
+        }
+    }
+    /// [`Self::finish_loaded_chunks`] for a parked level's just-loaded columns: swap the
+    /// parked world in, run the same stack-cleanup and lectern fixups against its chunks,
+    /// block entities and entities, and swap back. The acting level (dim, streaming) never
+    /// changes; the fixups cannot close a level, so the parked world is still there to
+    /// swap back.
+    fn finish_parked_loaded_chunks(
+        &mut self,
+        dimension: &str,
+        newly_loaded: &[(i32, i32, bool)],
+    ) {
+        {
+            let Some(parked) = self.levels.parked_mut_of(dimension) else {
+                return;
+            };
+            std::mem::swap(&mut self.world, &mut parked.world);
+        }
+        self.world.loaded_chunks = newly_loaded.to_vec();
+        self.finish_loaded_chunks();
+        self.world.loaded_chunks.clear();
+        if let Some(parked) = self.levels.parked_mut_of(dimension) {
+            std::mem::swap(&mut self.world, &mut parked.world);
+        }
+    }
     /// The fixups a just-loaded chunk needs the game for, before anything
     /// reads it: its saved stacks cleaned against this world's item
     /// prototypes (the worker that decoded it had no item table) and its
@@ -395,8 +508,10 @@ impl Game<'_> {
                 Ok(())
             })
         };
-        if let Err(e) = saved {
-            log::warn!("Horizon: keeping dirty chunks after a failed unload save: {e}");
+        if let Err(e) = &saved {
+            if !e.is::<horizon_client::save::StorageFailed>() {
+                log::warn!("Horizon: keeping dirty chunks after a failed unload save: {e}");
+            }
             plan.defer_dirty_unloads(&self.world);
             if let Some(census) = &mut census {
                 census.retain(|(place, _)| {
@@ -404,8 +519,10 @@ impl Game<'_> {
                 });
             }
         } else if let Some(census) = &census {
+            let saved_chunks: std::collections::HashSet<_> =
+                modified.iter().map(|chunk| (chunk.x, chunk.z)).collect();
             for entry in census {
-                if matches!(entry.0, Place::Chunk { cx, cz, .. } if self.world.modified.contains(&(cx, cz)))
+                if matches!(entry.0, Place::Chunk { cx, cz, .. } if saved_chunks.contains(&(cx, cz)))
                 {
                     self.publish_provenance_census(Pass::Save, std::slice::from_ref(entry));
                 }
