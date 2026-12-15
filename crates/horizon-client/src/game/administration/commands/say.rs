@@ -24,6 +24,12 @@ impl Game<'_> {
         } else {
             ("emote_command", "chat.type.emote")
         };
+        let hidden = if self.lan.is_some() {
+            let sender = self.source_chat_sender();
+            self.chat_hidden_from(sender, &name.plain(), &message.plain())
+        } else {
+            Vec::new()
+        };
         let line = self
             .lan
             .as_ref()
@@ -36,6 +42,7 @@ impl Game<'_> {
                     &bound,
                     component_nbt(&message.component_view()),
                     captured_for,
+                    &hidden,
                 );
                 host.hub
                     .sync_data()
@@ -50,9 +57,22 @@ impl Game<'_> {
         }
         if self.lan.is_some() && self.chat_capture.is_some() {
             // The broadcast skipped the acting player: their copy goes with
-            // the captured output. Without one (the console), the broadcast
-            // reached everyone and the console logged it above.
+            // the captured output, unless `chat_recipient` hid the line from
+            // them. Without one (the console), the broadcast reached everyone
+            // and the console logged it above.
+            let acting_hidden = self
+                .lan_acting_uuid
+                .is_some_and(|uuid| hidden.contains(&uuid))
+                || captured_for.is_some_and(|conn| {
+                    self.lan.as_ref().is_some_and(|host| {
+                        host.hub
+                            .guests
+                            .iter()
+                            .any(|g| g.conn == conn && hidden.contains(&g.uuid))
+                    })
+                });
             if captured_for.is_some()
+                && !acting_hidden
                 && let Some(capture) = self.chat_capture.as_mut()
             {
                 capture.push(line);
@@ -73,7 +93,20 @@ impl Game<'_> {
         let message = self.expand_selectors(&raw);
         let name = self.source_display_name();
         let targets = self.entities(ctx, "targets", true)?;
-        if self.command_source.is_some_and(|s| s.entity.is_none()) {
+        // MsgCommand.sendMessage: a player source (the guest acting, or the one `execute as`
+        // names) whispers as itself; any other source (the console, a command block, a mob
+        // under `execute as`) is told the outgoing lines and its targets get the incoming one.
+        if let Some(sender) = self.source_entity().and_then(|t| self.target_guest(t)) {
+            let guests: Vec<usize> = targets
+                .iter()
+                .filter_map(|&t| self.target_guest(t))
+                .collect();
+            if let Some(host) = self.lan.as_mut() {
+                host.hub.whisper(sender, &guests, None, &message.plain());
+            }
+            return Ok(targets.len() as i32);
+        }
+        if !self.source_entity().is_some_and(Target::is_player) {
             return Ok(self.whisper_from_source(&targets, &name, &message));
         }
         for t in &targets {
