@@ -271,10 +271,7 @@ pub(super) fn mod_container_set_loot_table_and_unpack() {
         assert!(game.world.block_entity_extras(pos).pending_loot.is_some());
         // A table that is not loaded cannot start a roll either: the pending
         // entry survives until the table can be rolled.
-        assert_eq!(
-            crate_ref.set_loot_table(game, "test:missing", 5),
-            Ok(true)
-        );
+        assert_eq!(crate_ref.set_loot_table(game, "test:missing", 5), Ok(true));
         assert_eq!(crate_ref.unpack_loot_table(game), Ok(false));
         assert!(game.world.block_entity_extras(pos).pending_loot.is_some());
         game.server_loot.set(loot);
