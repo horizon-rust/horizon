@@ -347,6 +347,7 @@ impl TryIntoApi for EngineStack {
             });
             flagged
         });
+        result.set_bundle_selected(self.data().map_or(-1, |d| d.bundle_selected.0));
         mod_api::__private::set_item_stack_origin(&mut result, self.stack_id);
         if !nested.iter().any(|id| id.is_tracked()) {
             nested.clear();
@@ -383,6 +384,7 @@ impl TryIntoApi for horizon_assets::item_model::StackView {
         stack
             .set_components(patch)
             .map_err(StackReadError::InvalidComponents)?;
+        stack.set_bundle_selected(self.bundle_selected);
         Ok(stack)
     }
 }
@@ -423,6 +425,10 @@ fn encode_stack(
         extra,
         stack_id: mod_api::__private::item_stack_origin(value),
     };
+    if value.bundle_selected() != -1 {
+        stack.data_mut().bundle_selected =
+            horizon_items::item_data::BundleSelected(value.bundle_selected());
+    }
     let nested = mod_api::__private::item_stack_nested(value);
     if !nested.is_empty() {
         let mut size = 0;
@@ -685,6 +691,7 @@ impl TryIntoApi for horizon_client::menu::AnvilCraft {
             left: self.left.try_into_api()?,
             right: self.right.try_into_api()?,
             output: self.output.try_into_api()?,
+            xp_cost: self.xp_cost,
         })
     }
 }
@@ -696,6 +703,7 @@ impl TryIntoEngine for mod_api::item::menu::AnvilCraft {
             left: self.left.try_into_engine(items)?,
             right: self.right.try_into_engine(items)?,
             output: self.output.try_into_engine(items)?,
+            xp_cost: self.xp_cost,
         })
     }
 }

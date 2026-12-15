@@ -10,6 +10,7 @@ impl Game<'_> {
     ) -> R {
         if !mod_api::__private::listened(mod_api::HookId::CanEat)
             && !mod_api::__private::listened(mod_api::HookId::CanEatV2)
+            && !mod_api::__private::listened(mod_api::HookId::CanEatWithPlayer)
         {
             return self.with_level(use_block);
         }
