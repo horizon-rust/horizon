@@ -223,6 +223,10 @@ impl Game<'_> {
         }
         horizon_client::logging::player_dir().join("options.txt")
     }
+    /// This player's `horizon-touch.json`: beside `options.txt`.
+    pub(super) fn touch_settings_path() -> std::path::PathBuf {
+        Self::options_path().with_file_name("horizon-touch.json")
+    }
     /// The game folder (the working directory): what its players share, saves, packs, mods.
     pub(super) fn game_dir() -> std::path::PathBuf {
         std::env::current_dir().unwrap_or_default()
@@ -468,9 +472,14 @@ impl Game<'_> {
     pub(super) fn options_scroll(&mut self, amount: f32) -> Result<()> {
         if self.pad_stick_scroll() {
             let size = self.gui_size();
-            self.ui
-                .options
-                .scroll_at(&self.settings, size, self.cursor, amount);
+            // The Mods screen scrolls what the pointer is over, and a controller's sits on the
+            // focused widget: the stick scrolls the list or the panel that widget goes with.
+            let options = &self.ui.options;
+            let at = match &options.mods_screen {
+                Some(mods) if options.page() == Page::Mods => mods.stick_scroll_point(self.cursor),
+                _ => self.cursor,
+            };
+            self.ui.options.scroll_at(&self.settings, size, at, amount);
             return Ok(());
         }
         let framebuffer = self.renderer.as_ref().map_or([1280, 720], |r| {
@@ -641,7 +650,7 @@ impl Game<'_> {
                         &self.settings.horizon.shader_pack,
                     );
                     if key != self.settings.horizon.shader_pack {
-                        self.settings.horizon.shader_pack = key;
+                        self.settings.set_shader_pick(key);
                         self.settings.save(&Self::options_path());
                     }
                     self.settings.shader_packs =
