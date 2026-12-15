@@ -17,6 +17,7 @@ use crate::{
 use std::{
     collections::HashMap,
     io,
+    mem::MaybeUninit,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{
@@ -211,6 +212,23 @@ fn key_of(kind: u8, slot: usize, rx: i32, rz: i32) -> Key {
     )
 }
 
+/// A `len`-byte buffer for a positional read that overwrites every byte
+/// before any of it is inspected: spare capacity, not a zero-filled
+/// `vec![0u8; len]`. Callers must not read the buffer unless the read
+/// filled it completely (both guard on a full read before hashing or
+/// returning it); on a short or failed read it is dropped unread.
+fn read_buffer(len: usize) -> Vec<u8> {
+    let mut bytes: Vec<MaybeUninit<u8>> = Vec::with_capacity(len);
+    // SAFETY: capacity is at least `len`, and `MaybeUninit<u8>` needs no
+    // initialization and has no drop glue, so extending the length over
+    // spare capacity is sound provided the caller overwrites all `len`
+    // bytes before reading any and discards the buffer unread otherwise,
+    // as both callers do. `MaybeUninit<u8>` has the same layout as `u8`,
+    // so the transmute below only drops the wrapper.
+    unsafe { bytes.set_len(len) };
+    unsafe { std::mem::transmute::<Vec<MaybeUninit<u8>>, Vec<u8>>(bytes) }
+}
+
 /// The index a root points to; `None` when it is missing, cut short or fails its
 /// checksum (a torn or damaged write). An I/O error is an error: taking it for a torn
 /// write would let recovery repair synced records away.
@@ -225,7 +243,7 @@ fn read_index(
     if root.index_len as usize > max || root.index_unit == 0 {
         return Ok(None);
     }
-    let mut bytes = vec![0u8; root.index_len as usize];
+    let mut bytes = read_buffer(root.index_len as usize);
     let at = (root.index_unit as u64) << root.unit_shift;
     match read_exact_at(file, &mut bytes, at) {
         Ok(()) => {}
@@ -712,7 +730,7 @@ impl Region {
                 }
                 continue;
             }
-            let mut bytes = vec![0u8; len as usize];
+            let mut bytes = read_buffer(len as usize);
             let got = self.file.read_at(&mut bytes, (unit as u64) << self.shift)?;
             if got == bytes.len() && record_hash(key, &bytes) == entry.1 {
                 return Ok(Some(bytes));
