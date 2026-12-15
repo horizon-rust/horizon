@@ -1,0 +1,3 @@
+ids = ["hook:client_level_event"]
+why = "Subtle Effects adds particles and sounds to vanilla level events (block-break bubbles, splash and lingering potion clouds, spawner effects, lava fizz steam, composter fill, sponge steam, dragon breath). The client had no way to hear a level event; the mods mix into LevelEventHandler.levelEvent."
+migrate = "Additive. Register client_level_event(event, pos, data) and add your own effects; the game plays its own as before. With no listener nothing changes."

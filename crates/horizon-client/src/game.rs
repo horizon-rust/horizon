@@ -3695,6 +3695,11 @@ impl Game<'_> {
         self.lan_record_events(&events);
         dispense_fixture::record_events(&events);
         for event in events {
+            if let LevelEvent::LevelEvent { id, pos, data, .. } = &event
+                && mod_api::__private::listened(mod_api::HookId::ClientLevelEvent)
+            {
+                self.native_client_level_event(*id, [pos.x, pos.y, pos.z], *data);
+            }
             // `ServerLevel.levelEvent` only sends the event: each client plays
             // its sound from `LevelEventHandler.levelEvent`, and every event
             // reached the guests above (`lan_record_events`). What the handler
