@@ -157,6 +157,8 @@ fn prepare_survival_guest(game: &mut super::Game<'_>, conn: u32, pos: Vec3) {
         .update_guest(conn, |g| {
             g.motion = Some(Box::new(motion));
             g.position = [pos.x, pos.y, pos.z];
+            // The turn reads the record's ground flag, not the body's.
+            g.on_ground = true;
             g.load_timeout = 0;
             g.loaded = true;
         })
