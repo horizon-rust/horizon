@@ -69,6 +69,19 @@ struct Fixtures {
     /// Hash of the expanded values the fixtures were built from (the oracle),
     /// in canonical chunk/section/entry order.
     expected_loaded_hash: String,
+    /// Hash of every expanded light nibble in canonical order, built by
+    /// splitting each fixture layer byte directly (never via `nibble`), so a
+    /// wrong index inside `nibble` cannot pass by leaving packed bytes and
+    /// the periodic-gradient sum unchanged.
+    expected_light_nibbles_hash: String,
+}
+
+/// Feed one fixture layer's nibbles (low nibble first) into `h`.
+fn hash_layer_nibbles(h: &mut Sha256, layer: &[u8]) {
+    h.update([0xFD]);
+    for &b in layer {
+        h.update([b & 15, b >> 4]);
+    }
 }
 
 fn light_gradient(chunk: usize, light_section: usize, present: bool) -> Vec<u8> {
@@ -117,6 +130,7 @@ fn heightmaps(chunk: usize, seed: u64) -> Vec<(i32, Vec<i64>)> {
 
 fn build_fixtures(seed: u64, chunks: usize) -> Fixtures {
     let mut expected = Sha256::new();
+    let mut expected_nibbles = Sha256::new();
     let mut wire_hasher = Sha256::new();
     let mut wires = Vec::with_capacity(chunks);
     let mut wire_bytes = 0;
@@ -165,15 +179,18 @@ fn build_fixtures(seed: u64, chunks: usize) -> Fixtures {
             // Sky: present except every 7th (empty) and every 11th (absent).
             if i % 11 == 10 {
                 expected.update([0xFE]); // absent: neither mask bit
+                expected_nibbles.update([0xFE]);
             } else if i % 7 == 6 {
                 set_bit(&mut light.empty_sky_mask, i);
                 expected.update([0xFD]);
                 expected.update([0u8; 2048]); // layers() resolves empty to zeroes
+                hash_layer_nibbles(&mut expected_nibbles, &[0u8; 2048]);
             } else {
                 set_bit(&mut light.sky_mask, i);
                 let layer = light_gradient(chunk, i, true);
                 expected.update([0xFD]);
                 expected.update(&layer);
+                hash_layer_nibbles(&mut expected_nibbles, &layer);
                 light.sky.push(layer);
             }
             // Block: present / empty / absent rotating by thirds.
@@ -183,14 +200,19 @@ fn build_fixtures(seed: u64, chunks: usize) -> Fixtures {
                     let layer = light_gradient(chunk, i + 100, true);
                     expected.update([0xFD]);
                     expected.update(&layer);
+                    hash_layer_nibbles(&mut expected_nibbles, &layer);
                     light.block.push(layer);
                 }
                 1 => {
                     set_bit(&mut light.empty_block_mask, i);
                     expected.update([0xFD]);
                     expected.update([0u8; 2048]);
+                    hash_layer_nibbles(&mut expected_nibbles, &[0u8; 2048]);
                 }
-                _ => expected.update([0xFE]),
+                _ => {
+                    expected.update([0xFE]);
+                    expected_nibbles.update([0xFE]);
+                }
             }
         }
         let packet = LevelChunkWithLight {
@@ -214,6 +236,7 @@ fn build_fixtures(seed: u64, chunks: usize) -> Fixtures {
         wire_hash: format!("{:x}", wire_hasher.finalize()),
         wire_bytes,
         expected_loaded_hash: format!("{:x}", expected.finalize()),
+        expected_light_nibbles_hash: format!("{:x}", expected_nibbles.finalize()),
     }
 }
 
@@ -263,6 +286,29 @@ fn loaded_hash(installed: &[Arc<Installed>]) -> String {
                     Some(bytes) => {
                         h.update([0xFD]);
                         h.update(bytes);
+                    }
+                    None => h.update([0xFE]),
+                }
+            }
+        }
+    }
+    format!("{:x}", h.finalize())
+}
+
+/// Hash of the installed light layers expanded through `nibble`, in the same
+/// canonical order the fixture oracle uses. This is what makes a wrong
+/// `nibble` index fail verification even when packed bytes are unchanged.
+fn light_nibbles_hash(installed: &[Arc<Installed>]) -> String {
+    let mut h = Sha256::new();
+    for c in installed {
+        for (sky, block) in &c.light {
+            for layer in [sky, block] {
+                match layer {
+                    Some(bytes) => {
+                        h.update([0xFD]);
+                        for i in 0..BLOCKS {
+                            h.update([nibble(bytes, i)]);
+                        }
                     }
                     None => h.update([0xFE]),
                 }
@@ -356,6 +402,27 @@ fn time_phase<F: FnMut() -> u64>(
     samples
 }
 
+/// The value after the flag at `*i`, advancing past it. A following option
+/// (or nothing) is not a value: `--repeats --json` must fail, not silently
+/// keep the default and drop `--json`.
+fn required_value(args: &[String], i: &mut usize, flag: &str) -> String {
+    *i += 1;
+    match args.get(*i) {
+        Some(v) if !v.starts_with("--") => v.clone(),
+        _ => {
+            eprintln!("{flag} requires a value");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn parse_value<T: std::str::FromStr>(flag: &str, v: &str) -> T {
+    v.parse().unwrap_or_else(|_| {
+        eprintln!("invalid value for {flag}: {v}");
+        std::process::exit(2);
+    })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut json = false;
@@ -370,23 +437,25 @@ fn main() {
             "--json" => json = true,
             "--small" => small = true,
             "--repeats" => {
-                i += 1;
-                repeats = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(repeats);
+                let v = required_value(&args, &mut i, "--repeats");
+                repeats = parse_value("--repeats", &v);
             }
             "--passes" => {
-                i += 1;
-                passes = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(passes);
+                let v = required_value(&args, &mut i, "--passes");
+                passes = parse_value("--passes", &v);
             }
             "--seed" => {
-                i += 1;
-                seed = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(seed);
+                let v = required_value(&args, &mut i, "--seed");
+                seed = parse_value("--seed", &v);
             }
             "--chunks" => {
-                i += 1;
-                chunks = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(chunks);
+                let v = required_value(&args, &mut i, "--chunks");
+                chunks = parse_value("--chunks", &v);
             }
             "--resources" => {
-                i += 1; // accepted, unused in this crate (see module docs)
+                // Accepted (and required to carry a path), unused in this
+                // crate: see module docs.
+                let _ = required_value(&args, &mut i, "--resources");
             }
             "--help" | "-h" => {
                 println!(
@@ -420,7 +489,7 @@ fn main() {
     }
     // Verification decode (untimed): expanded loaded state hash must match the
     // oracle hash computed from the fixture values. Computed twice.
-    let verify = |wires: &[Vec<u8>]| -> (Vec<Arc<Installed>>, Vec<LightData>, String) {
+    let verify = |wires: &[Vec<u8>]| -> (Vec<Arc<Installed>>, Vec<LightData>, String, String) {
         let mut installed = Vec::with_capacity(wires.len());
         let mut lights = Vec::with_capacity(wires.len());
         for wire in wires {
@@ -435,14 +504,22 @@ fn main() {
             }));
         }
         let hash = loaded_hash(&installed);
-        (installed, lights, hash)
+        let nibbles = light_nibbles_hash(&installed);
+        (installed, lights, hash, nibbles)
     };
-    let (installed, lights, loaded) = verify(&fx.wires);
-    let (_, _, loaded2) = verify(&fx.wires);
+    let (installed, lights, loaded, nibbles) = verify(&fx.wires);
+    let (_, _, loaded2, nibbles2) = verify(&fx.wires);
     if loaded != fx.expected_loaded_hash || loaded2 != loaded {
         eprintln!(
             "FAIL: loaded-state hash mismatch\n  decoded:  {loaded}\n  decoded2: {loaded2}\n  expected: {}",
             fx.expected_loaded_hash
+        );
+        std::process::exit(1);
+    }
+    if nibbles != fx.expected_light_nibbles_hash || nibbles2 != nibbles {
+        eprintln!(
+            "FAIL: expanded light-nibble hash mismatch\n  decoded:  {nibbles}\n  decoded2: {nibbles2}\n  expected: {}",
+            fx.expected_light_nibbles_hash
         );
         std::process::exit(1);
     }
