@@ -2002,3 +2002,48 @@ fn anvil_factory_refuses_recovery_for_open_latched_or_newly_converting_world() {
     assert!(!pending.join(".chunk-convert-to-native").exists());
     assert!(pending.join(STORE_DIR).is_dir());
 }
+
+#[test]
+fn refuses_native_short_pre_flattening_blocks_array() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let backend = NativeBackend::open(
+        Arc::new(RealVfs::new(SyncMode::Fsync)),
+        &root.join(STORE_DIR),
+        SHAPE,
+        Arc::default(),
+    )
+    .unwrap();
+    let section = Tag::compound([
+        ("Y", Tag::Byte(0)),
+        ("Blocks", Tag::ByteArray(vec![1; 16])),
+        ("Data", Tag::ByteArray(vec![0; 2048])),
+    ]);
+    let legacy = tag([
+        ("DataVersion", Tag::Int(1343)),
+        (
+            "Level",
+            Tag::compound([
+                ("xPos", Tag::Int(TARGET.0)),
+                ("zPos", Tag::Int(TARGET.1)),
+                ("TerrainPopulated", Tag::Byte(1)),
+                ("Sections", Tag::List(vec![section])),
+            ]),
+        ),
+    ]);
+    backend
+        .write("region", &[(TARGET, BackendRecord::Tag(&legacy))])
+        .unwrap();
+    drop(backend);
+
+    failure(root, Format::Anvil, "invalid pre-flattening Blocks array");
+    assert!(root.join(STORE_DIR).is_dir());
+    assert!(!root.join("region").exists());
+}
+
+#[test]
+fn legacy_byte_array_biome_ids_at_or_above_128_are_accepted() {
+    // Biome ID 129 (sunflower_plains): Tag::ByteArray stores raw unsigned u8 bytes.
+    let biomes = Tag::ByteArray(vec![129u8; 256]);
+    crate::convert::check_legacy_biomes(&biomes, 1343, "minecraft:overworld").unwrap();
+}

@@ -2734,6 +2734,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "hidapi",
+ "libloading",
  "log",
  "windows 0.62.2",
 ]
@@ -2983,6 +2984,7 @@ dependencies = [
  "horizon-client",
  "horizon-engine-slots",
  "horizon-guest-stack",
+ "horizon-hooks",
  "horizon-mod-api",
  "horizon-mod-package",
  "horizon-mod-points",
@@ -3332,6 +3334,7 @@ dependencies = [
  "idna_adapter",
  "ipconfig",
  "log",
+ "nix 0.31.4",
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
@@ -3392,11 +3395,13 @@ name = "horizon-server-files"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "getrandom 0.3.4",
  "horizon-core",
  "horizon-java-properties",
  "horizon-protocol",
  "horizon-world",
+ "iana-time-zone",
  "log",
  "serde",
  "toml",
@@ -4249,6 +4254,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "miette"
 version = "7.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4565,6 +4579,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]

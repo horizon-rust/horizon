@@ -791,10 +791,8 @@ impl Reader<'_> {
             return Err("record is newer than this Horizon version".into());
         }
         if self.folder == Folder::Chunk {
-            if matches!(self.input, Input::Anvil(_)) {
-                check_legacy_palettes(&tag.tag, dimension_id)?;
-            }
-            // A native store can hold a legacy NBT chunk too, so this applies to both inputs.
+            // A native store can hold a legacy NBT chunk too, so both legacy guards apply to both inputs.
+            check_legacy_palettes(&tag.tag, dimension_id)?;
             if dimension_id == "minecraft:overworld"
                 && save::number(tag.tag.get("DataVersion")).unwrap_or(-1) < 2832
                 && !upgrader.has_generator_context()
@@ -921,7 +919,7 @@ fn check_legacy_palettes(tag: &Tag, dimension_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_legacy_biomes(biomes: &Tag, version: i64, dimension_id: &str) -> Result<()> {
+pub(crate) fn check_legacy_biomes(biomes: &Tag, version: i64, dimension_id: &str) -> Result<()> {
     let known = |id| i32::try_from(id).is_ok_and(is_legacy_biome_id);
     let (length, valid_ids) = match biomes {
         Tag::ByteArray(ids) => (ids.len(), ids.iter().all(|&id| known(i64::from(id)))),
