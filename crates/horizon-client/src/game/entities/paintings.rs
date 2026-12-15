@@ -44,8 +44,8 @@ fn root_namespaces(root: &std::path::Path) -> std::collections::BTreeSet<String>
 fn parse_variant(id: &str, v: &serde_json::Value) -> Option<Variant> {
     let default_asset = id.split_once(':').map_or(id, |(_, path)| path);
     // Range-check the i64 before narrowing, so an out-of-range pack size
-    // (e.g. 4294967297) wraps into range instead of being rejected/wrapped
-    // after the cast (the 1..=16 bound `lan::data` also validates against).
+    // (e.g. 4294967297) cannot wrap into range after the cast (the 1..=16
+    // bound `lan::data` also validates against).
     let raw_width = v["width"].as_i64().unwrap_or(1);
     let raw_height = v["height"].as_i64().unwrap_or(1);
     if !(1..=16).contains(&raw_width) || !(1..=16).contains(&raw_height) {
@@ -77,7 +77,10 @@ fn parse_variant(id: &str, v: &serde_json::Value) -> Option<Variant> {
 fn sprite_key(asset: &str) -> String {
     match asset.split_once(':') {
         Some((ns, path)) if ns != "minecraft" => format!("{ns}:painting/{path}"),
-        _ => format!("painting/{}", asset.strip_prefix("minecraft:").unwrap_or(asset)),
+        _ => format!(
+            "painting/{}",
+            asset.strip_prefix("minecraft:").unwrap_or(asset)
+        ),
     }
 }
 
@@ -615,18 +618,6 @@ impl Game<'_> {
             i += 1;
         }
     }
-    /// A connected window's painting table is the server's synced registry
-    /// (a singleplayer window's server included), so placed paintings and
-    /// tooltips agree with the server about a pack's variants; the prepared
-    /// table stays the fallback for entries the server sent without data.
-    pub(super) fn install_synced_painting_variants(
-        &mut self,
-        registries: &horizon_protocol::registry::Dynamic,
-    ) {
-        if let Some(table) = PaintingVariants::from_synced(registries, &self.painting_variants) {
-            self.painting_variants = table;
-        }
-    }
 
     /// PaintingRenderer: the variant on the front, the back texture behind and
     /// on the edges.
@@ -1016,16 +1007,38 @@ mod tests {
         let table = PaintingVariants::from_synced(&registries, &fallback)
             .expect("the synced registry builds a table");
         let mural = table.get("demo:mural").expect("pack variant present");
-        assert_eq!((mural.width, mural.height, mural.asset.as_str()), (2, 1, "demo:mural"));
+        assert_eq!(
+            (mural.width, mural.height, mural.asset.as_str()),
+            (2, 1, "demo:mural")
+        );
         let kebab = table.get("minecraft:kebab").expect("kebab present");
         assert_eq!((kebab.width, kebab.height), (2, 1));
         let placeable: Vec<&str> = table.placeable.iter().map(AsRef::as_ref).collect();
         assert_eq!(placeable, vec!["demo:mural", "minecraft:kebab"]);
-        assert!(PaintingVariants::from_synced(
-            &horizon_protocol::registry::Dynamic::default(),
-            &fallback
-        )
-        .is_none());
+        assert!(
+            PaintingVariants::from_synced(
+                &horizon_protocol::registry::Dynamic::default(),
+                &fallback
+            )
+            .is_none()
+        );
+
+        // Consecutive connection to a vanilla server whose registry omits data
+        // for `minecraft:kebab`: rebuilding against the untouched prepared
+        // fallback restores vanilla 1x1 kebab and drops the prior server's pack
+        // variant.
+        let mut second = horizon_protocol::registry::Dynamic::default();
+        second.registries.insert(
+            "minecraft:painting_variant".to_owned(),
+            vec![("minecraft:kebab".to_owned(), None)],
+        );
+        let second_table = PaintingVariants::from_synced(&second, &fallback)
+            .expect("the second connection builds a table");
+        let kebab = second_table
+            .get("minecraft:kebab")
+            .expect("vanilla kebab present");
+        assert_eq!((kebab.width, kebab.height), (1, 1));
+        assert!(second_table.get("demo:mural").is_none());
     }
 }
 

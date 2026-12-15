@@ -424,9 +424,17 @@ impl Game<'_> {
             None => self.res.stations(),
         }
     }
-    /// The world's painting variants and `#minecraft:placeable` tag, falling back
-    /// to the prepared vanilla table when no world tables are active.
+    /// The active painting variants and `#minecraft:placeable` tag: the
+    /// connected server's synced table when present, otherwise the world's
+    /// tables, falling back to the prepared vanilla table.
     pub(super) fn painting_variants(&self) -> &paintings::PaintingVariants {
+        if let Some(v) = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.painting_variants.as_ref())
+        {
+            return v;
+        }
         self.world_tables
             .as_ref()
             .map_or(&self.painting_variants, |t| &t.painting_variants)
@@ -820,7 +828,10 @@ impl Game<'_> {
             .iter()
             .filter(|g| g.placed && g.participates_online())
         {
-            horizon_client::data_maps_net::reload_connection(&guest.sender, guest.brand == "horizon");
+            horizon_client::data_maps_net::reload_connection(
+                &guest.sender,
+                guest.brand == "horizon",
+            );
         }
     }
     /// Reload the content tables with the world's packs, as

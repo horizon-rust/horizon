@@ -46,9 +46,13 @@ impl Game<'_> {
             }
         }
         // The server's painting variants (a pack's included, data and all)
-        // replace the prepared table, so this window resolves remote
-        // paintings by the same names and sizes the server placed them with.
-        self.install_synced_painting_variants(&registries);
+        // are stored on the remote session so this window resolves remote
+        // paintings by the same names and sizes the server placed them with,
+        // while keeping `self.painting_variants` untouched as the prepared fallback.
+        let painting_variants = crate::game::paintings::PaintingVariants::from_synced(
+            &registries,
+            &self.painting_variants,
+        );
         let biomes: Vec<u16> = registries
             .registries
             .get(BIOME_REGISTRY)
@@ -63,6 +67,7 @@ impl Game<'_> {
         if let Some(r) = self.remote.as_mut() {
             r.enchantments = enchantments;
             r.banners = banners;
+            r.painting_variants = painting_variants;
             let bits = ceil_log2(biomes.len());
             let column = r.chunk_format.layout();
             r.chunk_format =
