@@ -559,7 +559,7 @@ impl Launcher {
                             )
                             .children(self.refusal_button(e, cx))
                             .child(
-                                button("native-show-log", tr("Show log"), Kind::Ghost, &t)
+                                button("native-show-log", tr("View build log"), Kind::Ghost, &t)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.native_log_open();
                                         cx.notify();
@@ -681,8 +681,7 @@ impl Launcher {
                             "native-worlds-back-up",
                             native_mods::fit::back_up_and_build(
                                 stake.worlds.len(),
-                                stake.mods.len(),
-                                stake.unbuilt.len(),
+                                self.play_after_build.is_some(),
                             ),
                             Kind::Secondary,
                             &t,
@@ -1082,7 +1081,7 @@ impl Launcher {
         // Native mods run as real code: until the player allows them, the menu offers the
         // trust notice (the glass rows have no button of their own for it).
         let allow = (t.glass && self.settings.native_mods_allowed_at.is_none()).then(|| {
-            let id = id.clone();
+            let named = self.native_mod_named(mod_id, None);
             ui::menu_item(
                 "route-allow",
                 tr("Allow native mods").into(),
@@ -1092,7 +1091,7 @@ impl Launcher {
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.mods.route_open = None;
-                this.pending_consent = Some(PendingConsent::Local(id.clone()));
+                this.pending_consent = Some(PendingConsent::Local(named.clone()));
                 cx.notify();
             }))
         });

@@ -210,7 +210,7 @@ pub(super) struct GuestSwap {
         Option<[f64; 3]>,
     ),
     message: Option<(String, std::time::Instant)>,
-    host_ender: Option<(i32, i32, i32)>,
+    host_ender: Option<((i32, i32, i32), Option<u64>)>,
     adv_loaded: bool,
     last_inventory: Option<u64>,
     levitation: Option<([f64; 3], u64)>,
@@ -300,10 +300,9 @@ impl GuestPlay {
     fn dig_start_for(&self, pos: [i32; 3]) -> Option<u64> {
         (self.destroy_pos == Some(pos)).then_some(self.dig_start)
     }
-    /// A dig that ends without a break, an abort or a STOP from out of reach: the guest holds
-    /// attack no more (`digging` is `as_guest`'s left button and `tick_mining`'s `forced_hit`),
-    /// while the clock `destroy_pos` names stays for the STOP that comes when the guest is back
-    /// in reach (arismoko/horizon#4124).
+    /// A dig that ends without a break (such as an abort): the guest holds attack no more
+    /// (`digging` is `as_guest`'s left button and `tick_mining`'s `forced_hit`), while the clock
+    /// `destroy_pos` names stays for a STOP when the guest is in reach (arismoko/horizon#4124).
     fn dig_ended(&mut self) {
         self.digging = None;
         self.mining = None;
@@ -352,12 +351,7 @@ fn building_player(g: &horizon_client::lan::guest::Guest) -> BuildingPlayer {
     BuildingPlayer {
         conn: Some(g.conn),
         dimension: Dim::from_name(g.dimension),
-        bounds: (g.participates_in_player_simulation()
-            && g.placed
-            && g.loaded
-            && !g.dead
-            && !g.spectator())
-        .then(|| g.bounds()),
+        bounds: g.blocks_building().then(|| g.bounds()),
         borrowed: false,
     }
 }
@@ -645,6 +639,7 @@ mod tests {
                     slots: 27,
                     data_slots: 0,
                     results: Vec::new(),
+                    inputs: Vec::new(),
                     crafting: None,
                     links: None,
                 }));
@@ -1612,22 +1607,33 @@ mod tests {
             atomic::{AtomicI32, AtomicUsize},
         };
 
-        struct Picker(Arc<Mutex<Vec<bool>>>);
+        struct Picker(Arc<Mutex<Vec<(bool, u128, Option<mod_api::GameMode>)>>>);
         #[mod_api::horizon_part]
         impl BlockPart for Picker {
             fn clone_item_stack(
                 &self,
-                _: &dyn Host,
+                host: &dyn Host,
                 event: &mut CloneItemStackEvent<'_>,
             ) -> Option<ItemStack> {
-                self.0.lock().unwrap().push(event.include_data);
-                event.include_data.then(|| {
-                    mod_api::ItemStack::new(
-                        mod_api::__private::item_key("minecraft:diamond").unwrap(),
-                        1,
-                    )
+                let player = host.acting_player()?;
+                let uuid = player.uuid();
+                let mode = player.game_mode(host);
+                self.0
+                    .lock()
                     .unwrap()
-                })
+                    .push((event.include_data, uuid, mode));
+                if !event.include_data {
+                    return None;
+                }
+                let item = match uuid {
+                    12 => "minecraft:diamond",
+                    13 => "minecraft:emerald",
+                    _ => return None,
+                };
+                Some(
+                    mod_api::ItemStack::new(mod_api::__private::item_key(item).unwrap(), 1)
+                        .unwrap(),
+                )
             }
         }
         #[derive(Clone)]
@@ -1694,7 +1700,7 @@ mod tests {
             }
         }
         struct Mod {
-            picks: Arc<Mutex<Vec<bool>>>,
+            picks: Arc<Mutex<Vec<(bool, u128, Option<mod_api::GameMode>)>>>,
             user: User,
         }
         #[mod_api::__subscriptions]
@@ -2225,7 +2231,61 @@ mod tests {
                     &*guest.inventory[guest.selected].as_ref().unwrap().item,
                     "minecraft:wheat_seeds"
                 );
-                assert_eq!(*seen.lock().unwrap(), [true, false]);
+                assert_eq!(
+                    *seen.lock().unwrap(),
+                    [
+                        (true, 12, Some(mod_api::GameMode::Creative)),
+                        (false, 12, Some(mod_api::GameMode::Creative)),
+                    ]
+                );
+
+                // A second guest runs as its own acting player and per-player stack,
+                // while declining falls back to the block's vanilla clone stack.
+                let (tx13, _rx13) = std::sync::mpsc::channel();
+                let mut guest13 = Guest::new(
+                    Joined {
+                        conn: 13,
+                        uuid: 13,
+                        name: "guest13".into(),
+                        properties: Vec::new(),
+                        info: ClientInformation::new(8),
+                        brand: String::new(),
+                        sender: PlayerSender::new(tx13, Arc::new(AtomicUsize::new(0))),
+                        latency: Arc::new(AtomicI32::new(0)),
+                        address: "127.0.0.1:2".parse().unwrap(),
+                        expected: false,
+                    },
+                    13,
+                    [0.5, 64.0, 2.0],
+                    10,
+                );
+                guest13.placed = true;
+                guest13.game_mode = 1;
+                game.lan.as_mut().unwrap().hub.guests.push(guest13);
+                game.lan_guest_packet(
+                    13,
+                    play::Serverbound::PickItemFromBlock(play::PickItemFromBlock {
+                        pos: [0, 64, 0],
+                        include_data: true,
+                    }),
+                );
+                let guest13 = &game.lan.as_ref().unwrap().hub.guests[1];
+                assert_eq!(
+                    &*guest13.inventory[guest13.selected].as_ref().unwrap().item,
+                    "minecraft:emerald"
+                );
+                game.lan_guest_packet(
+                    13,
+                    play::Serverbound::PickItemFromBlock(play::PickItemFromBlock {
+                        pos: [0, 64, 0],
+                        include_data: false,
+                    }),
+                );
+                let guest13 = &game.lan.as_ref().unwrap().hub.guests[1];
+                assert_eq!(
+                    &*guest13.inventory[guest13.selected].as_ref().unwrap().item,
+                    "minecraft:stone"
+                );
 
                 // addBlockDataToItem runs on the part's item: a chest picked with
                 // its data gives the part's diamond carrying the chest's contents.
@@ -2252,7 +2312,16 @@ mod tests {
                     panic!("the chest's data is on the diamond");
                 };
                 assert!(components.contains_key(&"minecraft:container".into()));
-                assert_eq!(*seen.lock().unwrap(), [true, false, true]);
+                assert_eq!(
+                    *seen.lock().unwrap(),
+                    [
+                        (true, 12, Some(mod_api::GameMode::Creative)),
+                        (false, 12, Some(mod_api::GameMode::Creative)),
+                        (true, 13, Some(mod_api::GameMode::Creative)),
+                        (false, 13, Some(mod_api::GameMode::Creative)),
+                        (true, 12, Some(mod_api::GameMode::Creative)),
+                    ]
+                );
 
                 let hive = game
                     .pack
@@ -2273,7 +2342,33 @@ mod tests {
                         .iter()
                         .any(|item| &*item.stack.item == "minecraft:beehive")
                 );
-                assert_eq!(*seen.lock().unwrap(), [true, false, true]);
+                assert_eq!(
+                    *seen.lock().unwrap(),
+                    [
+                        (true, 12, Some(mod_api::GameMode::Creative)),
+                        (false, 12, Some(mod_api::GameMode::Creative)),
+                        (true, 13, Some(mod_api::GameMode::Creative)),
+                        (false, 13, Some(mod_api::GameMode::Creative)),
+                        (true, 12, Some(mod_api::GameMode::Creative)),
+                    ]
+                );
+
+                // When no requesting player can be resolved, the part is not called
+                // and vanilla's clone item is kept.
+                game.native_lifecycle = Default::default();
+                game.lan_guest_packet(
+                    12,
+                    play::Serverbound::PickItemFromBlock(play::PickItemFromBlock {
+                        pos: [0, 64, 0],
+                        include_data: true,
+                    }),
+                );
+                let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+                assert_eq!(
+                    &*guest.inventory[guest.selected].as_ref().unwrap().item,
+                    "minecraft:stone"
+                );
+                assert_eq!(seen.lock().unwrap().len(), 5);
             })
         });
     }
@@ -2449,8 +2544,8 @@ mod tests {
         assert_eq!(copied_respawn_point(true, Some([0.5, 64.0, 0.5])), None);
     }
 
-    /// arismoko/horizon#4124: a STOP is measured from the START that named its block (`destroyPos`) — an abort, or
-    /// a STOP from out of reach, ends the dig the guest's button held but leaves that clock — and
+    /// arismoko/horizon#4124: a STOP is measured from the START that named its block (`destroyPos`) —
+    /// an abort ends the dig the guest's button held but leaves that clock — and
     /// breaks the block at 70 % of the dig, or the server finishes it alone from the same START.
     /// A guest that reaches a block only at a jump's apex keeps its dig this way, and no other
     /// block or new body inherits the clock.

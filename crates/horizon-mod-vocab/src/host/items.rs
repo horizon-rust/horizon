@@ -50,6 +50,16 @@ pub trait ItemsHost {
     #[access(Metadata)]
     fn entity_type_in_tag(&self, entity_type: &str, tag: &str) -> bool;
     /// Side: both.
+    /// `DefaultAttributes.getSupplier(type).getValue(attribute)`: the entity type's default
+    /// value of `attribute`, clamped to the attribute's range, without spawning an entity.
+    /// Returns the supplier base before any saved values or modifiers; mods' declared entity
+    /// rows and attribute additions are included. `None` before the attribute catalog is built,
+    /// for an unknown entity type, a type with no supplier (such as `minecraft:item`), an
+    /// attribute the type lacks, an unknown attribute, or an invalid identifier. Names follow
+    /// [`Identifier::parse`]: `zombie` and `:zombie` are in `minecraft`.
+    #[access(Metadata)]
+    fn entity_type_default_attribute(&self, entity_type: &str, attribute: &str) -> Option<f64>;
+    /// Side: both.
     /// The registered dimensions of entity type `entity_type` (`EntityType.getDimensions()`):
     /// its default `width`, `height`, and `eye_height` before any live-entity modifiers
     /// (baby scaling, scale attributes, poses, or `entity_size` hooks). The id is normalized
@@ -84,6 +94,17 @@ pub trait ItemsHost {
     /// the component is an inline song without a registry id, or the song id is unknown.
     #[access(WorldOnly)]
     fn jukebox_song(&self, stack: &ItemStack) -> Option<JukeboxSongInfo>;
+    /// Side: both.
+    /// `ItemStack.getHoverName()` as a text component, in vanilla order: the custom name as
+    /// written, else a written book's non-blank title, else the item's own name (potion or
+    /// tipped-arrow contents, a shield's base colour, a lodestone compass, a player head's
+    /// owner), else the `item_name` component (a removed one reads empty), else the ominous
+    /// banner's name, else the item's default `minecraft:item_name` or description key as a
+    /// translatable (`block.*` for a block item, `item.*` otherwise). No rarity colour or
+    /// italics. Each viewer renders a translatable in their own language; a caller that wants
+    /// a plain string calls `text_string` on it.
+    #[access(Metadata)]
+    fn hover_name_text(&self, stack: &ItemStack) -> Result<Text, TextFormError>;
 }
 /// The server host's methods of the `items` area, implemented by the game and reached through [`ServerHost`].
 #[horizon_mod_api_macros::host_area]
