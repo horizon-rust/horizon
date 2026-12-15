@@ -565,7 +565,13 @@ fn report(
 pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String> {
     let root = Path::new(".");
     let package = Package::read(root)?;
-    let cargo_toml = package.directory_files(root)?.remove("Cargo.toml");
+    let mut files = package.directory_files(root)?;
+    // Printed now, before the reference errors, the SDK fetch and `cargo check`
+    // below can return early: the warning is already computed, so it is never lost.
+    for warning in crate::check::renamed_folder_warnings(files.keys().map(String::as_str)) {
+        eprintln!("warning: {warning}");
+    }
+    let cargo_toml = files.remove("Cargo.toml");
     let content = horizon_mod_package::Content::read(root, &package.manifest)?;
     let report = horizon_mod_package::content::references::check(&content, &package.manifest)?;
     let warnings = report.format_warnings();

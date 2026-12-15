@@ -1473,6 +1473,66 @@ mod tests {
     }
 
     #[test]
+    fn repeated_single_value_options_are_refused_before_creating_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let cases: &[(&str, &[&str])] = &[
+            ("--name", &["--name", "First", "--name", "Second"]),
+            (
+                "--template",
+                &["--template", "content", "--template", "native"],
+            ),
+            (
+                "--horizon",
+                &[
+                    "--template",
+                    "native",
+                    "--horizon",
+                    commit,
+                    "--horizon",
+                    commit,
+                ],
+            ),
+        ];
+        for (index, (flag_name, extra)) in cases.iter().enumerate() {
+            let path = dir.path().join(format!("dup-{index}"));
+            let mut args = vec![path.display().to_string()];
+            args.extend(extra.iter().map(|s| (*s).to_owned()));
+            let error = new(&args).unwrap_err();
+            assert!(error.contains(flag_name), "{flag_name}: {error}");
+            assert!(!path.exists(), "{flag_name}");
+        }
+        // A single leading dash in a value is still accepted.
+        let dash = dir.path().join("dash-name");
+        new(&[dash.display().to_string(), "--name".into(), "-dash".into()]).unwrap();
+        let manifest =
+            Manifest::parse(&std::fs::read_to_string(dash.join(MANIFEST)).unwrap()).unwrap();
+        assert_eq!(manifest.name, "-dash");
+    }
+
+    #[test]
+    fn content_templates_refuse_horizon_build_pin_before_writing_or_resolving() {
+        let dir = tempfile::tempdir().unwrap();
+        let cases: &[(&str, &[&str])] = &[
+            ("default", &["--horizon", "not-a-build"]),
+            (
+                "explicit",
+                &["--template", "content", "--horizon", "not-a-build"],
+            ),
+        ];
+        for (label, extra) in cases {
+            let path = dir.path().join(format!("content-pin-{label}"));
+            let mut args = vec![path.display().to_string()];
+            args.extend(extra.iter().map(|s| (*s).to_owned()));
+            let error = new(&args).unwrap_err();
+            assert!(error.contains("--horizon"), "{label}: {error}");
+            assert!(!path.exists(), "{label}");
+        }
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
     fn failed_build_unlinks_stale_hmod_only_after_validating_invocation_and_manifest() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("stale");
