@@ -42,6 +42,9 @@ def function(source, name):
 def gui_pointer_source():
     """Use the game's actual GUI sizing, projection and input adapters in the window fixtures."""
     game = (ROOT / "crates/horizon-client/src/game.rs").read_text(encoding="utf-8")
+    game_hud = (ROOT / "crates/horizon-client/src/game/interface/hud.rs").read_text(
+        encoding="utf-8"
+    )
     window = (ROOT / "crates/horizon-client-input/src/window.rs").read_text(encoding="utf-8")
     hud = (ROOT / "crates/horizon-client-render/src/hud.rs").read_text(encoding="utf-8")
     return "\n".join([
@@ -67,7 +70,7 @@ pub mod dpi {
         "#[derive(Clone, Copy, Default)]", _block(game, "struct GuiPointer {"),
         _block(game, "impl From<(f32, f32)> for GuiPointer {"),
         _block(game, "impl GuiPointer {"), _block(game, "impl GuiMetrics {"),
-        "impl Game {", method(game, "gui_metrics"), "}",
+        "impl Game {", method(game_hud, "gui_metrics"), "}",
     ])
 
 
