@@ -4,7 +4,6 @@ ids = [
     "handle:ContextualBar::next",
     "handle:HudStatusFacts::new",
     "handle:HudStatusLayout::vanilla",
-    "type:ContextualBar",
     "type:HudStatusFacts",
     "type:HudStatusLayout",
     "type:HudStatusLayoutEvent",
