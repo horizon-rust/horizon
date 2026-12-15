@@ -42,15 +42,25 @@ fn fnv_u64(h: &mut u64, v: u64) {
     fnv(h, &v.to_le_bytes());
 }
 fn fnv_text(h: &mut u64, t: &Text) {
-    fnv(h, t.plain().as_bytes());
+    fnv_u64(h, t.spans.len() as u64);
     for span in &t.spans {
+        // Hash each span's length and text together with its style, so a
+        // moved style boundary (`"ab"`/red + `"c"`/blue vs `"a"`/red +
+        // `"bc"`/blue) changes the hash instead of hashing as plain `"abc"`
+        // followed by the same styles.
+        fnv_u64(h, span.text.len() as u64);
+        fnv(h, span.text.as_bytes());
         let s = &span.style;
         // Hash the style fields layout can change, without allocating.
         fnv_u64(h, s.color.unwrap_or(u32::MAX) as u64);
         fnv_u64(h, s.bold.map_or(2, |b| b as u64));
         fnv_u64(h, s.italic.map_or(2, |b| b as u64));
-        if let Some(f) = &s.font {
-            fnv(h, f.as_bytes());
+        match &s.font {
+            Some(f) => {
+                fnv_u64(h, f.len() as u64);
+                fnv(h, f.as_bytes());
+            }
+            None => fnv_u64(h, u64::MAX),
         }
     }
 }
