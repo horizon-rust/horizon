@@ -4449,7 +4449,9 @@ impl Game<'_> {
             // EnderChestBlock.useWithoutItem
             self.award_custom_stat("open_enderchest", 1);
             self.anger_piglins(true);
-            self.container_opener_event(key, true, None);
+            if self.container_opener_event(key, true) {
+                self.container_edge(key, true, None);
+            }
             if self.container != Some(key) {
                 return;
             }
@@ -4473,7 +4475,9 @@ impl Game<'_> {
             });
             self.container = Some(key);
             self.open_container_slots = Some((key, self.open_container_size()));
-            self.container_opener_event(key, true, None);
+            if self.container_opener_event(key, true) {
+                self.container_edge(key, true, None);
+            }
             if let Some(stat) = storage::open_stat(&name) {
                 self.award_custom_stat(stat, 1);
             }
@@ -5935,7 +5939,9 @@ impl Game<'_> {
         if let Some(key) = self.container.take() {
             // A cart's or chest boat's items go back to it.
             self.close_cart_container(key);
-            self.container_opener_event(key, false, None);
+            if self.container_opener_event(key, false) {
+                self.container_edge(key, false, None);
+            }
             self.world.mark_dirty((key.0 >> 4, key.2 >> 4));
         }
         self.close_ender_chest();

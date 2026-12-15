@@ -12,6 +12,15 @@ use horizon_core::random::RandomSource;
 pub(super) fn is_shulker_box(name: &str) -> bool {
     is_shulker_block(name)
 }
+
+fn shulker_sound(open: bool) -> &'static str {
+    if open {
+        "minecraft:block.shulker_box.open"
+    } else {
+        "minecraft:block.shulker_box.close"
+    }
+}
+
 /// The custom statistic a container block's `useWithoutItem` awards when it
 /// opens: `ChestBlock.getOpenChestStat` is `Stats.OPEN_CHEST` for every chest
 /// block (`CopperChestBlock` extends `ChestBlock` and does not override it),
@@ -324,7 +333,7 @@ impl Game<'_> {
     }
     /// `ChestBlockEntity.playSound` / `BarrelBlockEntity.playSound`: a double
     /// chest sounds from the middle of both halves, a barrel from its face.
-    fn container_sound_pos(&self, key: (i32, i32, i32), name: &str) -> [f64; 3] {
+    pub(super) fn container_sound(&mut self, sound: &str, key: (i32, i32, i32), name: &str) {
         let mut at = [
             f64::from(key.0) + 0.5,
             f64::from(key.1) + 0.5,
@@ -351,7 +360,7 @@ impl Game<'_> {
             };
             at = [at[0] + dx, at[1] + dy, at[2] + dz];
         }
-        at
+        self.play_container_sound(sound, at);
     }
 
     fn play_container_sound(&mut self, sound: &str, at: [f64; 3]) {
@@ -362,32 +371,26 @@ impl Game<'_> {
         // so nothing is queued separately (a second queue played it twice).
         self.audio.play(sound, Some(at), 0.5, pitch);
     }
-    /// `ContainerOpenersCounter.incrementOpeners` / `decrementOpeners` sound
-    /// before the game event. `ShulkerBoxBlockEntity.startOpen` / `stopOpen`
-    /// sound afterwards, still at the original box even if a listener replaced it.
-    pub(super) fn container_edge(&mut self, key: (i32, i32, i32), open: bool, guest: Option<u32>) {
+    /// `ContainerOpenersCounter.onOpen` / `onClose`: resolve the hinge
+    /// from the current block while it is still the one that changed.
+    pub(super) fn container_edge_sound(&mut self, key: (i32, i32, i32), open: bool) {
         let name = self
             .res
             .facts()
             .get(self.world.block(key.0, key.1, key.2))
             .name
-            .as_ref();
-        let shulker = is_shulker_box(name);
-        let sound = if shulker {
-            if open {
-                "minecraft:block.shulker_box.open"
-            } else {
-                "minecraft:block.shulker_box.close"
-            }
-        } else if name == "minecraft:ender_chest" {
+            .clone();
+        let sound = if is_shulker_box(&name) {
+            shulker_sound(open)
+        } else if &*name == "minecraft:ender_chest" {
             if open {
                 "minecraft:block.ender_chest.open"
             } else {
                 "minecraft:block.ender_chest.close"
             }
         } else if name.contains("chest") {
-            horizon_client::mobs::transport_items::chest_hinge_sound(name, open)
-        } else if name == "minecraft:barrel" {
+            horizon_client::mobs::transport_items::chest_hinge_sound(&name, open)
+        } else if &*name == "minecraft:barrel" {
             if open {
                 "minecraft:block.barrel.open"
             } else {
@@ -396,10 +399,21 @@ impl Game<'_> {
         } else {
             return;
         };
-        let at = self.container_sound_pos(key, name);
-        if !shulker {
-            self.play_container_sound(sound, at);
-        }
+        self.container_sound(sound, key, &name);
+    }
+
+    /// `ContainerOpenersCounter.incrementOpeners` / `decrementOpeners` sound
+    /// before the game event. `ShulkerBoxBlockEntity.startOpen` / `stopOpen`
+    /// sound afterwards, still at the original box even if a listener replaced it.
+    pub(super) fn container_edge(&mut self, key: (i32, i32, i32), open: bool, guest: Option<u32>) {
+        let state = self.world.block(key.0, key.1, key.2);
+        let pending = if is_shulker_box(&self.res.facts().get(state).name) {
+            let at = [key.0, key.1, key.2].map(|n| f64::from(n) + 0.5);
+            Some((shulker_sound(open), at))
+        } else {
+            self.container_edge_sound(key, open);
+            None
+        };
         let post = |game: &mut Self| {
             game.post_block_game_event(
                 if open {
@@ -417,7 +431,7 @@ impl Game<'_> {
         } else {
             post(self);
         }
-        if shulker {
+        if let Some((sound, at)) = pending {
             self.play_container_sound(sound, at);
         }
     }
@@ -687,8 +701,8 @@ mod tests {
             let state = game.pack.assets.registry.default_state(block).unwrap();
             game.world.set(8, 64, 8, state).unwrap();
             game.audio.heard.clear();
-            game.container_edge((8, 64, 8), true, None);
-            game.container_edge((8, 64, 8), false, None);
+            game.container_edge_sound((8, 64, 8), true);
+            game.container_edge_sound((8, 64, 8), false);
             let heard: Vec<_> = game.audio.heard.keys().cloned().collect();
             assert_eq!(
                 heard,

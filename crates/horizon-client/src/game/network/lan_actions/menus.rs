@@ -45,6 +45,20 @@ impl Game<'_> {
     /// `ServerPlayer.openMenu`: a use and a direct handle both need a
     /// successful menu before the guest can start opening the block.
     pub(in crate::game) fn open_block_menu(&mut self, conn: u32, pos: (i32, i32, i32)) -> MenuOpen {
+        let Some(guest) = self.lan.as_ref().and_then(|host| host.hub.guest(conn)) else {
+            return MenuOpen::Refused;
+        };
+        self.open_block_menu_with_opener(conn, pos, guest.spectator())
+    }
+
+    /// `ChestBlockEntity.startOpen`: spectators may inspect the inventory
+    /// but never acquire an opener. Both use and handle opens arrive uncounted.
+    pub(super) fn open_block_menu_with_opener(
+        &mut self,
+        conn: u32,
+        pos: (i32, i32, i32),
+        spectator: bool,
+    ) -> MenuOpen {
         let generation = self.world.block_entities.generation(&pos);
         let name = &self
             .res
@@ -115,14 +129,10 @@ impl Game<'_> {
             // Opened by a mod (`open_menu`), never here.
             Slots::Native => return MenuOpen::Refused,
         };
-        let Some(host) = self.lan.as_ref() else {
+        let Some(guest) = self.lan.as_ref().and_then(|host| host.hub.guest(conn)) else {
             return MenuOpen::Refused;
         };
-        let Some(items) = host
-            .hub
-            .guest(conn)
-            .and_then(|g| slots.read(&self.world, g))
-        else {
+        let Some(items) = slots.read(&self.world, guest) else {
             return MenuOpen::Refused;
         };
         // The block entity's createMenu: a shulker box opens a ShulkerBoxMenu
@@ -135,19 +145,12 @@ impl Game<'_> {
         // provider, which asks both halves) refuses a locked container with
         // `sendChestLockedNotifications`: the action bar names it and everyone
         // near hears the locked chest; no menu opens.
-        let (spectator, hand) = host.hub.guest(conn).map_or((false, None), |g| {
-            (
-                g.spectator(),
-                g.inventory.get(g.selected).cloned().flatten(),
-            )
-        });
+        let hand = guest.inventory.get(guest.selected).cloned().flatten();
+        let (uuid, name) = (guest.uuid, guest.name.clone());
         let halves = match &slots {
             Slots::Double(first, second) => [Some(*first), Some(*second)],
             Slots::Block(k) => [Some(*k), None],
             _ => [None, None],
-        };
-        let Some((uuid, name)) = host.hub.guest(conn).map(|g| (g.uuid, g.name.clone())) else {
-            return MenuOpen::Refused;
         };
         let mut locked = false;
         for key in halves.iter().flatten().copied() {
@@ -275,7 +278,9 @@ impl Game<'_> {
         }
         if !spectator {
             host.menus.entry(conn).or_default().opener = Some((instance, generation));
-            self.container_opener_event(pos, true, Some(conn));
+            if self.container_openers_changed(pos, true) {
+                self.container_edge(pos, true, Some(conn));
+            }
         }
 
         // A game-event hook may have closed this menu or installed and
@@ -423,8 +428,9 @@ impl Game<'_> {
             && !guest.spectator()
             && let Some(pos) = guest.menu.as_ref().and_then(|m| m.pos)
             && self.world.block_entities.generation(&pos) == generation
+            && self.container_openers_changed(pos, false)
         {
-            self.container_opener_event(pos, false, Some(conn));
+            self.container_edge(pos, false, Some(conn));
         }
     }
 
