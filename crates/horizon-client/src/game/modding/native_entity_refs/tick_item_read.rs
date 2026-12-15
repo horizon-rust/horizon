@@ -51,6 +51,8 @@ mod general_handle_tests {
             fall_distance: fall,
             payload_version: 1,
             payload_bytes: Vec::new(),
+            custom_name: None,
+            custom_name_visible: false,
             mount: None,
             vehicle_order: 0,
             boarding_cooldown: 0,
