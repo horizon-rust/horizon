@@ -3,10 +3,10 @@ use super::*;
 
 mod saved_portals;
 
-pub(super) struct WriteBatch {
-    kind: Folder,
-    records: Vec<((i32, i32), Record, u64)>,
-    // Empty or one per terrain snapshot in `records`, in the same order.
+/// A batch and the claims and completion signal that must travel with it.
+pub(super) struct Submission {
+    batch: WriteBatch,
+    // Empty or one per terrain snapshot in `batch`, in the same order.
     poi: Vec<Record>,
     pub(super) reply: Option<mpsc::Sender<Vec<String>>>,
 }
@@ -14,7 +14,7 @@ pub(super) struct WriteBatch {
 /// The background thread that encodes chunks and writes them into the region files, in
 /// submission order.
 pub(super) struct Writer {
-    send: mpsc::Sender<WriteBatch>,
+    send: mpsc::Sender<Submission>,
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -111,7 +111,7 @@ impl SaveDir {
         folder: Folder,
         records: Vec<((i32, i32), Record)>,
         poi: Vec<Record>,
-    ) -> Result<WriteBatch> {
+    ) -> Result<Submission> {
         let mut batch = Vec::with_capacity(records.len());
         {
             let mut pending = self.pending.lock().map_err(|_| "pending writes poisoned")?;
@@ -167,14 +167,13 @@ impl SaveDir {
         if folder == Folder::Region {
             self.far_saved(batch.iter().map(|(key, _, _)| *key));
         }
-        Ok(WriteBatch {
-            kind: folder,
-            records: batch,
+        Ok(Submission {
+            batch: (folder, batch),
             poi,
             reply: None,
         })
     }
-    pub(super) fn submit(&self, batch: WriteBatch) -> Result<()> {
+    pub(super) fn submit(&self, submission: Submission) -> Result<()> {
         // The increment and clearing the reported mark under the one lock, before
         // the batch is sent (so the writer cannot drain it first): this drain
         // still owes its final stats line, and no poll can mistake the gap
@@ -191,13 +190,14 @@ impl SaveDir {
         drop(count);
         let mut writer = self.writer.lock().map_err(|_| "writer poisoned")?;
         let writer = writer.get_or_insert_with(|| self.start_writer());
-        let chunks = if batch.kind == Folder::Region {
-            batch.records.len()
+        let (kind, batch) = &submission.batch;
+        let chunks = if *kind == Folder::Region {
+            batch.len()
         } else {
             0
         };
         self.outstanding.chunks.fetch_add(chunks, Ordering::Release);
-        if writer.send.send(batch).is_err() {
+        if writer.send.send(submission).is_err() {
             self.outstanding.chunks.fetch_sub(chunks, Ordering::Release);
             *self
                 .outstanding
@@ -215,7 +215,7 @@ impl SaveDir {
         Ok(())
     }
     fn start_writer(&self) -> Writer {
-        let (send, receive) = mpsc::channel::<WriteBatch>();
+        let (send, receive) = mpsc::channel::<Submission>();
         let root = self.root.clone();
         let (regions, entity_regions, poi_regions) = (
             self.regions.clone(),
@@ -227,16 +227,15 @@ impl SaveDir {
         let backend = self.backend.clone();
         // Encoding a record can enter a wasm mod, which needs the guest stack.
         let thread = horizon_guest_stack::spawn("horizon-region-writer".into(), move || {
-            let mut buffer: std::collections::VecDeque<WriteBatch> =
+            let mut buffer: std::collections::VecDeque<Submission> =
                 std::collections::VecDeque::new();
             const MAX_BATCH_CHUNKS: usize = 64;
             loop {
                 // A writer can sleep for the rest of a server's empty spell. Collect
                 // its heap when asked, after dropping the last batch and its locks.
                 horizon_threads::release_if_asked();
-                let WriteBatch {
-                    kind,
-                    records: mut batch,
+                let Submission {
+                    batch: (kind, mut batch),
                     mut poi,
                     reply,
                 } = if let Some(next) = buffer.pop_front() {
@@ -253,11 +252,11 @@ impl SaveDir {
                     && batch.len() < MAX_BATCH_CHUNKS
                     && let Ok(next) = receive.try_recv()
                 {
-                    if next.kind == kind
+                    if next.batch.0 == kind
                         && next.reply.is_none()
                         && next.poi.is_empty() == poi.is_empty()
                     {
-                        batch.extend(next.records);
+                        batch.extend(next.batch.1);
                         poi.extend(next.poi);
                         batch_count += 1;
                     } else {
