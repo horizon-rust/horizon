@@ -752,7 +752,7 @@ impl Game<'_> {
 
     /// `CushionRenderer`: the coloured model, rotated to the nearest
     /// direction, with its bottom on the cushion's position.
-    pub(super) fn cushion_drawer<'a>(
+    pub(super) fn cushion_geometry<'a>(
         &'a self,
         camera: glam::DVec3,
         key: &'a mut String,

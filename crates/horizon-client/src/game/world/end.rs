@@ -1368,7 +1368,7 @@ impl Game<'_> {
 
     /// EndCrystalRenderer and EndCrystalModel for the end crystals, and the
     /// beam to a crystal's target (the spikes being summoned back).
-    pub(super) fn end_crystal_drawer(
+    pub(super) fn end_crystal_geometry(
         &self,
         camera: glam::DVec3,
     ) -> impl FnMut(&super::dragon::Crystal, &mut Vec<Vertex>) + '_ {
@@ -1617,7 +1617,7 @@ impl Game<'_> {
     /// `ThrownItemRenderer` (scale 1, full-bright) for the eyes in flight: the
     /// stack each carries (`ItemSupplier.getItem`, `DATA_ITEM_STACK`) as its
     /// GROUND item model, turned to face the camera.
-    pub(super) fn eye_drawer(
+    pub(super) fn eye_geometry(
         &self,
         camera: glam::DVec3,
     ) -> impl FnMut(&EyeOfEnder, &mut Vec<Vertex>) + '_ {

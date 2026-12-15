@@ -2443,7 +2443,7 @@ impl Game<'_> {
     }
     /// `AbstractMinecartRenderer` (old render): on the rail between the
     /// front and back points, pitched on slopes, with the display block.
-    pub(super) fn cart_drawer(
+    pub(super) fn cart_geometry(
         &self,
         camera: glam::DVec3,
         alpha: f64,

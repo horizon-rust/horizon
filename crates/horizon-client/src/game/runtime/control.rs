@@ -2061,7 +2061,7 @@ impl Game<'_> {
         status["projectiles"] = json!(self.projectiles_status());
         let mut fangs_vertices = Vec::new();
         {
-            let mut draw = self.fangs_drawer(glam::DVec3::ZERO, 0.5);
+            let mut draw = self.fangs_geometry(glam::DVec3::ZERO, 0.5);
             for fangs in &self.fangs.list {
                 draw(fangs, &mut fangs_vertices);
             }

@@ -1,5 +1,5 @@
 ItemFrame.defineSynchedData	skip:other		entity data defaults; ItemFrame starts with item None and rotation 0 in place_item_frame
-ItemFrame.setDirection	inline	crates/horizon-client/src/game/entities/frames.rs::Game::frame_drawer	facing sets the pose in frame_drawer; the box comes from ItemFrame::bounds
+ItemFrame.setDirection	inline	crates/horizon-client/src/game/entities/frames.rs::Game::frame_geometry	facing sets the pose in frame_geometry; the box comes from ItemFrame::bounds
 ItemFrame.recalculateBoundingBox	inline	crates/horizon-client/src/entities.rs::ItemFrame::bounds	boxes are computed on demand; the position sync codec is network-only
 ItemFrame.shouldDamageDropItem	inline	crates/horizon-client/src/game/entities/explosion.rs::Game::explosion_hurt_entities	a blast breaks a frame in reach and drops its item (`explosion_breaks_frames`)
 ItemFrame.canHurtWhenFixed	port	crates/horizon-client/src/game/entities/frames.rs::attack_frame	a fixed frame refuses a non-creative hit (attack_ticks reset, no break) and lets a creative player break it
@@ -10,7 +10,7 @@ ItemFrame.onSyncedDataUpdated	skip:other		network data-sync hook; the item is re
 ItemFrame.setRotation	inline	crates/horizon-client/src/game/entities/frames.rs::Game::interact_frame	the rotate-by-one step; the neighbour update is in frame_output_changed
 ItemFrame.readAdditionalSaveData	port	crates/horizon-client/src/entity_nbt.rs::item_frame_from_nbt	Facing wraps a data value with absent defaulting to Direction.DOWN (0), Item, ItemRotation (byte, remainder 8), ItemDropChance, Fixed and Invisible read (moved from entity_nbt/hanging.rs)
 ItemFrame.getFrameItemStackWithData	port	crates/horizon-client/src/entities.rs::ItemFrame::item_stack_with_data	drop_frame_items spawns that stack, so a broken item frame or glow item frame keeps its custom name
-ItemFrame.getVisualRotationYInDegrees	inline	crates/horizon-client/src/game/entities/frames.rs::Game::frame_drawer	the 45 degree step per rotation step is drawn in frame_drawer
+ItemFrame.getVisualRotationYInDegrees	inline	crates/horizon-client/src/game/entities/frames.rs::Game::frame_geometry	the 45 degree step per rotation step is drawn in frame_geometry
 LeashFenceKnotEntity.recalculateBoundingBox	port	crates/horizon-client/src/mobs/leash.rs::knot_state	position and box from the block position
 LeashFenceKnotEntity.getOrCreateKnot	inline	crates/horizon-client/src/game/entities/leads.rs::Game::interact_knot	knots are not entities in game; the knot is used when a lead is tied
 LeashFenceKnotEntity.getKnot	inline	crates/horizon-client/src/game/entities/leads.rs::Game::interact_knot	the existing knot is the leashed-holder check at the fence position
@@ -39,7 +39,7 @@ ItemEntity.addAdditionalSaveData	port	crates/horizon-client/src/entity_nbt.rs::i
 ItemEntity.readAdditionalSaveData	port	crates/horizon-client/src/entity_nbt.rs::item_entity_from_nbt	a missing Item returns None, which matches the discard
 ItemEntity.getName	inline	crates/horizon-client/src/game/administration/commands/mod.rs::Game::target_name	the command target's name for a dropped item: its saved CustomName, else the stack's `item_name` (minecraft:item_name), else the item's display name
 ItemEntity.teleport	port	crates/horizon-client/src/game/blocks/nether_portal.rs::Game::spawn_teleported_entity	the recreated item immediately calls merge_with_neighbours after either portal arrival or an explicit cross-level teleport, before its first tick
-ItemEntity.getVisualRotationYInDegrees	inline	crates/horizon-client/src/game/interface/item_draw.rs::Game::item_entity_drawer	spin is applied in radians there; no degree conversion
+ItemEntity.getVisualRotationYInDegrees	inline	crates/horizon-client/src/game/interface/item_draw.rs::Game::item_entity_geometry	spin is applied in radians there; no degree conversion
 ItemEntity.getSlot	missing		a dropped item is not addressable as an entity slot: `game/administration/commands/mod.rs` has no item entity case
 PrimedTnt.defineSynchedData	skip:other		fuse and block state are struct fields; spawn sets fuse 80; the block is always TNT
 PrimedTnt.explode	inline	crates/horizon-client/src/game/entities/tnt.rs::Game::tick_one_tnt	the power is the tnt's own field (explosion_power, 4 by default); usedPortal selects the existing calculator that spares Nether portal blocks and gives them no blast resistance

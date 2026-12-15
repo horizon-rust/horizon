@@ -6460,7 +6460,7 @@ impl Game<'_> {
         )
     }
 
-    fn orb_drawer<'a>(
+    fn orb_geometry<'a>(
         &'a self,
         camera: glam::DVec3,
         orb_view: Option<&'a horizon_client::gfx::JoinedFrusta>,
@@ -6612,10 +6612,10 @@ impl Game<'_> {
             _ => None,
         });
         {
-            let draw_orb = self.orb_drawer(camera, None);
-        for (orb, at, partial) in taken {
-            draw_orb(orb, at, partial, out);
-        }
+            let draw_orb = self.orb_geometry(camera, None);
+            for (orb, at, partial) in taken {
+                draw_orb(orb, at, partial, out);
+            }
         }
         self.mark_entity(out.len(), "minecraft:elder_guardian");
         self.elder_apparition_geometry(alpha, out);

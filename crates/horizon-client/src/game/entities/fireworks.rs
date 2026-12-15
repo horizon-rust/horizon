@@ -799,7 +799,7 @@ impl Game<'_> {
     }
     /// `FireworkEntityRenderer.submit`: the item (GROUND) facing the camera,
     /// lit at the rocket's light probe.
-    pub(super) fn rocket_drawer(
+    pub(super) fn rocket_geometry(
         &self,
         camera: glam::DVec3,
         alpha: f64,

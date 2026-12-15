@@ -8749,7 +8749,7 @@ impl Game<'_> {
         }
     }
 
-    pub(in crate::game) fn mob_drawer(
+    pub(in crate::game) fn mob_geometry(
         &self,
         camera: glam::DVec3,
         alpha: f64,
@@ -8765,6 +8765,15 @@ impl Game<'_> {
             && self.mobs.len() >= self.settings.horizon.entity_culling_precheck as usize
             && !self.occlusion.shadow_casters.0
             && mod_api::__private::mods().is_empty();
+        self.mob_geometry_inner(camera, alpha, precheck)
+    }
+
+    fn mob_geometry_inner(
+        &self,
+        camera: glam::DVec3,
+        alpha: f64,
+        precheck: bool,
+    ) -> impl FnMut(&Mob, &mut Vec<Vertex>) + '_ {
         let atlas = &self.gui.atlas;
         let lookup = move |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         let scale = self.view_scale();
@@ -9179,7 +9188,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         alpha: f64,
     ) -> impl FnMut(&Projectile, &mut Vec<Vertex>) + '_ {
-        let draw = self.projectile_at(camera, alpha);
+        let draw = self.projectile_geometry(camera, alpha);
         move |a, out| {
             let at = [
                 a.previous.x + (a.position.x - a.previous.x) * alpha,
@@ -9203,20 +9212,20 @@ impl Game<'_> {
             super::pickups::Taken::Arrow(a) => Some((&**a, super::pickups::position(p, alpha))),
             _ => None,
         });
-        let draw = self.projectile_at(camera, alpha);
+        let draw = self.projectile_geometry(camera, alpha);
         for (arrow, at) in taken {
             draw(arrow, at, out);
         }
     }
 
-    fn projectile_at(
+    fn projectile_geometry(
         &self,
         camera: glam::DVec3,
         alpha: f64,
     ) -> impl Fn(&Projectile, [f64; 3], &mut Vec<Vertex>) + '_ {
         let atlas = &self.gui.atlas;
         let (right, up) = thrown_item_axes(self.camera_type, self.yaw, self.pitch);
-        let fireball = self.dragon_fireball_drawer();
+        let fireball = self.dragon_fireball_geometry();
         let draw = move |a: &Projectile, at: [f64; 3], out: &mut Vec<Vertex>| {
             let p = glam::DVec3::from_array(at) - camera;
             let c = p.as_vec3();

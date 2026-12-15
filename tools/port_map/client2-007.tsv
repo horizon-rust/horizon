@@ -136,7 +136,7 @@ AnimationMetadataSection.calculateFrameSize	port	crates/horizon-assets/src/anima
 GuiSpriteScaling.NineSlice.validate	port	crates/horizon-client-render/src/ui.rs::parse_nine_slice	borders that meet leave no centre slice, so the metadata is dropped and the sprite draws as a plain stretch
 GuiSpriteScaling.NineSlice.Border.unpackValue	skip:java		codec helper that collapses a uniform border to one number; Horizon stores four values
 BlockStateDefinitions.createItemFrameFakeState	skip:data		block state definition for the map property; Horizon chooses the frame model by flags
-BlockStateDefinitions.getItemFrameFakeState	port	crates/horizon-client/src/game/entities/frames.rs::Game::frame_drawer	gap: minor: picks the glow and map frame model by flags; no block state
+BlockStateDefinitions.getItemFrameFakeState	port	crates/horizon-client/src/game/entities/frames.rs::Game::frame_geometry	gap: minor: picks the glow and map frame model by flags; no block state
 BlockStateDefinitions.definitionLocationToBlockStateMapper	skip:data		registry lookup of block state definitions
 BlockStateModelLoader.loadBlockStates	skip:data		blockstate JSON loading; Horizon's block models come from its data tables
 BlockStateModelLoader.loadBlockStateDefinitionStack	skip:data		blockstate JSON stacking

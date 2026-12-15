@@ -4283,7 +4283,7 @@ impl Game<'_> {
         }
     }
     /// Dragon fireballs as the dragon_fireball sprite facing the camera.
-    pub(super) fn dragon_fireball_drawer(&self) -> impl Fn(glam::DVec3, &mut Vec<Vertex>) + '_ {
+    pub(super) fn dragon_fireball_geometry(&self) -> impl Fn(glam::DVec3, &mut Vec<Vertex>) + '_ {
         let sprite = self
             .gui
             .atlas

@@ -481,7 +481,7 @@ impl Game<'_> {
     }
     /// PaintingRenderer: the variant on the front, the back texture behind and
     /// on the edges.
-    pub(super) fn painting_drawer<'a>(
+    pub(super) fn painting_geometry<'a>(
         &'a self,
         camera: glam::DVec3,
         key: &'a mut String,

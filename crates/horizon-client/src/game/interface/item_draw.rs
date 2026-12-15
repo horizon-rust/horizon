@@ -883,15 +883,19 @@ impl Game<'_> {
         });
         true
     }
-    /// `ItemEntityRenderer.submit`: one shared cache for all dropped item runs.
-    pub(super) fn dropped_item_drawer<'a>(
+    /// `ItemEntityRenderer.submit`: one shared setup, a Ground reader per run.
+    pub(super) fn dropped_item_geometry<'a>(
         &'a self,
         camera: glam::DVec3,
         alpha: f64,
         layers: &'a mut Vec<horizon_client::item_render::LayerRender>,
-    ) -> impl FnMut(&horizon_client::entities::ItemEntity, &mut Vec<Vertex>) + 'a {
-        let mut draw = self.item_entity_drawer(camera, layers);
-        move |item, out| {
+    ) -> impl FnMut(
+        &horizon_client::entities::ItemEntity,
+        &mut Vec<Vertex>,
+        &mut Option<item_render::StaticDisplayCache<'a>>,
+    ) + 'a {
+        let mut draw = self.item_entity_geometry(camera, layers);
+        move |item, out, cache| {
             let (p, q) = (item.previous, item.position);
             let at = [
                 p.x + (q.x - p.x) * alpha,
@@ -906,6 +910,7 @@ impl Game<'_> {
                     entity: true,
                 },
                 out,
+                cache,
             );
         }
     }
@@ -932,18 +937,26 @@ impl Game<'_> {
         let mut taken = taken.peekable();
         if taken.peek().is_some() {
             let mut layers = Vec::new();
-            let mut draw = self.item_entity_drawer(camera, &mut layers);
+            let mut draw = self.item_entity_geometry(camera, &mut layers);
+            let mut cache = self
+                .pack
+                .item_renderer
+                .static_cache_for(DisplayContext::Ground);
             for item in taken {
-                draw(item, out);
+                draw(item, out, &mut cache);
             }
         }
     }
 
-    fn item_entity_drawer<'a>(
+    fn item_entity_geometry<'a>(
         &'a self,
         camera: glam::DVec3,
         scratch_layers: &'a mut Vec<item_render::LayerRender>,
-    ) -> impl FnMut(ItemEntityDraw<'_>, &mut Vec<Vertex>) + 'a {
+    ) -> impl FnMut(
+        ItemEntityDraw<'_>,
+        &mut Vec<Vertex>,
+        &mut Option<item_render::StaticDisplayCache<'a>>,
+    ) + 'a {
         // Entity.shouldRenderAtSqrDistance for the item's 0.25 box: 16 blocks
         // times the view scale (32 at render distance 16), from its current
         // position. A pickup particle is not an entity and keeps 64 blocks.
@@ -952,17 +965,14 @@ impl Game<'_> {
         let skinning = self.skinning();
         let lights = diffuse_lights(self.dim == Dim::Nether);
         let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
-        let mut static_cache = self
-            .pack
-            .item_renderer
-            .static_cache_for(DisplayContext::Ground);
         move |ItemEntityDraw {
                   item,
                   at,
                   partial,
                   entity,
               },
-              out| {
+              out,
+              static_cache| {
             let entity_start = out.len();
             self.mark_entity(out.len(), "minecraft:item");
             self.mark_motion(entity_start, (2 << 32) | u64::from(item.id));

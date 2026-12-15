@@ -119,14 +119,16 @@ pub(super) struct FrameScratch {
     cache: Option<PreparedFrameCache>,
     layers: Vec<horizon_client::item_render::LayerRender>,
     maps: Vec<FramedMap>,
+    map_vertices: Vec<Vertex>,
 }
 
 struct FramedMap {
     id: i32,
     pose: glam::Mat4,
     light: u32,
-    cull: bool,
-    kind: &'static str,
+    owner: u32,
+    culling: super::entity_culling::EntityCullDecision,
+    vertices: std::ops::Range<usize>,
     distance: f32,
     order: usize,
 }
@@ -915,7 +917,7 @@ impl Game<'_> {
         }
     }
     /// ItemFrameRenderer: the frame model, then the item half size on its face.
-    pub(super) fn frame_drawer<'a>(
+    pub(super) fn frame_geometry<'a>(
         &'a self,
         camera: glam::DVec3,
         scratch: &'a mut FrameScratch,
@@ -945,7 +947,9 @@ impl Game<'_> {
             cache,
             layers,
             maps,
+            map_vertices,
         } = scratch;
+        let mut maps = maps.iter().peekable();
         let frame_cache = cache.get_or_insert_with(|| PreparedFrameCache::new(cache_key));
         if frame_cache.key != cache_key {
             *frame_cache = PreparedFrameCache::new(cache_key);
@@ -974,23 +978,14 @@ impl Game<'_> {
             let entity_start = out.len();
             self.mark_entity(entity_start, f.kind());
             let map = f.item.as_ref().and_then(super::maps::map_id);
-            // EntityRenderer.shouldRender: its box (a block wide with a map),
-            // measured from the box's centre.
-            let (lo, hi) = f.bounds();
-            let (mut lo, mut hi) = (glam::DVec3::from(lo), glam::DVec3::from(hi));
-            if map.is_some() {
-                let s = f.step();
-                for i in 0..3 {
-                    if s[i] == 0 {
-                        let c = (lo[i] + hi[i]) / 2.0;
-                        (lo[i], hi[i]) = (c - 0.5, c + 0.5);
-                    }
-                }
-            }
-            let Some(sight) = self.entity_sight(camera, (lo + hi) / 2.0, range, lo, hi) else {
-                return;
+            let (culling, prepared) = if map.is_some() {
+                let Some(prepared) = maps.next_if(|m| m.owner == f.id) else {
+                    return;
+                };
+                (prepared.culling, Some(prepared))
+            } else {
+                (self.frame_culling(f, camera, range, false), None)
             };
-            let culling = self.sighted_decision(sight, || self.entity_cull_decision(f, 1.0));
             if culling.hides_entity() {
                 return;
             }
@@ -1003,7 +998,6 @@ impl Game<'_> {
                 f64::from(f.pos[2]) + 0.5,
             ) - camera;
             let light = self.world.light(f.pos[0], f.pos[1], f.pos[2]);
-            let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
             // ItemFrameRenderer.getBlockLightLevel: a glow frame's model is at least 5 bright.
             let frame_light = if f.glow {
                 (light & 0xF0) | (light & 15).max(5)
@@ -1095,35 +1089,11 @@ impl Game<'_> {
             let Some(stack) = f.item.as_ref() else {
                 return;
             };
-            let pose = glam::DMat4::from_translation(origin) * facing_rotations[facing_idx];
-            if let Some(id) = map {
-                // ItemFrameRenderer: the map fills the face, in 90-degree steps.
-                let depth = if f.invisible { 0.5 } else { 0.4375 };
-                // A glow frame's map is 15728850 = 0xF000D2 (sky coordinate 240,
-                // block coordinate 210), not full bright.
-                let item_light = if f.glow { 240 | 210 << 8 } else { packed };
-                let m = pose
-                    * glam::DMat4::from_translation(glam::DVec3::new(0.0, 0.0, depth))
-                    * glam::DMat4::from_rotation_z(
-                        (f64::from(f.rotation % 4 * 2) * 45.0).to_radians(),
-                    )
-                    * glam::DMat4::from_rotation_z(std::f64::consts::PI)
-                    * glam::DMat4::from_scale(glam::DVec3::splat(0.0078125))
-                    * glam::DMat4::from_translation(glam::DVec3::new(-64.0, -64.0, -1.0));
-                let pose = m.as_mat4();
-                maps.push(FramedMap {
-                    id,
-                    pose,
-                    light: item_light,
-                    cull: cull_contents,
-                    kind: f.kind(),
-                    distance: pose
-                        .transform_point3(glam::Vec3::new(64.0, 64.0, 0.0))
-                        .length_squared(),
-                    order: maps.len(),
-                });
+            if let Some(prepared) = prepared {
+                out.extend_from_slice(&map_vertices[prepared.vertices.clone()]);
                 return;
             }
+            let pose = glam::DMat4::from_translation(origin) * facing_rotations[facing_idx];
             // `GlowItemFrame` items render full bright (15728880).
             let item_light = if f.glow { 0xFF } else { light };
             let depth = if f.invisible { 0.5 } else { 0.4375 };
@@ -1186,25 +1156,100 @@ impl Game<'_> {
         }
     }
 
-    pub(super) fn framed_maps(&mut self, scratch: &mut FrameScratch, out: &mut Vec<Vertex>) {
-        // Several frames can show one map, so its id is not a motion id.
+    fn frame_culling(
+        &self,
+        f: &ItemFrame,
+        camera: glam::DVec3,
+        range: f64,
+        map: bool,
+    ) -> super::entity_culling::EntityCullDecision {
+        // EntityRenderer.shouldRender: its box (a block wide with a map),
+        // measured from the box's centre.
+        let (lo, hi) = f.bounds();
+        let (mut lo, mut hi) = (glam::DVec3::from(lo), glam::DVec3::from(hi));
+        if map {
+            let s = f.step();
+            for i in 0..3 {
+                if s[i] == 0 {
+                    let c = (lo[i] + hi[i]) / 2.0;
+                    (lo[i], hi[i]) = (c - 0.5, c + 0.5);
+                }
+            }
+        }
+        let Some(sight) = self.entity_sight(camera, (lo + hi) / 2.0, range, lo, hi) else {
+            return super::entity_culling::EntityCullDecision::Hidden;
+        };
+        self.sighted_decision(sight, || self.entity_cull_decision(f, 1.0))
+    }
+
+    /// Atlas admission needs mutable access before the joined pass borrows the
+    /// lists. Stage only map pixels and decorations; the frame owns submission,
+    /// its motion and the native render hooks, even when its backing is invisible.
+    pub(super) fn framed_maps(&mut self, camera: glam::DVec3, scratch: &mut FrameScratch) {
+        let maps = &mut scratch.maps;
+        maps.clear();
+        let out = &mut scratch.map_vertices;
+        out.clear();
+        let range = 16.0 * 64.0 * self.view_scale();
+        let facing_rotations = frame_facing_rotations();
+        for f in &self.item_frames {
+            let Some(id) = f.item.as_ref().and_then(super::maps::map_id) else {
+                continue;
+            };
+            if self.hides_as_camera(f.id) {
+                continue;
+            }
+            let culling = self.frame_culling(f, camera, range, true);
+            if culling.hides_entity() {
+                continue;
+            }
+            let facing_idx = usize::from(f.facing.min(5));
+            let origin = glam::DVec3::new(
+                f64::from(f.pos[0]) + 0.5,
+                f64::from(f.pos[1]) + 0.5,
+                f64::from(f.pos[2]) + 0.5,
+            ) - camera;
+            let light = self.world.light(f.pos[0], f.pos[1], f.pos[2]);
+            let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
+            let pose = glam::DMat4::from_translation(origin) * facing_rotations[facing_idx];
+            // ItemFrameRenderer: the map fills the face, in 90-degree steps.
+            let depth = if f.invisible { 0.5 } else { 0.4375 };
+            // A glow frame's map is 15728850 = 0xF000D2 (sky coordinate 240,
+            // block coordinate 210), not full bright.
+            let item_light = if f.glow { 240 | 210 << 8 } else { packed };
+            let m = pose
+                * glam::DMat4::from_translation(glam::DVec3::new(0.0, 0.0, depth))
+                * glam::DMat4::from_rotation_z((f64::from(f.rotation % 4 * 2) * 45.0).to_radians())
+                * glam::DMat4::from_rotation_z(std::f64::consts::PI)
+                * glam::DMat4::from_scale(glam::DVec3::splat(0.0078125))
+                * glam::DMat4::from_translation(glam::DVec3::new(-64.0, -64.0, -1.0));
+            let pose = m.as_mat4();
+            maps.push(FramedMap {
+                id,
+                pose,
+                light: item_light,
+                owner: f.id,
+                culling,
+                vertices: 0..0,
+                distance: pose
+                    .transform_point3(glam::Vec3::new(64.0, 64.0, 0.0))
+                    .length_squared(),
+                order: maps.len(),
+            });
+        }
         // Sort by distance only for atlas admission, retaining join order on ties.
-        scratch.maps.sort_unstable_by(|a, b| {
+        maps.sort_unstable_by(|a, b| {
             a.distance
                 .total_cmp(&b.distance)
                 .then(a.order.cmp(&b.order))
         });
-        for FramedMap {
-            id,
-            pose: m,
-            light,
-            cull,
-            kind,
-            ..
-        } in scratch.maps.drain(..)
-        {
+        for map in maps.iter_mut() {
+            if map.culling.rays_only() {
+                continue;
+            }
+            let cull = map.culling.checks_vertices();
+            let m = map.pose;
             let entity_start = out.len();
-            self.mark_entity(entity_start, kind);
             // Its outline first: a map out of sight takes no slot in the atlas, or with
             // more maps around than slots, the ones in view lost theirs to it.
             if cull {
@@ -1222,11 +1267,13 @@ impl Game<'_> {
                 }
                 out.truncate(entity_start);
             }
-            self.map_vertices(id, true, m, light, out);
+            self.map_vertices(map.id, true, m, map.light, out);
             if cull {
                 self.cull_entity_vertices(out, entity_start);
             }
+            map.vertices = entity_start..out.len();
         }
+        maps.sort_unstable_by_key(|map| map.order);
     }
 }
 

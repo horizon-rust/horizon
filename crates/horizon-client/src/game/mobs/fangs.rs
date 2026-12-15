@@ -369,7 +369,7 @@ impl Game<'_> {
         }
     }
     /// `EvokerFangsRenderer`: the jaws snapping up and closing.
-    pub(super) fn fangs_drawer(
+    pub(super) fn fangs_geometry(
         &self,
         camera: glam::DVec3,
         alpha: f64,

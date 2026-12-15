@@ -18,7 +18,7 @@ use horizon_client::gfx::native_entity::{EntityKind, EntityRuns};
 use horizon_client::text::Text;
 use horizon_shader_api::{Manifest, Pack, Primaries, check};
 
-use super::Game;
+use super::{Game, Vertex};
 
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 const RED: u32 = 0xFF5555;
@@ -300,6 +300,20 @@ impl Game<'_> {
     /// Vertices `run` are block entities' models.
     pub(super) fn lit_block_entity(&self, run: std::ops::Range<usize>) {
         self.lit_run(run, self.posed_vertices(), EntityKind::BlockEntity);
+    }
+
+    /// Mark each model and its GPU-posed vertices as one lit entity span.
+    pub(super) fn lit<'a, T>(
+        &'a self,
+        name: &'static str,
+        mut draw: impl FnMut(&T, &mut Vec<Vertex>) + 'a,
+    ) -> impl FnMut(&T, &mut Vec<Vertex>) + 'a {
+        move |entity, out| {
+            let (start, posed) = (out.len(), self.posed_vertices());
+            self.mark_entity(start, name);
+            draw(entity, out);
+            self.lit_posed_entity(start..out.len(), posed);
+        }
     }
 
     /// Vertices `run`, and the posed ones from `posed` on, are an item: a dropped one, one in a

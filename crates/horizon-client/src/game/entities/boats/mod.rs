@@ -1684,7 +1684,7 @@ impl Game<'_> {
         Some(destroyed)
     }
     /// AbstractBoatRenderer.
-    pub(super) fn boat_drawer<'a>(
+    pub(super) fn boat_geometry<'a>(
         &'a self,
         camera: glam::DVec3,
         alpha: f64,

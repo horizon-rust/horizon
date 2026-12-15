@@ -18,7 +18,24 @@ pub(super) struct Scratch {
 /// only if populated. Each call consumes a whole prefix through `until`, returning
 /// the first unconsumed stamp. No bound just reads the initial head.
 fn family<'a, T: Joined, F: FnMut(&'a T, &mut Vec<Vertex>)>(
+    rows: &'a [T],
+    prepare: impl FnOnce() -> F,
+) -> impl FnMut(Option<JoinSeq>, &mut Vec<Vertex>) -> JoinSeq {
+    family_with_state(
+        rows,
+        || (),
+        || {
+            let mut draw = prepare();
+            move |entity, out, _: &mut ()| draw(entity, out)
+        },
+    )
+}
+
+/// Keep batch readers only while their family owns the stream. Between runs
+/// other renderers must be able to populate the same display-context cache.
+fn family_with_state<'a, T: Joined, S, F: FnMut(&'a T, &mut Vec<Vertex>, &mut S)>(
     mut rows: &'a [T],
+    open: impl Fn() -> S,
     prepare: impl FnOnce() -> F,
 ) -> impl FnMut(Option<JoinSeq>, &mut Vec<Vertex>) -> JoinSeq {
     let mut draw = (!rows.is_empty()).then(prepare);
@@ -27,12 +44,13 @@ fn family<'a, T: Joined, F: FnMut(&'a T, &mut Vec<Vertex>)>(
             return rows.first().map_or(JoinSeq::MAX, Joined::join_seq);
         };
         if let Some(draw) = &mut draw {
+            let mut state = open();
             while let Some((entity, rest)) = rows.split_first() {
                 let join = entity.join_seq();
                 if join > until {
                     return join;
                 }
-                draw(entity, out);
+                draw(entity, out, &mut state);
                 rows = rest;
             }
         }
@@ -78,19 +96,6 @@ impl Game<'_> {
         }
     }
 
-    fn lit_model<'a, T>(
-        &'a self,
-        name: &'static str,
-        mut draw: impl FnMut(&T, &mut Vec<Vertex>) + 'a,
-    ) -> impl FnMut(&T, &mut Vec<Vertex>) + 'a {
-        move |entity, out| {
-            let (start, posed) = (out.len(), self.posed_vertices());
-            self.mark_entity(start, name);
-            draw(entity, out);
-            self.lit_posed_entity(start..out.len(), posed);
-        }
-    }
-
     pub(super) fn mark_object_motion(&self, start: usize, id: u32) {
         self.mark_motion(
             start,
@@ -111,10 +116,13 @@ impl Game<'_> {
         additive: &mut Vec<Vertex>,
     ) {
         let mut scratch = std::mem::take(&mut self.entity_draw);
+        if !self.item_frames.is_empty() {
+            self.framed_maps(camera, &mut scratch.frames);
+        }
         {
             // Mob setup also resets the visible counter on frames with no mobs.
-            let mobs = self.mob_drawer(camera, alpha);
-            let bobber = std::cell::LazyCell::new(|| self.bobber_drawer(camera, alpha));
+            let mobs = self.mob_geometry(camera, alpha);
+            let bobber = std::cell::LazyCell::new(|| self.fishing_geometry(camera, alpha));
             self.submit_runs(
                 [
                     &mut family(&self.mobs, || mobs),
@@ -124,12 +132,18 @@ impl Game<'_> {
                     &mut family(&self.creatures.projectiles, || {
                         self.projectile_drawer(camera, alpha)
                     }),
-                    &mut family(&self.dropped, || {
-                        self.dropped_item_drawer(camera, alpha, &mut scratch.layers)
-                    }),
+                    &mut family_with_state(
+                        &self.dropped,
+                        || {
+                            self.pack.item_renderer.static_cache_for(
+                                horizon_assets::item_model::DisplayContext::Ground,
+                            )
+                        },
+                        || self.dropped_item_geometry(camera, alpha, &mut scratch.layers),
+                    ),
                     &mut family(&self.orbs, || {
                         let game = &*self;
-                        let draw = game.orb_drawer(camera, view);
+                        let draw = game.orb_geometry(camera, view);
                         move |o, out| {
                             game.mark_entity(out.len(), "minecraft:experience_orb");
                             let at = [
@@ -142,49 +156,49 @@ impl Game<'_> {
                     }),
                     &mut family(&self.falling, || self.falling_drawer(camera, alpha)),
                     &mut family(&self.tnts, || {
-                        self.lit_model("minecraft:tnt", self.tnt_drawer(camera, alpha))
+                        self.lit("minecraft:tnt", self.tnt_geometry(camera, alpha))
                     }),
                     &mut family(&self.paintings, || {
-                        self.lit_model(
+                        self.lit(
                             "minecraft:painting",
-                            self.painting_drawer(camera, &mut scratch.painting),
+                            self.painting_geometry(camera, &mut scratch.painting),
                         )
                     }),
                     &mut family(&self.item_frames, || {
-                        self.frame_drawer(camera, &mut scratch.frames)
+                        self.frame_geometry(camera, &mut scratch.frames)
                     }),
                     &mut family(&self.armor_stands, || {
-                        self.lit_model(
+                        self.lit(
                             "minecraft:armor_stand",
-                            self.armor_stand_drawer(camera, alpha),
+                            self.armor_stand_geometry(camera, alpha),
                         )
                     }),
                     &mut family(&self.cushions, || {
-                        self.lit_model(
+                        self.lit(
                             "minecraft:cushion",
-                            self.cushion_drawer(camera, &mut scratch.cushion),
+                            self.cushion_geometry(camera, &mut scratch.cushion),
                         )
                     }),
                     &mut family(&self.boats, || {
-                        self.boat_drawer(camera, alpha, &mut scratch.boat)
+                        self.boat_geometry(camera, alpha, &mut scratch.boat)
                     }),
-                    &mut family(&self.carts, || self.cart_drawer(camera, alpha)),
+                    &mut family(&self.carts, || self.cart_geometry(camera, alpha)),
                     &mut family(self.hook.as_slice(), || {
-                        self.lit_model("minecraft:fishing_bobber", |_, out| bobber(None, out))
+                        self.lit("minecraft:fishing_bobber", |_, out| bobber(None, out))
                     }),
                     &mut family(&self.remote_hooks, || {
-                        self.lit_model("minecraft:fishing_bobber", |h, out| bobber(Some(h), out))
+                        self.lit("minecraft:fishing_bobber", |h, out| bobber(Some(h), out))
                     }),
-                    &mut family(&self.tridents, || self.trident_drawer(camera, alpha)),
-                    &mut family(&self.rockets, || self.rocket_drawer(camera, alpha)),
+                    &mut family(&self.tridents, || self.trident_geometry(camera, alpha)),
+                    &mut family(&self.rockets, || self.rocket_geometry(camera, alpha)),
                     &mut family(&self.potions.thrown, || {
-                        self.thrown_potion_drawer(camera, alpha)
+                        self.thrown_potion_geometry(camera, alpha)
                     }),
                     &mut family(&self.fangs.list, || {
-                        self.lit_model("minecraft:evoker_fangs", self.fangs_drawer(camera, alpha))
+                        self.lit("minecraft:evoker_fangs", self.fangs_geometry(camera, alpha))
                     }),
                     &mut family(&self.ominous_spawners, || {
-                        self.ominous_item_spawner_drawer(camera, alpha)
+                        self.ominous_item_spawner_geometry(camera, alpha)
                     }),
                     &mut family(self.dragon.iter().as_slice(), || {
                         |d, out| {
@@ -193,13 +207,12 @@ impl Game<'_> {
                             self.dragon_geometry(d, camera, alpha, out, additive);
                         }
                     }),
-                    &mut family(&self.crystals, || self.end_crystal_drawer(camera)),
-                    &mut family(&self.end.eyes, || self.eye_drawer(camera)),
+                    &mut family(&self.crystals, || self.end_crystal_geometry(camera)),
+                    &mut family(&self.end.eyes, || self.eye_geometry(camera)),
                 ],
                 out,
             );
         }
-        self.framed_maps(&mut scratch.frames, out);
         self.entity_draw = scratch;
     }
 

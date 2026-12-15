@@ -1480,7 +1480,7 @@ impl Game<'_> {
     }
     /// FishingHookRenderer: the bobbers (this player's and the others' a
     /// server tracks), camera-facing half-block quads centred on the hooks.
-    pub(super) fn bobber_drawer(
+    pub(super) fn fishing_geometry(
         &self,
         camera: glam::DVec3,
         alpha: f64,

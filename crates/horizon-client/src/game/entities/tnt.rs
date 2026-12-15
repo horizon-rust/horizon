@@ -455,7 +455,7 @@ impl Game<'_> {
     }
     /// `TntRenderer`: the block centred on the entity, swelling over the last
     /// 10 ticks and flashing white every 5 ticks.
-    pub(super) fn tnt_drawer(
+    pub(super) fn tnt_geometry(
         &self,
         camera: glam::DVec3,
         alpha: f64,

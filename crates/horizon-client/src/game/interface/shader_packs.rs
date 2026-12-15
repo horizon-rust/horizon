@@ -444,6 +444,37 @@ fn entity_bodies_reach_the_pack_in_level_insertion_order() {
         spawn(game, "summon ender_dragon 10 70 6");
         spawn(game, "summon dragon_fireball 11 64 6");
         spawn(game, "summon tnt 12 64 6 {fuse:3000}");
+        // The farther map joins first but loses the only atlas slot. The nearer
+        // frame has no backing: the map itself must precede the next projectile.
+        game.maps.slots = super::atlas_slots::AtlasSlots::new(1);
+        for map_id in [8, 9] {
+            game.remote_map_item_data(&horizon_protocol::packets::play::MapItemData {
+                map_id,
+                scale: 0,
+                locked: false,
+                decorations: None,
+                patch: None,
+            });
+        }
+        spawn(
+            game,
+            r#"summon glow_item_frame 4 64 13 {Invisible:1b,Fixed:1b,Item:{id:"minecraft:filled_map",count:1,components:{"minecraft:map_id":8}}}"#,
+        );
+        spawn(
+            game,
+            r#"summon item_frame 4 64 4 {Invisible:1b,Fixed:1b,Item:{id:"minecraft:filled_map",count:1,components:{"minecraft:map_id":9}}}"#,
+        );
+        game.potions.add_remote_thrown(
+            10002,
+            "minecraft:lingering_potion",
+            Vec3::new(3.0, 64.0, 7.0),
+            Vec3::ZERO,
+        );
+        // Metadata changes its model but never the entity id seen by a pack.
+        game.potions.remote_thrown_item(
+            10002,
+            horizon_client::items::ItemStack::new("minecraft:purple_wool", 1),
+        );
         let names = [
             "cow",
             "oak_boat",
@@ -458,8 +489,10 @@ fn entity_bodies_reach_the_pack_in_level_insertion_order() {
             "ender_dragon",
             "dragon_fireball",
             "tnt",
+            "item_frame",
+            "lingering_potion",
         ];
-        let ids = [90, 3, 40, 67, 13, 25, 11, 72, 8, 18, 14, 39, 25];
+        let ids = [90, 3, 40, 67, 13, 25, 11, 72, 8, 18, 14, 39, 25, 16, 82];
         game.pack_ids = Some(PackIds {
             entities: names
                 .into_iter()
@@ -470,6 +503,7 @@ fn entity_bodies_reach_the_pack_in_level_insertion_order() {
         });
         let camera = glam::DVec3::new(4.5, 65., 0.5);
         for _ in 0..2 {
+            game.maps.slots.next_frame();
             game.player_model = None;
             game.tick_player_model();
             game.clear_entity_marks();
@@ -498,6 +532,20 @@ fn entity_bodies_reach_the_pack_in_level_insertion_order() {
             eprintln!("(pack id, first vertex, motion): {drawn:?}");
             assert_eq!(drawn.iter().map(|d| d.0).collect::<Vec<_>>(), ids);
             assert_eq!(drawn[12].1 - drawn[11].1, 4, "one fireball quad");
+            assert_eq!(drawn[14].1 - drawn[13].1, 4, "one invisible frame's map");
+            assert_eq!(game.maps.slots.show(&9), Some(0));
+            assert_eq!(game.maps.slots.show(&8), None);
+            // Hold a reader so this probe cannot itself populate a missing entry.
+            let renderer = &game.pack.item_renderer;
+            let ground = horizon_assets::item_model::DisplayContext::Ground;
+            let _reader = renderer.static_cache_for(ground).unwrap();
+            let model = renderer
+                .resolve_static("minecraft:purple_wool", ground)
+                .unwrap();
+            assert!(
+                std::sync::Arc::strong_count(&model) > 1,
+                "projectile model was not cached"
+            );
             assert!(spans[3].player && !spans[3].hidden);
             assert_eq!(drawn[3].2, Game::MOTION_OWN_PLAYER);
             assert_eq!(drawn[7].2, 0, "beam must not inherit crystal motion");

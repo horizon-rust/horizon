@@ -2204,7 +2204,7 @@ impl Game<'_> {
         }
     }
     /// ArmorStandRenderer: the stand with its default pose, then armor layers.
-    pub(super) fn armor_stand_drawer(
+    pub(super) fn armor_stand_geometry(
         &self,
         camera: glam::DVec3,
         alpha: f64,

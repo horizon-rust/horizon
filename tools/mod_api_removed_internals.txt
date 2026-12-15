@@ -256,3 +256,16 @@ horizon_client::game::recipe_book::CheckAnswer::refreshes  kind=field  #22539
 horizon_client::game::native_entity_invulnerable::Game<'_>::saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_invulnerable::Game<'_>::set_saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_state::Body::Other::0  #22673
+# The late End pass is gone: crystals and eyes now submit at their own join slots.
+horizon_client::game::end::Game<'_>::end_geometry  #24023
+# No deferred frame-item queue: draw the borrowed stack with its frame, without a saved index.
+horizon_client::game::frames::FramedItem  #24023
+horizon_client::game::frames::FramedItem::cull  #24023
+horizon_client::game::frames::FramedItem::id  #24023
+horizon_client::game::frames::FramedItem::kind  #24023
+horizon_client::game::frames::FramedItem::light  #24023
+horizon_client::game::frames::FramedItem::matrix  #24023
+horizon_client::game::frames::FramedItem::owner  #24023
+horizon_client::game::frames::FramedItem::stack  #24023
+horizon_client::game::frames::FramedStack  #24023
+horizon_client::game::frames::FramedStack::0  #24023

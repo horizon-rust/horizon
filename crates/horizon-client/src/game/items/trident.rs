@@ -1139,7 +1139,7 @@ impl Game<'_> {
         }
     }
     /// ThrownTridentRenderer.
-    pub(super) fn trident_drawer(
+    pub(super) fn trident_geometry(
         &self,
         camera: glam::DVec3,
         alpha: f64,
@@ -1150,7 +1150,7 @@ impl Game<'_> {
                 glam::DVec3::splat(2.0 * HALF),
                 self.view_scale(),
             );
-        let draw = self.trident_at(camera);
+        let draw = self.draw_tridents(camera);
         move |t, out| {
             // EntityRenderer.shouldRender; ThrownTridentRenderer grows the box by 1.5. One
             // only the ray scene's entity layer reaches is its alone (`ray_only`).
@@ -1189,14 +1189,14 @@ impl Game<'_> {
             }
             _ => None,
         });
-        let draw = self.trident_at(camera);
+        let draw = self.draw_tridents(camera);
         for (trident, at, seen) in taken {
             draw(trident, at, seen, out);
         }
         self.mark_motion(out.len(), 0);
     }
 
-    fn trident_at(
+    fn draw_tridents(
         &self,
         camera: glam::DVec3,
     ) -> impl Fn(&ThrownTrident, [f64; 3], bool, &mut Vec<Vertex>) + '_ {

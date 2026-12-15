@@ -251,7 +251,7 @@ impl Game<'_> {
     }
     /// `OminousItemSpawnerRenderer`: the item, full bright, growing over its
     /// first 50 ticks and turning.
-    pub(super) fn ominous_item_spawner_drawer(
+    pub(super) fn ominous_item_spawner_geometry(
         &self,
         camera: glam::DVec3,
         alpha: f64,
