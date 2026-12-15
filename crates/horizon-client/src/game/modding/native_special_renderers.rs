@@ -392,6 +392,12 @@ fn checked(parts: &[SpecialModelPart]) -> Result<Vec<SpecialPart>, PartError> {
                     let display = display_context(*display).map_err(PartError::Renderer)?;
                     let engine_stack = super::api_values::stack_value(stack)
                         .map_err(|e| PartError::Unreadable(format!("nested stack: {e:?}")))?;
+                    if i32::try_from(engine_stack.count).is_err() {
+                        return Err(PartError::Unreadable(format!(
+                            "nested stack count {} exceeds i32::MAX",
+                            engine_stack.count
+                        )));
+                    }
                     SpecialPartKind::Stack {
                         stack: horizon_client::item_render::stack_view(&engine_stack),
                         display,
@@ -508,6 +514,14 @@ mod tests {
             )])
         });
         assert_eq!(failed, None);
+        let huge_count = mod_api::ItemStack::new(key, i32::MAX as u32 + 1).unwrap();
+        let failed_count = guarded("t:pan", "t:huge_count", &resolved, || {
+            Ok(vec![SpecialModelPart::stack(
+                huge_count,
+                ItemDisplayContext::Gui,
+            )])
+        });
+        assert_eq!(failed_count, None);
         assert_eq!(
             guarded("t:pan", "t:good", &resolved, || Ok(Vec::new())),
             Some(Vec::new())
