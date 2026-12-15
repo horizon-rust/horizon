@@ -2126,6 +2126,10 @@ mod tests {
                     order: 1,
                     rider: None,
                 },
+                SeatDigestEntry::MobOwner {
+                    id: 30,
+                    owner: [1, 2, 3, 4],
+                },
             ]
         };
         let mut a = make(Some(20), 2);
@@ -2151,6 +2155,21 @@ mod tests {
         );
         assert!(det_owner.contains("s proj_owner:50"));
         assert!(det_owner.contains("owner_vehicle=Some(21)"));
+
+        // A retained/live mob owner change (the MobOwner entry the collector
+        // builds from `mobs` and from `persist.off_level`) must also diverge.
+        let mut changed_mob_owner = make(Some(20), 2);
+        for entry in changed_mob_owner.iter_mut() {
+            if let SeatDigestEntry::MobOwner { owner, .. } = entry {
+                *owner = [5, 6, 7, 8];
+            }
+        }
+        let mut det_mob_owner = String::new();
+        assert_ne!(
+            hash_seats(&mut a, false, &mut String::new()),
+            hash_seats(&mut changed_mob_owner, true, &mut det_mob_owner)
+        );
+        assert!(det_mob_owner.contains("s mob_owner:30"));
     }
 
     #[test]
