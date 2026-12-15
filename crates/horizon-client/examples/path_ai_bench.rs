@@ -115,6 +115,10 @@ const MIX: [(&str, usize, Zone); 11] = [
     ("minecraft:chicken", 4, Zone::Suffocate),
 ];
 const MIX_TOTAL: usize = 184;
+/// Below this the scaling cannot honor both one mob per group and the
+/// four suffocating chickens, so the requested total would not be the
+/// fixture size (see the exact-total check in `main`).
+const MIN_MOBS: usize = 14;
 
 fn placements(seed: i64, mobs: usize) -> Vec<Placement> {
     let mut rng = Lcg((seed as u64) ^ 0x7061_7468_4169_4242);
@@ -542,6 +546,31 @@ fn digest(mobs: &[Mob], events_len: usize) -> String {
         m.fire_ticks.hash(&mut hasher);
         m.on_ground.hash(&mut hasher);
         format!("{:?}", m.ai.target).hash(&mut hasher);
+        // Navigation output: the isolated navigation phase never moves the
+        // mob, so positions alone would not cover the paths it computes
+        // and follows. Hash the live path and the move-control target.
+        m.ai.nav.target_pos.hash(&mut hasher);
+        m.ai.nav.stuck.hash(&mut hasher);
+        match &m.ai.nav.path {
+            None => 0u8.hash(&mut hasher),
+            Some(path) => {
+                1u8.hash(&mut hasher);
+                path.next.hash(&mut hasher);
+                path.reached.hash(&mut hasher);
+                path.target.hash(&mut hasher);
+                for node in &path.nodes {
+                    node.x.hash(&mut hasher);
+                    node.y.hash(&mut hasher);
+                    node.z.hash(&mut hasher);
+                    format!("{:?}", node.kind).hash(&mut hasher);
+                }
+            }
+        }
+        for wanted in m.ai.mov.wanted {
+            ((wanted * 1000.0).round() as i64).hash(&mut hasher);
+        }
+        format!("{:?}", m.ai.mov.operation).hash(&mut hasher);
+        m.ai.mov.speed_modifier.to_bits().hash(&mut hasher);
         if m.species() == Species::Villager {
             horizon_client::mobs::villager_brain::describe(m).hash(&mut hasher);
             horizon_client::mobs::villager_brain::potential_job_site(m).hash(&mut hasher);
@@ -587,10 +616,13 @@ fn queries() -> Vec<Query> {
             target: [16, 64, 0],
         },
         Query {
+            // West-to-east across the lava strip (x=20..=22, z=-10..=10):
+            // the direct line crosses lava, so the finder must detour
+            // around a strip end.
             name: "walk_lava_detour",
-            mob: probe_mob(Vec3::new(12.5, 64.0, -12.5), 0.6, 1.8, false),
+            mob: probe_mob(Vec3::new(12.5, 64.0, 0.5), 0.6, 1.8, false),
             eval: Evaluator::Walk,
-            target: [28, 64, -12],
+            target: [28, 64, 0],
         },
         Query {
             name: "walk_fire_neighbours",
@@ -706,14 +738,21 @@ struct Config {
 
 const USAGE: &str = "usage: path_ai_bench [--resources DIR] [DIR] [--seed N] [--mobs N] [--ticks N] [--repeats N] [--warmup N] [--finder-iters N] [--small] [--json [PATH]]";
 
-fn flag_value(args: &[String], name: &str) -> Option<String> {
-    args.iter()
-        .position(|a| a == name)
-        .and_then(|i| args.get(i + 1).cloned())
+/// The value after `--name`, distinguishing "option absent" (`Ok(None)`)
+/// from "option present but its value is missing" (an error, never a
+/// silent default or fallback).
+fn flag_value(args: &[String], name: &str) -> Result<Option<String>, String> {
+    match args.iter().position(|a| a == name) {
+        None => Ok(None),
+        Some(i) => match args.get(i + 1) {
+            Some(value) if !value.starts_with("--") => Ok(Some(value.clone())),
+            _ => Err(format!("{name} needs a value")),
+        },
+    }
 }
 
 fn parse_num<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> Result<T, String> {
-    match flag_value(args, name) {
+    match flag_value(args, name)? {
         Some(v) => v
             .parse()
             .map_err(|_| format!("{name} needs a number, got {v:?}")),
@@ -765,16 +804,19 @@ fn real_main() -> Result<std::process::ExitCode, String> {
         }
     }
     let small = args.iter().any(|a| a == "--small");
-    let resources = flag_value(&args, "--resources")
-        .or_else(|| {
-            args.iter()
-                .find(|a| !a.starts_with("--") && PathBuf::from(a.as_str()).is_dir())
-                .cloned()
-        })
-        .or_else(|| {
-            std::env::var_os("HORIZON_TEST_RESOURCES").map(|v| v.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| ".local/horizon-client/26.3".to_owned());
+    // An explicit `--resources` with no value is an error (above), never a
+    // silent fall-through to a positional/env/default root.
+    let resources = match flag_value(&args, "--resources")? {
+        Some(value) => value,
+        None => args
+            .iter()
+            .find(|a| !a.starts_with("--") && PathBuf::from(a.as_str()).is_dir())
+            .cloned()
+            .or_else(|| {
+                std::env::var_os("HORIZON_TEST_RESOURCES").map(|v| v.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| ".local/horizon-client/26.3".to_owned()),
+    };
     let repeats_explicit = args.iter().any(|a| a == "--repeats");
     let default_repeats = if small && !repeats_explicit { 1 } else { 7 };
     let config = Config {
@@ -790,6 +832,12 @@ fn real_main() -> Result<std::process::ExitCode, String> {
     if config.mobs == 0 || config.ticks == 0 || config.repeats == 0 || config.finder_iters == 0 {
         return Err("--mobs, --ticks, --repeats and --finder-iters must be positive".into());
     }
+    if config.mobs < MIN_MOBS {
+        return Err(format!(
+            "--mobs must be at least {MIN_MOBS} (one mob per fixture group plus the 4 suffocating chickens), got {}",
+            config.mobs
+        ));
+    }
     let json_path: Option<Option<String>> = args
         .iter()
         .position(|a| a == "--json")
@@ -800,6 +848,13 @@ fn real_main() -> Result<std::process::ExitCode, String> {
     let registry = res.registry;
     let world = build_world(registry, config.seed);
     let placements = placements(config.seed, config.mobs);
+    if placements.len() != config.mobs {
+        return Err(format!(
+            "fixture cannot honor --mobs {}: placements produced {} mobs",
+            config.mobs,
+            placements.len()
+        ));
+    }
     let player = player_view();
     let queries = queries();
 
@@ -940,6 +995,10 @@ fn real_main() -> Result<std::process::ExitCode, String> {
                     if !is_walk_mob(m, &placements) {
                         continue;
                     }
+                    // The live tick clears the line-of-sight cache every
+                    // tick before the selectors run (ai.rs); do the same
+                    // here or a stale `sees` result would be reused.
+                    m.ai.seen_cache.clear();
                     let mut targets = std::mem::take(&mut m.ai.targets);
                     let mut goals = std::mem::take(&mut m.ai.goals);
                     {
@@ -1062,9 +1121,13 @@ fn real_main() -> Result<std::process::ExitCode, String> {
             let w = world_view(&res, &world, registry, &player, &fixture.others, 6000);
             let started = Instant::now();
             let mut acc: u64 = 0;
-            for _ in 0..config.finder_iters {
+            // Iteration-sensitive accumulation: a bare XOR of the same
+            // per-query values every iteration cancels in pairs and
+            // leaves 0 for any even iteration count.
+            for iteration in 0..config.finder_iters {
                 for q in &queries {
-                    acc ^= run_query(&w, q);
+                    let value = run_query(&w, q).wrapping_add(iteration as u64);
+                    acc = acc.rotate_left(7) ^ value;
                 }
             }
             let ns = started.elapsed().as_secs_f64() * 1e9
