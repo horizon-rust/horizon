@@ -455,6 +455,41 @@ fn loot_replace_uses_live_world_pack_tables() {
 
 #[test]
 #[ignore = "daily"]
+fn loot_replace_entity_skips_a_missing_slot() {
+    with_game(|game| {
+        assert!(game.run_command("summon minecraft:pig 8.5 200 8.5 {NoAI:1b}"));
+        let (ok, feedback) = run(
+            game,
+            "loot replace entity @e[type=minecraft:pig,limit=1] container.1 fish minecraft:entities/pig 0 0 0 mainhand",
+        );
+        assert!(ok, "{feedback}");
+        assert!(
+            feedback.contains("commands.drop.success.multiple") && feedback.contains("[0]"),
+            "{feedback}"
+        );
+        assert!(game.run_command("setblock 12 200 4 chest"));
+        let (ok, feedback) = run(
+            game,
+            "loot replace block 12 200 4 container.99 loot minecraft:entities/pig",
+        );
+        assert!(!ok, "{feedback}");
+        assert!(feedback.contains("container.99"), "{feedback}");
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn loot_mine_air_names_the_block_not_its_id() {
+    with_game(|game| {
+        assert!(game.run_command("setblock 12 200 4 chest"));
+        assert!(!game.run_command("loot replace block 12 200 4 container.0 mine 4 200 4"));
+        let lines = game.ui.chat.recent_lines(4);
+        assert!(lines.iter().any(|l| l == "Block Air has no loot table"), "{lines:?}");
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn block_container_takes_hotbar_and_inventory_slot_names() {
     with_game(|game| {
         assert!(game.run_command("setblock 4 200 4 chest"));
