@@ -310,6 +310,9 @@ impl Game<'_> {
     }
     /// `swing(hand)` for the hand that acts, with the default animation.
     pub(super) fn swing_arm(&mut self) {
+        if self.fake_action.suppress_swing() {
+            return;
+        }
         self.swing_hand(self.hand, SwingAnimation::DEFAULT);
     }
     /// `swing_arm` for a use whose result is `SwingSource.PREDICTED`: the
@@ -414,9 +417,20 @@ impl Game<'_> {
         let eye = v3(self.eye_position()?);
         let look = v3(super::view_vector(self.yaw, self.pitch));
         let reach = attack_reach(range, self.creative);
-        let camera = self.remote_camera_id();
+        // The camera root vehicle and the passenger links are resolved once
+        // for the whole filter, not once per mob.
+        let parents = self.vehicle_parents();
+        let camera_root = self.camera_root_vehicle();
         let boxes: Vec<(usize, Aabb)> = (self.mobs.iter().enumerate())
-            .filter(|(_, m)| !m.removed && Some(m.id) != self.riding && Some(m.id) != camera)
+            .filter(|(_, m)| {
+                !m.removed
+                    && !m.extra.spectator
+                    && !camera_root.is_some_and(|root| {
+                        super::pick_entity::root_with_parents(m.id, &|id| {
+                            parents.get(&id).copied()
+                        }) == root
+                    })
+            })
             .map(|(i, m)| (i, m.bounds()))
             .collect();
         let clip = |from: Vec3, to: Vec3| {
@@ -745,6 +759,7 @@ impl Game<'_> {
             // The local world's dragon (`dragon_hit`) is not among the server's entities.
             || before(self.dragon_hit().map(|h| h.1))
             || before(self.primed_tnt_hit(far).map(|(_, d)| d))
+            || before(self.falling_block_hit(far).map(|(_, d)| d))
             || before(self.mob_hit_within(far).map(|h| h.1))
     }
     /// `LocalPlayer.isHandsBusy`: paddling a boat this player controls
@@ -911,6 +926,8 @@ impl Game<'_> {
             self.dragon_hit().map(|h| h.1),
             self.primed_tnt_hit(self.entity_interaction_range())
                 .map(|(_, d)| d),
+            self.falling_block_hit(self.entity_interaction_range())
+                .map(|(_, d)| d),
         ]);
         let active = self
             .using
@@ -968,9 +985,14 @@ impl Game<'_> {
             self.painting_hit().map(|h| h.1),
             self.frame_hit().map(|h| h.1),
             self.dragon_hit().map(|h| h.1),
-            // A nearer TNT outside the entity reach becomes a miss after
-            // `LocalPlayer.pick` filters it, hiding a block menu behind it too.
+            // A nearer TNT or falling block outside the entity reach becomes a miss
+            // after `LocalPlayer.pick` filters it, hiding a block menu behind it too.
             self.primed_tnt_hit(
+                self.block_interaction_range()
+                    .max(self.entity_interaction_range()),
+            )
+            .map(|(_, d)| d),
+            self.falling_block_hit(
                 self.block_interaction_range()
                     .max(self.entity_interaction_range()),
             )

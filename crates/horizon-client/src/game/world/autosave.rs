@@ -59,6 +59,7 @@ impl Game<'_> {
     }
 
     pub(super) fn save_game_metadata(&mut self) -> Result<()> {
+        self.save.check_storage()?;
         self.save_maps();
         self.save_random_sequences();
         self.save_fight();
@@ -201,12 +202,25 @@ impl Game<'_> {
             dedicated::events::record_server("saving", serde_json::json!({}));
         }
         self.native_world_save_start(wait);
-        self.save_level(wait)?;
-        self.save_parked_levels(wait)?;
+        // The chunk bytes are written first, as vanilla does. Keep their ledger seals pending
+        // until save_game_metadata has durably written the matching player files, so a crash in
+        // between cannot make an older player file look authoritative without an alert.
+        self.save_level_pass(wait, wait, false)?;
+        self.save_parked_levels(wait, false)?;
         self.save_game_metadata()?;
-        let _ = self.finish_player_autosaves(wait);
+        let players_finished = self.finish_player_autosaves(wait)?;
+        if players_finished {
+            let pending = std::mem::take(&mut self.pending_provenance_saves);
+            self.publish_provenance_census(
+                horizon_core::provenance::Pass::Save,
+                &pending,
+            );
+        }
+        self.save.check_storage()?;
         self.native_world_saved(wait);
-        if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
+        if players_finished
+            && let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance())
+        {
             sink.flush(horizon_core::provenance::Flush::Save);
         }
         if dedicated {
@@ -214,10 +228,21 @@ impl Game<'_> {
         }
         Ok(())
     }
+
+    pub(super) fn save_game_if_storage_healthy(&mut self, wait: bool) -> Result<bool> {
+        if self.save.storage_failure().is_some() {
+            return Ok(false);
+        }
+        match self.save_game_with(wait) {
+            Err(error) if error.is::<horizon_client::save::StorageFailed>() => Ok(false),
+            result => result.map(|()| true),
+        }
+    }
 }
 
 impl Game<'_> {
     pub(super) fn admit_level_save(&self) -> Result<()> {
+        self.save.check_storage()?;
         // A carrier transfer that broke after `prepared` stopped the
         // session (`carrier_stop_session`): its recovery replays the
         // affected regions from the disk state the transfer itself
