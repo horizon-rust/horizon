@@ -1550,6 +1550,7 @@ fn a_menu_kept_open_by_its_part_closes_on_level_change_and_respawn() {
             slots: 27,
             data_slots: 0,
             results: vec![],
+            inputs: vec![],
             links: None,
             crafting: None,
         }));
@@ -1597,6 +1598,7 @@ fn a_menu_kept_open_by_its_part_closes_on_level_change_and_respawn() {
                 craft: None,
                 links: Vec::new(),
                 asks_still_valid: true,
+                block_entity_generation: None,
             });
         });
     };
