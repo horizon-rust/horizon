@@ -98,8 +98,13 @@ WIRE_RECORD = re.compile(r"\b__wire_record_(\d+)\b")
 HOST_IMPORT = re.compile(r'host_import!\("([^"]+)", \d+u32')
 PARTS_MODULE = re.compile(
     r'^\+\#\[path = "<repository>/crates/horizon-mod-api/src/parts/([A-Za-z0-9_]+)\.rs"\] mod \1;$')
+# The generator's re-export for a new parts module: the module itself
+# (`pub use touch_buttons::*;`), or its test fixtures when the module has a
+# public test module (`pub(crate) use super::touch_buttons::tests::*;`).
+# The fixture form is the one a real new parts family emits; the bare form
+# only occurs when the parts file has public top-level items.
 PARTS_REEXPORT = re.compile(
-    r'^\+\#\[allow\(unused_imports\)\] pub(?:\(crate\))? use ([A-Za-z0-9_]+)::\*;$')
+    r'^\+\#\[allow\(unused_imports\)\] pub(?:\(crate\))? use (?:super::)?([A-Za-z0-9_]+)(?:::tests)?::\*;$')
 # A guest stub for a host call that has no wasm import (e.g. native-only methods guarded by cfg(not(wasm32))).
 GUEST_UNSUPPORTED = re.compile(r'^fn [a-zA-Z0-9_]+.*\{ crate::wire::guest::unsupported\("([^"]+)"\) \}\r?\n\Z')
 NATIVE_ONLY_CFG = '#[cfg(not(target_arch = "wasm32"))]'
@@ -333,7 +338,9 @@ def notes_only_add_sections(base, head, *, allow_new=True, revisions=()):
     if base[0] != head[0] or (not allow_new and len(base) != len(head)):
         return False
     remaining = iter(head[1:])
-    revisions = set(revisions)
+    # A set passed in is consumed in place (each listed revision removed as it is used), so the
+    # caller can tell whether one explained the change; anything else is copied.
+    revisions = revisions if isinstance(revisions, set) else set(revisions)
 
     def matches(section, other):
         if section == other:
@@ -348,6 +355,68 @@ def notes_only_add_sections(base, head, *, allow_new=True, revisions=()):
         return False
 
     return all(any(matches(section, other) for other in remaining) for section in base[1:])
+
+
+def held_export_id(key):
+    """wire/names.rs::export_id: the low 30 bits of FNV-1a on Owner::method."""
+    value = 0xcbf29ce484222325
+    for byte in key.encode():
+        value = ((value ^ byte) * 0x100000001b3) & 0x3fffffff
+    return str(value)
+
+
+def guest_wire_without_held_additions(guest, base):
+    """Match both directions of a new method on an existing held object.
+
+    A held impl emits adjacent `fn ... { ... }fn ... { ... }` on one line. Keep every old method
+    on that line for the ordinary comparison, including its import hash. Only a new named import
+    paired with its own previously unused dispatch id, receiver type and method can come out.
+    """
+    known = {name.partition("#")[0] for name in HOST_IMPORT.findall(base) if name.startswith("held-")}
+    owners = {key.rsplit("::", 1)[0] for key in known}
+    added = set()
+    for name in HOST_IMPORT.findall(guest):
+        key = name.partition("#")[0]
+        if key not in known and key.rsplit("::", 1)[0] in owners:
+            added.add(name)
+    if not added:
+        return guest, set()
+
+    dispatch = guest.find(GUEST_DISPATCH)
+    if dispatch < 0:
+        return None, set()
+    arms = {arm[0].partition(" ")[0]: arm for arm in GUEST_ARM.finditer(guest, dispatch)}
+    old_ids = {arm[0].partition(" ")[0] for arm in GUEST_ARM.finditer(base, max(0, base.find(GUEST_DISPATCH)))}
+    remove = []
+    for name in added:
+        key, _, signature = name.removeprefix("held-").partition("#")
+        owner, method = key.rsplit("::", 1)
+        if not re.fullmatch(r"[a-f0-9]{16}", signature) or not re.fullmatch(r"\w+", method):
+            return None, set()
+        number = held_export_id(key)
+        arm = arms.pop(number, None)
+        if number in old_ids or not arm:
+            return None, set()
+        receiver = re.match(r"\d+ => \{ let receiver = crate::wire::guest::handler::<dyn (.+?)>"
+                            r"\(input\.take\(\)\?\)\?; ", arm[0])
+        calls = GUEST_HOOK_CALL.findall(arm[0])
+        if not receiver or calls != [method] or receiver[1].replace("crate :: ", "").replace(" ", "") != owner:
+            return None, set()
+        header = f"impl {receiver[1]} for crate::wire::guest::Held {{\n"
+        start = guest.find(header)
+        if start < 0 or header not in base:
+            return None, set()
+        start += len(header)
+        end = guest.find("\n", start)
+        # The final brace on this line closes the impl, not the last function.
+        match = re.compile(r"(?:\A|(?<=\}))fn " + re.escape(method) + r"\(.*?\}(?=fn \w+\(|\}\Z)").search(
+            guest[start:end])
+        if not match or HOST_IMPORT.findall(match[0]) != [name] or "w.put(&self.0);" not in match[0]:
+            return None, set()
+        remove.extend([(start + match.start(), start + match.end()), arm.span()])
+    for start, end in sorted(remove, reverse=True):
+        guest = guest[:start] + guest[end:]
+    return guest, added
 
 
 def guest_wire_without_calls(guest, base):
@@ -567,10 +636,10 @@ def guest_wire_without_named_hooks(guest, names):
 
 
 def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None):
-    """The catalog hooks, host calls, handler traits and parts modules the head adds, and the hooks a new
-    change note names as changed, when they explain every generated difference; five empty sets when they
-    don't."""
-    nothing = set(), set(), set(), set(), set()
+    """The catalog hooks, host calls, handler traits and parts modules the head adds, the hooks a new
+    change note names as changed, and whether a listed exact hook-notes revision was used, when they
+    explain every generated difference; five empty sets and False when they don't."""
+    nothing = set(), set(), set(), set(), set(), False
     changed = {name for name, _ in diffs}
     if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
         return nothing
@@ -589,22 +658,31 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         if differing is None:
             return nothing
         changed_hooks = differing
+    notes_revised = False
     if "hook-notes.md" in changed:
         revisions = load_note_updates(Path(head_root or ROOT) / NOTE_UPDATES)
+        before = len(revisions)
         if not notes_only_add_sections(
                 read_text(base_dir / "hook-notes.md", [base_root] if base_root else []),
                 read_text(head_dir / "hook-notes.md", [head_root] if head_root else []),
                 allow_new=bool(hooks), revisions=revisions):
             return nothing
+        # A listed exact revision (tools/mod_api_hook_notes_updates.txt) is itself the explanation
+        # for a prose-only change, such as a hook version bump with no new hook or call.
+        notes_revised = len(revisions) < before
     calls, handlers = set(), set()
     if GUEST_WIRE in changed:
         base = read_text(base_dir / GUEST_WIRE, [base_root] if base_root else [])
         head = read_text(head_dir / GUEST_WIRE, [head_root] if head_root else [])
         full = head
+        head, held_calls = guest_wire_without_held_additions(head, base)
+        if head is None:
+            return nothing
         head, base, calls = guest_wire_without_calls(head, base)
         if head is None:
             return nothing
         head, handlers = guest_wire_without_handlers(head, base, handlers_taken_by_calls(full, calls))
+        calls.update(held_calls)
         if hooks:
             try:
                 native_records = native_hook_records(head_dir / NATIVE_HOOK_RECORDS)
@@ -645,7 +723,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         _, found = guest_wire_without_named_hooks(
             read_text(head_dir / GUEST_WIRE, [head_root] if head_root else []), named)
         changed_hooks |= found
-    return hooks, calls, handlers, parts, changed_hooks
+    return hooks, calls, handlers, parts, changed_hooks, notes_revised
 
 
 def internal_entries(text):
@@ -869,7 +947,7 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     # files; nothing else may.
     if allow_added and not files_added and not files_removed:
         (hook_additions, call_additions, handler_additions, parts_additions,
-         hook_changes) = explained_additions(
+         hook_changes, notes_revised) = explained_additions(
             base_dir, head_dir, diffs, base_root, head_root, base_revision)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
@@ -881,7 +959,9 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
             print("Parts modules added (accepted): " + ", ".join(sorted(parts_additions)))
         if hook_changes:
             print("Catalog hooks changed (accepted): " + ", ".join(sorted(hook_changes)))
-        explained = bool(hook_additions or call_additions or parts_additions or hook_changes)
+        if notes_revised:
+            print(f"Hook notes revised under a listed exact revision (accepted): {NOTE_UPDATES}")
+        explained = bool(hook_additions or call_additions or parts_additions or hook_changes or notes_revised)
     status = verdict(files_added, files_removed, diffs, explained, allow_added, internals, failing + ambiguous, stale)
     lines = summary(files_added, files_removed, diffs, internals=internals, accepted=accepted, stale=stale,
                     ambiguous=ambiguous)
