@@ -1,6 +1,6 @@
 //! Server runtime setup and prepared game-file validation.
 
-use super::{complete, copy_dir, copy_release, point, runtime_root, PROGRAM};
+use super::{complete, copy_dir, copy_release, point, runtime_root, staging, PROGRAM};
 use crate::backend;
 use crate::i18n::trf;
 use serde_json::Value;
@@ -278,15 +278,28 @@ fn set_up_with_resources_in(
         .join(".local/horizon-client")
         .join(game_version);
     let to = game_files(root, game_version);
-    let fresh = to.with_extension("copying");
+    let fresh = staging(&to, "copying");
     let _ = fs::remove_dir_all(&fresh);
     copy_dir(&from, &fresh).map_err(|e| format!("copying the game files: {e}"))?;
-    let old = to.with_extension("old");
+    let old = staging(&to, "old");
     let _ = fs::remove_dir_all(&old);
-    if to.exists() {
+    let had_old = to.exists();
+    if had_old {
         fs::rename(&to, &old).map_err(|e| e.to_string())?;
     }
-    fs::rename(&fresh, &to).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&fresh, &to) {
+        // Put the previous files back rather than stranding the server without any.
+        if had_old && fs::rename(&old, &to).is_err() {
+            return Err(trf(
+                "{error} (the previous game files are in {path})",
+                &[
+                    ("error", &e.to_string()),
+                    ("path", &old.display().to_string()),
+                ],
+            ));
+        }
+        return Err(e.to_string());
+    }
     let _ = fs::remove_dir_all(&old);
     Ok(())
 }
