@@ -143,7 +143,7 @@ impl Game<'_> {
                     ),
                     &mut family(&self.orbs, || {
                         let game = &*self;
-                        let draw = game.orb_geometry(camera, view);
+                        let draw = game.orb_drawer(camera, view);
                         move |o, out| {
                             game.mark_entity(out.len(), "minecraft:experience_orb");
                             let at = [
@@ -156,7 +156,7 @@ impl Game<'_> {
                     }),
                     &mut family(&self.falling, || self.falling_drawer(camera, alpha)),
                     &mut family(&self.tnts, || {
-                        self.lit("minecraft:tnt", self.tnt_geometry(camera, alpha))
+                        self.lit("minecraft:tnt", self.tnt_drawer(camera, alpha))
                     }),
                     &mut family(&self.paintings, || {
                         self.lit(

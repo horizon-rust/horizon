@@ -33,9 +33,9 @@ EntityRenderers.createAvatarRenderers	skip:data		renderer registration table
 EntityRenderers.validateRegistrations	skip:debug		startup check that every type has a renderer
 EvokerFangsRenderer.submit	port	crates/horizon-client/src/game/mobs/fangs.rs::Game::fangs_geometry	bite progress and facing
 EvokerFangsRenderer.extractRenderState	inline	crates/horizon-client/src/game/mobs/fangs.rs::Game::fangs_geometry	yaw and bite progress read there
-ExperienceOrbRenderer.getBlockLightLevel	port	crates/horizon-client/src/game.rs::Game::orb_geometry	the level's block light plus seven, clamped, the sky light left alone, at the orb's eye (`ExperienceOrb::render_light`, `light_probe_y`)
-ExperienceOrbRenderer.submit	inline	crates/horizon-client/src/game.rs::Game::orb_geometry	orb billboards with the pulsing colour, in the entity pass
-ExperienceOrbRenderer.vertex	inline	crates/horizon-client/src/game.rs::Game::orb_geometry	vertex built inline
+ExperienceOrbRenderer.getBlockLightLevel	port	crates/horizon-client/src/game/entities/orb_draw.rs::Game::orb_drawer	the level's block light plus seven, clamped, the sky light left alone, at the orb's eye (`ExperienceOrb::render_light`, `light_probe_y`)
+ExperienceOrbRenderer.submit	inline	crates/horizon-client/src/game/entities/orb_draw.rs::Game::orb_drawer	orb billboards with the pulsing colour, in the entity pass
+ExperienceOrbRenderer.vertex	inline	crates/horizon-client/src/game/entities/orb_draw.rs::Game::orb_drawer	vertex built inline
 FallingBlockRenderer.shouldRender	port	crates/horizon-client/src/game.rs::falling_block_visible	a falling block whose own state is the state of the cell its feet are in is not drawn, so a NoGravity block or one that has just landed shows no model; the entity draw skips it and a unit test covers both cases
 FallingBlockRenderer.submit	inline	crates/horizon-client/src/game/interface/entity_draw.rs::Game::falling_drawer	falling block pass with its baked block model
 FallingBlockRenderer.extractRenderState	inline	crates/horizon-client/src/game/interface/entity_draw.rs::Game::falling_drawer	position, state, biome tint and light read there
@@ -142,10 +142,10 @@ TippableArrowRenderer.extractRenderState	port	crates/horizon-client/src/projecti
 TntMinecartRenderer.submitMinecartContents	port	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_geometry	TNT block swell and white flash
 TntMinecartRenderer.submitWhiteSolidBlock	inline	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_geometry	white overlay built inline
 TntMinecartRenderer.extractRenderState	inline	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_geometry	fuse read from the cart
-TntRenderer.submit	port	crates/horizon-client/src/game/entities/tnt.rs::Game::tnt_geometry	swell and white flash
-TntRenderer.getSwellAmount	inline	crates/horizon-client/src/game/entities/tnt.rs::Game::tnt_geometry	swell curve folded in
-TntRenderer.isLit	inline	crates/horizon-client/src/game/entities/tnt.rs::Game::tnt_geometry	flash every 5 ticks
-TntRenderer.extractRenderState	inline	crates/horizon-client/src/game/entities/tnt.rs::Game::tnt_geometry	fuse read there
+TntRenderer.submit	port	crates/horizon-client/src/game/entities/tnt_draw.rs::Game::tnt_geometry	swell and white flash
+TntRenderer.getSwellAmount	inline	crates/horizon-client/src/game/entities/tnt_draw.rs::Game::tnt_geometry	swell curve folded in
+TntRenderer.isLit	inline	crates/horizon-client/src/game/entities/tnt_draw.rs::Game::tnt_geometry	flash every 5 ticks
+TntRenderer.extractRenderState	inline	crates/horizon-client/src/game/entities/tnt_draw.rs::Game::tnt_geometry	fuse read there
 TropicalFishRenderer.getTextureLocation	port	crates/horizon-client/src/mobs/render.rs::body	small or large texture
 TropicalFishRenderer.extractRenderState	port	crates/horizon-client/src/mobs/render.rs::body_color	pattern colours
 TropicalFishRenderer.submit	port	crates/horizon-client/src/mobs/render.rs::body	small or large model
