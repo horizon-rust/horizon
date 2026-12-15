@@ -883,31 +883,31 @@ impl Game<'_> {
         });
         true
     }
-    /// `ItemEntityRenderer.submit` for every dropped item.
-    pub(super) fn dropped_item_geometry(
-        &self,
+    /// `ItemEntityRenderer.submit`: one shared cache for all dropped item runs.
+    pub(super) fn dropped_item_drawer<'a>(
+        &'a self,
         camera: glam::DVec3,
         alpha: f64,
-        out: &mut Vec<Vertex>,
-    ) {
-        if self.dropped.is_empty() {
-            return;
-        }
-        let live = self.dropped.iter().map(|item| {
+        layers: &'a mut Vec<horizon_client::item_render::LayerRender>,
+    ) -> impl FnMut(&horizon_client::entities::ItemEntity, &mut Vec<Vertex>) + 'a {
+        let mut draw = self.item_entity_drawer(camera, layers);
+        move |item, out| {
             let (p, q) = (item.previous, item.position);
             let at = [
                 p.x + (q.x - p.x) * alpha,
                 p.y + (q.y - p.y) * alpha,
                 p.z + (q.z - p.z) * alpha,
             ];
-            ItemEntityDraw {
-                item,
-                at,
-                partial: alpha as f32,
-                entity: true,
-            }
-        });
-        self.item_entity_geometry(camera, live, out);
+            draw(
+                ItemEntityDraw {
+                    item,
+                    at,
+                    partial: alpha as f32,
+                    entity: true,
+                },
+                out,
+            );
+        }
     }
 
     pub(super) fn pickup_item_geometry(
@@ -929,19 +929,21 @@ impl Game<'_> {
             }),
             _ => None,
         });
-        self.item_entity_geometry(camera, taken, out);
+        let mut taken = taken.peekable();
+        if taken.peek().is_some() {
+            let mut layers = Vec::new();
+            let mut draw = self.item_entity_drawer(camera, &mut layers);
+            for item in taken {
+                draw(item, out);
+            }
+        }
     }
 
-    fn item_entity_geometry<'a>(
-        &self,
+    fn item_entity_drawer<'a>(
+        &'a self,
         camera: glam::DVec3,
-        items: impl Iterator<Item = ItemEntityDraw<'a>>,
-        out: &mut Vec<Vertex>,
-    ) {
-        let mut items = items.peekable();
-        if items.peek().is_none() {
-            return;
-        }
+        scratch_layers: &'a mut Vec<item_render::LayerRender>,
+    ) -> impl FnMut(ItemEntityDraw<'_>, &mut Vec<Vertex>) + 'a {
         // Entity.shouldRenderAtSqrDistance for the item's 0.25 box: 16 blocks
         // times the view scale (32 at render distance 16), from its current
         // position. A pickup particle is not an entity and keeps 64 blocks.
@@ -954,15 +956,15 @@ impl Game<'_> {
             .pack
             .item_renderer
             .static_cache_for(DisplayContext::Ground);
-        let mut scratch_layers: Vec<item_render::LayerRender> = Vec::new();
-        for ItemEntityDraw {
-            item,
-            at,
-            partial,
-            entity,
-        } in items
-        {
+        move |ItemEntityDraw {
+                  item,
+                  at,
+                  partial,
+                  entity,
+              },
+              out| {
             let entity_start = out.len();
+            self.mark_entity(out.len(), "minecraft:item");
             self.mark_motion(entity_start, (2 << 32) | u64::from(item.id));
             let q = item.position;
             let pos = glam::DVec3::from_array(at) - camera;
@@ -972,14 +974,14 @@ impl Game<'_> {
                 pos.length_squared() > 64.0 * 64.0
             };
             if far {
-                continue;
+                return;
             }
             // EntityRenderer.shouldRender: the item's 0.25 box, grown by 0.5,
             // in the view frustum. Checked before its model is resolved.
             if entity && let Some(view) = &self.view_frustum {
                 let (lo, hi) = dropped_item_cull_box(glam::DVec3::from_array(at), camera);
                 if !view.intersects(lo, hi) {
-                    continue;
+                    return;
                 }
             }
             // Fast path: plain stack with a statically classified item model — avoids `owner_at`,
@@ -993,7 +995,7 @@ impl Game<'_> {
                     .and_then(|cache| cache.get(&item.stack.item))
             {
                 if cached.state.is_empty() {
-                    continue;
+                    return;
                 }
                 (
                     &cached.state,
@@ -1009,11 +1011,11 @@ impl Game<'_> {
                     Some(&owner),
                     item.id as i32,
                     CitHand::Main,
-                    std::mem::take(&mut scratch_layers),
+                    std::mem::take(scratch_layers),
                 );
                 if resolved.is_empty() {
-                    scratch_layers = resolved.layers;
-                    continue;
+                    *scratch_layers = resolved.layers;
+                    return;
                 }
                 let bbox = resolved.bounding_box();
                 let hdr = (resolved.hdr_tier, resolved.hdr_light);
@@ -1091,11 +1093,11 @@ impl Game<'_> {
             });
             if culling.is_some_and(|decision| decision.hides_entity()) {
                 if let Some(owned) = dynamic_state {
-                    scratch_layers = owned.layers;
+                    *scratch_layers = owned.layers;
                 }
-                continue;
+                return;
             }
-            // Past every `continue`: a skipped item's mark would name the next run's start. A
+            // Past every early return: a skipped item's mark would name the next run's start. A
             // pickup's flying item is a particle, which keeps Horizon's lighting.
             if entity {
                 self.mark_material(entity_start, &item.stack.item, EntityKind::Item);
@@ -1126,7 +1128,7 @@ impl Game<'_> {
                 self.lit_item(entity_start..out.len(), posed);
             }
             if let Some(owned) = dynamic_state {
-                scratch_layers = owned.layers;
+                *scratch_layers = owned.layers;
             }
         }
     }

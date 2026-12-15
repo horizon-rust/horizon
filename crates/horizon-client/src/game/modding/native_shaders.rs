@@ -313,17 +313,6 @@ impl Game<'_> {
         self.lit_run(run, self.posed_vertices(), EntityKind::Particle);
     }
 
-    /// What `draw` adds to `out` is entities' models (`lit_entity`), on the GPU too.
-    pub(super) fn lit(
-        &mut self,
-        out: &mut Vec<horizon_client::mesher::Vertex>,
-        draw: impl FnOnce(&mut Self, &mut Vec<horizon_client::mesher::Vertex>),
-    ) {
-        let (start, posed) = (out.len(), self.posed_vertices());
-        draw(self, out);
-        self.lit_posed_entity(start..out.len(), posed);
-    }
-
     /// Polls any completed background native shader pack build and installs/reports its outcome.
     /// Returns `true` if a finished build was discarded as stale (renderer state changed
     /// mid-compile) and needs a rebuild.

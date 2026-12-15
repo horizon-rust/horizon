@@ -4000,12 +4000,13 @@ impl Game<'_> {
     /// `EnderDragonRenderer` and `EnderDragonModel.setupAnim`.
     pub(super) fn dragon_geometry(
         &self,
+        d: &Dragon,
         camera: glam::DVec3,
         alpha: f64,
         out: &mut Vec<Vertex>,
         additive: &mut Vec<Vertex>,
     ) {
-        let (Some(d), Some(model)) = (self.dragon.as_ref(), self.dragon_model.as_ref()) else {
+        let Some(model) = self.dragon_model.as_ref() else {
             return;
         };
         let a = alpha as f32;
@@ -4041,7 +4042,8 @@ impl Game<'_> {
         base *=
             glam::Mat4::from_translation(glam::Vec3::new(0.0, (bounce - 2.0) * 16.0, -48.0) / 16.0)
                 * glam::Mat4::from_rotation_x((bounce * 2.0).to_radians());
-        let mut poses = horizon_client::mobs::anim::Poses::new(model);
+        let mut poses = horizon_client::mobs::anim::Poses::pooled();
+        poses.reset(model);
         poses.get("jaw")[3] = (flap.sin() + 1.0) * 0.2;
         let sitting = d.phase.sitting();
         let landing = matches!(d.phase, Phase::Landing { .. } | Phase::Takeoff { .. });
@@ -4168,7 +4170,7 @@ impl Game<'_> {
             horizon_client::mobs::render::draw(model, base, &poses, glow, color, full, 0, out);
         }
         // RenderTypes.eyes: the glowing eyes, added on top.
-        let mut eye_quads = Vec::new();
+        let eyes_start = additive.len();
         horizon_client::mobs::render::draw(
             model,
             base,
@@ -4177,19 +4179,19 @@ impl Game<'_> {
             0xFFFF_FFFF,
             240 | 240 << 8,
             0,
-            &mut eye_quads,
+            additive,
         );
         // `RenderTypes.eyes` has an `OitPipelineSet`: improved transparency
         // moves the tagged quads into its stages (the HDR tier is the eyes'
         // shine, `mobs::render::EYES_TIER`).
-        for v in &mut eye_quads {
+        for v in &mut additive[eyes_start..] {
             v.layer = 2
                 | horizon_client::gfx::OIT_ENTITY
                 | u32::from(horizon_client::mesher::BRIGHT) << 16;
             // rendertype_eyes has no face shading: normal w 0 keeps the colour as it is.
             v.normal = [0; 4];
         }
-        additive.extend(eye_quads);
+        self.lit_entity(first..out.len());
         if death > 0.0 {
             let rays = additive.len();
             self.dragon_rays(rays_base, death / 200.0, additive);
@@ -4227,6 +4229,10 @@ impl Game<'_> {
         else {
             return;
         };
+        // `EnderDragonRenderer.submitCrystalBeams`: a separate surface from
+        // the owner, with endpoints that do not follow its rigid motion.
+        self.mark_motion(out.len(), 0);
+        self.mark_entity(out.len(), "minecraft:end_crystal_beam");
         let q = |v: f32| (v * 65535.0).round().clamp(0.0, 65535.0) as u32;
         let wrap_light = q(s.v0) | q(s.v1 - s.v0) << 16;
         let (dx, dy, dz) = (delta.x as f32, delta.y as f32, delta.z as f32);
@@ -4277,35 +4283,18 @@ impl Game<'_> {
         }
     }
     /// Dragon fireballs as the dragon_fireball sprite facing the camera.
-    pub(super) fn dragon_fireball_geometry(
-        &self,
-        camera: glam::DVec3,
-        alpha: f64,
-        out: &mut Vec<Vertex>,
-    ) {
-        let Some(s) = self
+    pub(super) fn dragon_fireball_drawer(&self) -> impl Fn(glam::DVec3, &mut Vec<Vertex>) + '_ {
+        let sprite = self
             .gui
             .atlas
             .sprites
             .get("entity/enderdragon/dragon_fireball")
-            .copied()
-        else {
-            return;
-        };
+            .copied();
         let forward = glam::DVec3::from_array(super::view_vector(self.yaw, self.pitch));
         let right = forward.cross(glam::DVec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
-        for b in self
-            .creatures
-            .projectiles
-            .iter()
-            .filter(|p| p.kind == horizon_client::projectiles::ProjectileKind::DragonFireball)
-        {
-            let p = glam::DVec3::new(
-                b.previous.x + (b.position.x - b.previous.x) * alpha,
-                b.previous.y + (b.position.y - b.previous.y) * alpha,
-                b.previous.z + (b.position.z - b.previous.z) * alpha,
-            ) - camera;
+        move |p, out| {
+            let Some(s) = sprite else { return };
             // DragonFireballRenderer: scale 2, full bright.
             let h = 1.0;
             for (c, uv) in [

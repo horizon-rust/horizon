@@ -210,7 +210,7 @@ fn thrown_frame(game: &mut Game<'_>, kinds: &[&str]) -> Vec<Vertex> {
         game.creatures.projectiles.push(p);
     }
     let mut out = Vec::new();
-    game.mob_geometry(CAMERA, 1.0, &mut out);
+    game.joined_geometry(CAMERA, 1.0, None, &mut out, &mut Vec::new());
     out
 }
 
@@ -320,7 +320,7 @@ fn a_vanilla_boat_is_unchanged_by_a_registration_for_its_type() {
             game.boats
                 .push(super::boats::Boat::new(100, "oak".into(), feet(), 0.0));
             let mut boat = Vec::new();
-            game.boat_geometry(CAMERA, 1.0, &mut boat);
+            game.joined_geometry(CAMERA, 1.0, None, &mut boat, &mut Vec::new());
             assert!(!boat.is_empty(), "its vanilla model");
             assert!(
                 boat.iter().all(|v| above(v) < 2.0),

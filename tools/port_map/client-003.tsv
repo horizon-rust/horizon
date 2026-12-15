@@ -86,18 +86,18 @@ ServerAddress.isValidAddress	port	crates/horizon-protocol/src/servers.rs::is_val
 ServerAddress.equals	skip:java		value equality; Horizon compares the strings
 ServerNameResolver.resolveAddress	port	crates/horizon-protocol/src/resolver.rs::resolve	gap: minor: no block-list check on the resolved address
 ServerRedirectHandler.createDnsSrvRedirectHandler	port	crates/horizon-protocol/src/resolver.rs::srv_redirect	SRV lookup of _minecraft._tcp on port 25565
-AbstractBoatRenderer.submit	port	crates/horizon-client/src/game/entities/boats/mod.rs::Game::boat_geometry	the transform, hurt tilt, bubble-column wobble (bubble_angle) and paddles are drawn
-AbstractBoatRenderer.extractRenderState	inline	crates/horizon-client/src/game/entities/boats/mod.rs::Game::boat_geometry	bubbleAngle is read (Boat::bubble_angle) for the bubble-column wobble
+AbstractBoatRenderer.submit	port	crates/horizon-client/src/game/entities/boats/mod.rs::Game::boat_drawer	the transform, hurt tilt, bubble-column wobble (bubble_angle) and paddles are drawn
+AbstractBoatRenderer.extractRenderState	inline	crates/horizon-client/src/game/entities/boats/mod.rs::Game::boat_drawer	bubbleAngle is read (Boat::bubble_angle) for the bubble-column wobble
 AbstractCubeMobRenderer.downscaleSlightly	port	crates/horizon-client/src/mobs/cube.rs::scale	slime only: the 0.999 scale and small lift
 AbstractCubeMobRenderer.applySizeAndSquish	port	crates/horizon-client/src/mobs/cube.rs::scale	size and squish scale
 AbstractCubeMobRenderer.extractRenderState	port	crates/horizon-client/src/mobs/cube.rs::scale	squish and size are read from the mob at draw time
 AbstractHoglinRenderer.extractRenderState	port	crates/horizon-client/src/mobs/piglin.rs::hoglin_anim	the headbutt count (anim_ticks) drives the head pose
 AbstractHorseRenderer.extractRenderState	port	crates/horizon-client/src/mobs/equine.rs::anim	eat, stand and mouth poses; saddle and armour come from render.rs layers
-AbstractMinecartRenderer.submit	port	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_geometry	gap: player: no hurt tilt when a cart is hit (hurt_time is not read here); minor: no per-cart offset jitter
-AbstractMinecartRenderer.newRender	port	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_geometry	the new path's seat translation after the yaw/pitch rotation, drawn when `minecart_improvements()` is on or a lerp is queued
-AbstractMinecartRenderer.oldRender	port	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_geometry	rail-based draw is the path Horizon has
+AbstractMinecartRenderer.submit	port	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_drawer	cart and its displayed block, including hurt tilt and id-dependent offset jitter
+AbstractMinecartRenderer.newRender	port	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_drawer	the new path's seat translation after the yaw/pitch rotation, drawn when `minecart_improvements()` is on or a lerp is queued
+AbstractMinecartRenderer.oldRender	port	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_drawer	rail-based draw is the path Horizon has
 AbstractMinecartRenderer.newExtractState	port	crates/horizon-client/src/game/network/remote/player_state.rs::Game::remote_minecart_lerp_body	the cart's position and rotation sampled at the frame's partial tick from the steps a NewMinecartBehavior cart has queued; None when the cart has no lerp, and the renderer then keeps the entity's own interpolated position and rotation
-AbstractMinecartRenderer.oldExtractState	port	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_geometry	rail front and back points are taken from the cart's rail position
+AbstractMinecartRenderer.oldExtractState	port	crates/horizon-client/src/game/entities/minecarts.rs::Game::cart_drawer	rail front and back points are taken from the cart's rail position
 AbstractMinecartRenderer.getRenderOffset	missing		minor: only the new render path offsets the cart
 AbstractSkeletonRenderer.extractRenderState	port	crates/horizon-client/src/mobs/anim.rs::setup	the aggressive and bow flags are read in setup; the freeze-conversion shake is render::shaking
 AbstractSkeletonRenderer.getArmPose	port	crates/horizon-client/src/mobs/anim.rs::setup	bow-and-arrow arm pose when aggressive with a bow
@@ -110,12 +110,12 @@ ArmorModelSet.get	skip:java		container lookup of baked models
 ArmorModelSet.map	skip:java		container of baked models
 ArmorModelSet.putFrom	skip:java		container of baked models
 ArmorModelSet.bake	skip:data		models are loaded from Horizon's assets, not baked from layer locations
-ArmorStandRenderer.extractRenderState	port	crates/horizon-client/src/game/entities/armor_stands.rs::Game::armor_stand_geometry	wiggle, small, marker and poses are read there
-ArmorStandRenderer.submit	port	crates/horizon-client/src/game/entities/armor_stands.rs::Game::armor_stand_geometry	small or big model
-ArmorStandRenderer.setupRotations	port	crates/horizon-client/src/game/entities/armor_stands.rs::Game::armor_stand_geometry	the wiggle turn after a hit
-ArmorStandRenderer.getRenderType	port	crates/horizon-client/src/game/entities/armor_stands.rs::Game::armor_stand_geometry	gap: minor: the translucent marker variant is not split out
-ArrowRenderer.submit	inline	crates/horizon-client/src/game/mobs/creatures/mod.rs::Game::mob_geometry	the arrow model is drawn here, turned by its yaw and pitch
-ArrowRenderer.extractRenderState	inline	crates/horizon-client/src/game/mobs/creatures/mod.rs::Game::mob_geometry	arrow yaw and pitch are read here
+ArmorStandRenderer.extractRenderState	port	crates/horizon-client/src/game/entities/armor_stands.rs::Game::armor_stand_drawer	wiggle, small, marker and poses are read there
+ArmorStandRenderer.submit	port	crates/horizon-client/src/game/entities/armor_stands.rs::Game::armor_stand_drawer	small or big model
+ArmorStandRenderer.setupRotations	port	crates/horizon-client/src/game/entities/armor_stands.rs::Game::armor_stand_drawer	the wiggle turn after a hit
+ArmorStandRenderer.getRenderType	port	crates/horizon-client/src/game/entities/armor_stands.rs::Game::armor_stand_drawer	gap: minor: the translucent marker variant is not split out
+ArrowRenderer.submit	inline	crates/horizon-client/src/game/mobs/creatures/mod.rs::Game::projectile_at	the arrow model is drawn here, turned by its yaw and pitch
+ArrowRenderer.extractRenderState	inline	crates/horizon-client/src/game/mobs/creatures/mod.rs::Game::projectile_at	arrow yaw and pitch are read here
 AxolotlRenderer.extractRenderState	port	crates/horizon-client/src/mobs/axolotl.rs::Animation::tick	in-water, on-ground, moving and playing-dead factors are updated here; poses in body_anim::axolotl
 BatRenderer.extractRenderState	port	crates/horizon-client/src/mobs/bat.rs::setup_animation_states	flying and resting states; resting() is the flag
 BeeRenderer.extractRenderState	port	crates/horizon-client/src/mobs/body_anim.rs::bee	stinger, wings on the ground, angry and roll read there
@@ -135,8 +135,8 @@ CowRenderer.extractRenderState	port	crates/horizon-client/src/mobs/render.rs::bo
 CowRenderer.submit	port	crates/horizon-client/src/mobs/render.rs::body	model per variant and age
 CreakingRenderer.extractRenderState	port	crates/horizon-client/src/mobs/creaking.rs::animate	attack, invulnerability and death clocks
 CreeperRenderer.extractRenderState	port	crates/horizon-client-render/src/overlay.rs::creeper_progress	white flash from swelling; the charged layer is in render.rs (energy swirl)
-CushionRenderer.extractRenderState	port	crates/horizon-client/src/game/entities/cushions.rs::Game::cushion_geometry	yaw and colour texture are read there
-CushionRenderer.submit	port	crates/horizon-client/src/game/entities/cushions.rs::Game::cushion_geometry	turned to its facing and drawn
+CushionRenderer.extractRenderState	port	crates/horizon-client/src/game/entities/cushions.rs::Game::cushion_drawer	yaw and colour texture are read there
+CushionRenderer.submit	port	crates/horizon-client/src/game/entities/cushions.rs::Game::cushion_drawer	turned to its facing and drawn
 DisplayRenderer.getSkyLightLevel	port	crates/horizon-client/src/game/entities/text_displays.rs::Game::text_display_geometry	brightness override
 DisplayRenderer.getBlockLightLevel	port	crates/horizon-client/src/game/entities/text_displays.rs::Game::display_light	the brightness override's sky and block light packed as light coords, else the world light at the display's block position
 DisplayRenderer.getShadowRadius	port	crates/horizon-client/src/shadows.rs::display_caster	the interpolated radius, which shadows::shadow clamps to 32

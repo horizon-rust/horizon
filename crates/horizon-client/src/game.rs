@@ -1231,6 +1231,7 @@ struct Game<'a> {
     safe_start_proof: horizon_client::gfx::safe_start::Proof,
     /// CPU geometry storage retained across frames, including empty/title frames.
     entity_vertices: Vec<Vertex>,
+    entity_draw: entity_draw::Scratch,
     /// Horizon Extras' dynamic lights this frame (`dynamic_lights.rs`), and how brightly each
     /// item glows (built the first time the extra is on).
     dynamic_lights: Vec<[f32; 4]>,
@@ -5984,7 +5985,7 @@ impl Game<'_> {
     }
     /// `mark_motion` ids of entities that aren't mobs or dropped items (boats, minecarts, armor
     /// stands, item frames, paintings, primed TNT, falling blocks, rockets, tridents, thrown
-    /// potions): their entity id under this tag.
+    /// potions, other projectiles, eyes of ender, crystals and dragons): their entity id under this tag.
     pub(super) const MOTION_OBJECT: u64 = 3 << 32;
     /// An item frame's held item, apart from the frame (one id may mark one run).
     pub(super) const MOTION_FRAME_ITEM: u64 = 4 << 32;
@@ -6030,13 +6031,14 @@ impl Game<'_> {
             })
             .map(|(block, _)| block)
     }
-    /// ItemEntityRenderer: items bob and spin; blocks render as small cubes.
+    /// `LevelRenderer`: entities, then block entities and destruction overlays.
     fn entity_geometry(
         &mut self,
         camera: glam::DVec3,
         alpha: f64,
         billboard_frustum: Option<horizon_client::gfx::JoinedFrusta>,
         mut out: Vec<Vertex>,
+        additive: &mut Vec<Vertex>,
     ) -> (
         Vec<Vertex>,
         Arc<[StaticSectionSnapshot]>,
@@ -6060,11 +6062,7 @@ impl Game<'_> {
         // One scan for both passes that draw them (block entities below and the
         // overlay near the end of this function).
         let cracks = self.cracks(camera);
-        let fire_yaw = if self.camera_type == horizon_client::camera::CameraType::ThirdPersonFront {
-            self.yaw + 180.0
-        } else {
-            self.yaw
-        };
+        let fire_yaw = self.fire_yaw();
         // Packs may move vertices or draw from another camera. The guarded
         // billboard frustum covers TAA's jitter without changing model culling.
         let fire_view = billboard_frustum
@@ -6127,49 +6125,16 @@ impl Game<'_> {
             }
         }
         laps.lap("eg_fire_stands");
-        // `ItemEntityRenderer`.
-        self.mark_entity(out.len(), "minecraft:item");
-        self.dropped_item_geometry(camera, alpha, &mut out);
-        self.mark_motion(out.len(), 0);
-        // `VaultRenderer`.
-        self.mark_entity(out.len(), "");
-        self.vault_geometry(camera, alpha, &mut out);
-        // `CampfireRenderer`.
-        self.mark_entity(out.len(), "");
-        self.campfire_geometry(camera, &mut out);
-        self.brushable_geometry(camera, &mut out);
-        self.shelf_geometry(camera, &mut out);
-        self.mark_entity(out.len(), "minecraft:ominous_item_spawner");
-        self.ominous_item_spawner_geometry(camera, alpha, &mut out);
-        laps.lap("eg_items_misc");
-        // Mobs and their projectiles (a span each).
-        self.mob_geometry(camera, alpha, &mut out);
-        self.mark_motion(out.len(), 0);
+        self.joined_geometry(camera, alpha, fire_view, &mut out, additive);
+        self.mark_entity(out.len(), "minecraft:entity_flame");
         self.mob_flame_geometry(camera, alpha, fire_yaw, fire_view, &mut out);
-        laps.lap("eg_mobs");
-        let player_alpha = self.own_player_alpha();
-        let first_person = self.first_person_body(player_alpha as f32);
-        // Without opt-in, a first-person player only goes into the pack's shadow pass.
-        let shadow_only = first_person.is_none() && !self.own_body_in_view();
-        self.mark_player(out.len(), shadow_only);
-        let player_start = out.len();
-        self.mark_motion(player_start, Self::MOTION_OWN_PLAYER);
-        self.player_model_geometry(camera, player_alpha, first_person.as_ref(), &mut out);
-        self.own_player_flame_geometry(camera, fire_yaw, fire_view, &mut out);
-        // A native pack's shadow pass alone gets the first-person model (no per-entity draws).
-        if self.pack_ids.is_none() && shadow_only {
-            self.shadow_only_vertices
-                .borrow_mut()
-                .extend(out.drain(player_start..));
-        }
-        self.lit_entity(player_start..out.len());
-        self.mark_motion(out.len(), 0);
+        self.mark_entity(out.len(), "minecraft:leash_knot");
+        self.leash_geometry(camera, alpha, &mut out);
+        self.mark_entity(out.len(), "minecraft:player");
         // What crates draw around players: first person, see-through (game/player_hooks.rs).
         self.players_after_geometry(camera, alpha, &mut out);
-        self.mark_entity(out.len(), "minecraft:evoker_fangs");
-        self.lit(&mut out, |g, o| g.fangs_geometry(camera, alpha, o));
         self.block_item_display_geometry(camera, alpha, &mut out);
-        laps.lap("eg_players");
+        laps.lap("eg_entities");
         let mut see_through = std::mem::take(&mut self.see_through_vertices);
         see_through.clear();
         self.name_tag_geometry(camera, alpha, &mut out, &mut see_through);
@@ -6227,6 +6192,15 @@ impl Game<'_> {
         }
         laps.lap("eg_shadows");
         // Block entities (BlockEntityRenderers): chests, shulker boxes, banners, skulls...
+        // `VaultRenderer`.
+        self.mark_entity(out.len(), "");
+        self.vault_geometry(camera, alpha, &mut out);
+        // `CampfireRenderer`.
+        self.mark_entity(out.len(), "");
+        self.campfire_geometry(camera, &mut out);
+        self.brushable_geometry(camera, &mut out);
+        self.shelf_geometry(camera, &mut out);
+        self.spawner_geometry(camera, alpha, &mut out);
         if let Some(r) = &self.renderer {
             // Block entities outside the view frustum are skipped (with a
             // block of margin for models larger than their block).
@@ -6437,120 +6411,14 @@ impl Game<'_> {
             }
         }
         laps.lap("eg_block_entities");
-        self.mark_entity(out.len(), "minecraft:experience_orb");
-        let orb_view = billboard_frustum
-            .as_ref()
-            .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-        let live = self.orbs.iter().map(|o| {
-            let at = [
-                o.previous.x + (o.position.x - o.previous.x) * alpha,
-                o.previous.y + (o.position.y - o.previous.y) * alpha,
-                o.previous.z + (o.position.z - o.previous.z) * alpha,
-            ];
-            (o, at, alpha as f32)
-        });
-        self.orb_geometry(camera, live, orb_view, &mut out);
-        laps.lap("eg_orbs");
-        // Falling blocks use their baked model, including non-cubic shapes.
-        self.mark_entity(out.len(), "minecraft:falling_block");
-        // Packs can move vertices or draw another view; otherwise only depth
-        // planes are used, which TAA's X/Y projection jitter cannot change.
-        let falling_view = self
-            .view_frustum
-            .as_ref()
-            .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-        let tables = &self.pack.context.tables;
-        let falling_forward = self.camera_orientation() * -glam::Vec3::Z;
-        for f in &self.falling {
-            let p = f.model_origin(alpha, |state, x, z| tables.offset(state, x, z)) - camera;
-            let o = p.as_vec3();
-            // Only rear-origin models pay for the envelope/depth check. The
-            // full posed-camera test still decides rejection, including models
-            // whose origin is behind but whose geometry reaches into view.
-            if falling_forward.dot(o) < 0.0
-                && falling_view.is_some_and(|view| {
-                    self.pack
-                        .render
-                        .model_catalog
-                        .render_bounds(f.state)
-                        .is_some_and(|[lo, hi]| {
-                            let lo = glam::Vec3::from_array(lo) + o;
-                            let hi = glam::Vec3::from_array(hi) + o;
-                            let magnitude = o
-                                .abs()
-                                .max_element()
-                                .max(lo.abs().max_element())
-                                .max(hi.abs().max_element());
-                            let padding =
-                                glam::Vec3::splat(1.0e-4 + magnitude * f32::EPSILON * 4.0);
-                            !view.intersects_depth(lo - padding, hi + padding)
-                        })
-                })
-            {
-                continue;
-            }
-            // `FallingBlockEntity.blockPosition()`: the cell its feet are in.
-            let (x, y, z) = (
-                f.position.x.floor() as i32,
-                f.position.y.floor() as i32,
-                f.position.z.floor() as i32,
-            );
-            if !falling_block_visible(f.state, self.world.block(x, y, z)) {
-                continue;
-            }
-            let Some((_, tint)) = self.falling_block_face_sprite(f.state) else {
-                continue;
-            };
-            let light = self.world.light(x, y + 1, z);
-            let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
-            let start = out.len();
-            self.mark_motion(start, Self::MOTION_OBJECT | u64::from(f.id));
-            // Each its own run: the group's mark above reaches only the first.
-            self.mark_entity_material(start, "minecraft:falling_block", false);
-            self.falling_model_vertices(f.state, f.start_pos, o, packed, &mut out);
-            let tint = horizon_client::mobs::render::abgr(tint);
-            for vertex in &mut out[start..] {
-                vertex.color = horizon_client::hud_layout::multiply(vertex.color, tint);
-            }
-        }
-        self.mark_motion(out.len(), 0);
+
         self.mark_entity(out.len(), "");
         self.moving_piston_geometry(camera, alpha, &mut out);
         // LevelRenderer.submitTransientBlocks.
         self.transient_block_geometry(camera, &mut out);
-        self.mark_entity(out.len(), "minecraft:tnt");
-        self.lit(&mut out, |g, o| g.tnt_geometry(camera, alpha, o));
-        self.mark_motion(out.len(), 0);
-        self.mark_entity(out.len(), "minecraft:painting");
-        self.lit(&mut out, |g, o| g.painting_geometry(camera, o));
-        self.mark_motion(out.len(), 0);
-        self.mark_entity(out.len(), "minecraft:item_frame");
-        self.frame_geometry(camera, &mut out);
-        self.mark_motion(out.len(), 0);
-        self.mark_entity(out.len(), "minecraft:armor_stand");
-        self.lit(&mut out, |g, o| g.armor_stand_geometry(camera, alpha, o));
-        self.mark_motion(out.len(), 0);
-        self.lit(&mut out, |g, o| g.cushion_geometry(camera, o));
-        self.mark_entity(out.len(), "minecraft:oak_boat");
-        self.lit(&mut out, |g, o| g.boat_geometry(camera, alpha, o));
-        self.mark_motion(out.len(), 0);
-        self.mark_entity(out.len(), "minecraft:minecart");
-        self.lit(&mut out, |g, o| g.cart_geometry(camera, alpha, o));
-        self.mark_motion(out.len(), 0);
         // Beams: `gbuffers_beaconbeam`, not a block entity's program (5.4 has no stage for them).
         self.mark_stage(out.len(), "NONE");
         self.beacon_geometry(camera, alpha, &mut out);
-        self.mark_entity(out.len(), "minecraft:fishing_bobber");
-        self.lit(&mut out, |g, o| g.fishing_geometry(camera, alpha, o));
-        self.mark_entity(out.len(), "minecraft:leash_knot");
-        self.leash_geometry(camera, alpha, &mut out);
-        self.mark_entity(out.len(), "minecraft:trident");
-        self.trident_geometry(camera, alpha, &mut out);
-        self.mark_entity(out.len(), "minecraft:firework_rocket");
-        self.rocket_geometry(camera, alpha, &mut out);
-        self.mark_entity(out.len(), "minecraft:splash_potion");
-        self.thrown_potion_geometry(camera, alpha, &mut out);
-        laps.lap("eg_objects");
         // Breaking progress overlays (destroy_stage_0..9): ours and the other players'.
         self.mark_stage(out.len(), "DESTROY");
         for &(pos, stage) in &cracks {
@@ -6592,80 +6460,76 @@ impl Game<'_> {
         )
     }
 
-    fn orb_geometry<'a>(
-        &self,
+    fn orb_drawer<'a>(
+        &'a self,
         camera: glam::DVec3,
-        orbs: impl Iterator<Item = (&'a horizon_client::entities::ExperienceOrb, [f64; 3], f32)>,
-        orb_view: Option<&horizon_client::gfx::JoinedFrusta>,
-        out: &mut Vec<Vertex>,
-    ) {
-        if let Some(r) = self
+        orb_view: Option<&'a horizon_client::gfx::JoinedFrusta>,
+    ) -> impl Fn(&ExperienceOrb, [f64; 3], f32, &mut Vec<Vertex>) + 'a {
+        let sprite = self
             .gui
             .atlas
             .sprites
             .get("entity/experience/experience_orb")
-            .copied()
-        {
-            let (yaw, pitch) = (self.yaw.to_radians(), self.pitch.to_radians());
-            let forward = glam::Vec3::new(
-                -yaw.sin() * pitch.cos(),
-                -pitch.sin(),
-                yaw.cos() * pitch.cos(),
-            );
-            let right = forward.cross(glam::Vec3::Y).normalize_or_zero();
-            let up = right.cross(forward).normalize_or_zero();
-            for (o, at, partial) in orbs {
-                let p = glam::DVec3::new(at[0], at[1] + 0.1, at[2]) - camera;
-                let c = p.as_vec3();
-                if orb_view.is_some_and(|view| {
-                    forward.dot(c) < 0.0 && !entity_culling::orb_in_view(view, c)
-                }) {
-                    continue;
-                }
-                let icon = o.icon();
-                let (du, dv) = ((r.u1 - r.u0) / 4.0, (r.v1 - r.v0) / 4.0);
-                let (u0, v0) = (r.u0 + (icon % 4) as f32 * du, r.v0 + (icon / 4) as f32 * dv);
-                let t = (o.age as f32 + partial) / 2.0;
-                let red = ((t.sin() + 1.0) * 0.5 * 255.0) as u32;
-                let blue = (((t + 4.188_79).sin() + 1.0) * 0.1 * 255.0) as u32;
-                let color = 0x8000_0000 | blue << 16 | 255 << 8 | red;
-                // `ExperienceOrbRenderer.getBlockLightLevel` (the block light
-                // plus 7, clamped) at the block the orb's eye is in.
-                let light = self.world.light(
-                    o.position.x.floor() as i32,
-                    o.light_probe_y().floor() as i32,
-                    o.position.z.floor() as i32,
-                );
-                let packed = o.render_light(i32::from(light));
-                // `ExperienceOrbRenderer.submit`: the quad runs from
-                // (-0.5, -0.25) to (0.5, 0.75) and is scaled by 0.3, so the
-                // sprite hangs a quarter of its height below the orb's centre.
-                let s = horizon_client::entities::ORB_QUAD_SCALE;
-                for (k, uv) in horizon_client::entities::ORB_QUAD.iter().zip([
-                    [u0, v0 + dv],
-                    [u0 + du, v0 + dv],
-                    [u0 + du, v0],
-                    [u0, v0],
-                ]) {
-                    let v = c + right * (k[0] * s) + up * (k[1] * s);
-                    out.push(Vertex {
-                        normal: [0; 4],
-                        pos: v.to_array(),
-                        uv,
-                        // ExperienceOrbRenderer: `RenderTypes.entityTranslucent`; in HDR
-                        // output the orbs shine (entity.wgsl hdr_entity_mark).
-                        layer: horizon_client::gfx::OIT_ENTITY
-                            | u32::from(horizon_client::mesher::VERY_BRIGHT) << 16,
-                        color,
-                        light: packed,
-
-                        glint_uv: [0.0, 0.0],
-                    });
-                }
-                // Each orb is a run of its own: the group's mark reaches only the first.
-                self.mark_entity_material(out.len() - 4, "minecraft:experience_orb", false);
-                self.lit_entity(out.len() - 4..out.len());
+            .copied();
+        let (yaw, pitch) = (self.yaw.to_radians(), self.pitch.to_radians());
+        let forward = glam::Vec3::new(
+            -yaw.sin() * pitch.cos(),
+            -pitch.sin(),
+            yaw.cos() * pitch.cos(),
+        );
+        let right = forward.cross(glam::Vec3::Y).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        move |o, at, partial, out| {
+            let Some(r) = sprite else { return };
+            let p = glam::DVec3::new(at[0], at[1] + 0.1, at[2]) - camera;
+            let c = p.as_vec3();
+            if orb_view
+                .is_some_and(|view| forward.dot(c) < 0.0 && !entity_culling::orb_in_view(view, c))
+            {
+                return;
             }
+            let icon = o.icon();
+            let (du, dv) = ((r.u1 - r.u0) / 4.0, (r.v1 - r.v0) / 4.0);
+            let (u0, v0) = (r.u0 + (icon % 4) as f32 * du, r.v0 + (icon / 4) as f32 * dv);
+            let t = (o.age as f32 + partial) / 2.0;
+            let red = ((t.sin() + 1.0) * 0.5 * 255.0) as u32;
+            let blue = (((t + 4.188_79).sin() + 1.0) * 0.1 * 255.0) as u32;
+            let color = 0x8000_0000 | blue << 16 | 255 << 8 | red;
+            // `ExperienceOrbRenderer.getBlockLightLevel` (the block light
+            // plus 7, clamped) at the block the orb's eye is in.
+            let light = self.world.light(
+                o.position.x.floor() as i32,
+                o.light_probe_y().floor() as i32,
+                o.position.z.floor() as i32,
+            );
+            let packed = o.render_light(i32::from(light));
+            // `ExperienceOrbRenderer.submit`: the quad runs from
+            // (-0.5, -0.25) to (0.5, 0.75) and is scaled by 0.3, so the
+            // sprite hangs a quarter of its height below the orb's centre.
+            let s = horizon_client::entities::ORB_QUAD_SCALE;
+            for (k, uv) in horizon_client::entities::ORB_QUAD.iter().zip([
+                [u0, v0 + dv],
+                [u0 + du, v0 + dv],
+                [u0 + du, v0],
+                [u0, v0],
+            ]) {
+                let v = c + right * (k[0] * s) + up * (k[1] * s);
+                out.push(Vertex {
+                    normal: [0; 4],
+                    pos: v.to_array(),
+                    uv,
+                    // ExperienceOrbRenderer: `RenderTypes.entityTranslucent`; in HDR
+                    // output the orbs shine (entity.wgsl hdr_entity_mark).
+                    layer: horizon_client::gfx::OIT_ENTITY
+                        | u32::from(horizon_client::mesher::VERY_BRIGHT) << 16,
+                    color,
+                    light: packed,
+
+                    glint_uv: [0.0, 0.0],
+                });
+            }
+            self.mark_entity_material(out.len() - 4, "minecraft:experience_orb", false);
+            self.lit_entity(out.len() - 4..out.len());
         }
     }
 
@@ -6747,7 +6611,12 @@ impl Game<'_> {
             pickups::Taken::Orb(o) => Some((&**o, pickups::position(p, alpha), 1.0)),
             _ => None,
         });
-        self.orb_geometry(camera, taken, None, out);
+        {
+            let draw_orb = self.orb_drawer(camera, None);
+        for (orb, at, partial) in taken {
+            draw_orb(orb, at, partial, out);
+        }
+        }
         self.mark_entity(out.len(), "minecraft:elder_guardian");
         self.elder_apparition_geometry(alpha, out);
         if self.mod_clear_particles.get() {
@@ -9514,10 +9383,11 @@ impl Game<'_> {
         } else {
             self.shader_pack_inputs(camera, alpha as f32, &sky)
         };
+        let mut additive = self.particles.take_additive();
         if !title {
             let (built, static_sections, visible_static_sections, static_stats) =
                 spans::time("entity_geometry", || {
-                    self.entity_geometry(camera, alpha, billboard_frustum, entities)
+                    self.entity_geometry(camera, alpha, billboard_frustum, entities, &mut additive)
                 });
             entities = built;
             static_block_entities = static_sections;
@@ -9536,18 +9406,7 @@ impl Game<'_> {
         } else {
             self.bolt_instances(camera)
         };
-        // Particles blended additively (resource packs' Polytone ones, #11486), from the
-        // render that built `entities`.
-        let mut additive = self.particles.take_additive();
-        // The dragon is drawn in every dimension, as any entity: a dragon
-        // summoned outside the End (the server's AddEntity) is shown too.
-        if !title {
-            let dragon = entities.len();
-            self.dragon_geometry(camera, alpha, &mut entities, &mut additive);
-            self.dragon_fireball_geometry(camera, alpha, &mut entities);
-            self.lit_entity(dragon..entities.len());
-        }
-        pr.lap("pr_dragon_bolts");
+        pr.lap("pr_bolts");
         let (celestial, stars) = if title {
             (Vec::new(), None)
         } else if self.overworld_skybox()
@@ -9593,9 +9452,6 @@ impl Game<'_> {
             );
             self.screen_quads(alpha as f32, size, scale, hand_projection)
         };
-        if !title {
-            self.end_geometry(camera, &mut entities);
-        }
         self.outline_fill(&outline, camera, &mut entities);
         pr.lap("pr_screen_end");
         let weather = if !title && self.can_have_weather() && self.settings.horizon.weather {
@@ -11891,6 +11747,7 @@ impl<'a> Game<'a> {
             last_device_recovery: None,
             safe_start_proof: Default::default(),
             entity_vertices: Vec::new(),
+            entity_draw: Default::default(),
             dynamic_lights: Vec::new(),
             luminance: Default::default(),
             see_through_vertices: Vec::new(),

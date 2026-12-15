@@ -11,7 +11,7 @@ GizmoFeatureRenderer.buildQuads	inline	crates/horizon-client/src/game/interface/
 GizmoFeatureRenderer.buildPoints	missing		minor: debug points are not drawn; Gizmos has no point kind
 ItemFeatureRenderer.buildGroup	port	crates/horizon-client/src/item_render.rs::ItemRenderState::submit	loop over item submits
 ItemFeatureRenderer.prepareSubmit	port	crates/horizon-client/src/item_render.rs::ItemRenderState::submit	layer loop, quads or special model
-ItemFeatureRenderer.prepareOutlineSubmit	port	crates/horizon-client/src/game/entities/glowing.rs::Game::mark_outline	gap: minor: outline colour is only applied to dropped items (item_draw.rs dropped_item_geometry); held-item outlines not checked
+ItemFeatureRenderer.prepareOutlineSubmit	port	crates/horizon-client/src/game/entities/glowing.rs::Game::mark_outline	gap: minor: outline colour is only applied to dropped items (item_draw.rs dropped_item_drawer); held-item outlines not checked
 ItemFeatureRenderer.computeFoilDecalPose	missing		minor: unsure: the 0.5 GUI and 0.75 first-person foil decal scale is not found; glint scale is per context in item_render.rs Glint
 ItemFeatureRenderer.getLayerColorSafe	port	crates/horizon-client/src/item_render.rs::submit_quads	tint index past the tints draws white, both overloads
 LeashFeatureRenderer.buildGroup	port	crates/horizon-client/src/game/entities/leads.rs::Game::leash_geometry	loop over leash submits

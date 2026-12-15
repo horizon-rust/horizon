@@ -455,49 +455,50 @@ impl Game<'_> {
     }
     /// `TntRenderer`: the block centred on the entity, swelling over the last
     /// 10 ticks and flashing white every 5 ticks.
-    pub(super) fn tnt_geometry(&self, camera: glam::DVec3, alpha: f64, out: &mut Vec<Vertex>) {
-        if self.tnts.is_empty() {
-            return;
-        }
-        let Some(state) = self.pack.assets.registry.default_state("minecraft:tnt") else {
-            return;
-        };
-        // Face sprites from the block model: up, down, north, south, west, east.
-        let Ok(models) = self
-            .pack
-            .render
-            .model_catalog
-            .collect(state, BlockPos::new(0, 0, 0))
-        else {
-            return;
-        };
-        let mut sprites = [None; 6];
-        for face in models.iter().flat_map(|(_, m)| m.faces.iter()) {
-            use horizon_assets::model::Direction as D;
-            let index = match face.quad.facing {
-                D::Up => 0,
-                D::Down => 1,
-                D::North => 2,
-                D::South => 3,
-                D::West => 4,
-                D::East => 5,
-            };
-            if sprites[index].is_none() {
-                sprites[index] = self
-                    .pack
-                    .layer_names
-                    .get(&face.layer)
-                    .and_then(|name| self.gui.atlas.sprites.get(name).copied());
+    pub(super) fn tnt_drawer(
+        &self,
+        camera: glam::DVec3,
+        alpha: f64,
+    ) -> impl FnMut(&PrimedTnt, &mut Vec<Vertex>) + '_ {
+        let sprites = (|| {
+            let state = self.pack.assets.registry.default_state("minecraft:tnt")?;
+            // Face sprites from the block model: up, down, north, south, west, east.
+            let models = self
+                .pack
+                .render
+                .model_catalog
+                .collect(state, BlockPos::new(0, 0, 0))
+                .ok()?;
+            let mut sprites = [None; 6];
+            for face in models.iter().flat_map(|(_, m)| m.faces.iter()) {
+                use horizon_assets::model::Direction as D;
+                let index = match face.quad.facing {
+                    D::Up => 0,
+                    D::Down => 1,
+                    D::North => 2,
+                    D::South => 3,
+                    D::West => 4,
+                    D::East => 5,
+                };
+                if sprites[index].is_none() {
+                    sprites[index] = self
+                        .pack
+                        .layer_names
+                        .get(&face.layer)
+                        .and_then(|name| self.gui.atlas.sprites.get(name).copied());
+                }
             }
-        }
+            Some(sprites)
+        })();
         let range = super::entity_culling::default_range(
             glam::DVec3::splat(PrimedTnt::SIZE),
             self.view_scale(),
         );
-        for t in &self.tnts {
+        move |t, out| {
+            let Some(sprites) = sprites else { return };
             // LevelExtractor: the camera entity is not drawn from its own eyes.
             if self.hides_as_camera(t.id) {
-                continue;
+                return;
             }
             // EntityRenderer.shouldRender.
             let Some(sight) = self.standing_entity_sight(
@@ -510,7 +511,7 @@ impl Game<'_> {
                 range,
                 0.0,
             ) else {
-                continue;
+                return;
             };
             let start = out.len();
             self.mark_motion(start, Self::MOTION_OBJECT | u64::from(t.id));

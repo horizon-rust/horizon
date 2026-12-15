@@ -61,6 +61,7 @@ impl CloudSettings {
 /// A thrown splash or lingering potion in flight.
 #[derive(Clone, Debug)]
 pub(super) struct ThrownPotion {
+    join: horizon_client::join_seq::JoinSeq,
     /// Its entity id once a server's clients track it (0 until then).
     pub(super) id: u32,
     stack: ItemStack,
@@ -85,6 +86,7 @@ pub(super) struct ThrownPotion {
     /// projectile's own source, not the level's.
     random: EntityRandom,
 }
+horizon_client::impl_joined!(ThrownPotion);
 /// The player (not one of `skip`, the thrower and who rides with them before
 /// it has left them) whose box, grown by `margin` (`ProjectileUtil.computeMargin`),
 /// holds `p` (`Projectile.canHitEntity`).
@@ -788,6 +790,7 @@ impl PotionState {
             _ => "minecraft:splash_potion",
         };
         self.thrown.push(ThrownPotion {
+            join: horizon_client::join_seq::JoinSeq::next(),
             id,
             stack: ItemStack::new(item, 1),
             previous: at,
@@ -2514,20 +2517,19 @@ impl Game<'_> {
     /// `ThrownItemRenderer` for thrown splash and lingering potions and
     /// experience bottles: the item (GROUND) facing the camera at scale 1,
     /// lit at the light probe (the eye, 0.85 of the 0.25 height).
-    pub(super) fn thrown_potion_geometry(
+    pub(super) fn thrown_potion_drawer(
         &self,
         camera: glam::DVec3,
         alpha: f64,
-        out: &mut Vec<Vertex>,
-    ) {
+    ) -> impl FnMut(&ThrownPotion, &mut Vec<Vertex>) + '_ {
         let orientation = glam::Mat4::from_quat(self.camera_orientation());
-        for t in &self.potions.thrown {
+        move |t, out| {
             let previous = glam::DVec3::new(t.previous.x, t.previous.y, t.previous.z);
             let position = glam::DVec3::new(t.position.x, t.position.y, t.position.z);
             // ThrowableProjectile.shouldRenderAtSqrDistance: hidden for its
             // first two ticks within 3.5 blocks (not in the thrower's face).
             if t.age < 2 && position.distance_squared(camera) < 12.25 {
-                continue;
+                return;
             }
             if !self.standing_entity_in_view(
                 camera,
@@ -2539,13 +2541,13 @@ impl Game<'_> {
                 64.0,
                 0.0,
             ) {
-                continue;
+                return;
             }
             let p = previous.lerp(position, alpha);
             let owner = owner_at(p.to_array(), 0.0, &t.stack.item);
             let state = self.resolve_item(&t.stack, DisplayContext::Ground, Some(&owner), 0);
             if state.is_empty() {
-                continue;
+                return;
             }
             let pose = glam::Mat4::from_translation((p - camera).as_vec3()) * orientation;
             let light = self.world.light(
@@ -2555,15 +2557,10 @@ impl Game<'_> {
             );
             // Frame generation and temporal upscaling follow its own flight; one not yet
             // given an id (0) can't be told apart from another, so it keeps the camera's.
-            let motion = if t.id == 0 {
-                0
-            } else {
-                Self::MOTION_OBJECT | u64::from(t.id)
-            };
-            self.mark_motion(out.len(), motion);
+            self.mark_entity(out.len(), &t.stack.item);
+            self.mark_object_motion(out.len(), t.id);
             self.submit_item_world(&state, pose, vertex_light(light), out);
         }
-        self.mark_motion(out.len(), 0);
     }
     /// `HealOrHarmMobEffect.applyInstantaneousEffect` with a source (a
     /// potion or a cloud): indirectMagic, not plain magic, credited to the

@@ -113,21 +113,22 @@ pub(super) fn hanging_drop_position(center: [f64; 3], step: [i32; 3]) -> [f64; 3
         center[2] + f64::from(step[2]) * 0.15,
     ]
 }
-/// Index of a frame's item stack in `Game::item_frames`, avoiding cloning `ItemStack`
-/// while collecting visible framed items.
-#[derive(Clone, Copy)]
-struct FramedStack(usize);
+/// Atlas slots go to the closest visible maps, independent of frame submission order.
+#[derive(Default)]
+pub(super) struct FrameScratch {
+    cache: Option<PreparedFrameCache>,
+    layers: Vec<horizon_client::item_render::LayerRender>,
+    maps: Vec<FramedMap>,
+}
 
-/// A frame's item, waiting for its model after all frame backings are emitted.
-struct FramedItem {
-    stack: FramedStack,
-    id: u32,
-    matrix: glam::Mat4,
-    light: u8,
+struct FramedMap {
+    id: i32,
+    pose: glam::Mat4,
+    light: u32,
     cull: bool,
     kind: &'static str,
-    /// `None` for plain static items whose resolution does not read the frame owner.
-    owner: Option<OwnerState>,
+    distance: f32,
+    order: usize,
 }
 
 struct PreparedFrameQuad {
@@ -241,10 +242,6 @@ fn prepare_frame_quads(
     out
 }
 
-thread_local! {
-    static PREPARED_FRAMES: std::cell::RefCell<Option<PreparedFrameCache>> =
-        const { std::cell::RefCell::new(None) };
-}
 /// `ItemFrameRenderer.extractRenderState`'s `ItemOwner` (`updateForNonLiving`
 /// with the frame entity): `ItemFrame.position` and
 /// `ItemFrame.getVisualRotationYInDegrees`.
@@ -918,10 +915,11 @@ impl Game<'_> {
         }
     }
     /// ItemFrameRenderer: the frame model, then the item half size on its face.
-    pub(super) fn frame_geometry(&mut self, camera: glam::DVec3, out: &mut Vec<Vertex>) {
-        if self.item_frames.is_empty() {
-            return;
-        }
+    pub(super) fn frame_drawer<'a>(
+        &'a self,
+        camera: glam::DVec3,
+        scratch: &'a mut FrameScratch,
+    ) -> impl FnMut(&ItemFrame, &mut Vec<Vertex>) + 'a {
         let sprites = &self.gui.atlas.sprites;
         let cache_key = PreparedFrameCacheKey {
             pack_generation: self.pack.item_renderer.generation(),
@@ -943,24 +941,35 @@ impl Game<'_> {
                 ),
             ],
         };
-        let mut frame_cache = PREPARED_FRAMES
-            .with(|cell| cell.borrow_mut().take())
-            .filter(|c| c.key == cache_key)
-            .unwrap_or_else(|| PreparedFrameCache::new(cache_key));
+        let FrameScratch {
+            cache,
+            layers,
+            maps,
+        } = scratch;
+        let frame_cache = cache.get_or_insert_with(|| PreparedFrameCache::new(cache_key));
+        if frame_cache.key != cache_key {
+            *frame_cache = PreparedFrameCache::new(cache_key);
+        }
         let facing_rotations = frame_facing_rotations();
         let item_rotations = frame_item_rotations();
         let can_use_static = self.pack.item_renderer.cit.is_none();
         // Each with its frame's type: a pack tells a glow frame and what it holds apart by its
         // `entityId` (`glow_item_frame` in entity.properties), the item drawn within its frame.
-        let mut maps: Vec<(i32, glam::Mat4, u32, bool, &'static str)> = Vec::new();
-        let mut items: Vec<FramedItem> = Vec::new();
         // ItemFrame.shouldRenderAtSqrDistance: 1024 blocks at a view scale
         // of 1.
         let range = 16.0 * 64.0 * self.view_scale();
-        for (frame_idx, f) in self.item_frames.iter().enumerate() {
+        // `extractRenderState`: FIXED, seeded by the frame entity.
+        let skinning = self.skinning();
+        let lights = horizon_client::block_entity_render::diffuse_lights(self.nether_lighting());
+        let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
+        let mut static_cache = self
+            .pack
+            .item_renderer
+            .static_cache_for(horizon_assets::item_model::DisplayContext::Fixed);
+        move |f, out| {
             // LevelExtractor: the camera entity is not drawn from its own eyes.
             if self.hides_as_camera(f.id) {
-                continue;
+                return;
             }
             let entity_start = out.len();
             self.mark_entity(entity_start, f.kind());
@@ -979,11 +988,11 @@ impl Game<'_> {
                 }
             }
             let Some(sight) = self.entity_sight(camera, (lo + hi) / 2.0, range, lo, hi) else {
-                continue;
+                return;
             };
             let culling = self.sighted_decision(sight, || self.entity_cull_decision(f, 1.0));
             if culling.hides_entity() {
-                continue;
+                return;
             }
             let entity_start = out.len();
             self.mark_motion(entity_start, Self::MOTION_OBJECT | u64::from(f.id));
@@ -1036,7 +1045,7 @@ impl Game<'_> {
                 ) {
                     self.finish_lit_entity(culling, f, out, entity_start);
                     self.lit_entity(entity_start..out.len());
-                    continue;
+                    return;
                 }
             }
             if !f.invisible {
@@ -1073,18 +1082,18 @@ impl Game<'_> {
             // The frame; what it shows is an item or a map, Horizon's to light: not the layer's.
             self.lit_entity(entity_start..out.len());
             if culling.rays_only() {
-                continue;
+                return;
             }
             let cull_contents = culling.checks_vertices();
             if let Some(stack) = &f.item {
                 let mut canceled = false;
                 self.native_render_item_in_frame(f.id, f.pos, stack, &mut canceled);
                 if canceled {
-                    continue;
+                    return;
                 }
             }
             let Some(stack) = f.item.as_ref() else {
-                continue;
+                return;
             };
             let pose = glam::DMat4::from_translation(origin) * facing_rotations[facing_idx];
             if let Some(id) = map {
@@ -1101,8 +1110,19 @@ impl Game<'_> {
                     * glam::DMat4::from_rotation_z(std::f64::consts::PI)
                     * glam::DMat4::from_scale(glam::DVec3::splat(0.0078125))
                     * glam::DMat4::from_translation(glam::DVec3::new(-64.0, -64.0, -1.0));
-                maps.push((id, m.as_mat4(), item_light, cull_contents, f.kind()));
-                continue;
+                let pose = m.as_mat4();
+                maps.push(FramedMap {
+                    id,
+                    pose,
+                    light: item_light,
+                    cull: cull_contents,
+                    kind: f.kind(),
+                    distance: pose
+                        .transform_point3(glam::Vec3::new(64.0, 64.0, 0.0))
+                        .length_squared(),
+                    order: maps.len(),
+                });
+                return;
             }
             // `GlowItemFrame` items render full bright (15728880).
             let item_light = if f.glow { 0xFF } else { light };
@@ -1121,92 +1141,68 @@ impl Game<'_> {
                 && stack.damage == 0
                 && stack.data().is_none()
                 && self.pack.item_renderer.is_static_item(&stack.item);
-            items.push(FramedItem {
-                stack: FramedStack(frame_idx),
-                id: f.id,
-                matrix: m.as_mat4(),
-                light: item_light,
-                cull: cull_contents,
-                kind: f.kind(),
-                // `ItemFrameRenderer.extractRenderState` hands the frame entity
-                // itself to the item model (`updateForNonLiving`), so a framed
-                // compass's needle reads the frame's position and yaw.
-                owner: (!use_static).then(|| frame_owner(f)),
-            });
-        }
-        PREPARED_FRAMES.with(|cell| *cell.borrow_mut() = Some(frame_cache));
-        if !items.is_empty() {
-            // `extractRenderState`: FIXED, seeded by the frame entity.
-            let skinning = self.skinning();
-            let lights =
-                horizon_client::block_entity_render::diffuse_lights(self.nether_lighting());
-            let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
-            let mut static_cache = self
-                .pack
-                .item_renderer
-                .static_cache_for(horizon_assets::item_model::DisplayContext::Fixed);
-            let mut scratch_layers: Vec<horizon_client::item_render::LayerRender> = Vec::new();
-            for item in items {
-                let frame = &self.item_frames[item.stack.0];
-                let Some(stack) = frame.item.as_ref() else {
-                    continue;
-                };
-                let entity_start = out.len();
-                self.mark_entity(entity_start, item.kind);
-                self.mark_motion(entity_start, Self::MOTION_FRAME_ITEM | u64::from(item.id));
-                self.mark_material(entity_start, &stack.item, EntityKind::Item);
-                let posed = self.posed_vertices();
-                let light = horizon_client::block_entity_render::vertex_light(item.light);
-                let mut dynamic_state: Option<horizon_client::item_render::ItemRenderState> = None;
-                let (state, hdr) = if item.owner.is_none()
-                    && let Some(cached) = static_cache
-                        .as_mut()
-                        .and_then(|cache| cache.get(&stack.item))
-                {
-                    (&cached.state, self.item_hdr(&stack.item, hdr_on))
-                } else {
-                    let owner = item.owner.unwrap_or_else(|| frame_owner(frame));
-                    let resolved = self.resolve_item_uncached_into(
-                        stack,
-                        horizon_assets::item_model::DisplayContext::Fixed,
-                        Some(&owner),
-                        item.id as i32,
-                        horizon_client::cit::Hand::Main,
-                        std::mem::take(&mut scratch_layers),
-                    );
-                    let hdr = (resolved.hdr_tier, resolved.hdr_light);
-                    let state_ref = dynamic_state.insert(resolved);
-                    (&*state_ref, hdr)
-                };
-                // Posed on the GPU when every layer can be.
-                let skinned = skinning
-                    .then(|| {
-                        self.submit_item_skinned_hdr(state, hdr, &[item.matrix], light, lights)
-                    })
-                    .flatten();
-                if skinned.is_none() {
-                    self.submit_item_world_hdr(state, hdr, item.matrix, light, out);
-                }
-                if item.cull {
-                    self.cull_skinned(out, entity_start, skinned);
-                }
-                self.lit_item(entity_start..out.len(), posed);
-                if let Some(owned) = dynamic_state {
-                    scratch_layers = owned.layers;
-                }
+            let matrix = m.as_mat4();
+            let entity_start = out.len();
+            self.mark_entity(entity_start, f.kind());
+            self.mark_motion(entity_start, Self::MOTION_FRAME_ITEM | u64::from(f.id));
+            self.mark_material(entity_start, &stack.item, EntityKind::Item);
+            let posed = self.posed_vertices();
+            let light = horizon_client::block_entity_render::vertex_light(item_light);
+            let mut dynamic_state: Option<horizon_client::item_render::ItemRenderState> = None;
+            let (state, hdr) = if use_static
+                && let Some(cached) = static_cache
+                    .as_mut()
+                    .and_then(|cache| cache.get(&stack.item))
+            {
+                (&cached.state, self.item_hdr(&stack.item, hdr_on))
+            } else {
+                let owner = frame_owner(f);
+                let resolved = self.resolve_item_uncached_into(
+                    stack,
+                    horizon_assets::item_model::DisplayContext::Fixed,
+                    Some(&owner),
+                    f.id as i32,
+                    horizon_client::cit::Hand::Main,
+                    std::mem::take(layers),
+                );
+                let hdr = (resolved.hdr_tier, resolved.hdr_light);
+                let state_ref = dynamic_state.insert(resolved);
+                (&*state_ref, hdr)
+            };
+            // Posed on the GPU when every layer can be.
+            let skinned = skinning
+                .then(|| self.submit_item_skinned_hdr(state, hdr, &[matrix], light, lights))
+                .flatten();
+            if skinned.is_none() {
+                self.submit_item_world_hdr(state, hdr, matrix, light, out);
+            }
+            if cull_contents {
+                self.cull_skinned(out, entity_start, skinned);
+            }
+            self.lit_item(entity_start..out.len(), posed);
+            if let Some(owned) = dynamic_state {
+                *layers = owned.layers;
             }
         }
-        // Maps: keyed by their map id, which several frames can show, so they stay unmarked.
-        self.mark_motion(out.len(), 0);
-        // Nearest first: past the atlas's map slots, the far ones go without.
-        maps.sort_by(|a, b| {
-            let d = |m: &glam::Mat4| {
-                m.transform_point3(glam::Vec3::new(64.0, 64.0, 0.0))
-                    .length_squared()
-            };
-            d(&a.1).total_cmp(&d(&b.1))
+    }
+
+    pub(super) fn framed_maps(&mut self, scratch: &mut FrameScratch, out: &mut Vec<Vertex>) {
+        // Several frames can show one map, so its id is not a motion id.
+        // Sort by distance only for atlas admission, retaining join order on ties.
+        scratch.maps.sort_unstable_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then(a.order.cmp(&b.order))
         });
-        for (id, m, light, cull, kind) in maps {
+        for FramedMap {
+            id,
+            pose: m,
+            light,
+            cull,
+            kind,
+            ..
+        } in scratch.maps.drain(..)
+        {
             let entity_start = out.len();
             self.mark_entity(entity_start, kind);
             // Its outline first: a map out of sight takes no slot in the atlas, or with
