@@ -105,6 +105,7 @@ pub(super) struct Parcel {
     armor_stands: Vec<horizon_client::entities::ArmorStand>,
     cushions: Vec<horizon_client::entities::Cushion>,
     others: Vec<super::commands::OtherEntity>,
+    general: Vec<super::general::GeneralRow>,
     boats: Vec<super::boats::Boat>,
     carts: Vec<super::minecarts::Minecart>,
     crystals: Vec<super::dragon::Crystal>,
@@ -133,6 +134,9 @@ struct Memory {
     last_hurt_by_player: Vec<(u32, super::combat::PlayerCredit)>,
     lead_killers: Vec<(u32, (u128, Dim))>,
     portal: Vec<(u32, horizon_client::nether_portal::PortalState)>,
+    gateway: Vec<(u32, horizon_client::end_gateway::Traveller)>,
+    gateway_arrivals: Vec<super::end::GatewayArrival>,
+    live: Vec<(u32, String)>,
     mob_players: Vec<(u32, u32)>,
     mob_state: Vec<(u32, (i32, bool, Option<i32>))>,
 }
@@ -211,6 +215,7 @@ impl Parcel {
             + self.armor_stands.len()
             + self.cushions.len()
             + self.others.len()
+            + self.general.len()
             + self.boats.len()
             + self.carts.len()
             + self.crystals.len()
@@ -231,6 +236,7 @@ impl Parcel {
         ids.extend(self.armor_stands.iter().map(|s| s.id));
         ids.extend(self.cushions.iter().map(|c| c.id));
         ids.extend(self.others.iter().map(|o| o.id));
+        ids.extend(self.general.iter().map(|g| g.id));
         ids.extend(self.boats.iter().map(|b| b.id));
         ids.extend(self.carts.iter().map(|c| c.id));
         ids.extend(self.crystals.iter().map(|c| c.id));
@@ -240,6 +246,77 @@ impl Parcel {
         ids.extend(self.ominous_spawners.iter().map(|o| o.id));
         ids.extend(self.tnts.iter().map(|t| t.id));
         ids
+    }
+
+    /// The earliest `JoinSeq` among entities in this parcel that are not already live in `live`.
+    /// Used on adoption to rewind `dest.persist.joined_seq` below any unannounced entity whose
+    /// `join_seq` was already overtaken by the process-global `JoinSeq::latest()` in the receiver.
+    fn unannounced_min_join_seq(
+        &self,
+        live: &[(u32, String, bool)],
+    ) -> Option<horizon_client::join_seq::JoinSeq> {
+        let mut min: Option<horizon_client::join_seq::JoinSeq> = None;
+        let mut consider = |id: u32, seq: horizon_client::join_seq::JoinSeq| {
+            if !seq.is_joined() {
+                return;
+            }
+            if id != 0 && live.binary_search_by_key(&id, |e| e.0).is_ok() {
+                return;
+            }
+            min = Some(min.map_or(seq, |prev| prev.min(seq)));
+        };
+        for m in &self.mobs {
+            consider(m.id, m.join_seq());
+        }
+        for d in &self.dropped {
+            consider(d.id, d.join_seq());
+        }
+        for o in &self.orbs {
+            consider(o.id, o.join_seq());
+        }
+        for p in &self.projectiles {
+            consider(p.id, p.join_seq());
+        }
+        for f in &self.falling {
+            consider(f.id, f.join_seq());
+        }
+        for s in &self.armor_stands {
+            consider(s.id, s.join_seq());
+        }
+        for c in &self.cushions {
+            consider(c.id, c.join_seq());
+        }
+        for o in &self.others {
+            consider(o.id, o.join_seq());
+        }
+        for g in &self.general {
+            consider(g.id, g.join_seq());
+        }
+        for b in &self.boats {
+            consider(b.id, b.join_seq());
+        }
+        for c in &self.carts {
+            consider(c.id, c.join_seq());
+        }
+        for c in &self.crystals {
+            consider(c.id, c.join_seq());
+        }
+        for b in &self.breath_clouds {
+            consider(b.id, b.join_seq());
+        }
+        for t in &self.tridents {
+            consider(t.id, t.join_seq());
+        }
+        for r in &self.rockets {
+            consider(r.id, r.join_seq());
+        }
+        for o in &self.ominous_spawners {
+            consider(o.id, o.join_seq());
+        }
+        for t in &self.tnts {
+            consider(t.id, t.join_seq());
+        }
+        min
     }
 
     /// Appends up to `limit` total diagnostic strings describing entities inside this parcel.
@@ -586,6 +663,9 @@ impl Game<'_> {
         let armor_stands = take_from(&mut self.armor_stands, &route, |s| v3(&s.position));
         let cushions = take_from(&mut self.cushions, &route, |c| v3(&c.position));
         let others = take_resident(&mut self.others, &route, |o| v3(&o.position));
+        let general = take_from(&mut self.resident_entities.general.rows, &route, |g| {
+            v3(&g.position)
+        });
         let boats = take_from(&mut self.boats, &route, |b| {
             (!pinned_vehicles.contains(&b.id))
                 .then_some(())
@@ -630,6 +710,7 @@ impl Game<'_> {
         sort!(armor_stands);
         sort!(cushions);
         sort!(others);
+        sort!(general);
         sort!(boats);
         sort!(carts);
         sort!(crystals);
@@ -730,6 +811,8 @@ impl Game<'_> {
             }
         }
         let m = &mut parcel.memory;
+        m.gateway_arrivals
+            .extend(self.end.take_live_arrivals(&going));
         let dim = self.dim;
         for &id in &ids {
             if let Some(a) = self.entity_attachments.remove(&id) {
@@ -771,6 +854,13 @@ impl Game<'_> {
             if let Some(s) = self.portals.entities.remove(&id) {
                 m.portal.push((id, s));
             }
+            if let Some(g) = self.end.gateways.remove(&id) {
+                m.gateway.push((id, g));
+            }
+            if let Ok(i) = self.persist.live.binary_search_by_key(&id, |entry| entry.0) {
+                let (id, kind, _) = self.persist.live.remove(i);
+                m.live.push((id, kind));
+            }
             if let Some(host) = self.lan.as_mut() {
                 if let Some(c) = host.mob_players.remove(&id) {
                     m.mob_players.push((id, c));
@@ -807,8 +897,16 @@ impl Game<'_> {
     /// live lists (bypassing save-round gating). Used by normal adoption after round checks and by
     /// terminal writes (`stop_region`, landing) so no crossed entity is left stranded outside the
     /// entity lists when writing to disk.
-    fn adopt_parcel_now(&mut self, parcel: Parcel) {
+    fn adopt_parcel_now(&mut self, mut parcel: Parcel) {
         let n = parcel.len() as u64;
+        for (id, kind) in parcel.memory.live.drain(..) {
+            if let Err(i) = self.persist.live.binary_search_by_key(&id, |entry| entry.0) {
+                self.persist.live.insert(i, (id, kind, true));
+            }
+        }
+        if let Some(min_seq) = parcel.unannounced_min_join_seq(&self.persist.live) {
+            self.persist.joined_seq = self.persist.joined_seq.min(min_seq.saturating_prev());
+        }
         let Parcel {
             mobs,
             dropped,
@@ -818,6 +916,7 @@ impl Game<'_> {
             armor_stands,
             cushions,
             others,
+            general,
             boats,
             carts,
             crystals,
@@ -839,6 +938,11 @@ impl Game<'_> {
         self.armor_stands.extend(armor_stands);
         self.cushions.extend(cushions);
         self.others.append(&mut others.into_iter().collect());
+        if !general.is_empty() {
+            self.resident_entities.general.rows.extend(general);
+            self.resident_entities.general.mount_writes =
+                self.resident_entities.general.mount_writes.wrapping_add(1);
+        }
         self.boats.extend(boats);
         self.carts.extend(carts);
         self.crystals.extend(crystals);
@@ -863,6 +967,9 @@ impl Game<'_> {
             last_hurt_by_player,
             lead_killers,
             portal,
+            gateway,
+            gateway_arrivals,
+            live: _,
             mob_players,
             mob_state,
         } = memory;
@@ -881,6 +988,8 @@ impl Game<'_> {
         self.last_hurt_by_player.extend(last_hurt_by_player);
         self.lead_killers.extend(lead_killers);
         self.portals.entities.extend(portal);
+        self.end.gateways.extend(gateway);
+        self.end.arrivals.extend(gateway_arrivals);
         let dim = self.dim;
         if let Some(host) = self.lan.as_mut() {
             host.mob_players.extend(mob_players);

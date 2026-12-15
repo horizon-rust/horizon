@@ -53,6 +53,28 @@ pub(super) struct GatewayArrival {
     target: Vec3,
 }
 
+#[cfg(test)]
+impl GatewayArrival {
+    pub(super) fn live_for_test(id: u32, exit: [i32; 3]) -> Self {
+        Self {
+            traveller: Arriving::Live(id),
+            job: GatewayJob::Known { exit, exact: true },
+            target: Vec3::new(
+                f64::from(exit[0]) + 0.5,
+                f64::from(exit[1]),
+                f64::from(exit[2]) + 0.5,
+            ),
+        }
+    }
+
+    pub(super) fn live_id(&self) -> Option<u32> {
+        match self.traveller {
+            Arriving::Live(id) => Some(id),
+            Arriving::Pearl(_) => None,
+        }
+    }
+}
+
 /// What waits at a gateway's exit.
 #[derive(Clone, Debug)]
 enum Arriving {
@@ -304,6 +326,133 @@ impl EndState {
     /// Where each eye is, for `status`.
     pub(super) fn eye_positions(&self) -> impl Iterator<Item = (u32, [f64; 3])> {
         self.eyes.iter().map(|e| (e.id, e.position.to_array()))
+    }
+    /// Moves gateway travel, exit search, ticket and pending-gateway state owned by a lent
+    /// region into `dest`.
+    pub(super) fn lend_region_state(
+        &mut self,
+        dest: &mut Self,
+        moved_ids: &horizon_core::fast_hash::FxHashSet<u32>,
+        owns_chunk: impl Fn((i32, i32)) -> bool,
+    ) {
+        let mut kept_arrivals = Vec::with_capacity(self.arrivals.len());
+        for arrival in std::mem::take(&mut self.arrivals) {
+            let moves = match &arrival.traveller {
+                Arriving::Live(id) => moved_ids.contains(id),
+                Arriving::Pearl(p) => {
+                    owns_chunk(((p.position.x.floor() as i32) >> 4, (p.position.z.floor() as i32) >> 4))
+                }
+            };
+            if moves {
+                if let Arriving::Pearl(p) = &arrival.traveller
+                    && let Some(t) = self.gateways.remove(&p.id)
+                {
+                    dest.gateways.insert(p.id, t);
+                }
+                dest.arrivals.push(arrival);
+            } else {
+                kept_arrivals.push(arrival);
+            }
+        }
+        self.arrivals = kept_arrivals;
+        for &id in moved_ids {
+            if let Some(t) = self.gateways.remove(&id) {
+                dest.gateways.insert(id, t);
+            }
+        }
+        let mut kept_tickets = Vec::with_capacity(self.tickets.len());
+        for (chunk, ticks) in std::mem::take(&mut self.tickets) {
+            if owns_chunk(chunk) {
+                dest.tickets.push((chunk, ticks));
+            } else {
+                kept_tickets.push((chunk, ticks));
+            }
+        }
+        self.tickets = kept_tickets;
+        let mut kept_search = Vec::with_capacity(self.search.len());
+        for (gateway, chunks) in std::mem::take(&mut self.search) {
+            if owns_chunk((gateway[0] >> 4, gateway[2] >> 4)) {
+                dest.search.push((gateway, chunks));
+            } else {
+                kept_search.push((gateway, chunks));
+            }
+        }
+        self.search = kept_search;
+        let mut kept_pending = Vec::with_capacity(self.pending_gateways.len());
+        for pos in std::mem::take(&mut self.pending_gateways) {
+            if owns_chunk((pos[0] >> 4, pos[2] >> 4)) {
+                dest.pending_gateways.push(pos);
+            } else {
+                kept_pending.push(pos);
+            }
+        }
+        self.pending_gateways = kept_pending;
+        let mut kept_eyes = Vec::with_capacity(self.eyes.len());
+        for eye in std::mem::take(&mut self.eyes) {
+            let chunk = (
+                (eye.position.x.floor() as i32) >> 4,
+                (eye.position.z.floor() as i32) >> 4,
+            );
+            if owns_chunk(chunk) {
+                dest.eyes.push(eye);
+            } else {
+                kept_eyes.push(eye);
+            }
+        }
+        self.eyes = kept_eyes;
+    }
+    /// Removes and returns pending `Arriving::Live` gateway arrivals whose entity id is in `ids`.
+    pub(super) fn take_live_arrivals(
+        &mut self,
+        ids: &horizon_core::fast_hash::FxHashSet<u32>,
+    ) -> Vec<GatewayArrival> {
+        let mut taken = Vec::new();
+        let mut kept = Vec::with_capacity(self.arrivals.len());
+        for arrival in std::mem::take(&mut self.arrivals) {
+            if matches!(arrival.traveller, Arriving::Live(id) if ids.contains(&id)) {
+                taken.push(arrival);
+            } else {
+                kept.push(arrival);
+            }
+        }
+        self.arrivals = kept;
+        taken
+    }
+    /// Absorbs gateway travel, exit search, ticket and pending-gateway state back from a
+    /// returning or merged region.
+    pub(super) fn take_region_state_back(&mut self, from: &mut Self) {
+        self.gateways.extend(from.gateways.drain());
+        self.arrivals.append(&mut from.arrivals);
+        self.tickets.append(&mut from.tickets);
+        self.eyes.append(&mut from.eyes);
+        for (gateway, chunks) in from.search.drain(..) {
+            if let Some((_, existing)) = self.search.iter_mut().find(|(g, _)| *g == gateway) {
+                for c in chunks {
+                    if !existing.contains(&c) {
+                        existing.push(c);
+                    }
+                }
+            } else {
+                self.search.push((gateway, chunks));
+            }
+        }
+        for pos in from.pending_gateways.drain(..) {
+            if !self.pending_gateways.contains(&pos) {
+                self.pending_gateways.push(pos);
+            }
+        }
+        from.areas.clear();
+    }
+    /// Clears all per-level/per-region End state when returning a game to the spare pool.
+    pub(super) fn clear_region_state(&mut self) {
+        self.gateway_cooldown = 0;
+        self.gateways.clear();
+        self.arrivals.clear();
+        self.areas.clear();
+        self.search.clear();
+        self.tickets.clear();
+        self.eyes.clear();
+        self.pending_gateways.clear();
     }
 }
 
@@ -2298,6 +2447,50 @@ mod tests {
 
         world.chunks.insert((1, 0), Arc::new(Chunk::empty(1, 0)));
         assert!(Game::is_gateway_footprint_loaded(&world, origin));
+    }
+
+    #[test]
+    fn end_state_lend_and_take_back_preserve_eyes_and_live_arrivals() {
+        let mut src = EndState::default();
+        let mut dest = EndState::default();
+
+        // Two eyes in flight: one in chunk (0, 0) (lent) and one in chunk (5, 5) (kept).
+        src.add_remote_eye(10, [4.5, 70.0, 4.5], [0.1, 0.0, 0.0]);
+        src.add_remote_eye(20, [84.5, 70.0, 84.5], [0.1, 0.0, 0.0]);
+
+        let moved = horizon_core::fast_hash::FxHashSet::default();
+        src.lend_region_state(&mut dest, &moved, |c| c == (0, 0));
+
+        let src_ids: Vec<u32> = src.eye_positions().map(|(id, _)| id).collect();
+        let dest_ids: Vec<u32> = dest.eye_positions().map(|(id, _)| id).collect();
+        assert_eq!(src_ids, vec![20]);
+        assert_eq!(dest_ids, vec![10]);
+
+        src.take_region_state_back(&mut dest);
+        let mut back_ids: Vec<u32> = src.eye_positions().map(|(id, _)| id).collect();
+        back_ids.sort_unstable();
+        assert_eq!(back_ids, vec![10, 20]);
+        assert_eq!(dest.eye_positions().count(), 0);
+
+        // take_live_arrivals extracts only matching Arriving::Live entries.
+        src.arrivals
+            .push(GatewayArrival::live_for_test(30, [10, 70, 10]));
+        src.arrivals
+            .push(GatewayArrival::live_for_test(31, [20, 70, 20]));
+        let mut ids = horizon_core::fast_hash::FxHashSet::default();
+        ids.insert(30);
+        let taken = src.take_live_arrivals(&ids);
+        assert_eq!(
+            taken.iter().filter_map(GatewayArrival::live_id).collect::<Vec<_>>(),
+            vec![30]
+        );
+        assert_eq!(
+            src.arrivals
+                .iter()
+                .filter_map(GatewayArrival::live_id)
+                .collect::<Vec<_>>(),
+            vec![31]
+        );
     }
 }
 
