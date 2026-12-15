@@ -286,6 +286,9 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     Arc::make_mut(&mut chunks[1]).saved = Some(Arc::new(extra));
     save.save_later(&chunks, registry(), biomes()).unwrap();
     save.flush().unwrap();
+    assert!(save.writes_finished().unwrap());
+    let error = save.ensure_durable().unwrap_err().to_string();
+    assert!(error.contains("region record 1,0"), "{error}");
     assert_eq!(save.failed_chunk_writes(), HashSet::from([(1, 0)]));
     assert_eq!(save.pending_writes(), 1);
     let on_disk = open();
@@ -299,7 +302,7 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     drop(on_disk);
 
     save.save_later(&[repaired], registry(), biomes()).unwrap();
-    save.flush().unwrap();
+    save.flush_durable().unwrap();
     assert!(save.failed_chunk_writes().is_empty());
     assert_eq!(save.pending_writes(), 0);
     drop(save);
@@ -307,6 +310,65 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     let stored = reopened.load(1, 0, registry(), biomes()).unwrap();
     assert_eq!(stored.get(1, 70, 2), 1);
     assert_ne!(reopened.read_record("poi", 1, 0).unwrap(), old_poi);
+}
+
+#[test]
+fn skipped_terrain_never_publishes_claims_and_a_repair_cannot_change_its_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(dir.path().to_path_buf(), LevelShape::OVERWORLD);
+    let save = open();
+    assert!(save.tables.set(Arc::new(tables())).is_ok());
+    let mut previous = Chunk::empty(1, 0);
+    previous.set(2, 70, 2, 1);
+    save.save(&[Arc::new(previous)], registry(), biomes())
+        .unwrap();
+    let old_poi = save.read_record("poi", 1, 0).unwrap();
+    let mut chunk = Chunk::empty(1, 0);
+    chunk.set(1, 70, 2, 1);
+    let chunks = [Arc::new(chunk)];
+    let record = |value| {
+        Record::Tag(Arc::new(NamedTag {
+            name: "".into(),
+            tag: Tag::compound([("value", value)]),
+        }))
+    };
+    let older = save
+        .register(
+            Folder::Region,
+            vec![((1, 0), record(Tag::Int(1)))],
+            save.poi_snapshots(&chunks),
+        )
+        .unwrap();
+    // The second producer has registered, but not submitted. The older
+    // terrain is stale, and its POI must not outrun the newer terrain.
+    let mut newer = save
+        .register(Folder::Region, vec![((1, 0), record(Tag::End))], Vec::new())
+        .unwrap();
+    let (reply, result) = mpsc::channel();
+    newer.reply = Some(reply);
+    save.submit(older).unwrap();
+    save.submit(newer).unwrap();
+    save.flush().unwrap();
+    assert_eq!(open().read_record("poi", 1, 0).unwrap(), old_poi);
+    assert!(save.ensure_durable().is_err());
+
+    // Let another producer repair the coordinate before the waiter runs.
+    save.save(&chunks, registry(), biomes()).unwrap();
+    save.flush_durable().unwrap();
+    let errors = result.recv().unwrap();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("region record 1,0"), "{errors:?}");
+    assert!(errors[0].contains("named value"), "{errors:?}");
+    drop(save);
+    let reopened = open();
+    assert_ne!(reopened.read_record("poi", 1, 0).unwrap(), old_poi);
+    assert_eq!(
+        reopened
+            .load(1, 0, registry(), biomes())
+            .unwrap()
+            .get(1, 70, 2),
+        1
+    );
 }
 
 #[test]
@@ -337,6 +399,8 @@ fn an_unreadable_poi_record_is_not_overwritten_with_fresh_claims() {
     });
     let error = save.save(&chunks, registry(), biomes()).unwrap_err();
     assert!(error.to_string().contains("poi record 1,0"), "{error}");
+    assert!(save.flush().is_ok());
+    assert!(save.ensure_durable().is_err());
     assert_eq!(save.failed_chunk_writes(), HashSet::from([(1, 0)]));
     drop(save);
 
@@ -775,6 +839,7 @@ fn delayed_batch_cannot_overwrite_a_completed_write() {
             .register(
                 folder,
                 vec![((0, 0), record()), ((1, 0), record()), ((2, 0), record())],
+                Vec::new(),
             )
             .unwrap();
         let name = folder.name();

@@ -46,6 +46,11 @@ fn rejected_entities_keep_their_previous_versions_and_do_not_block_neighbours() 
         assert_eq!(save.load_entities(1, 7), invalid);
         save.save_entities(vec![((5, 7), version(15))]).unwrap();
         assert!(save.writes_finished().unwrap());
+        let durable = save.ensure_durable().unwrap_err().to_string();
+        assert!(
+            durable.contains(first) && durable.contains(second),
+            "{durable}"
+        );
         drop(save);
 
         let reopened = open();

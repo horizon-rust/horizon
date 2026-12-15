@@ -3085,6 +3085,11 @@ pub enum BackendChunk {
 /// NBT data fixes. `carrier_store`, `horizon-server prune`, the world upgrader, and
 /// `intern_saved_fluids` still assume region files; PR 5 will route those paths.
 pub trait Backend: Send + Sync {
+    /// A fatal store error can outlive an acknowledged commit (e.g. failed
+    /// maintenance). A barrier must see it even if no record reached `write_batch`.
+    fn write_status(&self) -> Result<()> {
+        Ok(())
+    }
     /// The saved chunk in native or complete NBT form, or `None` if absent.
     fn load_chunk(
         &self,
@@ -3157,6 +3162,9 @@ fn chosen_backend(
 /// The backend of a folder whose store could not be opened: every call fails with why.
 struct Unavailable(String);
 impl Backend for Unavailable {
+    fn write_status(&self) -> Result<()> {
+        Err(self.0.clone().into())
+    }
     fn load_chunk(&self, _: i32, _: i32, _: &BackendContext<'_>) -> Result<Option<BackendChunk>> {
         Err(self.0.clone().into())
     }
@@ -3313,7 +3321,6 @@ fn upgrade_record<'a>(
 /// Chunk and entity records waiting for the writer thread, by (entities?,
 /// x, z): reads see them before the region files do.
 type PendingWrites = Mutex<HashMap<(Folder, i32, i32), (u64, Record)>>;
-type WriteBatch = (Folder, Vec<((i32, i32), Record, u64)>);
 /// The region folders of a dimension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Folder {
@@ -4120,7 +4127,7 @@ impl SaveDir {
                 let blending = self.calculated_blending(c.x, c.z);
                 (
                     (c.x, c.z),
-                    Some(encode_saved(
+                    Record::Tag(Arc::new(encode_saved(
                         c,
                         registry,
                         biomes,
@@ -4132,58 +4139,19 @@ impl SaveDir {
                             block_entities: Some(&self.block_entities),
                             provenance: self.provenance_on(),
                         },
-                    )),
+                    ))),
                 )
             })
             .collect();
-        self.write_chunks_and_poi(records, |keys| {
-            let kept: Vec<_> = chunks
-                .iter()
-                .filter(|c| keys.contains(&(c.x, c.z)))
-                .cloned()
-                .collect();
-            self.save_poi(&kept, true)
-        })?;
+        self.queue_with_poi(Folder::Region, records, self.poi_snapshots(chunks), true)?;
         Ok(chunks.len())
     }
-    /// Write `records` into `region/` and wait, then have `poi` save the points
-    /// of interest of the chunks that are on disk. When the batch fails, the
-    /// chunks that did get written still get their points of interest, so the
-    /// new region data is not left beside stale ones, and the original error
-    /// is returned.
-    fn write_chunks_and_poi(
-        &self,
-        records: Vec<((i32, i32), Option<NamedTag>)>,
-        poi: impl FnOnce(&[(i32, i32)]) -> Result<()>,
-    ) -> Result<()> {
-        let keys: Vec<_> = records.iter().map(|(key, _)| *key).collect();
-        let Err(error) = self.write_records("region", records, true) else {
-            return poi(&keys);
-        };
-        // The writer keeps the snapshot of a chunk that failed readable in
-        // `pending` and drops the ones it wrote.
-        let persisted: Vec<_> = {
-            let pending = self.pending.lock();
-            keys.into_iter()
-                .filter(|k| {
-                    pending
-                        .as_ref()
-                        .is_ok_and(|p| !p.contains_key(&(Folder::Region, k.0, k.1)))
-                })
-                .collect()
-        };
-        if !persisted.is_empty() {
-            // A store failure while saving POI must not be hidden behind a
-            // rejected terrain encoding.
-            if let Err(poi_error) = poi(&persisted) {
-                return Err(format!("{error}; {poi_error}").into());
-            }
-        }
-        Err(error)
-    }
-    fn save_poi(&self, chunks: &[Arc<Chunk>], wait: bool) -> Result<()> {
+
+    /// The writer registers each POI snapshot with the same sequence as its
+    /// terrain. Only the terrain actually persisted may publish these claims.
+    fn poi_snapshots(&self, chunks: &[Arc<Chunk>]) -> Vec<Record> {
         let Some(tables) = self.tables.get() else {
-            return Ok(());
+            return Vec::new();
         };
         let professions = self
             .professions
@@ -4195,21 +4163,17 @@ impl SaveDir {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        let records = chunks
+        chunks
             .iter()
             .map(|c| {
-                (
-                    (c.x, c.z),
-                    Record::Poi(
-                        c.clone(),
-                        tables.clone(),
-                        professions.clone(),
-                        taken.clone(),
-                    ),
+                Record::Poi(
+                    c.clone(),
+                    tables.clone(),
+                    professions.clone(),
+                    taken.clone(),
                 )
             })
-            .collect();
-        self.queue(Folder::Poi, records, wait)
+            .collect()
     }
     /// `save` on the writer thread: returns before the files are written;
     /// loads see the chunks meanwhile.
@@ -4230,8 +4194,7 @@ impl SaveDir {
                 )
             })
             .collect();
-        self.queue(Folder::Region, records, false)?;
-        self.save_poi(chunks, false)?;
+        self.queue_with_poi(Folder::Region, records, self.poi_snapshots(chunks), false)?;
         Ok(chunks.len())
     }
     /// Write the entity chunks (`EntityStorage`): an empty list deletes it.
@@ -4318,10 +4281,7 @@ impl SaveDir {
             )
             .into());
         }
-        self.flush()?;
-        if let Some(error) = self.outstanding.rejected.lock().unwrap().values().next() {
-            return Err(format!("cannot back up unsaved records: {error}").into());
-        }
+        self.flush_durable()?;
         let base = self.root.join("backups").join("delete_chunks");
         let mut target = base.join(stamp.to_string());
         let mut n = 0;

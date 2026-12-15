@@ -448,6 +448,7 @@ impl Game<'_> {
                         return Ok(false);
                     }
                     self.restore_failed_chunks();
+                    self.save.ensure_durable()?;
                     Ok(true)
                 }
             }
@@ -741,6 +742,9 @@ impl Game<'_> {
                     });
                 }
                 self.publish_provenance_census(Pass::Save, &census);
+            }
+            if durable {
+                self.save.ensure_durable()?;
             }
         }
         if !region && mod_api::__private::listened(mod_api::HookId::LevelSave) {

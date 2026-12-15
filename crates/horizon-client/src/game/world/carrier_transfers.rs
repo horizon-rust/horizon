@@ -1012,7 +1012,7 @@ impl Game<'_> {
         self.install_poi_claim_snapshot();
         self.save
             .save_later(&chunks, self.pack.assets.registry, world_biomes!(self))?;
-        self.save.flush()
+        self.save.flush_durable()
     }
 }
 

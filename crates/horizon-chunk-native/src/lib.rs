@@ -256,6 +256,10 @@ fn kind(folder: &str) -> io::Result<u8> {
 }
 
 impl Backend for NativeBackend {
+    fn write_status(&self) -> Result<()> {
+        self.check_failure().map_err(Into::into)
+    }
+
     fn load_chunk(
         &self,
         x: i32,

@@ -290,7 +290,16 @@ fn a_rejected_native_chunk_keeps_its_delta_and_only_it_needs_another_save() {
     };
     let context = context();
     let biomes = Arc::new(context.biomes.clone());
-    let save = open();
+    use horizon_chunk_store::vfs::{RealVfs, SyncMode};
+    let backend = Arc::new(
+        NativeBackend::open(
+            Arc::new(RealVfs::new(SyncMode::Full)),
+            &dir.path().join(STORE_DIR),
+            SHAPE,
+        )
+        .unwrap(),
+    );
+    let save = SaveDir::with_backend(dir.path().to_owned(), SHAPE, backend.clone());
     let mut target = chunk(TARGET, 1);
     let write = |chunks: &[Arc<Chunk>]| {
         save.save_later(chunks, context.registry, &biomes).unwrap();
@@ -299,6 +308,7 @@ fn a_rejected_native_chunk_keeps_its_delta_and_only_it_needs_another_save() {
     write(&[Arc::new(target.clone())]);
     change(&mut target, 99);
     write(&[Arc::new(target.clone())]);
+    assert!(backend.store.contains_key(part(TARGET)).unwrap());
     let previous = bytes(&export(&target));
     change(&mut target, 100);
     Arc::make_mut(target.saved.as_mut().unwrap())
@@ -320,7 +330,9 @@ fn a_rejected_native_chunk_keeps_its_delta_and_only_it_needs_another_save() {
             .get("LastUpdate"),
         Some(&Tag::Long(100))
     );
+    assert!(backend.store.contains_key(part(TARGET)).unwrap());
     drop(save);
+    drop(backend);
 
     let reopened = open();
     for snapshot in &batch {
@@ -574,7 +586,13 @@ fn maintenance_failure_acknowledges_synced_batch_and_stops_later_operations() {
             .write("entities", &[((2, 0), BackendRecord::Tag(&large))])
             .is_err()
     );
-    drop(backend);
+    // No writes need to reach a stopped backend for a barrier to fail.
+    let dir = tempfile::tempdir().unwrap();
+    let save = SaveDir::with_backend(dir.path().to_owned(), SHAPE, Arc::new(backend));
+    let error = save.flush().unwrap_err().to_string();
+    assert!(error.contains("native backend stopped"), "{error}");
+    assert!(save.writes_finished().is_err());
+    drop(save);
     let reopened = open(probe.sim.clone());
     assert!(reopened.read_tag("entities", 0, 0).unwrap().is_none());
     assert_eq!(

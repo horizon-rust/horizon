@@ -111,9 +111,13 @@ impl Game<'_> {
         } else {
             saves.asked > 0 && saves.flush == saves.asked
         };
-        let written = self
-            .save_entities(false)
-            .and_then(|()| if flush { self.save.flush() } else { Ok(()) });
+        let written = self.save_entities(false).and_then(|()| {
+            if flush {
+                self.save.flush_durable()
+            } else {
+                Ok(())
+            }
+        });
         if let Err(e) = written {
             log::warn!(
                 "regions: the entities {} took in during a save were not written: {e}",
