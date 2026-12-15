@@ -423,9 +423,32 @@ fn creative_give_stack_preserves_components_respects_stack_limit_and_syncs_immed
         );
         assert!(sent(packets).is_empty());
 
+        // Pending menu click predicted slot 1 empty (while r.synced still has 64 dirt) and
+        // also predicted slot 3 empty. Giving 64 dirt restores slot 1 to its last-synced value,
+        // so it must still send SetCreativeModeSlot for slot 1 without flushing slot 3.
+        game.inventory[1] = Some(ItemStack::new("minecraft:dirt", 64));
+        game.inventory[3] = Some(ItemStack::new("minecraft:dirt", 64));
+        game.remote_synced();
+        game.inventory[1] = None;
+        game.inventory[3] = None;
+        let dirt_64 =
+            ItemsHost::item_from_snbt(game, r#"{id:"minecraft:dirt",count:64}"#).expect("dirt");
+        assert_eq!(ItemsClientHost::give_stack(game, &dirt_64), Ok(None));
+        assert_eq!(game.inventory[1].as_ref().map(|s| s.count), Some(64));
+        let restored_sent = sent(packets);
+        assert_eq!(
+            restored_sent
+                .iter()
+                .filter(|p| p.as_str() == "minecraft:set_creative_mode_slot")
+                .count(),
+            1,
+            "give restoring a predicted-empty slot to its synced value must still send SetCreativeModeSlot (and not flush slot 3): {restored_sent:?}"
+        );
+
         // Legacy give wrapper still works and syncs immediately, sending only the slot it
         // filled: slot 3 holds an unsynced menu prediction the give must not flush.
         game.inventory[1] = None;
+        game.inventory[3] = Some(ItemStack::new("minecraft:dirt", 64));
         game.remote_synced();
         game.inventory[3] = None;
         let stone_key = ItemsHost::item_key(game, &Identifier::parse("minecraft:stone").unwrap())

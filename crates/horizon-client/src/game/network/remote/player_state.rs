@@ -272,7 +272,8 @@ impl Game<'_> {
         }
     }
     /// `send_creative_slots_body` for only the slots changed since `before`: a creative give
-    /// syncs the slots it filled without flushing unrelated slots a menu click predicted.
+    /// syncs every slot it filled (even if it restores the stack last synced before a pending
+    /// menu prediction) without flushing unrelated slots a menu click predicted.
     pub(super) fn send_creative_slots_since_body(&mut self, before: &[Option<ItemStack>]) {
         if !self.creative {
             return;
@@ -283,7 +284,7 @@ impl Game<'_> {
         };
         let mut changed = Vec::new();
         for (i, stack) in stacks.into_iter().enumerate() {
-            if before.get(i) != Some(&stack) && stack != r.synced[i] {
+            if before.get(i) != Some(&stack) {
                 r.synced[i] = stack.clone();
                 changed.push((creative_sync_slot(i), stack));
             }
