@@ -1197,6 +1197,7 @@ impl Game<'_> {
             }
         }
         self.stat_criteria_changed(&name, stat_events);
+        self.finish_ender_request(conn);
         if let Some(pos) = opened
             && !self.lan_open_container(conn, pos)
             && self
