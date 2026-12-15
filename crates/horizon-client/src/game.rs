@@ -8060,6 +8060,7 @@ impl Game<'_> {
             fallback_api,
             &DEVICE_RECOVERY_RETRY_DELAYS,
             std::thread::sleep,
+            Renderer::graphics_api,
             |api| {
                 build_renderer(
                     window.clone(),
@@ -13136,20 +13137,28 @@ const DEVICE_RECOVERY_RETRY_DELAYS: [Duration; 4] = [
 
 /// Retry building a renderer on `preferred` (or `fallback` when `preferred` is
 /// `None`) with `delays` between failures before falling back to `fallback`.
-fn recover_renderer_with_retry<T, E, F, S>(
+///
+/// When `preferred` is `Some(p)`, `build_renderer`'s `device_search` can still
+/// return a different backend (e.g. OpenGL) inside the same call; those
+/// fallback renderers are dropped while retries remain so `p` gets its full
+/// backoff window before accepting another backend.
+fn recover_renderer_with_retry<T, E, F, S, A>(
     preferred: Option<horizon_client::graphics::GraphicsApi>,
     fallback: horizon_client::graphics::GraphicsApi,
     delays: &[Duration],
     mut sleep: S,
+    actual_api: A,
     mut try_build: F,
 ) -> std::result::Result<T, E>
 where
     F: FnMut(horizon_client::graphics::GraphicsApi) -> std::result::Result<T, E>,
     S: FnMut(Duration),
+    A: Fn(&T) -> Option<horizon_client::graphics::GraphicsApi>,
 {
     let primary = preferred.unwrap_or(fallback);
     let total = delays.len() + 1;
     let mut last_err = None;
+    let mut last_other: Option<T> = None;
     for attempt in 0..total {
         if attempt > 0 {
             log::warn!(
@@ -13160,7 +13169,19 @@ where
             );
         }
         match try_build(primary) {
-            Ok(renderer) => return Ok(renderer),
+            Ok(renderer) => {
+                let matches_preferred = preferred.is_none_or(|p| actual_api(&renderer) == Some(p));
+                if matches_preferred {
+                    return Ok(renderer);
+                }
+                if attempt + 1 == total && fallback == primary {
+                    return Ok(renderer);
+                }
+                last_other = Some(renderer);
+                if let Some(&delay) = delays.get(attempt) {
+                    sleep(delay);
+                }
+            }
             Err(err) => {
                 last_err = Some(err);
                 if let Some(&delay) = delays.get(attempt) {
@@ -13169,6 +13190,7 @@ where
             }
         }
     }
+    drop(last_other);
     if fallback != primary {
         log::warn!(
             "Horizon: {} did not recover; falling back to {}",
@@ -13195,16 +13217,48 @@ mod device_recovery_tests {
             GraphicsApi::Auto,
             &DEVICE_RECOVERY_RETRY_DELAYS,
             |d| sleeps.push(d),
+            |&(api, _)| Some(api),
             |api| {
                 calls.push(api);
                 if calls.len() < 3 {
                     Err("driver resetting")
                 } else {
-                    Ok("vulkan-recovered")
+                    Ok((GraphicsApi::Vulkan, "vulkan-recovered"))
                 }
             },
         );
-        assert_eq!(result, Ok("vulkan-recovered"));
+        assert_eq!(result, Ok((GraphicsApi::Vulkan, "vulkan-recovered")));
+        assert_eq!(
+            calls,
+            vec![
+                GraphicsApi::Vulkan,
+                GraphicsApi::Vulkan,
+                GraphicsApi::Vulkan
+            ]
+        );
+        assert_eq!(sleeps, DEVICE_RECOVERY_RETRY_DELAYS[..2]);
+    }
+
+    #[test]
+    fn preferred_backend_retries_when_search_returns_another_backend() {
+        let mut calls = Vec::new();
+        let mut sleeps = Vec::new();
+        let result = recover_renderer_with_retry(
+            Some(GraphicsApi::Vulkan),
+            GraphicsApi::Auto,
+            &DEVICE_RECOVERY_RETRY_DELAYS,
+            |d| sleeps.push(d),
+            |&(api, _)| Some(api),
+            |api| -> Result<(GraphicsApi, &'static str), &'static str> {
+                calls.push(api);
+                if calls.len() < 3 {
+                    Ok((GraphicsApi::OpenGl, "premature-gl"))
+                } else {
+                    Ok((GraphicsApi::Vulkan, "vulkan-recovered"))
+                }
+            },
+        );
+        assert_eq!(result, Ok((GraphicsApi::Vulkan, "vulkan-recovered")));
         assert_eq!(
             calls,
             vec![
@@ -13225,16 +13279,17 @@ mod device_recovery_tests {
             GraphicsApi::Auto,
             &DEVICE_RECOVERY_RETRY_DELAYS,
             |d| sleeps.push(d),
+            |&(api, _)| Some(api),
             |api| {
                 calls.push(api);
                 if api == GraphicsApi::Auto {
-                    Ok("auto-fallback")
+                    Ok((GraphicsApi::OpenGl, "auto-fallback"))
                 } else {
                     Err("vulkan still gone")
                 }
             },
         );
-        assert_eq!(result, Ok("auto-fallback"));
+        assert_eq!(result, Ok((GraphicsApi::OpenGl, "auto-fallback")));
         assert_eq!(
             calls,
             vec![
@@ -13253,11 +13308,12 @@ mod device_recovery_tests {
     fn preferred_matching_fallback_makes_no_extra_call() {
         let mut calls = Vec::new();
         let mut sleeps = Vec::new();
-        let result: Result<(), &str> = recover_renderer_with_retry(
+        let result: Result<(GraphicsApi, &'static str), &'static str> = recover_renderer_with_retry(
             Some(GraphicsApi::Dx12),
             GraphicsApi::Dx12,
             &[Duration::from_millis(10), Duration::from_millis(20)],
             |d| sleeps.push(d),
+            |&(api, _)| Some(api),
             |api| {
                 calls.push(api);
                 Err("dx12 failed")
@@ -13283,16 +13339,17 @@ mod device_recovery_tests {
             GraphicsApi::Auto,
             &[Duration::from_millis(10), Duration::from_millis(20)],
             |d| sleeps.push(d),
+            |&(api, _)| Some(api),
             |api| {
                 calls.push(api);
                 if calls.len() == 2 {
-                    Ok("recovered")
+                    Ok((GraphicsApi::Vulkan, "recovered"))
                 } else {
                     Err("not yet")
                 }
             },
         );
-        assert_eq!(result, Ok("recovered"));
+        assert_eq!(result, Ok((GraphicsApi::Vulkan, "recovered")));
         assert_eq!(calls, vec![GraphicsApi::Auto, GraphicsApi::Auto]);
         assert_eq!(sleeps, vec![Duration::from_millis(10)]);
     }
