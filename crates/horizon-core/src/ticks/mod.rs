@@ -317,7 +317,10 @@ mod tests {
                 ScheduleResult::Added
             );
         }
-        assert_eq!(level.schedule(tick(3999, 0, 1000, 0, 3999)), ScheduleResult::Added);
+        assert_eq!(
+            level.schedule(tick(3999, 0, 1000, 0, 3999)),
+            ScheduleResult::Added
+        );
         let key = ChunkPos::new(0, 0).pack();
         assert!(level.chunks[&key].positions.capacity() >= 64);
         level.tick(0, 10_000, |_| true, |_, _| {}).unwrap();
