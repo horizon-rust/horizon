@@ -15,7 +15,11 @@ use horizon_core::{
     random::PositionalRandom,
     ticks::ProtoChunkTicks,
 };
-use std::{cell::RefCell, io, sync::Mutex};
+use std::{
+    cell::RefCell,
+    io,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 thread_local! {
     static SCRATCH_DENSITY: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
@@ -186,17 +190,12 @@ struct TerrainBlocks<'r, B: TerrainBlockStates> {
     properties: B,
     air: BlockStateId,
     void_air: BlockStateId,
-    /// Last resolved `(state id, properties)` pair. The registry behind
-    /// `properties` is immutable for the chunk's life (see
-    /// `TerrainBlockStates`), and the surface path resolves the same few
-    /// states over and over (fill runs, descending rule writes, heightmap
-    /// priming scans), so memoising the last lookup (in a `Mutex`: a chunk
-    /// must stay `Sync` for `OldWorld`, and the readers here take `&self`)
-    /// saves the table lookup on repeats.
-    props_cache: Mutex<Option<(u32, B::State)>>,
-    /// Last `stage_heightmaps_opaque` result by `(state id, stage)`: the
-    /// surface walk asks it for the same fill block at every column.
-    opaque_cache: Mutex<Option<(u32, u8, bool)>>,
+    /// Last `stage_heightmaps_opaque` result packed as
+    /// `(state id << 2) | (stage << 1) | result` (0 = empty): the surface
+    /// walk asks it for the same fill block at every column. An atomic,
+    /// not a lock: readers take `&self`, a chunk must stay `Sync` for
+    /// `OldWorld`, and a raced store writes the same deterministic value.
+    opaque_cache: AtomicU64,
 }
 impl<B: TerrainBlockStates> HeightmapChunk for TerrainBlocks<'_, B> {
     type State = B::State;
@@ -213,35 +212,10 @@ impl<B: TerrainBlockStates> HeightmapChunk for TerrainBlocks<'_, B> {
             .map_or(self.min_y, |i| self.min_y + i as i32 * 16)
     }
     fn block_state(&self, x: i32, y: i32, z: i32) -> B::State {
-        self.props(self.block(x, y, z))
+        self.properties.heightmap_state(self.block(x, y, z))
     }
 }
 impl<B: TerrainBlockStates> TerrainBlocks<'_, B> {
-    /// `properties.heightmap_state(id)`, memoised for the last id (see
-    /// `props_cache`).
-    #[inline]
-    fn props(&self, id: BlockStateId) -> B::State {
-        // Lock twice rather than holding the lock over the lookup: the
-        // properties table is immutable, so a raced store writes the same
-        // value, and no lock is held while calling into `properties`.
-        {
-            let guard = self
-                .props_cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some((cached_id, state)) = *guard
-                && cached_id == id.0
-            {
-                return state;
-            }
-        }
-        let state = self.properties.heightmap_state(id);
-        *self
-            .props_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((id.0, state));
-        state
-    }
     #[inline]
     fn section_index(&self, y: i32) -> Option<usize> {
         // `min_y` and `height` are validated by `Heightmap::new` (-2032..=2031,
@@ -351,8 +325,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
                 properties,
                 air,
                 void_air,
-                props_cache: Mutex::new(None),
-                opaque_cache: Mutex::new(None),
+                opaque_cache: AtomicU64::new(0),
             },
             heightmaps: std::array::from_fn(|_| None),
             postprocessing: vec![Vec::new(); section_count],
@@ -372,7 +345,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
         self.blocks.non_air.iter().rposition(|&count| count != 0)
     }
     pub fn block_properties(&self, state: BlockStateId) -> B::State {
-        self.blocks.props(state)
+        self.blocks.properties.heightmap_state(state)
     }
     pub fn same_block(&self, left: BlockStateId, right: BlockStateId) -> bool {
         self.blocks
@@ -442,7 +415,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
         }
         let previous = self.set_block_raw(x, y, z, state)?;
         let (lx, lz) = (x & 15, z & 15);
-        let properties = self.blocks.props(state);
+        let properties = self.blocks.properties.heightmap_state(state);
         let mut missing = [HeightmapType::WorldSurfaceWg; 6];
         let mut missing_len = 0usize;
         for &kind in self.stage.heightmaps() {
@@ -504,9 +477,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
         // `BlockSection::set` rejects a state outside the registry first.
         let previous = self.set_block_raw(x, y, z, state)?;
         let (x, z) = (x & 15, z & 15);
-        // The surface column resolves `state` (block_properties) just
-        // before calling, so this is a cache hit on that path.
-        let properties = self.blocks.props(state);
+        let properties = self.blocks.properties.heightmap_state(state);
         for &kind in self.stage.heightmaps() {
             if y <= limits[kind as usize] {
                 continue;
@@ -525,32 +496,22 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
     /// raises a map only at the y written (`Heightmap::update` returns below
     /// `first_available - 2`), and no fluid waits for post-processing.
     pub(crate) fn stage_heightmaps_opaque(&self, state: BlockStateId) -> bool {
-        let stage = self.stage as u8;
-        {
-            let guard = self
-                .blocks
-                .opaque_cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some((id, cached_stage, result)) = *guard
-                && id == state.0
-                && cached_stage == stage
-            {
-                return result;
-            }
+        let stage = self.stage as u64;
+        let packed = (u64::from(state.0) << 2) | (stage << 1);
+        let cached = self.blocks.opaque_cache.load(Ordering::Relaxed);
+        if cached == packed || cached == packed | 1 {
+            return cached & 1 == 1;
         }
-        let properties = self.blocks.props(state);
+        let properties = self.blocks.properties.heightmap_state(state);
         let result = !properties.has_fluid()
             && self
                 .stage
                 .heightmaps()
                 .iter()
                 .all(|&kind| kind.is_opaque(properties));
-        *self
-            .blocks
+        self.blocks
             .opaque_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((state.0, stage, result));
+            .store(packed | u64::from(result), Ordering::Relaxed);
         result
     }
     pub fn position(&self) -> ChunkPos {
