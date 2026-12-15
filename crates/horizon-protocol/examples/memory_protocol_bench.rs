@@ -961,7 +961,7 @@ fn main() -> ExitCode {
             }
             PhaseOut::new(contents.len(), fnv(SEED, &contents), data.len() as u64)
         });
-        run(&name.clone(), iters, value, ok);
+        run(&name, iters, value, ok);
     }
     // Contrast only (NOT production): one fresh-state zlib roundtrip with
     // a new level-6 `Compress`/`Decompress` per op, showing what the
