@@ -5609,6 +5609,7 @@ mod tests {
             (1.005, "Speed: 1.01"),
             (1.005_f64.next_up(), "Speed: 1.01"),
             (1.125, "Speed: 1.13"),
+            (100_000_000_000_000.0 + 0.125, "Speed: 100000000000000.12"),
             (-1.125, "Speed: -1.13"),
             (1.995, "Speed: 2"),
             (1.2, "Speed: 1.2"),
@@ -5621,7 +5622,7 @@ mod tests {
                 show_when: None,
                 value: NativeSettingValue::Range {
                     min: -2.0,
-                    max: 2.0,
+                    max: 200_000_000_000_000.0,
                     step: 0.001,
                     value,
                 },
