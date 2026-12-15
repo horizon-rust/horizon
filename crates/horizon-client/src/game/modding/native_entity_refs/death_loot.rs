@@ -767,11 +767,17 @@ mod tests {
 
         // 5. Client refusal.
         with_client_game(|client_game| {
-            let client_player = client_game
-                .entity(client_game.own_entity_id() as u32)
+            let pig_id = client_game
+                .summon(
+                    client_game.dim.id(),
+                    "minecraft:pig",
+                    [8.5, 100.0, 8.5],
+                    Default::default(),
+                )
                 .unwrap();
+            let client_pig = client_game.entity(pig_id).unwrap();
             assert_eq!(
-                client_player.roll_death_loot(
+                client_pig.roll_death_loot(
                     client_game,
                     "minecraft:generic",
                     None,
