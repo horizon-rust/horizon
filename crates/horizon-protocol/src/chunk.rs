@@ -649,4 +649,47 @@ mod tests {
         assert_eq!(storage_get(&packed, 2, 1), 2);
         assert_eq!(storage_get(&packed, 2, 2), 3);
     }
+
+    /// A registry past 2^20 states (up to 2^22) sends its global sections as wide as
+    /// `ceil(log2(states))`; ids on each side of the old 20-bit line round-trip.
+    #[test]
+    fn global_sections_round_trip_up_to_twenty_two_bits() {
+        for (bits, top) in [
+            (20u8, (1 << 20) - 1),
+            (21, (1 << 21) - 1),
+            (22, (1 << 22) - 1),
+        ] {
+            // 4096 distinct ids from the widest id of the width down, which the fast path's
+            // 2^20 table does not cover from 21 bits on.
+            let values: Vec<i32> = (0..BLOCKS as i32).map(|i| top - i * 3).collect();
+            let p = Paletted::from_values(&values, Strategy::Blocks, bits);
+            assert_eq!(p.bits, bits);
+            assert!(p.palette.is_empty(), "{bits} bits: global palette");
+            assert_eq!(p.data.len(), storage_len(bits, BLOCKS));
+            for (i, &v) in values.iter().enumerate() {
+                assert_eq!(p.get(i), v, "{bits} bits, entry {i}");
+            }
+            // Written and read back as the wire carries it.
+            let mut w = Writer::new();
+            p.write(&mut w);
+            let mut r = Reader::new(&w.data);
+            let read = Paletted::read(&mut r, Strategy::Blocks, bits).unwrap();
+            assert_eq!(read, p, "{bits} bits wire");
+            // A few ids in a listed palette keep any width.
+            let mut few = vec![0i32; BLOCKS];
+            few[1] = top;
+            few[2] = top - 1;
+            let p = Paletted::from_values(&few, Strategy::Blocks, bits);
+            assert_eq!((p.bits, p.get(0), p.get(1), p.get(2)), (4, 0, top, top - 1));
+        }
+        // The fast path and the linear search agree on both sides of 2^20.
+        for base in [(1 << 20) - 300, 1 << 20, (1 << 22) - 300] {
+            let values: Vec<i32> = (0..BLOCKS as i32).map(|i| base + i % 290).collect();
+            assert_eq!(
+                Paletted::from_values(&values, Strategy::Blocks, 22),
+                Paletted::from_values_slow(&values, Strategy::Blocks, 22),
+                "base {base}"
+            );
+        }
+    }
 }

@@ -606,7 +606,7 @@ fn combinations(
     for (_, values) in &orders {
         product = product.saturating_mul(values.len() as u64);
     }
-    if product > MAX_STATES as u64 {
+    if !within_state_cap(product) {
         return Err(format!(
             "{product} state property combinations, more than the {MAX_STATES} a world can hold"
         )
@@ -1749,7 +1749,7 @@ impl<'a> Plan<'a> {
                 block.wall_of = Some(primary);
             }
         }
-        if next > MAX_STATES {
+        if !within_state_cap(u64::from(next)) {
             let mut by_mod: BTreeMap<&str, u32> = BTreeMap::new();
             for b in &blocks {
                 *by_mod
@@ -2760,10 +2760,16 @@ const NBT_TABLES: [&str; 6] = [
 use horizon_items::content_namespaces::MARKER;
 pub use horizon_items::content_namespaces::{namespaces, tag_namespaces};
 /// Block states a world can hold. Chunk sections widen their global palette
-/// past vanilla's 16 bits to fit the registry (crate::chunk::set_block_states);
-/// this caps it at 20 bits, about 29 times vanilla's 35,723 states. Mods past
-/// it are refused, not wrapped onto other blocks.
-pub const MAX_STATES: u32 = 1 << 20;
+/// past vanilla's 16 bits to `ceil(log2(states))` to fit the registry
+/// (crate::chunk::set_block_states); this caps it at 22 bits, about 117 times
+/// vanilla's 35,723 states. Mods past it are refused, not wrapped onto other
+/// blocks.
+pub const MAX_STATES: u32 = horizon_core::paletted::MAX_BLOCK_STATES;
+
+/// Whether a registry of `count` states is within [`MAX_STATES`].
+pub(crate) fn within_state_cap(count: u64) -> bool {
+    count <= u64::from(MAX_STATES)
+}
 
 /// Bundles of block tag files (tag id → the tag file's text).
 const TAG_BUNDLES: [&str; 2] = ["block-tags.json", "worldgen/block_tags.json"];

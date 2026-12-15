@@ -1305,3 +1305,70 @@ fn benchmark_pack_and_unpack_widths() {
         );
     }
 }
+
+/// The widths a registry takes from vanilla's 16 bits to the game's limit: the
+/// widest id of each width through a global section's storage and a palette
+/// that grows into the global one.
+#[test]
+fn global_palettes_hold_every_width_up_to_the_state_limit() {
+    assert_eq!(MAX_BLOCK_STATES, 1 << MAX_BLOCK_STATE_BITS);
+    assert_eq!(ceil_log2(MAX_BLOCK_STATES as usize), MAX_BLOCK_STATE_BITS);
+    assert_eq!(
+        ceil_log2(MAX_BLOCK_STATES as usize + 1),
+        MAX_BLOCK_STATE_BITS + 1
+    );
+    for bits in [16u8, 17, 20, 21, 22] {
+        let strategy = Strategy::blocks(bits);
+        let top = ((1u64 << bits) - 1) as u32;
+        // 4096 distinct ids, the widest one the width holds first.
+        let values: Vec<u32> = (0..4096u32).map(|i| top - i).collect();
+        let container = PalettedContainer::from_values(strategy, &values);
+        assert!(container.is_global(), "{bits} bits");
+        assert_eq!(container.bits(), bits);
+        for (i, &v) in values.iter().enumerate() {
+            assert_eq!(container.get(i), v, "{bits} bits, cell {i}");
+        }
+        // Edits at the top of the range keep their neighbours.
+        let mut edited = container.clone();
+        edited.set(5, top);
+        edited.set(6, 1);
+        assert_eq!(
+            (edited.get(5), edited.get(6), edited.get(7)),
+            (top, 1, values[7])
+        );
+        // Storage: values never span longs.
+        assert_eq!(
+            storage_len(bits, 4096),
+            4096usize.div_ceil(64 / usize::from(bits))
+        );
+        // Unpacking reads every cell back.
+        let mut unpacked = [0u32; 4096];
+        container.unpack(&mut unpacked);
+        assert_eq!(&unpacked[..], &values[..], "{bits} bits unpacked");
+        // A palette that grows past 256 entries turns global at this width and keeps its ids.
+        let mut grown = PalettedContainer::new(strategy, 0);
+        for i in 0..300u32 {
+            grown.set(i as usize, top - i);
+        }
+        assert!(grown.is_global(), "{bits} bits grown");
+        assert_eq!(grown.bits(), bits);
+        for i in 0..300u32 {
+            assert_eq!(
+                grown.get(i as usize),
+                top - i,
+                "{bits} bits grown, cell {i}"
+            );
+        }
+        // A registry of `top + 1` states needs exactly this width.
+        assert_eq!(ceil_log2(top as usize + 1), bits);
+    }
+}
+
+/// Two ids per word from 22 bits (three up to 21): the limit's memory cost.
+#[test]
+fn storage_words_per_section_by_width() {
+    assert_eq!(storage_len(16, 4096), 1024);
+    assert_eq!(storage_len(20, 4096), 1366);
+    assert_eq!(storage_len(21, 4096), 1366);
+    assert_eq!(storage_len(22, 4096), 2048);
+}

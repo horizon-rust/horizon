@@ -291,9 +291,9 @@ fn content_block_state_properties_are_validated() {
     fs::remove_dir_all(&base).unwrap();
     fs::remove_dir_all(base.parent().unwrap().join("mod0")).ok();
 
-    // Twenty-one booleans are more combinations than a world can hold, and
-    // are refused before the product is built.
-    let declared: Vec<String> = (0..21)
+    // Twenty-three booleans (2^23) are more combinations than a world can hold
+    // (2^22), and are refused before the product is built.
+    let declared: Vec<String> = (0..23)
         .map(|i| format!(r#""p{i}":{{"type":"boolean"}}"#))
         .collect();
     let declaration = format!(

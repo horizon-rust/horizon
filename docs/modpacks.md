@@ -278,7 +278,9 @@ How the game loads them, without touching vanilla's path:
   carried yet.
 - **Limits.** Chunk sections size their global palette to the registry: 16 bits for vanilla's
   35,723 states (the same chunks, saves and packets as before), one more bit each time content
-  mods double it, up to 2^20 states (1,048,576). Past that the content root is refused with the
+  mods double it, up to 2^22 states (4,194,304; the 22-bit global palette stores two ids per long
+  where up to 21 bits store three, so a section of more than 256 distinct states is 16 KiB instead of
+  10.7 KiB). Past that the content root is refused with the
   states per mod. ATM10's 42 carried mods take the registry to 193,762 states (18 bits). On the
   network the width is the registry's: unchanged for vanilla clients as long as no content mod
   is on, wider only between Horizons that share the same mods; a Horizon with content mods still

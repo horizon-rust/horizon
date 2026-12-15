@@ -15,6 +15,15 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+/// Widest global palette a block-state container may take: 22 bits, so a
+/// registry holds up to 4,194,304 states (vanilla has 35,723 and uses 16 bits).
+/// The container itself works at any width up to 32; this is the limit the
+/// game puts on its registry. Up to 21 bits three ids fit a storage word; at
+/// 22 bits two do, so a full global section is 16 KiB instead of 10.7 KiB.
+pub const MAX_BLOCK_STATE_BITS: u8 = 22;
+/// Most block states a registry may hold, `1 << MAX_BLOCK_STATE_BITS`.
+pub const MAX_BLOCK_STATES: u32 = 1 << MAX_BLOCK_STATE_BITS;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// `Strategy.createForBlockStates`: 4096 entries, linear palettes up to 4

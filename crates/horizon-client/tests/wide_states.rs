@@ -76,4 +76,80 @@ fn sections_hold_states_past_sixteen_bits() {
     assert!(!known_block_state(35_723));
     let known = known_blocks_only(PalettedContainer::new(block_strategy(), 40_000));
     assert_eq!(known.get(0), 0);
+    // The same width rules up to the game's limit of 2^22 states.
+    widths_follow_the_registry_up_to_the_cap();
+}
+
+/// The registry's size sets the width, and each side of a power of two holds its ids:
+/// 2^20 states fit 20 bits, one more takes 21, and so on up to the 22-bit limit.
+fn widths_follow_the_registry_up_to_the_cap() {
+    use horizon_core::paletted::{MAX_BLOCK_STATE_BITS, MAX_BLOCK_STATES};
+    assert_eq!(MAX_BLOCK_STATES, 4_194_304);
+    for (states, bits) in [
+        (65_536usize, 16u8),
+        (65_537, 17),
+        (1 << 20, 20),
+        ((1 << 20) + 1, 21),
+        (1_069_893, 21),
+        (1 << 21, 21),
+        ((1 << 21) + 1, 22),
+        (MAX_BLOCK_STATES as usize, MAX_BLOCK_STATE_BITS),
+    ] {
+        set_block_states(states);
+        assert_eq!(block_strategy().global_bits, bits, "{states} states");
+        // Ids run 0..states: the last one is known, the next is not.
+        let last = states as u32 - 1;
+        assert!(known_block_state(last), "{states}: last id known");
+        assert!(!known_block_state(states as u32), "{states}: next unknown");
+
+        // The last id in a section's own palette, and past 256 distinct ids in the global one.
+        let mut chunk = Chunk::empty(0, 0);
+        chunk.set(1, 70, 2, last);
+        chunk.set(2, 70, 2, last - 1);
+        assert_eq!(chunk.get(1, 70, 2), last, "{states}: own palette");
+        assert_eq!(chunk.get(2, 70, 2), last - 1);
+        assert_eq!(chunk.get(0, 70, 0), 0);
+        let mut values = [0u32; 4096];
+        for (i, v) in values.iter_mut().enumerate() {
+            *v = last - i as u32 * (last / 4096).max(1) / 2;
+        }
+        values[0] = last;
+        let mut section = Section {
+            blocks: Section::from_blocks(&values),
+            ..Section::default()
+        };
+        assert_eq!(section.blocks.bits(), bits, "{states}: global width");
+        let mut out = [0u32; 4096];
+        section.unpack(&mut out);
+        assert_eq!(out, values, "{states}: global section");
+        section.set(17, last);
+        assert_eq!((section.get(17), section.get(18)), (last, values[18]));
+
+        // Ids past the registry read as air (what a server with mods we lack sends), the
+        // last known one stays, in a global section too.
+        if (states as u64) < (1u64 << bits) {
+            let mut sent = [1u32; 4096];
+            sent[0] = states as u32;
+            sent[1] = last;
+            let known = known_blocks_only(PalettedContainer::from_values(block_strategy(), &sent));
+            assert_eq!(
+                (known.get(0), known.get(1), known.get(2)),
+                (0, last, 1),
+                "{states}: unknown id"
+            );
+        }
+        let mut wide: Vec<u32> = (0..4096).map(|i| last - i).collect();
+        wide[5] = 0;
+        let known = known_blocks_only(PalettedContainer::from_values(block_strategy(), &wide));
+        assert_eq!((known.get(0), known.get(5), known.get(6)), (last, 0, last - 6));
+        // A host one bit wider than us: narrowed, and what does not fit is air.
+        let wider = Strategy::blocks(bits + 1);
+        let mut sent = [7u32; 4096];
+        sent[3] = 1 << bits;
+        sent[4] = last;
+        let known = known_blocks_only(PalettedContainer::from_values(wider, &sent));
+        assert_eq!(known.strategy().global_bits, bits);
+        assert_eq!((known.get(3), known.get(4), known.get(5)), (0, last, 7));
+    }
+    set_block_states(35_723);
 }
