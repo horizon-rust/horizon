@@ -156,3 +156,38 @@ fn required_blending_loads_on_capable_adapters_and_preserves_attachment_states()
         }
     }
 }
+
+#[test]
+fn mixed_attachment_blends_fall_back_to_writes() {
+    let target = |blend| {
+        Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            blend,
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    let mut targets = [
+        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+        None,
+        target(None),
+    ];
+    assert!(blend_capability::disable_mixed_blends(&mut targets));
+    assert!(
+        targets
+            .iter()
+            .flatten()
+            .all(|target| target.blend.is_none())
+    );
+    assert!(!blend_capability::disable_mixed_blends(&mut targets));
+    let mut uniform = [
+        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+    ];
+    assert!(!blend_capability::disable_mixed_blends(&mut uniform));
+    let mut gap = [
+        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+        None,
+        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+    ];
+    assert!(blend_capability::disable_mixed_blends(&mut gap));
+}

@@ -1124,7 +1124,17 @@ pub fn load_post(
         }
         loader.post.terrain = solid;
         loader.post.water = water.map(|mut p| {
-            p.blend = blend(properties, &p.name).unwrap_or(Some(TRANSLUCENT_BLEND));
+            let configured = blend(properties, &p.name);
+            p.blend = configured.unwrap_or(Some(TRANSLUCENT_BLEND));
+            if configured.is_none() {
+                // Only the colour buffer uses the implicit translucent blend. Other outputs
+                // may encode data such as normals, which must be written without blending.
+                for &buffer in &p.buffers {
+                    if buffer != 0 && !p.buffer_blends.iter().any(|(n, _)| *n == buffer) {
+                        p.buffer_blends.push((buffer, None));
+                    }
+                }
+            }
             p
         });
         loader.post.terrain_cutout = terrain_cutout;

@@ -413,6 +413,7 @@ struct Gpu {
     /// `clear_texture`; without it images are cleared by copying zeros.
     clear: bool,
     adapter_formats: bool,
+    independent_blend: bool,
 }
 
 impl Gpu {
@@ -420,6 +421,7 @@ impl Gpu {
         use wgpu::DownlevelFlags as D;
         let flags = adapter.get_downlevel_capabilities().flags;
         let mut gpu = Gpu {
+            independent_blend: flags.contains(D::INDEPENDENT_BLEND),
             compute: flags.contains(D::COMPUTE_SHADERS),
             indirect: flags.contains(D::INDIRECT_EXECUTION),
             fragment_storage: flags.contains(D::FRAGMENT_WRITABLE_STORAGE),
@@ -2131,6 +2133,15 @@ fn build_pass(
     // attachment for them.
     while targets.last().is_some_and(Option::is_none) {
         targets.pop();
+    }
+    if p.group == Group::Translucent
+        && !pack.gpu.independent_blend
+        && blend_capability::disable_mixed_blends(&mut targets)
+    {
+        notes.push(format!(
+            "{}: this GPU can't blend attachments independently; drawn without blending",
+            p.name
+        ));
     }
     // A program that only writes images draws into a sink that keeps nothing; one drawing
     // geometry has the depth buffer, and draws with no colour target at all.
