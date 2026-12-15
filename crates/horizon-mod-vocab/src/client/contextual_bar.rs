@@ -19,3 +19,30 @@ pub enum ContextualBar {
     /// The jump bar of the mount the player controls.
     JumpableVehicle,
 }
+impl ContextualBar {
+    /// `Hud.nextContextualInfoState`. `jumping` includes charging and the vehicle's jump cooldown;
+    /// `recent_experience` means experience changed within the last 100 ticks.
+    pub fn next(
+        waypoints: bool,
+        jumpable_vehicle: bool,
+        jumping: bool,
+        has_experience: bool,
+        recent_experience: bool,
+    ) -> Self {
+        if waypoints {
+            if jumpable_vehicle && jumping {
+                Self::JumpableVehicle
+            } else if has_experience && recent_experience {
+                Self::Experience
+            } else {
+                Self::Locator
+            }
+        } else if jumpable_vehicle {
+            Self::JumpableVehicle
+        } else if has_experience {
+            Self::Experience
+        } else {
+            Self::Empty
+        }
+    }
+}

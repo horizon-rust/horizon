@@ -197,47 +197,7 @@ pub enum HeartKind {
     Withered,
     Frozen,
 }
-/// `Hud.ContextualInfo`: the bar above the hotbar.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-// exhaustive: the game matches every option
-#[derive(horizon_mod_api_macros::Wire)]
-pub enum ContextualBar {
-    /// No contextual bar.
-    Empty,
-    /// The experience bar.
-    Experience,
-    /// The locator bar for tracked waypoints.
-    Locator,
-    /// The jump bar for a jumpable vehicle.
-    JumpableVehicle,
-}
-impl ContextualBar {
-    /// `Hud.nextContextualInfoState`. `jumping` includes charging and the vehicle's jump cooldown;
-    /// `recent_experience` means experience changed within the last 100 ticks.
-    pub fn next(
-        waypoints: bool,
-        jumpable_vehicle: bool,
-        jumping: bool,
-        has_experience: bool,
-        recent_experience: bool,
-    ) -> Self {
-        if waypoints {
-            if jumpable_vehicle && jumping {
-                Self::JumpableVehicle
-            } else if has_experience && recent_experience {
-                Self::Experience
-            } else {
-                Self::Locator
-            }
-        } else if jumpable_vehicle {
-            Self::JumpableVehicle
-        } else if has_experience {
-            Self::Experience
-        } else {
-            Self::Empty
-        }
-    }
-}
+pub use super::contextual_bar::ContextualBar;
 /// Read-only facts about the local player's HUD for one frame.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
