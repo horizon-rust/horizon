@@ -1,6 +1,6 @@
 //! Admit a complete candidate before changing the live functions, tables or pack selection.
-use super::{DataStore, Game, PackStack, registry_graph};
-use horizon_client::crafting::{Ingredient, mod_kinds};
+use super::{registry_graph, DataStore, Game, PackStack};
+use horizon_client::crafting::{mod_kinds, Ingredient};
 use horizon_world::{conditions::LoadConditions, loot::PackOverlay};
 use mod_api::__private::reload::ReloadStageError;
 
@@ -26,11 +26,7 @@ impl PackStack {
         conditions: &LoadConditions,
         root: &std::path::Path,
     ) -> Result<(), ReloadStageError> {
-        let packs = self
-            .builtin
-            .iter()
-            .chain(self.enabled_packs())
-            .collect::<Vec<_>>();
+        let packs = self.selected_packs();
         let (registries, mut errors) = game.check_slot_sources(store);
         match registry_graph::check(&packs, registries, conditions) {
             Ok(tags) => {
@@ -41,13 +37,10 @@ impl PackStack {
                 errors.extend(error.lines);
             }
         }
-        if errors.is_empty() {
-            return Ok(());
-        }
 
-        // Recipes normally bind while staging the world tables, after native
-        // listeners have applied. Here the load is already refused: diagnose
-        // the selected files too, without firing any of the mod recipe hooks.
+        // Validate selected recipe files alongside registry binding, without
+        // firing mod recipe hooks, so a recipe-only failure is refused before
+        // native server-reload listener apply callbacks run on the candidate.
         let files = super::content_overlay(self);
         let overlay = PackOverlay {
             files: &files,
@@ -79,6 +72,10 @@ impl PackStack {
             }
             Err(error) => errors.push(error.to_string()),
         }
-        Err(ReloadStageError::DataSource(errors.join("\n")))
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ReloadStageError::DataSource(errors.join("\n")))
+        }
     }
 }

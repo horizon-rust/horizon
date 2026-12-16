@@ -36,6 +36,45 @@ fn write(path: &Path, text: &str) {
 #[test]
 #[ignore = "daily"]
 fn failed_registry_load_keeps_the_old_recipes_until_repaired() {
+    struct GenerationListener {
+        live: Arc<Mutex<u64>>,
+    }
+    impl ServerReloadListener for GenerationListener {
+        fn prepare(
+            &self,
+            context: &ServerReloadContext,
+        ) -> Result<Box<dyn ReloadApply>, ReloadResourceError> {
+            let mut value = 0;
+            for id in context.list() {
+                value += serde_json::from_slice::<u64>(context.read(id).unwrap())
+                    .map_err(|error| ReloadResourceError::new(id.clone(), error))?;
+            }
+            let live = self.live.clone();
+            Ok(<dyn ReloadApply>::new(move || {
+                *live.lock().unwrap() = value;
+            }))
+        }
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for GenerationListener {
+        fn add_server_reload_listeners(
+            &self,
+            _host: &dyn Host,
+            event: &mut AddServerReloadListenersEvent<'_>,
+        ) {
+            event
+                .listeners
+                .add_listener(
+                    Identifier::parse("fixture:generation").unwrap(),
+                    FileToIdConverter::json("listener_state").unwrap(),
+                    Arc::new(Self {
+                        live: self.live.clone(),
+                    }),
+                )
+                .unwrap();
+        }
+    }
+
     let _publication = horizon_client::datapack_net::isolate_server_publication();
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
@@ -51,36 +90,54 @@ fn failed_registry_load_keeps_the_old_recipes_until_repaired() {
     let recipe = pack.join("data/fixture/recipe/sticks.json");
     let other = pack.join("data/fixture/recipe/other.json");
     let predicate = pack.join("data/fixture/predicate/check.json");
+    let listener_data = pack.join("data/fixture/listener_state/gen.json");
     let valid = r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stone"],"result":"minecraft:stick"}"#;
     write(&recipe, valid);
-    with_game(|game| {
-        game.load_world(request(root)).unwrap();
-        assert!(game.recipes().recipe("fixture:sticks").is_some());
-        let installed = game.world_tables.clone().unwrap();
-        write(
-            &recipe,
-            r#"{"type":"minecraft:crafting_shapeless","ingredients":["fixture:missing"],"result":"stick"}"#,
-        );
-        write(&other, valid);
-        write(&predicate, "{broken");
-        for _ in 0..2 {
-            assert!(!game.run_command("reload"));
-            assert!(std::sync::Arc::ptr_eq(
-                &installed,
-                game.world_tables.as_ref().unwrap()
-            ));
-            assert!(game.recipes().recipe("fixture:sticks").is_some());
-            assert!(game.recipes().recipe("fixture:other").is_none());
-            write(
-                &predicate,
-                r#"{"type":"minecraft:random_chance","chance":1}"#,
-            );
-        }
-        std::fs::remove_file(&recipe).unwrap();
-        assert!(game.run_command("reload"));
-        assert!(game.recipes().recipe("fixture:sticks").is_none());
-        assert!(game.recipes().recipe("fixture:other").is_some());
-    });
+    write(&listener_data, "1");
+    let live = Arc::new(Mutex::new(0u64));
+    mod_platform::testing::with_mods(
+        vec![ModEntry::new(
+            "fixture",
+            Box::new(GenerationListener { live: live.clone() }),
+        )]
+        .into(),
+        || {
+            with_game(|game| {
+                game.load_world(request(root)).unwrap();
+                assert!(game.recipes().recipe("fixture:sticks").is_some());
+                assert_eq!(*live.lock().unwrap(), 1);
+                let installed = game.world_tables.clone().unwrap();
+                write(
+                    &recipe,
+                    r#"{"type":"minecraft:crafting_shapeless","ingredients":["fixture:missing"],"result":"stick"}"#,
+                );
+                write(&other, valid);
+                write(&predicate, "{broken");
+                write(&listener_data, "2");
+                for _ in 0..2 {
+                    assert!(!game.run_command("reload"));
+                    assert!(std::sync::Arc::ptr_eq(
+                        &installed,
+                        game.world_tables.as_ref().unwrap()
+                    ));
+                    assert!(game.recipes().recipe("fixture:sticks").is_some());
+                    assert!(game.recipes().recipe("fixture:other").is_none());
+                    // Neither a combined registry+recipe failure nor a recipe-only
+                    // failure may apply native server-reload listener callbacks.
+                    assert_eq!(*live.lock().unwrap(), 1);
+                    write(
+                        &predicate,
+                        r#"{"type":"minecraft:random_chance","chance":1}"#,
+                    );
+                }
+                std::fs::remove_file(&recipe).unwrap();
+                assert!(game.run_command("reload"));
+                assert!(game.recipes().recipe("fixture:sticks").is_none());
+                assert!(game.recipes().recipe("fixture:other").is_some());
+                assert_eq!(*live.lock().unwrap(), 2);
+            });
+        },
+    );
 }
 
 fn power(game: &crate::game::Game<'_>) -> DatapackValue {

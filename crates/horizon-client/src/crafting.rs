@@ -2392,7 +2392,7 @@ impl Recipes {
             return false;
         };
         if let Recipe::Mod(recipe) = recipe {
-            return recipe.assemble(grid, size).is_some();
+            return recipe.assemble(context, grid, size).is_some();
         }
         let Some(input) = Input::of(grid, size) else {
             return false;
@@ -2564,7 +2564,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn recipes_naming_unknown_items_warn_but_still_load() {
+    fn recipes_naming_unknown_items_fail_the_load_together() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("data/minecraft/recipe");
         fs::create_dir_all(&folder).unwrap();
@@ -2594,37 +2594,27 @@ pub(crate) mod tests {
         );
         items.items = Arc::new(table);
 
-        crate::test_log::install();
-        crate::test_log::clear();
-        let recipes = Recipes::load(
+        let error = Recipes::load(
             root.path(),
             &items,
             &PackOverlay::NONE,
             &crate::test_resources::server_load(),
         )
-        .unwrap();
-        let warnings: Vec<String> = crate::test_log::records()
-            .into_iter()
-            .filter_map(|(level, message)| (level == log::Level::Warn).then_some(message))
-            .collect();
+        .err()
+        .unwrap()
+        .to_string();
 
-        assert_eq!(recipes.crafting.len(), 3);
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(
-            warnings
-                .iter()
-                .any(|warning| warning.contains("unknown_ingredient")
-                    && warning.contains("minecraft:unknown_item")
-                    && !warning.contains("minecraft:stick")),
-            "{warnings:?}"
+            error.lines().any(|line| line.contains("unknown_ingredient")
+                && line.contains("minecraft:unknown_item")
+                && !line.contains("minecraft:stick")),
+            "{error}"
         );
         assert!(
-            warnings
-                .iter()
-                .any(|warning| warning.contains("unknown_result")
-                    && warning.contains("minecraft:unknown_result")
-                    && !warning.contains("minecraft:stick")),
-            "{warnings:?}"
+            error.lines().any(|line| line.contains("unknown_result")
+                && line.contains("minecraft:unknown_result")
+                && !line.contains("minecraft:stick")),
+            "{error}"
         );
     }
 
@@ -3949,15 +3939,12 @@ mod crafting_remainder_tests {
             None,
         ];
         let calls = std::cell::Cell::new(0);
-        let remainder = recipes.remainders("copy", &grid, 2, &|_| {
+        let ctx = crate::test_resources::server_loop_context();
+        let remainder = recipes.remainders(ctx, "copy", &grid, 2, &|_| {
             calls.set(calls.get() + 1);
             None
         });
-        assert_eq!(
-            calls.get(),
-            1,
-            "the source book's recipe copy ends the search"
-        );
+        assert_eq!(calls.get(), 1, "source book copy ends search");
         assert_eq!(remainder, vec![Some(book), None, None, None]);
         let written = remainder[0]
             .as_ref()

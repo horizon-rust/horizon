@@ -388,19 +388,20 @@ fn shaped_keys(value: &Value) -> Result<(), String> {
     let pattern = value["pattern"]
         .as_array()
         .ok_or("missing or malformed pattern")?;
+    let mut rows = Vec::with_capacity(pattern.len());
     let mut occupied = false;
     for row in pattern {
-        for symbol in row
-            .as_str()
-            .ok_or("invalid pattern row")?
-            .chars()
-            .filter(|&c| c != ' ')
-        {
+        let chars: Vec<char> = row.as_str().ok_or("invalid pattern row")?.chars().collect();
+        for &symbol in chars.iter().filter(|&&c| c != ' ') {
             occupied = true;
             if !keys.contains_key(symbol.encode_utf8(&mut [0; 4]) as &str) {
                 return Err(format!("pattern references undefined symbol '{symbol}'"));
             }
         }
+        rows.push(chars);
+    }
+    if let Some(why) = crate::crafting::pattern_error(&rows) {
+        return Err(why.into());
     }
     if !occupied {
         return Err("empty pattern after trimming".into());
