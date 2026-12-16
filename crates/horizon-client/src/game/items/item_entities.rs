@@ -127,10 +127,23 @@ impl Game<'_> {
             self.item_damage_event(at, None);
         }
     }
+    /// Whether `id` was allocated by this game during the current entity pass, so it
+    /// must wait until the next tick (`EntityTickList`).
+    ///
+    /// Region games and the server draw disjoint ID blocks from a shared pool
+    /// (`self.regions.entity_id_end != 0`), so an entity transferred from another
+    /// region's higher block can already be present with `id > self.ticked_entities_through`.
+    /// Locally allocated IDs during the pass always lie in
+    /// `(self.ticked_entities_through, self.next_entity]`.
+    pub(super) fn entity_joined_this_pass(&self, id: u32) -> bool {
+        id > self.ticked_entities_through
+            && (self.regions.entity_id_end == 0 || id <= self.next_entity)
+    }
+
     /// An item that joined during this tick's entity pass: it first ticks on
     /// the next one.
     pub(super) fn joined_during_entity_pass(&self, id: u32) -> bool {
-        id > self.ticked_entities_through || self.contact_drops.contains(&id)
+        self.entity_joined_this_pass(id) || self.contact_drops.contains(&id)
     }
     /// Return, for the hopper pass after the item tick, every item that ran its tick, with its
     /// original physics displacement when it moved.
@@ -520,11 +533,15 @@ impl Game<'_> {
         gone: Vec<(horizon_core::provenance::Destroy, u32, ItemStack)>,
     ) {
         use horizon_core::provenance::{Cause, Destroy, Location};
-        let first_entity = self.next_entity;
+        let existing_dropped =
+            (!gone.is_empty() && self.provenance_on()).then(|| self.provenance_dropped_snapshot());
         self.spawn_destroyed_contents(contents);
         if gone.is_empty() {
             return;
         }
+        let Some(existing_dropped) = existing_dropped else {
+            return;
+        };
         let mut by_reason: [Vec<_>; 5] = Default::default();
         for (reason, id, stack) in gone {
             let bucket = match reason {
@@ -564,7 +581,7 @@ impl Game<'_> {
                 view.finish()
             };
             self.record_provenance_departure(
-                first_entity,
+                &existing_dropped,
                 &before,
                 &before,
                 Cause::Destroy(reason),
