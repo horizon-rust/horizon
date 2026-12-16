@@ -61,6 +61,7 @@ struct Collision {
     contexts: Vec<(u32, [Option<u32>; 9])>,
     outline_edges: Vec<(u32, Vec<[f64; 6]>)>,
     scaffolding_collision: Vec<u32>,
+    dynamic_shape: Vec<(u32, u32)>,
 }
 
 /// A table's shape, with the identity `CachedCollisionRegistry::from_table` gave
@@ -187,6 +188,12 @@ impl Collision {
             .map(|state| state.0)
             .collect();
         scaffolding_collision.sort_unstable();
+        let mut dynamic_shape: Vec<(u32, u32)> = table
+            .dynamic_shape
+            .iter()
+            .map(|(state, shape)| (state.0, *shape as u32))
+            .collect();
+        dynamic_shape.sort_unstable();
         Self {
             shapes,
             state_shapes: table.state_shapes.clone(),
@@ -195,6 +202,7 @@ impl Collision {
             contexts,
             outline_edges,
             scaffolding_collision,
+            dynamic_shape,
         }
     }
 
@@ -246,6 +254,13 @@ impl Collision {
             }
             scaffolding_collision.insert(BlockStateId(state));
         }
+        let mut dynamic_shape = HashMap::with_capacity(self.dynamic_shape.len());
+        for (state, shape) in self.dynamic_shape {
+            if state as usize >= registry.len() || !in_shapes(shape) {
+                return Err(invalid("dynamic_shape outside the table"));
+            }
+            dynamic_shape.insert(BlockStateId(state), shape as usize);
+        }
         Ok(CachedCollisionRegistry {
             registry,
             shapes,
@@ -255,6 +270,7 @@ impl Collision {
             contexts,
             outline_edges,
             scaffolding_collision,
+            dynamic_shape,
         })
     }
 }

@@ -11,7 +11,9 @@ use horizon_core::{
     position::{BlockPos, ChunkPos},
 };
 use horizon_world::{
-    block_collision::{BlockCollisionRegistry, DynamicCollisionWorld, ShulkerCollisionState},
+    block_collision::{
+        BlockCollisionRegistry, DynamicCollisionWorld, DynamicShapeKind, ShulkerCollisionState,
+    },
     block_collision_scan::{BlockCollisionWorld, CollisionBlock},
     collision::CachedCollisionRegistry,
     collision_context::{CollisionContext, CollisionEntity, CollisionItem},
@@ -615,6 +617,25 @@ impl PistonCollisionWorld for SceneCollisions<'_, '_> {
     }
 }
 impl DynamicCollisionWorld for SceneCollisions<'_, '_> {
+    /// What the block's parts answered for this position (`World::dynamic_shapes`); None
+    /// for a position with no answer, or one answered for another state.
+    fn dynamic_shape(
+        &mut self,
+        p: [i32; 3],
+        state: BlockStateId,
+        kind: DynamicShapeKind,
+    ) -> io::Result<Option<VoxelShape>> {
+        Ok(self
+            .world
+            .dynamic_shapes
+            .get(&p)
+            .filter(|entry| entry.state == state)
+            .and_then(|entry| match kind {
+                DynamicShapeKind::Outline => entry.outline.clone(),
+                DynamicShapeKind::Collision => entry.collision.clone(),
+                DynamicShapeKind::Interaction => entry.interaction.clone(),
+            }))
+    }
     /// `ShulkerBoxBlockEntity.getBoundingBox`: the box's collision shape
     /// (`getShape`) is the free shape grown by the lid's progress, which is
     /// what lets an entity sink into an opening box. None: no such box here.

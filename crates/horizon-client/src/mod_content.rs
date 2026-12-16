@@ -2059,7 +2059,7 @@ impl<'a> Plan<'a> {
                 row.set("outline", J::Arr(boxes));
                 row.set("outline_edges", J::Arr(shape_edges(shape)));
             }
-            if b.decl.scaffolding_collision {
+            if b.decl.scaffolding_collision || b.decl.dynamic_shape {
                 row.set("full_collision", J::Bool(false));
             } else if let Some(shapes) = b.collision_shapes.as_ref().or(b.shapes.as_ref()) {
                 let shape = &shapes[state_index];
@@ -2708,6 +2708,17 @@ impl<'a> Plan<'a> {
             }
             if !scaffolding.is_empty() {
                 root.insert("scaffolding_collision".into(), Tag::IntArray(scaffolding));
+            }
+            let mut dynamic = Vec::new();
+            for block in &self.blocks {
+                if block.decl.dynamic_shape {
+                    for offset in 0..block.order.len() {
+                        dynamic.push((block.rename.first as usize + offset) as i32);
+                    }
+                }
+            }
+            if !dynamic.is_empty() {
+                root.insert("dynamic_shape".into(), Tag::IntArray(dynamic));
             }
         }
         let Some(Tag::IntArray(mapping)) = root.get_mut(&JavaString::from("cached_shapes")) else {

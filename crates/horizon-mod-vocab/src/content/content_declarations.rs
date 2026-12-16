@@ -270,6 +270,10 @@ pub struct Block {
     /// A block entity type of another mod (or this one's) whose entities this block creates, as a
     /// content file's `block_entity_type` (`supplementaries:sack`); the template's when unset.
     pub block_entity_type: Option<String>,
+    /// Whether the block asks its parts for its outline, collision and interaction shape per
+    /// position, from the block entity's data (`block_entity_shape`). The shapes the block
+    /// declares are what is used when no part answers. Costs nothing for other blocks.
+    pub dynamic_shape: bool,
 }
 
 /// Rarity in a load-time content declaration.
@@ -345,6 +349,7 @@ impl Default for Block {
             base_block: None,
             scaffolding_collision: false,
             block_entity_type: None,
+            dynamic_shape: false,
         }
     }
 }

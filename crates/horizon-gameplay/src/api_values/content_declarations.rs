@@ -184,6 +184,7 @@ impl TryIntoEngine<()> for mod_api::Block {
             base_block: self.base_block.clone(),
             scaffolding_collision: self.scaffolding_collision,
             block_entity_type: self.block_entity_type.clone(),
+            dynamic_shape: self.dynamic_shape,
         })
     }
 }

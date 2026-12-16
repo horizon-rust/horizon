@@ -2694,7 +2694,10 @@ impl Game<'_> {
         use std::borrow::Cow;
         let facts = self.res.facts().get(state);
         let cached = self.collision.cached_shapes();
-        let shape = cached.context_outline_shape(state, self.outline_context_kind());
+        let dynamic = self.dynamic_shape_entry(pos, state);
+        let shape = dynamic
+            .and_then(|entry| entry.outline.as_ref())
+            .or_else(|| cached.context_outline_shape(state, self.outline_context_kind()));
         let boxes: Cow<'_, [Aabb]> = if let Some(shape) = shape {
             Cow::Borrowed(shape.boxes())
         } else if let Some(b) = self.context_outline(pos, state, true, &self.be_anims) {
@@ -2721,7 +2724,10 @@ impl Game<'_> {
             [0.; 3]
         };
         let offset = Vec3::new(offset[0], offset[1], offset[2]);
-        let interaction: Cow<'_, [Aabb]> = if let Some(shape) = cached.interaction_shape(state) {
+        let interaction: Cow<'_, [Aabb]> = if let Some(shape) = dynamic
+            .and_then(|entry| entry.interaction.as_ref())
+            .or_else(|| cached.interaction_shape(state))
+        {
             Cow::Borrowed(shape.boxes())
         } else {
             let facing = self

@@ -67,6 +67,11 @@ pub struct CachedCollisionRegistry<'r> {
     pub(crate) contexts: HashMap<BlockStateId, [Option<usize>; 9]>,
     pub(crate) outline_edges: HashMap<usize, Vec<[f64; 6]>>,
     pub(crate) scaffolding_collision: std::collections::HashSet<BlockStateId>,
+    /// The declared mod block states whose shapes come from the block entity
+    /// (`dynamic_shape`), with the index of the shape they declare, which stands when nothing
+    /// answers. These states have no entry in `state_shapes`, so every reader of the cached
+    /// table sees "ask the world".
+    pub(crate) dynamic_shape: HashMap<BlockStateId, usize>,
 }
 impl<'r> CachedCollisionRegistry<'r> {
     pub fn registry(&self) -> &'r BlockRegistry {
@@ -296,16 +301,47 @@ impl<'r> CachedCollisionRegistry<'r> {
                 scaffolding_collision.insert(BlockStateId(state as u32));
             }
         }
+        let mut state_shapes = state_shapes.clone();
+        let mut dynamic_shape = HashMap::new();
+        if let Some(states) = tag.get("dynamic_shape") {
+            let Tag::IntArray(states) = states else {
+                return Err(invalid("dynamic_shape is not an int array"));
+            };
+            for &state in states {
+                if state < 0 || state as usize >= registry.len() {
+                    return Err(invalid("dynamic_shape state outside registry"));
+                }
+                let declared = std::mem::replace(&mut state_shapes[state as usize], -1);
+                if declared >= 0 {
+                    dynamic_shape.insert(BlockStateId(state as u32), declared as usize);
+                }
+            }
+        }
         Ok(Self {
             registry,
             shapes,
-            state_shapes: state_shapes.clone(),
+            state_shapes,
             grid_count: grids.len(),
             canonical_identities,
             contexts,
             outline_edges,
             scaffolding_collision,
+            dynamic_shape,
         })
+    }
+    /// Whether `state` is a declared mod block whose shapes come from its block entity
+    /// (`dynamic_shape`): `cached_shape` has none for it, and a world that does not know the
+    /// position answers with [`Self::dynamic_fallback`].
+    pub fn is_dynamic_shape(&self, state: BlockStateId) -> bool {
+        !self.dynamic_shape.is_empty() && self.dynamic_shape.contains_key(&state)
+    }
+    /// Whether any declared mod block takes its shapes from its block entity.
+    pub fn has_dynamic_shapes(&self) -> bool {
+        !self.dynamic_shape.is_empty()
+    }
+    /// The shape a dynamic-shape state declares, for a position nothing answers for.
+    pub fn dynamic_fallback(&self, state: BlockStateId) -> Option<&VoxelShape> {
+        Some(&self.shapes[*self.dynamic_shape.get(&state)?])
     }
     /// Whether `state` is a declared mod block using scaffolding-style collision.
     pub fn is_scaffolding_collision(&self, state: BlockStateId) -> bool {

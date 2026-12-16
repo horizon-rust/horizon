@@ -534,6 +534,7 @@ struct BlockFile {
     scaffolding_collision: bool,
     #[serde(default)]
     block_entity_type: Option<String>,
+    dynamic_shape: bool,
     #[serde(default = "yes")]
     item: bool,
     #[serde(default)]
@@ -632,6 +633,8 @@ pub struct Block {
     /// does, instead of inheriting its template's. Refused for a block another type's
     /// declaration already lists, and at startup when no mod declares the type.
     pub block_entity_type: Option<String>,
+    /// Whether the block's parts answer its shapes per position from the block entity's data.
+    pub dynamic_shape: bool,
 }
 
 /// The paired blocks and vertical direction of a content growing plant.
@@ -1600,6 +1603,7 @@ impl Content {
                 base_block: file.base_block,
                 scaffolding_collision: file.scaffolding_collision,
                 block_entity_type: file.block_entity_type,
+                dynamic_shape: file.dynamic_shape,
             };
             check_block(&block).map_err(|e| format!("{name}: {e}"))?;
             if block.item {
@@ -2924,6 +2928,7 @@ capabilities = ["registries"]
                 base_block: None,
                 scaffolding_collision: false,
                 block_entity_type: None,
+                dynamic_shape: false,
             }]
         );
         assert_eq!(content.items[0].id, "ruby:ruby");
@@ -5054,6 +5059,17 @@ mod context_shape_tests {
         block.collision_context_shapes.clear();
         block.interaction_shapes = Some(bad);
         assert!(check_block(&block).is_err());
+    }
+
+    #[test]
+    fn block_file_parses_dynamic_shape_flag() {
+        let plain: BlockFile =
+            serde_json::from_str(r#"{"template":"minecraft:iron_block"}"#).unwrap();
+        assert!(!plain.dynamic_shape);
+        let dynamic: BlockFile =
+            serde_json::from_str(r#"{"template":"minecraft:iron_block","dynamic_shape":true}"#)
+                .unwrap();
+        assert!(dynamic.dynamic_shape);
     }
 
     #[test]

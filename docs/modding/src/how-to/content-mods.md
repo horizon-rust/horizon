@@ -454,6 +454,17 @@ The flagged states are also climbable, like scaffolding, without adding the bloc
 `#minecraft:climbable`. For movement, the flag takes the place of `collision_shapes`; the outline,
 rendering and lighting are unchanged.
 
+`"dynamic_shape": true` (native: `dynamic_shape` on `mod_api::Block`) lets the block's parts answer its
+outline, collision and ray-face shape per position from the block entity's data, with
+`BlockPart::block_entity_shape` (`BlockEntityShapeEvent { pos, state, kind, nbt, shape }`, `kind` a
+`BlockEntityShapeKind`). `shape` is a list of `[min_x, min_y, min_z, max_x, max_y, max_z]` boxes in
+block units, at most 64; leaving it `None` keeps the shape the block declares for the state, which
+is also what stands before the block entity exists. The game asks once when the state or the entity's
+data changes and keeps the answer, so collision, selection and ray tests, and both sides of a
+connection, read the same boxes: answer from `nbt`, `state` and `pos` alone. Other blocks keep the
+cached state tables and pay nothing. Flagged states have no cached collision shape, so they count as
+reaching out of the cell for collision scans.
+
 ### Entity-context shape declarations
 
 Native declarations use the same fields on `mod_api::Block`, with API-owned

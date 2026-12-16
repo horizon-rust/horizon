@@ -623,6 +623,7 @@ impl Game<'_> {
         // into (`moveCollidedEntities`), as a moving piston does.
         let pushes = this.tick_shulkers();
         this.sync_shulkers();
+        this.sync_dynamic_shapes();
         this.push_shulker_entities(pushes);
         Ok(())
     }

@@ -524,6 +524,7 @@ impl Game<'_> {
         // move, and a lid the client cannot collide with never holds it up.
         // Only the player: `tick_block_entities` has already pushed the mobs
         // and the guests, and a second push would double the lift.
+        self.sync_dynamic_shapes();
         if self.remote.is_some() {
             self.sync_shulkers();
             self.push_shulker_local(shulker_pushes);

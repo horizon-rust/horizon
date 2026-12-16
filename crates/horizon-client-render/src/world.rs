@@ -221,6 +221,23 @@ pub struct World {
     /// from the block entities after each tick: the collision queries read it
     /// (`ShulkerBoxBlockEntity.getBoundingBox`), as `moving_pistons` for pistons.
     pub shulkers: FxHashMap<[i32; 3], crate::block_entity_anim::Shulker>,
+    /// The shapes mod blocks with `dynamic_shape` answer for their position, from the block
+    /// entity's data, by position: what the collision queries, the selection and the ray
+    /// tests read. Refreshed by the game when the state or the entity's data changes
+    /// (`Game::sync_dynamic_shapes`); a position with no entry has its declared shape.
+    pub dynamic_shapes: FxHashMap<[i32; 3], DynamicShapes>,
+}
+/// The shapes one `dynamic_shape` block answered for its position, in the cell's own
+/// coordinates, and what they were answered for. A kind left None has its declared shape.
+#[derive(Clone, Debug)]
+pub struct DynamicShapes {
+    /// The block state they were answered for: an entry for another state is stale.
+    pub state: BlockStateId,
+    /// The block entity's identity and write count when asked; None for no block entity.
+    pub revision: Option<(u64, u64)>,
+    pub outline: Option<horizon_core::geometry::VoxelShape>,
+    pub collision: Option<horizon_core::geometry::VoxelShape>,
+    pub interaction: Option<horizon_core::geometry::VoxelShape>,
 }
 /// See [`World::region_stamp`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -418,6 +435,7 @@ impl World {
             moving_piston_fallback: Vec::new(),
             moving_pistons: Vec::new(),
             shulkers: FxHashMap::default(),
+            dynamic_shapes: FxHashMap::default(),
             pois: Default::default(),
         }
     }

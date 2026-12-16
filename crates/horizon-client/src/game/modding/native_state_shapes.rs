@@ -16,14 +16,18 @@ impl Game<'_> {
         pos: [i32; 3],
         player_context: bool,
     ) -> impl Iterator<Item = [f64; 6]> + '_ {
-        let declared = self.collision.cached_shapes().context_outline_shape(
-            state,
-            if player_context {
-                self.outline_context_kind()
-            } else {
-                horizon_world::collision_context::EntityContextKind::Other
-            },
-        );
+        let declared = self.dynamic_shape_entry(pos, state)
+            .and_then(|entry| entry.outline.as_ref())
+            .or_else(|| {
+                self.collision.cached_shapes().context_outline_shape(
+                    state,
+                    if player_context {
+                        self.outline_context_kind()
+                    } else {
+                        horizon_world::collision_context::EntityContextKind::Other
+                    },
+                )
+            });
         let context = declared
             .is_none()
             .then(|| self.context_outline(pos, state, player_context, anims))

@@ -48,12 +48,36 @@ impl ShulkerCollisionState {
     }
 }
 
+/// Which of a block's shapes a world is asked for by [`DynamicCollisionWorld::dynamic_shape`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DynamicShapeKind {
+    /// `BlockState.getShape`: the selection outline and the ray test.
+    Outline,
+    /// `BlockState.getCollisionShape`.
+    Collision,
+    /// `BlockState.getInteractionShape`: the ray-face override.
+    Interaction,
+}
+
 pub trait DynamicCollisionWorld: DynamicSupportWorld {
     /// One block-entity lookup. None denotes absence or another entity type.
     fn shulker_collision_state(
         &mut self,
         position: [i32; 3],
     ) -> Result<Option<ShulkerCollisionState>, Self::Error>;
+    /// The shape of the declared mod block `state` at `position` that comes from its block entity
+    /// (`dynamic_shape`), already in the cell's own coordinates. None: the world has no answer
+    /// for this position, so the state's declared shape stands. Only asked for states
+    /// [`CachedCollisionRegistry::is_dynamic_shape`] names, so a world with no such blocks
+    /// keeps this default.
+    fn dynamic_shape(
+        &mut self,
+        _position: [i32; 3],
+        _state: BlockStateId,
+        _kind: DynamicShapeKind,
+    ) -> Result<Option<VoxelShape>, Self::Error> {
+        Ok(None)
+    }
 }
 
 #[derive(Debug)]
@@ -206,6 +230,12 @@ impl<'r> BlockCollisionRegistry<'r> {
             .map_err(CollisionQueryError::Data)?
         {
             return Ok(shape.clone());
+        }
+        if let Some(declared) = self.cached.dynamic_fallback(state) {
+            return Ok(world
+                .dynamic_shape(position, state, DynamicShapeKind::Collision)
+                .map_err(CollisionQueryError::Context)?
+                .unwrap_or_else(|| declared.clone()));
         }
         self.dynamic
             .get(&state)

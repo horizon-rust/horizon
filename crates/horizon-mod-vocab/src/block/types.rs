@@ -243,6 +243,20 @@ pub enum BlockShapeKind {
     Collision,
 }
 
+/// Which of a block's shapes `block_entity_shape` is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum BlockEntityShapeKind {
+    /// Selection outline and ray test (`BlockState.getShape`).
+    Outline,
+    /// Collision shape (`BlockState.getCollisionShape`).
+    Collision,
+    /// The ray-face override (`BlockState.getInteractionShape`): decides which face a ray
+    /// hits, without replacing the outline's hit point.
+    Interaction,
+}
+
 /// A block face for a level support query.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]

@@ -1643,6 +1643,7 @@ impl Game<'_> {
             return;
         }
         self.mark_block_entity_updated(key);
+        self.refresh_dynamic_shape(key);
         let state = self.world.block(key.0, key.1, key.2);
         // Redraw what shows the block entity (signs, banners).
         let _ = self.world.set(key.0, key.1, key.2, state);
