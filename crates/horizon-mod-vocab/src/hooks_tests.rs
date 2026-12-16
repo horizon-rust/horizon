@@ -985,12 +985,12 @@ fn set_spawn_limit_changes_one_category_and_refuses_misc() {
 }
 
 #[test]
-fn level_host_block_face_sturdy_and_can_see_sky_default_none() {
+fn level_host_face_sturdy_and_can_see_sky_default_none() {
     struct Unavailable;
     impl LevelHost for Unavailable {}
     let host = Unavailable;
     assert_eq!(
-        host.block_face_sturdy([0, 64, 0], BlockFace::Up, SupportType::Full),
+        host.face_sturdy([0, 64, 0], BlockFace::Up, SupportType::Full),
         None
     );
     assert_eq!(host.can_see_sky([0, 64, 0]), None);

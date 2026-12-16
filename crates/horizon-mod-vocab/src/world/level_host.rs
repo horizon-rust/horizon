@@ -22,6 +22,19 @@ use crate::*;
 /// }
 /// ```
 pub trait LevelHost {
+    /// `BlockState.isFaceSturdy(level, pos, face, support)` of the block at `pos`: whether its
+    /// `face` gives `support` (a full face, a centre post as a lantern or torch needs, a rigid
+    /// rim), from its shape in this level (slabs and stairs by state, dynamic shapes with their
+    /// block entity). None when the level cannot answer (unloaded, or a level view without
+    /// shapes): decide as if unsupported, or from the state.
+    fn face_sturdy(
+        &self,
+        _pos: [i32; 3],
+        _face: crate::BlockFace,
+        _support: crate::SupportType,
+    ) -> Option<bool> {
+        None
+    }
     /// Read a block entity's saved data without identity metadata from this level.
     /// Stale generations and handles from another level or world return None.
     fn block_entity_data(&self, _entity: crate::BlockEntityRef) -> Option<crate::Compound> {
@@ -125,18 +138,6 @@ pub trait LevelHost {
     /// `LevelReader.enabledFeatures`: the feature flags the world enables.
     fn enabled_features(&self) -> FeatureFlags {
         unimplemented!("LevelHost::enabled_features")
-    }
-    /// Whether the block at `pos` has a sturdy `face` for `support`
-    /// (`BlockState.isFaceSturdy`), reading this level's local shapes without loading chunks.
-    /// `None` for unloaded blocks, positions outside build height, unsupported states,
-    /// shape query errors, or unavailable views.
-    fn block_face_sturdy(
-        &self,
-        _pos: [i32; 3],
-        _face: BlockFace,
-        _support: SupportType,
-    ) -> Option<bool> {
-        None
     }
     /// Whether `pos` sees the sky (`BlockAndLightGetter.canSeeSky`): the published sky light
     /// is full (15). `Some(false)` in dimensions without a sky layer; in skylit dimensions

@@ -197,6 +197,13 @@ impl LevelHost for ReadLevel<'_, '_> {
     fn block_state_default(&self, block: mod_api::BlockKey) -> Option<mod_api::BlockState> {
         self.game.block_state_default(block)?.try_into_api().ok()
     }
+    fn state_property(&self, state: mod_api::BlockState, key: &str) -> Option<&str> {
+        super::native_hooks::state_property(
+            self.game.pack.assets.registry,
+            state.try_into_engine(&()).ok()?,
+            key,
+        )
+    }
     fn state_string(&self, state: mod_api::BlockState) -> Option<String> {
         self.game
             .block_state_string(state.try_into_engine(&()).ok()?)
@@ -264,16 +271,21 @@ impl LevelHost for ReadLevel<'_, '_> {
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.game.enabled_feature_ids().clone())
     }
-    fn block_face_sturdy(
+    fn face_sturdy(
         &self,
         pos: [i32; 3],
         face: mod_api::BlockFace,
         support: mod_api::SupportType,
     ) -> Option<bool> {
-        super::native_viewed_levels::world_block_face_sturdy(
+        if !self.game.world.is_loaded_at(pos[0], pos[1], pos[2]) {
+            return None;
+        }
+        let state = self.game.world.block(pos[0], pos[1], pos[2]);
+        super::native_entity_refs::face_sturdy_in(
             &self.game.world,
             self.game.res.behaviours(),
             self.game.res.collision(),
+            state,
             pos,
             face,
             support,
