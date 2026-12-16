@@ -232,6 +232,19 @@ impl DrawContext for GameDrawContext<'_, '_> {
         let rect = self.translated_rect(rect);
         self.clips.push(self.surface, rect)
     }
+    fn request_cursor(&mut self, shape: CursorShape) {
+        use horizon_client::widgets::{Cursor, request_cursor};
+        request_cursor(match shape {
+            CursorShape::Ibeam => Cursor::Ibeam,
+            CursorShape::Crosshair => Cursor::Crosshair,
+            CursorShape::PointingHand => Cursor::PointingHand,
+            CursorShape::ResizeNs => Cursor::ResizeNs,
+            CursorShape::ResizeEw => Cursor::ResizeEw,
+            CursorShape::ResizeAll => Cursor::ResizeAll,
+            CursorShape::NotAllowed => Cursor::NotAllowed,
+            _ => Cursor::Arrow,
+        });
+    }
     fn pop_clip(&mut self) -> Result<(), GuiClipRefusal> {
         self.clips.pop(self.surface)
     }
@@ -279,6 +292,23 @@ impl DrawContext for GameDrawContext<'_, '_> {
         let at = self.translated_at(at);
         self.game
             .native_gui_draw_item_with(&mut *self.surface, &stack, at, text)
+    }
+    fn gui_draw_item_tinted(
+        &mut self,
+        stack: &ItemStack,
+        at: [f32; 2],
+        text: Option<&str>,
+        argb: u32,
+    ) {
+        if argb >> 24 == 0 {
+            return;
+        }
+        let Ok(stack) = crate::game::api_values::stack_value(stack) else {
+            return;
+        };
+        let at = self.translated_at(at);
+        self.game
+            .native_gui_draw_item_tinted(&mut *self.surface, &stack, at, text, argb)
     }
     fn widget_button(
         &mut self,

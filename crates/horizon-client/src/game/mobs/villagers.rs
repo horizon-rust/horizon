@@ -100,6 +100,24 @@ impl Game<'_> {
     ) {
         horizon_gameplay::villagers::villager_birth(self, parent, partner, child);
     }
+    /// `YieldJobSite`: checks reachability (`canReachPos`) on nearby
+    /// same-profession villagers and hands `POTENTIAL_JOB_SITE` plus walk/look
+    /// targets to a jobless winner.
+    pub(super) fn villager_yield_job_site(
+        &mut self,
+        from: u32,
+        pos: [i32; 3],
+        speed: f32,
+        candidates: &[u32],
+    ) {
+        let mut mobs = self.mobs.lift();
+        #[cfg(test)]
+        super::entity::taken_pass_tests::after_take(self);
+        let w = self.mob_world_base(&[]);
+        villager_brain::apply_yield_job_site(&mut mobs, &w, from, pos, speed, candidates);
+        self.mobs
+            .restore(mobs, horizon_client::join_seq::RestoreOrder::SurvivorsFirst);
+    }
     /// `Level.broadcastEntityEvent` of an event whose `handleEntityEvent`
     /// draws particles about the mob (villager 12, 13 and 14, taming 6 and 7,
     /// love 18): the guests get the byte, and this game draws it as its own
@@ -268,9 +286,7 @@ impl Game<'_> {
         };
         let (id, kind) = (m.id, m.kind.id.clone());
         let uuid = horizon_client::lan::playerdata::ints_uuid(self.uuid_for(id));
-        let bed = self.world.block(pos[0], pos[1], pos[2]);
-        let bed_exists = self.res.facts().get(bed).name.ends_with("_bed");
-        let problem = self.sleep_problem(bed_exists, false);
+        let problem = self.sleep_problem(pos, false);
         let mut may_continue = None;
         self.native_can_continue_sleeping(uuid, "", &kind, pos, problem, &mut may_continue);
         villager::ext_mut(&mut self.mobs[index]).may_continue_sleeping =

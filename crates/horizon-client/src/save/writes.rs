@@ -11,6 +11,18 @@ pub(super) struct Submission {
     pub(super) reply: Option<mpsc::Sender<Vec<String>>>,
 }
 
+/// Returned when a fenced region save is rejected because the region was abandoned before its
+/// writes were registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteFenced;
+
+impl std::fmt::Display for WriteFenced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("region write fenced: region was abandoned")
+    }
+}
+
+impl std::error::Error for WriteFenced {}
 /// The background thread that encodes chunks and writes them into the region files, in
 /// submission order.
 pub(super) struct Writer {
@@ -65,11 +77,20 @@ impl SaveDir {
         records: Vec<((i32, i32), Option<NamedTag>)>,
         wait: bool,
     ) -> Result<()> {
+        self.write_records_fenced(folder, records, wait, None)
+    }
+    pub(super) fn write_records_fenced(
+        &self,
+        folder: &str,
+        records: Vec<((i32, i32), Option<NamedTag>)>,
+        wait: bool,
+        fence: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<()> {
         let records = records
             .into_iter()
             .map(|(k, t)| (k, t.map_or(Record::Delete, |t| Record::Tag(Arc::new(t)))))
             .collect();
-        self.queue(Folder::of(folder), records, wait)
+        self.queue_fenced(Folder::of(folder), records, wait, fence)
     }
     pub(super) fn queue(
         &self,
@@ -77,7 +98,20 @@ impl SaveDir {
         records: Vec<((i32, i32), Record)>,
         wait: bool,
     ) -> Result<()> {
-        self.queue_with_poi(folder, records, Vec::new(), wait)
+        self.queue_fenced(folder, records, wait, None)
+    }
+    pub(super) fn queue_fenced(
+        &self,
+        folder: Folder,
+        records: Vec<((i32, i32), Record)>,
+        wait: bool,
+        fence: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<()> {
+        let records = records
+            .into_iter()
+            .map(|(key, record)| (key, record, None))
+            .collect();
+        self.queue_fenced_with_poi_and_callbacks(folder, records, Vec::new(), wait, fence)
     }
     pub(super) fn queue_with_poi(
         &self,
@@ -86,11 +120,28 @@ impl SaveDir {
         poi: Vec<Record>,
         wait: bool,
     ) -> Result<()> {
+        let records = records
+            .into_iter()
+            .map(|(key, record)| (key, record, None))
+            .collect();
+        self.queue_fenced_with_poi_and_callbacks(folder, records, poi, wait, None)
+    }
+    pub(super) fn queue_fenced_with_poi_and_callbacks(
+        &self,
+        folder: Folder,
+        records: Vec<((i32, i32), Record, Option<PersistCallback>)>,
+        poi: Vec<Record>,
+        wait: bool,
+        fence: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<()> {
         self.check_storage()?;
+        if fence.is_some_and(|abandoned| abandoned.load(Ordering::Acquire)) {
+            return Err(WriteFenced.into());
+        }
         if records.is_empty() {
             return if wait { self.flush() } else { Ok(()) };
         }
-        let mut batch = self.register(folder, records, poi)?;
+        let mut batch = self.register_fenced_with_poi_and_callbacks(folder, records, poi, fence)?;
         if !wait {
             return self.submit(batch);
         }
@@ -99,6 +150,9 @@ impl SaveDir {
         let (reply, result) = mpsc::channel();
         batch.reply = Some(reply);
         self.submit(batch)?;
+        if fence.is_some_and(|abandoned| abandoned.load(Ordering::Acquire)) {
+            return Err(WriteFenced.into());
+        }
         self.flush()?;
         let errors = result.recv().map_err(|_| "the region writer stopped")?;
         if errors.is_empty() {
@@ -107,15 +161,32 @@ impl SaveDir {
             Err(errors.join("; ").into())
         }
     }
+    #[cfg(test)]
     pub(super) fn register(
         &self,
         folder: Folder,
         records: Vec<((i32, i32), Record)>,
         poi: Vec<Record>,
     ) -> Result<Submission> {
+        let records = records
+            .into_iter()
+            .map(|(key, record)| (key, record, None))
+            .collect();
+        self.register_fenced_with_poi_and_callbacks(folder, records, poi, None)
+    }
+    pub(super) fn register_fenced_with_poi_and_callbacks(
+        &self,
+        folder: Folder,
+        records: Vec<((i32, i32), Record, Option<PersistCallback>)>,
+        poi: Vec<Record>,
+        fence: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Submission> {
         let mut batch = Vec::with_capacity(records.len());
         {
             let mut pending = self.pending.lock().map_err(|_| "pending writes poisoned")?;
+            if fence.is_some_and(|abandoned| abandoned.load(Ordering::Acquire)) {
+                return Err(WriteFenced.into());
+            }
             // Registering the snapshot and updating its status must be atomic.
             // A neighbouring streamer can still hold a proto from before this
             // column finished, even after the writer removed the pending entry.
@@ -123,7 +194,17 @@ impl SaveDir {
                 .then(|| self.finished_columns.lock())
                 .transpose()
                 .map_err(|_| "finished columns poisoned")?;
-            for (key, record) in records {
+            let mut entity_records = (folder == Folder::Entities).then(|| {
+                self.entity_records
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            for (key, record, on_persisted) in records {
+                if let Some(records) = entity_records.as_mut()
+                    && !matches!(record, Record::Delete)
+                {
+                    records.insert(key);
+                }
                 if let Some(columns) = finished.as_mut() {
                     let (x, z) = key;
                     let region = (x >> 5, z >> 5);
@@ -158,15 +239,15 @@ impl SaveDir {
                 if let Some(snapshot) = poi.get(batch.len()) {
                     pending.insert((Folder::Poi, key.0, key.1), (seq, snapshot.clone()));
                 }
-                batch.push((key, record, seq));
+                batch.push((key, record, seq, on_persisted));
             }
         }
         // After the pending writes: a search reads the new chunks from here on.
         self.outstanding
             .portals
-            .written(folder, batch.iter().map(|(key, _, _)| *key));
+            .written(folder, batch.iter().map(|(key, _, _, _)| *key));
         if folder == Folder::Region {
-            self.far_saved(batch.iter().map(|(key, _, _)| *key));
+            self.far_saved(batch.iter().map(|(key, _, _, _)| *key));
         }
         Ok(Submission {
             batch: (folder, batch),
@@ -224,6 +305,7 @@ impl SaveDir {
             self.poi_regions.clone(),
         );
         let pending = self.pending.clone();
+        let entity_records = self.entity_records.clone();
         let outstanding = self.outstanding.clone();
         let backend = self.backend.clone();
         // Encoding a record can enter a wasm mod, which needs the guest stack.
@@ -274,6 +356,8 @@ impl SaveDir {
                 let mut failures = WriteFailures::default();
                 let mut poi_failures = WriteFailures::default();
                 let mut errors = Vec::new();
+                // Encoding can enter a mod, and a panic there must not end the thread: the batches
+                // behind this one, and every `flush`, would wait for it forever. The batch fails.
                 // Only this writer can change the stored terrain. Keep the
                 // selected POI alongside it even if a newer snapshot is
                 // registered during the write and that newer encoding fails.
@@ -281,9 +365,12 @@ impl SaveDir {
                     let mut resolved = Vec::new();
                     let mut records = Vec::with_capacity(batch.len());
                     let mut claims = Vec::with_capacity(poi.len());
+                    let mut current_seqs = std::collections::HashSet::with_capacity(batch.len());
                     {
                         let pending = pending.lock().map_err(|_| "pending writes poisoned")?;
-                        for (index, &(key, ref record, seq)) in batch.iter().enumerate() {
+                        for (index, &(key, ref record, seq, _)) in batch.iter().enumerate() {
+                            // Producers can submit out of registration order. A missing entry
+                            // means a newer write already finished, including a deletion.
                             if pending
                                 .get(&(kind, key.0, key.1))
                                 .is_none_or(|p| p.0 != seq)
@@ -296,6 +383,7 @@ impl SaveDir {
                                 }
                                 continue;
                             }
+                            current_seqs.insert(seq);
                             records.push((key, record));
                             if let Some(snapshot) = poi.get(index) {
                                 claims.push((key, snapshot));
@@ -339,22 +427,45 @@ impl SaveDir {
                             &mut poi_failures,
                         );
                     }
-                    Ok::<_, &str>(())
+                    Ok::<_, &str>(current_seqs)
                 }));
-                let fatal = match result {
-                    Ok(Ok(())) => None,
-                    Ok(Err(message)) => Some(message.to_owned()),
+                let (current_seqs, fatal) = match result {
+                    Ok(Ok(current_seqs)) => (current_seqs, None),
+                    Ok(Err(message)) => {
+                        (std::collections::HashSet::new(), Some(message.to_owned()))
+                    }
                     Err(payload) => {
                         let message = payload
                             .downcast_ref::<&str>()
                             .copied()
                             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                             .unwrap_or_default();
-                        Some(format!("the region writer panicked: {message}"))
+                        (
+                            std::collections::HashSet::new(),
+                            Some(format!("the region writer panicked: {message}")),
+                        )
                     }
                 };
                 if let Some(error) = fatal {
-                    failures.fail(batch.iter().map(|(key, _, _)| *key), error);
+                    failures.fail(batch.iter().map(|(key, _, _, _)| *key), error);
+                }
+                // Fire completion callbacks only for current records that actually reached disk,
+                // before clearing `pending` or signalling `flush()`, so callers waiting on
+                // durability or checking `has_pending_region_write` observe their effects.
+                for (k, _, seq, on_persisted) in &mut batch {
+                    if current_seqs.contains(seq)
+                        && !failures.records.contains_key(k)
+                        && let Some(callback) = on_persisted.take()
+                        && let Err(payload) =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback))
+                    {
+                        let message = payload
+                            .downcast_ref::<&str>()
+                            .map(|s| (*s).to_owned())
+                            .or_else(|| payload.downcast_ref::<String>().cloned())
+                            .unwrap_or_default();
+                        log::warn!("Horizon: region write completion callback panicked: {message}");
+                    }
                 }
                 let storage_failed = backend
                     .as_deref()
@@ -374,8 +485,13 @@ impl SaveDir {
                         }
                     }
                     if let Ok(mut pending) = pending.lock() {
+                        let mut entity_records = (folder == Folder::Entities).then(|| {
+                            entity_records
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        });
                         let mut rejected = outstanding.rejected.lock().unwrap();
-                        for (k, _, seq) in &batch {
+                        for (k, record, seq, _) in &batch {
                             if reply.is_some()
                                 && let Some(error) = outcome.records.get(k)
                             {
@@ -388,6 +504,11 @@ impl SaveDir {
                                 } else {
                                     pending.remove(&key);
                                     rejected.remove(&key);
+                                    if matches!(record, Record::Delete)
+                                        && let Some(records) = entity_records.as_mut()
+                                    {
+                                        records.remove(k);
+                                    }
                                 }
                             }
                         }
@@ -498,6 +619,13 @@ impl SaveDir {
     /// `ChunkMap.activeChunkWrites`: chunk records, excluding entity/POI IO.
     pub fn active_chunk_writes(&self) -> usize {
         self.outstanding.chunks.load(Ordering::Acquire)
+    }
+    /// Whether `key` currently has an in-flight (or failed) `Folder::Region` write pending.
+    pub fn has_pending_region_write(&self, key: (i32, i32)) -> bool {
+        self.pending
+            .lock()
+            .ok()
+            .is_some_and(|pending| pending.contains_key(&(Folder::Region, key.0, key.1)))
     }
     /// Poll the same drain as `flush` without blocking. Store errors remain visible
     /// to every waiter, including a later synchronous shutdown. The first poll
