@@ -228,6 +228,9 @@ pub struct GuestMove {
     pub from: [f64; 3],
     pub to: [f64; 3],
     pub on_ground: bool,
+    /// The packet's `horizontalCollision` claim (flags bit 1), for the server
+    /// body's `setOnGroundWithMovement`.
+    pub horizontal_collision: bool,
     pub rests_on_ground: bool,
     pub boundary: Option<MoveBoundary>,
 }
@@ -315,6 +318,10 @@ pub struct Guest {
     /// The name other clients' player list gives the player (`player_set_profile_name`), in place
     /// of `name`; nothing else reads it.
     pub profile_name: Option<String>,
+    /// The entity the player's camera was last set to (`player_set_camera_entity`), by UUID: None for their own.
+    /// The camera is only ever sent as a packet, so a client that lost the entity (it was shown again as another
+    /// type) is sent the camera again once it has the entity back.
+    pub camera_target: Option<u128>,
     pub entity_id: i32,
     pub sender: PlayerSender,
     pub latency: Arc<AtomicI32>,
@@ -552,9 +559,10 @@ pub struct Guest {
     /// The 36 inventory slots (hotbar first), armor (head..feet) and off hand.
     pub inventory: Vec<Option<ItemStack>>,
     pub armor: [Option<ItemStack>; 4],
-    /// Armor as of this player's last `collectEquipmentChanges` look; swapped
-    /// with `armor` so each player compares against their own snapshot.
-    pub location_armor: [Option<ItemStack>; 4],
+    /// Equipment as of this player's last `collectEquipmentChanges` look;
+    /// swapped with `armor` so each player compares against their own
+    /// snapshot. In `EquipmentSlot` order.
+    pub location_equipment: [Option<ItemStack>; 8],
     pub offhand: Option<ItemStack>,
     /// `EquipmentSlot.BODY` and `SADDLE`, kept and saved like `Game::equipment`.
     pub equipment: horizon_items::equipment::Equipment,
@@ -967,6 +975,7 @@ impl Guest {
             properties: j.properties,
             profile_overrides: Vec::new(),
             profile_name: None,
+            camera_target: None,
             entity_id,
             sender: j.sender,
             latency: j.latency,
@@ -1069,7 +1078,7 @@ impl Guest {
             logs_kept: None,
             inventory: vec![None; 36],
             armor: [None, None, None, None],
-            location_armor: [None, None, None, None],
+            location_equipment: Default::default(),
             offhand: None,
             equipment: Default::default(),
             equipment_cache: Default::default(),

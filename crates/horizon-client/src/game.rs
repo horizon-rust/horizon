@@ -797,6 +797,10 @@ struct WorldTables {
     /// over the game's own, by registry (`TagLoader.loadTagsForExistingRegistries`):
     /// what the predicates' `#tag`s of those registries read.
     pack_tags: HashMap<&'static str, HashMap<String, HashSet<String>>>,
+    /// The mob variant registries with the packs' entries over the game's own
+    /// (`RegistryDataLoader.WORLDGEN_REGISTRIES`): read when the world opens and
+    /// kept through `/reload`, as vanilla freezes them with the server.
+    spawn_registries: Arc<horizon_client::mobs::finalize::SpawnRegistries>,
 }
 
 struct PreparedParts {
@@ -1491,6 +1495,11 @@ struct Game<'a> {
     /// swap just before an attack keeps them, with the new item's enchantments
     /// (attribute swapping).
     attack_item: Option<Arc<str>>,
+    /// Whether the last-tick main-hand stack named by `attack_item` was broken
+    /// at that tick: a broken stack's modifiers never apply
+    /// (`collectEquipmentChanges`), so a between-turns read must gate on the
+    /// last-tick stack, not the stack a swap since put in hand.
+    attack_item_broken: bool,
     /// Mobs a player hurt (`LivingEntity.lastHurtByPlayer`), by player UUID.
     last_hurt_by_player: HashMap<u32, combat::PlayerCredit>,
     /// Leashed mobs a player killed, with the killer's UUID: the lead drops
@@ -1571,6 +1580,12 @@ struct Game<'a> {
     /// `AUTOSAVE_RETRY_TICKS` later (game/world/levels.rs), and only some are logged.
     autosave_failures: u32,
     applied_modifiers: Vec<(String, String)>,
+    /// `apply_equipment` has run for the player in place: its equipment
+    /// modifiers (an empty set included, e.g. only a broken stack worn) are
+    /// on the attributes, so `main_hand_attack_speed` reads the computed
+    /// value instead of adding the held item's speed itself. Swapped per
+    /// guest with `applied_modifiers`.
+    equipment_modifiers_applied: bool,
     experience: Experience,
     orbs: horizon_client::join_seq::JoinList<ExperienceOrb>,
     xp_delay: u32,
@@ -1707,8 +1722,9 @@ struct Game<'a> {
     map_frame_model: frames::FrameModel,
     glow_map_frame_model: frames::FrameModel,
     armor_stands: horizon_client::join_seq::JoinList<horizon_client::entities::ArmorStand>,
-    /// Worn armor as of the last equipment check (frost walker).
-    location_armor: [Option<ItemStack>; 4],
+    /// Every equipment slot as of the last equipment check (frost walker),
+    /// in `EquipmentSlot` order.
+    location_equipment: [Option<ItemStack>; 8],
     /// `Cushion` decoration entities (game/entities/cushions.rs).
     cushions: horizon_client::join_seq::JoinList<horizon_client::entities::Cushion>,
     /// Entities of types Horizon does not simulate.
@@ -4321,7 +4337,7 @@ impl Game<'_> {
                 }
                 LevelEvent::Player { pos, effect, .. } => match effect {
                     PlayerEffect::OpenMenu => self.open_block_effect_menu([pos.x, pos.y, pos.z]),
-                    PlayerEffect::Sleep if self.beds_destroy_on_use() => {
+                    PlayerEffect::Sleep if self.beds_destroy_on_use([pos.x, pos.y, pos.z]) => {
                         self.destroy_bed_on_use([pos.x, pos.y, pos.z])?
                     }
                     PlayerEffect::Sleep => self.try_sleep([pos.x, pos.y, pos.z]),
@@ -4789,6 +4805,14 @@ impl Game<'_> {
                 let silk = held
                     .as_ref()
                     .is_some_and(|h| h.enchantment_level("minecraft:silk_touch") > 0);
+                // `BeehiveBlock.playerDestroy`: `EnchantmentHelper.hasTag`
+                // for `#prevents_bee_spawns_when_mining`, which a data pack
+                // may add enchantments to beyond silk touch.
+                let prevent_bee_spawns = held.as_ref().is_some_and(|h| {
+                    self.stations()
+                        .enchantments
+                        .has_tag(h, "minecraft:prevents_bee_spawns_when_mining")
+                });
                 // Block.dropResources: the item entities, then spawnAfterBreak's
                 // experience, with the mods' say between the two.
                 let breaker = Some(self.native_acting_id());
@@ -4806,11 +4830,16 @@ impl Game<'_> {
                 } else {
                     self.spawn_block_drops(pos, dropped);
                 }
-                // BeehiveBlock.playerDestroy: silk touch keeps the bees in, so
-                // the trigger counts them; otherwise they are out already.
+                // BeehiveBlock.playerDestroy: a preventing enchantment keeps
+                // the bees in, so the trigger counts them; otherwise they
+                // are out already.
                 if let Some((hive, (honey, facing))) = hive {
-                    let bees = if silk { hive.bees.len() as i64 } else { 0 };
-                    if !silk {
+                    let bees = if prevent_bee_spawns {
+                        hive.bees.len() as i64
+                    } else {
+                        0
+                    };
+                    if !prevent_bee_spawns {
                         self.hive_broken_by_player(pos, hive, honey, facing);
                     }
                     self.trigger_bee_nest_destroyed(broken, held.as_ref(), bees);
@@ -5725,7 +5754,7 @@ impl Game<'_> {
         // Entity shadows (EntityRenderer.extractShadow); a native pack's sun shadows replace them.
         self.mark_translucent_entity(out.len(), "minecraft:entity_shadow");
         let pack_shadows = self.renderer.as_ref().is_some_and(|r| {
-            r.pack_entity_shadows() || (self.overworld_skybox() && r.native_shadow())
+            r.pack_entity_shadows() || (self.overworld_skybox() && r.native_entity_shadow())
         });
         let shadows = self.settings.entity_shadows && self.pack.polytone_colors.entity_shadows();
         let shadow_sprite = (shadows && !pack_shadows)
@@ -7734,7 +7763,7 @@ impl Game<'_> {
                 };
             }
         }
-        if problem.is_none() && !self.bed_can_sleep_now() {
+        if problem.is_none() && !self.bed_can_sleep_now(pos) {
             problem = Some("not_possible_now");
         }
         let universal_anger = self
@@ -7780,11 +7809,14 @@ impl Game<'_> {
                     "You may not rest now; there are monsters nearby",
                     true,
                 ),
-                "not_possible_now" => self.tell_sleeper(
-                    "block.minecraft.bed.no_sleep",
-                    "You can sleep only at night or during thunderstorms",
-                    true,
-                ),
+                // `BedRule.asProblem`: the bed's own rule names the
+                // message a bed that cannot be slept in now reports; a
+                // rule naming none (`DESTROY_ON_USE`) reports nothing.
+                "not_possible_now" => {
+                    if let Some(message) = self.bed_rule_for(state).error_message.clone() {
+                        self.send_overlay_message(horizon_client::text::Text::from(message));
+                    }
+                }
                 // `other_problem` and any name a mod invents: refused without a message.
                 _ => {}
             }
@@ -9060,7 +9092,7 @@ impl Game<'_> {
         let game_ticks = self.world.game_time as f64 + alpha;
         let delta_ticks = (game_ticks - self.polytone_post_ticks).clamp(0.0, 20.0) as f32;
         self.polytone_post_ticks = game_ticks;
-        let polytone_extras = match (&self.pack.polytone_post, &polytone_frame) {
+        let mut polytone_extras = match (&self.pack.polytone_post, &polytone_frame) {
             (Some(post), Some(frame)) => {
                 let view = bob * spin * horizon_client::camera::view_matrix(yaw, pitch);
                 let globals = horizon_client::polytone_post::PolyGlobals {
@@ -9085,6 +9117,31 @@ impl Game<'_> {
             }
             _ => None,
         };
+        if !title && self.player.is_some() {
+            let mut requests = Vec::new();
+            self.native_mod_post_effects(alpha as f32, self.screen_effect_scale(), &mut requests);
+            for entry in requests {
+                let effect = entry.answer;
+                if !mod_api::__private::owns_namespace(entry.mod_id, effect.id.namespace())
+                    || effect
+                        .id
+                        .path()
+                        .split('/')
+                        .any(|p| matches!(p, "" | "." | ".."))
+                {
+                    continue;
+                }
+                let params = effect.params.map(|v| if v.is_finite() { v } else { 0.0 });
+                polytone_extras
+                    .get_or_insert_with(Default::default)
+                    .mod_effects
+                    .insert(effect.id.to_string(), params);
+            }
+            if let Some(extras) = &polytone_extras {
+                requested_post_effects.extend(extras.mod_effects.keys().cloned());
+            }
+        }
+
         // This frame's warp, before the culls that keep what it bends into view.
         let world_warp = if title {
             None
@@ -9258,6 +9315,11 @@ impl Game<'_> {
         // boundary, not while constructing Frame after geometry has been extracted.
         let fog = self.frame_fog(camera, &sky, biome, water_fog);
         if !title {
+            // Cloud colour follows the frame's sky, as fog does: a client mod may tint it
+            // or hide the clouds, and only the picture follows.
+            let mut cloud_color = sky.cloud_color;
+            self.native_compute_cloud_color(alpha as f32, camera.to_array(), &mut cloud_color);
+            sky.cloud_color = horizon_client::clouds::accepted_color(sky.cloud_color, cloud_color);
             self.client_particle_geometry(camera, alpha, fov_degrees, &mut entities);
         }
         let mut world_geometry = self.world_geometry.take().expect("view storage");
@@ -11663,6 +11725,7 @@ impl<'a> Game<'a> {
             raiding: Default::default(),
             attack_ticks: 100,
             attack_item: None,
+            attack_item_broken: false,
             last_hurt_by_player: HashMap::new(),
             lead_killers: HashMap::new(),
             love_cause: HashMap::new(),
@@ -11702,6 +11765,7 @@ impl<'a> Game<'a> {
             ticks_until_autosave: 6000,
             autosave_failures: 0,
             applied_modifiers: Vec::new(),
+            equipment_modifiers_applied: false,
             experience: Experience::default(),
             orbs: Default::default(),
             xp_delay: 0,
@@ -11780,7 +11844,7 @@ impl<'a> Game<'a> {
             map_frame_model: prepared.map_frame_model,
             glow_map_frame_model: prepared.glow_map_frame_model,
             armor_stands: Default::default(),
-            location_armor: Default::default(),
+            location_equipment: Default::default(),
             cushions: Default::default(),
             others: Default::default(),
             armor_stand_assets: prepared.armor_stand_assets,
