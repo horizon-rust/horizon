@@ -193,6 +193,8 @@ impl Game<'_> {
         if let [(Some(slot), button @ 0..=1, Input::QuickMove)] = ops
             && self.owner_mod_quick_move(*slot, *button)
         {
+            // The mod moved the stack: the selected tool may be gone, as after any menu click.
+            self.apply_equipment();
             return true;
         }
         if let [(Some(slot), button, input)] = ops {
