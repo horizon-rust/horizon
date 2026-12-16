@@ -278,6 +278,14 @@ class SaveRoundtripLowerSkyPadTests(unittest.TestCase):
 class SaveRoundtripMetadataTests(unittest.TestCase):
     def test_only_stock_horizon_metadata_can_be_added_to_level_dat(self):
         vanilla = {'Data': {'SpawnX': 0}}
+        commit_only = {
+            'Data': {'SpawnX': 0},
+            'horizon': {'LastSavedCommit': 'abcdef012345'},
+        }
+        report = []
+        roundtrip.compare_dat('level.dat', vanilla, commit_only, report)
+        self.assertEqual(report, [])
+
         stock = {
             'Data': {'SpawnX': 0},
             'fml': {'LoadingModList': []},
@@ -290,6 +298,9 @@ class SaveRoundtripMetadataTests(unittest.TestCase):
 
         for field, change in (
             ('fml', {'LoadingModList': [{'ModId': 'example'}]}),
+            ('horizon', {}),
+            ('horizon', {'LastSavedCommit': ''}),
+            ('horizon', {'LastSavedCommit': 'abcdef012345', 'Unrecognized': []}),
             ('horizon', {**stock['horizon'], 'BlockNamespaces': ['example']}),
             ('horizon', {**stock['horizon'], 'Unrecognized': []}),
             ('horizon', {**stock['horizon'], 'LastSavedCommit': ''}),

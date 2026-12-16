@@ -7430,7 +7430,10 @@ mod connected_statistics_save_exclusion_tests {
         let advancements_path =
             super::super::stats::player_json(&game.world_root, "advancements", [0, 0, 0, 1]);
         game.save_game_metadata(true).unwrap();
-        assert!(path.exists(), "integrated save writes the guest's statistics");
+        assert!(
+            path.exists(),
+            "integrated save writes the guest's statistics"
+        );
         let saved_advancements: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&advancements_path).unwrap()).unwrap();
         assert_eq!(

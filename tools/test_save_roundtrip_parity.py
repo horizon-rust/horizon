@@ -642,14 +642,19 @@ def load_regions(folder):
 def compare_dat(name, a, b, report):
     a, b = unwrap(a), unwrap(b)
     if name == 'level.dat':
-        # Stock Horizon records an empty mod inventory even in a vanilla world.
-        # Admit only its exact additions, and compare metadata already in the input.
+        # Stock Horizon may add commit-only `horizon` metadata (or empty mod
+        # inventories from older saves) to a vanilla world. Admit only its
+        # exact additions, and compare metadata already in the input.
         if 'fml' not in a and b.get('fml') == {'LoadingModList': []}:
             del b['fml']
         if 'horizon' not in a:
             records = b.get('horizon')
-            expected = {'ContentModList': [], 'BlockNamespaces': []}
-            if isinstance(records, dict):
+            if isinstance(records, dict) and records:
+                expected = {}
+                if 'ContentModList' in records:
+                    expected['ContentModList'] = []
+                if 'BlockNamespaces' in records:
+                    expected['BlockNamespaces'] = []
                 commit = records.get('LastSavedCommit')
                 if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{7,40}', commit):
                     expected['LastSavedCommit'] = commit
