@@ -26,6 +26,30 @@ pub trait MenusServerHost {
         replace: MenuReplace,
     ) -> Result<Option<i32>, StackWriteError>;
     /// Side: server.
+    /// `open_menu` for a hopper's menu (`minecraft:hopper`: five slots in a row, titled
+    /// `title`), which Paper's `InventoryType.HOPPER` opens. `items` are by slot, padded with
+    /// empty ones and cut at five; everything else, the window id, `replace`, the clicks that go
+    /// to `menu_clicked` and the writes through `menu`, is as for `open_menu`.
+    #[access(WorldOnly)]
+    fn open_hopper_menu(
+        &mut self,
+        uuid: u128,
+        title: Text,
+        items: Vec<Option<ItemStack>>,
+        replace: MenuReplace,
+    ) -> Result<Option<i32>, StackWriteError>;
+    /// Side: server.
+    /// `open_menu` for a dispenser's or dropper's menu (`minecraft:generic_3x3`: nine slots in a
+    /// square), which Paper's `InventoryType.DISPENSER` and `DROPPER` open. `items` are by slot,
+    /// padded with empty ones and cut at nine; everything else is as for `open_menu`.
+    #[access(WorldOnly)]
+    fn open_dispenser_menu(
+        &mut self,
+        uuid: u128,
+        title: Text,
+        items: Vec<Option<ItemStack>>,
+        replace: MenuReplace,
+    ) -> Result<Option<i32>, StackWriteError>;
     /// The menu `open_menu` opened that the player has open as window
     /// `window` (the window id `open_menu`, `menu_clicked` and `menu_closed`
     /// give). Its slots are written as `ItemPlace::MenuSlot` in a
@@ -260,4 +284,16 @@ pub trait MenusBackendMut {
     /// inventory menu, which is never closed. A client closes its own screen with `close`.
     #[access(WorldOnly)]
     fn menu_close_container(&mut self, menu: MenuRef) -> bool;
+    /// Side: server.
+    /// Destroy the carried (cursor) stack of a player's open menu, as clicking a trash slot
+    /// does: the stack is deleted, not dropped or returned to the inventory, and the
+    /// client is sent the menu and the empty cursor again. Unlike the creative-only
+    /// `destroy_carried` (a client write to the creative screen's own cursor), this is the
+    /// server's authoritative write and works in survival: the player's own inventory menu and
+    /// the container menus the game can address (those `menu_carried` reads). Returns
+    /// `Some(true)` when a non-empty stack was destroyed, `Some(false)` when the cursor was
+    /// already empty, and `None` for a client, a stale menu, or a player whose menu the game
+    /// cannot address. A client mod asks its server half (a payload it sends) to call it.
+    #[access(WorldOnly)]
+    fn menu_discard_carried(&mut self, menu: MenuRef) -> Option<bool>;
 }

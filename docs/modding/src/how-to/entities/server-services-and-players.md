@@ -130,7 +130,11 @@ on it.
 To change a skin, `player.set_profile_property(host, "textures", value, signature)` sets the
 `textures` property (Mojang's base64 value and its signature). Other players see it once
 `player.refresh(host)` sends the player to them again; the player's own client keeps its current
-skin until they change level or join again. A property set this way is published and returned by
+skin until they change level or join again, unless the mod calls `player.apply_skin(host)` instead:
+it sends the player to the others again (as `player.refresh`) and sends the player's own client its
+own player-list entry again, so their own view shows the new skin without a rejoin. It returns
+`false` for a stale or unavailable player, a fake player, or a player not yet placed in a level (a
+login still under way). A property set this way is published and returned by
 `profile_by_uuid` and `profile_by_name`; `player.profile(host)` keeps returning the properties the
 player logged in with. The `player_login_profile` hook below does this before the login success
 instead, so the player's own client gets the skin at once and no refresh is needed.
@@ -229,6 +233,26 @@ the viewer leaves; a rejoin starts with nothing hidden. A hidden player stays in
 Tab list (`hide` lists them out too), and chat is not filtered. The calls return whether
 anything changed, and refuse with `EntityVisibilityRefusal`: `Client`, `Stale`, `NoConnection` for a
 fake viewer and `StaleEntity` for an entity handle that names nothing or the viewer's own player.
+To show every client an entity as another type, call `entity.set_disguise(host, Some(kind))` (`None`
+shows it as itself again). The spawn packet names `kind` and the entity's data is cut to the entries
+every type shares (flags, custom name, pose and the like); the real type's own entries, attributes and
+equipment are not sent. The server's entity is untouched: its type, hitbox, AI and every `entity.*` read stay
+the real ones. Clients that track it are sent it again at once, so mods hear its tracking stop and start.
+The disguise is kept by the entity's UUID until a mod clears it, so a mod that removes the entity clears it
+first. It refuses with `EntityDisguiseRefusal`: `Client`, `StaleEntity` and `Unsupported` for
+`minecraft:player` and a type of a mod.
+
+Four calls change what one player's client shows and nothing on the server; each refuses with
+`ViewerPresentationRefusal` (`Client`, `Stale`, `NoConnection`, then its own):
+`player.set_camera_entity(host, Some(entity))` points the view at an entity the client tracks (`None`
+gives it back to the player; `StaleEntity`); `player.set_profile_name(host, Some(name))` sets the name
+the other clients' player list gives the player, 1 to 16 printable ASCII characters (`InvalidName`), which
+shows once the player is sent again with `player.refresh(host)`, while chat, commands and scoreboards keep the real
+name; `player.set_display_score_text(host, slot, target, score, Some(text))` shows `text` instead of the
+number of `target`'s score in the objective shown in `slot` (`list`, `sidebar`, `below_name`; `NoObjective`,
+`EmptyTarget`, `TooLarge`), and `None` sends the score with the objective's own format; and
+`player.show_block_entity(host, pos, state, nbt)` is `show_block` with a block entity's data for the
+client to draw (a sign's text, a banner, a skull), refusing `NoBlockEntity` for a state without one.
 
 To show an entity to one player only, spawn it with `player.spawn_viewer_entity(host, kind, pos)`.
 Its `AddEntity` goes to that client alone; the level does not hold it, and the other players do not
@@ -628,6 +652,12 @@ reads. `host.set_offline_player_data(uuid, data)` replaces that file whole, the 
 `OfflinePlayerDataRefusal::Online` while the player is connected: change a connected player through the player writes
 (their inventory, ender chest and hands), since their file is written again when they leave. A client or a remote world
 gets `NoServer`, and a file that cannot be written gets `Write`; nothing is changed by a refusal.
+
+`level.world_uid(host)` is a stable UUID (`u128`) of a level, made when first asked and kept in `uid.dat` in the level's
+folder, so a mod can key its data by it across restarts. `host.pre_login_permission_level(uuid)` gives the permission level
+(0 to 4) a UUID holds or will get, for a `player_login` handler that has no `PlayerRef` yet; it returns `None` on a
+client and where no server is open to players.
+
 `host.create_offline_player_data(uuid, name)` writes a fresh file for a UUID that never joined, so the writes above have
 something to edit: empty inventory and ender chest, full health and food, the world's default game mode, the Overworld at
 the world spawn and `bukkit.lastKnownName` set to `name`. It refuses with `OfflinePlayerDataRefusal::Exists` when a file

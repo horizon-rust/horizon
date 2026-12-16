@@ -331,6 +331,17 @@ fn current_block_tags(
     synced_block_tags(synced).unwrap_or_else(|| fallback.clone())
 }
 
+fn resolve_block_tags(
+    ids: &BlockIds,
+    fallback: &HashMap<String, HashSet<String>>,
+    synced: Option<(
+        &horizon_protocol::registry::Builtin,
+        &horizon_protocol::registry::Dynamic,
+    )>,
+) -> BlockIds {
+    ids.with_block_tags(&current_block_tags(fallback, synced))
+}
+
 /// What a pack that names block tags took from the world when it loaded: those tags' members
 /// and the biome names its `BIOME_*` constants count. The pack loads again when either differs.
 #[derive(Clone, Debug, PartialEq)]
@@ -382,15 +393,6 @@ pub(in crate::game) fn synced_block_tags(
 mod tag_source_tests {
     use super::*;
     use horizon_protocol::registry::{Builtin, Dynamic, Ids};
-
-    /// The two steps of the pack load.
-    fn resolve_block_tags(
-        ids: &BlockIds,
-        fallback: &HashMap<String, HashSet<String>>,
-        synced: Option<(&Builtin, &Dynamic)>,
-    ) -> BlockIds {
-        ids.with_block_tags(&current_block_tags(fallback, synced))
-    }
 
     #[test]
     fn a_pack_compares_only_the_tags_it_names_and_the_biomes() {
@@ -688,7 +690,7 @@ impl Game<'_> {
                 horizon_client::sprites::set_labpbr_maps(false);
                 self.reload_packs();
             }
-            self.sync_pack_meshing();
+            self.sync_block_layers();
             return false;
         }
         let native = (dev_pack().is_none() && selected.starts_with("horizon:"))
@@ -786,7 +788,7 @@ impl Game<'_> {
                             .collect();
                         let tagged = (!tag_names.is_empty())
                             .then(|| TaggedInputs::of(&tag_names, &block_tags, biome_names));
-                        let ids = declared.with_block_tags(&block_tags);
+                        let ids = resolve_block_tags(&declared, &world.block_tags, synced);
                         for note in &ids.notes {
                             log::warn!("shader pack {name}: block.properties: {note}");
                         }
@@ -877,7 +879,7 @@ impl Game<'_> {
                 self.shader_pack_failed(name, dimension, &error, no_room);
             }
         }
-        self.sync_pack_meshing();
+        self.sync_block_layers();
         // Wait for a settled pipeline and resource loader: the no-pack dimension marker
         // below must not be mistaken for new demand while its resource reload is pending.
         // This also releases maps after synchronous pack-open errors, which never poll.
@@ -1035,7 +1037,7 @@ impl Game<'_> {
     /// tag changes all converge here, and the four are published together so a successful
     /// reload queues one remesh, or none when it meshes as before. A worker keeps its
     /// immutable table snapshot; changing it invalidates resident and pending meshes.
-    fn sync_pack_meshing(&mut self) {
+    fn sync_block_layers(&mut self) {
         let ids = self.pack_ids.as_ref();
         let lighting = ids.is_some_and(|ids| !ids.old_lighting);
         let shader_pack = ids.is_some();
