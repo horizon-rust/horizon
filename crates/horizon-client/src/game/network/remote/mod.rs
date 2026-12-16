@@ -859,7 +859,7 @@ pub(super) struct Remote {
     /// The local player's profile UUID (always in the level).
     pub(in crate::game) profile: u128,
     /// The local player's profile name: its score holder and team member.
-    pub(super) profile_name: String,
+    pub(in crate::game) profile_name: String,
     /// `MultiPlayerGameMode.destroyBlockPos`, `.destroyProgress` and the face last sent: the block
     /// the break targets, which outlives the break itself.
     destroying: Option<([i32; 3], u8, f32)>,
@@ -1482,14 +1482,14 @@ impl Game<'_> {
     }
     fn remote_player_eating(
         &mut self,
-        item: &str,
+        stack: &ItemStack,
         ticks: u32,
         at: [f64; 3],
         eye: f64,
         pitch: f32,
         yaw: f32,
     ) {
-        self.remote_player_eating_body(item, ticks, at, eye, pitch, yaw)
+        self.remote_player_eating_body(stack, ticks, at, eye, pitch, yaw)
     }
     pub(in crate::game) fn send_export_view_position(&mut self) {
         if !self.replay.playing()
@@ -2280,8 +2280,17 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
     fn pick(&mut self) {
         // Minecraft.pickBlockOrEntity: an entity before the block is asked
         // for (`handlePickItemFromEntity`), else the block.
-        if let Some(entity) = self.0.pick_entity_hit() {
-            if let Some(id) = entity {
+        let mut block = None;
+        let mut entity = None;
+        if let Some(hit) = self.0.pick_entity_hit() {
+            let Some(id) = hit else { return };
+            entity = self
+                .0
+                .native_lifecycle
+                .epoch()
+                .map(|epoch| mod_api::EntityRef::new(epoch, id as u32));
+            if entity.is_none() {
+                // No epoch to name the entity with: vanilla pick stands.
                 if self
                     .0
                     .native_interaction(
@@ -2297,21 +2306,44 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
                     id,
                     include_data: self.0.has_control_down(),
                 }));
-            }
-        } else if let Some(hit) = self.0.pick() {
-            if self
-                .0
-                .native_interaction(
-                    InteractionKey::PickBlock,
-                    Hand::Main,
-                    mod_api::InteractionAttempt::Press,
-                )
-                .canceled
-            {
                 return;
             }
+        } else if let Some(hit) = self.0.pick() {
+            block = Some(mod_api::BlockPos::new(hit.pos[0], hit.pos[1], hit.pos[2]));
+        } else {
+            return;
+        }
+        if self
+            .0
+            .native_interaction(
+                InteractionKey::PickBlock,
+                Hand::Main,
+                mod_api::InteractionAttempt::Press,
+            )
+            .canceled
+        {
+            return;
+        }
+        // `client_pick`: observe, cancel, or redirect the target. The stack
+        // is the server's to decide here, so a set stack is ignored.
+        let mut stack = None;
+        let mut canceled = false;
+        self.0
+            .native_client_pick(&mut block, &mut entity, &mut stack, &mut canceled);
+        // Clearing both targets cancels; a final target outside vanilla
+        // reach, or a stale-epoch entity, is not sent either. The server
+        // checks reach again, but it cannot recover a discarded epoch.
+        if canceled || !self.0.client_pick_target_ok(block, entity) {
+            return;
+        }
+        if let Some(entity) = entity {
+            self.0.send(S::PickItemFromEntity(play::PickItemFromEntity {
+                id: entity.id() as i32,
+                include_data: self.0.has_control_down(),
+            }));
+        } else if let Some(block) = block {
             self.0.send(S::PickItemFromBlock(play::PickItemFromBlock {
-                pos: hit.pos,
+                pos: [block.x, block.y, block.z],
                 include_data: self.0.has_control_down(),
             }));
         }

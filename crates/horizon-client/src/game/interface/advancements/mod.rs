@@ -27,6 +27,8 @@ use std::{
     time::Instant,
 };
 
+#[cfg(test)]
+mod criterion_view_tests;
 mod location_memo;
 #[cfg(test)]
 mod progress_tests;
@@ -909,6 +911,25 @@ impl Game<'_> {
             recipes: asked.recipes.then(|| g.recipe_book.recipes.clone()),
         }
     }
+    /// The player's active effects as `EntityPredicate` sees them, at this
+    /// moment. A hurt stashes these with its view so a predicate requiring
+    /// an effect the hit applies only afterwards (a shulker bullet's
+    /// levitation) does not grant on that hit: the trigger belongs inside
+    /// `hurtServer`, before the post-hit effects.
+    pub(in crate::game) fn player_effect_views(&self) -> Vec<adv::EffectView> {
+        self.potions
+            .effects
+            .list
+            .iter()
+            .map(|e| adv::EffectView {
+                id: horizon_client::brewing::namespaced(e.id).to_owned(),
+                amplifier: e.amplifier,
+                duration: e.duration,
+                ambient: e.ambient,
+                visible: e.visible,
+            })
+            .collect()
+    }
     /// [`Self::player_entity`] for `trigger`'s criteria: what the player
     /// looks at, and its level, statistics, advancements and recipes, only
     /// when one of them may ask (a ray against every entity and copies of
@@ -933,7 +954,33 @@ impl Game<'_> {
             all.or(tree.player_facts_asked(t))
         });
         me.player_facts = self.player_facts(asked);
+        if triggers.iter().any(|t| tree.may_test_scores(t)) {
+            me.scores = Some(self.known_scores(super::commands::Target::Player));
+        }
         me
+    }
+    /// `Scoreboard.getPlayerScoreInfo` of `t` for every objective, for
+    /// `EntityHasScoreCondition`: its holder is the player's name or the
+    /// entity's UUID text, as `/scoreboard` writes it. An entity that was
+    /// never given a UUID has no scores under any holder.
+    fn known_scores(&self, t: super::commands::Target) -> BTreeMap<String, i32> {
+        use super::commands::Target;
+        let holder = match t {
+            Target::Player => Some(self.acting_player_name().to_owned()),
+            Target::Mob(id) => self
+                .try_known_resident_entity_uuid_at(self.dim.key(), id)
+                .or_else(|| self.persist.uuids.get(&id).copied())
+                .map(horizon_client::save::uuid_text),
+            _ => None,
+        };
+        holder.map_or_else(BTreeMap::new, |holder| {
+            self.score
+                .board
+                .holder_scores(&holder)
+                .into_iter()
+                .map(|(objective, value)| (objective.name.clone(), value))
+                .collect()
+        })
     }
     /// The player's level, statistics, advancements and recipes that
     /// `asked` names, and its food, for `PlayerPredicate`; records not
@@ -990,7 +1037,14 @@ impl Game<'_> {
                 self.craft_size,
             )
         });
+        let known = self.known_player_movement();
         EntityView {
+            // `ServerPlayer.getKnownMovement`: what its client moved this
+            // tick, or its vehicle's when it does not steer it.
+            movement: Some(adv::MovementView {
+                per_tick: [known.x, known.y, known.z],
+                fall_distance: p.fall_distance,
+            }),
             kind: "minecraft:player".into(),
             position: [p.position.x, p.position.y, p.position.z],
             // Entity.isOnFire on a server: remainingFireTicks (players aren't fire immune).
@@ -1009,19 +1063,7 @@ impl Game<'_> {
             equipment: eq,
             slots: slots.unwrap_or_default(),
             vehicle,
-            effects: self
-                .potions
-                .effects
-                .list
-                .iter()
-                .map(|e| adv::EffectView {
-                    id: horizon_client::brewing::namespaced(e.id).to_owned(),
-                    amplifier: e.amplifier,
-                    duration: e.duration,
-                    ambient: e.ambient,
-                    visible: e.visible,
-                })
-                .collect(),
+            effects: self.player_effect_views(),
             gamemode: Some(self.mode.name().to_owned()),
             team: self.player_team().map(|t| t.name.clone()),
             entity_tags: Some(
@@ -1250,6 +1292,8 @@ impl Game<'_> {
             targeted_entity: m.ai.target,
             nbt,
             team: self.mob_team_of(m).map(|t| t.name.clone()),
+            scores: (self.adv.tree.tests_scores())
+                .then(|| self.known_scores(super::commands::Target::Mob(m.id))),
             ..Default::default()
         }
     }
@@ -2437,8 +2481,18 @@ impl Game<'_> {
         );
     }
     /// `EntityHurtPlayerTrigger`: the player and the damage it took.
-    pub(super) fn trigger_entity_hurt_player(&mut self, damage: &adv::DamageView) {
-        let me = self.player_entity_for("minecraft:entity_hurt_player");
+    /// `effects` is the player's effects at the hurt, stashed with a known
+    /// view: a hit that applies an effect afterwards must not satisfy a
+    /// predicate requiring it.
+    pub(super) fn trigger_entity_hurt_player(
+        &mut self,
+        damage: &adv::DamageView,
+        effects: Option<&[adv::EffectView]>,
+    ) {
+        let mut me = self.player_entity_for("minecraft:entity_hurt_player");
+        if let Some(effects) = effects {
+            me.effects = effects.to_vec();
+        }
         let damage = damage.clone();
         self.trigger("minecraft:entity_hurt_player", move |c, w| {
             let pctx = adv::Entities {
