@@ -7952,4 +7952,144 @@ pub(super) mod tests {
             });
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn take_region_back_reregisters_tick_and_sculk_while_preserving_live_state() {
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, spare, _shared, spares| {
+                spares.give(spare);
+                a.sync_tick_chunks();
+                a.sculk_sync_index();
+
+                let mut born = a.region_topology().born.into_iter().next().unwrap();
+                let chunks = chunks_of(&born.game);
+                let target_chunk = chunks[0];
+                let key = (target_chunk.x, target_chunk.z);
+
+                // Server observes departure before landing.
+                a.sync_tick_chunks();
+                a.sculk_sync_index();
+                assert!(!a.sculk.known.contains(&key));
+                assert!(a.block_ticks.blocks.chunk(target_chunk).is_none());
+
+                let base_x = target_chunk.x * 16;
+                let base_z = target_chunk.z * 16;
+                let hopper_pos = (base_x + 2, 64, base_z + 2);
+                let comp_pos = horizon_core::position::BlockPos::new(base_x + 4, 64, base_z + 4);
+                let sculk_pos = (base_x + 6, 64, base_z + 6);
+
+                let hopper_id = born
+                    .game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:hopper")
+                    .unwrap()
+                    .0;
+                let comp_id = born
+                    .game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:comparator")
+                    .unwrap()
+                    .0;
+                let sculk_id = born
+                    .game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:sculk_sensor")
+                    .unwrap()
+                    .0;
+
+                // Stale saved NBT on the returned chunk (InhabitedTime=100, hopper cooldown=3,
+                // comparator OutputSignal=4) must NOT overwrite the region's live values.
+                let mut extras = horizon_client::chunk::ChunkExtras::default();
+                extras
+                    .root
+                    .insert("InhabitedTime".into(), horizon_core::nbt::Tag::Long(100));
+                extras.block_entity_sources.push((
+                    hopper_pos,
+                    horizon_core::nbt::Tag::compound([
+                        ("id", horizon_core::nbt::Tag::String("minecraft:hopper".into())),
+                        ("x", horizon_core::nbt::Tag::Int(hopper_pos.0)),
+                        ("y", horizon_core::nbt::Tag::Int(hopper_pos.1)),
+                        ("z", horizon_core::nbt::Tag::Int(hopper_pos.2)),
+                        ("TransferCooldown", horizon_core::nbt::Tag::Int(3)),
+                    ]),
+                ));
+                extras.block_entities.push(horizon_core::nbt::Tag::compound([
+                    (
+                        "id",
+                        horizon_core::nbt::Tag::String("minecraft:comparator".into()),
+                    ),
+                    ("x", horizon_core::nbt::Tag::Int(comp_pos.x)),
+                    ("y", horizon_core::nbt::Tag::Int(comp_pos.y)),
+                    ("z", horizon_core::nbt::Tag::Int(comp_pos.z)),
+                    ("OutputSignal", horizon_core::nbt::Tag::Int(4)),
+                ]));
+                born.game.world.chunks.mutate_chunk(key, |c| {
+                    let c = Arc::make_mut(c);
+                    c.set(hopper_pos.0 & 15, hopper_pos.1, hopper_pos.2 & 15, hopper_id);
+                    c.set(comp_pos.x & 15, comp_pos.y, comp_pos.z & 15, comp_id);
+                    c.set(sculk_pos.0 & 15, sculk_pos.1, sculk_pos.2 & 15, sculk_id);
+                    c.saved = Some(Arc::new(extras));
+                });
+
+                // Live region state advanced beyond the stale saved NBT.
+                born.game.world.inhabited.insert(key, 500);
+                born.game.hoppers.insert(
+                    hopper_pos,
+                    crate::game::machines::HopperState::with_cooldown(7),
+                );
+                born.game
+                    .block_ticks
+                    .comparator_outputs
+                    .insert(comp_pos, 12);
+
+                let rev_before = a.world.chunks.membership_revision();
+                a.take_region_back(&mut born.game, &chunks);
+                assert_ne!(
+                    a.world.chunks.membership_revision(),
+                    rev_before,
+                    "take_region_back must bump membership_revision"
+                );
+
+                // Post-landing sync re-registers ticking & sculk without clobbering live state.
+                a.sync_tick_chunks();
+                a.sculk_sync_index();
+
+                assert!(
+                    a.block_ticks.blocks.chunk(target_chunk).is_some(),
+                    "returned chunk must be registered in block_ticks"
+                );
+                assert!(
+                    a.sculk.known.contains(&key),
+                    "sculk index must track returned chunk"
+                );
+                assert_eq!(
+                    a.sculk.known_revision,
+                    Some(a.world.chunks.membership_revision()),
+                    "sculk revision must advance to post-landing membership_revision"
+                );
+                assert_eq!(
+                    a.world.inhabited.get(&key),
+                    Some(&500),
+                    "live InhabitedTime must not be overwritten by stale saved NBT"
+                );
+                assert_eq!(
+                    a.hoppers.get(&hopper_pos).map(|h| h.cooldown),
+                    Some(7),
+                    "live hopper cooldown must not be overwritten by stale saved NBT"
+                );
+                assert_eq!(
+                    a.block_ticks.comparator_outputs.get(&comp_pos),
+                    Some(&12),
+                    "live comparator output must not be overwritten by stale saved NBT"
+                );
+            });
+        });
+    }
 }

@@ -36,7 +36,10 @@ const MAX_RECENT_DELTAS: usize = 256;
 /// brought the map to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChunkMembershipDelta {
+    /// A column newly loaded or generated into this map (`ChunkMap::insert`).
     Added(Key),
+    /// A live column returned from a region transfer (`ChunkMap::take_back`).
+    Returned(Key),
     Removed(Key),
     Reset,
 }
@@ -114,6 +117,9 @@ pub struct ChunkMap {
     recent_deltas: VecDeque<(u64, ChunkMembershipDelta)>,
     /// The resident chunks generation has not placed its animals in yet.
     fresh: FxHashSet<Key>,
+    /// Resident columns that entered this map via live region transfer (`lend` / `take_back`)
+    /// rather than a fresh `insert`, so full-scan consumers still distinguish them from disk loads.
+    transferred: FxHashSet<Key>,
     /// The columns inserted (loaded, or put in place of the resident one) since the anticheat's
     /// recorder last took them, with their `world::recorder_order`, at most
     /// `RECORDER_WRITES_KEPT`; kept only while it runs: their blocks changed without a write in
@@ -152,6 +158,7 @@ impl Default for ChunkMap {
             min_valid_revision: revision,
             recent_deltas: VecDeque::new(),
             fresh: FxHashSet::default(),
+            transferred: FxHashSet::default(),
             recorder_loads: None,
             attachment_observer: None,
             near: FxHashMap::default(),
@@ -504,6 +511,9 @@ impl ChunkMap {
         } else if !self.fresh.is_empty() {
             self.fresh.remove(&key);
         }
+        if !self.transferred.is_empty() {
+            self.transferred.remove(&key);
+        }
         let cached = Arc::clone(&chunk);
         let previous = self.columns.insert(key, chunk);
         if let Some(loads) = &mut self.recorder_loads
@@ -609,6 +619,9 @@ impl ChunkMap {
         if previous.is_some() {
             self.touch(*key);
             self.fresh.remove(key);
+            if !self.transferred.is_empty() {
+                self.transferred.remove(key);
+            }
             if !removed_from_grid {
                 self.grid_missing -= 1;
             }
@@ -639,6 +652,7 @@ impl ChunkMap {
             self.unload_attachments();
             self.columns.clear();
             self.fresh.clear();
+            self.transferred.clear();
             self.near.clear();
             if self.grid.len() > 4096 {
                 self.grid = Box::new([]);
@@ -690,6 +704,12 @@ impl ChunkMap {
     pub fn remove_fresh(&mut self, key: &Key) {
         self.fresh.remove(&self.canonical(*key));
     }
+    /// Whether `key` entered this map via live region transfer (`lend` / `take_back`)
+    /// rather than a fresh `insert`.
+    #[inline]
+    pub fn is_transferred(&self, key: &Key) -> bool {
+        self.transferred.contains(&self.canonical(*key))
+    }
     pub fn get_mut(&mut self, key: &Key) -> Option<&mut Arc<Chunk>> {
         let key = &self.canonical(*key);
         let chunk = self.columns.get_mut(key)?;
@@ -724,13 +744,17 @@ impl ChunkMap {
             .collect();
         let mut gone = Vec::new();
         let no_alias = !self.alias.is_some();
-        let (fresh, near) = (&mut self.fresh, &mut self.near);
+        let (fresh, transferred, near) = (&mut self.fresh, &mut self.transferred, &mut self.near);
         let mut take = |key: Key, chunk: Arc<Chunk>| {
             let r = region_of(key).expect("extracted for its region");
             gone.push(key);
             if fresh.remove(&key) {
                 out[r].fresh.insert(key);
             }
+            if !transferred.is_empty() {
+                transferred.remove(&key);
+            }
+            out[r].transferred.insert(key);
             if no_alias {
                 for z in key.1 - 1..=key.1 + 1 {
                     for x in key.0 - 1..=key.0 + 1 {
@@ -799,8 +823,9 @@ impl ChunkMap {
                         }
                     }
                 }
+                self.transferred.insert(key);
                 self.revision = next_revision();
-                self.record_delta(ChunkMembershipDelta::Added(key));
+                self.record_delta(ChunkMembershipDelta::Returned(key));
             }
             self.cache_slot(key, new);
         }
@@ -1121,37 +1146,44 @@ pub(crate) mod tests {
         assert!(!parts[1].surrounded((0, 0)));
 
         // Merging one region into the other (`absorber.take_back(absorbed)`) bumps revision,
-        // emits `Added` deltas, and restores `surrounded((0, 0))` across the seam.
+        // emits `Returned` deltas, marks transferred columns, and restores `surrounded((0, 0))`
+        // across the seam.
         let mut absorber = parts.remove(0);
         let absorbed = parts.remove(0);
+        assert!(absorber.is_transferred(&(-1, 0)));
+        assert!(absorbed.is_transferred(&(0, 0)));
         let before_merge = absorber.membership_revision();
         absorber.take_back(absorbed);
         assert_ne!(absorber.membership_revision(), before_merge);
-        let added: Vec<_> = absorber
+        let returned: Vec<_> = absorber
             .deltas_since(before_merge)
             .expect("merge deltas kept")
             .collect();
-        assert_eq!(added.len(), 6);
+        assert_eq!(returned.len(), 6);
         assert!(
-            added
+            returned
                 .iter()
-                .all(|(_, d)| matches!(d, ChunkMembershipDelta::Added(_)))
+                .all(|(_, d)| matches!(d, ChunkMembershipDelta::Returned(_)))
         );
+        assert!(absorber.is_transferred(&(0, 0)));
         assert!(absorber.surrounded((0, 0)));
 
         // Landing back onto the original map after the region loaded a new chunk and dropped one
         // updates both `membership_revision` and `near` (`surrounded`) accurately.
         absorber.remove(&(1, 1));
         absorber.insert((2, 0), Arc::new(Chunk::empty(2, 0)));
+        assert!(!absorber.is_transferred(&(2, 0)));
         let before_land = map.membership_revision();
         map.take_back(absorber);
         assert_ne!(map.membership_revision(), before_land);
         assert_eq!(map.len(), 9);
+        assert!(map.is_transferred(&(0, 0)));
         assert!(
             !map.surrounded((0, 0)),
             "dropped (1, 1) must not remain counted in near"
         );
         map.insert((1, 1), Arc::new(Chunk::empty(1, 1)));
+        assert!(!map.is_transferred(&(1, 1)));
         assert!(map.surrounded((0, 0)));
     }
 
