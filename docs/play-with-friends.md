@@ -268,3 +268,37 @@ host's version), `host_unreachable`, `full`, `rate_limited`, `bad_request`.
   relay** with the short code; chat, movement and blocks both ways, then the ended invite.
 - Two machines over a tailnet with the code alone (`--role host` on one, `--role guest --code …` on the
   other).
+
+
+## Optional Atyha transport for a LAN world
+
+This experimental companion is off by default and does not change the existing
+Friends menu or invite codes. Both players build it from the same checkout:
+
+```sh
+cargo build --locked -p horizon-friends --features atyha-bridge --bin horizon-atyha
+```
+
+1. The host opens a single-player world and uses **Open to LAN** as usual.
+2. Both players set `HORIZON_ATYHA_PASSWORD` to the same strong random password
+   and keep it private. The host runs `target/debug/horizon-atyha host <LAN-port>`.
+   Share the printed invite code and password privately.
+3. The guest runs `target/debug/horizon-atyha join <invite-code>` and pastes the
+   printed loopback address into **Multiplayer → Direct Connection**.
+4. Stop the host companion with Ctrl+C to close the room. Close the LAN world
+   separately if desired. A reconnect needs a fresh guest companion.
+
+This does not start a dedicated game server or ask the router to forward a
+port. The host's normal Open to LAN setting can still expose the world to
+nearby devices on their own network. The companion only connects to that
+world on loopback and does not change online-mode authentication. The guest
+listener is loopback-only and intended for a trusted local desktop, not a
+shared machine with untrusted local users.
+
+Atyha uses Nostr relays for signaling and STUN for peer discovery. Restrictive
+networks can require TURN; no TURN service is bundled. Supply the host's ICE
+servers via `HORIZON_ATYHA_ICE`, a JSON list of objects with `urls` and,
+where applicable, `username` and `credential`. To choose signaling relays,
+set `HORIZON_ATYHA_RELAYS` to the same comma-separated secure WebSocket URLs
+on both machines. Relays and any STUN/TURN service see connection metadata.
+The Minecraft stream is carried over the authenticated WebRTC connection.
