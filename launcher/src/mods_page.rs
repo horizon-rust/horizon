@@ -1705,23 +1705,17 @@ impl Launcher {
         let target_changed = self.mods.set_target(id, home, java);
         // The instance moved to another Horizon (picked, or an update it follows): the versions
         // that fit change, so look for updates again.
-        let plays = self.selected().cloned().map(|tag| {
-            match self
-                .selected_instance()
-                .and_then(horizon_launcher::native_fit::plays)
-            {
-                Some(plays) => format!("{tag}@{}", plays.revision),
+        let plays = self
+            .selected()
+            .cloned()
+            .map(|tag| match self.native_build_of(&tag) {
+                Some(build) => format!("{tag}@{}", build.horizon),
                 None => tag,
-            }
-        });
+            });
         let build_changed = self.mods.set_build(plays);
         if self.mods.loaded && !target_changed && self.mods.java.is_none() && build_changed {
             self.mods.updates.clear();
             self.mods_check_updates();
-            if self.mods.asked && self.mods.source() == SourceId::Horizon {
-                self.mods.about.clear();
-                self.mods_search_keeping(0, true);
-            }
         }
         if !self.mods.loaded || target_changed {
             // Never wait on the draw's thread: hold a try-lock through the
