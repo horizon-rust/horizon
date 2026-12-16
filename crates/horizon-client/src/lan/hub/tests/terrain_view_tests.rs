@@ -862,12 +862,27 @@ fn break_reveal_does_not_insert_stale_reveals_across_view_redefinition_or_switch
     };
 
     let done = std::sync::atomic::AtomicBool::new(false);
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let started = std::sync::Barrier::new(2);
+    struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+            started.wait();
+            loop {
                 region.reveal_terrain_after_break(1, &mut world, [10, 64, 1]);
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if done.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
             }
         });
+        let _stop = StopOnDrop(&done);
+        started.wait();
         for _ in 0..200 {
             hub.define_terrain_view("test", 1, &no_reveals, resolve)
                 .unwrap();
@@ -891,8 +906,8 @@ fn break_reveal_does_not_insert_stale_reveals_across_view_redefinition_or_switch
         }
         hub.define_terrain_view("test", 1, &no_reveals, resolve)
             .unwrap();
-        done.store(true, std::sync::atomic::Ordering::Relaxed);
     });
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) > 0);
 
     assert_no_reveals(&hub);
     assert!(
