@@ -7,6 +7,9 @@ mod icons;
 #[cfg(test)]
 #[path = "inventory_changed_tests.rs"]
 mod inventory_changed_tests;
+#[cfg(test)]
+#[path = "local_player_triggers_tests.rs"]
+mod local_player_triggers_tests;
 use horizon_client::actions::Action;
 use horizon_client::{
     advancements::{self as adv, EntityView, Frame, ItemView, Progress, Tree},
@@ -2702,6 +2705,27 @@ impl Game<'_> {
             adv::conditions(&c["player"], &ctx, w) && adv::block(c, pos, w)
         });
     }
+    /// The block-contact criteria of a tick's motion events
+    /// (`ServerPlayer.onInsideBlock`, `HoneyBlock.entityInside`):
+    /// `enter_block` for every block the player's pass was inside, and
+    /// `slide_down_block` on the twentieth tick. Shared by the guest drain
+    /// (`guest_body`) and the integrated owner's drain (`record_combat`), so
+    /// both fire the same triggers once per event.
+    pub(super) fn drain_motion_triggers(&mut self, events: &[horizon_client::motion::MotionEvent]) {
+        for event in events {
+            match event {
+                horizon_client::motion::MotionEvent::EnterBlock { state } => {
+                    self.trigger_enter_block(*state);
+                }
+                horizon_client::motion::MotionEvent::HoneySlide { pos, .. }
+                    if self.world.game_time % 20 == 0 =>
+                {
+                    self.trigger_honey_slide([pos.x, pos.y, pos.z]);
+                }
+                _ => {}
+            }
+        }
+    }
     /// `TargetBlockTrigger`: signal and projectile conditions are evaluated in
     /// the shooter's context, including distance from the shooter.
     pub(super) fn trigger_target_hit(&mut self, projectile: &EntityView, strength: i32) {
@@ -3066,8 +3090,8 @@ impl Game<'_> {
             }
         }
     }
-    /// The slots held by shown advancement, recipe, pack, narrator and insecure-chat toasts,
-    /// as bits. While any enabled mod holds toasts, all slots report occupied so newly
+    /// The slots held by shown advancement, recipe, pack, narrator, insecure-chat and mods'
+    /// toasts, as bits. While any enabled mod holds toasts, all slots report occupied so newly
     /// queued toasts wait until the last holder releases.
     pub(super) fn toast_slots_used(&self) -> u32 {
         let packs = self.server_packs.toast_slots();
@@ -3079,7 +3103,10 @@ impl Game<'_> {
             .chain(packs)
             .chain(self.narrator_toast.as_ref().and_then(|t| t.slot))
             .chain(self.insecure_chat.toast.as_ref().and_then(|t| t.slot))
-            .fold(self.tutorial_toast_slots(), |used, slot| used | 1 << slot);
+            .fold(
+                self.tutorial_toast_slots() | self.mod_toasts.slots(),
+                |used, slot| used | 1 << slot,
+            );
         self.toast_holds.blocked_slots(occupied, Self::TOAST_SLOTS)
     }
     pub(super) fn add_advancement_toast(&mut self, mut toast: Toast) {

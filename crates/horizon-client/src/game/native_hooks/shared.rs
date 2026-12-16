@@ -935,10 +935,10 @@ impl Game<'_> {
         // joined first): its social properties apply from here too, not only
         // while a title exists to poll them.
         crate::title::apply_fetched_account_properties();
-        let held = self.toasts_held();
+        let blocked = self.toasts_held() || self.toast_slots_used() & 1 != 0;
         let pending = self.title.as_mut().and_then(|title| {
             title.poll_backup();
-            (!held).then(|| title.take_pending_toast()).flatten()
+            (!blocked).then(|| title.take_pending_toast()).flatten()
         });
         if let Some(toast) = pending.and_then(|toast| self.add_system_toast(toast))
             && let Some(title) = self.title.as_mut()
@@ -1134,8 +1134,57 @@ impl Game<'_> {
         if canceled {
             ScreenMousePre::Canceled
         } else {
+            // The pointer-motion notification waits for the caller's
+            // container gate (`screen_pointer_motion_drag`), so a drag a
+            // container listener cancels notifies no observers.
             ScreenMousePre::Passed(ScreenMousePost::Drag { button, delta })
         }
+    }
+    /// Hover motion's Pre: no button held, same gates as the drag Pre.
+    /// Cancel skips screen motion handlers; the cursor keeps its new
+    /// position either way. Motion that passes also reaches the
+    /// `screen_pointer_motion` listeners.
+    pub(super) fn screen_mouse_moved_canceled(&self, previous: (f32, f32)) -> bool {
+        if !self.screen_mouse_hooks_input() || self.cursor == previous {
+            return false;
+        }
+        let held = if self.pad_synthetic_input() {
+            self.pad.menu.held[0] || self.pad.menu.held[1]
+        } else {
+            // Any held button, not only the active drag button: a release
+            // clears `drag_button` while another button stays held, and
+            // that movement is not hover.
+            !self.physical_buttons.is_empty()
+        };
+        if held {
+            return false;
+        }
+        let Some(screen) = self.screen_view_now() else {
+            return false;
+        };
+        let delta = [self.cursor.0 - previous.0, self.cursor.1 - previous.1];
+        let modifiers = super::glfw_modifiers(self.modifiers);
+        let mut canceled = false;
+        self.native_screen_mouse_moved_pre(&screen, delta, modifiers, &mut canceled);
+        if !canceled {
+            self.native_screen_pointer_motion(&screen, delta, modifiers);
+        }
+        canceled
+    }
+    /// Notify `screen_pointer_motion` observers of a drag that passed both
+    /// the screen Pre and the container gate.
+    pub(super) fn screen_pointer_motion_drag(&self, post: &ScreenMousePost) {
+        let ScreenMousePost::Drag { delta, .. } = post else {
+            return;
+        };
+        let Some(screen) = self.screen_view_now() else {
+            return;
+        };
+        self.native_screen_pointer_motion(
+            &screen,
+            *delta,
+            super::glfw_modifiers(self.modifiers),
+        );
     }
     /// The Post of a mouse input whose Pre let it through, once the screen's
     /// own handling has run. The screen is the one open then (none, and no
