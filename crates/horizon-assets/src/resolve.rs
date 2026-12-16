@@ -68,7 +68,10 @@ fn effective_slots<'a>(
     // Root first, so a leaf-most definition overwrites its ancestors'.
     for model in chain.iter().rev() {
         effective.extend(
-            model.textures.iter().map(|(name, slot)| (name.as_str(), slot)),
+            model
+                .textures
+                .iter()
+                .map(|(name, slot)| (name.as_str(), slot)),
         );
     }
     if let Some(child) = child {
@@ -418,7 +421,10 @@ impl ModelLibrary {
             }) => {
                 charge(
                     work,
-                    effective.iter().map(|(name, slot)| slot_cost(*name, *slot)).sum(),
+                    effective
+                        .iter()
+                        .map(|(name, slot)| slot_cost(name, slot))
+                        .sum(),
                 )?;
                 let inherited: BTreeMap<String, TextureSlot> = effective
                     .iter()
@@ -1032,9 +1038,10 @@ mod tests {
         // Every slot referencing the same absent target resolves to nothing,
         // and the target itself is cached with them rather than re-walked
         // from each referencing slot.
-        let library = library(&[
-            ("block/dangling", r##"{"textures":{"a":"#z","b":"#z","c":"#a"}}"##),
-        ]);
+        let library = library(&[(
+            "block/dangling",
+            r##"{"textures":{"a":"#z","b":"#z","c":"#a"}}"##,
+        )]);
         let model = library.resolve("block/dangling").unwrap();
         assert!(model.textures.is_empty());
         for name in ["a", "b", "c", "z"] {
