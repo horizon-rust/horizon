@@ -38,7 +38,7 @@ use horizon_world::{
     fluid::{FluidKind, FluidState},
     registry::BlockStateId,
 };
-pub use mod_geometry::{has_section_geometry, register_section_geometry};
+pub use mod_geometry::{ModelData, has_section_geometry, register_section_geometry};
 use mod_tint::ModLayer;
 pub use mod_tint::{
     ModTintValues, has_custom_block_tint_sources, register_block_tint_sources,
@@ -512,6 +512,18 @@ pub struct TerrainSource {
     cell: u32,
 }
 impl TerrainSource {
+    /// The same model/fluid pair lookup as the pack's storage shader, when the
+    /// device needs the resolved material in a vertex attribute instead.
+    pub(crate) fn material(self, ids: &[i32]) -> (i32, u32) {
+        let fluid = ((self.cell >> 12) & 1) as usize;
+        let id = ids
+            .as_chunks::<2>()
+            .0
+            .get(self.state as usize)
+            .filter(|_| self.cell & (1 << 13) != 0)
+            .map_or(-1, |pair| pair[fluid]);
+        (id, self.cell)
+    }
     pub(crate) fn new(state: u32, pos: [i32; 3], emission: u8, fluid: bool) -> Self {
         debug_assert!(pos.iter().all(|&v| (0..16).contains(&v)));
         Self {
@@ -1606,7 +1618,8 @@ impl MeshTables {
         let info = self.info.get(state.0 as usize)?;
         let [x, y, z] = pos;
         let origin = [x >> 4, z >> 4, y & !15];
-        let mut tints = Tints::new(region, biomes, zoom, blend_radius, origin).with_colormaps(self);
+        let mut tints =
+            Tints::new(region, biomes, zoom, blend_radius, origin, &[]).with_colormaps(self);
         let local = [x & 15, y & 15, z & 15];
         let tinted = (state.0, info);
         self.tint_at(tinted, 0, &mut tints, local, nether_shading, true)
@@ -1624,7 +1637,8 @@ impl MeshTables {
     ) -> u32 {
         let [x, y, z] = pos;
         let origin = [x >> 4, z >> 4, y & !15];
-        let mut tints = Tints::new(region, biomes, zoom, blend_radius, origin).with_colormaps(self);
+        let mut tints =
+            Tints::new(region, biomes, zoom, blend_radius, origin, &[]).with_colormaps(self);
         tints.water(x & 15, y & 15, z & 15)
     }
     /// `BlockColors` for each of the state's tint indices at `pos`, as the
@@ -1648,8 +1662,8 @@ impl MeshTables {
                 .map_or_else(Vec::new, |info| {
                     let [x, y, z] = pos;
                     let origin = [x >> 4, z >> 4, y & !15];
-                    let mut tints =
-                        Tints::new(region, biomes, zoom, blend_radius, origin).with_colormaps(self);
+                    let mut tints = Tints::new(region, biomes, zoom, blend_radius, origin, &[])
+                        .with_colormaps(self);
                     let local = [x & 15, y & 15, z & 15];
                     (0..i32::from(info.tint_count))
                         .map(|i| {
@@ -2186,6 +2200,7 @@ struct TintScratch {
 struct Tints<'a> {
     region: &'a [[Option<&'a Chunk>; 3]; 3],
     biomes: &'a Biomes,
+    model_data: &'a ModelData,
     zoom: BiomeZoom,
     radius: i32,
     plains: u16,
@@ -2216,10 +2231,12 @@ impl<'a> Tints<'a> {
         zoom: BiomeZoom,
         radius: i32,
         origin: [i32; 3],
+        model_data: &'a ModelData,
     ) -> Self {
         Self {
             region,
             biomes,
+            model_data,
             zoom,
             radius: radius.clamp(0, 7),
             plains: biomes.id("minecraft:plains"),
@@ -2244,6 +2261,7 @@ impl<'a> Tints<'a> {
         zoom: BiomeZoom,
         radius: i32,
         origin: [i32; 3],
+        model_data: &'a ModelData,
     ) -> Self {
         let mut asked_colors = std::mem::take(&mut scratch.asked_colors);
         asked_colors.clear();
@@ -2258,6 +2276,7 @@ impl<'a> Tints<'a> {
         Self {
             region,
             biomes,
+            model_data,
             zoom,
             radius: radius.clamp(0, 7),
             plains: biomes.id("minecraft:plains"),
@@ -2605,6 +2624,8 @@ pub struct Mesher<'a> {
     /// The answers of the client `BlockPart` methods the fluid mesher reads; empty tables when
     /// no part subscribes.
     pub part_tables: &'a part_tables::PartTables,
+    /// The mod block entity data the section meshes with, snapshotted for its job.
+    pub model_data: &'a ModelData,
 }
 impl Mesher<'_> {
     /// `region[dz][dx]` are the chunks around the meshed column (centre 1,1).
@@ -2639,6 +2660,7 @@ impl Mesher<'_> {
                     self.zoom,
                     self.blend_radius,
                     [center.x, center.z, base_y],
+                    self.model_data,
                 );
                 mod_geometry::add(self, &mut tints, &mut out);
                 tints.return_to(&mut scratch.tints);
@@ -2685,6 +2707,7 @@ impl Mesher<'_> {
                             self.zoom,
                             self.blend_radius,
                             [center.x, center.z, base_y],
+                            self.model_data,
                         )
                         .with_colormaps(self.tables);
                         mod_geometry::add(self, &mut tints, &mut out);
@@ -2746,6 +2769,7 @@ impl Mesher<'_> {
             self.zoom,
             self.blend_radius,
             [center.x, center.z, base_y],
+            self.model_data,
         )
         .with_colormaps(self.tables);
         let catalog = &self.render.model_catalog;
