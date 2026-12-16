@@ -649,17 +649,30 @@ impl ItemEntity {
         let block = if self.fire_ticks > 0 { 15 } else { light & 15 };
         (u32::from(light >> 4) * 16) | ((u32::from(block) * 16) << 8)
     }
+    #[inline]
     pub fn bounds(&self) -> Aabb {
         let [w, height, _] = self.dims();
         let h = f64::from(w) / 2.0;
-        Aabb::new(
-            Vec3::new(self.position.x - h, self.position.y, self.position.z - h),
-            Vec3::new(
-                self.position.x + h,
-                self.position.y + f64::from(height),
-                self.position.z + h,
-            ),
-        )
+        let fh = f64::from(height);
+        let position = self.position;
+        let (min, max) = (
+            Vec3::new(position.x - h, position.y, position.z - h),
+            Vec3::new(position.x + h, position.y + fh, position.z + h),
+        );
+        // With a finite, non-negative size (mod answers are bounded to that
+        // at ask time, and vanilla is) and a non-NaN position, the corners
+        // are ordered and `Aabb::new`'s Java min/max return them unchanged.
+        // Otherwise (a NaN position collapses that axis to its min corner
+        // under `new`) keep the long way.
+        if position.x.is_nan()
+            || position.y.is_nan()
+            || position.z.is_nan()
+            || !(h >= 0.0 && h.is_finite() && fh >= 0.0 && fh.is_finite())
+        {
+            Aabb::new(min, max)
+        } else {
+            Aabb::new_ordered(min, max)
+        }
     }
     /// `ItemEntity.hurtServer`'s health: `amount` off the health, and an item
     /// whose health reaches 0 is destroyed at once (`ItemStack.onDestroyed`,
@@ -2216,6 +2229,11 @@ pub struct ArmorStand {
     pub sync_dirty: bool,
     /// `NAME_TAG_DISTANCE` and `BELOW_NAME_DISTANCE` from server attribute updates.
     pub nameplate: crate::entities::nameplate::NameplateDistances,
+    /// `EntityTypeTags.POWDER_SNOW_WALKABLE_MOBS` membership of
+    /// `minecraft:armor_stand`, resolved from the world's entity type tags:
+    /// vanilla asks the tag before leather boots, so a datapack that adds
+    /// the stand lets it walk on powder snow barefoot.
+    pub powder_snow_walkable: bool,
     /// What `entity_size` answered for its standing pose and vanilla size (`EntityEvent.Size`):
     /// `dims`, `box_size` and `bounds` use it while it holds.
     pub size_answer: Option<crate::pose::SizeAnswer>,
@@ -2496,6 +2514,7 @@ impl ArmorStand {
             rest: None,
             sync_dirty: true,
             nameplate: Default::default(),
+            powder_snow_walkable: false,
             size_answer: None,
         }
     }
@@ -2819,7 +2838,8 @@ impl ArmorStand {
             .is_some_and(|s| &*s.item == "minecraft:leather_boots")
     }
     /// What powder snow asks of the stand (`PowderSnowBlock.getCollisionShape`): its fall,
-    /// which over 2.5 blocks lands it on the falling shape, and leather boots, which walk on it.
+    /// which over 2.5 blocks lands it on the falling shape, leather boots, which walk on it,
+    /// and the `powder_snow_walkable_mobs` tag membership a datapack can grant it.
     /// Without boots the stand keeps the position context's class for content shapes declared
     /// per entity class, as it collided before powder snow read its fall.
     fn powder_snow_subject(&self) -> crate::collisions::PowderSnowSubject<'static> {
@@ -2827,6 +2847,7 @@ impl ArmorStand {
         crate::collisions::PowderSnowSubject {
             fall_distance: self.enchantment_fall_distance,
             leather_boots,
+            walkable_type: self.powder_snow_walkable,
             position_class: !leather_boots,
             ..Default::default()
         }
@@ -4230,6 +4251,66 @@ mod honey_slide_tests {
         assert_eq!(first.random.state(), before, "no splash on the first tick");
     }
 
+    /// `bounds`' ordered fast path must agree with `Aabb::new`'s Java
+    /// min/max bit for bit, signed zeros, infinities and NaNs included.
+    #[test]
+    fn bounds_match_aabb_new_bit_for_bit() {
+        let bits = |b: Aabb| {
+            let (lo, hi) = (b.min_position(), b.max_position());
+            [
+                lo.x.to_bits(),
+                lo.y.to_bits(),
+                lo.z.to_bits(),
+                hi.x.to_bits(),
+                hi.y.to_bits(),
+                hi.z.to_bits(),
+            ]
+        };
+        for position in [
+            Vec3::new(0.5, 64.0, -0.5),
+            Vec3::new(0.125, -0.0, -0.125),
+            Vec3::new(-0.125, 0.0, 0.125),
+            Vec3::new(f64::INFINITY, 1.0, f64::NEG_INFINITY),
+            Vec3::new(f64::NAN, 1.0, 2.0),
+            Vec3::new(1.0, f64::NAN, 2.0),
+            Vec3::new(1.0, 2.0, f64::NAN),
+            Vec3::new(1e300, -1e300, 0.0),
+        ] {
+            let mut item = falling_item(0.5, 64.0, 0.5, 0.0, 0.0, 0.0);
+            item.position = position;
+            let expected = Aabb::new(
+                Vec3::new(position.x - 0.125, position.y, position.z - 0.125),
+                Vec3::new(position.x + 0.125, position.y + 0.25, position.z + 0.125),
+            );
+            assert_eq!(bits(item.bounds()), bits(expected), "{position:?}");
+        }
+        // Effective sizes from an `entity_size` answer: ordered ones take
+        // the fast path, the rest keep `Aabb::new`'s min/max (a negative
+        // width swaps the corners under `new`).
+        for size in [
+            [0.5, 1.0, 0.2125],
+            [0.0, 0.0, 0.2125],
+            [-1.0, 0.25, 0.2125],
+            [0.25, -0.5, 0.2125],
+            [f32::NAN, 0.25, 0.2125],
+            [0.25, f32::INFINITY, 0.2125],
+        ] {
+            let mut item = falling_item(0.5, 64.0, -0.5, 0.0, 0.0, 0.0);
+            item.size_answer = Some(crate::pose::SizeAnswer {
+                pose: mod_api::Pose::Standing,
+                vanilla: item.vanilla_dims(),
+                size: Some(size),
+            });
+            let (h, fh) = (f64::from(size[0]) / 2.0, f64::from(size[1]));
+            let position = item.position;
+            let expected = Aabb::new(
+                Vec3::new(position.x - h, position.y, position.z - h),
+                Vec3::new(position.x + h, position.y + fh, position.z + h),
+            );
+            assert_eq!(bits(item.bounds()), bits(expected), "{size:?}");
+        }
+    }
+
     pub(super) fn falling_item(x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64) -> ItemEntity {
         let at = Vec3::new(x, y, z);
         ItemEntity {
@@ -5441,6 +5522,21 @@ mod armor_stand_motion_tests {
             (booted.position.y - start.y).abs() < 1.0e-6,
             "leather boots must walk on powder snow, y={}",
             booted.position.y
+        );
+
+        // `PowderSnowBlock.canEntityWalkOnPowderSnow` asks the entity type tag
+        // first: a stand a datapack put in `powder_snow_walkable_mobs` walks
+        // on it barefoot.
+        let mut tagged = ArmorStand::new(3, start, 0.0);
+        tagged.on_ground = true;
+        tagged.powder_snow_walkable = true;
+        for _ in 0..8 {
+            tick_stand(&mut tagged, &world, facts, collision);
+        }
+        assert!(
+            (tagged.position.y - start.y).abs() < 1.0e-6,
+            "a stand in the powder snow walkable tag must walk on powder snow, y={}",
+            tagged.position.y
         );
     }
 

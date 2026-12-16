@@ -145,7 +145,7 @@ pub(super) fn usage_nodes(
         if !properties.is_null() {
             node["properties"] = properties;
         }
-        if kind == "vec3_uncentered" {
+        if matches!(kind, "vec3_uncentered" | "vec2_uncentered") {
             node[UNCENTERED] = true.into();
         }
         // A registered type goes out as a Brigadier string an unmodded client can read; it, the
@@ -294,7 +294,10 @@ pub(super) fn command_tree_for(
                             }
                             current = child;
                         }
-                        if runs_at(&nodes, i) && dispatcher.nodes[current].command.is_some() {
+                        if runs_at(&nodes, i)
+                            && (dispatcher.nodes[current].command.is_some()
+                                || dispatcher.nodes[current].redirect.is_some())
+                        {
                             clash = Some(name);
                             break;
                         }

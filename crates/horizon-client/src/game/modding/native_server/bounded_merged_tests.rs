@@ -129,7 +129,9 @@ fn usages_under_a_vanilla_root_merge_beside_its_usages() {
         // Session tools are never merged into.
         mod_api::Command::new("modprofile extra"),
         mod_api::Command::new("tp far"),
+        mod_api::Command::new("tp"),
         mod_api::Command::new("execute run marker"),
+        mod_api::Command::new("execute run"),
         mod_api::Command::new("say hello extra"),
     ];
     let taken = HashMap::new();
@@ -145,7 +147,7 @@ fn usages_under_a_vanilla_root_merge_beside_its_usages() {
     );
     assert_eq!(
         rejected,
-        vec![1, 2, 3, 4, 5, 6, 7],
+        vec![1, 2, 3, 4, 5, 6, 7, 8, 9],
         "problems: {problems:?}"
     );
     assert!(

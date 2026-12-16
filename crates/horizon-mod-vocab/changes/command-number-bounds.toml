@@ -6,6 +6,7 @@ ids = [
     "type:command::CommandArgumentValue.Long",
     "type:command::CommandArgument",
     "type:command::CommandInvocation",
+    "method:ClientSession::client_command_invocation",
     "method:CommandArgumentType::kind",
     "method:Hooks::run_mod_command",
 ]
