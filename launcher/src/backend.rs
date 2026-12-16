@@ -1450,7 +1450,9 @@ fn disk_use_in(dir: &Path) -> u64 {
                 Ok(t) if t.is_dir() => size(&e.path()),
                 // `fs::metadata` follows the link (a file link counts its
                 // target); `file_type` above is what stops the recursion.
-                Ok(_) => fs::metadata(e.path()).map_or(0, |m| m.len()),
+                Ok(t) if t.is_symlink() => fs::metadata(e.path()).map_or(0, |m| m.len()),
+                // Windows already returned this metadata with the directory entry.
+                Ok(_) => e.metadata().map_or(0, |m| m.len()),
                 Err(_) => 0,
             })
             .sum()
