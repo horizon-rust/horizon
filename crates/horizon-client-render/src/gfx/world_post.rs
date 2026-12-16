@@ -971,11 +971,42 @@ impl Post {
         encoder: &mut wgpu::CommandEncoder,
         mut timing: Option<&mut super::pack_timing::PassTiming>,
     ) -> Option<wgpu::TextureView> {
-        // Made only for a frame TAA resolves.
+        // Made only for a frame TAA/FSR resolves.
         let sharpened = (self.taa_frame().is_some() && self.taa_upscale() > 1.0)
             .then(|| self.resolved(device))
             .flatten();
-        let (res, frame, taa) = self.taa_frame()?;
+        let (res, mut frame, taa) = self.taa_frame()?;
+        if self.backend == UpscalingBackend::Fsr31
+            && !frame.motion.is_warped()
+            && let Some(fsr3) = self.fsr3.as_ref()
+            && let Some(fsr3_target) = taa.fsr3.as_ref().and_then(|t| t.as_ref())
+        {
+            if self.last_active_backend.replace(UpscalingBackend::Fsr31) != UpscalingBackend::Fsr31
+            {
+                frame.reset = true;
+            }
+            let shown = fsr3.resolve(
+                uploads,
+                encoder,
+                fsr3_target,
+                frame.render_size,
+                frame.output_size,
+                frame.jitter_pixels,
+                frame.reproject,
+                frame.reset,
+                frame.index,
+                self.sharpness,
+                timing.as_deref_mut(),
+            );
+            let Some(sharpened) = sharpened else {
+                return Some(fsr3_target.output_view.clone());
+            };
+            self.draw_onto(encoder, &sharpened, shown, &self.copy, timing);
+            return Some(sharpened);
+        }
+        if self.last_active_backend.replace(UpscalingBackend::Taa) != UpscalingBackend::Taa {
+            frame.reset = true;
+        }
         let shown = res.resolve(uploads, encoder, &frame, taa, timing.as_deref_mut());
         let Some(sharpened) = sharpened else {
             return Some(taa.history[(frame.index % 2) as usize].clone());

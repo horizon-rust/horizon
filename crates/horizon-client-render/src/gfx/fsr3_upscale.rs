@@ -40,6 +40,7 @@ pub(super) struct Fsr3Target {
     accumulate_write: [wgpu::BindGroup; 2],
     rcas_read: [wgpu::BindGroup; 2],
     rcas_write: wgpu::BindGroup,
+    pub output_view: wgpu::TextureView,
     pub show: wgpu::BindGroup,
 }
 
@@ -482,6 +483,7 @@ impl Fsr3Resources {
             accumulate_write,
             rcas_read,
             rcas_write,
+            output_view: rcas_view,
             show,
         })
     }
@@ -729,6 +731,20 @@ mod tests {
             glam::Mat4::IDENTITY.to_cols_array_2d(),
             true,
             0,
+            0.85,
+            None,
+        );
+        // Exercise ping-pong slot 1 and the non-reset history accumulation path.
+        let _ = fsr3.resolve(
+            &mut uploads,
+            &mut encoder,
+            &target,
+            render_size,
+            output_size,
+            [-0.25, 0.25],
+            glam::Mat4::IDENTITY.to_cols_array_2d(),
+            false,
+            1,
             0.85,
             None,
         );
