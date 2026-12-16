@@ -48,8 +48,8 @@ impl OverworldGenerator {
             flat,
             structures,
             &Value::from("minecraft:overworld"),
-            "minecraft:overworld",
             None,
+            "minecraft:overworld",
         )
     }
     /// A flat level from a `minecraft:flat` level stem, preserving an explicit mod sea level
@@ -74,8 +74,8 @@ impl OverworldGenerator {
             &flat,
             with_structures,
             &stem["type"],
-            dimension,
             sea_level,
+            dimension,
         )
     }
     /// A flat level of dimension type `level_type` (a level stem's `type`, a name or inline),
@@ -87,12 +87,12 @@ impl OverworldGenerator {
         flat: &FlatSettings,
         structures: bool,
         level_type: &Value,
-        dimension: &str,
         sea_level: Option<i32>,
+        dimension: &str,
     ) -> Result<Self, GeneratorError> {
         Ok(Self {
             pipeline: Arc::new(Self::flat_pipeline_of_type(
-                data, seed, flat, structures, level_type, dimension, sea_level,
+                data, seed, flat, structures, level_type, sea_level, dimension,
             )?),
             noise_clamped: None,
             chunk_shaper: None,
@@ -168,8 +168,8 @@ impl OverworldGenerator {
             flat,
             structures,
             &overworld,
-            "minecraft:overworld",
             None,
+            "minecraft:overworld",
         )
     }
     fn flat_pipeline_of_type(
@@ -178,8 +178,8 @@ impl OverworldGenerator {
         flat: &FlatSettings,
         structures: bool,
         level_type: &Value,
-        dimension: &str,
         sea_level: Option<i32>,
+        dimension: &str,
     ) -> Result<Pipeline<XoroshiroRandom>, GeneratorError> {
         let registry = data.registry;
         let (level_min_y, level_height) =
@@ -233,6 +233,7 @@ impl OverworldGenerator {
             Some((level_min_y, level_height)),
             None,
         )?
+        .with_dimension(Some(dimension))
         .with_structure_candidates(Some(dimension), &generator)?;
         let mut states = Vec::new();
         let mut null = Vec::new();
@@ -328,8 +329,8 @@ mod tests {
             &settings,
             false,
             &level_type,
-            "minecraft:overworld",
             Some(42),
+            "minecraft:overworld",
         )
         .expect("flat generator with explicit sea level");
         assert_eq!(with_explicit.sea_level(), 42);
@@ -340,8 +341,8 @@ mod tests {
             &settings,
             false,
             &level_type,
-            "minecraft:overworld",
             None,
+            "minecraft:overworld",
         )
         .expect("flat generator with default sea level");
         assert_eq!(with_default.sea_level(), -63);
