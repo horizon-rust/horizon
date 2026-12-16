@@ -534,6 +534,7 @@ struct BlockFile {
     scaffolding_collision: bool,
     #[serde(default)]
     block_entity_type: Option<String>,
+    #[serde(default)]
     dynamic_shape: bool,
     #[serde(default = "yes")]
     item: bool,
