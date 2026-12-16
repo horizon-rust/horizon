@@ -371,6 +371,9 @@ impl horizon_world::level::LevelAccess for DryLevel<'_> {
     fn is_unobstructed(&self, pos: horizon_core::position::BlockPos, state: BlockStateId) -> bool {
         self.base.is_unobstructed(pos, state)
     }
+    fn creaking_active(&self, pos: horizon_core::position::BlockPos) -> Option<bool> {
+        self.base.creaking_active(pos)
+    }
     fn random(&mut self) -> &mut horizon_core::random::LegacyRandom {
         &mut self.random
     }
