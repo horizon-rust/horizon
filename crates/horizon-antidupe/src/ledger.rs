@@ -1169,24 +1169,29 @@ impl Inner {
         let tick = context.tick;
         let actor = context.actor;
         let stamped = self.state.minted.get(&id).map(|m| (m.source, m.actor));
+        let mod_held = self
+            .state
+            .active
+            .get(&id)
+            .is_some_and(ActiveEntry::mod_held);
         let stale = stamped.is_none()
-            && context.stored
             && matches!(stack.origin, Origin::Kept)
-            && self.state.active.get(&id).is_none_or(|entry| {
-                let restored_player_vehicle = entry.home == loc
-                    && matches!(
-                        entry.home,
-                        LocationKey::Entity(..) | LocationKey::Nested(..)
-                    )
-                    && matches!(entry.place, PlaceKey::Player(_))
-                    && matches!(place, PlaceKey::EntityChunk(..));
-                !restored_player_vehicle
-                    && (entry.place != place || entry.missed() || entry.mod_held())
-            })
-            && self.state.sealed_places.get(&place).map_or_else(
-                || self.state.departed.get(&id) == Some(&place),
-                |saved| !saved.ids.contains(&id),
-            );
+            && ((context.loading && mod_held)
+                || (context.stored
+                    && self.state.active.get(&id).is_none_or(|entry| {
+                        let restored_player_vehicle = entry.home == loc
+                            && matches!(
+                                entry.home,
+                                LocationKey::Entity(..) | LocationKey::Nested(..)
+                            )
+                            && matches!(entry.place, PlaceKey::Player(_))
+                            && matches!(place, PlaceKey::EntityChunk(..));
+                        !restored_player_vehicle && (entry.place != place || entry.missed())
+                    })
+                    && self.state.sealed_places.get(&place).map_or_else(
+                        || self.state.departed.get(&id) == Some(&place),
+                        |saved| !saved.ids.contains(&id),
+                    )));
         let terminal = self.state.terminal.contains_key(&id);
         // After a crash, a place's first load can bring back what the log has since ended or
         // moved: the world is older than the log. A copy that place's last save held is the
@@ -1203,6 +1208,8 @@ impl Inner {
             self.hold_live(tick, records, id, by_crash);
             let detail = if terminal {
                 format!("{loc:?} contains a terminal ID")
+            } else if mod_held {
+                format!("{loc:?} reloaded in {place:?} while held by a mod")
             } else {
                 format!("{loc:?} reloaded in {place:?} after a save without this ID")
             };

@@ -4204,6 +4204,72 @@ fn mod_held_items_survive_lost_after_and_detect_double_delivery() {
 }
 
 #[test]
+fn mod_held_last_item_stale_reload_after_empty_save_flags_and_quarantines() {
+    let scratch = Scratch::new();
+    let ledger = scratch.configured(QUARANTINE);
+    let range = ledger.reserve(2);
+    let stale_id = range.start;
+    let returned_id = range.start + 1;
+
+    // Player 1 holds only `stale_id`; mod removes it and player 1 saves empty (erasing sealed_places).
+    view(&*ledger, 1, Pass::Load, 1, &[totem(stale_id, slot(1, 0))]);
+    let take_p1 = Transaction::new(10, Actor::Mod, Cause::ModWrite)
+        .player_view(1)
+        .after(&[]);
+    assert_eq!(ledger.transaction(&take_p1), Verdict::Allow);
+    view(&*ledger, 20, Pass::Save, 1, &[]);
+    view(&*ledger, 21, Pass::Unload, 1, &[]);
+    assert!(drain(&*ledger).is_empty());
+
+    // Reloading a stale `Kept` copy at its original home must fire Resurrection and quarantine it.
+    view(&*ledger, 30, Pass::Load, 1, &[totem(stale_id, slot(1, 0))]);
+    assert_alert(&*ledger, stale_id, AlertKind::Resurrection);
+    assert!(standing(&*ledger).contains(&(stale_id, true)));
+
+    // Player 2 holds only `returned_id`; mod removes it and player 2 saves empty.
+    view(
+        &*ledger,
+        40,
+        Pass::Load,
+        2,
+        &[totem(returned_id, slot(2, 0))],
+    );
+    let take_p2 = Transaction::new(50, Actor::Mod, Cause::ModWrite)
+        .player_view(2)
+        .after(&[]);
+    assert_eq!(ledger.transaction(&take_p2), Verdict::Allow);
+    view(&*ledger, 60, Pass::Save, 2, &[]);
+    view(&*ledger, 61, Pass::Unload, 2, &[]);
+    assert!(drain(&*ledger).is_empty());
+
+    // Legitimate Actor::Mod delivery back to the same player moves cleanly with 0 alerts.
+    let return_same = [totem(returned_id, slot(2, 0))];
+    let give_same = Transaction::new(70, Actor::Mod, Cause::ModWrite)
+        .player_view(2)
+        .after(&return_same);
+    assert_eq!(ledger.transaction(&give_same), Verdict::Allow);
+    assert!(drain(&*ledger).is_empty());
+    assert!(!standing(&*ledger).iter().any(|&(id, _)| id == returned_id));
+    assert!(ledger.live_at(StackId::from_raw(returned_id), slot(2, 0)));
+
+    // Mod removes it again, player 2 saves empty, and mod delivers to player 3 with 0 alerts.
+    let take_p2_again = Transaction::new(80, Actor::Mod, Cause::ModWrite)
+        .player_view(2)
+        .after(&[]);
+    assert_eq!(ledger.transaction(&take_p2_again), Verdict::Allow);
+    view(&*ledger, 90, Pass::Save, 2, &[]);
+    view(&*ledger, 91, Pass::Unload, 2, &[]);
+    let deliver_p3 = [totem(returned_id, slot(3, 0))];
+    let give_p3 = Transaction::new(100, Actor::Mod, Cause::ModWrite)
+        .player_view(3)
+        .after(&deliver_p3);
+    assert_eq!(ledger.transaction(&give_p3), Verdict::Allow);
+    assert!(drain(&*ledger).is_empty());
+    assert!(!standing(&*ledger).iter().any(|&(id, _)| id == returned_id));
+    assert!(ledger.live_at(StackId::from_raw(returned_id), slot(3, 0)));
+}
+
+#[test]
 fn same_entity_chunk_entity_to_entity_transfer_reconciles_without_collision() {
     let scratch = Scratch::new();
     let ledger = scratch.configured(QUARANTINE);
