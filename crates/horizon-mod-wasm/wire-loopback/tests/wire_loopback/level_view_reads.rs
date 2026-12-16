@@ -197,6 +197,9 @@ fn level_views_serve_block_states_and_tags_on_native_and_wasm() {
         assert_eq!(tags.key(&pickaxe), None);
         assert_eq!(tags.name(known_tag), None);
         assert_eq!(tags.blocks(known_tag), None);
+        assert_eq!(tags.item_tag_names(), None);
+        assert_eq!(tags.block_tag_names(), None);
+        assert_eq!(tags.fluid_tag_names(), None);
     };
     check_unavailable(&empty);
 

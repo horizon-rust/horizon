@@ -250,6 +250,47 @@ impl crate::prelude::BlockStatesBackend for NoBlockTables {
     fn block_state_enchant_power_bonus(&self, _state: BlockState) -> Option<f32> {
         None
     }
+    fn block_state_rotated(
+        &self,
+        _state: BlockState,
+        _pos: [i32; 3],
+        _rotation: crate::StructureRotation,
+    ) -> Option<BlockState> {
+        None
+    }
+    fn block_state_mirrored(
+        &self,
+        _state: BlockState,
+        _pos: [i32; 3],
+        _mirror: crate::StructureMirror,
+    ) -> Option<BlockState> {
+        None
+    }
+    fn block_state_light_dampening(&self, _state: BlockState) -> Option<u8> {
+        None
+    }
+    fn block_state_is_suffocating(&self, _state: BlockState) -> Option<bool> {
+        None
+    }
+    fn block_state_is_valid_spawn(&self, _state: BlockState, _entity_type: &str) -> Option<bool> {
+        None
+    }
+    fn block_state_block_class(&self, _state: BlockState, _class: BlockClass) -> Option<bool> {
+        None
+    }
+}
+
+/// A vanilla block class or interface a block can belong to (`block instanceof ...`), read
+/// through [`BlockStates::block_class`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum BlockClass {
+    /// `net.minecraft.world.level.block.Fallable`: blocks that can turn into a falling block
+    /// entity — every `FallingBlock` (sand, red sand, gravel, concrete powders, anvils, dragon
+    /// egg), `BrushableBlock` (suspicious sand and gravel), `PointedDripstoneBlock` (pointed
+    /// dripstone, speleothem, sulfur spikes), and mod blocks inheriting from their templates.
+    Fallable,
 }
 
 // no wire: borrowed host or registrar backend; access stays scoped to the owning call.
@@ -336,6 +377,31 @@ impl BlockMetadata for BlockStates<'_> {
 }
 
 impl BlockStates<'_> {
+    /// `state` turned by `rotation` about the vertical axis, as a structure template turns each
+    /// state it places at `pos` (`BlockState.rotate`): facings and axes turn, stair and rail
+    /// shapes and a sign's 16-step `rotation` remap, fences and walls swap their sides. A mod
+    /// block whose parts answer the `rotate` hook is asked; any other turns as the vanilla block
+    /// it was declared from does. None for an unknown state, or a host without a game.
+    pub fn rotated(
+        &self,
+        state: BlockState,
+        pos: [i32; 3],
+        rotation: crate::StructureRotation,
+    ) -> Option<BlockState> {
+        self.backend.block_state_rotated(state, pos, rotation)
+    }
+    /// `state` mirrored by `mirror`, as a structure template mirrors each state it places
+    /// at `pos` (`BlockState.mirror`): the game's blocks swap their facings, shapes and sides. A
+    /// mod block whose parts answer the `mirror` hook is asked; any other mirrors as the vanilla
+    /// block it was declared from does. None as for `rotated`.
+    pub fn mirrored(
+        &self,
+        state: BlockState,
+        pos: [i32; 3],
+        mirror: crate::StructureMirror,
+    ) -> Option<BlockState> {
+        self.backend.block_state_mirrored(state, pos, mirror)
+    }
     /// `BlockState.canBeReplaced()`: whether placing a block where `state` stands replaces it
     /// (air, grass, water, snow layers). None for an unknown state, or a host without a game.
     pub fn replaceable(&self, state: BlockState) -> Option<bool> {
@@ -362,8 +428,9 @@ impl BlockStates<'_> {
     pub fn has_block_entity(&self, state: BlockState) -> Option<bool> {
         self.backend.block_state_has_block_entity(state)
     }
-    /// The block entity type id a block of this state carries (`minecraft:chest`). None for an
-    /// unknown state and for a state with no block entity, as for `has_block_entity`.
+    /// The block entity type id a block of this state carries (`minecraft:chest`, or the type a
+    /// mod declared for its block). None for an unknown state and for a state with no block
+    /// entity, as for `has_block_entity`.
     pub fn block_entity_type(&self, state: BlockState) -> Option<String> {
         self.backend.block_state_block_entity_type(state)
     }
@@ -498,6 +565,31 @@ impl BlockStates<'_> {
         self.backend
             .block_state_correct_tool_for_drops(state, stack)
     }
+    /// `BlockState.getLightDampening()`: how many light levels `state` stops, 0 to 15 (stone 15,
+    /// water and leaves 1, glass and air 0). None as for `replaceable`.
+    pub fn light_dampening(&self, state: BlockState) -> Option<u8> {
+        self.backend.block_state_light_dampening(state)
+    }
+    /// `BlockState.isSuffocating` for `state` alone (without a level position): stone and mud
+    /// yes, glass, leaves, moving pistons and extended pistons no, retracted pistons yes. None
+    /// when the answer needs a position or a block entity (a shulker box or a dynamic collision
+    /// shape; ask [`LevelRef::state_is_suffocating`](crate::LevelRef::state_is_suffocating)),
+    /// and as for `replaceable`.
+    pub fn is_suffocating(&self, state: BlockState) -> Option<bool> {
+        self.backend.block_state_is_suffocating(state)
+    }
+    /// `BlockState.isValidSpawn` for `state` and `entity_type` (`minecraft:zombie`,
+    /// `minecraft:parrot`, `minecraft:polar_bear`): whether a mob of that type may spawn on top
+    /// of `state`. None for an entity type with no spawn species, and as for `replaceable`.
+    pub fn is_valid_spawn(&self, state: BlockState, entity_type: &str) -> Option<bool> {
+        self.backend.block_state_is_valid_spawn(state, entity_type)
+    }
+    /// Whether `state`'s block belongs to `class` (`block instanceof ...`), read from the game's
+    /// exported block-behaviour tables (including mod blocks inheriting a vanilla template).
+    /// None as for `replaceable`.
+    pub fn block_class(&self, state: BlockState, class: BlockClass) -> Option<bool> {
+        self.backend.block_state_block_class(state, class)
+    }
     /// `PoiTypes.forState(state)`: the point-of-interest type identifier `state` belongs to
     /// (`minecraft:home` for a bed head, `minecraft:meeting` for a bell, `minecraft:librarian`
     /// for a lectern), including states mods added via `extend_poi_types`. None for a state
@@ -552,10 +644,13 @@ mod tests {
         assert_eq!(facts.is_bonemealable(state), None);
         assert_eq!(facts.is_fire(state), None);
         assert_eq!(facts.is_redstone_conductor(state), None);
-        assert_eq!(facts.is_fire(state), None);
         assert_eq!(facts.requires_correct_tool(state), None);
         let stack = crate::ItemStack::of(crate::ItemKey(0));
         assert_eq!(facts.is_correct_tool_for_drops(state, &stack), None);
+        assert_eq!(facts.light_dampening(state), None);
+        assert_eq!(facts.is_suffocating(state), None);
+        assert_eq!(facts.is_valid_spawn(state, "minecraft:zombie"), None);
+        assert_eq!(facts.block_class(state, BlockClass::Fallable), None);
         assert_eq!(facts.poi_type(state), None);
         assert_eq!(facts.push_reaction(state), None);
         assert_eq!(facts.enchant_power_bonus(state), None);
@@ -583,5 +678,8 @@ mod tests {
         );
         let tag_id = crate::Identifier::parse("minecraft:logs").unwrap();
         assert_eq!(level.tags().key(&tag_id), None);
+        assert_eq!(level.tags().item_tag_names(), None);
+        assert_eq!(level.tags().block_tag_names(), None);
+        assert_eq!(level.tags().fluid_tag_names(), None);
     }
 }
