@@ -6755,6 +6755,14 @@ impl Game<'_> {
                     }
                 })
             }
+
+            fn pos(&self) -> [i32; 3] {
+                self.pos
+            }
+
+            fn height_bounds(&self) -> (i32, i32) {
+                (self.world.shape.min_y, self.world.shape.height)
+            }
         }
         let id = self
             .items()
