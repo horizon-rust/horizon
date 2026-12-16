@@ -382,7 +382,12 @@ impl Game<'_> {
             lang,
             registries: Arc::new(Dynamic::default()),
             tags: None,
+            has_item_tags: false,
+            data_maps: None,
+            initial_data_maps: None,
+            data_map_transfer: Default::default(),
             enchantments: None,
+            banners: None,
             joined: false,
             transferred,
             quick_play: false,
@@ -443,6 +448,7 @@ impl Game<'_> {
             lerps: HashMap::new(),
             cart_lerps: HashMap::new(),
             stepped: HashMap::new(),
+            vehicle_step: None,
             head_lerps: HashMap::new(),
             ghast_dismount: None,
             first_passenger: false,
@@ -648,7 +654,12 @@ impl Game<'_> {
                 &builtin,
             )),
             tags: None,
+            has_item_tags: false,
+            data_maps: None,
+            initial_data_maps: None,
+            data_map_transfer: Default::default(),
             enchantments: None,
+            banners: None,
             joined: false,
             transferred: false,
             quick_play: false,
@@ -710,6 +721,7 @@ impl Game<'_> {
             lerps: HashMap::new(),
             cart_lerps: HashMap::new(),
             stepped: HashMap::new(),
+            vehicle_step: None,
             head_lerps: HashMap::new(),
             ghast_dismount: None,
             first_passenger: false,
@@ -883,6 +895,7 @@ impl Game<'_> {
         self.ambience.clear(&mut self.audio);
         self.music.stop_playing(None, &mut self.audio);
         self.audio.stop_all();
+        self.audio.unplace_mod_audio_streams();
         self.mod_sounds.clear();
         // A world is leaving either way: its icon attempt goes with it.
         self.world_icon = None;
@@ -897,6 +910,7 @@ impl Game<'_> {
             self.native_client_disconnecting();
         }
         if let Some(mut r) = self.remote.take() {
+            self.sky_darken_memo.set(None);
             r.session.disconnect();
         }
         self.set_server_items(None);
@@ -984,7 +998,7 @@ impl Game<'_> {
         }
         // `getCurrentServer().isRealm()`: the connection came from Realms.
         let realm = !single_player && self.last_server.realm;
-        title.mode = match reason {
+        title.apply_mode(match reason {
             // `ClientCommonPacketListenerImpl.createDisconnectScreen`.
             Some(reason) => horizon_client::title::Mode::Multiplayer(
                 horizon_client::multiplayer::Screen::Disconnected {
@@ -1005,7 +1019,7 @@ impl Game<'_> {
             None => horizon_client::title::Mode::Multiplayer(
                 horizon_client::multiplayer::Screen::list(&saves),
             ),
-        };
+        });
         title.disconnected_without_multiplayer();
         self.show_title(title);
         self.capture(false);

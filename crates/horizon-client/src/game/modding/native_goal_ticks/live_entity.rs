@@ -117,6 +117,10 @@ impl GoalCx<'_, '_> {
         Some(self.entity_mob(entity)?.invulnerable)
     }
 
+    pub(super) fn r_entity_hurt_time(&self, entity: EntityRef) -> Option<i32> {
+        Some(self.entity_mob(entity)?.hurt_time)
+    }
+
     pub(super) fn r_entity_invulnerable_to_piercing_weapon(
         &self,
         entity: EntityRef,
@@ -305,16 +309,7 @@ impl GoalCx<'_, '_> {
         let from = [mob.position.x, mob.eye_y(), mob.position.z];
         let look = self.r_entity_view_vector(entity)?;
         let to = std::array::from_fn(|i| from[i] + look[i] * distance);
-        let level = self.r_entity_level(entity)?;
-        mod_api::__private::backend_read(self.host, |backend| {
-            backend.level_clip(
-                level,
-                from,
-                to,
-                mod_api::ClipBlock::Outline,
-                mod_api::ClipFluid::None,
-            )
-        })
-        .flatten()
+        let level = self.host.level(self.w.level.id())?;
+        self.w.goal_host?.mob_pick(mob, level, from, to)
     }
 }
