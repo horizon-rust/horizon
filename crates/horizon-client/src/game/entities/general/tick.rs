@@ -144,12 +144,11 @@ impl Game<'_> {
                 if general_row_live(self, index, mount)
                     && mount.is_none_or(|v| self.stop_general_riding(id, v))
                 {
-                    // `Entity.commonTick`'s setOldPosAndRot: the row's
-                    // previous position is its current one. The rest of the
-                    // common tick (tick counting, invulnerable time) has no
-                    // row field yet.
+                    // `Entity.commonTick`'s setOldPosAndRot and tickCount.
                     let row = &mut self.resident_entities.general.rows[index];
                     row.previous = row.position;
+                    row.previous_rotation = row.rotation;
+                    row.age = row.age.wrapping_add(1);
                     if row.boarding_cooldown > 0 {
                         row.boarding_cooldown -= 1;
                     }
@@ -238,10 +237,14 @@ impl Game<'_> {
             }
             // The bookkeeping runs even for a canceled rider: it still
             // follows its vehicle (the ruling).
-            let row = &mut self.resident_entities.general.rows[index];
-            row.previous = row.position;
-            if row.base.fire_ticks > 0 {
-                row.base.fire_ticks -= 1;
+            {
+                let row = &mut self.resident_entities.general.rows[index];
+                row.previous = row.position;
+                row.previous_rotation = row.rotation;
+                row.age = row.age.wrapping_add(1);
+                if row.base.fire_ticks > 0 {
+                    row.base.fire_ticks -= 1;
+                }
             }
             if ticks {
                 if subscribed.get(slot).copied().unwrap_or(false)

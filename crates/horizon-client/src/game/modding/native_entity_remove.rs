@@ -250,6 +250,17 @@ impl Game<'_> {
                 // it out of its list and drops its UUID and saved compound so a
                 // later row with that UUID starts clean.
                 Target::General(id) => {
+                    if self.riding == Some(id) {
+                        self.stop_riding();
+                        if self.riding == Some(id) {
+                            // A mount hook canceled the dismount: keep the row
+                            // and its state queued until the player can get
+                            // off, instead of deleting the vehicle out from
+                            // under them. The next sweep tries again.
+                            self.persist.removals.push(t);
+                            continue;
+                        }
+                    }
                     if !self.persist.notified_vehicle_removals.remove(&id) {
                         self.dismount_general_riders(id);
                     }
@@ -570,6 +581,7 @@ mod tests {
                     random: horizon_core::random::EntityRandom::own(
                         horizon_core::random::LegacyRandom::new(0),
                     ),
+                    size_answer: None,
                 });
             }
             game.paintings.push(Painting {
@@ -582,6 +594,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 check_interval: 0,
+                size_answer: None,
             });
             // East frame, west glow frame, north painting. Expected origins
             // are the hanging center plus 0.15 facing out and the 0.5 Y offset.
