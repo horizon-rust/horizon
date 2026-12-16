@@ -1349,6 +1349,13 @@ what a mod draws there shows in that frame. Draw contexts remain the API-typed d
   of view and the view bob, no jitter), the camera, the entity atlas and the quad index buffer. The hand's depth isn't
   kept: draw its quads into a depth of your own. A motion blur can match the hand's quads with last frame's for the
   swing, attack, equip and bob motion, and blur the picture with the hand in it.
+- `world_clouds(clouds)`: a mod's clouds draw here, in the open world pass where the vanilla clouds would
+  (after translucent terrain, before weather), replacing them. `WorldClouds` holds the device and queue, the open
+  pass to draw into (its colour format and size, the world's reversed depth), both camera matrices, the camera,
+  the frame's `WorldLook`, and the vanilla cloud layer's height, colour, game time and partial tick. While a mixin
+  replaces it the vanilla cloud mesh is neither built nor drawn. Not called on the title screen, when a shader
+  pack draws the clouds, under the OIT composite (the vanilla clouds draw there), or when the dimension or the
+  Clouds option has no clouds. The pass's state is restored after the call, as after any mod stage draw.
 - `render_needs(needs)`: set `entity_spans` to have the entity geometry split into runs by entity without a
   shader pack (each run's id is stable from frame to frame: a hash of the entity type's name, a block entity's state),
   and `world_depth` to keep the world pass's depth when nothing else needs it. Set what you need and leave the rest:
@@ -2944,6 +2951,17 @@ registration path.
   Checked `/`-separated paths refuse traversal, backslashes and symbolic links; another mod's files, missing calling-mod context, oversize files and unavailable operations receive typed refusals.
   `list(&folder, after, limit)` returns lexicographically ordered names strictly after the cursor, at most `limit` entries; start with `None`, continue with the last name, and stop on an empty page.
   `ConfigPath::root()` lists the mod's own root; `limit` must be 1 through `CONFIG_LIST_MAX` (1024), otherwise `InvalidPage` ([config and bulk storage](../how-to/mod-settings.md)).
+
+- The shared HUD status layout through `hud_status_layout`: once per visible HUD frame, before the
+  vehicle-health, player-health and contextual-info layers, `facts` reports the local game-mode, riding,
+  vehicle-health, jump, experience and waypoint state, and `layout` starts with vanilla's decisions. A
+  listener may move the vehicle rows with `vehicle_health_offset`, keep food visible while a vehicle
+  health row is present, choose the vehicle-heart count used to place air bubbles, choose the contextual
+  bar, and independently gate the numeric experience level. The default leaves vanilla unchanged;
+  `jump_charging` is the active positive jump scale, while `vanilla_contextual_bar` preserves vanilla's
+  charging-or-cooldown priority. The hook does not run while the HUD is hidden. `health_hud` remains a
+  complete replacement for the player's armour, hearts, food and air draw list, so a replacement list
+  is not rewritten by this layout hook.
 
 - The player-health HUD rows through `health_hud`: every frame the HUD draws them, the
   hook hears the layout's inputs (`HealthInputs`) and the screen's GUI size, and a mod that answers with

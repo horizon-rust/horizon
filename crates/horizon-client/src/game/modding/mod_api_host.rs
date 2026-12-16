@@ -372,6 +372,23 @@ pub(super) fn level_side(level: &impl SidedLevel) -> mod_api::LevelSide<'_> {
 }
 
 impl mod_api::LevelHost for super::GameLevel<'_> {
+    fn face_sturdy(
+        &self,
+        pos: [i32; 3],
+        face: mod_api::BlockFace,
+        support: mod_api::SupportType,
+    ) -> Option<bool> {
+        let state = self.world.block(pos[0], pos[1], pos[2]);
+        super::native_entity_refs::face_sturdy_in(
+            self.world,
+            self.behaviours,
+            self.collision,
+            state,
+            pos,
+            face,
+            support,
+        )
+    }
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
         use mod_api::__private::game::Fields;
         let fields = entity.fields();
@@ -1119,6 +1136,7 @@ mod attachment_membership_tests {
                 width: 1,
                 height: 1,
                 check_interval: 0,
+                size_answer: None,
             });
             game.persist.removals.push(Target::Painting(420));
             assert_eq!(
