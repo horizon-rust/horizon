@@ -1,6 +1,8 @@
 #![cfg(test)]
 use super::Game;
-use super::native_menu_places::diff_input_changes;
+use super::native_menu_places::{
+    diff_input_changes, place_matches_backing, unwrap_item_place_root,
+};
 use super::native_menu_places::tests::{BOX_SIZE, backpack_menu, held_slot, with_base_game};
 use mod_api::__private::game::Fields;
 use mod_api::{
@@ -27,6 +29,62 @@ fn result_place_preserves_storage_and_marks_take_only() {
     assert_eq!(result.storage(), held.storage());
     // Wrapping a result place again stays a single Result without nesting.
     assert_eq!(result.into_result(), result);
+}
+
+#[test]
+fn entity_and_mod_place_writes_match_backed_slots() {
+    let entity = mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), 42);
+    let other_entity = mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), 99);
+    let places = [
+        MenuSlotPlace::EntityItems { entity, slot: 0 },
+        MenuSlotPlace::EntityItems { entity, slot: 1 }.into_result(),
+        MenuSlotPlace::ModItem {
+            provider: "test:back",
+            key: 7,
+            slot: 0,
+        },
+    ];
+
+    let entity_slot = ItemPlace::EntitySlot {
+        entity: entity.id(),
+        slot: 0,
+    };
+    let wrapped_entity_slot = ItemPlace::Strict(Box::new(ItemPlace::Nested {
+        parent: Box::new(entity_slot.clone()),
+        slot: 2,
+    }));
+    assert!(place_matches_backing(
+        unwrap_item_place_root(&wrapped_entity_slot),
+        &places
+    ));
+    assert!(place_matches_backing(
+        &ItemPlace::Equipment {
+            entity: entity.id(),
+            slot: mod_api::EquipmentSlot::MainHand,
+        },
+        &places
+    ));
+    assert!(!place_matches_backing(
+        &ItemPlace::EntitySlot {
+            entity: other_entity.id(),
+            slot: 0,
+        },
+        &places
+    ));
+    assert!(place_matches_backing(
+        &ItemPlace::Mod {
+            provider: "test:back",
+            key: 7,
+        },
+        &places
+    ));
+    assert!(!place_matches_backing(
+        &ItemPlace::Mod {
+            provider: "test:back",
+            key: 8,
+        },
+        &places
+    ));
 }
 
 #[test]
@@ -347,6 +405,7 @@ fn content_declared_result_slot_reports_zero_holds() {
                 slots: 27,
                 data_slots: 0,
                 results: vec![2],
+                inputs: Vec::new(),
                 crafting: None,
                 links: None,
             },

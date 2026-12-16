@@ -552,21 +552,13 @@ impl Game<'_> {
         true
     }
 
-    /// The storage-change notice: an `ItemPlace` write to `place`, if it is a place of a player
-    /// whose open menu a mod backed (their hand or inventory, a container held there, their
-    /// menu's slots), queues one look at that menu's places for after the write
+    /// The storage-change notice: an `ItemPlace` write to `place`, if it affects an open backed
+    /// menu's storage (a player's hand, inventory, or menu slots, an entity's inventory or
+    /// equipment backing an `EntityItems` slot, or a mod place backing a `ModItem` slot), queues
+    /// one look at each affected menu's places for after the write
     /// (`NativeMenuEvent::PlacesChanged`). Any other write, and every write while no menu is
     /// backed, returns at the first checks.
     pub(super) fn notice_menu_place_write(&mut self, place: &ItemPlace) {
-        let mut root = place;
-        while let ItemPlace::Nested { parent, .. } = root {
-            root = &**parent;
-        }
-        let uuid = match root {
-            ItemPlace::PlayerHand { player, .. } | ItemPlace::PlayerSlot { player, .. } => *player,
-            ItemPlace::MenuSlot { menu, .. } => menu.fields().player.uuid(),
-            _ => return,
-        };
         if self
             .lan
             .as_ref()
@@ -574,10 +566,44 @@ impl Game<'_> {
         {
             return;
         }
-        let Some(conn) = self.native_conn(uuid) else {
-            return;
-        };
-        self.queue_menu_refresh(conn, uuid);
+        let root = unwrap_item_place_root(place);
+        match root {
+            ItemPlace::PlayerHand { player, .. } | ItemPlace::PlayerSlot { player, .. } => {
+                if let Some(conn) = self.native_conn(*player) {
+                    self.queue_menu_refresh(conn, *player);
+                }
+            }
+            ItemPlace::MenuSlot { menu, .. } => {
+                let uuid = menu.fields().player.uuid();
+                if let Some(conn) = self.native_conn(uuid) {
+                    self.queue_menu_refresh(conn, uuid);
+                }
+            }
+            ItemPlace::EntitySlot { .. }
+            | ItemPlace::Equipment { .. }
+            | ItemPlace::Mod { .. } => {
+                let Some(lan) = self.lan.as_ref() else {
+                    return;
+                };
+                let mut affected: Vec<(u32, u128)> = lan
+                    .menus
+                    .iter()
+                    .filter_map(|(&conn, state)| {
+                        let backed = state.slot_places.as_ref()?;
+                        if backed.noticed || !place_matches_backing(root, &backed.places) {
+                            return None;
+                        }
+                        let guest = lan.hub.guest(conn)?;
+                        Some((conn, guest.uuid))
+                    })
+                    .collect();
+                affected.sort_unstable_by_key(|&(conn, _)| conn);
+                for (conn, uuid) in affected {
+                    self.queue_menu_refresh(conn, uuid);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn queue_menu_refresh(&mut self, conn: u32, uuid: u128) {
@@ -713,6 +739,41 @@ impl Game<'_> {
             lan.hub.resend_menu(conn, window, &self.world);
         }
         true
+    }
+}
+
+/// Unwraps container nesting and access-mode wrappers to the underlying storage root.
+pub(super) fn unwrap_item_place_root(mut place: &ItemPlace) -> &ItemPlace {
+    loop {
+        match place {
+            ItemPlace::Nested { parent, .. }
+            | ItemPlace::Strict(parent)
+            | ItemPlace::OneByOne(parent)
+            | ItemPlace::InfiniteMaterials { inner: parent, .. } => place = &**parent,
+            _ => return place,
+        }
+    }
+}
+
+/// Whether a root `ItemPlace` write affects any of `places` via shared entity or mod storage.
+pub(super) fn place_matches_backing(root: &ItemPlace, places: &[MenuSlotPlace]) -> bool {
+    match root {
+        ItemPlace::EntitySlot { entity, .. } | ItemPlace::Equipment { entity, .. } => {
+            places.iter().any(|place| {
+                matches!(
+                    place.storage(),
+                    MenuSlotStorage::EntityItems { entity: e, .. } if e.id() == *entity
+                )
+            })
+        }
+        ItemPlace::Mod { provider, key } => places.iter().any(|place| {
+            matches!(
+                place.storage(),
+                MenuSlotStorage::ModItem { provider: p, key: k, .. }
+                    if p == *provider && k == *key
+            )
+        }),
+        _ => false,
     }
 }
 

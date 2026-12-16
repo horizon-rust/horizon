@@ -20,7 +20,7 @@ pub trait Hooks {
         key = "menu",
         host = "read",
         cancellable = false,
-        neoforge = "none (vanilla Container.setItem / AbstractContainerMenu.slotsChanged)"
+        neoforge = "none (NeoForge has no such event)"
     )]
     fn menu_slot_changed(
         menu: &str,
