@@ -821,10 +821,14 @@ fn hosting_rejects_invalid_research_lock_version() {
     assert!(err.contains("research-lock.json"), "{err}");
 
     // Valid setup, then corrupt active runtime's research-lock.json -> game_files_ready_in is false
+    // and refreshing refuses to report success while the active runtime lock is invalid.
     write_research_lock(&version, "26.3");
     set_up_from_versions(&rt, &versions, "v0.3.3").unwrap();
     assert!(game_files_ready_in(&rt));
     write_research_lock(&rt.join("current"), "../escape");
+    assert!(!game_files_ready_in(&rt));
+    let err = set_up_from_versions(&rt, &versions, "v0.3.3").unwrap_err();
+    assert!(err.contains("research-lock.json"), "{err}");
     assert!(!game_files_ready_in(&rt));
 
     fs::remove_dir_all(&root).unwrap();

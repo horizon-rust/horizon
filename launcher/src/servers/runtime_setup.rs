@@ -256,17 +256,16 @@ fn set_up_with_resources_in(
     // Minecraft version those programs run: copying another version's files would leave the
     // runtime not ready while reporting success.
     if had_current {
-        if let Ok(current_version) = validated_game_version(&root.join("current")) {
-            if current_version != game_version {
-                return Err(trf(
-                    "Server programs are already set up for Minecraft {current}; Horizon {tag} uses Minecraft {version}. Choose a Horizon version for Minecraft {current} to refresh the game files.",
-                    &[
-                        ("current", &current_version),
-                        ("tag", tag),
-                        ("version", game_version),
-                    ],
-                ));
-            }
+        let current_version = validated_game_version(&root.join("current"))?;
+        if current_version != game_version {
+            return Err(trf(
+                "Server programs are already set up for Minecraft {current}; Horizon {tag} uses Minecraft {version}. Choose a Horizon version for Minecraft {current} to refresh the game files.",
+                &[
+                    ("current", &current_version),
+                    ("tag", tag),
+                    ("version", game_version),
+                ],
+            ));
         }
     }
     // The game leases the folder it is started from and opens its completion marker there. A copy
