@@ -455,14 +455,16 @@ the notes.
 | `horizon-linux-x86_64.tar.gz` | GitHub `ubuntu-22.04` (an older glibc, so it runs on any recent distribution) | the standard loader and libraries only (`tools/check_imports.py`) |
 | `horizon-linux-musl-x86_64.tar.gz` | Alpine 3.22 in Docker on GitHub `ubuntu-22.04`, targeting `x86_64-unknown-linux-musl` | musl loader and libraries only (`tools/check_imports.py --musl`), CPU baseline and every program's startup checked inside Alpine |
 | `horizon-server-linux-x86_64.tar.gz` | the same Linux job, after the client archive: `horizon-server`, `horizon-prepare` and the game built with `--no-default-features` as `horizon-engine` (docs/server.md) | as above, and neither `libasound.so.2` nor `libudev.so.1` (`tools/check_imports.py --server`) |
+| `horizon-server-linux-arm64.tar.gz` | GitHub `ubuntu-22.04-arm`, built natively: the same server folder as the x86-64 one, from its own matrix entry (`server_only`: no game archive) | `tools/check_imports.py --server` (the ARM64 glibc loader), `--help` and `--version`; optional, like the musl and Windows ARM64 archives |
 | `horizon-windows-x64.zip` | GitHub `windows-latest`, C runtime linked in | system DLLs only (`tools/check_imports.py`); PE machine is x64 |
 | `horizon-windows-arm64.zip` | GitHub `windows-11-vs2026-arm`, built for `aarch64-pc-windows-msvc`, C runtime linked in | system DLLs only (`tools/check_imports.py`); PE machine is ARM64 and binaries start on the native runner |
 | `horizon-macos-arm64.zip` | GitHub `macos-15` (Apple Silicon), every program signed ad hoc | system libraries only (`otool -L`); signatures verified before the checks and again in the packaged folder |
 | `horizon-macos-x64.zip` | the same GitHub `macos-15`, cross-built for `x86_64-apple-darwin` (#1161), signed ad hoc | as `horizon-macos-arm64.zip`, every program's checks run under Rosetta 2 |
 
-Each builds `horizon-client`, `horizon-ctl`, `horizon-prepare` and `horizon-server` in release mode, checks they
+Each leg but `linux-arm64` builds `horizon-client`, `horizon-ctl`, `horizon-prepare` and `horizon-server` in release mode, checks they
 exist, verifies Windows PE architectures, checks the `--help` and `--version` entry points, packages the folder with
-`cargo run -p xtask -- package` and archives it. Every leg runs on GitHub's own runners since the Mac mini left
+`cargo run -p xtask -- package` and archives it; the server-only `linux-arm64` leg builds `horizon-prepare` and
+`horizon-server` and packages its archive with `package-server`. Every leg runs on GitHub's own runners since the Mac mini left
 (2026-12); none saves a Cargo cache for a Nightly.
 
 **The smoke test** (`smoke-test.json`, which `publish` checks before it publishes anything) is the `smoke` job's, after

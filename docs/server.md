@@ -433,12 +433,13 @@ game built in `Game::new`, the integrated server on its own thread. On that base
 
 ## 3. Packaging
 
-**Binaries.** The release archives hold `horizon-client`, `horizon-ctl`, `horizon-prepare` and
-`horizon-server`. On Linux the release also has `horizon-server-linux-x86_64.tar.gz`: `horizon-server`,
+**Binaries.** The game release archives hold `horizon-client`, `horizon-ctl`, `horizon-prepare` and
+`horizon-server`. On Linux the release also has `horizon-server-linux-x86_64.tar.gz` (and, when its build succeeded,
+`horizon-server-linux-arm64.tar.gz` for ARM64, from its own server-only build leg): `horizon-server`,
 `horizon-prepare` and `horizon-engine`, the game built with `--no-default-features` (no sound, no
 controllers, no Play with Friends: the `friends` feature; nor Discord presence or the "I'm playing" ping, which
-only the official executable has), which links neither `libasound.so.2` nor `libudev.so.1`. `release.yml` builds it after the
-client archive (`xtask package-server`) and fails if `tools/check_imports.py --server` finds either library;
+only the official executable has), which links neither `libasound.so.2` nor `libudev.so.1`. `release.yml` builds the x86_64 archive after the
+client archive and the ARM64 one in its own server-only leg (`xtask package-server`), and fails if `tools/check_imports.py --server` finds either library;
 CI lints the same build. `horizon-server` runs `horizon-engine` when it is beside it or on the PATH, else
 `horizon-client`. Build it yourself with `cargo build --release -p horizon-game --no-default-features`
 and copy `target/release/horizon-client` as `horizon-engine`. macOS and Windows have no such libraries to
@@ -480,7 +481,8 @@ comes out of the headless-engine work.
   signature with OpenSSL 3, and checks the download against the SHA-256 the list pins (docs/security.md). It never asks for sudo. Options: `--version vX.Y.Z`, `--dir` (default
   `~/.local/share/horizon`), `--bin` (default `~/.local/bin`), and `--archive FILE` to install an archive
   already on the machine (a build of your own; no download and no checksum).
-  A Linux release from before the server archive installs the full game, which links ALSA's and udev's
+  A Linux x86_64 release from before the server archive installs the full game (ARM64 has no full-game fallback: on a release
+  without the ARM64 server archive, build from source), which links ALSA's and udev's
   libraries (`libasound.so.2`, `libudev.so.1`); minimal server images often lack them (Debian and Ubuntu:
   `sudo apt install libasound2 libudev1`, `libasound2t64` on Ubuntu 24.04 and later). Then the script lists
   any that are missing, `init` warns, and `run` stops at once with what to install, rather than restarting

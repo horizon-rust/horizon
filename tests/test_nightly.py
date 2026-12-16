@@ -407,7 +407,7 @@ class UntrustedBuildTests(unittest.TestCase):
     def test_every_build_job_runs_on_githubs_own_runners(self):
         # No machine of ours or a partner's, which keeps what an earlier job left behind (the Mac mini, gone since
         # 2026-12): each job, and each build leg, names one of GitHub's hosted images, never a label or variable.
-        hosted = {"ubuntu-22.04", "ubuntu-24.04", "windows-latest", "windows-11-vs2026-arm", "macos-15"}
+        hosted = {"ubuntu-22.04", "ubuntu-22.04-arm", "ubuntu-24.04", "windows-latest", "windows-11-vs2026-arm", "macos-15"}
 
         def problems(game):
             found = []

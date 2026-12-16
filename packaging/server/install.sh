@@ -2,7 +2,7 @@
 # Installs horizon-server (docs/server.md) on Linux or macOS: the newest Horizon Nightly for this computer that
 # Horizon's signed releases list offers (docs/security.md, "Signed lists"), downloaded from the hosts the list names
 # and checked against the SHA-256 it pins. The list must carry a signature by a Horizon release key, checked with
-# OpenSSL 3; without it nothing is installed. On Linux that is the server build (horizon-server-linux-x86_64.tar.gz),
+# OpenSSL 3; without it nothing is installed. On Linux that is the server build (horizon-server-linux-x86_64.tar.gz, or -arm64 on ARM),
 # which needs neither ALSA nor udev.
 #
 #   curl -fsSL https://dl.playhorizon.dev/install/install.sh | sh
@@ -43,8 +43,11 @@ done
 MACHINE=$(uname -m)
 # A shell under Rosetta 2 says x86_64 on Apple Silicon: the native build runs faster there.
 [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ] && MACHINE=arm64
+HINT=
 case "$(uname -s)-$MACHINE" in
   Linux-x86_64) ASSETS="horizon-server-linux-x86_64.tar.gz horizon-linux-x86_64.tar.gz" ;;
+  # ARM64 Linux (a Raspberry Pi 5, Graviton): the server build only, which has no ALSA or udev to miss.
+  Linux-aarch64|Linux-arm64) ASSETS=horizon-server-linux-arm64.tar.gz; HINT=": the ARM64 server archive is optional and is left out when its build fails: build from source (docs/server.md)" ;;
   Darwin-arm64) ASSETS=horizon-macos-arm64.zip ;;
   # Intel Macs: the Nightlies built since #1161.
   Darwin-x86_64) ASSETS=horizon-macos-x64.zip ;;
@@ -115,14 +118,14 @@ else
     latest|nightly) TAG=$(awk -v assets=" $ASSETS " 'index(assets, " " $2 " ") && $1 ~ /^nightly-[0-9-]+-[0-9a-f]+$/ && substr($1, 9, 10) >= best { best = substr($1, 9, 10); tag = $1 } END { print tag }' "$TMP/files") ;;
     *) TAG=$VERSION ;;
   esac
-  [ -n "$TAG" ] || die "Horizon's releases list offers no Nightly for this computer"
+  [ -n "$TAG" ] || die "Horizon's releases list offers no Nightly for this computer$HINT"
   case "$TAG" in ''|.*|*[!A-Za-z0-9._@+-]*) die "the list names a tag that isn't one: $TAG" ;; esac
   EXPECT=
   for ASSET in $ASSETS; do
     LINE=$(awk -v t="$TAG" -v a="$ASSET" '$1 == t && $2 == a { print $3, $4; exit }' "$TMP/files")
     [ -z "$LINE" ] || break
   done
-  [ -n "$LINE" ] || die "$TAG isn't in Horizon's releases list for this computer: only listed builds install (--archive takes one you have)"
+  [ -n "$LINE" ] || die "$TAG isn't in Horizon's releases list for this computer: only listed builds install (--archive takes one you have)$HINT"
   EXPECT=${LINE% *}; SIZE=${LINE#* }
   # Only a copy matching the pinned SHA-256 and size is unpacked: both must be there, well formed, first.
   case "$EXPECT" in *[!0-9a-f]*|'') EXPECT= ;; esac
