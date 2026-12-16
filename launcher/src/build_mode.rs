@@ -651,6 +651,14 @@ impl Launcher {
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 let command = command.clone();
+                // The build that failed: this button is its card's, for the instance it is
+                // for. Captured now, so the end resumes it (its instance, base and back-up
+                // choice) rather than whatever is selected when the install ends.
+                let request = match &this.native_failed_request {
+                    Some(request) => Some(request.clone()),
+                    None => this.native_for.clone().map(|id| (id, None, false)),
+                };
+                this.native_tools_install = request.clone();
                 this.native_error = Some(tr("Installing the build tools…").into());
                 let work = cx.background_executor().spawn(async move {
                     horizon_launcher::rust_toolchain::install_tools(&command)
@@ -658,12 +666,24 @@ impl Launcher {
                 cx.spawn(async move |this, cx| {
                     let installed = work.await;
                     let _ = this.update(cx, |this, cx| {
-                        match installed {
-                            Ok(()) => {
-                                this.native_error = None;
-                                this.build_native();
+                        // A build started meanwhile cleared `native_tools_install` and owns
+                        // the card: this install's end neither clears nor replaces its error.
+                        if this.native_tools_install == request {
+                            this.native_tools_install = None;
+                            match installed {
+                                Ok(()) => {
+                                    this.native_error = None;
+                                    if let Some((id, base, back_up)) = request.clone() {
+                                        if let Some(instance) = instances::list()
+                                            .into_iter()
+                                            .find(|i| i.id == id)
+                                        {
+                                            this.build_native_for(instance, base, back_up);
+                                        }
+                                    }
+                                }
+                                Err(e) => this.native_error = Some(e),
                             }
-                            Err(e) => this.native_error = Some(e),
                         }
                         cx.notify();
                     });

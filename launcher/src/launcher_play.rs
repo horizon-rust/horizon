@@ -445,7 +445,14 @@ impl Launcher {
     /// then `instance` (the run that crashed) starts once that ends well. False when the
     /// preparation didn't start (another job owns it, or the version is gone).
     pub(crate) fn prepare_again(&mut self, tag: String, instance: Option<String>) -> bool {
-        if self.preparing {
+        // The same guard `prepare_version` starts under, before the manifest is touched:
+        // an install of this version could still replace it, so a blocked recovery must
+        // leave its prepared resources (and manifest) unchanged.
+        if self.preparing
+            || self.installing.as_ref().is_some_and(|(install, _)| {
+                prepare_overlaps_install(&tag, &backend::prepared_in(&tag), install)
+            })
+        {
             return false;
         }
         let line = match backend::unprepare(&tag) {

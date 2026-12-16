@@ -182,6 +182,8 @@ impl Launcher {
             pending_consent: None,
             consent_error: None,
             native_for: None,
+            native_failed_request: None,
+            native_tools_install: None,
             native_built_mods: Vec::new(),
             rooms: Default::default(),
             native_builds: Default::default(),

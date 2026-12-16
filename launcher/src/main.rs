@@ -421,6 +421,14 @@ struct Launcher {
     consent_error: Option<String>,
     /// The instance (id) the build under way, or the last one's error, is for.
     native_for: Option<String>,
+    /// The last build asked for (its instance id, its base when one was given or resolved,
+    /// and its back-up choice): Install for missing build tools resumes that build, not
+    /// the instance and version now selected.
+    native_failed_request: Option<(String, Option<String>, bool)>,
+    /// The build-tools installation under way (`install_tools_button`): the build it resumes
+    /// when it ends. A build started meanwhile clears it, so its end then applies nothing
+    /// over that build.
+    native_tools_install: Option<(String, Option<String>, bool)>,
     /// The native mods the build under way (or the last one) was given (`native_build.rs`).
     native_built_mods: Vec<String>,
     /// Where truncating texts were laid out, for their full-text hover labels (`glass_ui::cut`).

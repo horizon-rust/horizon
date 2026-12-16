@@ -1133,12 +1133,21 @@ fn link(full: bool) -> Result<(), String> {
     match std::env::consts::OS {
         // `xcode-select -p` only says where they are; running `cc` without them would open
         // Apple's install dialog by surprise, so the build opens it itself, and says so.
-        "macos" if !ok("xcode-select", &["-p"]) => Err(if ok("xcode-select", &["--install"]) {
-            "Native mods need Apple's Command Line Tools to link the game. Apple's installer is open: finish it, then build again."
-        } else {
-            "Native mods need Apple's Command Line Tools to link the game, and Apple's installer didn't open. Install Xcode or its Command Line Tools from the App Store, then build again."
-        }
-        .into()),
+        "macos" if !ok("xcode-select", &["-p"]) => Err(
+            if ok("xcode-select", &["--install"]) {
+                crate::i18n::tr(
+                    "Native mods need Apple's Command Line Tools to link the game. \
+                     Apple's installer is open: finish it, then build again.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "Native mods need Apple's Command Line Tools to link the game, and \
+                     Apple's installer didn't open. Install Xcode or its Command Line \
+                     Tools from the App Store, then build again.",
+                )
+            }
+            .to_string(),
+        ),
         "linux" => linux_needs(
             ok,
             &fs::read_to_string("/etc/os-release").unwrap_or_default(),
@@ -1191,8 +1200,8 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
         "/dev/null",
     ];
     let mut missing: Vec<&str> = [
-        (cc, "a C compiler (cc)"),
-        (!cc || ok("cc", &headers), "the C library's headers"),
+        (cc, crate::i18n::tr("a C compiler (cc)")),
+        (!cc || ok("cc", &headers), crate::i18n::tr("the C library's headers")),
     ]
     .into_iter()
     .filter(|(found, _)| !found)
@@ -1204,8 +1213,8 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
         missing.extend(
             [
                 (pkg_config, "pkg-config"),
-                (has("alsa"), "ALSA's development files"),
-                (has("libudev"), "libudev's development files"),
+                (has("alsa"), crate::i18n::tr("ALSA's development files")),
+                (has("libudev"), crate::i18n::tr("libudev's development files")),
             ]
             .into_iter()
             .filter(|(found, _)| !found)
@@ -1260,32 +1269,47 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
     // changes nothing for a build started from the desktop (#5248). Its shell is the launcher's
     // `shell.nix`, so point at that rather than at a package manager that would not help.
     let how = match command {
-        _ if id == "nixos" => {
-            "On NixOS they are only visible inside a shell that provides them: run `nix-shell` in the launcher's folder (its shell.nix has these packages), then build again."
-                .to_owned()
-        }
-        _ if id == "steamos" => "SteamOS ships without them and its system is read-only, so native mods can't be built on it yet.".to_owned(),
+        _ if id == "nixos" => crate::i18n::tr(
+            "On NixOS they are only visible inside a shell that provides them: run \
+             `nix-shell` in the launcher's folder (its shell.nix has these packages), \
+             then build again.",
+        )
+        .to_string(),
+        _ if id == "steamos" => crate::i18n::tr(
+            "SteamOS ships without them and its system is read-only, so native mods \
+             can't be built on it yet.",
+        )
+        .to_string(),
+        // The `Install runs:` line after it is not display text: `tools_install_command`
+        // reads the command there, so it stays untranslated in every language.
         Some(command) => format!(
-            "Install adds them (your system asks for your password), then the build starts again.\n{INSTALL_RUNS}{command}"
+            "{}\n{INSTALL_RUNS}{command}",
+            crate::i18n::tr(
+                "Install adds them (your system asks for your password), then the build \
+                 starts again."
+            )
         ),
-        None => "Install them with your distribution's package manager, then build again.".to_owned(),
+        None => crate::i18n::tr(
+            "Install them with your distribution's package manager, then build again.",
+        )
+        .to_string(),
     };
-    Err(format!(
-        "Native mods need these to build the game on Linux, and this computer lacks them: {}. {how}",
-        missing.join(", ")
+    Err(crate::i18n::trf(
+        "Native mods need these to build the game on Linux, and this computer lacks \
+         them: {missing}. {how}",
+        &[("missing", &missing.join(", ")), ("how", &how)],
     ))
 }
 
-/// What starts the line of [`linux_needs`]' refusal that names the command its Install button runs.
+/// What starts the line of [`linux_needs`]' refusal that names the command its Install button
+/// runs. The line is command metadata, kept untranslated on purpose (`linux_needs`): the
+/// refusal around it is translated, and this prefix is the same in every language, so
+/// translation never disables Install.
 const INSTALL_RUNS: &str = "Install runs: ";
 
 /// The package manager command a refusal of [`linux_needs`] offers to run, if it names one.
 pub fn tools_install_command(error: &str) -> Option<&str> {
-    error
-        .lines()
-        .last()?
-        .strip_prefix(INSTALL_RUNS)
-        .filter(|_| error.starts_with("Native mods need these to build the game on Linux"))
+    error.lines().last()?.strip_prefix(INSTALL_RUNS)
 }
 
 /// Runs `command` (from [`tools_install_command`]) as root through pkexec, which asks for the
@@ -1295,13 +1319,19 @@ pub fn install_tools(command: &str) -> Result<(), String> {
         .args(command.split_whitespace())
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("The system's password prompt (pkexec) didn't start: {e}"))?;
+        .map_err(|e| {
+            crate::i18n::trf(
+                "The system's password prompt (pkexec) didn't start: {error}",
+                &[("error", &e.to_string())],
+            )
+        })?;
     match output.status.code() {
         Some(0) => Ok(()),
         // pkexec: the prompt was dismissed (126) or the password not accepted (127).
-        Some(126 | 127) => {
-            Err("The build tools weren't installed: the password prompt was closed.".into())
-        }
+        Some(126 | 127) => Err(crate::i18n::tr(
+            "The build tools weren't installed: the password prompt was closed.",
+        )
+        .into()),
         _ => {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let last = stderr
@@ -1309,9 +1339,9 @@ pub fn install_tools(command: &str) -> Result<(), String> {
                 .rev()
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("");
-            Err(format!(
-                "The build tools weren't installed: {} {last}",
-                output.status
+            Err(crate::i18n::trf(
+                "The build tools weren't installed: {status} {last}",
+                &[("status", &output.status.to_string()), ("last", last)],
             ))
         }
     }
