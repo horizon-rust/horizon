@@ -42,6 +42,7 @@ fn a_falling_part_hears_each_airborne_tick_and_not_the_landing() {
             stuck: Vec3::ZERO,
             damage: Default::default(),
             saved: None,
+            size_answer: None,
         });
         let mut ticks = 0;
         while !game.falling.is_empty() {
@@ -109,6 +110,7 @@ fn sand_at(game: &mut crate::game::Game<'_>, id: u32) {
         stuck: Vec3::ZERO,
         damage: Default::default(),
         saved: None,
+        size_answer: None,
     });
 }
 

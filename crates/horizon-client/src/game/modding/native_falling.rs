@@ -95,6 +95,7 @@ impl Game<'_> {
             damage,
             saved: None,
             portal: Default::default(),
+            size_answer: None,
         });
         true
     }
@@ -309,6 +310,7 @@ mod tests {
                 stuck: Vec3::ZERO,
                 damage: Default::default(),
                 saved: None,
+                size_answer: None,
             });
             let id = game.falling[0].id;
             let holder = mod_api::EntityRef::new(game.native_lifecycle.epoch().unwrap(), id);
