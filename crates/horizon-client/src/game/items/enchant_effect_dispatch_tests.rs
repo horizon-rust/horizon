@@ -11,7 +11,7 @@ use horizon_client::{
     motion::PlayerMotion,
 };
 use horizon_core::geometry::Vec3;
-use mod_api::{EnchantEffectV2Event, Hooks, ModEntry, ServerHost};
+use mod_api::{EnchantEffectEvent, EnchantEffectV2Event, Hooks, ModEntry, ServerHost};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,10 +27,14 @@ struct Recorded {
 }
 
 #[derive(Clone, Default)]
-struct Listener(Arc<Mutex<Vec<Recorded>>>);
+struct Listener(Arc<Mutex<Vec<Recorded>>>, Arc<Mutex<Vec<String>>>);
 
 #[mod_api::__subscriptions]
 impl Hooks for Listener {
+    fn enchant_effect(&self, _host: &mut dyn ServerHost, event: &mut EnchantEffectEvent<'_>) {
+        self.1.lock().unwrap().push(event.kind.to_owned());
+    }
+
     fn enchant_effect_v2(&self, host: &mut dyn ServerHost, event: &mut EnchantEffectV2Event<'_>) {
         let weapon = mod_api::__private::item_key_id(event.weapon.item())
             .unwrap_or("")
@@ -459,6 +463,157 @@ fn an_armed_mobs_stab_on_a_player_tells_the_wielder_only_when_it_lands() {
                 2,
                 "cooldown-refused stab must not dispatch enchant_effect"
             );
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn an_armed_mobs_spear_stab_on_a_mob_runs_custom_post_attack_once() {
+    use horizon_client::mobs::{DamageKind, Species, Who};
+    let listener = Listener::default();
+    with_listener(&listener, || {
+        with_game(|game| {
+            install_test_enchantments(game);
+            let attacker = game
+                .spawn_mob("minecraft:zombie", [2.0, 64.0, 2.0], true, SpawnSite::Raw)
+                .unwrap();
+            let victim = game
+                .spawn_mob("minecraft:skeleton", [3.0, 64.0, 2.0], true, SpawnSite::Raw)
+                .unwrap();
+            let mut spear = enchanted_weapon("minecraft:iron_spear");
+            spear
+                .data_mut()
+                .enchantments
+                .push(("minecraft:fire_aspect".into(), 1));
+            game.mobs
+                .iter_mut()
+                .find(|m| m.id == attacker)
+                .unwrap()
+                .extra
+                .set_main_hand_stack(Some(spear));
+
+            let source = Damage {
+                kind: DamageKind::Spear,
+                attacker: Some(Who::Mob(attacker)),
+                from: Some([2.0, 64.0, 2.0]),
+                attacker_species: Some(Species::Zombie),
+                direct: true,
+                direct_on_fire: false,
+            };
+            game.handle_mob_events(vec![
+                MobEvent::AttackMob {
+                    target: victim,
+                    amount: 3.0,
+                    source,
+                },
+                MobEvent::StabPostAttack {
+                    attacker,
+                    target: victim,
+                    damage_type: "minecraft:spear",
+                },
+            ])
+            .unwrap();
+
+            let heard = listener.0.lock().unwrap();
+            let kinds: Vec<&str> = heard.iter().map(|r| r.kind.as_str()).collect();
+            assert_eq!(kinds, ["example:mark", "example:player_only"]);
+            assert!(
+                listener.1.lock().unwrap().is_empty(),
+                "mob spear stab must not double-evaluate custom effects via legacy enchant_effect"
+            );
+            let victim_mob = game.mobs.iter().find(|m| m.id == victim).unwrap();
+            assert_eq!(
+                victim_mob.fire_ticks,
+                4 * 20,
+                "built-in Fire Aspect from StabPostAttack must still ignite"
+            );
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_sweep_keeps_the_captured_weapon_when_hand_clears_mid_sweep() {
+    use mod_api::EquipmentSlot;
+    struct DisarmAfterFirst {
+        listener: Listener,
+        first_victim: Arc<Mutex<Option<u32>>>,
+    }
+    #[mod_api::__subscriptions]
+    impl Hooks for DisarmAfterFirst {
+        fn enchant_effect_v2(
+            &self,
+            host: &mut dyn ServerHost,
+            event: &mut EnchantEffectV2Event<'_>,
+        ) {
+            self.listener.enchant_effect_v2(host, event);
+            if Some(event.victim.id()) == *self.first_victim.lock().unwrap()
+                && let Some(living) = host.living(event.attacker)
+            {
+                let _ = living.set_equipment(host, EquipmentSlot::MainHand, None);
+            }
+        }
+    }
+
+    let listener = Listener::default();
+    let first_victim = Arc::new(Mutex::new(None));
+    let mods: mod_api::Mods = vec![ModEntry::new(
+        "enchant_effect_probe",
+        Box::new(DisarmAfterFirst {
+            listener: listener.clone(),
+            first_victim: Arc::clone(&first_victim),
+        }),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            install_test_enchantments(game);
+            game.set_game_mode(GameMode::Survival);
+
+            let slot = game.selected;
+            game.inventory[slot] = Some(enchanted_weapon("minecraft:iron_sword"));
+
+            let p = game.player.as_ref().unwrap().position;
+            let first = game
+                .spawn_mob(
+                    "minecraft:zombie",
+                    [p.x + 1.0, p.y, p.z],
+                    true,
+                    SpawnSite::Raw,
+                )
+                .unwrap();
+            let second = game
+                .spawn_mob(
+                    "minecraft:zombie",
+                    [p.x + 1.4, p.y, p.z],
+                    true,
+                    SpawnSite::Raw,
+                )
+                .unwrap();
+            *first_victim.lock().unwrap() = Some(first);
+
+            let area = game.mobs.iter().find(|m| m.id == first).unwrap().bounds();
+            game.sweep_damage(area, super::mace::Spared::Nothing, 1.0);
+
+            assert!(
+                game.held().is_none(),
+                "mid-sweep hook should have cleared the player's main hand after the first victim"
+            );
+            let heard = listener.0.lock().unwrap();
+            let first_kinds: Vec<&str> = heard
+                .iter()
+                .filter(|r| r.victim == first)
+                .map(|r| r.kind.as_str())
+                .collect();
+            let second_kinds: Vec<&str> = heard
+                .iter()
+                .filter(|r| r.victim == second)
+                .map(|r| r.kind.as_str())
+                .collect();
+            assert_eq!(first_kinds, ["example:mark", "example:player_only"]);
+            assert_eq!(second_kinds, ["example:mark", "example:player_only"]);
+            assert!(heard.iter().all(|r| r.weapon == "minecraft:iron_sword"));
         });
     });
 }
