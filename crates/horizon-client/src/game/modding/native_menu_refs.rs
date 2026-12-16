@@ -759,7 +759,7 @@ mod tests {
                 assert_eq!(boxes[slot], Some(expected));
                 assert_eq!(
                     game.slot_at(&batch, expected[0] + 8.0, expected[1] + 8.0),
-                    Some(500 + p)
+                    Some(560 + p)
                 );
             }
             for slot in 9..=35 {
@@ -788,7 +788,7 @@ mod tests {
             assert_eq!(boxes[45], Some(offhand));
             assert_eq!(
                 game.slot_at(&batch, offhand[0] + 8.0, offhand[1] + 8.0),
-                Some(504)
+                Some(564)
             );
 
             let item_tab = game
