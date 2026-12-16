@@ -132,6 +132,7 @@ pub mod states;
 pub mod ticks;
 
 mod block_maps;
+mod gameplay_summary;
 mod bonemeal;
 mod buckets;
 pub mod change_cause;
@@ -1500,7 +1501,7 @@ impl Behaviours {
     pub fn load_with_gameplay<G: GameplayStateSource>(
         registry: &BlockRegistry,
         resources_dir: &Path,
-        behaviour: &serde_json::Value,
+        behaviour: &crate::json_file::BehaviourDocument,
         gameplay: &[G],
     ) -> io::Result<Self> {
         data::load_with_gameplay(registry, resources_dir, behaviour, gameplay)
@@ -1509,7 +1510,7 @@ impl Behaviours {
     pub fn load_with_behaviour_json(
         registry: &BlockRegistry,
         resources_dir: &Path,
-        behaviour: &serde_json::Value,
+        behaviour: &crate::json_file::BehaviourDocument,
     ) -> io::Result<Self> {
         data::load_with_behaviour_json(registry, resources_dir, behaviour)
     }

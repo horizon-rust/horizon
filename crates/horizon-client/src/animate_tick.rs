@@ -359,8 +359,9 @@ impl AnimateTables {
                 })
                 .collect()
         };
-        let behaviour: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("block-behaviours.json"))?)?;
+        let behaviour = horizon_world::json_file::read_behaviours_without_states(
+            &root.join("block-behaviours.json"),
+        )?;
         let ignite_odds = behaviour["fire"]["igniteOdds"].as_object();
         let burnable = (0..registry.len() as u32)
             .map(|id| {

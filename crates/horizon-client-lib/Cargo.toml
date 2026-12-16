@@ -197,6 +197,10 @@ name = "gameplay_decode_profile"
 path = "../horizon-client/examples/gameplay_decode_profile.rs"
 
 [[example]]
+name = "load_probe"
+path = "../horizon-client/examples/load_probe.rs"
+
+[[example]]
 name = "json_load_bench"
 path = "../horizon-client/examples/json_load_bench.rs"
 

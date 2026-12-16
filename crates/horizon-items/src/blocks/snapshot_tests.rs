@@ -78,7 +78,7 @@ fn snapshot_restores_the_loaded_facts_and_misses_on_changed_sources() {
     let (root, cache) = (base.0.join("resources"), base.0.join(".horizon-cache"));
     let (registry, behaviours) = fixture(&root);
     let stamps_before = stamps(&root);
-    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &horizon_world::json_file::BehaviourDocument::from_value(behaviours.clone())).unwrap();
     assert!(load_in(&cache, &root, &registry).is_none());
 
     store_in(&cache, &root, &registry, &fresh, &stamps_before).unwrap();
@@ -110,7 +110,7 @@ fn snapshot_store_skips_the_write_when_sources_changed_since_the_load() {
     let (root, cache) = (base.0.join("resources"), base.0.join(".horizon-cache"));
     let (registry, behaviours) = fixture(&root);
     let stamps_before = stamps(&root);
-    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &horizon_world::json_file::BehaviourDocument::from_value(behaviours.clone())).unwrap();
 
     fs::write(root.join("block-tags.json"), "changed under the load").unwrap();
     assert!(store_in(&cache, &root, &registry, &fresh, &stamps_before).is_err());
@@ -124,7 +124,7 @@ fn background_snapshot_is_written_once_writes_are_awaited() {
     let (registry, behaviours) = fixture(&root);
     let registry: &'static BlockRegistry = Box::leak(Box::new(registry));
     let stamps_before = stamps(&root);
-    let fresh = BlockFacts::load_with_behaviour_json(&root, registry, &behaviours).unwrap();
+    let fresh = BlockFacts::load_with_behaviour_json(&root, registry, &horizon_world::json_file::BehaviourDocument::from_value(behaviours.clone())).unwrap();
 
     store_in_background(&cache, &root, registry, &fresh, &stamps_before).unwrap();
     wait_for_writes();
@@ -137,7 +137,7 @@ fn snapshot_restore_rejects_an_air_that_is_not_the_registrys_air() {
     let base = fixture_dir("air");
     let root = base.0.join("resources");
     let (registry, behaviours) = fixture(&root);
-    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &horizon_world::json_file::BehaviourDocument::from_value(behaviours.clone())).unwrap();
     let mut snapshot = Snapshot::capture(&fresh);
     snapshot.air = registry.len() as u32;
     assert!(snapshot.restore(&registry).is_err());

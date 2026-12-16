@@ -1149,8 +1149,9 @@ pub(super) fn content_root(
             mod_api::__private::set_effect_owner(key, owner);
         }
     }
-    let behavior: serde_json::Value =
-        horizon_world::json_file::read(&overlay.root.prepared().join("block-behaviours.json"))?;
+    let behavior = horizon_world::json_file::read_behaviours_without_states(
+        &overlay.root.prepared().join("block-behaviours.json"),
+    )?;
     let fluids = behavior["fluids"]
         .as_array()
         .ok_or("missing fluid registry")?;
@@ -1321,8 +1322,9 @@ fn register_block_entity_types(
     }
     // Empty registration needs no block IDs or class data; requested additions do.
     let blocks = blocks.ok_or("missing block registry")?;
-    let behavior: serde_json::Value =
-        horizon_world::json_file::read(&root.join("block-behaviours.json"))?;
+    let behavior = horizon_world::json_file::read_behaviours_without_states(
+        &root.join("block-behaviours.json"),
+    )?;
     let classes: std::collections::BTreeMap<&str, Vec<&str>> = behavior["blocks"]
         .as_array()
         .ok_or("missing block behaviors")?

@@ -69,6 +69,20 @@ fn probe_tables_memory() {
     }
 }
 
+/// The rows of a gameplay table as the old tree code wrote them: each `like` row replaced by the row it names.
+fn gameplay_rows(bytes: &[u8]) -> Vec<serde_json::Value> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+    let mut rows = doc["states"].as_array().unwrap().clone();
+    for index in 0..rows.len() {
+        if let Some(like) = rows[index].get("like").and_then(|like| like.as_u64()) {
+            let mut row = rows[like as usize].clone();
+            row["id"] = rows[index]["id"].clone();
+            rows[index] = row;
+        }
+    }
+    rows
+}
+
 /// The old tables: every row built as a tag or a JSON value first.
 fn tree_bytes(base: &Path, plan: &Plan, name: &str) -> Vec<u8> {
     let path = base.join(name);
@@ -145,6 +159,12 @@ fn the_streamed_tables_are_the_bytes_the_trees_gave() {
     for (name, _) in &jobs {
         let written = fs::read(out.join(name)).unwrap();
         let tree = tree_bytes(&base, &plan, name);
+        if *name == "gameplay-facts.json" {
+            // The rows that repeat an earlier one are `like` it, in a smaller table.
+            assert!(written.len() < tree.len(), "{} bytes, not under {}", written.len(), tree.len());
+            assert!(gameplay_rows(&written) == gameplay_rows(&tree), "{name}");
+            continue;
+        }
         assert!(
             written == tree,
             "{name}: {} bytes, not {}",
@@ -424,6 +444,21 @@ fn streamed_json_tables_are_the_bytes_the_value_trees_gave() {
         assert!(!deferred.is_empty(), "{name}: nothing deferred");
         let mut streamed = Vec::new();
         streamed_json::write(&plan, &doc, &deferred, &mut streamed).unwrap();
+        if name == "gameplay-facts.json" {
+            // Rows that repeat an earlier one are written as `like` it: the same rows once put back.
+            assert!(
+                gameplay_rows(&streamed).len() == gameplay_rows(&tree).len()
+                    && serde_json::from_slice::<serde_json::Value>(&streamed).unwrap()["states"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|row| row.get("like").is_some()),
+                "no row repeats another"
+            );
+            assert!(streamed.len() < tree.len());
+            assert_eq!(gameplay_rows(&tree), gameplay_rows(&streamed), "{name}");
+            continue;
+        }
         assert!(
             tree == streamed,
             "{name}: {} bytes, not {}",

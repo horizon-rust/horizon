@@ -3,7 +3,7 @@
 //! borrowed until it is interned, rather than allocating a JSON tree for every state.
 use serde::{
     Deserialize, Deserializer,
-    de::{MapAccess, SeqAccess, Visitor},
+    de::{Error as _, MapAccess, SeqAccess, Visitor},
 };
 use serde_json::{Value, value::RawValue};
 use std::{
@@ -126,15 +126,50 @@ fn text(v: Value) -> Option<String> {
     }
 }
 
+/// A state's gameplay facts. The states of a mod's blocks mostly repeat a row
+/// before them (all but the id, `{"id":N,"like":M}`), so the rows share one
+/// decoded [`Entry`] and a table of a million states holds a fifth of that.
+pub(super) struct Row<'a> {
+    pub id: Option<u64>,
+    body: Arc<Entry<'a>>,
+}
+impl<'a> std::ops::Deref for Row<'a> {
+    type Target = Entry<'a>;
+    fn deref(&self) -> &Entry<'a> {
+        &self.body
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Entries<'a>(pub Option<Vec<Entry<'a>>>);
+pub(super) struct Entries<'a>(pub Option<Vec<Row<'a>>>);
 impl<'de> Container<'de> for Entries<'de> {
     fn seq<A: SeqAccess<'de>>(mut seq: A) -> Result<Self, A::Error> {
-        let mut entries = Vec::new();
-        while let Some(entry) = seq.next_element()? {
-            entries.push(entry);
+        let mut rows: Vec<Row<'de>> = Vec::new();
+        while let Some(entry) = seq.next_element::<Entry<'de>>()? {
+            let row = match entry.like {
+                Some(like) => {
+                    let source = usize::try_from(like)
+                        .ok()
+                        .and_then(|like| rows.get(like))
+                        .ok_or_else(|| {
+                            A::Error::custom(format!(
+                                "gameplay state {:?} is like state {like}, which does not come before it",
+                                entry.id
+                            ))
+                        })?;
+                    Row {
+                        id: entry.id,
+                        body: Arc::clone(&source.body),
+                    }
+                }
+                None => Row {
+                    id: entry.id,
+                    body: Arc::new(entry),
+                },
+            };
+            rows.push(row);
         }
-        Ok(Self(Some(entries)))
+        Ok(Self(Some(rows)))
     }
 }
 impl<'de> Deserialize<'de> for Entries<'de> {
@@ -155,6 +190,7 @@ object!(Sound<'a> {
 });
 object!(Entry<'a> {
     id: Option<u64> = None => value(unsigned),
+    like: Option<u64> = None => value(unsigned),
     emission: Value = Value::Null => typed,
     dynamic_light: bool = false => value(flag),
     dampening: Value = Value::Null => typed,

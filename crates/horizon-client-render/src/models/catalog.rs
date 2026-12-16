@@ -348,6 +348,45 @@ fn topmost(layers: Vec<Vec<Option<SelectedModels>>>) -> Vec<Option<(usize, Selec
     }
     picked
 }
+/// A block's entry of `model-states.json`: its property schema and the list of
+/// its states' properties. The lists of a million states are 120 MB of text and
+/// ten times that as a [`Value`] tree, so the document keeps each as the bytes
+/// it was read from and decodes one block's list at a time.
+#[derive(serde::Deserialize)]
+pub struct ModelBlock<'a> {
+    #[serde(default)]
+    schema: Value,
+    #[serde(default, borrow)]
+    states: Option<&'a serde_json::value::RawValue>,
+}
+
+/// What [`StateModels::from_facts`] reads of a block's entry in the model-state document.
+pub trait ModelBlockFacts {
+    /// The block's property schema.
+    fn schema(&self) -> &Value;
+    /// The properties of each of the block's states.
+    fn states(&self) -> Result<Vec<Properties>>;
+}
+
+impl ModelBlockFacts for Value {
+    fn schema(&self) -> &Value {
+        &self["schema"]
+    }
+    fn states(&self) -> Result<Vec<Properties>> {
+        Ok(serde_json::from_value(self["states"].clone())?)
+    }
+}
+
+impl ModelBlockFacts for ModelBlock<'_> {
+    fn schema(&self) -> &Value {
+        &self.schema
+    }
+    fn states(&self) -> Result<Vec<Properties>> {
+        let raw = self.states.map_or("null", |raw| raw.get());
+        Ok(serde_json::from_str(raw)?)
+    }
+}
+
 impl StateModels {
     pub fn load(
         root: &crate::resource_source::ResourceRoot,
@@ -355,17 +394,17 @@ impl StateModels {
         blocks: &[&str],
         sprites: &mut Sprites,
     ) -> Result<Self> {
-        let facts: BTreeMap<String, Value> =
-            serde_json::from_slice(&fs::read(root.prepared().join("model-states.json"))?)?;
+        let bytes = fs::read(root.prepared().join("model-states.json"))?;
+        let facts: BTreeMap<String, ModelBlock<'_>> = serde_json::from_slice(&bytes)?;
         Self::from_facts(root.source(), registry, blocks, sprites, &facts)
     }
     /// Bind and bake models using an already parsed model-state document.
-    pub fn from_facts(
+    pub fn from_facts<F: ModelBlockFacts>(
         root: &crate::resource_source::ResourceSource,
         registry: &BlockRegistry,
         blocks: &[&str],
         sprites: &mut Sprites,
-        facts: &BTreeMap<String, Value>,
+        facts: &BTreeMap<String, F>,
     ) -> Result<Self> {
         Self::from_facts_with_models(
             root,
@@ -376,12 +415,12 @@ impl StateModels {
             &crate::model_library::ParsedModels::default(),
         )
     }
-    pub(crate) fn from_facts_with_models(
+    pub(crate) fn from_facts_with_models<F: ModelBlockFacts>(
         root: &crate::resource_source::ResourceSource,
         registry: &BlockRegistry,
         blocks: &[&str],
         sprites: &mut Sprites,
-        facts: &BTreeMap<String, Value>,
+        facts: &BTreeMap<String, F>,
         models: &crate::model_library::ParsedModels,
     ) -> Result<Self> {
         let mut choices = Vec::new();
@@ -400,7 +439,8 @@ impl StateModels {
             let (namespace, path) = block.split_once(':').unwrap_or(("minecraft", block));
             let name = format!("{namespace}:{path}");
             let facts = facts.get(&name).ok_or("missing block model state schema")?;
-            let schema: PropertySchema = facts["schema"]
+            let schema: PropertySchema = facts
+                .schema()
                 .as_object()
                 .ok_or("invalid model schema")?
                 .iter()
@@ -435,7 +475,7 @@ impl StateModels {
                     Ok((key.clone(), values))
                 })
                 .collect::<Result<_>>()?;
-            let possible: Vec<Properties> = serde_json::from_value(facts["states"].clone())?;
+            let possible: Vec<Properties> = facts.states()?;
             // Vanilla's BlockStateModelLoader: a definition that does not
             // read or bind is logged and left out; with none left the block
             // gets no model, and the other blocks still load. A file several

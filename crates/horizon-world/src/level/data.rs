@@ -8,6 +8,7 @@ use crate::{
     collision::CachedCollisionRegistry,
     compression::invalid,
     fluid::{FluidBlockBindings, FluidKind, FluidState},
+    json_file::BehaviourDocument,
     registry::{BlockRegistry, BlockStateId, BlockTableFile},
     worldgen::tags::TagDefinitions,
 };
@@ -656,7 +657,7 @@ pub(super) fn load(registry: &BlockRegistry, root: &Path) -> io::Result<Behaviou
 pub(super) fn load_with_behaviour_json(
     registry: &BlockRegistry,
     root: &Path,
-    behaviour: &Value,
+    behaviour: &BehaviourDocument,
 ) -> io::Result<Behaviours> {
     cached(registry, root, || {
         build_with_behaviour_json(registry, root, behaviour)
@@ -668,7 +669,7 @@ pub(super) fn load_with_behaviour_json(
 pub(super) fn load_with_gameplay<G: GameplayStateSource>(
     registry: &BlockRegistry,
     root: &Path,
-    behaviour: &Value,
+    behaviour: &BehaviourDocument,
     gameplay_states: &[G],
 ) -> io::Result<Behaviours> {
     cached(registry, root, || {
@@ -691,26 +692,24 @@ fn cached(
 }
 
 fn load_uncached(registry: &BlockRegistry, root: &Path) -> io::Result<Behaviours> {
-    let behaviour = read_json(&root.join("block-behaviours.json"))?;
+    let behaviour = crate::json_file::read_behaviours(&root.join("block-behaviours.json"))?;
     build_with_behaviour_json(registry, root, &behaviour)
 }
 
 fn build_with_behaviour_json(
     registry: &BlockRegistry,
     root: &Path,
-    behaviour: &Value,
+    behaviour: &BehaviourDocument,
 ) -> io::Result<Behaviours> {
-    let gameplay = read_json(&root.join("gameplay-facts.json"))?;
-    let gameplay_states = gameplay["states"]
-        .as_array()
-        .ok_or_else(|| fail("missing gameplay states"))?;
-    build_with_gameplay(registry, root, behaviour, gameplay_states)
+    // Twelve columns of each row, not the rows' trees: a million of them.
+    let gameplay = super::gameplay_summary::read(&root.join("gameplay-facts.json"))?;
+    build_with_gameplay(registry, root, behaviour, &gameplay)
 }
 
 fn build_with_gameplay<G: GameplayStateSource>(
     registry: &BlockRegistry,
     root: &Path,
-    behaviour: &Value,
+    behaviour: &BehaviourDocument,
     gameplay_states: &[G],
 ) -> io::Result<Behaviours> {
     let mut table = StateTable::new(registry)?;
@@ -719,8 +718,8 @@ fn build_with_gameplay<G: GameplayStateSource>(
     let blocks_json = behaviour["blocks"]
         .as_array()
         .ok_or_else(|| fail("missing behaviour blocks"))?;
-    let states_json = behaviour["states"]
-        .as_array()
+    let states_json = behaviour
+        .states()
         .ok_or_else(|| fail("missing behaviour states"))?;
     if blocks_json.len() != table.block_count()
         || states_json.len() != table.state_count()
@@ -743,7 +742,7 @@ fn build_with_gameplay<G: GameplayStateSource>(
         return Err(fail("fluid registry order differs from Horizon's"));
     }
 
-    let fluid_state_definitions = crate::fluid_definitions::load(behaviour, &fluids)?;
+    let fluid_state_definitions = crate::fluid_definitions::load(behaviour.rest(), &fluids)?;
 
     // Tags.
     let bundle = read_json(&root.join("block-tags.json"))?;
@@ -865,9 +864,9 @@ fn build_with_gameplay<G: GameplayStateSource>(
     let mut facts = Vec::with_capacity(table.state_count());
     for (id, (exported, game)) in states_json.iter().zip(gameplay_states).enumerate() {
         let row = exported
-            .as_array()
+            .as_ref()
             .ok_or_else(|| fail("invalid behaviour state row"))?;
-        let int = |i: usize| row.get(i).and_then(Value::as_i64).unwrap_or(0);
+        let int = |i: usize| row.int(i);
         let gb = |key: &str| game.flag(key);
         let mut flags = int(1) as u32 & 0x7f;
         for (key, bit) in [
@@ -894,7 +893,7 @@ fn build_with_gameplay<G: GameplayStateSource>(
         let fluid = FluidState::new(
             fluid_kind,
             int(3) as u8,
-            row.get(4).and_then(Value::as_bool).unwrap_or(false),
+            row.flag(4),
         );
         let fluid = registry
             .state(BlockStateId(id as u32))
@@ -920,7 +919,7 @@ fn build_with_gameplay<G: GameplayStateSource>(
             dampening: game.unsigned("dampening") as u8,
             hardness: game.number("hardness") as f32,
             push,
-            instrument: instrument_index(row.get(8).and_then(Value::as_str).unwrap_or("HARP")),
+            instrument: instrument_index(row.instrument().unwrap_or("HARP")),
             shape: shape_ids[id],
         });
     }

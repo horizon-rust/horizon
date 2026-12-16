@@ -55,7 +55,32 @@ impl std::error::Error for IdentityError {}
 
 #[derive(Deserialize)]
 struct Facts {
-    states: Vec<StateRow>,
+    states: StatesHash,
+}
+
+/// The digest of the rows, taken as each is read: a million rows are not held to be hashed.
+struct StatesHash(Sha256);
+
+impl<'de> Deserialize<'de> for StatesHash {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Rows;
+        impl<'de> serde::de::Visitor<'de> for Rows {
+            type Value = StatesHash;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("the list of block states")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<StatesHash, A::Error> {
+                let mut hash = Sha256::new();
+                while let Some(row) = seq.next_element::<StateRow>()? {
+                    let encoded = serde_json::to_vec(&row.4).map_err(serde::de::Error::custom)?;
+                    hash.update((encoded.len() as u64).to_le_bytes());
+                    hash.update(encoded);
+                }
+                Ok(StatesHash(hash))
+            }
+        }
+        d.deserialize_seq(Rows)
+    }
 }
 
 #[derive(Deserialize)]
@@ -172,13 +197,7 @@ pub fn identity(
 
 fn hash_facts(bytes: &[u8]) -> Result<[u8; 32], IdentityError> {
     let facts: Facts = serde_json::from_slice(bytes).map_err(IdentityError::Json)?;
-    let mut hash = Sha256::new();
-    for row in facts.states {
-        let encoded = serde_json::to_vec(&row.4).map_err(IdentityError::Json)?;
-        hash.update((encoded.len() as u64).to_le_bytes());
-        hash.update(encoded);
-    }
-    Ok(hash.finalize().into())
+    Ok(facts.states.0.finalize().into())
 }
 
 /// The built-in registries whose network ids content mods extend besides blocks.

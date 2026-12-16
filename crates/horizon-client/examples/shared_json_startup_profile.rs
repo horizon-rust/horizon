@@ -35,17 +35,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     } else if mode == "pr607" {
         // Original PR #607 sequence at a01d47f2, retained as a same-build comparator.
-        let json: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
-            std::fs::File::open(root.join("block-behaviours.json"))?,
-        ))?;
+        let json = horizon_world::json_file::read_behaviours(&root.join("block-behaviours.json"))?;
         BlockFacts::load_with_behaviours(root, assets.registry, &json)?
     } else if mode == "shared" {
         BlockFacts::load_pair(root, assets.registry)?
     } else {
         let parse_started = Instant::now();
-        let json: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
-            std::fs::File::open(root.join("block-behaviours.json"))?,
-        ))?;
+        let json = horizon_world::json_file::read_behaviours(&root.join("block-behaviours.json"))?;
         let parse_ms = parse_started.elapsed().as_secs_f64() * 1000.0;
         let facts_started = Instant::now();
         let (facts, gameplay) =

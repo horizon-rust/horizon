@@ -107,7 +107,7 @@ fn fixture() -> (BlockRegistry, crate::blocks::BlockFacts, Tag) {
     std::fs::write(root.join("gameplay-facts.json"), facts.to_string()).unwrap();
     let behaviours = serde_json::json!({"states":[[0,0],[63,0],[63,0],[0,0],[1,0]],"blocks":names.iter().map(|name|serde_json::json!({"name":format!("minecraft:{name}"),"class":["Block"]})).collect::<Vec<_>>()});
     let facts =
-        crate::blocks::BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+        crate::blocks::BlockFacts::load_with_behaviour_json(&root, &registry, &horizon_world::json_file::BehaviourDocument::from_value(behaviours)).unwrap();
     std::fs::remove_dir_all(root).unwrap();
     let box_shape =
         |height| VoxelShape::from_box(Aabb::new(Vec3::ZERO, Vec3::new(1.0, height, 1.0))).unwrap();

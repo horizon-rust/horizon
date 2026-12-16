@@ -104,6 +104,8 @@ pub(super) fn block_items(root: &Path) -> Result<HashMap<String, String>> {
     #[derive(serde::Deserialize)]
     struct State {
         item: Option<String>,
+        /// A mod-content row that repeats an earlier state's (`horizon_world::json_file::LIKE`).
+        like: Option<usize>,
     }
     let open = |name: &str| match fs::File::open(root.join(name)) {
         Ok(file) => Ok(Some(file)),
@@ -120,13 +122,18 @@ pub(super) fn block_items(root: &Path) -> Result<HashMap<String, String>> {
         .defaults
         .into_iter()
         .map(|(block, state)| {
-            let item = gameplay
+            let row = gameplay
                 .states
                 .get(state)
-                .ok_or("block default state is missing gameplay facts")?
-                .item
-                .as_deref()
-                .unwrap_or("minecraft:air");
+                .ok_or("block default state is missing gameplay facts")?;
+            let row = match row.like {
+                Some(like) => gameplay
+                    .states
+                    .get(like)
+                    .ok_or("a gameplay row repeats a missing row")?,
+                None => row,
+            };
+            let item = row.item.as_deref().unwrap_or("minecraft:air");
             Ok((block, item.to_owned()))
         })
         .collect()
