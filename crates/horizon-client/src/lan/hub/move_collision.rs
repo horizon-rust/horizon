@@ -145,6 +145,7 @@ impl Hub {
                     // Keep any look change. Walking cannot be written through
                     // a block just because it was valid before the displacement.
                     pending.report.to = g.position;
+                    g.last_reported.0 = g.position;
                     pending.report.flags = (pending.report.flags & !1) | u8::from(g.on_ground);
                     pending.report.stands = g.rests_on_ground;
                     pending.report.floating = false;
