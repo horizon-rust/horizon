@@ -2079,7 +2079,6 @@ horizon-client game::natural_spawning::tests::mob_despawn_with_no_listener_draws
 horizon-client game::natural_spawning::tests::natural_spawn_checks_lend_the_mob_and_keep_the_draws lib daily resources
 horizon-client game::natural_spawning::tests::raids_tick_before_natural_and_custom_spawning lib daily resources
 horizon-client game::natural_spawning::tests::spawn_checks_pin_the_random_draws_of_both_halves lib daily resources
-horizon-client game::natural_spawning::tests::spawn_mobs_off_skips_the_whole_natural_pass lib daily resources
 horizon-client game::natural_spawning::tests::spawner_checks_tell_the_block_and_keep_the_draws lib daily resources
 horizon-client game::natural_spawning::tests::trial_spawner_checks_tell_the_block_and_keep_the_draws lib daily resources
 horizon-client game::natural_spawning::tests::world_border_outer_chunk_gate_keeps_attempt_randomness lib daily resources
