@@ -270,7 +270,10 @@ mod track_tests {
             track_wire_source(path);
         }
         let captured = crate::CAPTURED_RERUNS.take().unwrap();
-        let watched: Vec<String> = captured.iter().map(|path| path.replace('\\', "/")).collect();
+        let watched: Vec<String> = captured
+            .iter()
+            .map(|path| path.replace('\\', "/"))
+            .collect();
         assert!(
             watched.iter().any(|path| path.ends_with("codec.rs")),
             "{watched:?}"
