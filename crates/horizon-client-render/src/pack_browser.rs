@@ -158,33 +158,64 @@ pub fn parse_search(body: &str) -> Result<Vec<Hit>, String> {
         .collect())
 }
 
+fn extract_version_file(version: &serde_json::Value) -> Option<(String, String, Option<String>)> {
+    let files = version.get("files")?.as_array()?;
+    // `primary` marks the pack itself; some versions ship extras beside it.
+    let file = files
+        .iter()
+        .find(|f| f.get("primary").and_then(|p| p.as_bool()) == Some(true))
+        .or_else(|| files.first())?;
+    let (Some(url), Some(name)) = (
+        file.get("url").and_then(|u| u.as_str()),
+        file.get("filename").and_then(|n| n.as_str()),
+    ) else {
+        return None;
+    };
+    let sha1 = file
+        .get("hashes")
+        .and_then(|h| h.get("sha1"))
+        .and_then(|h| h.as_str())
+        .map(str::to_owned);
+    Some((url.to_owned(), name.to_owned(), sha1))
+}
+
+fn version_targets(version: &serde_json::Value, target: &str) -> bool {
+    version
+        .get("game_versions")
+        .and_then(|v| v.as_array())
+        .is_some_and(|list| list.iter().any(|g| g.as_str() == Some(target)))
+}
+
+fn compatible_fallback_versions(game_version: &str) -> &'static [&'static str] {
+    match game_version {
+        "26.4" => &["26.3", "26.2", "26.1", "26.0"],
+        _ => &[],
+    }
+}
+
 /// The primary file of the newest version: its URL, its file name and the
 /// SHA-1 the index states for it.
 pub fn parse_version_file(body: &str) -> Result<(String, String, Option<String>), String> {
+    parse_version_file_preferring(body, &[])
+}
+
+fn parse_version_file_preferring(
+    body: &str,
+    preferred_versions: &[&str],
+) -> Result<(String, String, Option<String>), String> {
     let value: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let versions = value.as_array().ok_or("the reply is not a version list")?;
-    for version in versions {
-        let Some(files) = version.get("files").and_then(|f| f.as_array()) else {
-            continue;
-        };
-        // `primary` marks the pack itself; some versions ship extras beside it.
-        let file = files
+    for preferred in preferred_versions {
+        if let Some(found) = versions
             .iter()
-            .find(|f| f.get("primary").and_then(|p| p.as_bool()) == Some(true))
-            .or_else(|| files.first());
-        let Some(file) = file else { continue };
-        let (Some(url), Some(name)) = (
-            file.get("url").and_then(|u| u.as_str()),
-            file.get("filename").and_then(|n| n.as_str()),
-        ) else {
-            continue;
-        };
-        let sha1 = file
-            .get("hashes")
-            .and_then(|h| h.get("sha1"))
-            .and_then(|h| h.as_str())
-            .map(str::to_owned);
-        return Ok((url.to_owned(), name.to_owned(), sha1));
+            .filter(|v| version_targets(v, preferred))
+            .find_map(extract_version_file)
+        {
+            return Ok(found);
+        }
+    }
+    if let Some(found) = versions.iter().find_map(extract_version_file) {
+        return Ok(found);
     }
     Err("no version of this pack names this game version".into())
 }
@@ -434,7 +465,7 @@ fn resolve_version_file(
                 .is_some_and(|v| v.as_array().is_some());
             if is_empty_or_unmatched_array {
                 let all_body = fetch(&all_versions_url(project))?;
-                parse_version_file(&all_body)
+                parse_version_file_preferring(&all_body, compatible_fallback_versions(game_version))
             } else {
                 Err(err)
             }
@@ -710,5 +741,22 @@ mod tests {
         .unwrap_err();
         assert_eq!(err, "HTTP 503");
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn resolve_version_file_fallback_prefers_compatible_26_3_over_newer_unmatched_target() {
+        let res = resolve_version_file("abc", "26.4", |url| {
+            if url == versions_url("abc", "26.4") {
+                Ok("[]".into())
+            } else {
+                Ok(r#"[
+                    {"game_versions":["26.5"],"files":[{"url":"https://e/265.zip","filename":"265.zip","primary":true}]},
+                    {"game_versions":["1.21.1"],"files":[{"url":"https://e/1211.zip","filename":"1211.zip","primary":true}]},
+                    {"game_versions":["26.3"],"files":[{"url":"https://e/263.zip","filename":"263.zip","primary":true}]}
+                ]"#.into())
+            }
+        })
+        .unwrap();
+        assert_eq!(res.0, "https://e/263.zip");
     }
 }

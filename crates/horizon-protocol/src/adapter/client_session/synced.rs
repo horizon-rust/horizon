@@ -879,10 +879,33 @@ mod tests {
     }
 
     #[test]
-    fn ice_caves_falls_back_to_dripstone_caves_for_older_clients() {
+    fn ice_caves_leaves_a_26_3_clients_biomes_and_the_ids_after_it_move_down() {
+        let biomes = [
+            "minecraft:badlands",
+            "minecraft:dripstone_caves",
+            "minecraft:ice_caves",
+            "minecraft:the_void",
+        ];
+        let (out, name, map) = registry_data(ServerVersion::V26_3, &registry(BIOMES, &biomes))
+            .unwrap()
+            .unwrap();
+        assert_eq!(name, BIOMES);
+        let sent = configuration::RegistryData::read(&mut Reader::new(&out)).unwrap();
+        let names: Vec<&str> = sent.entries.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(
-            stand_in(BIOMES, "minecraft:ice_caves"),
-            Some("minecraft:dripstone_caves")
+            names,
+            [
+                "minecraft:badlands",
+                "minecraft:dripstone_caves",
+                "minecraft:the_void"
+            ]
+        );
+        assert_eq!(map.down, [0, 1, 1, 2]);
+        assert_eq!(map.up, [0, 1, 3]);
+        assert!(
+            registry_data(ServerVersion::Current, &registry(BIOMES, &biomes))
+                .unwrap()
+                .is_none()
         );
     }
 }
