@@ -942,13 +942,41 @@ impl Post {
         encoder: &mut wgpu::CommandEncoder,
         target: &'t WorldTarget,
         res: &TaaResources,
+        frame: UpscaleFrame<'_>,
+        taa: &'t History,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) -> (&'t wgpu::BindGroup, bool, bool) {
+        self.resolve_upscaler_with(
+            device,
+            queue,
+            uploads,
+            encoder,
+            target,
+            res,
+            frame,
+            taa,
+            timing,
+            crate::render_slots::upscale::listener(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_upscaler_with<'t>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        uploads: &mut super::upload::Uploads,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &'t WorldTarget,
+        res: &TaaResources,
         mut frame: UpscaleFrame<'_>,
         taa: &'t History,
         mut timing: Option<&mut super::pack_timing::PassTiming>,
+        listener: Option<crate::render_slots::upscale::Draw>,
     ) -> (&'t wgpu::BindGroup, bool, bool) {
         if !frame.motion.is_warped()
             && taa.external.is_some()
-            && let Some(listener) = crate::render_slots::upscale::listener()
+            && let Some(listener) = listener
         {
             let mut ext_frame = frame;
             if !self.external_was_active.get() {
@@ -1538,14 +1566,21 @@ mod tests {
 
     static EXTERNAL_SEEN_LINEAR_LIGHT: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(true);
+    static EXTERNAL_SEEN_RESET: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static EXTERNAL_SHOULD_HANDLE: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(true);
     static EXTERNAL_LISTENER_CALLS: std::sync::atomic::AtomicU32 =
         std::sync::atomic::AtomicU32::new(0);
 
     fn recording_upscale_listener(frame: &mut crate::render_slots::upscale::NativeUpscale<'_>) {
         EXTERNAL_SEEN_LINEAR_LIGHT.store(frame.linear_light, std::sync::atomic::Ordering::SeqCst);
+        EXTERNAL_SEEN_RESET.store(frame.reset, std::sync::atomic::Ordering::SeqCst);
         EXTERNAL_LISTENER_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        frame.mark_handled();
-        frame.skip_sharpen();
+        if EXTERNAL_SHOULD_HANDLE.load(std::sync::atomic::Ordering::SeqCst) {
+            frame.mark_handled();
+            frame.skip_sharpen();
+        }
     }
 
     #[test]
@@ -1604,45 +1639,149 @@ mod tests {
             }
         };
         post.target.as_mut().unwrap().taa.as_mut().unwrap().external = Some(external);
+        let taa_res = TaaResources::new(&device, post.bind_layout());
         EXTERNAL_SEEN_LINEAR_LIGHT.store(true, std::sync::atomic::Ordering::SeqCst);
+        EXTERNAL_SEEN_RESET.store(false, std::sync::atomic::Ordering::SeqCst);
+        EXTERNAL_SHOULD_HANDLE.store(true, std::sync::atomic::Ordering::SeqCst);
         EXTERNAL_LISTENER_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
-        let (_, frame, taa) = post.taa_frame().expect("TAA frame after jitter+prepare");
-        let target = post.target.as_ref().unwrap();
-        let ext = ExternalUpscaler {
-            device: &device,
-            queue: &queue,
-            color_texture: &target.color_texture,
-            depth_texture: &target.depth_texture,
-            color_format: post.format,
-            listener: recording_upscale_listener,
-            handled: Cell::new(false),
-            skip_sharpen: Cell::new(false),
-        };
-        let mut encoder = device.create_command_encoder(&Default::default());
-        let mut uploads = crate::gfx::upload::Uploads::new(&device);
-        let shown = ext.resolve(&mut uploads, &mut encoder, &frame, taa, None);
-        let external_show = &taa.external.as_ref().unwrap().show;
-        assert!(
-            std::ptr::eq(shown, external_show),
-            "external output is shown"
+
+        // 1. First handled frame through `resolve_upscaler_with`: requests reset on handoff,
+        //    reports 2.2-encoded target (`linear_light == false`), and returns external output.
+        {
+            let (_, frame, taa) = post.taa_frame().expect("TAA frame after jitter+prepare");
+            let target = post.target.as_ref().unwrap();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut uploads = crate::gfx::upload::Uploads::new(&device);
+            let (shown, handled, skip_sharpen) = post.resolve_upscaler_with(
+                &device,
+                &queue,
+                &mut uploads,
+                &mut encoder,
+                target,
+                &taa_res,
+                frame,
+                taa,
+                None,
+                Some(recording_upscale_listener),
+            );
+            let external_show = &taa.external.as_ref().unwrap().show;
+            assert!(
+                std::ptr::eq(shown, external_show),
+                "external output is shown"
+            );
+            assert!(handled, "listener's mark_handled reached resolve_upscaler");
+            assert!(
+                skip_sharpen,
+                "listener's skip_sharpen reached resolve_upscaler"
+            );
+            assert_eq!(
+                EXTERNAL_LISTENER_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+                1
+            );
+            assert!(
+                !EXTERNAL_SEEN_LINEAR_LIGHT.load(std::sync::atomic::Ordering::SeqCst),
+                "dispatch reports the 2.2-encoded TAA target, not linear light"
+            );
+            assert!(
+                EXTERNAL_SEEN_RESET.load(std::sync::atomic::Ordering::SeqCst),
+                "first external handoff sets frame.reset = true"
+            );
+            assert!(post.external_was_active.get());
+        }
+
+        // 2. Second handled frame: external remains active, so reset is false.
+        {
+            let (_, frame, taa) = post.taa_frame().expect("TAA frame");
+            let target = post.target.as_ref().unwrap();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut uploads = crate::gfx::upload::Uploads::new(&device);
+            let (_, handled, _) = post.resolve_upscaler_with(
+                &device,
+                &queue,
+                &mut uploads,
+                &mut encoder,
+                target,
+                &taa_res,
+                frame,
+                taa,
+                None,
+                Some(recording_upscale_listener),
+            );
+            assert!(handled);
+            assert!(!EXTERNAL_SEEN_RESET.load(std::sync::atomic::Ordering::SeqCst));
+        }
+
+        // 3. Listener declines: falls back to TAA and clears `external_was_active`.
+        EXTERNAL_SHOULD_HANDLE.store(false, std::sync::atomic::Ordering::SeqCst);
+        {
+            let (_, frame, taa) = post.taa_frame().expect("TAA frame");
+            let target = post.target.as_ref().unwrap();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut uploads = crate::gfx::upload::Uploads::new(&device);
+            let (shown, handled, skip_sharpen) = post.resolve_upscaler_with(
+                &device,
+                &queue,
+                &mut uploads,
+                &mut encoder,
+                target,
+                &taa_res,
+                frame,
+                taa,
+                None,
+                Some(recording_upscale_listener),
+            );
+            assert!(
+                std::ptr::eq(shown, &taa.show),
+                "declined frame falls back to TAA"
+            );
+            assert!(!handled);
+            assert!(!skip_sharpen);
+            assert!(!post.external_was_active.get());
+        }
+
+        // 4. Re-activate external, then send a world-warped frame: listener is skipped and TAA runs.
+        EXTERNAL_SHOULD_HANDLE.store(true, std::sync::atomic::Ordering::SeqCst);
+        post.external_was_active.set(true);
+        post.jitter(
+            window,
+            true,
+            false,
+            Mat4::IDENTITY,
+            DVec3::new(1000.0, 0.0, 0.0),
+            None,
         );
-        assert_eq!(
-            EXTERNAL_LISTENER_CALLS.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the installed listener ran exactly once"
-        );
-        assert!(
-            !EXTERNAL_SEEN_LINEAR_LIGHT.load(std::sync::atomic::Ordering::SeqCst),
-            "dispatch reports the 2.2-encoded TAA target, not linear light"
-        );
-        assert!(
-            ext.handled.get(),
-            "listener's mark_handled reached the backend"
-        );
-        assert!(
-            ext.skip_sharpen.get(),
-            "listener's skip_sharpen reached the backend"
-        );
+        let calls_before_warp = EXTERNAL_LISTENER_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+        {
+            let (_, frame, taa) = post.taa_frame().expect("warped TAA frame");
+            assert!(frame.motion.is_warped());
+            let target = post.target.as_ref().unwrap();
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut uploads = crate::gfx::upload::Uploads::new(&device);
+            let (shown, handled, skip_sharpen) = post.resolve_upscaler_with(
+                &device,
+                &queue,
+                &mut uploads,
+                &mut encoder,
+                target,
+                &taa_res,
+                frame,
+                taa,
+                None,
+                Some(recording_upscale_listener),
+            );
+            assert!(
+                std::ptr::eq(shown, &taa.show),
+                "warped frame falls back to TAA"
+            );
+            assert!(!handled);
+            assert!(!skip_sharpen);
+            assert_eq!(
+                EXTERNAL_LISTENER_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+                calls_before_warp,
+                "listener is not invoked on warped frames"
+            );
+            assert!(!post.external_was_active.get());
+        }
 
         post.external_was_active.set(true);
         post.forget_history();
