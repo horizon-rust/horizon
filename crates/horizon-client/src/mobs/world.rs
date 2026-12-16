@@ -801,7 +801,7 @@ impl MobWorld<'_> {
                     p.bounds
                 },
                 alive: p.alive,
-                can_be_seen_as_enemy: true,
+                can_be_seen_as_enemy: !p.hidden,
                 is_player: true,
                 creative: p.creative,
                 passenger: p.passenger,
@@ -934,7 +934,9 @@ impl MobWorld<'_> {
             }
             give_near_buf(slots);
         }
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if v.len() > 1 {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
         NearbyIter {
             others: self.others,
             entries: v,
@@ -992,7 +994,9 @@ impl MobWorld<'_> {
             }
         }
         give_near_buf(buf);
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if v.len() > 1 {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
         NearbyIter {
             others: self.others,
             entries: v,
@@ -1339,6 +1343,7 @@ pub(crate) fn test_player(position: Vec3) -> super::PlayerView {
         armor_cover: 0.0,
         invisible: false,
         spectator: false,
+        hidden: false,
         on_climbable: false,
         gold_armor: false,
         hurt_by: None,
