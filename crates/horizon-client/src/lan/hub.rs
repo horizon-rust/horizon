@@ -6105,7 +6105,6 @@ impl Hub {
             match packet {
                 // hasClientLoaded: these handlers ignore the player's actions until
                 // the client says the level around it is loaded (or 60 ticks pass),
-                // while it is landing on a server trip (matching `move_player`),
                 // and while it is dead.
                 S::PlayerAction(_)
                 | S::UseItemOn(_)
@@ -6114,7 +6113,25 @@ impl Hub {
                 | S::Interact(_)
                 | S::SpectatorAction(_)
                 | S::PlayerCommand(_)
-                    if self.guests[i].landing || !self.guests[i].client_loaded() => {}
+                    if !self.guests[i].client_loaded() => {}
+                // While landing on a server trip (matching `move_player`), block
+                // gameplay actions, but preserve sprint-state reports (1 = START_SPRINTING,
+                // 2 = STOP_SPRINTING) and acknowledge discarded predicted block/item
+                // interactions so client predictions do not stay unresolved.
+                S::PlayerAction(p) if self.guests[i].landing => {
+                    if matches!(p.action, 0..=3) {
+                        self.ack(conn, p.sequence);
+                    }
+                }
+                S::UseItemOn(p) if self.guests[i].landing => {
+                    self.ack(conn, p.sequence);
+                }
+                S::UseItem(p) if self.guests[i].landing => {
+                    self.ack(conn, p.sequence);
+                }
+                S::Attack(_) | S::Interact(_) | S::SpectatorAction(_) if self.guests[i].landing => {
+                }
+                S::PlayerCommand(p) if self.guests[i].landing && !matches!(p.action, 1 | 2) => {}
                 // handleAcceptTeleportPacket.
                 S::AcceptTeleportation(p) => {
                     let recording = self.recording();

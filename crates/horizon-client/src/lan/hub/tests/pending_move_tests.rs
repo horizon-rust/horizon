@@ -149,6 +149,110 @@ fn landing_blocks_actions_as_well_as_movement_until_cleared() {
 }
 
 #[test]
+fn landing_preserves_sprint_reports_but_blocks_other_player_commands() {
+    let cmd = |action| {
+        S::PlayerCommand(play::PlayerCommand {
+            id: 1,
+            action,
+            data: 0,
+        })
+    };
+    let mut hub = standing(false, vec![cmd(2), cmd(0), cmd(3), cmd(4), cmd(5), cmd(6)]);
+    hub.guests.update(0, |g| {
+        g.loaded = true;
+        g.load_timeout = 0;
+        g.landing = true;
+        g.sprinting = true;
+        g.client_sprinting = true;
+    });
+    let events = drain(&mut hub);
+    assert!(!hub.guests[0].sprinting);
+    assert!(!hub.guests[0].client_sprinting);
+    let actions: Vec<i32> = events
+        .iter()
+        .filter_map(|event| match event {
+            HostEvent::Packet(_, packet) => match &**packet {
+                S::PlayerCommand(p) => Some(p.action),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(actions, vec![2]);
+
+    hub.guests
+        .update(0, |g| g.inbox.push_back(InboxItem::uncredited(cmd(1))));
+    let events = drain(&mut hub);
+    assert!(hub.guests[0].sprinting);
+    assert!(hub.guests[0].client_sprinting);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        HostEvent::Packet(_, packet) if matches!(&**packet, S::PlayerCommand(p) if p.action == 1)
+    )));
+}
+
+#[test]
+fn landing_acknowledges_discarded_predicted_interactions_without_running_them() {
+    let cases = [
+        (
+            S::PlayerAction(play::PlayerAction {
+                action: 0,
+                pos: [1, 64, 0],
+                direction: 1,
+                sequence: 4,
+            }),
+            4,
+        ),
+        (
+            S::UseItemOn(play::UseItemOn {
+                hand: 0,
+                pos: [1, 64, 0],
+                face: 1,
+                cursor: [0.5, 1.0, 0.5],
+                inside: false,
+                world_border: false,
+                sequence: 7,
+            }),
+            7,
+        ),
+        (
+            S::UseItem(play::UseItem {
+                hand: 0,
+                sequence: 9,
+                yaw: 0.0,
+                pitch: 0.0,
+            }),
+            9,
+        ),
+        (
+            S::PlayerAction(play::PlayerAction {
+                action: 4,
+                pos: [0; 3],
+                direction: 0,
+                sequence: 0,
+            }),
+            -1,
+        ),
+    ];
+    for (packet, expected_ack) in cases {
+        let mut hub = standing(false, vec![packet]);
+        hub.guests.update(0, |g| {
+            g.loaded = true;
+            g.load_timeout = 0;
+            g.landing = true;
+        });
+        let events = drain(&mut hub);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, HostEvent::Packet(_, _))),
+            "landing hold must keep discarded interaction effects blocked"
+        );
+        assert_eq!(hub.guests[0].ack_up_to.get(), expected_ack);
+    }
+}
+
+#[test]
 fn respawn_clears_stale_landing_and_tp_held() {
     let mut hub = standing(false, vec![]);
     hub.guests.update(0, |g| {
