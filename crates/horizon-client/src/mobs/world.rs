@@ -341,6 +341,8 @@ impl<'b> RaycastBlockCache<'b> {
     }
 }
 
+mod nearby;
+
 impl MobWorld<'_> {
     /// `Level.getEntity(uuid)`: the entity a UUID a mob stored names, while it
     /// is in the level. Nothing when this world keeps no entity UUIDs, or when
@@ -871,6 +873,19 @@ impl MobWorld<'_> {
         };
         own.or_else(|| self.foreign?.seen(id))
     }
+    fn visit_nearby_indices(&self, area: Aabb, mut visit: impl FnMut(u32) -> bool) -> bool {
+        let mut buf = take_near_buf();
+        let indexed = self
+            .others_grid
+            .is_some_and(|grid| grid.candidates(area, &mut buf));
+        let found = if indexed {
+            buf.iter().copied().any(&mut visit)
+        } else {
+            (0..self.others.len() as u32).any(&mut visit)
+        };
+        give_near_buf(buf);
+        found
+    }
     /// [`Self::nearby`] for a `pred` that only accepts the mobs of `species`: the same mobs in the
     /// same order, read from the species' slots when the loop keeps them and they are few,
     /// instead of every entry the grid finds near `from`.
@@ -978,20 +993,10 @@ impl MobWorld<'_> {
                 v.push((d, i));
             }
         };
-        let mut buf = take_near_buf();
-        let indexed = self
-            .others_grid
-            .is_some_and(|grid| grid.candidates(area, &mut buf));
-        if indexed {
-            for &i in &buf {
-                push_slot(i);
-            }
-        } else {
-            for i in 0..self.others.len() as u32 {
-                push_slot(i);
-            }
-        }
-        give_near_buf(buf);
+        self.visit_nearby_indices(area, |i| {
+            push_slot(i);
+            false
+        });
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         NearbyIter {
             others: self.others,
