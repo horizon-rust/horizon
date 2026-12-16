@@ -189,6 +189,9 @@ pub struct Post {
     target: Option<WorldTarget>,
     taa_resources: Option<TaaResources>,
     fsr3: Option<super::fsr3_upscale::Fsr3Resources>,
+    fsr3_backend: Option<wgpu::Backend>,
+    fsr3_supported: bool,
+    fsr3_linear_light: bool,
     backend: UpscalingBackend,
     last_active_backend: Cell<UpscalingBackend>,
     /// Frames jittered so far (the Halton index), and which history the next resolve writes.
@@ -399,6 +402,9 @@ impl Post {
             target: None,
             taa_resources,
             fsr3: None,
+            fsr3_backend: None,
+            fsr3_supported: false,
+            fsr3_linear_light: false,
             backend: UpscalingBackend::Taa,
             last_active_backend: Cell::new(UpscalingBackend::Taa),
             taa_frame: 0,
@@ -427,21 +433,34 @@ impl Post {
         self.taa_frame = 0;
     }
 
-    pub fn init_fsr3(&mut self, device: &wgpu::Device, backend: wgpu::Backend) {
-        let linear_light = matches!(
-            self.format,
-            wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba32Float
-        );
-        self.fsr3 = super::fsr3_upscale::Fsr3Resources::new(device, backend, linear_light);
+    pub fn init_fsr3(&mut self, device: &wgpu::Device, backend: wgpu::Backend, linear_light: bool) {
+        self.fsr3_backend = Some(backend);
+        self.fsr3_supported =
+            super::fsr3_upscale::Fsr3Resources::is_supported(backend, &device.limits());
+        self.fsr3_linear_light = linear_light;
+    }
+
+    pub fn set_fsr3_linear_light(&mut self, linear_light: bool) {
+        if self.fsr3_linear_light != linear_light {
+            self.fsr3_linear_light = linear_light;
+            if self.backend == UpscalingBackend::Fsr31 {
+                self.reset_temporal_sequence();
+            }
+        }
     }
 
     pub fn supports_fsr3(&self) -> bool {
-        self.fsr3.is_some()
+        self.fsr3_supported
     }
 
     pub fn set_upscaling_backend(&mut self, backend: UpscalingBackend) {
         if self.backend != backend {
             self.backend = backend;
+            if backend != UpscalingBackend::Fsr31
+                && let Some(taa) = self.target.as_mut().and_then(|t| t.taa.as_mut())
+            {
+                taa.fsr3 = None;
+            }
             self.reset_temporal_sequence();
         }
     }
@@ -528,7 +547,7 @@ impl Post {
         // Halton (2, 3) over 8 frames per output pixel (FSR's count), in rendered
         // pixels around the centre.
         let phases =
-            if self.taa_on && self.backend == UpscalingBackend::Fsr31 && self.fsr3.is_some() {
+            if self.taa_on && self.backend == UpscalingBackend::Fsr31 && self.fsr3_supported {
                 super::fsr3_upscale::halton_phase_count(size, output)
             } else {
                 let upscale = if self.taa_on { self.taa_upscale() } else { 1.0 };
@@ -634,6 +653,16 @@ impl Post {
         if self.scale == 1.0 && !self.antialias && !self.taa_on && !always {
             self.target = None;
             return None;
+        }
+        if self.backend == UpscalingBackend::Fsr31
+            && self.fsr3.is_none()
+            && self.fsr3_supported
+            && let Some(backend) = self.fsr3_backend
+        {
+            self.fsr3 = super::fsr3_upscale::Fsr3Resources::new(device, backend);
+            if self.fsr3.is_none() {
+                self.fsr3_supported = false;
+            }
         }
         // The old target goes first: a slider drag would otherwise hold the old and the new
         // targets together, and the sum is what runs a small GPU out of memory.
@@ -942,6 +971,7 @@ impl Post {
                 frame.reset,
                 frame.index,
                 self.sharpness,
+                self.fsr3_linear_light,
                 timing.as_deref_mut(),
             );
             self.draw_onto(encoder, screen, shown, &self.copy, timing);
@@ -996,6 +1026,7 @@ impl Post {
                 frame.reset,
                 frame.index,
                 self.sharpness,
+                self.fsr3_linear_light,
                 timing.as_deref_mut(),
             );
             let Some(sharpened) = sharpened else {
@@ -1504,7 +1535,7 @@ mod tests {
             return;
         };
         let mut post = Post::new(&device, wgpu::TextureFormat::Rgba16Float);
-        post.init_fsr3(&device, wgpu::Backend::Gl);
+        post.init_fsr3(&device, wgpu::Backend::Gl, false);
         assert!(!post.supports_fsr3());
 
         if !post.supports_taa() {
@@ -1516,13 +1547,25 @@ mod tests {
         post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         let _ = post.prepare(&device, window, true, false);
         assert!(
+            post.fsr3.is_none(),
+            "FSR-style pipelines must stay uncompiled while TAA is active"
+        );
+        assert!(
             post.target
                 .as_ref()
                 .and_then(|t| t.taa.as_ref())
                 .is_some_and(|h| h.fsr3.is_none()),
-            "FSR 3.1.4 target must stay unallocated while TAA is active"
+            "FSR-style target must stay unallocated while TAA is active"
         );
         post.set_upscaling_backend(UpscalingBackend::Fsr31);
         assert!(post.taa_previous.is_none());
+        post.set_upscaling_backend(UpscalingBackend::Taa);
+        assert!(
+            post.target
+                .as_ref()
+                .and_then(|t| t.taa.as_ref())
+                .is_some_and(|h| h.fsr3.is_none()),
+            "switching back to TAA must drop History::fsr3"
+        );
     }
 }

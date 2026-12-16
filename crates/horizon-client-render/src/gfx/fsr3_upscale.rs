@@ -28,7 +28,6 @@ pub(super) struct Fsr3Resources {
     uniform: wgpu::Buffer,
     sampler: wgpu::Sampler,
     dummy_motion: wgpu::TextureView,
-    linear_light: bool,
 }
 
 pub(super) struct Fsr3Target {
@@ -147,11 +146,7 @@ impl Fsr3Resources {
             && limits.max_sampled_textures_per_shader_stage >= 4
     }
 
-    pub(super) fn new(
-        device: &wgpu::Device,
-        backend: wgpu::Backend,
-        linear_light: bool,
-    ) -> Option<Self> {
+    pub(super) fn new(device: &wgpu::Device, backend: wgpu::Backend) -> Option<Self> {
         if !Self::is_supported(backend, &device.limits()) {
             return None;
         }
@@ -159,7 +154,7 @@ impl Fsr3Resources {
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon FSR 3.1.4"),
+            label: Some("Horizon FSR-style"),
             source: wgpu::ShaderSource::Wgsl(include_str!("fsr3_upscale.wgsl").into()),
         });
 
@@ -267,7 +262,6 @@ impl Fsr3Resources {
             uniform,
             sampler,
             dummy_motion,
-            linear_light,
         })
     }
 
@@ -501,6 +495,7 @@ impl Fsr3Resources {
         reset: bool,
         index: u32,
         sharpness: f32,
+        linear_light: bool,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) -> &'t wgpu::BindGroup {
         let i = (index % 2) as usize;
@@ -516,7 +511,7 @@ impl Fsr3Resources {
             params: [
                 sharpness.clamp(0.0, 1.0),
                 if reset { 1.0 } else { 0.0 },
-                if self.linear_light { 1.0 } else { 0.0 },
+                if linear_light { 1.0 } else { 0.0 },
                 0.0,
             ],
         };
@@ -654,8 +649,8 @@ mod tests {
         if !Fsr3Resources::is_supported(backend, &device.limits()) {
             return;
         }
-        let fsr3 = Fsr3Resources::new(&device, backend, true)
-            .expect("FSR 3.1.4 initializes on supported adapter");
+        let fsr3 = Fsr3Resources::new(&device, backend)
+            .expect("FSR-style upscaler initializes on supported adapter");
 
         let render_size = [32_u32, 18];
         let output_size = [64_u32, 36];
@@ -732,6 +727,7 @@ mod tests {
             true,
             0,
             0.85,
+            false,
             None,
         );
         // Exercise ping-pong slot 1 and the non-reset history accumulation path.
@@ -746,6 +742,7 @@ mod tests {
             false,
             1,
             0.85,
+            false,
             None,
         );
         uploads.finish(&encoder);

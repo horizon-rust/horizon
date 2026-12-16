@@ -121,15 +121,16 @@ fn lanczos2_weight(d: f32) -> f32 {
     return (sin(px) / px) * (sin(px2) / px2);
 }
 
-fn camera_motion_uv(uv: vec2<f32>, depth: f32) -> vec2<f32> {
-    let clip_xy = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+fn camera_motion_uv(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    let unjittered_uv = uv - u.jitter_and_inv_render.xy * u.jitter_and_inv_render.zw;
+    let clip_xy = vec2<f32>(unjittered_uv.x * 2.0 - 1.0, 1.0 - unjittered_uv.y * 2.0);
     let prev_clip = u.reproject * vec4<f32>(clip_xy, depth, 1.0);
     if prev_clip.w <= 1e-6 {
-        return vec2<f32>(0.0);
+        return vec3<f32>(0.0, 0.0, 0.0);
     }
     let prev_ndc = prev_clip.xy / prev_clip.w;
     let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
-    return prev_uv - uv;
+    return vec3<f32>(prev_uv - unjittered_uv, 1.0);
 }
 
 // Pass 1: Prepare linear HDR colour + Karis luma and dilate motion via 3x3 reversed-Z
@@ -164,14 +165,17 @@ fn cs_prepare(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let uv = (vec2<f32>(f32(best_coord.x), f32(best_coord.y)) + 0.5) * u.jitter_and_inv_render.zw;
-    var mv = camera_motion_uv(uv, max(best_depth, 0.0));
+    let cam_mv = camera_motion_uv(uv, max(best_depth, 0.0));
+    var mv = cam_mv.xy;
+    var valid = cam_mv.z;
     if u.params.w > 0.5 {
         let obj = textureLoad(object_motion_tex, best_coord, 0);
         if obj.w > 0.5 {
             mv = obj.xy;
+            valid = 1.0;
         }
     }
-    textureStore(out_motion, vec2<i32>(px, py), vec4<f32>(mv, max(best_depth, 0.0), 1.0));
+    textureStore(out_motion, vec2<i32>(px, py), vec4<f32>(mv, max(best_depth, 0.0), valid));
 }
 
 // Pass 2: Compute disocclusion & luma-stability lock mask (`render_size`).
@@ -189,11 +193,12 @@ fn cs_luma_lock(@builtin(global_invocation_id) gid: vec3<u32>) {
     let curr_lum = textureLoad(prepared_tex, coord, 0).w;
     let motion_data = textureLoad(dilated_motion_tex, coord, 0);
     let mv = motion_data.xy;
+    let motion_valid = motion_data.w > 0.5;
     let uv = (vec2<f32>(f32(px), f32(py)) + 0.5) * u.jitter_and_inv_render.zw;
     let prev_uv = uv + mv;
 
     let in_bounds = prev_uv.x >= 0.0 && prev_uv.x <= 1.0 && prev_uv.y >= 0.0 && prev_uv.y <= 1.0;
-    if u.params.y > 0.5 || !in_bounds {
+    if u.params.y > 0.5 || !motion_valid || !in_bounds {
         textureStore(out_lock, coord, vec4<f32>(0.0, 1.0, 0.0, 1.0));
         return;
     }
@@ -229,6 +234,8 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Accumulate 3x3 neighbourhood statistics (YCoCg tone-mapped) + Lanczos2 current sample.
     var m1 = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
+    var tm_min = vec3<f32>(1e30);
+    var tm_max = vec3<f32>(-1e30);
     var lanczos_sum = vec3<f32>(0.0);
     var lanczos_w = 0.0;
     for (var dy = -1; dy <= 1; dy = dy + 1) {
@@ -240,6 +247,8 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3<u32>) {
             let ycc = rgb_to_ycocg(tm);
             m1 = m1 + ycc;
             m2 = m2 + ycc * ycc;
+            tm_min = min(tm_min, tm);
+            tm_max = max(tm_max, tm);
 
             let dist_x = f32(sx) - render_pos.x;
             let dist_y = f32(sy) - render_pos.y;
@@ -252,10 +261,12 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3<u32>) {
     let mean = m1 / 9.0;
     let variance = max(m2 / 9.0 - mean * mean, vec3<f32>(0.0));
     let stddev = sqrt(variance);
-    let curr_center = lanczos_sum / max(lanczos_w, 1e-5);
+    let curr_center = clamp(lanczos_sum / max(lanczos_w, 1e-5), tm_min, tm_max);
 
     let r_coord = vec2<i32>(clamp(base_rx, 0, rw - 1), clamp(base_ry, 0, rh - 1));
-    let mv = textureLoad(dilated_motion_tex, r_coord, 0).xy;
+    let motion_data = textureLoad(dilated_motion_tex, r_coord, 0);
+    let mv = motion_data.xy;
+    let motion_valid = motion_data.w > 0.5;
     let lock_info = textureLoad(lock_status_tex, r_coord, 0).xy;
     let lock_w = lock_info.x;
     let disocc = lock_info.y;
@@ -264,7 +275,7 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3<u32>) {
     let in_bounds = prev_uv.x >= 0.0 && prev_uv.x <= 1.0 && prev_uv.y >= 0.0 && prev_uv.y <= 1.0;
 
     var final_lin = inv_tonemap_hdr(curr_center);
-    if u.params.y <= 0.5 && in_bounds {
+    if u.params.y <= 0.5 && motion_valid && in_bounds {
         let hist_lin = safe_nonneg(textureSampleLevel(prev_history, linear_sampler, prev_uv, 0.0).rgb);
         let hist_ycc = rgb_to_ycocg(tonemap_hdr(hist_lin));
 

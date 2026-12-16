@@ -5387,7 +5387,7 @@ impl Renderer {
         crate::mesher::meshlet::pack_meshlets(mesh_terrain.is_some());
         let depth = Self::depth(&device, &config);
         let mut world_post = world_post::Post::new(&device, frame_format);
-        world_post.init_fsr3(&device, adapter.get_info().backend);
+        world_post.init_fsr3(&device, adapter.get_info().backend, linear_light);
         crate::graphics::offer_fsr3_upscaling(world_post.supports_fsr3());
         let uploads = upload::Uploads::new(&device);
         let section_uploads = upload::Uploads::with_chunk(&device, SECTION_UPLOAD_CHUNK);
@@ -15005,6 +15005,8 @@ impl Renderer {
             // Where TAA upscales (`Capabilities::engine_upscale`), it sharpens the history
             // at the history's size, in the frame's encoding, before the decode and the
             // `[tonemap]`; elsewhere its upscaling is held (`hold_upscale`).
+            self.world_post
+                .set_fsr3_linear_light(self.output.frame.linear_light);
             let engine_resolve = self.executor.is_some_and(|c| c.engine_resolve);
             let taa_resolved = engine_resolve
                 .then(|| {
@@ -15079,6 +15081,8 @@ impl Renderer {
             let onto = (&view_target, &target_texture, generated);
             fg_made = self.draw_generated(&mut encoder, frame, &camera, &overlay, onto);
         } else if scaled.is_some() {
+            self.world_post
+                .set_fsr3_linear_light(self.output.frame.linear_light);
             self.world_post.finish(
                 &mut self.uploads,
                 &mut encoder,

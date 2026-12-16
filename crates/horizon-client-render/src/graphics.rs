@@ -559,7 +559,7 @@ impl UpscalingBackend {
     pub fn label(self) -> &'static str {
         match self {
             Self::Taa => "TAA",
-            Self::Fsr31 => "FSR 3.1.4",
+            Self::Fsr31 => "FSR-style",
         }
     }
 

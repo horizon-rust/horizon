@@ -429,7 +429,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                         h(
                             H::UpscalingBackend,
                             High,
-                            "Temporal upscaler used with TAA: TAA (default) or built-in AMD FSR 3.1.4.",
+                            "Temporal upscaler used with TAA: TAA (default) or built-in FSR-style.",
                         ),
                         h(
                             H::UpscalingSharpness,
@@ -3367,7 +3367,7 @@ mod tests {
             .into_iter()
             .filter(|m| !m.starts_with(|c: char| c.is_ascii_digit()) && !m.starts_with("Auto ("))
             .filter(|m| {
-                !["An", "Aus", "FSR 3.1", "FSR 3.1.4", "key.keyboard.unknown"].contains(&m.as_str())
+                !["An", "Aus", "FSR 3.1", "FSR-style", "key.keyboard.unknown"].contains(&m.as_str())
             })
             .collect();
         assert_eq!(missed, Vec::<String>::new());
