@@ -103,6 +103,7 @@ impl Game<'_> {
             jumpable_vehicle && self.mount_jump_charging(),
             has_experience,
             experience_recent,
+            self.experience_bar_pinned(),
             has_waypoints,
             vanilla_contextual_bar,
         )
@@ -391,28 +392,14 @@ impl Game<'_> {
             let jumpable_vehicle = !spectator && self.jumpable_mount();
             let has_waypoints = self.waypoints.has_waypoints();
             let experience_recent = self.experience_recent();
-            let vanilla_contextual_bar =
-                match horizon_client::locator_bar::ContextualBar::next(
-                    has_waypoints,
-                    jumpable_vehicle,
-                    self.mount_jumping(),
-                    has_experience,
-                    experience_recent,
-                    self.experience_bar_pinned(),
-                ) {
-                    horizon_client::locator_bar::ContextualBar::Empty => {
-                        hud_layout::ContextualBar::Empty
-                    }
-                    horizon_client::locator_bar::ContextualBar::Experience => {
-                        hud_layout::ContextualBar::Experience
-                    }
-                    horizon_client::locator_bar::ContextualBar::Locator => {
-                        hud_layout::ContextualBar::Locator
-                    }
-                    horizon_client::locator_bar::ContextualBar::JumpableVehicle => {
-                        hud_layout::ContextualBar::JumpableVehicle
-                    }
-                };
+            let vanilla_contextual_bar = hud_layout::ContextualBar::next(
+                has_waypoints,
+                jumpable_vehicle,
+                self.mount_jumping(),
+                has_experience,
+                experience_recent,
+                self.experience_bar_pinned(),
+            );
             let facts = self.hud_status_facts(
                 spectator,
                 jumpable_vehicle,

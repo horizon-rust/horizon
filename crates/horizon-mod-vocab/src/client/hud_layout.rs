@@ -221,7 +221,7 @@ pub struct HudStatusFacts {
     pub vehicle_health_hearts: i32,
     /// Whether the ridden vehicle can use the jump bar.
     pub jumpable_vehicle: bool,
-    /// Whether the jump key is held by the active input source.
+    /// Whether the jump action is held (combined across keyboard, controller, and any active input source).
     pub jump_key_down: bool,
     /// Whether the ridden vehicle is charging a jump (positive jump scale).
     pub jump_charging: bool,
@@ -229,9 +229,11 @@ pub struct HudStatusFacts {
     pub has_experience: bool,
     /// Whether experience changed recently enough to prioritize its bar.
     pub experience_recent: bool,
+    /// Whether an enabled mod's experience-bar pin (`set_experience_bar_pinned`) is in force.
+    pub experience_pinned: bool,
     /// Whether the player has tracked waypoints.
     pub has_waypoints: bool,
-    /// The contextual bar vanilla would choose from these facts.
+    /// The contextual bar vanilla would choose from these facts (including any experience-bar pin).
     pub vanilla_contextual_bar: ContextualBar,
 }
 impl HudStatusFacts {
@@ -246,6 +248,7 @@ impl HudStatusFacts {
         jump_charging: bool,
         has_experience: bool,
         experience_recent: bool,
+        experience_pinned: bool,
         has_waypoints: bool,
         vanilla_contextual_bar: ContextualBar,
     ) -> Self {
@@ -258,6 +261,7 @@ impl HudStatusFacts {
             jump_charging,
             has_experience,
             experience_recent,
+            experience_pinned,
             has_waypoints,
             vanilla_contextual_bar,
         }
