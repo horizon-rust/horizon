@@ -112,6 +112,27 @@ impl horizon_world::level::LevelAccess for FireOddsView<'_, '_> {
 }
 
 impl mod_api::LevelHost for FireOddsView<'_, '_> {
+    fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
+        use mod_api::__private::game::Fields;
+        let fields = entity.fields();
+        if fields.level != self.level {
+            return None;
+        }
+        let [x, y, z] = fields.position;
+        let key = (x, y, z);
+        if self.world.block_entities.generation(&key) != Some(fields.generation) {
+            return None;
+        }
+        let block_entity = self.world.block_entities.get(&key)?;
+        let block = &self
+            .game
+            .pack
+            .assets
+            .registry
+            .state(self.world.block(x, y, z))?
+            .name;
+        super::native_block_entity_refs::save_without_metadata(self.world, key, block_entity, block)
+    }
     fn block_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::BlockState> {
         use super::api_values::TryIntoApi;
         self.world.block(x, y, z).try_into_api().ok()
@@ -209,6 +230,16 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
     }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.game.enabled_feature_ids().clone())
+    }
+    fn has_item_capability(&self, pos: [i32; 3], side: Option<mod_api::Direction>) -> Option<bool> {
+        crate::game::machines::native_items::world_has_item_capability(
+            self.world,
+            self.game.pack.assets.registry,
+            Some(self.level),
+            self,
+            pos,
+            side,
+        )
     }
 }
 
