@@ -135,7 +135,22 @@ pub(super) struct InstanceMods {
     pub(super) cull: cull::Cull,
     pub(super) shown: (usize, String),
     fingerprint: String,
+    /// When the fingerprint last changed: a read of the list starts only once it has settled,
+    /// so a burst of file writes (a build finishing) does not retrigger a full rescan per draw.
+    fingerprint_since: Option<Instant>,
+    /// An explicit invalidation (a mod toggled, an install ended) reads at once instead of
+    /// waiting out the settle window; cleared when the read starts. Kept through a
+    /// fingerprint observation, whose own change would otherwise re-arm the window.
+    force_read: bool,
+    /// The wake that re-runs the read check at the settle deadline; one task, replaced (not
+    /// added to) when a newer fingerprint change or an invalidation moves the deadline.
+    settle_wake: Option<gpui::Task<()>>,
 }
+
+/// How long the native-file fingerprint must stay unchanged before a rescan starts: file
+/// writes landing during one would otherwise retrigger a full re-read of every `.hmod`
+/// on every draw until they settle (#24532).
+const FINGERPRINT_SETTLE: Duration = Duration::from_millis(250);
 
 impl InstanceMods {
     pub(super) fn pending_list(&self, scroll: &gpui::ScrollHandle) -> Div {
@@ -156,19 +171,41 @@ impl InstanceMods {
     fn invalidate(&mut self) {
         self.fresh = false;
         self.failed = None;
+        // An explicit invalidation (the player toggled a mod, an install ended) reads at
+        // once, and a wake armed for a background change must not fire into it.
+        self.force_read = true;
+        self.settle_wake = None;
     }
 
-    /// Invalidates the cached list when the native-file fingerprint changes.
-    fn observe_fingerprint(&mut self, fingerprint: String) {
+    /// Whether a read of the list may start now: an explicit invalidation is due at once;
+    /// a fingerprint change waits out the settle window so one burst of writes is one
+    /// rescan, not many.
+    fn read_due(&self, now: Instant) -> bool {
+        self.force_read
+            || !self
+                .fingerprint_since
+                .is_some_and(|since| now.duration_since(since) < FINGERPRINT_SETTLE)
+    }
+
+    /// Invalidates the cached list when the native-file fingerprint changes. The change
+    /// (re)starts the settle window; an explicit invalidation already pending keeps its
+    /// claim to read at once ([`read_due`]), so a toggle's own file rewrite does not
+    /// defer the read it asked for.
+    fn observe_fingerprint(&mut self, fingerprint: String, now: Instant) {
         if self.fingerprint != fingerprint {
             self.fingerprint = fingerprint;
-            self.invalidate();
+            self.fresh = false;
+            self.failed = None;
+            self.settle_wake = None;
+            self.fingerprint_since = Some(now);
         }
     }
 
     /// Marks a read pending and returns the fingerprint its result must match.
     fn begin_read(&mut self) -> String {
         self.reading = true;
+        self.force_read = false;
+        self.settle_wake = None;
         self.cull.reset();
         self.pending_names.clear();
         self.fingerprint.clone()
@@ -429,8 +466,28 @@ impl Launcher {
         } else {
             native_status::fingerprint(&home, None)
         };
-        m.observe_fingerprint(fingerprint);
+        m.observe_fingerprint(fingerprint, Instant::now());
         if m.fresh || m.reading || m.failed.is_some() {
+            return;
+        }
+        if !m.read_due(Instant::now()) {
+            // Nothing redraws on its own once idle, so arm the one wake that re-runs
+            // this check at the settle deadline instead of leaving the Mods tab on
+            // "Reading the mods…" until unrelated input. A newer fingerprint change
+            // (or an explicit invalidation) drops this task and arms the next deadline.
+            let deadline = m
+                .fingerprint_since
+                .map(|since| since + FINGERPRINT_SETTLE)
+                .unwrap_or_else(Instant::now);
+            let wait = deadline.saturating_duration_since(Instant::now());
+            let wake = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.instance_mods.settle_wake = None;
+                    this.load_instance_mods(cx);
+                });
+            });
+            m.settle_wake = Some(wake);
             return;
         }
         let read_fingerprint = m.begin_read();
@@ -1126,14 +1183,14 @@ mod tests {
             home: Some(home.clone()),
             ..InstanceMods::default()
         };
-        mods.observe_fingerprint(native_status::fingerprint(home, None));
+        mods.observe_fingerprint(native_status::fingerprint(home, None), Instant::now());
         assert!(!mods.fresh);
         let read_fingerprint = mods.begin_read();
         let old_list = read(home, false);
         assert_eq!(old_list.len(), 1);
 
         std::fs::write(installed.join("second.hmod"), b"unreadable").unwrap();
-        mods.observe_fingerprint(native_status::fingerprint(home, None));
+        mods.observe_fingerprint(native_status::fingerprint(home, None), Instant::now());
         assert!(!mods.fresh);
         assert!(mods.reading, "the first read must still be pending");
 
@@ -1155,6 +1212,46 @@ mod tests {
     }
 
     #[test]
+    fn a_fingerprint_change_defers_rereads_until_it_settles() {
+        let mut mods = InstanceMods::default();
+        let now = Instant::now();
+        // Explicit invalidation reads at once.
+        mods.invalidate();
+        assert!(mods.read_due(now));
+        // A fingerprint change (background writes) starts the settle window.
+        mods.observe_fingerprint("a".to_string(), now);
+        assert!(!mods.read_due(now));
+        assert!(!mods.read_due(now + FINGERPRINT_SETTLE / 2));
+        assert!(mods.read_due(now + FINGERPRINT_SETTLE + Duration::from_secs(1)));
+        // Another change restarts the window; explicit invalidation ends it.
+        mods.observe_fingerprint("b".to_string(), now);
+        assert!(!mods.read_due(now + FINGERPRINT_SETTLE));
+        mods.invalidate();
+        assert!(mods.read_due(now + FINGERPRINT_SETTLE));
+    }
+
+    #[test]
+    fn a_toggle_keeps_its_immediate_read_through_its_own_fingerprint_change() {
+        let mut mods = InstanceMods::default();
+        let now = Instant::now();
+        // A toggle invalidates, then its own file rewrite changes the fingerprint on
+        // the next draw: the read it asked for must not wait out the settle window.
+        mods.invalidate();
+        mods.observe_fingerprint("toggled".to_string(), now);
+        assert!(
+            mods.read_due(now),
+            "a toggle's immediate read must survive its own fingerprint change"
+        );
+        // Starting the read spends the claim: the next background change settles again.
+        let _ = mods.begin_read();
+        mods.observe_fingerprint("background".to_string(), now);
+        assert!(
+            !mods.read_due(now),
+            "a background change after the read still waits out the settle window"
+        );
+    }
+
+    #[test]
     fn a_failed_read_is_reported_and_retried_after_invalidation() {
         let scratch = TestHome::new();
         let home = &scratch.0;
@@ -1168,7 +1265,7 @@ mod tests {
         };
         // A Java instance's fingerprint names its manifest and jars, so a
         // repaired manifest is a change even with no launcher action.
-        mods.observe_fingerprint(java_fingerprint(home));
+        mods.observe_fingerprint(java_fingerprint(home), Instant::now());
         let read_fingerprint = mods.begin_read();
         assert_eq!(
             mods.fail_read(home, &read_fingerprint, error.clone()),
@@ -1180,7 +1277,7 @@ mod tests {
 
         std::fs::write(home.join("mod-browser.json"), "{\"entries\":[]}").unwrap();
         assert_ne!(java_fingerprint(home), mods.fingerprint);
-        mods.observe_fingerprint(java_fingerprint(home));
+        mods.observe_fingerprint(java_fingerprint(home), Instant::now());
         assert!(mods.failed.is_none(), "a changed fingerprint retries");
 
         let read_fingerprint = mods.begin_read();
