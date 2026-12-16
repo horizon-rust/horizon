@@ -967,8 +967,8 @@ fn parse_exploits(
     }
 }
 
-/// `server.toml`'s `[exploits]` (docs/server.md): opt-in toggles for vanilla item-duplication
-/// exploits. All default to `true` (1:1 vanilla 26.3 parity) without the file or section, and
+/// `server.toml`'s `[exploits]` (docs/server.md): opt-in toggles to patch vanilla item-duplication
+/// exploits. All default to `false` (1:1 vanilla 26.3 parity) without the file or section, and
 /// (with an error logged) when the section is invalid.
 fn load_exploits() -> horizon_server_files::exploits::Exploits {
     use horizon_server_files::exploits::Exploits;
@@ -981,10 +981,10 @@ fn load_exploits() -> horizon_server_files::exploits::Exploits {
                 log(
                     "INFO",
                     &format!(
-                        "Exploit toggles active (server.toml [exploits]): allow_rail_duplication={}, allow_carpet_duplication={}, allow_gravity_block_duplication={}",
-                        exploits.allow_rail_duplication,
-                        exploits.allow_carpet_duplication,
-                        exploits.allow_gravity_block_duplication,
+                        "Exploit toggles active (server.toml [exploits]): disable_rail_duplication={}, disable_carpet_duplication={}, disable_gravity_block_duplication={}",
+                        exploits.disable_rail_duplication,
+                        exploits.disable_carpet_duplication,
+                        exploits.disable_gravity_block_duplication,
                     ),
                 );
             }
@@ -2755,8 +2755,12 @@ impl Game<'_> {
                 self.kick_idle(idle_timeout);
             }
             // MinecraftServer.tickServer records each tick's time, for /tick query (and the status).
-            self.clock.record(tick_start.elapsed());
-            super::health::record_tick(tick_start.elapsed());
+            let took = tick_start.elapsed();
+            self.clock.record(took);
+            super::health::record_tick(took);
+            if let Some(host) = self.lan.as_mut() {
+                host.hub.anticheat_record_tick_duration(took);
+            }
             let whole = stretch.span("tick");
             if let Some(detail) = tick_detail.as_mut() {
                 horizon_client::server_perf::spans::complete_tick(
@@ -2944,30 +2948,51 @@ impl Game<'_> {
             Some(target.to_owned())
         } else {
             self.lan
-                .as_ref()?
-                .hub
-                .guests
-                .iter()
-                .find(|g| g.participates_online() && g.name.eq_ignore_ascii_case(target))
-                .map(|g| g.address.ip().to_string())
+                .as_ref()
+                .and_then(|h| {
+                    h.hub
+                        .guests
+                        .iter()
+                        .find(|g| g.participates_online() && g.name.eq_ignore_ascii_case(target))
+                        .map(|g| g.address.ip().to_string())
+                })
+                .or_else(|| {
+                    self.away_status_players()
+                        .find(|p| p.name.eq_ignore_ascii_case(target))
+                        .map(|p| p.address.ip().to_string())
+                })
         }
     }
 
-    /// Network players `BanIpCommands` and the management service disconnect for an address.
-    pub(super) fn ip_ban_players(&self, ip: &str) -> Vec<u128> {
+    /// Online players matching `ip` (canonical address), here and in resident worker regions.
+    pub(super) fn ip_ban_player_names(&self, ip: &str) -> Vec<(u128, String)> {
         // By the canonical address, as the login check finds a ban: a client on
         // `::ffff:192.0.2.1` is on `192.0.2.1`.
         let Ok(ip) = ip.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) else {
             return Vec::new();
         };
-        self.lan.as_ref().map_or_else(Vec::new, |h| {
+        let mut out: Vec<(u128, String)> = self.lan.as_ref().map_or_else(Vec::new, |h| {
             h.hub
                 .guests
                 .iter()
                 .filter(|g| g.participates_online() && g.address.ip().to_canonical() == ip)
-                .map(|g| g.uuid)
+                .map(|g| (g.uuid, g.name.clone()))
                 .collect()
-        })
+        });
+        for p in self.away_status_players() {
+            if p.address.ip().to_canonical() == ip && !out.iter().any(|(uuid, _)| *uuid == p.uuid) {
+                out.push((p.uuid, p.name.clone()));
+            }
+        }
+        out
+    }
+
+    /// Network players `BanIpCommands` and the management service disconnect for an address.
+    pub(super) fn ip_ban_players(&self, ip: &str) -> Vec<u128> {
+        self.ip_ban_player_names(ip)
+            .into_iter()
+            .map(|(uuid, _)| uuid)
+            .collect()
     }
 
     /// ServerGamePacketListenerImpl.tick: players idle longer than the
@@ -3158,6 +3183,50 @@ impl Game<'_> {
         !canceled
     }
 
+    /// Console `/ban-ip <target> [reason]`: resolves local or worker-region players, updates the shared
+    /// IP ban list, notifies worker regions (`server_lists_changed`), reports affected players, and kicks them.
+    pub(in crate::game) fn console_ban_ip(&mut self, lists: &Arc<Mutex<Lists>>, rest: &[&str]) {
+        if rest.is_empty() {
+            return;
+        }
+        let lit = |s: &str| Text::literal(s.to_owned());
+        let target = rest[0];
+        let ip = self.ban_ip_target(target);
+        let Some(ip) = ip else {
+            self.console_reply(Text::translate("commands.banip.invalid", &[]));
+            return;
+        };
+        let reason = (rest.len() > 1).then(|| rest[1..].join(" "));
+        let added = lists.lock().unwrap().ban_ip(&ip, reason.clone());
+        if !added {
+            self.console_reply(Text::translate("commands.banip.failed", &[]));
+            return;
+        }
+        // Notify resident worker regions so they reconcile the updated IP ban list.
+        self.server_lists_changed();
+        self.console_reply(Text::translate(
+            "commands.banip.success",
+            &[
+                lit(&ip),
+                reason.as_deref().map_or_else(
+                    || Text::translate("multiplayer.disconnect.banned.reason.default", &[]),
+                    lit,
+                ),
+            ],
+        ));
+        let banned = self.ip_ban_player_names(&ip);
+        let names: Vec<Text> = banned
+            .iter()
+            .map(|(uuid, name)| self.player_text(name, *uuid))
+            .collect();
+        if let Some(info) = ban_ip_info(&names) {
+            self.console_reply(info);
+        }
+        for (uuid, _) in banned {
+            self.kick_uuid(uuid, translatable("multiplayer.disconnect.ip_banned", &[]));
+        }
+    }
+
     /// `DedicatedServer.handleConsoleInputs` and `DedicatedServer.runCommand`: one console or RCON line,
     /// run as the server (permission level 4) through `Commands.performPrefixedCommand`. Horizon's own
     /// console commands and the few vanilla ones not moved to the dispatcher yet are here; everything
@@ -3267,50 +3336,7 @@ impl Game<'_> {
                 }
             }
             "ban-ip" if !rest.is_empty() => {
-                let target = rest[0];
-                let ip = self.ban_ip_target(target);
-                let Some(ip) = ip else {
-                    self.console_reply(Text::translate("commands.banip.invalid", &[]));
-                    return;
-                };
-                let reason = (rest.len() > 1).then(|| rest[1..].join(" "));
-                let added = state.lists.lock().unwrap().ban_ip(&ip, reason.clone());
-                if !added {
-                    self.console_reply(Text::translate("commands.banip.failed", &[]));
-                    return;
-                }
-                self.console_reply(Text::translate(
-                    "commands.banip.success",
-                    &[
-                        lit(&ip),
-                        reason.as_deref().map_or_else(
-                            || Text::translate("multiplayer.disconnect.banned.reason.default", &[]),
-                            lit,
-                        ),
-                    ],
-                ));
-                let banned: Vec<(u128, String)> = self
-                    .lan
-                    .as_ref()
-                    .map(|h| {
-                        h.hub
-                            .guests
-                            .iter()
-                            .filter(|g| g.address.ip().to_string() == ip)
-                            .map(|g| (g.uuid, g.name.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let names: Vec<Text> = banned
-                    .iter()
-                    .map(|(uuid, name)| self.player_text(name, *uuid))
-                    .collect();
-                if let Some(info) = ban_ip_info(&names) {
-                    self.console_reply(info);
-                }
-                for (uuid, _) in banned {
-                    self.kick_uuid(uuid, translatable("multiplayer.disconnect.ip_banned", &[]));
-                }
+                self.console_ban_ip(&state.lists, &rest);
             }
             "pardon-ip" if !rest.is_empty() => {
                 let ip = rest[0].to_owned();
@@ -4525,26 +4551,26 @@ mod tests {
         use horizon_server_files::exploits::Exploits;
         assert_eq!(parse_exploits(""), Ok(Exploits::default()));
         assert_eq!(
-            parse_exploits("[exploits]\nallow_rail_duplication = false\n"),
+            parse_exploits("[exploits]\ndisable_rail_duplication = true\n"),
             Ok(Exploits {
-                allow_rail_duplication: false,
-                allow_carpet_duplication: true,
-                allow_gravity_block_duplication: true,
+                disable_rail_duplication: true,
+                disable_carpet_duplication: false,
+                disable_gravity_block_duplication: false,
             })
         );
         assert_eq!(
             parse_exploits(
-                "[exploits]\nallow_rail_duplication = false\nallow_carpet_duplication = false\nallow_gravity_block_duplication = false\n"
+                "[exploits]\ndisable_rail_duplication = true\ndisable_carpet_duplication = true\ndisable_gravity_block_duplication = true\n"
             ),
             Ok(Exploits {
-                allow_rail_duplication: false,
-                allow_carpet_duplication: false,
-                allow_gravity_block_duplication: false,
+                disable_rail_duplication: true,
+                disable_carpet_duplication: true,
+                disable_gravity_block_duplication: true,
             })
         );
         for bad in [
-            "[exploits]\nallow_rail_duplication = \"no\"\n",
-            "[exploits]\nallow_unknown_duplication = false\n",
+            "[exploits]\ndisable_rail_duplication = \"no\"\n",
+            "[exploits]\ndisable_unknown_duplication = true\n",
         ] {
             assert!(parse_exploits(bad).is_err(), "expected error for:\n{bad}");
         }

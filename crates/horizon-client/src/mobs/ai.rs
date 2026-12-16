@@ -441,8 +441,15 @@ pub struct Ai {
     pub last_hurt_by_time: i32,
     /// The bare UUID of an unresolved `lastHurtByMob` (see `hurt_by`).
     pub last_hurt_by_ref: Option<[i32; 4]>,
-    /// Ticks left during which kills count as player kills.
+    /// `LivingEntity.lastHurtByPlayerMemoryTime`: ticks left during which
+    /// kills count as player kills.
     pub last_hurt_by_player: i32,
+    /// The age until which a goal's or sensor's choice keeps the tick's
+    /// player on this mob (`MobWorld::see_player`, `lan_mobs::player_for`).
+    pub player_hold: i32,
+    /// `LivingEntity.lastHurtByPlayer`: the player reference (its UUID), saved
+    /// beside the memory time above; `baseTick` drops it once that runs out.
+    pub last_hurt_by_player_ref: Option<[i32; 4]>,
     pub no_action_time: i32,
     pub ai_paused: bool, // A mod paused serverAiStep (`MobRef::set_ai_paused`): mobs/ai_pause.rs.
     pub dab_turns: u32,
@@ -1124,6 +1131,9 @@ pub fn tick_until_consumption(
     m.ai.seen_cache.clear();
     if m.ai.last_hurt_by_player > 0 {
         m.ai.last_hurt_by_player -= 1;
+    } else {
+        // `LivingEntity.baseTick`: the memory spent, the reference goes too.
+        m.ai.last_hurt_by_player_ref = None;
     }
     drop_invalid_player_target(m, w);
     // Mob.tick pre-update hooks (Creeper.tick swells before super.tick).
@@ -3518,7 +3528,7 @@ fn species_ai_step(
             }
         }
         s if super::equine::is_equine(s) => super::equine::ai_step(m, w, events),
-        Species::Phantom => super::phantom::flap_sound(m, events),
+        Species::Phantom => super::phantom::flap_sound_server(m, events),
         Species::Warden => super::warden::ai_step(m, events),
         Species::Guardian | Species::ElderGuardian => super::guardian::ai_step(m, w, events),
         Species::Vex => super::vex::ai_step(m, w, level),
