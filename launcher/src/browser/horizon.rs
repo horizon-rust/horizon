@@ -793,9 +793,9 @@ fn search_page(index: &Index, query: &Query) -> SearchPage {
     finish_search(index, query, found)
 }
 
-/// The rest of [`search`] on its sorted primary projects: the build filter
+/// The rest of [`search_page`] on its sorted primary projects: the build filter
 /// and blocked handling, then paging.
-fn finish_search(index: &Index, query: &Query, found: Vec<&index::Project>) -> Vec<Project> {
+fn finish_search(index: &Index, query: &Query, found: Vec<&index::Project>) -> SearchPage {
     // Filter before paging. Compare the version Install would pick, not an older pin
     // the user would never receive. An unknown local revision cannot rule a mod out.
     let plays = query
