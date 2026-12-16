@@ -12,18 +12,18 @@ pub enum LoadingOverlayPhase {
     Preview,
 }
 
-/// How to draw Horizon's mark on the branded overlay: its stems, their reflection and the line.
+/// How to draw the overlay's logo: Horizon's mark in Horizon builds, nothing in plain ones.
 // exhaustive: the renderer handles the complete set of logo draw modes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 pub enum LoadingOverlayLogo {
-    /// Draw the mark in its own colors and opacity.
+    /// Draw the logo in its own colors and opacity.
     Original,
     /// Skip the logo, leaving the background visible.
     Hidden,
     /// Multiply the logo by an ARGB tint and draw it with normal alpha blending.
     Tint(u32),
     /// Draw the original logo twice: subtract the first color, then add the second.
-    /// Each ARGB value is scaled by the mark's color and alpha; zero alpha skips that pass.
+    /// Each ARGB value is scaled by the logo's color and alpha; zero alpha skips that pass.
     ChannelDeltas {
         /// ARGB channel differences to subtract from the background.
         darken: u32,

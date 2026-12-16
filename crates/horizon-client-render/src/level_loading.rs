@@ -381,22 +381,6 @@ pub const fn opaque(rgb: u32) -> u32 {
     0xFF00_0000 | (rgb & 0xFF) << 16 | (rgb & 0xFF00) | (rgb >> 16 & 0xFF)
 }
 
-/// The loading overlay's background: Horizon's tile color (RGB: 22, 24, 31), in
-/// place of `LoadingOverlay.LOGO_BACKGROUND_COLOR`'s Mojang red.
-pub const LOGO_BACKGROUND_COLOR: u32 = opaque(0x16181F);
-/// `LoadingOverlay.LOGO_BACKGROUND_COLOR_DARK` (black).
-pub const LOGO_BACKGROUND_COLOR_DARK: u32 = opaque(0x000000);
-
-/// `LoadingOverlay.BRAND_BACKGROUND`: black when `darkMojangStudiosBackground` is set,
-/// Horizon's tile color otherwise.
-pub fn brand_background(dark: bool) -> u32 {
-    if dark {
-        LOGO_BACKGROUND_COLOR_DARK
-    } else {
-        LOGO_BACKGROUND_COLOR
-    }
-}
-
 /// `LevelLoadingScreen.extractRenderState` over its background: the text,
 /// the progress bar and the chunk map, `status(x, z)` for x and z in
 /// `0..=2 * STATUS_RADIUS` from the map's north-west corner.
@@ -442,28 +426,9 @@ pub fn draw(
     }
 }
 
-/// Horizon's mark (`docs/media/brand/mark-dark.svg`) as ARGB: the stems above the line.
-const MARK_STEM: u32 = 0xFFEC_EDF3;
-/// The stems' reflection below the line, at 36 % strength.
-const MARK_REFLECTION: u32 = 0x5CEC_EDF3;
-/// The horizon line in Horizon's violet.
-const MARK_LINE: u32 = 0xFF9A_86FF;
-
-/// The mark's rectangles centred on (`cx`, `cy`) on a GUI `w` wide, in units of the
-/// brand's 16 grid scaled from the logo's height: two stems four units tall above a
-/// one-unit line that runs edge to edge, and their reflection below it.
-fn mark_rects(w: f32, cx: i32, cy: i32, logo_height: i32) -> [([i32; 4], u32); 5] {
-    let unit = (logo_height / 6).max(1);
-    let line_top = cy - unit / 2;
-    let stem = |dx: i32, top: i32, color| ([cx + dx * unit, top, 2 * unit, 4 * unit], color);
-    [
-        stem(-4, line_top - 4 * unit, MARK_STEM),
-        stem(2, line_top - 4 * unit, MARK_STEM),
-        stem(-4, line_top + unit, MARK_REFLECTION),
-        stem(2, line_top + unit, MARK_REFLECTION),
-        ([0, line_top, w as i32, unit], MARK_LINE),
-    ]
-}
+/// One solid piece of the overlay's logo: `[x, y, width, height]` on the GUI and its
+/// ARGB color. The engine draws no logo of its own; the game supplies one.
+pub type LogoFill = ([i32; 4], u32);
 
 /// Multiply two ARGB colors channel by channel.
 fn modulate(a: u32, b: u32) -> u32 {
@@ -497,20 +462,10 @@ fn fill_corners(batch: &mut HudBatch, atlas: &HudAtlas, [x0, y0, x1, y1]: [i32; 
     batch.fill(atlas, left as f32, top as f32, w, h, color);
 }
 
-/// Draw the branded loading overlay with its stock colors and logo.
-pub fn draw_loading_overlay(
-    batch: &mut HudBatch,
-    atlas: &HudAtlas,
-    line: &str,
-    progress: f32,
-    dark: bool,
-) {
-    draw_loading_overlay_with_style(batch, atlas, line, progress, &stock_style(dark));
-}
-
-/// The stock overlay's style, its colors in public ARGB.
-pub fn stock_style(dark: bool) -> LoadingOverlayStyle {
-    LoadingOverlayStyle::new(swap_red_blue(brand_background(dark)))
+/// The overlay's plain style: black, with no logo, in place of `LoadingOverlay`'s
+/// Mojang logo on red. Colors are public ARGB.
+pub fn stock_style() -> LoadingOverlayStyle {
+    LoadingOverlayStyle::new(0xFF00_0000)
 }
 
 /// Convert between public ARGB and the HUD vertex's little-endian RGBA.
@@ -518,7 +473,7 @@ const fn swap_red_blue(color: u32) -> u32 {
     (color & 0xFF00_FF00) | (color & 0xFF) << 16 | (color >> 16 & 0xFF)
 }
 
-/// `LoadingOverlay.extractRenderState`: background, Horizon's mark, the
+/// `LoadingOverlay.extractRenderState`: background, the `logo` fills, the
 /// progress bar at 83.25% of the height, then the stage text above it.
 pub fn draw_loading_overlay_with_style(
     batch: &mut HudBatch,
@@ -526,14 +481,14 @@ pub fn draw_loading_overlay_with_style(
     line: &str,
     progress: f32,
     style: &LoadingOverlayStyle,
+    logo: &[LogoFill],
 ) {
     let (w, h) = (batch.width, batch.height);
     batch.fill(atlas, 0.0, 0.0, w, h, swap_red_blue(style.background));
-    let (_, _, half_width, logo_height) = logo_layout(w, h);
-    let rects = mark_rects(w, (w as i32) / 2, (h as i32) / 2, logo_height);
+    let (_, _, half_width, _) = logo_layout(w, h);
     // Native fills record one run under `blend`; a pack's `core/gui` would add a second.
     let mut draw_logo = |tint: u32, blend| {
-        for ([x, y, rw, rh], color) in rects {
+        for &([x, y, rw, rh], color) in logo {
             let color = swap_red_blue(modulate(color, tint));
             let rect = [x as f32, y as f32, rw as f32, rh as f32];
             batch.fill_native(atlas, rect, color, blend);
@@ -598,7 +553,7 @@ pub fn draw_loading_overlay_with_style(
 #[cfg(test)]
 #[test]
 #[ignore = "requires a software Vulkan adapter"]
-fn styled_loading_overlay_blends_the_horizon_mark_on_gpu() {
+fn styled_loading_overlay_blends_the_logo_fills_on_gpu() {
     use crate::{gfx::entity_pixel_test::render_hud, resource_source::ResourceSource};
     use std::fs;
 
@@ -636,10 +591,15 @@ fn styled_loading_overlay_blends_the_horizon_mark_on_gpu() {
         darken: 0xC0FF_80C8,
         lighten: 0x80A0_C85A,
     };
-    draw_loading_overlay_with_style(&mut styled, &atlas, "", 0.5, &style);
+    // A stem-like fill and a translucent one, in the mark's colors.
+    let logo = [
+        ([120, 75, 20, 40], 0xFFEC_EDF3),
+        ([120, 125, 20, 40], 0x5CEC_EDF3),
+    ];
+    draw_loading_overlay_with_style(&mut styled, &atlas, "", 0.5, &style, &logo);
     let pixels = render_hud(&styled, &atlas, size).expect("styled overlay software Vulkan draw");
-    // Each pass scales the color delta by the mark's color, its alpha, and delta alpha.
-    // On a stem, red and blue darken to zero before the lighten pass adds to them.
+    // Each pass scales the color delta by the fill's color, its alpha, and delta alpha.
+    // On the opaque fill, red and blue darken to zero before the lighten pass adds to them.
     assert_pixel(&pixels, 130, 95, [74, 104, 43, 255]);
     assert_pixel(&pixels, 5, 5, [24, 100, 140, 255]);
     assert_pixel(&pixels, 60, 100, [24, 100, 140, 255]);
@@ -647,19 +607,15 @@ fn styled_loading_overlay_blends_the_horizon_mark_on_gpu() {
     assert_pixel(&pixels, 100, 199, [160, 176, 192, 255]);
     assert_pixel(&pixels, 200, 194, [1, 2, 3, 255]);
 
-    let mut original = HudBatch::scratch(size);
-    draw_loading_overlay(&mut original, &atlas, "", 0.5, false);
-    let pixels = render_hud(&original, &atlas, size).expect("stock overlay software Vulkan draw");
-    // 320x240: a 10 px unit, the line on rows 115..125, stems on 120..140 and 180..200.
+    let mut plain = HudBatch::scratch(size);
+    draw_loading_overlay_with_style(&mut plain, &atlas, "", 0.5, &stock_style(), &logo);
+    let pixels = render_hud(&plain, &atlas, size).expect("stock overlay software Vulkan draw");
     assert_pixel(&pixels, 130, 95, [236, 237, 243, 255]);
-    assert_pixel(&pixels, 190, 95, [236, 237, 243, 255]);
-    assert_pixel(&pixels, 130, 145, [99, 101, 108, 255]);
-    assert_pixel(&pixels, 5, 120, [154, 134, 255, 255]);
-    assert_pixel(&pixels, 315, 120, [154, 134, 255, 255]);
+    assert_pixel(&pixels, 130, 145, [85, 86, 88, 255]);
     // Where Mojang's logo was, only the background shows.
-    assert_pixel(&pixels, 60, 100, [22, 24, 31, 255]);
-    assert_pixel(&pixels, 5, 5, [22, 24, 31, 255]);
-    assert_pixel(&pixels, 200, 199, [22, 24, 31, 255]);
+    assert_pixel(&pixels, 60, 100, [0, 0, 0, 255]);
+    assert_pixel(&pixels, 5, 5, [0, 0, 0, 255]);
+    assert_pixel(&pixels, 200, 199, [0, 0, 0, 255]);
     assert_pixel(&pixels, 100, 199, [255; 4]);
     assert_pixel(&pixels, 200, 194, [255; 4]);
 }
@@ -935,14 +891,6 @@ mod tests {
     }
 
     #[test]
-    fn brand_background_matches_the_monochrome_logo_setting() {
-        assert_eq!(brand_background(true), LOGO_BACKGROUND_COLOR_DARK);
-        assert_eq!(brand_background(false), LOGO_BACKGROUND_COLOR);
-        assert_eq!(LOGO_BACKGROUND_COLOR_DARK, 0xFF00_0000);
-        assert_eq!(LOGO_BACKGROUND_COLOR, crate::hud::rgba(22, 24, 31, 255));
-    }
-
-    #[test]
     fn centred_text_x_divides_the_width_before_subtracting() {
         // Vanilla oracle, `GuiGraphicsExtractor.centeredText`:
         // `x - font.width(text) / 2` with Java int division (toward zero).
@@ -960,12 +908,6 @@ mod tests {
     fn file_fixer_cancel_sits_below_the_centre() {
         assert_eq!(file_fixer_cancel(427.0, 240.0), (113.0, 220.0));
         assert_eq!(file_fixer_cancel(426.0, 241.0), (113.0, 220.0));
-    }
-
-    #[test]
-    fn the_stock_style_hands_mods_horizon_dark_as_argb() {
-        assert_eq!(stock_style(false).background, 0xFF16_181F);
-        assert_eq!(stock_style(true).background, 0xFF00_0000);
     }
 
     #[test]
