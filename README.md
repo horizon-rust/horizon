@@ -43,8 +43,8 @@
 <h2 align="center">Official SMP</h2>
 
 <p align="center">
-  <code>play.playhorizon.dev</code> runs on Horizon's own Rust server as a public survival world where you can try it live.<br>
-  Join with Horizon or any Minecraft: Java Edition 26.3 client, no mods required. Community and updates on <a href="https://discord.gg/playhorizon">Discord</a>.
+  Our community survival server at <code>play.playhorizon.dev</code> runs on Horizon's own Rust server.<br>
+  Everyone is welcome with Horizon or any Minecraft: Java Edition 26.3 client, no mods required. Say hi on <a href="https://discord.gg/playhorizon">Discord</a>.
 </p>
 
 <h2 align="center">What you get</h2>
