@@ -430,9 +430,13 @@ fn consume_rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Vec<u8>> {
     if kind == component::CONSUMABLE {
         w.f32(r.f32()?);
         w.varint(r.varint()?);
-        // The pinned 26.4 sound is optional (absent: the default eating sound).
-        if r.bool()? {
+        // The pinned 26.4 sound is optional (absent: the default eating sound); older
+        // releases (1.21.5..26.3) always carry a mandatory sound holder without the flag.
+        if up {
+            w.bool(true);
             consume_sound(r, &mut w, true)?;
+        } else if r.bool()? {
+            consume_sound(r, &mut w, false)?;
         } else {
             w.varint(0);
             w.string("minecraft:entity.generic.eat");
