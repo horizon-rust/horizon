@@ -16,10 +16,15 @@ impl Game<'_> {
     /// Whether a mod's block at `(x, y, z)` counts as a lit campfire for `isSmokeyPos`. False with
     /// no listener, without looking anything up.
     pub(in crate::game) fn mod_smokey_source(&self, x: i32, y: i32, z: i32) -> bool {
-        if !mod_api::__private::listened(mod_api::HookId::SmokeySource) {
+        let state = self.world.block(x, y, z);
+        // The hook is block-scoped: a mod listens through the `BlockPart`s attached to its
+        // blocks, not through a global `Hooks` subscription.
+        if !crate::game::api_values::block_state::block_listens(
+            mod_api::HookId::SmokeySource,
+            state,
+        ) {
             return false;
         }
-        let state = self.world.block(x, y, z);
         let mut smokey = None;
         self.native_smokey_source(BlockPos::new(x, y, z), state, &mut smokey);
         smokey == Some(true)
