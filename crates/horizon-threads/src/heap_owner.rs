@@ -266,13 +266,16 @@ unsafe extern "C" {
         visitor: mi::mi_block_visit_fun,
         arg: *mut std::ffi::c_void,
     ) -> bool;
+    /// The calling thread's mimalloc identity (`_mi_prim_thread_id()`), declared here because
+    /// upstream `libmimalloc-sys` 0.1.49 omits it from `extended`.
+    fn mi_thread_id() -> usize;
 }
 
 /// The calling thread's mimalloc identity, as mimalloc writes it into its pages: the
 /// `_mi_prim_thread_id()` value (a TEB or thread-pointer address, never an OS thread id).
 fn own_thread_id() -> usize {
     // SAFETY: pure identity read, no arguments and no allocation.
-    unsafe { mi::mi_thread_id() }
+    unsafe { mi_thread_id() }
 }
 
 thread_local! {
