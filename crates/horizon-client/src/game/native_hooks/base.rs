@@ -637,6 +637,12 @@ impl Game<'_> {
     pub(in crate::game) fn native_recipes_received(&mut self, recipe_types: &[String]) {
         self.fire_recipes_received(recipe_types);
     }
+    /// The client's recipe book entries have changed (added, replaced, removed, or renumbered),
+    /// including on join, on recipe reload, and when recipes arrive from the server.
+    /// Fires once per applied book update. Client-side.
+    pub(in crate::game) fn native_recipe_book_changed(&mut self) {
+        self.fire_recipe_book_changed();
+    }
     /// The folders of JSON files native mods read from the data
     /// (`AddServerReloadListenersEvent`): push yours, each a listener id and a
     /// folder under `data/<namespace>/`. Asked at the start of every data load
@@ -763,8 +769,9 @@ impl Game<'_> {
     /// `minecraft:crosshair`, `hotbar`, `effects`, `boss_overlay`,
     /// `vehicle_health` (only riding a mount), `contextual_info_bar` (the
     /// mount's jump bar, the locator bar or the experience bar, with the level
-    /// number), `player_health` (the health, armor, food and air rows, drawn in
-    /// one pass), `selected_item_name` or, for a spectator, `spectator_tooltip`
+    /// number when the shared HUD status layout permits it), `player_health` (the
+    /// health, armor, food and air rows, drawn in one pass), `selected_item_name` or, for
+    /// a spectator, `spectator_tooltip`
     /// (the spectator menu's prompt or selected entry), `sleep_overlay`,
     /// `overlay_message` (the action bar), `title`, `scoreboard_sidebar`,
     /// `subtitle_overlay`, `chat` and `tab_list`. A layer F1 hides fires nothing, and the chat
@@ -1009,6 +1016,15 @@ impl Game<'_> {
     /// that isn't finite reads as 0 (`native_shader_params_now`).
     pub(in crate::game) fn native_shader_params(&self, partial: f32, params: &mut [[f32; 4]; 8]) {
         self.fire_shader_params(partial, params);
+    }
+    /// Mod-owned post chains for this world frame, independent of shader pack selection.
+    pub(in crate::game) fn native_mod_post_effects(
+        &self,
+        partial: f32,
+        distortion_scale: f32,
+        effects: &mut Vec<mod_api::Answered<mod_api::ModPostEffect>>,
+    ) {
+        self.fire_mod_post_effects(partial, distortion_scale, effects);
     }
     /// The minimap a native mod shows: set `minimap` when it is none yet.
     pub(in crate::game) fn native_minimap(&self, minimap: &mut Option<mod_api::Minimap>) {
@@ -2513,6 +2529,21 @@ impl Game<'_> {
     ) {
         self.fire_player_shield_disable(player, name, ticks);
     }
+    /// A server player's shield was disabled by a blocked melee hit, after the
+    /// `player_shield_disable` hook: change `ticks` to lengthen or shorten the
+    /// shield stun window (0 starts no cooldown), or set `cancel` to skip
+    /// starting it; the cooldown is set immediately after this call. Helpers
+    /// looking up the guest through `self.lan` may find nothing during packet
+    /// handling. Server-side.
+    pub(in crate::game) fn native_player_shield_disable_v2(
+        &mut self,
+        player: u128,
+        name: &str,
+        ticks: &mut u32,
+        cancel: &mut bool,
+    ) {
+        self.fire_player_shield_disable_v2(player, name, ticks, cancel);
+    }
     /// A server player selected a loom pattern, after the loom menu accepted the button. `pattern` is
     /// the zero-based button index. Server-side.
     pub(in crate::game) fn native_player_loom_pattern_select(
@@ -4007,6 +4038,9 @@ impl Game<'_> {
         pos: [f64; 3],
         natural: bool,
     ) {
+        if !mod_api::__private::listened(mod_api::HookId::MobSpawned) {
+            return;
+        }
         self.fire_mob_spawned(dimension, kind, pos, natural);
     }
     /// An entity leaves the server level `dimension` (NeoForge's
@@ -4763,7 +4797,10 @@ impl Game<'_> {
         }
         let start = batch.vertices.len();
         self.draw_item_model(batch, stack, at[0], at[1]);
-        self.draw_item_decorations(batch, stack, at[0], at[1], Some(String::new()));
+        // Inside `item_icon_draw` the stock decorations still follow at the normal place.
+        if !super::item_icon_draw::in_icon_hook() {
+            self.draw_item_decorations(batch, stack, at[0], at[1], Some(String::new()));
+        }
         batch.scale_since(start, at[0], at[1], size / 16.0, size / 16.0);
         true
     }
@@ -4953,6 +4990,39 @@ impl Game<'_> {
     /// `Screen::Options` is open, or `None` otherwise.
     pub(in crate::game) fn options_page(&self) -> Option<String> {
         options_page_name(self.screen, self.ui.options.page())
+    }
+    /// Opens mod `mod_id`'s own settings page (`Options > Mods > <mod> > Config`)
+    /// as the only page of Options over the world. Escape or Done returns to
+    /// the world. False, opening nothing, when another mod is calling, the mod
+    /// has no registered settings, or any screen other than the world or
+    /// Options is up.
+    pub(in crate::game) fn open_mod_settings(&mut self, mod_id: &str) -> bool {
+        if Self::another_mods(mod_id)
+            || self.mod_screen_blocked()
+            || !matches!(self.screen, Screen::Playing | Screen::Options)
+        {
+            return false;
+        }
+        self.list_native_mods();
+        let Some(index) = self.settings.mods.installed.iter().position(|row| {
+            row.id == mod_id && row.native.as_ref().is_some_and(|page| !page.settings.is_empty())
+        }) else {
+            return false;
+        };
+        let recipes_return = self.panel.recipes_settings_return;
+        let to_world_options = self.options_to_world_options;
+        let from_title = self.options_from_title;
+        self.panel.recipes_settings_return = Some(Screen::Playing);
+        self.open_options_at(false, horizon_client::options_ui::Page::NativeMod(index));
+        if self.screen != Screen::Options {
+            self.panel.recipes_settings_return = recipes_return;
+            self.options_to_world_options = to_world_options;
+            self.options_from_title = from_title;
+            return false;
+        }
+        self.options_to_world_options = false;
+        self.capture(false);
+        true
     }
     pub(in crate::game) fn named_options_page(
         name: &str,
