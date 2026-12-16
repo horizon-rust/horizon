@@ -264,4 +264,91 @@ mod tests {
             conflicted.notes
         );
     }
+
+    #[test]
+    fn conflicting_defines_are_dropped_with_a_note() {
+        let vsh = "#version 120\nvoid main() { gl_Position = ftransform(); }\n";
+        let fsh = "#version 120\n\
+            #ifdef FEATURE\n\
+            uniform float definedFlag;\n\
+            void main() { gl_FragData[0] = vec4(definedFlag, 0.0, 0.0, 1.0); }\n\
+            #else\n\
+            void main() { gl_FragData[0] = vec4(1.0); }\n\
+            #endif\n";
+        let files = [
+            ("shaders/gbuffers_terrain.vsh", vsh),
+            ("shaders/gbuffers_terrain.fsh", fsh),
+        ];
+        let pack =
+            Pack::from_zip_bytes("mod-define-conflict-test", crate::pack::tests::zip(&files))
+                .unwrap();
+        let mut macros = Macros::standard();
+        let (properties, _) = crate::read_properties(&pack, &mut macros);
+        let request = |slot: usize, defines: Vec<(String, String)>| ModProgramRequest {
+            pipeline_slot: slot,
+            id: format!("mymod:d{slot}"),
+            programs: vec!["gbuffers_terrain".into()],
+            slot: ModPassSlot::AfterOpaqueGbuffers,
+            defines,
+            depth_target_id: None,
+            depth_sampler: None,
+            write_depth: false,
+            through_walls: false,
+            uniforms: Vec::new(),
+            glsl_declarations: None,
+            glsl_vertex_body: None,
+            default_blend: None,
+        };
+        let identical = load_post(
+            &pack,
+            "",
+            &properties,
+            &macros,
+            &GameInputs {
+                mod_programs: vec![
+                    request(0, vec![("FEATURE".into(), "1".into())]),
+                    request(1, vec![("FEATURE".into(), "1".into())]),
+                ],
+                ..Default::default()
+            },
+        );
+        let iface = &identical.mod_programs[0]
+            .program
+            .program
+            .as_ref()
+            .unwrap()
+            .interface;
+        assert!(iface.uniforms.iter().any(|u| u.name == "definedFlag"));
+        assert!(!identical.notes.iter().any(|n| n.contains("FEATURE")));
+
+        let conflicted = load_post(
+            &pack,
+            "",
+            &properties,
+            &macros,
+            &GameInputs {
+                mod_programs: vec![
+                    request(0, vec![("FEATURE".into(), "1".into())]),
+                    request(1, vec![("FEATURE".into(), "2".into())]),
+                    request(2, vec![("FEATURE".into(), "1".into())]),
+                ],
+                ..Default::default()
+            },
+        );
+        let iface = &conflicted.mod_programs[0]
+            .program
+            .program
+            .as_ref()
+            .unwrap()
+            .interface;
+        assert!(!iface.uniforms.iter().any(|u| u.name == "definedFlag"));
+        assert!(
+            conflicted
+                .notes
+                .iter()
+                .any(|n| n.contains("FEATURE") && n.contains("`1`") && n.contains("`2`")),
+            "{:?}",
+            conflicted.notes
+        );
+    }
 }

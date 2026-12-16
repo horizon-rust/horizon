@@ -833,15 +833,33 @@ pub fn load_post(
         mod_uniform_previous: Vec::new(),
     };
     let mut macros_with_mods = macros.clone();
-    // Previous-uniform names and depth samplers whose declarations disagree are dropped
-    // entirely (with a note) rather than silently keeping the first mapping: a shared name
-    // bound to the wrong source reads another pipeline's previous frame. Registration
-    // validation refuses such pipelines outright; this guards unvalidated requests.
+    // Mod defines, previous-uniform names, and depth samplers whose declarations disagree
+    // are dropped entirely (with a note) rather than silently keeping the first or last
+    // value: a shared name bound to the wrong value/source breaks the other pipeline.
+    // Registration validation refuses such pipelines outright; this guards unvalidated
+    // requests.
+    let mut mod_defines: Vec<(String, String)> = Vec::new();
+    let mut conflicted_defines: Vec<String> = Vec::new();
     let mut conflicted_previous: Vec<String> = Vec::new();
     let mut conflicted_samplers: Vec<String> = Vec::new();
     for req in &inputs.mod_programs {
         for (name, value) in &req.defines {
-            macros_with_mods.define(name, value);
+            if conflicted_defines.contains(name) {
+                continue;
+            }
+            match mod_defines.iter().position(|(d, _)| d == name) {
+                Some(pos) if mod_defines[pos].1 != *value => {
+                    let first = mod_defines[pos].1.clone();
+                    mod_defines.remove(pos);
+                    conflicted_defines.push(name.clone());
+                    post.notes.push(format!(
+                        "mod define `{name}` declared with both `{first}` and `{value}`; \
+                         it is left undefined"
+                    ));
+                }
+                Some(_) => {}
+                None => mod_defines.push((name.clone(), value.clone())),
+            }
         }
         if let (Some(sampler), Some(id)) = (&req.depth_sampler, &req.depth_target_id)
             && !conflicted_samplers.contains(sampler)
@@ -889,6 +907,9 @@ pub fn load_post(
                     .push((prev.clone(), current.clone())),
             }
         }
+    }
+    for (name, value) in &mod_defines {
+        macros_with_mods.define(name, value);
     }
     let macros = &macros_with_mods;
     let options = crate::with_options(pack, macros);
