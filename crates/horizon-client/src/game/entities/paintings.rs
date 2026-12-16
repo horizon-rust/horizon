@@ -29,29 +29,30 @@ pub(super) struct PaintingVariants {
     pub placeable: Vec<Arc<str>>,
 }
 
-fn root_namespaces(root: &std::path::Path) -> std::collections::BTreeSet<String> {
-    let mut namespaces = std::collections::BTreeSet::from(["minecraft".to_owned()]);
-    if let Ok(entries) = std::fs::read_dir(root.join("data")) {
-        for entry in entries.flatten() {
-            if entry.path().is_dir() {
-                namespaces.insert(entry.file_name().to_string_lossy().into_owned());
-            }
-        }
-    }
-    namespaces
+fn json_int(value: Option<&serde_json::Value>) -> Option<i64> {
+    let value = value?;
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok()))
+        .or_else(|| match value.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 9.0e18 => Some(f as i64),
+            _ => None,
+        })
 }
 
 fn parse_variant(id: &str, v: &serde_json::Value) -> Option<Variant> {
     let default_asset = id.split_once(':').map_or(id, |(_, path)| path);
-    // Range-check the i64 before narrowing, so an out-of-range pack size
-    // (e.g. 4294967297) cannot wrap into range after the cast (the 1..=16
-    // bound `lan::data` also validates against).
-    let raw_width = v["width"].as_i64().unwrap_or(1);
-    let raw_height = v["height"].as_i64().unwrap_or(1);
+    // Match `lan::data::validate_painting_variant`: require integer (or
+    // whole-valued float) width/height and range-check the i64 before
+    // narrowing so out-of-range pack sizes (e.g. 4294967297) cannot wrap.
+    let (Some(raw_width), Some(raw_height)) = (json_int(v.get("width")), json_int(v.get("height")))
+    else {
+        log::warn!("Horizon: painting_variant {id} is missing integer width/height, skipped");
+        return None;
+    };
     if !(1..=16).contains(&raw_width) || !(1..=16).contains(&raw_height) {
-        let (width, height) = (raw_width, raw_height);
         log::warn!(
-            "Horizon: painting_variant {id} has out-of-range size {width}x{height}, skipped"
+            "Horizon: painting_variant {id} has out-of-range size {raw_width}x{raw_height}, skipped"
         );
         return None;
     }
@@ -146,7 +147,7 @@ impl PaintingVariants {
         use horizon_world::{loot::PackOverlay, tag_layers::TagLayers};
         use std::collections::{BTreeMap, HashMap, HashSet};
 
-        let namespaces = root_namespaces(root);
+        let namespaces = horizon_world::json_folder::namespaces(&root.join("data"));
         let mut raw_variants: BTreeMap<String, serde_json::Value> = BTreeMap::new();
         for ns in &namespaces {
             let dir = root.join(format!("data/{ns}/painting_variant"));
@@ -178,10 +179,17 @@ impl PaintingVariants {
         }
         raw_variants.retain(|id, v| overlay.conditions.allows_id(v, "painting_variant", id));
 
-        let all: Vec<Variant> = raw_variants
+        let mut all: Vec<Variant> = raw_variants
             .iter()
             .filter_map(|(id, v)| parse_variant(id, v))
             .collect();
+        // Match vanilla `ResourceManagerRegistryLoadTask` / `lan::data::file_order`:
+        // path (`<path>.json`) first, then namespace, so `saved_or_default` picks the
+        // same first variant on both server and synced client.
+        all.sort_by_cached_key(|v| {
+            let (ns, path) = v.id.split_once(':').unwrap_or(("minecraft", &*v.id));
+            (format!("{path}.json"), ns.to_owned())
+        });
         let known: HashSet<&str> = all.iter().map(|v| &*v.id).collect();
 
         let mut raw_tags: HashMap<String, TagLayers> = HashMap::new();
@@ -955,6 +963,80 @@ mod tests {
                 "{width}x{height}"
             );
         }
+        // Whole-valued floats (e.g. 2.0) are accepted like `lan::data`;
+        // fractional floats and missing dimensions are rejected.
+        let float_int = serde_json::json!({"asset_id": "demo:mural", "width": 2.0, "height": 1.0});
+        let parsed = parse_variant("demo:mural", &float_int).expect("whole float dimensions valid");
+        assert_eq!((parsed.width, parsed.height), (2, 1));
+        assert!(
+            parse_variant(
+                "demo:mural",
+                &serde_json::json!({"asset_id": "demo:mural", "width": 2.5, "height": 1})
+            )
+            .is_none()
+        );
+        assert!(
+            parse_variant(
+                "demo:mural",
+                &serde_json::json!({"asset_id": "demo:mural", "width": 2})
+            )
+            .is_none()
+        );
+        assert!(
+            parse_variant(
+                "demo:mural",
+                &serde_json::json!({"asset_id": "demo:mural", "height": 2})
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn loaded_variants_follow_vanilla_file_order() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("prepared");
+        write_file(
+            &root.join("data/minecraft/painting_variant/alban.json"),
+            r#"{"asset_id":"minecraft:alban","width":1,"height":1}"#,
+        );
+        write_file(
+            &root.join("data/minecraft/painting_variant/x.json"),
+            r#"{"asset_id":"minecraft:x","width":1,"height":1}"#,
+        );
+        write_file(
+            &root.join("data/minecraft/painting_variant/x-y.json"),
+            r#"{"asset_id":"minecraft:x-y","width":1,"height":1}"#,
+        );
+        let packs_dir = scratch.path().join("datapacks");
+        let pack = packs_dir.join("aaa_pack");
+        write_file(
+            &pack.join("pack.mcmeta"),
+            r#"{"pack":{"description":"Ordering test"}}"#,
+        );
+        write_file(
+            &pack.join("data/aaa/painting_variant/zzz.json"),
+            r#"{"asset_id":"aaa:zzz","width":1,"height":1}"#,
+        );
+        let packs = horizon_client::datapack::discover_folder(&packs_dir);
+        let refs: Vec<&_> = packs.iter().collect();
+        let store = horizon_client::datapack::DataStore::load(&refs);
+        let files: Vec<_> = store.files.into_iter().collect();
+        let overlay = horizon_world::loot::PackOverlay::new(&files);
+        let loaded = PaintingVariants::load_with_overlay(&root, &overlay);
+        let ids: Vec<&str> = loaded.all.iter().map(|v| &*v.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "minecraft:alban",
+                "minecraft:x-y",
+                "minecraft:x",
+                "aaa:zzz",
+            ]
+        );
+        let default_variant = loaded
+            .saved_or_default(Some("missing:removed"))
+            .expect("default variant");
+        assert_eq!(&*default_variant.id, "minecraft:alban");
     }
 
     #[test]
