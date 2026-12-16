@@ -459,6 +459,132 @@ fn validate_banner_pattern(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn valid_argb_color(value: &Value) -> bool {
+    json_int(Some(value)).is_some_and(|n| i32::try_from(n).is_ok())
+        || value.as_array().is_some_and(|a| {
+            a.len() == 4 && a.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+        })
+}
+
+fn valid_chat_string(s: &str) -> bool {
+    s.chars().all(|c| c != '§' && c >= ' ' && c != '\x7f')
+}
+
+/// Vanilla `Util.parseAndValidateUntrustedUri`: `http` or `https` URI with no
+/// whitespace or control characters.
+fn valid_untrusted_uri(s: &str) -> bool {
+    let Some((scheme, rest)) = s.split_once(':') else {
+        return false;
+    };
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && !rest.is_empty()
+        && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// Vanilla `UUIDUtil.LENIENT_CODEC`: 4-int array or hyphenated UUID string.
+fn valid_lenient_uuid(value: &Value) -> bool {
+    if let Some(arr) = value.as_array() {
+        return arr.len() == 4
+            && arr
+                .iter()
+                .all(|v| json_int(Some(v)).is_some_and(|n| i32::try_from(n).is_ok()));
+    }
+    let Some(s) = value.as_str() else {
+        return false;
+    };
+    let mut parts = s.split('-');
+    let lens = [8, 4, 4, 4, 12];
+    lens.into_iter().all(|len| {
+        parts
+            .next()
+            .is_some_and(|p| p.len() == len && p.bytes().all(|b| b.is_ascii_hexdigit()))
+    }) && parts.next().is_none()
+}
+
+/// Vanilla `ClickEvent.CODEC`: `open_file` is rejected from server data.
+fn valid_click_event(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    match obj.get("action").and_then(Value::as_str) {
+        Some("open_url") => obj
+            .get("url")
+            .and_then(Value::as_str)
+            .is_some_and(valid_untrusted_uri),
+        Some("run_command" | "suggest_command") => obj
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(valid_chat_string),
+        Some("change_page") => {
+            json_int(obj.get("page")).is_some_and(|n| (1..=i32::MAX as i64).contains(&n))
+        }
+        Some("copy_to_clipboard") => obj.get("value").is_some_and(Value::is_string),
+        Some("show_dialog") => obj
+            .get("dialog")
+            .is_some_and(|d| d.as_str().is_some_and(valid_resource_id) || d.is_object()),
+        Some("custom") => {
+            obj.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(valid_resource_id)
+                && obj.get("payload").is_none_or(|p| !p.is_null())
+        }
+        _ => false,
+    }
+}
+
+/// Vanilla `HoverEvent.CODEC`.
+fn valid_hover_event(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    match obj.get("action").and_then(Value::as_str) {
+        Some("show_text") => obj.get("value").is_some_and(valid_text_component),
+        Some("show_item") => {
+            obj.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| valid_resource_id(id) && id != "air" && id != "minecraft:air")
+                && obj
+                    .get("count")
+                    .is_none_or(|c| json_int(Some(c)).is_some_and(|n| (1..=99).contains(&n)))
+                && obj.get("components").is_none_or(Value::is_object)
+        }
+        Some("show_entity") => {
+            obj.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(valid_resource_id)
+                && obj.get("uuid").is_some_and(valid_lenient_uuid)
+                && obj.get("name").is_none_or(valid_text_component)
+        }
+        _ => false,
+    }
+}
+
+/// Validate every field retained by `Style.Serializer.MAP_CODEC` so a pack
+/// cannot publish a style that vanilla clients fail to decode during
+/// configuration.
+fn validate_chat_style(
+    field: &str,
+    style: &mut serde_json::Map<String, Value>,
+) -> Result<(), String> {
+    style.retain(|name, _| chat_style_field(name));
+    for (name, value) in style.iter() {
+        let ok = match name.as_str() {
+            "color" => value.as_str().is_some_and(crate::component::is_color),
+            "shadow_color" => valid_argb_color(value),
+            "bold" | "italic" | "underlined" | "strikethrough" | "obfuscated" => value.is_boolean(),
+            "click_event" => valid_click_event(value),
+            "hover_event" => valid_hover_event(value),
+            "insertion" => value.is_string(),
+            "font" => value.as_str().is_some_and(valid_resource_id),
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("invalid {field} style {name}"));
+        }
+    }
+    Ok(())
+}
+
 /// `ChatType.DIRECT_CODEC` and `ChatTypeDecoration.CODEC`: both decorations
 /// are required, and their parameter lists are ordered (possibly empty).
 fn validate_chat_type(value: &mut Value) -> Result<(), String> {
@@ -482,12 +608,7 @@ fn validate_chat_type(value: &mut Value) -> Result<(), String> {
             let style = style
                 .as_object_mut()
                 .ok_or_else(|| format!("{field} style must be an object"))?;
-            if let Some(color) = style.get("color")
-                && !color.as_str().is_some_and(crate::component::is_color)
-            {
-                return Err(format!("invalid {field} style color"));
-            }
-            style.retain(|name, _| chat_style_field(name));
+            validate_chat_style(field, style)?;
         }
     }
     Ok(())
@@ -2640,6 +2761,10 @@ mod tests {
                 "banner_pattern",
                 r#"{"asset_id":"test:b","translation_key":""}"#,
             ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":["sender","content"],"style":{"color":"gold","shadow_color":-16777216,"bold":true,"italic":false,"underlined":true,"strikethrough":false,"obfuscated":false,"insertion":"hi","font":"minecraft:default","click_event":{"action":"suggest_command","command":"/say hi"},"hover_event":{"action":"show_text","value":"tip"}}},"narration":{"translation_key":"n","parameters":[],"style":{"shadow_color":[1.0,0.5,0.25,1.0],"click_event":{"action":"open_url","url":"https://example.com"},"hover_event":{"action":"show_entity","id":"minecraft:pig","uuid":[1,2,3,4]}}}}"#,
+            ),
         ] {
             let mut value: Value = serde_json::from_str(body).unwrap();
             assert!(
@@ -2672,6 +2797,50 @@ mod tests {
             (
                 "instrument",
                 r#"{"sound_event":"test:horn","use_duration":1.0,"range":1.0,"description":{}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"bold":"yes"}},"narration":{"translation_key":"n","parameters":[]}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"shadow_color":"red"}},"narration":{"translation_key":"n","parameters":[]}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"shadow_color":[1.0,0.0,0.0]}},"narration":{"translation_key":"n","parameters":[]}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"insertion":123}},"narration":{"translation_key":"n","parameters":[]}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"font":"NOT A VALID ID"}},"narration":{"translation_key":"n","parameters":[]}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"click_event":{"action":"open_file","path":"/etc/passwd"}}},"narration":{"translation_key":"n","parameters":[]}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"click_event":{"action":"open_url","url":"javascript:alert(1)"}}},"narration":{"translation_key":"n","parameters":[]}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"click_event":{"action":"change_page","page":0}}},"narration":{"translation_key":"n","parameters":[]}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"hover_event":{"action":"show_text","value":123}}},"narration":{"translation_key":"n","parameters":[]}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"hover_event":{"action":"show_entity","id":"minecraft:pig","uuid":"not-a-uuid"}}},"narration":{"translation_key":"n","parameters":[]}}"#,
+            ),
+            (
+                "chat_type",
+                r#"{"chat":{"translation_key":"t","parameters":[],"style":{"hover_event":{"action":"show_item","id":"minecraft:air"}}},"narration":{"translation_key":"n","parameters":[]}}"#,
             ),
         ] {
             let mut value: Value = serde_json::from_str(body).unwrap();

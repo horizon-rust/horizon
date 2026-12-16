@@ -616,17 +616,12 @@ impl Hub {
         except: Option<u32>,
         hidden: &[u128],
     ) {
-        let bound = play::ChatTypeBound {
-            chat_type: play::ChatTypeHolder::Registry(self.chat_type_id(chat_type)),
-            name,
-            target: None,
-        };
         for (k, guest) in self.guests.iter().enumerate() {
             if guest.placed && Some(guest.conn) != except && !hidden.contains(&guest.uuid) {
                 self.send_disguised(k, message.clone(), bound.clone());
             }
         }
-        self.send_disguised_roster_except(message, bound, except, hidden);
+        self.send_disguised_roster_except(message, bound.clone(), except, hidden);
     }
 
     /// One player's line from a command source: a disguised chat bound to
