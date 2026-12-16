@@ -84,6 +84,9 @@ impl Report {
                     entry.insert("id".into(), json!(j.jar.id()));
                     entry.insert("version".into(), json!(j.jar.version()));
                     entry.insert("sha512".into(), json!(j.jar.sha512()));
+                    if let Some(url) = j.jar.url() {
+                        entry.insert("url".into(), json!(url));
+                    }
                     if let Some(take) = j.jar.take() {
                         entry.insert("take".into(), json!(take));
                     }
@@ -232,10 +235,7 @@ pub fn check(
         key,
         signature,
         horizon_port_pack::modrinth::jar_urls,
-        |url, jar, dest| {
-            use horizon_port_pack::fetch::{CDN_HOST, download_jar_checked};
-            download_jar_checked(url, CDN_HOST, jar, dest)
-        },
+        horizon_port_pack::fetch::download_jar_checked,
     )
 }
 
@@ -246,7 +246,7 @@ pub fn check_with(
     key: Option<&str>,
     signature: Option<&str>,
     lookup: impl FnMut(&[&JarRef]) -> Result<BTreeMap<String, String>, String>,
-    download: impl FnMut(&str, &JarRef, &Path) -> Result<(), FetchError>,
+    download: impl FnMut(&str, &str, &JarRef, &Path) -> Result<(), FetchError>,
 ) -> Result<Report, String> {
     let size = fs::metadata(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
@@ -337,53 +337,75 @@ impl Drop for ScratchDir {
 fn verify_jars(
     jars: &[JarRef],
     mut lookup: impl FnMut(&[&JarRef]) -> Result<BTreeMap<String, String>, String>,
-    mut download: impl FnMut(&str, &JarRef, &Path) -> Result<(), FetchError>,
+    mut download: impl FnMut(&str, &str, &JarRef, &Path) -> Result<(), FetchError>,
 ) -> Result<Vec<JarReport>, String> {
     if jars.is_empty() {
         return Ok(Vec::new());
     }
     let mut seen = HashSet::new();
-    let unique: Vec<&JarRef> = jars
+    let unpinned: Vec<&JarRef> = jars
         .iter()
-        .filter(|jar| seen.insert(jar.sha512()))
+        .filter(|jar| jar.url().is_none() && seen.insert(jar.sha512()))
         .collect();
-    let urls = match lookup(&unique) {
-        Ok(urls) => urls,
-        Err(reason) => {
-            return Ok(jars
-                .iter()
-                .cloned()
-                .map(|jar| JarReport {
-                    jar,
-                    status: JarStatus::Unchecked(reason.clone()),
-                })
-                .collect());
-        }
+    let lookup_result = if unpinned.is_empty() {
+        Ok(BTreeMap::new())
+    } else {
+        lookup(&unpinned)
     };
 
-    let scratch = ScratchDir::create()?;
-    let mut fetched: BTreeMap<String, Result<PathBuf, String>> = BTreeMap::new();
+    let mut scratch: Option<ScratchDir> = None;
+    let mut fetched: BTreeMap<(String, String), Result<PathBuf, String>> = BTreeMap::new();
     let mut reports = Vec::with_capacity(jars.len());
 
     for jar in jars {
         let short = &jar.sha512()[..12];
-        let Some(url) = urls.get(jar.sha512()).or_else(|| {
-            urls.iter()
-                .find(|(hash, _)| hash.eq_ignore_ascii_case(jar.sha512()))
-                .map(|(_, url)| url)
-        }) else {
-            return Err(format!(
-                "jar {} {} ({short}): not found by SHA-512",
-                jar.id(),
-                jar.version(),
-            ));
+        let (url, host) = match jar.url() {
+            Some(pinned) => {
+                let host = horizon_port_pack::net::host_of(pinned).ok_or_else(|| {
+                    format!(
+                        "jar {} {} ({short}): pinned address has no host",
+                        jar.id(),
+                        jar.version(),
+                    )
+                })?;
+                (pinned, host)
+            }
+            None => {
+                let urls = match &lookup_result {
+                    Ok(urls) => urls,
+                    Err(reason) => {
+                        reports.push(JarReport {
+                            jar: jar.clone(),
+                            status: JarStatus::Unchecked(reason.clone()),
+                        });
+                        continue;
+                    }
+                };
+                let Some(url) = urls.get(jar.sha512()).or_else(|| {
+                    urls.iter()
+                        .find(|(hash, _)| hash.eq_ignore_ascii_case(jar.sha512()))
+                        .map(|(_, url)| url)
+                }) else {
+                    return Err(format!(
+                        "jar {} {} ({short}): not found by SHA-512",
+                        jar.id(),
+                        jar.version(),
+                    ));
+                };
+                (url.as_str(), horizon_port_pack::fetch::CDN_HOST)
+            }
         };
 
-        let cached = if let Some(existing) = fetched.get(jar.sha512()) {
+        let key = (jar.sha512().to_owned(), url.to_owned());
+        let cached = if let Some(existing) = fetched.get(&key) {
             existing.clone()
         } else {
-            let dest = jar.cache_path(&scratch.0);
-            match download(url, jar, &dest) {
+            let scratch_dir = match &scratch {
+                Some(dir) => &dir.0,
+                None => &scratch.insert(ScratchDir::create()?).0,
+            };
+            let dest = jar.cache_path(scratch_dir);
+            match download(url, host, jar, &dest) {
                 Ok(()) => {
                     let file = fs::File::open(&dest).map_err(|e| {
                         format!(
@@ -407,7 +429,7 @@ fn verify_jars(
                             jar.sha512(),
                         ));
                     }
-                    fetched.insert(jar.sha512().to_owned(), Ok(dest.clone()));
+                    fetched.insert(key, Ok(dest.clone()));
                     Ok(dest)
                 }
                 Err(FetchError::Failed(reason)) => {
@@ -418,7 +440,7 @@ fn verify_jars(
                     ));
                 }
                 Err(FetchError::Unavailable(reason)) => {
-                    fetched.insert(jar.sha512().to_owned(), Err(reason.clone()));
+                    fetched.insert(key, Err(reason.clone()));
                     Err(reason)
                 }
             }
@@ -777,8 +799,9 @@ mod tests {
                     assert_eq!(jars[0].sha512(), sha512);
                     Ok(BTreeMap::from([(sha512.clone(), url.to_owned())]))
                 },
-                |got_url, jar, dest| {
+                |got_url, got_host, jar, dest| {
                     assert_eq!(got_url, url);
+                    assert_eq!(got_host, horizon_port_pack::fetch::CDN_HOST);
                     assert_eq!(jar.sha512(), sha512);
                     fs::write(dest, &jar_bytes).map_err(|e| FetchError::Failed(e.to_string()))
                 },
@@ -830,7 +853,7 @@ mod tests {
             None,
             None,
             |_| Ok(BTreeMap::from([(sha512.clone(), url.to_owned())])),
-            |_, _, dest| {
+            |_, _, _, dest| {
                 fs::write(dest, b"tampered").map_err(|e| FetchError::Failed(e.to_string()))
             },
         )
@@ -845,7 +868,7 @@ mod tests {
             None,
             None,
             |_| Ok(BTreeMap::new()),
-            |_, _, _| unreachable!("download should not run when hash is absent"),
+            |_, _, _, _| unreachable!("download should not run when hash is absent"),
         )
         .err()
         .unwrap();
@@ -871,7 +894,7 @@ mod tests {
             None,
             None,
             |_| Ok(BTreeMap::from([(other_sha512.clone(), url.to_owned())])),
-            |_, _, dest| {
+            |_, _, _, dest| {
                 fs::write(dest, &other_bytes).map_err(|e| FetchError::Failed(e.to_string()))
             },
         )
@@ -897,7 +920,9 @@ mod tests {
             None,
             None,
             |_| Ok(BTreeMap::from([(sha512.clone(), url.to_owned())])),
-            |_, _, dest| fs::write(dest, &jar_bytes).map_err(|e| FetchError::Failed(e.to_string())),
+            |_, _, _, dest| {
+                fs::write(dest, &jar_bytes).map_err(|e| FetchError::Failed(e.to_string()))
+            },
         )
         .err()
         .unwrap();
@@ -931,7 +956,7 @@ mod tests {
             None,
             None,
             |_| Err("api.modrinth.com: dns error".into()),
-            |_, _, _| unreachable!("download should not run when lookup fails"),
+            |_, _, _, _| unreachable!("download should not run when lookup fails"),
         )
         .unwrap();
         assert_eq!(
@@ -970,12 +995,99 @@ mod tests {
                     "https://cdn.modrinth.com/data/create/1.0.0.jar".into(),
                 )]))
             },
-            |_, _, _| Err(FetchError::Unavailable("cdn.modrinth.com: 503".into())),
+            |_, _, _, _| Err(FetchError::Unavailable("cdn.modrinth.com: 503".into())),
         )
         .unwrap();
         assert_eq!(
             report.jars[0].status,
             JarStatus::Unchecked("cdn.modrinth.com: 503".into())
+        );
+    }
+
+    #[test]
+    fn url_pinned_jar_downloads_from_pinned_host_without_modrinth_lookup() {
+        use horizon_mod_package::Package;
+        let dir = tempfile::tempdir().unwrap();
+        let (cf_bytes, cf_sha512) = make_jar_bytes(
+            "original_mod",
+            "6.0.10",
+            &[("assets/original_mod/lang/en_us.json", b"{}")],
+        );
+        let pinned_url = "https://edge.forgecdn.net/files/1234/567/original_mod-6.0.10.jar";
+        let manifest = format!(
+            "id = 'port_cf'\nname = 'Port CF'\nversion = '0.1.0'\napi = '0.2'\ncapabilities = ['registries']\n\
+             [[jar]]\nid = 'original_mod'\nversion = '6.0.10'\nsha512 = '{cf_sha512}'\n\
+             url = '{pinned_url}'\ntake = ['assets/original_mod']\n"
+        );
+        let hmod = dir.path().join("port_cf.hmod");
+        fs::write(&hmod, Package::write_files(&manifest, &[]).unwrap()).unwrap();
+
+        let report = check_with(
+            &hmod,
+            Kind::Mod,
+            None,
+            None,
+            |_| unreachable!("Modrinth lookup must not run for URL-pinned jars"),
+            |got_url, got_host, jar, dest| {
+                assert_eq!(got_url, pinned_url);
+                assert_eq!(got_host, "edge.forgecdn.net");
+                assert_eq!(jar.sha512(), cf_sha512);
+                fs::write(dest, &cf_bytes).map_err(|e| FetchError::Failed(e.to_string()))
+            },
+        )
+        .unwrap();
+        assert_eq!(report.jars.len(), 1);
+        assert_eq!(report.jars[0].status, JarStatus::Verified);
+        assert_eq!(
+            report.json()["jars"],
+            json!([{
+                "id": "original_mod",
+                "version": "6.0.10",
+                "sha512": cf_sha512,
+                "url": pinned_url,
+                "take": ["assets/original_mod"],
+                "status": "verified"
+            }])
+        );
+
+        // Mixed manifest: a Modrinth outage leaves the unpinned jar unchecked while still
+        // verifying the URL-pinned jar from its pinned host.
+        let (_, mr_sha512) = make_jar_bytes("mr_mod", "1.0.0", &[]);
+        let mixed_manifest = format!(
+            "id = 'port_mixed'\nname = 'Port Mixed'\nversion = '0.1.0'\napi = '0.2'\ncapabilities = ['registries']\n\
+             [[jar]]\nid = 'original_mod'\nversion = '6.0.10'\nsha512 = '{cf_sha512}'\n\
+             url = '{pinned_url}'\ntake = ['assets/original_mod']\n\
+             [[jar]]\nid = 'mr_mod'\nversion = '1.0.0'\nsha512 = '{mr_sha512}'\n"
+        );
+        let mixed_hmod = dir.path().join("port_mixed.hmod");
+        fs::write(
+            &mixed_hmod,
+            Package::write_files(&mixed_manifest, &[]).unwrap(),
+        )
+        .unwrap();
+
+        let report = check_with(
+            &mixed_hmod,
+            Kind::Mod,
+            None,
+            None,
+            |jars| {
+                assert_eq!(jars.len(), 1);
+                assert_eq!(jars[0].sha512(), mr_sha512);
+                Err("api.modrinth.com: offline".into())
+            },
+            |got_url, got_host, _, dest| {
+                assert_eq!(got_url, pinned_url);
+                assert_eq!(got_host, "edge.forgecdn.net");
+                fs::write(dest, &cf_bytes).map_err(|e| FetchError::Failed(e.to_string()))
+            },
+        )
+        .unwrap();
+        assert_eq!(report.jars.len(), 2);
+        assert_eq!(report.jars[0].status, JarStatus::Verified);
+        assert_eq!(
+            report.jars[1].status,
+            JarStatus::Unchecked("api.modrinth.com: offline".into())
         );
     }
 }
