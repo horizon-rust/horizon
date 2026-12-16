@@ -1536,6 +1536,48 @@ mod tests {
         }
     }
 
+    /// A client mod's dynamic texture (`create_dynamic_texture`) is named among the GUI atlas's
+    /// sprites, the map a block entity draw resolves `quad` and `cube` sprites from, so a mod
+    /// draws an image it painted at run time on a block entity by its id, like a block sprite.
+    #[test]
+    #[ignore = "daily"]
+    fn a_dynamic_texture_is_drawn_by_its_id() {
+        struct ApiOnly;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for ApiOnly {}
+        let mods = vec![mod_api::ModEntry::new("api-only", Box::new(ApiOnly))];
+        mod_platform::testing::with_mods(mods.into(), || {
+            crate::game::native_entity_refs::tests::with_client_game(|game| {
+                let id = Identifier::parse("api-only:be/photo").unwrap();
+                let _call = mod_platform::content::crash::enter_native_mod(
+                    mod_api::content::crash::ModCall {
+                        id: "api-only",
+                        hook: "client_tick_post",
+                        part: None,
+                    },
+                );
+                game.create_dynamic_texture(&id, 16, 16, &[255; 16 * 16 * 4])
+                    .unwrap();
+                let rect = game.draw_sprite("api-only:be/photo").unwrap();
+                let flat = [[0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+                let mut draw = draw();
+                assert!(game.native_draw_quad(
+                    &mut draw,
+                    "api-only:be/photo",
+                    flat,
+                    [0.0, 0.0, 16.0, 16.0],
+                    0xFFFFFF
+                ));
+                assert_eq!(draw.vertices.len(), 6);
+                let u = draw.vertices.iter().map(|v| v.uv[0]);
+                assert!(u.clone().all(|u| u >= rect.u0 - 1e-6 && u <= rect.u1 + 1e-6));
+                assert!(
+                    !game.native_draw_quad(&mut draw, "api-only:be/missing", flat, [0.0; 4], 0)
+                );
+            })
+        });
+    }
+
     /// A quad standing still has its light baked into its colour, as before; one drawn under
     /// `spin` keeps its plain tint and its outward normal (`w = 127`, the shader lights it), and
     /// once turned its normal points where the face does: up turned a quarter about +x faces +z.
