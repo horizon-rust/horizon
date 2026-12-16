@@ -3871,12 +3871,7 @@ mod target_priority_tests {
     fn step_once(m: &mut Mob, w: &MobWorld) {
         if m.species() == Species::PiglinBrute {
             let mut events = Vec::new();
-            brute_step(
-                m,
-                w,
-                &mut crate::mobs::world::level_random(0),
-                &mut events,
-            );
+            brute_step(m, w, &mut crate::mobs::world::level_random(0), &mut events);
         } else {
             tick_brain(m, w, &mut Vec::new());
         }
