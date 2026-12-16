@@ -8049,7 +8049,11 @@ impl Game<'_> {
         }
         let (screenshot, screenshot_result) = (old.screenshot.take(), old.screenshot_result.take());
         let display = old.display_reading();
-        let previous_api = old.graphics_api();
+        let env_api = horizon_client::graphics::GraphicsApi::from_env()
+            .filter(|&api| api != horizon_client::graphics::GraphicsApi::Auto);
+        let previous_api = old
+            .graphics_api()
+            .filter(|&prev| env_api.is_none_or(|env| env == prev));
         drop(old);
         let fallback_api = self.settings.horizon.effective_api();
         let texture_filtering = self.settings.file.int("textureFiltering");
@@ -13349,6 +13353,33 @@ mod device_recovery_tests {
         );
         assert_eq!(result, Ok((GraphicsApi::Vulkan, "recovered")));
         assert_eq!(calls, vec![GraphicsApi::Auto, GraphicsApi::Auto]);
+        assert_eq!(sleeps, vec![Duration::from_millis(10)]);
+    }
+
+    #[test]
+    fn software_adapter_actual_api_none_does_not_short_circuit_preferred_gpu_retries() {
+        let mut calls = Vec::new();
+        let mut sleeps = Vec::new();
+        let result = recover_renderer_with_retry(
+            Some(GraphicsApi::Dx12),
+            GraphicsApi::Auto,
+            &[Duration::from_millis(10), Duration::from_millis(20)],
+            |d| sleeps.push(d),
+            |&(actual, _)| actual,
+            |api| {
+                calls.push(api);
+                if api == GraphicsApi::Dx12 && calls.len() == 1 {
+                    // Software adapter (e.g. WARP on Dx12) reports None from graphics_api().
+                    Ok((None, "warp"))
+                } else if api == GraphicsApi::Dx12 && calls.len() == 2 {
+                    Ok((Some(GraphicsApi::Dx12), "dx12-gpu"))
+                } else {
+                    Err("failed")
+                }
+            },
+        );
+        assert_eq!(result, Ok((Some(GraphicsApi::Dx12), "dx12-gpu")));
+        assert_eq!(calls, vec![GraphicsApi::Dx12, GraphicsApi::Dx12]);
         assert_eq!(sleeps, vec![Duration::from_millis(10)]);
     }
 }
