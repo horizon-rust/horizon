@@ -59,7 +59,8 @@ impl Game<'_> {
     }
     /// `BlockState.propagatesSkylightDown()`. None for an unknown state.
     pub(super) fn block_state_propagates_skylight_down(&self, state: BlockStateId) -> Option<bool> {
-        self.block_tables().block_state_propagates_skylight_down(state)
+        self.block_tables()
+            .block_state_propagates_skylight_down(state)
     }
     /// `BlockState.isAir()`. None for an unknown state.
     pub(super) fn block_state_is_air(&self, state: BlockStateId) -> Option<bool> {

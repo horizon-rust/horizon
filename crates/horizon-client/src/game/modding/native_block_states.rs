@@ -257,7 +257,14 @@ impl BlockTables<'_> {
 
     pub(super) fn block_state_speed_factor(&self, state: BlockStateId) -> Option<f32> {
         self.registry.state(state)?;
-        Some(self.motion.blocks.get(state).ok()?.coefficients.speed_factor)
+        Some(
+            self.motion
+                .blocks
+                .get(state)
+                .ok()?
+                .coefficients
+                .speed_factor,
+        )
     }
 
     pub(super) fn block_state_jump_factor(&self, state: BlockStateId) -> Option<f32> {
@@ -427,7 +434,9 @@ impl BlockTables<'_> {
         if Game::enchant_power_bonus_active() {
             return None;
         }
-        let own = self.items.default_enchant_power(&self.facts.get(state).name);
+        let own = self
+            .items
+            .default_enchant_power(&self.facts.get(state).name);
         if !super::api_values::block_state::block_listens(mod_api::HookId::EnchantPowerBonus, state)
         {
             return Some(own);
