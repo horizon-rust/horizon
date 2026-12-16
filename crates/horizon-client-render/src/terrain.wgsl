@@ -933,6 +933,7 @@ struct NativeFluidOut {
 // Diffuse/normal policy: Flywheel 1.0.6, copyright2021-2024 Jozufozu (MIT);
 // full permission/warranty notice in THIRD_PARTY_NOTICES.md.
 override NATIVE_MODEL_ALPHA_CUTOFF: f32 = 0.0;
+override NATIVE_MODEL_TRANSLUCENT: bool = false;
 struct NativeModelOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -972,7 +973,8 @@ struct NativeModelOut {
     }
     color = vec4(color.rgb + in.flash, color.a);
     let finished = apply_fog(color, in.spherical, in.cylindrical);
-    return frame_stored(vec4(finished.rgb, select(finished.a, 1.0, HDR_WRITE_LIGHT)));
+    let alpha = select(finished.a, 1.0, HDR_WRITE_LIGHT && !NATIVE_MODEL_TRANSLUCENT);
+    return frame_stored(vec4(finished.rgb, alpha));
 }
 
 // Sky (SkyRenderer): the 10-vertex sky disc fan at y = 16 (radius 512) in

@@ -21,6 +21,7 @@ pub(super) fn pipelines(
         let mut constants = sprite_constants.to_vec();
         constants.extend(super::linear_blend::frame_constants(format, linear));
         constants.push(("NATIVE_MODEL_ALPHA_CUTOFF", [0.0, 0.1, 0.5, 0.1][i]));
+        constants.push(("NATIVE_MODEL_TRANSLUCENT", f64::from(u8::from(i == 3))));
         // The ordinary Vertex ABI is unchanged. This material's private payload uses
         // normal's four bytes for a float z, and glint UV for float normal x/y.
         let attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32,3=>Unorm8x4,4=>Uint8x4,5=>Uint32,6=>Float32x2];

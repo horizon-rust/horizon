@@ -1660,6 +1660,16 @@ mod tests {
             assert!(be_draw.vertices_mut().iter().all(|v| {
                 (v.layer & 0xffff) == horizon_client::gfx::TERRAIN_MODEL_TRANSLUCENT_OVERLAY
             }));
+
+            // Unlit applies to block-state models drawn through native_draw_model.
+            be_draw.vertices_mut().clear();
+            game.native_draw_unlit(&mut be_draw, true);
+            game.native_draw_model(&mut be_draw, stone, u32::MAX)
+                .unwrap();
+            assert_eq!(be_draw.vertices_mut().len(), 6 * 4);
+            assert!(be_draw.vertices_mut().iter().all(|v| {
+                v.light == horizon_client::mobs::render::FULL_BRIGHT && v.normal == [0; 4]
+            }));
         });
     }
 }

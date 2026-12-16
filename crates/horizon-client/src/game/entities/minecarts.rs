@@ -2776,7 +2776,7 @@ impl PreparedModelFace {
             flags: [
                 u32::from(self.tint_index >= 0),
                 u32::from(self.light_emission),
-                0,
+                self.color ^ u32::MAX,
                 0,
             ],
         }

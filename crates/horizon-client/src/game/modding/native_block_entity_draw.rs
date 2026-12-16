@@ -1744,6 +1744,7 @@ impl Game<'_> {
                 &mut draw.vertices,
             );
             draw.glint_from(start);
+            draw.unlit_from(start);
             return Ok(());
         }
         let faces = self
@@ -4175,5 +4176,36 @@ mod tests {
                 assert_eq!(BOUNDS.lock().unwrap().len(), 1);
             },
         );
+    }
+
+    #[test]
+    fn prepared_model_gpu_vertex_encodes_baked_face_color() {
+        use super::super::minecarts::PreparedModelFace;
+        let mut quad = bake_flat_face(
+            [0.0; 3],
+            [16.0; 3],
+            [0.0, 0.0, 16.0, 16.0],
+            Direction::South,
+            Material {
+                sprite: String::new(),
+                force_translucent: false,
+            },
+            -1,
+        )
+        .unwrap();
+        let white = PreparedModelFace::new(&quad, sprite()).gpu_vertex(0);
+        assert_eq!(white.flags[2], 0);
+        assert_eq!(white.flags[2] ^ u32::MAX, u32::MAX);
+
+        quad.color = Some(0xFF80_4020u32 as i32);
+        let tinted = PreparedModelFace::new(&quad, sprite()).gpu_vertex(0);
+        assert_eq!(
+            tinted.flags[2] ^ u32::MAX,
+            horizon_client::hud_layout::abgr(0xFF80_4020)
+        );
+
+        quad.color = Some(0);
+        let zero = PreparedModelFace::new(&quad, sprite()).gpu_vertex(0);
+        assert_eq!(zero.flags[2] ^ u32::MAX, 0);
     }
 }
