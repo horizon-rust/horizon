@@ -156,6 +156,12 @@ impl Game<'_> {
                 stack: net_stack,
             });
         }
+        let fits = menu_extra_inventory::fitting(&resolved);
+        let hidden = fits.iter().filter(|fits| !**fits).count();
+        let mut keep = fits.iter();
+        resolved.retain(|_| keep.next() == Some(&true));
+        let mut keep = fits.iter();
+        bindings.retain(|_| keep.next() == Some(&true));
         let Some(lan) = self.lan.as_mut() else {
             return;
         };
@@ -174,6 +180,11 @@ impl Game<'_> {
         };
         if !should_send {
             return;
+        }
+        if hidden > 0 {
+            log::warn!(
+                "Horizon: {hidden} inventory extra slot(s) too large to send to conn {conn}"
+            );
         }
         let snapshot = Snapshot {
             generation,
@@ -335,6 +346,8 @@ impl Game<'_> {
             self.sync_guest_inventory_extra_slots(conn, true);
             return;
         }
+        let at = ItemPlace::Mod { provider, key };
+        let was = at.resource(self);
         let mut observation = self.provenance_player_before(conn, None);
         if let Some(before) = observation.as_mut() {
             let valid = match backing {
@@ -417,6 +430,9 @@ impl Game<'_> {
                 horizon_core::provenance::Cause::Click { menu: 0, mode: 0 },
                 None,
             );
+        }
+        if was.is_some() && at.resource(self) != was {
+            self.close_menus_bound_to_mod_place(provider, key);
         }
         let carried_after = self
             .lan
@@ -509,10 +525,8 @@ fn click_inventory_extra_pickup(
                 }
                 let put = at.insert(host, tx, &held, want);
                 if put == 0 {
-                    return match at.resource(host).is_none() {
-                        true => Ok(None),
-                        false => Err(None),
-                    };
+                    // Roll back: the provider may have written elsewhere first.
+                    return Err(None);
                 }
                 let landed = if at.resource(host) == Some(held.clone()) {
                     at.amount(host)
@@ -535,10 +549,7 @@ fn click_inventory_extra_pickup(
                 let have = at.amount(host);
                 let put = at.insert(host, tx, &held, want);
                 if put == 0 {
-                    return match at.resource(host) == Some(held) && at.amount(host) == have {
-                        true => Ok(None),
-                        false => Err(None),
-                    };
+                    return Err(None);
                 }
                 let after = if at.resource(host) == Some(held.clone()) {
                     at.amount(host)

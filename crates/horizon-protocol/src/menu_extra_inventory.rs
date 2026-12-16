@@ -43,6 +43,36 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.encode_utf16().count() <= MAX_ID && name.len() <= MAX_ID * 3
 }
 
+fn write_slot(slot: &Slot, w: &mut Writer) {
+    w.string(&slot.id);
+    w.i16(slot.x);
+    w.i16(slot.y);
+    w.bool(slot.empty_sprite.is_some());
+    if let Some(sprite) = &slot.empty_sprite {
+        w.string(sprite);
+    }
+    item::Slot::write(&slot.stack, w);
+}
+
+/// Which slots, taken in order, fit one snapshot's byte budget: one flag per slot, so an
+/// oversized stack leaves out only its own slot.
+pub fn fitting(slots: &[Slot]) -> Vec<bool> {
+    // The window byte, the generation and the widest slot count.
+    let mut used = 1 + 8 + 5;
+    slots
+        .iter()
+        .map(|slot| {
+            let mut w = Writer::new();
+            write_slot(slot, &mut w);
+            let fits = used + w.data.len() <= MAX_PAYLOAD;
+            if fits {
+                used += w.data.len();
+            }
+            fits
+        })
+        .collect()
+}
+
 /// Encode a snapshot; callers send it only to peers that negotiated revision 2.
 pub fn encode_snapshot(snapshot: &Snapshot) -> Result<Vec<u8>> {
     if snapshot.slots.len() > MAX_SLOTS {
@@ -65,14 +95,7 @@ pub fn encode_snapshot(snapshot: &Snapshot) -> Result<Vec<u8>> {
                 "inventory extras: invalid or duplicate identifier",
             ));
         }
-        w.string(&slot.id);
-        w.i16(slot.x);
-        w.i16(slot.y);
-        w.bool(slot.empty_sprite.is_some());
-        if let Some(sprite) = &slot.empty_sprite {
-            w.string(sprite);
-        }
-        item::Slot::write(&slot.stack, &mut w);
+        write_slot(slot, &mut w);
         if w.data.len() > MAX_PAYLOAD {
             return Err(Error::new("inventory extras: snapshot too large"));
         }
@@ -188,6 +211,43 @@ mod tests {
         assert_eq!(
             decode_pickup(&encode_pickup(&click).unwrap()).unwrap(),
             click
+        );
+    }
+
+    #[test]
+    fn an_oversized_stack_leaves_out_only_its_own_slot() {
+        let slot = |id: &str, bytes: usize| {
+            let mut stack = Stack::new(1, 1);
+            stack.added.push((
+                0,
+                crate::item::Component::Nbt(horizon_core::nbt::Tag::ByteArray(vec![0; bytes])),
+            ));
+            Slot {
+                id: id.into(),
+                x: 0,
+                y: 0,
+                empty_sprite: None,
+                stack: Some(stack),
+            }
+        };
+        let slots = vec![
+            slot("packs:a", 700_000),
+            slot("packs:b", 700_000),
+            slot("packs:c", 10),
+        ];
+        let fits = fitting(&slots);
+        assert_eq!(fits, [true, false, true]);
+        let kept = slots
+            .into_iter()
+            .zip(fits)
+            .filter_map(|(slot, fits)| fits.then_some(slot))
+            .collect();
+        assert!(
+            encode_snapshot(&Snapshot {
+                generation: 0,
+                slots: kept
+            })
+            .is_ok()
         );
     }
 

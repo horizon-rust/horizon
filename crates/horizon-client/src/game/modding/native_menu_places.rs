@@ -289,6 +289,31 @@ impl Game<'_> {
         }
     }
 
+    /// The stack in the mod place `(provider, key)` left it. A look-alike put there later has
+    /// the same identity (contents aside), so menus bound to the old stack close now.
+    pub(super) fn close_menus_bound_to_mod_place(&mut self, provider: &'static str, key: u64) {
+        let Some(lan) = self.lan.as_ref() else {
+            return;
+        };
+        let stale: Vec<(u32, u128)> = lan
+            .menus
+            .iter()
+            .filter(|(_, menus)| {
+                menus.slot_places.as_ref().is_some_and(|backed| {
+                    backed
+                        .mod_bound
+                        .iter()
+                        .any(|(p, k, _)| (*p, *k) == (provider, key))
+                })
+            })
+            .filter_map(|(&conn, _)| Some((conn, lan.hub.guest(conn)?.uuid)))
+            .collect();
+        for (conn, uuid) in stale {
+            self.forget_menu_places(conn);
+            self.close_menu(uuid);
+        }
+    }
+
     /// Whether the stacks `conn`'s held places were bound to are still where they were: the same
     /// inventory slot (the same hotbar slot selected) holding the same stack, its contents aside.
     fn held_places_bound(&self, conn: u32, player: mod_api::PlayerRef) -> bool {

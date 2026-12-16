@@ -105,6 +105,39 @@ impl Game<'_> {
             self.container_changed(key);
         }
     }
+    /// Which mod slot `slot` names now, as the server's snapshot knows it.
+    fn extra_slot_identity(&self, slot: Option<usize>) -> Option<(String, i64)> {
+        let extra = self.inventory_extra_slot(slot?)?;
+        Some((
+            extra.id.clone(),
+            self.remote.as_ref()?.inventory_extra_generation,
+        ))
+    }
+    /// Remembers the mod slot a press landed on, for its release.
+    pub(in crate::game) fn note_extra_press(&mut self, slot: Option<usize>) {
+        if self.inv_clicks.quick_crafting().is_some() {
+            return;
+        }
+        let pressed = self.extra_slot_identity(slot);
+        if let Some(remote) = self.remote.as_mut() {
+            remote.inventory_extra_press = pressed;
+        }
+    }
+    /// Whether a release over `slot` must click nothing: the mod slot under the pointer, or
+    /// the one the press landed on, is not the same one. `dragged` is a quick craft drag that
+    /// collected slots.
+    pub(in crate::game) fn extra_release_refused(
+        &mut self,
+        slot: Option<usize>,
+        dragged: bool,
+    ) -> bool {
+        let released = self.extra_slot_identity(slot);
+        let pressed = self
+            .remote
+            .as_mut()
+            .and_then(|remote| remote.inventory_extra_press.take());
+        !dragged && pressed != released
+    }
     /// The plain inventory mouse press: starts a quick craft drag when a
     /// stack is held, else the normal click. A double click gathers on the
     /// release (`mouseReleased`).
@@ -133,17 +166,7 @@ impl Game<'_> {
             return;
         }
         let (slot, outside) = self.inventory_target();
-        let extra_press = slot
-            .and_then(|i| self.inventory_extra_slot(i))
-            .map(|extra| {
-                (
-                    extra.id.clone(),
-                    self.remote.as_ref().unwrap().inventory_extra_generation,
-                )
-            });
-        if let Some(remote) = self.remote.as_mut() {
-            remote.inventory_extra_press = extra_press;
-        }
+        self.note_extra_press(slot);
         // mouseClicked: `lastClickSlot = slot` for every press that reaches
         // the container, and the double click is the same slot and button
         // within 250 ms. A click outside records no slot, ending the chain.
@@ -444,19 +467,8 @@ impl Game<'_> {
         use horizon_client::menu::Input;
         self.tweak_release();
         let (slot, outside) = self.inventory_target();
-        let release_extra = slot
-            .and_then(|i| self.inventory_extra_slot(i))
-            .map(|extra| {
-                (
-                    extra.id.clone(),
-                    self.remote.as_ref().unwrap().inventory_extra_generation,
-                )
-            });
-        let pressed_extra = self
-            .remote
-            .as_mut()
-            .and_then(|remote| remote.inventory_extra_press.take());
-        if (pressed_extra.is_some() || release_extra.is_some()) && pressed_extra != release_extra {
+        let dragged = self.inv_drag.as_ref().is_some_and(|(_, s)| !s.is_empty());
+        if self.extra_release_refused(slot, dragged) {
             self.inv_drag = None;
             self.inv_double_click = false;
             self.inv_clicks.skip_release();
@@ -497,7 +509,6 @@ impl Game<'_> {
             }
             return;
         }
-        let dragged = self.inv_drag.as_ref().is_some_and(|(_, s)| !s.is_empty());
         let release = self.inv_clicks.release(
             &Target::of(slot, outside),
             Self::screen_button(right),

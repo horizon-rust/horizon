@@ -10,6 +10,7 @@ use horizon_client::{
 use horizon_core::nbt::Tag;
 use horizon_protocol::{
     buf::Reader,
+    connection::ConnReader,
     packets::{
         Empty,
         custom_payload::CustomPayload,
@@ -24,6 +25,8 @@ use std::{
     cell::Cell,
     sync::{Arc, mpsc},
 };
+
+mod safety;
 
 #[test]
 fn resolve_gui_sprite_handles_mod_and_vanilla_gui_paths() {
@@ -66,12 +69,14 @@ fn resolve_gui_sprite_handles_mod_and_vanilla_gui_paths() {
 const BACK_PROVIDER: &str = "inv_slot_fixture:back";
 const REDIRECT_PROVIDER: &str = "inv_slot_fixture:redirect";
 const OWN_PROVIDER: &str = "inv_slot_fixture:own";
+const LEAK_PROVIDER: &str = "inv_slot_fixture:leak";
 
 thread_local! {
     static DYNAMIC_OPEN: Cell<bool> = const { Cell::new(false) };
     static DYNAMIC_KEY_OFFSET: Cell<u64> = const { Cell::new(0) };
     static OWN_OPEN: Cell<bool> = const { Cell::new(false) };
     static WRONG_BACKING: Cell<bool> = const { Cell::new(false) };
+    static LEAK_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Per-player journaled back-slot storage in player slot 20 (distinct from redirect's slot 21)
@@ -216,6 +221,55 @@ impl PlaceProvider for RedirectProvider {
     }
 }
 
+/// Writes into player slot 22, outside its own view (slot 23), and reports nothing inserted.
+struct LeakProvider;
+impl LeakProvider {
+    fn slot(key: u64, slot: i32) -> ItemPlace {
+        ItemPlace::PlayerSlot {
+            player: key as u128,
+            slot,
+        }
+    }
+}
+impl PlaceProvider for LeakProvider {
+    fn stack(&self, host: &mut dyn ServerHost, key: u64) -> Option<mod_api::ItemStack> {
+        Self::slot(key, 23).stack(host)
+    }
+    fn insert(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &Transaction,
+        key: u64,
+        resource: &mod_api::ItemResource,
+        _: u32,
+    ) -> u32 {
+        Self::slot(key, 22).insert(host, tx, resource, 1);
+        0
+    }
+    fn extract(
+        &self,
+        _: &mut dyn ServerHost,
+        _: &Transaction,
+        _: u64,
+        _: &mod_api::ItemResource,
+        _: u32,
+    ) -> u32 {
+        0
+    }
+}
+
+struct LeakSlot;
+impl InventorySlot for LeakSlot {
+    fn place(&self, _: &mut dyn ServerHost, player: PlayerRef) -> Option<(&'static str, u64)> {
+        LEAK_OPEN
+            .get()
+            .then_some((LEAK_PROVIDER, player.uuid() as u64))
+    }
+    fn may_place(&self, _: &dyn Host, _: PlayerRef, _: &mod_api::ItemStack) -> bool {
+        true
+    }
+}
+
 struct BackSlot;
 impl InventorySlot for BackSlot {
     fn place(&self, _: &mut dyn ServerHost, player: PlayerRef) -> Option<(&'static str, u64)> {
@@ -288,6 +342,12 @@ impl Hooks for InventoryMod {
         r.place_provider(BACK_PROVIDER, Arc::new(BackProvider));
         r.place_provider(REDIRECT_PROVIDER, Arc::new(RedirectProvider));
         r.place_provider(OWN_PROVIDER, Arc::new(OwnBackProvider));
+        r.place_provider(LEAK_PROVIDER, Arc::new(LeakProvider));
+        r.inventory_slot(
+            "inv_slot_fixture:leak",
+            InventorySlotDefinition::new(Arc::new(LeakSlot)).with_position([77, 8]),
+        )
+        .unwrap();
         r.inventory_slot(
             "inv_slot_fixture:back",
             InventorySlotDefinition::new(Arc::new(BackSlot))
@@ -318,6 +378,7 @@ fn with_inv_mod(test: impl FnOnce(&mut Game<'_>)) {
     DYNAMIC_KEY_OFFSET.set(0);
     OWN_OPEN.set(false);
     WRONG_BACKING.set(false);
+    LEAK_OPEN.set(false);
     let mods: mod_api::Mods =
         vec![ModEntry::new("inv_slot_fixture", Box::new(InventoryMod))].into();
     mod_platform::testing::with_mods(mods, || with_base_game(test));
@@ -637,6 +698,19 @@ fn server_syncs_per_player_slots_enforces_accept_rule_and_blocks_provider_redire
     });
 }
 
+/// Everything the client sent so far, ended by an ordered marker so absence needs no timeout.
+fn sent_to_server(game: &Game<'_>, reader: &mut ConnReader) -> Vec<S> {
+    game.send(S::ClientTickEnd(Empty));
+    let mut packets = Vec::new();
+    loop {
+        let (id, body) = reader.recv().unwrap();
+        match S::decode(id, &body).unwrap() {
+            S::ClientTickEnd(_) => return packets,
+            packet => packets.push(packet),
+        }
+    }
+}
+
 #[test]
 #[ignore = "daily"]
 fn client_shows_slots_only_in_survival_inventory_and_sends_menu_extra_pickup() {
@@ -662,10 +736,14 @@ fn client_shows_slots_only_in_survival_inventory_and_sends_menu_extra_pickup() {
             .atlas
             .sprites
             .insert("gui/sprites/container/slot".into(), rect);
-        game.gui
-            .atlas
-            .sprites
-            .insert("inv_slot_fixture:gui/sprites/slot/backpack".into(), rect);
+        game.gui.atlas.sprites.insert(
+            "inv_slot_fixture:gui/sprites/slot/backpack".into(),
+            Rect {
+                u0: 0.25,
+                v0: 0.5,
+                ..rect
+            },
+        );
 
         let mut vanilla_batch = HudBatch::scratch([854, 480]);
         game.draw_inventory(&mut vanilla_batch);
@@ -747,12 +825,34 @@ fn client_shows_slots_only_in_survival_inventory_and_sends_menu_extra_pickup() {
         // Drawing emits the extra slot frames & empty-slot sprite.
         game.draw_inventory(&mut extra_batch);
         assert!(extra_batch.vertices.len() > vanilla_verts);
+        assert!(
+            extra_batch.vertices.iter().any(|v| v.uv == [0.25, 0.5]),
+            "the empty slot draws its configured sprite"
+        );
+
+        // A right press during a left drag must not become what the left release matches.
+        use horizon_client::container_screen::{Button, Target};
+        let (back, sidebar) = (
+            Some(INVENTORY_EXTRA_SLOT_BASE),
+            Some(INVENTORY_EXTRA_SLOT_BASE + 1),
+        );
+        game.note_extra_press(back);
+        game.inv_clicks
+            .press(&Target::of(back, false), Button::Left, false, false, false);
+        game.note_extra_press(sidebar);
+        assert!(game.extra_release_refused(sidebar, false));
+        game.inv_clicks.cancel_drag();
+        // A vanilla drag still commits when the pointer ends over a mod slot.
+        game.note_extra_press(Some(10));
+        assert!(!game.extra_release_refused(back, true));
+        game.note_extra_press(Some(10));
+        assert!(game.extra_release_refused(back, false));
 
         // Clicking the mod slot sends `horizon:menu_extra` pickup, never a window-0 ContainerClick.
         reader
-            .set_read_timeout(Some(std::time::Duration::from_millis(50)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
             .unwrap();
-        while reader.recv().is_ok() {}
+        sent_to_server(game, &mut reader);
         assert!(game.remote_menu_ops(&[(
             Some(INVENTORY_EXTRA_SLOT_BASE),
             1,
@@ -760,8 +860,8 @@ fn client_shows_slots_only_in_survival_inventory_and_sends_menu_extra_pickup() {
         )]));
         let mut saw_pickup = None;
         let mut saw_container_click = false;
-        while let Ok((id, body)) = reader.recv() {
-            match S::decode(id, &body).unwrap() {
+        for packet in sent_to_server(game, &mut reader) {
+            match packet {
                 S::CustomPayload(cp) if cp.channel == menu_extra::CHANNEL => {
                     saw_pickup = Some(menu_extra_inventory::decode_pickup(&cp.data).unwrap());
                 }
@@ -808,11 +908,11 @@ fn client_shows_slots_only_in_survival_inventory_and_sends_menu_extra_pickup() {
         }))
         .unwrap();
         assert!(!game.shows_inventory_extra_slots());
-        while reader.recv().is_ok() {}
+        sent_to_server(game, &mut reader);
         assert!(game.remote_menu_ops(&[(Some(800), 0, horizon_client::menu::Input::Pickup)]));
         let mut saw_mount_click = false;
-        while let Ok((id, body)) = reader.recv() {
-            if let S::ContainerClick(c) = S::decode(id, &body).unwrap()
+        for packet in sent_to_server(game, &mut reader) {
+            if let S::ContainerClick(c) = packet
                 && c.container == 9
                 && c.slot == 92
             {
