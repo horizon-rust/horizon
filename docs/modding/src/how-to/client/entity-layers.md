@@ -87,6 +87,11 @@ carry over, so add them each time. The event also tells what renderers this load
   before the armour's models and `set_glint(false)` after: vanilla's `armorCutoutNoCullGlint`, the
   armour glint scrolling over the models' texture coordinates, as `EquipmentLayerRenderer` draws an
   enchanted piece. Items drawn with `item` keep their own foil.
+- A glowing part (a mob's eyes, a glow mask) is drawn with `draw.set_emissive(true)` before its quads,
+  boxes, models or model parts and `set_emissive(false)` after: full bright whatever the world's
+  light, not shaded by the sides it faces, and blended by the texture's alpha, as the eyes render
+  type draws a spider's eyes. Draw the glow texture over the same geometry as the body. A renderer
+  (`EntityRenderer::submit`) can use it as well. Items, text, terrain models and fluids are not affected.
 - `submit` returns `Ok(())` to keep what it drew. A layer that returns an `Err`, panics, or (in a wasm
   mod) has its call refused or trapped is logged once and asked no more until the next resource load
   adds it again; what it drew that frame is dropped.

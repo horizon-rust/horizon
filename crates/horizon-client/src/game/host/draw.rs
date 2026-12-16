@@ -436,6 +436,10 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
     fn set_glint(&mut self, glint: bool) {
         self.game.native_draw_set_glint(&mut *self.surface, glint)
     }
+    fn set_emissive(&mut self, emissive: bool) {
+        self.game
+            .native_draw_set_emissive(&mut *self.surface, emissive)
+    }
     fn model_frame(&mut self) -> bool {
         self.game.native_draw_model_frame(&mut *self.surface)
     }

@@ -49,7 +49,7 @@ pub const FULL_BRIGHT: u32 = 240 | 240 << 8;
 /// How brightly the eyes render type's layers (spiders', endermen's and
 /// phantoms' eyes, the breeze's, the creaking's, the copper golem's) shine in
 /// HDR output, as `mesher::hdr_tier`.
-const EYES_TIER: u8 = crate::mesher::BRIGHT;
+pub const EYES_TIER: u8 = crate::mesher::BRIGHT;
 
 /// Tags quads as drawn by a render type vanilla gives an `OitPipelineSet`
 /// (`gfx::OIT_ENTITY`): improved transparency draws them in its stages.

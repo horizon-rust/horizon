@@ -490,6 +490,16 @@ pub trait BlockEntityDrawContext {
     fn set_glint(&mut self, glint: bool) {
         unimplemented!("BlockEntityDrawContext::draw_set_glint")
     }
+    /// What is drawn next is emissive, until `set_emissive(false)`: full bright whatever the
+    /// world's light, not shaded by the sides it faces, and blended by the texture's alpha, as
+    /// the eyes render type draws a spider's eyes (`LivingEntityEmissiveLayer`,
+    /// `AutoGlowingGeoLayer`). Draw the glow mask over the body (same cubes or part, the glow
+    /// texture) with it on, then switch it off. It covers quads, boxes, blocks, models and model
+    /// parts; items keep their own light, and text, terrain models and fluids are not affected.
+    /// Leaves `set_light` as it was.
+    fn set_emissive(&mut self, emissive: bool) {
+        unimplemented!("BlockEntityDrawContext::draw_set_emissive")
+    }
     /// In an entity layer (`EntityRenderLayer::submit`), moves what is drawn next into vanilla's
     /// model frame of the entity: the pose `LivingEntityRenderer` draws the model and its layers
     /// in, after the bed offset, the entity's scale, `setupRotations` (lying in a bed, the swim

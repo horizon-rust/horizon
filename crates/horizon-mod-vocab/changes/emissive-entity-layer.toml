@@ -1,0 +1,3 @@
+ids = ["method:BlockEntityDrawContext::draw_set_emissive"]
+why = "Mod mobs with a glow mask (a man o' war's lit tentacles, a mossbloom's antlers) could only be drawn at full light with set_light, which still shades each face by the side it faces and draws it opaque. set_emissive draws the next quads, boxes, blocks, models and model parts as the eyes render type does: full bright, unshaded, blended by the texture's alpha, with the eyes' HDR brightness."
+migrate = "Additive. Draw the glow texture over the body's geometry between set_emissive(true) and set_emissive(false). Nothing changes for a mod that does not call it."

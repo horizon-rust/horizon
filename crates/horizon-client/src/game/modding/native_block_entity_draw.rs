@@ -236,6 +236,8 @@ pub struct BlockEntityDraw {
     records: Vec<PreparedRecord>,
     /// What is drawn shows the enchanted armour glint (`native_draw_set_glint`).
     glint: bool,
+    /// What is drawn is emissive, as the eyes render type draws (`set_emissive`).
+    emissive: bool,
     /// In an entity layer's draw: the step from its first pose to vanilla's model frame of the
     /// entity (`native_draw_model_frame`). None in every other draw.
     model_frame: Option<Mat4>,
@@ -380,6 +382,7 @@ impl BlockEntityDraw {
             prepared: false,
             records: Vec::new(),
             glint: false,
+            emissive: false,
             model_frame: None,
         }
     }
@@ -419,7 +422,7 @@ impl BlockEntityDraw {
     /// Record a prepared copy at the current vertex, unless this draw is CPU-only, spinning or
     /// glinting (the glint is the CPU vertices' own).
     fn defer_model(&mut self, slot: u32, generation: u64, tint: u32) -> bool {
-        if !self.prepared || self.spinning() || self.glint {
+        if !self.prepared || self.spinning() || self.glint || self.emissive {
             return false;
         }
         self.records.push(PreparedRecord {
@@ -599,6 +602,21 @@ impl BlockEntityDraw {
             v.glint_uv = v.uv;
         }
     }
+    /// The vertices from `start` on are drawn emissive when it is on (`native_draw_set_emissive`),
+    /// as the eyes render type draws a mob's glowing eyes (`LivingEntityEmissiveLayer`): full
+    /// bright whatever the world's light, no normal to light by, the HDR tier of eyes, and
+    /// blended in the improved transparency stage (`OIT_ENTITY`) so the texture's alpha shows.
+    fn emissive_from(&mut self, start: usize) {
+        if !self.emissive {
+            return;
+        }
+        let tier = u32::from(horizon_client::mobs::render::EYES_TIER) << 16;
+        for v in self.vertices.iter_mut().skip(start) {
+            v.light = horizon_client::mobs::render::FULL_BRIGHT;
+            v.normal = [0; 4];
+            v.layer |= tier | horizon_client::gfx::OIT_ENTITY;
+        }
+    }
     /// A quad of `corners` (blocks, under the pose) with unit UVs, shaded as
     /// vanilla's block entity models are (`Lighting`'s two lights).
     fn quad(&mut self, corners: [[f32; 3]; 4], uv: [[f32; 2]; 4], sprite: Rect, tint: u32) {
@@ -625,7 +643,9 @@ impl BlockEntityDraw {
             let n = (normal * 127.0).round();
             (shaded(tint, 1.0), [n.x as i8, n.y as i8, n.z as i8, 127])
         } else {
-            (shaded(tint, diffuse(normal, self.lights)), [0; 4])
+            // an emissive part is not shaded by the sides it faces
+            let brightness = if self.emissive { 1.0 } else { diffuse(normal, self.lights) };
+            (shaded(tint, brightness), [0; 4])
         };
         for (p, uv) in at.into_iter().zip(uv) {
             self.vertices.push(Vertex {
@@ -859,6 +879,7 @@ impl Game<'_> {
             ),
             records: Vec::new(),
             glint: false,
+            emissive: false,
             model_frame: None,
         };
         let now = self.world.game_time;
@@ -934,6 +955,7 @@ impl Game<'_> {
             draw.spins.clear();
             draw.records.clear();
             draw.glint = false;
+            draw.emissive = false;
             self.api_block_entity_submit(pos, block, id, entity, &mut draw);
             self.finish_prepared_draw(&mut draw, corner, camera);
             // The turning parts, from the start of this block's vertices.
@@ -1088,6 +1110,13 @@ impl Game<'_> {
     pub(super) fn native_draw_set_light(&self, draw: &mut BlockEntityDraw, light: u32) {
         draw.light = light;
     }
+    /// What is drawn next is emissive until `native_draw_set_emissive(false)`: full bright, not
+    /// shaded by the sides it faces and blended by the texture's alpha, as the eyes render type
+    /// draws a spider's eyes. Quads, boxes, blocks, models and model parts; not items, text,
+    /// terrain models or fluids.
+    pub(super) fn native_draw_set_emissive(&self, draw: &mut BlockEntityDraw, emissive: bool) {
+        draw.emissive = emissive;
+    }
     /// What is drawn next shows the enchanted armour glint, as an enchanted piece of armour does
     /// (`RenderTypes.armorCutoutNoCullGlint`: `enchanted_glint_armor` scrolling over the quads'
     /// own texture coordinates), until `native_draw_set_glint(false)`: quads, boxes, blocks,
@@ -1137,6 +1166,7 @@ impl Game<'_> {
             tint,
         );
         draw.glint_from(start);
+        draw.emissive_from(start);
         true
     }
 
@@ -1259,6 +1289,7 @@ impl Game<'_> {
             }
         }
         draw.glint_from(start);
+        draw.emissive_from(start);
         all
     }
 
@@ -1310,6 +1341,7 @@ impl Game<'_> {
             );
         }
         draw.glint_from(start);
+        draw.emissive_from(start);
         true
     }
 
@@ -1356,6 +1388,7 @@ impl Game<'_> {
         );
         super::minecarts::scale_tint_alpha(&mut draw.vertices[start..], faces, tint);
         draw.glint_from(start);
+        draw.emissive_from(start);
         Ok(())
     }
 
@@ -1384,6 +1417,7 @@ impl Game<'_> {
         let start = draw.vertices.len();
         draw_model_part(draw, part, rect, tint);
         draw.glint_from(start);
+        draw.emissive_from(start);
         true
     }
 
@@ -1521,6 +1555,7 @@ mod tests {
             prepared: false,
             records: Vec::new(),
             glint: false,
+            emissive: false,
             model_frame: None,
         }
     }
@@ -1679,6 +1714,44 @@ mod tests {
             !draw.defer_model(0, 1, u32::MAX),
             "a glinting one is drawn on the CPU"
         );
+    }
+
+    #[test]
+    fn emissive_quads_are_full_bright_unshaded_eyes_layer_quads() {
+        let mut draw = draw();
+        draw.light = 0x0A0B;
+        // a quad facing down, which the side shading darkens
+        let corners = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let uv = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+        draw.quad(corners, uv, sprite(), 0xFFFFFF);
+        draw.emissive = true;
+        let start = draw.vertices.len();
+        draw.quad(corners, uv, sprite(), 0xFFFFFF);
+        draw.emissive_from(start);
+        draw.emissive = false;
+        let start = draw.vertices.len();
+        draw.quad(corners, uv, sprite(), 0xFFFFFF);
+        draw.emissive_from(start);
+        let (plain, rest) = draw.vertices.split_at(4);
+        let (glowing, after) = rest.split_at(4);
+        let eyes = u32::from(horizon_client::mobs::render::EYES_TIER) << 16;
+        assert!(plain.iter().chain(after).all(|v| v.light == 0x0A0B && v.layer == 0));
+        assert!(plain[0].color != 0xFFFF_FFFF, "the lit quad is shaded by its side");
+        for v in glowing {
+            assert_eq!(v.light, horizon_client::mobs::render::FULL_BRIGHT);
+            assert_eq!(v.color, 0xFFFF_FFFF, "not shaded by its side");
+            assert_eq!(v.normal, [0; 4]);
+            assert_eq!(v.layer, eyes | horizon_client::gfx::OIT_ENTITY);
+        }
+        draw.prepared = true;
+        assert!(draw.defer_model(0, 1, u32::MAX));
+        draw.emissive = true;
+        assert!(!draw.defer_model(0, 1, u32::MAX), "an emissive model is drawn on the CPU");
     }
 
     #[test]
