@@ -3,10 +3,14 @@
 //! add (`horizon_hooks::pages::Place::Extras`) keep theirs.
 use crate::{
     extras::{self, Item},
+    gamepad::{self, GlyphStyle},
     lang,
     options_ui::{Event, Page},
+    pad_glyph::{Glyph, Glyphs},
     settings::Settings,
-    settings_shell::{self as shell, Binding, Group, Output, Row, Screen, Sheet, Value},
+    settings_shell::{
+        self as shell, Binding, Capture, Group, Output, Reset, Row, Screen, Sheet, Shown, Value,
+    },
 };
 use horizon_hooks::pages::{self as added, Act, Label};
 
@@ -37,20 +41,9 @@ pub(crate) enum ExtraRow {
     Added(usize, usize),
 }
 
-#[cfg(test)]
-thread_local! {
-    /// A test's own pages, instead of the game's registered ones: each test runs on its thread.
-    static TEST_PAGES: std::cell::Cell<Option<&'static [&'static dyn added::Page]>> =
-        const { std::cell::Cell::new(None) };
-}
-
 /// The pages crates registered, all places.
 fn pages() -> &'static [&'static dyn added::Page] {
-    #[cfg(test)]
-    if let Some(pages) = TEST_PAGES.get() {
-        return pages;
-    }
-    added::engine::all()
+    crate::options_ui::pages::registered()
 }
 
 /// The sections of this page, by their index among the registered pages.
@@ -83,7 +76,7 @@ fn group_named<'a>(
 }
 
 /// The sections' rows, in the groups their titles and headings name.
-fn add_sections(groups: &mut Vec<Group<ExtraRow>>) {
+fn add_sections(groups: &mut Vec<Group<ExtraRow>>, s: &Settings) {
     for (page, section) in sections() {
         let mut rows = Vec::new();
         section.rows(&mut rows);
@@ -119,7 +112,41 @@ fn add_sections(groups: &mut Vec<Group<ExtraRow>>) {
                 } => Row::new(id, lang::get(label), Value::Press),
                 added::Row::Key { label, key } => {
                     let key = crate::keybinds::display_name(&key).plain();
-                    Row::new(id, lang::get(label), Value::Read(key))
+                    Row::new(
+                        id,
+                        lang::get(label),
+                        Value::Binding(Binding::key(crate::options_ui::pages::PAGE_KEY, key)),
+                    )
+                }
+                added::Row::PadBind { label, action } => {
+                    let glyphs = Glyphs::of(&s.controller, GlyphStyle::Auto);
+                    let shared = match s.controller.binding(action) {
+                        Some(button) if s.controller.conflicts(action) => s
+                            .controller
+                            .actions_of(button)
+                            .into_iter()
+                            .filter(|other| *other != action)
+                            .map(|other| lang::get(gamepad::action_caption(other)))
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    let binding = Binding {
+                        capture: Capture::Pad(action),
+                        shown: Shown::Pad {
+                            glyph: Glyph::of(
+                                gamepad::GlyphOf::Bound(action),
+                                &s.controller,
+                                glyphs,
+                            ),
+                        },
+                        shared,
+                        // The page's own row resets a binding: this shell has no reset of its own.
+                        reset: Reset::None,
+                    };
+                    Row::new(id, lang::get(label), Value::Binding(binding))
+                }
+                added::Row::Read { label, value } => {
+                    Row::new(id, lang::get(label), Value::Read(label_text(value)))
                 }
                 // A row kind newer than this engine.
                 _ => continue,
@@ -206,13 +233,14 @@ impl Screen for ExtrasScreen {
     fn note_lines(&self) -> usize {
         NOTE_LINES
     }
-    /// The rows read the extras, the mods and the sections' rows.
+    /// The rows read the extras, the mods, the controller (a section's pad binding) and the
+    /// sections' rows.
     fn stamp(&self, s: &Settings) -> u64 {
         let mut added = Vec::new();
         for (_, section) in sections() {
             section.rows(&mut added);
         }
-        shell::stamp_of(&(&s.extras, &s.mods, added))
+        shell::stamp_of(&(&s.extras, &s.mods, &s.controller, added))
     }
     fn sheets(&self, s: &Settings) -> Vec<Sheet<(), ExtraRow>> {
         let mut groups = vec![Group {
@@ -232,7 +260,7 @@ impl Screen for ExtrasScreen {
                 }
             }
         }
-        add_sections(&mut groups);
+        add_sections(&mut groups, s);
         // A heading whose rows all come from sections (Third person's own name tag) shows only
         // when a section fills it: the plain executable registers none.
         groups.retain(|g| !g.rows.is_empty());
@@ -342,6 +370,57 @@ mod tests {
         );
         ExtrasScreen.wheel_step(&mut s, row, true);
         assert_eq!(s.extras.sort_key, key);
+
+        let shader_row = ExtraRow::Item(Item::ShaderPackKey);
+        let shader_key = s.extras.shader_pack_key.clone();
+        let shader_at = shell.point_at(&s, SIZE, shader_row);
+        assert_eq!(
+            shell.click(&mut s, shader_at, SIZE, false, false, false),
+            vec![
+                Output::Event(Event::ButtonClick),
+                Output::Bind(Capture::Key(extras::SHADER_PACK_KEY))
+            ]
+        );
+        ExtrasScreen.wheel_step(&mut s, shader_row, true);
+        assert_eq!(s.extras.shader_pack_key, shader_key);
+    }
+
+    #[test]
+    fn picking_remembers_last_pack_and_undo_restores_last_only_change() {
+        use crate::shader_pack_list::{Entry, Kind};
+        use crate::shader_ui::ShaderScreen;
+
+        let entry = |file: &str| Entry {
+            file: file.into(),
+            key: file.into(),
+            title: file.into(),
+            kind: Kind::Classic,
+            options: Vec::new(),
+            values: Vec::new(),
+            pages: Vec::new(),
+            traces: false,
+        };
+        let mut s = Settings {
+            shader_packs: vec![entry("PackA.zip"), entry("PackB.zip")],
+            ..Settings::default()
+        };
+        s.extras.last_shader_pack = "PackA.zip".into();
+        let before = s.clone();
+        let mut screen = ShaderScreen::default();
+
+        screen.pick_pack(&mut s, "PackB.zip".into());
+        assert_eq!(s.horizon.shader_pack, "PackB.zip");
+        assert_eq!(s.extras.last_shader_pack, "PackB.zip");
+        screen.pick_pack(&mut s, String::new());
+        assert!(s.horizon.shader_pack.is_empty());
+        assert_eq!(s.extras.last_shader_pack, "PackB.zip");
+
+        assert_eq!(screen.differs(&s, &before), Some(true));
+        let outputs = screen.undo(&mut s, &before);
+        assert!(outputs.contains(&Output::Event(Event::ShaderPack)));
+        assert!(s.horizon.shader_pack.is_empty());
+        assert_eq!(s.extras.last_shader_pack, "PackA.zip");
+        assert_eq!(screen.differs(&s, &before), Some(false));
     }
 
     #[test]
@@ -431,11 +510,12 @@ mod tests {
     }
 
     /// A section with a switch in the page's Multiplayer group, then a heading of its own with a
-    /// number that steps either way, a note and a volume.
+    /// number that steps either way, a note, a volume and a key.
     struct Section {
         on: std::sync::Mutex<bool>,
         step: std::sync::Mutex<i32>,
         volume: std::sync::Mutex<f32>,
+        key: std::sync::Mutex<String>,
     }
     impl added::Page for Section {
         fn id(&self) -> &'static str {
@@ -463,6 +543,10 @@ mod tests {
                 value: *self.volume.lock().unwrap(),
                 text: Label::Value(String::new()),
             });
+            rows.push(added::Row::Key {
+                label: "test.section.key",
+                key: self.key.lock().unwrap().clone(),
+            });
         }
         fn act(&self, row: usize, act: Act) {
             match (row, act) {
@@ -473,6 +557,7 @@ mod tests {
                 (2, Act::Press) => *self.step.lock().unwrap() += 1,
                 (2, Act::PressBack) => *self.step.lock().unwrap() -= 1,
                 (4, Act::Slide(v)) => *self.volume.lock().unwrap() = v,
+                (5, Act::Bind(key)) => *self.key.lock().unwrap() = key,
                 _ => {}
             }
         }
@@ -501,12 +586,13 @@ mod tests {
             on: false.into(),
             step: 0.into(),
             volume: 0.5.into(),
+            key: "key.keyboard.b".to_owned().into(),
         }));
         let pages: &'static [&'static dyn added::Page] = Box::leak(Box::new([
             &Elsewhere as &dyn added::Page,
             section as &dyn added::Page,
         ]));
-        TEST_PAGES.set(Some(pages));
+        crate::options_ui::pages::set_test_pages(Some(pages));
         section
     }
 
@@ -529,6 +615,7 @@ mod tests {
             ExtraRow::Added(1, 2),
             ExtraRow::Added(1, 3),
             ExtraRow::Added(1, 4),
+            ExtraRow::Added(1, 5),
         ];
         assert_eq!(ids("test.section.heading"), own);
         let all = rows_of(&s);
@@ -570,5 +657,96 @@ mod tests {
         );
         screen.slide(&mut s, ExtraRow::Added(1, 4), 0.25);
         assert_eq!(*section.volume.lock().unwrap(), 0.25);
+    }
+
+    /// A section's key row starts a key wait on click, binds a key or mouse button, and clears on
+    /// Escape, delivering `Act::Bind` to the section page.
+    #[test]
+    fn a_sections_key_row_binds_and_clears_on_escape() {
+        use crate::options_ui::{OptionsUi, pages::PAGE_KEY};
+        use winit::keyboard::KeyCode as K;
+        let section = with_section();
+        let mut s = Settings::default();
+        let mut ui = OptionsUi::default();
+        ui.open_at(false, Page::Extras);
+        let atlas = crate::hud::HudAtlas::build(
+            &crate::resource_source::ResourceSource::directory("/nonexistent".into()),
+        )
+        .unwrap();
+        let key_row = ExtraRow::Added(1, 5);
+        let at = ui.extras.point_at(&s, SIZE, key_row);
+        // Clicking the key row starts the bind wait for the section row.
+        ui.click(&mut s, &atlas, at.0, at.1, SIZE, [854, 480], false, false);
+        assert_eq!(ui.selected_key, Some(PAGE_KEY));
+        // Pressing a key delivers `Act::Bind` with its key name.
+        assert_eq!(ui.key(&mut s, &atlas, K::KeyG, None), vec![Event::Changed]);
+        assert_eq!(ui.selected_key, None);
+        assert_eq!(*section.key.lock().unwrap(), "key.keyboard.g");
+        // Clicking again and right-clicking binds the mouse button.
+        let at = ui.extras.point_at(&s, SIZE, key_row);
+        ui.click(&mut s, &atlas, at.0, at.1, SIZE, [854, 480], false, false);
+        assert_eq!(ui.selected_key, Some(PAGE_KEY));
+        assert_eq!(
+            ui.click(&mut s, &atlas, at.0, at.1, SIZE, [854, 480], false, true),
+            vec![Event::Changed]
+        );
+        assert_eq!(ui.selected_key, None);
+        assert_eq!(*section.key.lock().unwrap(), "key.mouse.right");
+        // Clicking again and pressing Escape clears the binding.
+        let at = ui.extras.point_at(&s, SIZE, key_row);
+        ui.click(&mut s, &atlas, at.0, at.1, SIZE, [854, 480], false, false);
+        assert_eq!(ui.selected_key, Some(PAGE_KEY));
+        assert_eq!(
+            ui.key(&mut s, &atlas, K::Escape, None),
+            vec![Event::Changed]
+        );
+        assert_eq!(ui.selected_key, None);
+        assert_eq!(*section.key.lock().unwrap(), "key.keyboard.unknown");
+    }
+
+    /// A pad bind row starts a controller button wait (the game binds it), and a read row shows
+    /// its value without acting.
+    struct PadSection;
+    impl added::Page for PadSection {
+        fn id(&self) -> &'static str {
+            "test.pad"
+        }
+        fn title(&self) -> &'static str {
+            "test.pad.title"
+        }
+        fn place(&self) -> added::Place {
+            added::Place::Extras
+        }
+        fn rows(&self, rows: &mut Vec<added::Row>) {
+            rows.push(added::Row::pad_bind("test.pad.bind", "key.jump"));
+            rows.push(added::Row::read(
+                "test.pad.device",
+                Label::Value("Pad".to_owned()),
+            ));
+        }
+        fn act(&self, row: usize, act: Act) {
+            panic!("nothing acts on row {row}: {act:?}");
+        }
+    }
+    static PAD_SECTION: PadSection = PadSection;
+
+    #[test]
+    fn a_sections_pad_bind_row_waits_for_a_button_and_its_read_row_shows() {
+        let pages: &'static [&'static dyn added::Page] =
+            Box::leak(Box::new([&PAD_SECTION as &dyn added::Page]));
+        crate::options_ui::pages::set_test_pages(Some(pages));
+        let s = Settings::default();
+        let rows = rows_of(&s);
+        let bind = rows
+            .iter()
+            .find(|r| r.name == lang::get("test.pad.bind"))
+            .unwrap();
+        assert!(matches!(&bind.value, Value::Binding(b) if b.capture == Capture::Pad("key.jump")));
+        let read = rows
+            .iter()
+            .find(|r| r.name == lang::get("test.pad.device"))
+            .unwrap();
+        assert!(matches!(&read.value, Value::Read(value) if value == "Pad"));
+        crate::options_ui::pages::set_test_pages(None);
     }
 }

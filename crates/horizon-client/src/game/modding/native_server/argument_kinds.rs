@@ -11,10 +11,11 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-/// The argument kinds a native usage may name, each with a [`parser`]; `resource:<registry>`
-/// and `mod_id` come on top.
-pub(super) const KINDS: [&str; 19] = [
+/// The argument kinds a native usage may name, each with a [`parser`]; `resource:<registry>`,
+/// `resource_or_tag:<registry>` and `mod_id` come on top.
+pub(super) const KINDS: [&str; 22] = [
     "word",
+    "string",
     "text",
     "integer",
     "number",
@@ -28,6 +29,8 @@ pub(super) const KINDS: [&str; 19] = [
     "block_pos",
     "vec3",
     "vec3_uncentered",
+    "vec2",
+    "vec2_uncentered",
     "column_pos",
     "rotation",
     "dimension",
@@ -35,8 +38,9 @@ pub(super) const KINDS: [&str; 19] = [
     "id",
 ];
 
-/// The tree property marking `vec3_uncentered`: vanilla's `vec3(false)` has the same parser id
-/// and properties as `vec3()`, so the report format cannot tell them apart.
+/// The tree property marking `vec3_uncentered` and `vec2_uncentered`: vanilla's `vec3(false)` and
+/// `vec2(false)` have the same parser id and properties as `vec3()` and `vec2()`, so the report
+/// format cannot tell them apart.
 pub(super) const UNCENTERED: &str = "uncentered";
 
 /// The tree key marking a custom argument of `CommandArgumentKind::Token`: the wire parser is a
@@ -79,6 +83,19 @@ const MAX_REGISTRY_NAME: usize = 256;
 pub(super) fn resource_parser(name: &str) -> Result<(&'static str, Value), String> {
     let registry = registry(name)?;
     Ok(("minecraft:resource_key", json!({ "registry": registry })))
+}
+
+/// The brigadier parser and properties of `resource_or_tag:<registry>`:
+/// `ResourceOrTagKeyArgument` (`minecraft:resource_or_tag_key`) on the wire and in the
+/// dispatcher, so both `#tags` and entry ids of that registry complete and parse with vanilla's
+/// rules. A name that is not a resource location, or a registry past the budget, refuses the
+/// usage with the reason.
+pub(super) fn resource_or_tag_parser(name: &str) -> Result<(&'static str, Value), String> {
+    let registry = registry(name)?;
+    Ok((
+        "minecraft:resource_or_tag_key",
+        json!({ "registry": registry }),
+    ))
 }
 
 /// A registry name a usage named, kept for the game's life (`ArgType::Res` holds
@@ -146,6 +163,7 @@ pub(super) fn command_word(word: &str, first: bool) -> bool {
 pub(super) fn parser(kind: &str) -> Option<(&'static str, Value, ArgType)> {
     Some(match kind {
         "word" => ("brigadier:string", json!({"type": "word"}), ArgType::Word),
+        "string" => ("brigadier:string", json!({"type": "phrase"}), ArgType::Str),
         "text" => (
             "brigadier:string",
             json!({"type": "greedy"}),
@@ -196,6 +214,17 @@ pub(super) fn parser(kind: &str) -> Option<(&'static str, Value, ArgType)> {
             Value::Null,
             ArgType::Vec3 { center: false },
         ),
+        // `Vec2Argument.vec2()` centres whole x and z on their block, `vec2(false)` does not.
+        "vec2" => (
+            "minecraft:vec2",
+            Value::Null,
+            ArgType::Vec2 { center: true },
+        ),
+        "vec2_uncentered" => (
+            "minecraft:vec2",
+            Value::Null,
+            ArgType::Vec2 { center: false },
+        ),
         "column_pos" => ("minecraft:column_pos", Value::Null, ArgType::ColumnPos),
         "rotation" => ("minecraft:rotation", Value::Null, ArgType::Rotation),
         "dimension" => ("minecraft:dimension", Value::Null, ArgType::Dimension),
@@ -231,8 +260,9 @@ pub(super) fn parsed_type(
     })
 }
 
-/// What a `vec3`, `vec3_uncentered`, `column_pos`, `rotation` or `block_pos` argument delivers:
-/// `position` is `coordinates` resolved against the source, `rotation` the source's yaw and pitch.
+/// What a `vec3`, `vec3_uncentered`, `vec2`, `vec2_uncentered`, `column_pos`, `rotation` or
+/// `block_pos` argument delivers: `position` is `coordinates` resolved against the source,
+/// `rotation` the source's yaw and pitch.
 pub(super) fn positional_value(
     ty: Option<&ArgType>,
     coordinates: &Coordinates,
@@ -242,6 +272,7 @@ pub(super) fn positional_value(
     use mod_api::CommandArgumentValue as Value;
     match ty {
         Some(ArgType::Vec3 { .. }) => Value::Vec3(position),
+        Some(ArgType::Vec2 { .. }) => Value::Vec2([position[0], position[2]]),
         Some(ArgType::ColumnPos) => {
             Value::ColumnPos([position[0].floor() as i32, position[2].floor() as i32])
         }
@@ -265,6 +296,23 @@ pub(super) fn dimension_value(
 pub(super) fn nbt_value(text: &str) -> Result<mod_api::CommandArgumentValue, CommandError> {
     let mut reader = Reader::new(text);
     snbt::parse_compound_argument(&mut reader).map(mod_api::CommandArgumentValue::Nbt)
+}
+
+/// A `resource_or_tag:<registry>` argument's value: `#namespace:path` becomes
+/// `ResourceOrTag { tag: true, id }`, and `namespace:path` becomes
+/// `ResourceOrTag { tag: false, id }`.
+pub(super) fn resource_or_tag_value(
+    id: &str,
+) -> Result<mod_api::CommandArgumentValue, CommandError> {
+    let (tag, id) = match id.strip_prefix('#') {
+        Some(id) => (true, id),
+        None => (false, id),
+    };
+    Ok(mod_api::CommandArgumentValue::ResourceOrTag {
+        tag,
+        id: mod_api::Identifier::parse_namespaced(id)
+            .ok_or_else(|| CommandError::tr("argument.id.invalid", &[]))?,
+    })
 }
 
 /// The message a mod's argument parser refused with, as the engine's text. A text the
@@ -307,6 +355,12 @@ pub(super) fn argument_type(node: &Value, arguments: &CommandArguments) -> ArgTy
             self::registry(registry).expect("native command tree names validated registries"),
         );
     }
+    if node["parser"] == "minecraft:resource_or_tag_key" {
+        let registry = node["properties"]["registry"].as_str().unwrap_or_default();
+        return ArgType::ResOrTagKey(
+            self::registry(registry).expect("native command tree names validated registries"),
+        );
+    }
     if let Some(id) = node["custom_argument"].as_str() {
         let argument = arguments
             .get(id)
@@ -315,8 +369,12 @@ pub(super) fn argument_type(node: &Value, arguments: &CommandArguments) -> ArgTy
         let suggest = argument.clone();
         let kind_id = id.to_owned();
         // Use the validated tree property rather than calling mod code again.
-        let kind = if node["properties"]["type"] == "greedy" {
+        let kind = if node["parser"] == "minecraft:resource_location" {
+            horizon_client::command::CustomArgumentKind::Id
+        } else if node["properties"]["type"] == "greedy" {
             horizon_client::command::CustomArgumentKind::Greedy
+        } else if node["properties"]["type"] == "phrase" {
+            horizon_client::command::CustomArgumentKind::Quotable
         } else if node[TOKEN] == true {
             horizon_client::command::CustomArgumentKind::Token
         } else {
@@ -412,6 +470,9 @@ pub(super) fn argument_type(node: &Value, arguments: &CommandArguments) -> ArgTy
     }
     if node["parser"] == "minecraft:vec3" && node[UNCENTERED] == true {
         return ArgType::Vec3 { center: false };
+    }
+    if node["parser"] == "minecraft:vec2" && node[UNCENTERED] == true {
+        return ArgType::Vec2 { center: false };
     }
     KINDS
         .into_iter()

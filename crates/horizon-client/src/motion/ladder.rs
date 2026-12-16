@@ -2,6 +2,7 @@
 //! that block is a ladder (`native_is_ladder`, in `motion`) and on whether the block under an open
 //! trapdoor makes it one (`native_makes_open_trapdoor_above_climbable`).
 use super::*;
+use horizon_world::living_air::ClimbMotion;
 
 /// Whether an open trapdoor above a block climbs like a ladder
 /// (`IBlockExtension.makesOpenTrapdoorAboveClimbable`, which `LivingEntity.onClimbable` asks of
@@ -151,6 +152,10 @@ impl LivingAirWorld for MotionWorld<'_, '_, '_> {
                     .is_scaffolding_collision(state),
         )
     }
+    /// Vanilla's climbing numbers, which a native mod may replace (`gameplay_knobs::climb_motion`).
+    fn climb_motion(&mut self) -> Result<ClimbMotion> {
+        Ok(crate::gameplay_knobs::climb_motion(ClimbMotion::VANILLA))
+    }
     fn suppressing_ladder_slide(&mut self) -> Result<bool> {
         Ok(self.player.shift_key_down && !(self.player.client_side && self.player.flying))
     }
@@ -179,7 +184,9 @@ impl LivingAirWorld for MotionWorld<'_, '_, '_> {
         Ok(self.player.client_side)
     }
     fn has_chunk_at(&mut self, p: BlockPos) -> Result<bool> {
-        Ok(self.scene.chunks.contains_key(&(p.x >> 4, p.z >> 4)))
+        // `ClientLevel.hasChunk` always returns `true`, so client physics falls
+        // under gravity even over unloaded chunks rather than at -0.1 a tick.
+        Ok(self.player.client_side || self.scene.chunks.contains_key(&(p.x >> 4, p.z >> 4)))
     }
     fn effective_gravity(&mut self) -> Result<f64> {
         living_motion::effective_gravity(self)

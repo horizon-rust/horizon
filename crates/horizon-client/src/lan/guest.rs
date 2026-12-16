@@ -70,6 +70,9 @@ pub struct SavedBody {
     pub food_tick_timer: i32,
     /// `TicksFrozen`: the time spent in powder snow.
     pub ticks_frozen: i32,
+    /// `Entity.tickCount`: lived ticks of the player body (carried in memory
+    /// across swaps; defaults to 0 when loaded from a player file).
+    pub tick_count: i32,
     /// `Invulnerable` and its `invulnerableTime` window (arismoko/horizon#916), the same
     /// tags the host's own save keeps.
     pub invulnerable: bool,
@@ -78,6 +81,9 @@ pub struct SavedBody {
     /// (LivingEntity): a wind charge's launch goes on measuring its fall from the
     /// impact point after a rejoin.
     pub impulse: horizon_world::living_fall::ImpulseContext,
+    /// `spawn_extra_particles_on_fall` (ServerPlayer): the explosion-impact
+    /// launch still throws its extra particles on the landing after a rejoin.
+    pub spawn_extra_particles_on_fall: bool,
 }
 
 impl SavedBody {
@@ -92,9 +98,11 @@ impl SavedBody {
             food_exhaustion: motion.health.food.exhaustion,
             food_tick_timer: motion.health.food.timer,
             ticks_frozen: motion.ticks_frozen,
+            tick_count: motion.health.tick_count,
             invulnerable: motion.health.permanently_invulnerable,
             invulnerable_time: motion.health.invulnerable_time,
             impulse: motion.impulse,
+            spawn_extra_particles_on_fall: motion.spawn_extra_particles_on_fall,
         }
     }
     /// Put it on a new body.
@@ -107,9 +115,11 @@ impl SavedBody {
         motion.health.food.exhaustion = self.food_exhaustion;
         motion.health.food.timer = self.food_tick_timer;
         motion.ticks_frozen = self.ticks_frozen;
+        motion.health.tick_count = self.tick_count;
         motion.health.permanently_invulnerable = self.invulnerable;
         motion.health.invulnerable_time = self.invulnerable_time;
         motion.impulse = self.impulse;
+        motion.spawn_extra_particles_on_fall = self.spawn_extra_particles_on_fall;
     }
 }
 
@@ -121,6 +131,30 @@ pub struct SentEffect {
     pub flags: i8,
     pub duration: i32,
     pub tick_count: i32,
+}
+
+/// The scope of a sent boss bar: global (`/bossbar`) or tied to a level
+/// (Ender Dragon, Wither, Raid) by dimension id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SentBossBarScope {
+    Global,
+    Level(String),
+}
+
+/// A boss bar as last sent to a viewer in `ClientboundBossEventPacket`, so a
+/// change becomes one packet and a vanished bar emits `BossAction::Remove`.
+#[derive(Clone, Debug)]
+pub struct SentBossBar {
+    pub id: u128,
+    pub name: horizon_core::nbt::Tag,
+    pub progress: f32,
+    /// `BossBarColor` and `BossBarOverlay` ordinals.
+    pub color: i32,
+    pub overlay: i32,
+    pub darken: bool,
+    pub music: bool,
+    pub fog: bool,
+    pub scope: SentBossBarScope,
 }
 
 /// ServerGamePacketListenerImpl.CLIENT_LOADED_TIMEOUT_TIME.
@@ -181,12 +215,22 @@ impl InboxItem {
     }
 }
 
+/// What a player's game does for them once it holds them where they stand ([`Guest::after_arrival`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterArrival {
+    /// A respawn at the world spawn: find the free column once the chunks around it are lit.
+    WorldSpawnTrip,
+}
+
 /// A committed move still waiting for the guest body tick. The exact endpoints let an
 /// anticheat correction retain the part of the queue that ends at its trusted position.
 pub struct GuestMove {
     pub from: [f64; 3],
     pub to: [f64; 3],
     pub on_ground: bool,
+    /// The packet's `horizontalCollision` claim (flags bit 1), for the server
+    /// body's `setOnGroundWithMovement`.
+    pub horizontal_collision: bool,
     pub rests_on_ground: bool,
     pub boundary: Option<MoveBoundary>,
 }
@@ -202,6 +246,12 @@ pub(super) struct MoveOrigin {
     pub(super) boundary: Option<MoveBoundary>,
     pub(super) teleport: i32,
     pub(super) rests_on_ground: bool,
+}
+
+/// Detailed position and damage logs are for isolated movement diagnostics only.
+pub fn trace_movement() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("HORIZON_TRACE_MOVEMENT").is_some_and(|v| v == "1"))
 }
 
 pub struct Guest {
@@ -265,6 +315,13 @@ pub struct Guest {
     /// The properties a native mod set (`player_set_profile_property`): overrides by name over the login
     /// ones in what is published (the player list, the profile lookups), never in `properties` itself.
     pub profile_overrides: Vec<horizon_protocol::packets::login::Property>,
+    /// The name other clients' player list gives the player (`player_set_profile_name`), in place
+    /// of `name`; nothing else reads it.
+    pub profile_name: Option<String>,
+    /// The entity the player's camera was last set to (`player_set_camera_entity`), by UUID: None for their own.
+    /// The camera is only ever sent as a packet, so a client that lost the entity (it was shown again as another
+    /// type) is sent the camera again once it has the entity back.
+    pub camera_target: Option<u128>,
     pub entity_id: i32,
     pub sender: PlayerSender,
     pub latency: Arc<AtomicI32>,
@@ -332,6 +389,12 @@ pub struct Guest {
     /// Pending ClientboundPlayerPositionPacket id; movement is ignored until
     /// the client accepts it (ServerGamePacketListenerImpl.awaitingPositionFromClient).
     pub awaiting_teleport: Option<(i32, [f64; 3])>,
+    /// Whether a teleport was awaited when each `UseItemOn` still in the game's queue was read: the acceptance behind
+    /// it in the same batch clears `awaiting_teleport` before the game handles the use, which vanilla judges in
+    /// packet order (`handleUseItemOn`).
+    pub use_on_waits: VecDeque<bool>,
+    /// The answer for the `UseItemOn` being handled now, taken from `use_on_waits` (None for a use no packet made).
+    pub use_on_waiting: Option<bool>,
     /// The teleport awaited keeps the player's motion (`Hub::teleport_keeping_motion`).
     pub awaiting_keeps_motion: bool,
     /// Through a portal, until `LanHub::land` gives the client its position:
@@ -455,6 +518,10 @@ pub struct Guest {
     pub far_cursor: usize,
     /// First far column waiting for a read slot or its result.
     pub far_retry: Option<usize>,
+    /// A far column was turned away at encode time by the shared body budget: the next far
+    /// scan starts at the cursor and leaves `far_retry` for the scan after, so a rejected
+    /// column cannot starve the columns behind it.
+    pub far_retry_deferred: bool,
     /// PlayerChunkSender: batches sent but not yet acknowledged, how many
     /// may be (1 until the client's first acknowledgement, then 10), the
     /// rate the client asks for and the chunks the next batch may hold.
@@ -480,6 +547,8 @@ pub struct Guest {
     pub carried_ticks: Option<i32>,
     /// The vehicle the player's file names (`saveParentVehicle`'s "RootVehicle"), for the next login.
     pub saved_vehicle: Option<[i32; 4]>,
+    /// Server ticks `saved_vehicle` has waited, the guest ready to ride, for its vehicle to be in the world.
+    pub saved_vehicle_waited: u32,
     /// The hurt and attack logs of the body it had before it respawned,
     /// until the new body takes them over (the control socket's `hurtlog`
     /// reads across a death).
@@ -490,9 +559,10 @@ pub struct Guest {
     /// The 36 inventory slots (hotbar first), armor (head..feet) and off hand.
     pub inventory: Vec<Option<ItemStack>>,
     pub armor: [Option<ItemStack>; 4],
-    /// Armor as of this player's last `collectEquipmentChanges` look; swapped
-    /// with `armor` so each player compares against their own snapshot.
-    pub location_armor: [Option<ItemStack>; 4],
+    /// Equipment as of this player's last `collectEquipmentChanges` look;
+    /// swapped with `armor` so each player compares against their own
+    /// snapshot. In `EquipmentSlot` order.
+    pub location_equipment: [Option<ItemStack>; 8],
     pub offhand: Option<ItemStack>,
     /// `EquipmentSlot.BODY` and `SADDLE`, kept and saved like `Game::equipment`.
     pub equipment: horizon_items::equipment::Equipment,
@@ -535,6 +605,10 @@ pub struct Guest {
     /// the duration and `effects.tick_count` at the time, so a duration that
     /// only counted down is not sent again (`ServerPlayer.onEffectUpdated`).
     pub sent_effects: Vec<SentEffect>,
+    /// What the client was last told of each boss bar (`ClientboundBossEventPacket`),
+    /// keyed by bar UUID. Lives on the guest so region handoffs, splits, merges,
+    /// landings, portals, and teleports carry exact client HUD state.
+    pub sent_boss_bars: std::collections::HashMap<u128, SentBossBar>,
     /// The living vehicle whose effects the client was told (`ServerPlayer.startRiding`,
     /// `LivingEntity.sendEffectToPassengers`), and each effect as last seen there
     /// (`Hub::sync_vehicle_effects`).
@@ -588,10 +662,14 @@ pub struct Guest {
     /// without the attribute), as read when its attributes had the revision given
     /// (`lan_waypoints::guest_waypoint_attributes`).
     pub waypoint_ranges: std::cell::Cell<Option<(u64, [Option<f64>; 2])>>,
+    /// `LivingEntity.locatorBarIcon`: travels with this player between region owners.
+    pub waypoint_icon: super::waypoints::Icon,
     pub sent_selected: usize,
     /// Packets waiting for the player's next turn, and their bytes on the wire.
     pub inbox: VecDeque<InboxItem>,
     pub joined_tick: u64,
+    /// What sent this guest back, and how often (diagnostics, `lan::pullback`).
+    pub(super) pullbacks: super::pullback::Tally,
     pub ticks: u64,
     /// The moves accepted since the game last looked, for ServerPlayer.doCheckFallDamage.
     pub moves: Vec<GuestMove>,
@@ -605,6 +683,10 @@ pub struct Guest {
     pub dead: bool,
     /// A cancelled die at non-positive health belongs to this body, across full restores.
     pub death_canceled: bool,
+    /// What the game that owns the ground the player stands on does at the start of its next tick: a respawn
+    /// that waits for the world spawn's chunks is set up there, in whichever region ends up holding the player
+    /// (a split, a merge or a hand-off may move them before then).
+    pub after_arrival: Option<AfterArrival>,
     /// `LivingEntity.deathTime`: ticks since the guest died.
     pub death_time: u32,
     /// The player record is materialized for gameplay and handle lookup.
@@ -675,6 +757,10 @@ pub struct Guest {
     pub drag: Option<(u8, Vec<usize>)>,
     /// The compound this player was loaded from, for fields Horizon does not model.
     pub saved: Option<horizon_core::nbt::Tag>,
+    /// `ServerPlayer.wardenSpawnTracker`: the player's own warning level toward
+    /// a warden, saved with them as `warden_spawn_tracker`. The game holds it
+    /// in `sculk.tracker` for the player's turn, as it holds `saved`.
+    pub warden: crate::sculk::WardenSpawnTracker,
     /// Server-owned attachment data for this player.
     pub attachments: horizon_mod_runtime::attachments::ResidentAttachments,
     /// `ServerPlayer.seenCredits`: the end poem has been shown.
@@ -705,6 +791,13 @@ pub struct Guest {
 }
 
 impl Guest {
+    /// Mark the change of owner on the same log timeline as movement corrections and deaths.
+    pub fn trace_handoff(&self, reason: &str) {
+        if trace_movement() {
+            log::info!("[handoff] {}: {reason} in {}", self.name, self.dimension);
+        }
+    }
+
     /// Allocate the next protocol window and a non-reusable menu identity.
     pub fn next_menu_window(&mut self) -> i32 {
         self.next_window = self.next_window % 100 + 1;
@@ -881,6 +974,8 @@ impl Guest {
             name: j.name,
             properties: j.properties,
             profile_overrides: Vec::new(),
+            profile_name: None,
+            camera_target: None,
             entity_id,
             sender: j.sender,
             latency: j.latency,
@@ -917,6 +1012,8 @@ impl Guest {
             spawn: None,
             respawn_elsewhere: None,
             awaiting_teleport: None,
+            use_on_waits: VecDeque::new(),
+            use_on_waiting: None,
             awaiting_keeps_motion: false,
             landing: false,
             tp_held: false,
@@ -964,6 +1061,7 @@ impl Guest {
             far_queue: Vec::new(),
             far_cursor: 0,
             far_retry: None,
+            far_retry_deferred: false,
             unacknowledged: 0,
             max_unacknowledged: 1,
             chunks_per_tick: 9.0,
@@ -976,10 +1074,11 @@ impl Guest {
             carried_hit: None,
             carried_ticks: None,
             saved_vehicle: None,
+            saved_vehicle_waited: 0,
             logs_kept: None,
             inventory: vec![None; 36],
             armor: [None, None, None, None],
-            location_armor: [None, None, None, None],
+            location_equipment: Default::default(),
             offhand: None,
             equipment: Default::default(),
             equipment_cache: Default::default(),
@@ -1005,6 +1104,7 @@ impl Guest {
             effects: Default::default(),
             modified_effect_particles: None,
             sent_effects: Vec::new(),
+            sent_boss_bars: std::collections::HashMap::new(),
             vehicle_effects: None,
             menu_sent: vec![None; 46],
             menu_state: 0,
@@ -1025,9 +1125,11 @@ impl Guest {
             last_death: None,
             ack_up_to: std::cell::Cell::new(-1),
             waypoint_ranges: std::cell::Cell::new(None),
+            waypoint_icon: Default::default(),
             sent_selected: 0,
             inbox: VecDeque::new(),
             joined_tick: 0,
+            pullbacks: Default::default(),
             ticks: 0,
             moves: Vec::new(),
             moves_from_ground: false,
@@ -1036,6 +1138,7 @@ impl Guest {
             known_movement: [0.0; 3],
             dead: false,
             death_canceled: false,
+            after_arrival: None,
             death_time: 0,
             placed: false,
             handover: None,
@@ -1059,6 +1162,7 @@ impl Guest {
             menu_generation: menu_generation(),
             drag: None,
             saved: None,
+            warden: Default::default(),
             attachments: Default::default(),
             seen_credits: false,
             post_effects: Vec::new(),
@@ -1230,6 +1334,16 @@ impl Guest {
     /// The body remains paired while alive, or until its twentieth death tick.
     pub fn body_present(&self) -> bool {
         self.health > 0.0 || self.death_time < 20
+    }
+    /// Whether this player's body blocks placing blocks (`EntityGetter.isUnobstructed`):
+    /// placed, loaded, participating in simulation, not a spectator, and not yet removed
+    /// (a dead player stays in the level until `LivingEntity.tickDeath` removes it at tick 20).
+    pub fn blocks_building(&self) -> bool {
+        self.participates_in_player_simulation()
+            && self.placed
+            && self.loaded
+            && self.body_present()
+            && !self.spectator()
     }
     /// `LivingEntity.tickDeath` for a dead player: true once its body is
     /// removed, 20 ticks after it died (`remove(KILLED)`, whose
@@ -2825,10 +2939,15 @@ pub(super) fn network_stack(
     if s.data()
         .is_some_and(|d| d.other("!minecraft:tooltip_style").is_some())
     {
-        stack
+        if !stack
             .removed
-            .push(horizon_protocol::item::component::TOOLTIP_STYLE);
-    } else if let Some(style) = s.tooltip_style() {
+            .contains(&horizon_protocol::item::component::TOOLTIP_STYLE)
+        {
+            stack
+                .removed
+                .push(horizon_protocol::item::component::TOOLTIP_STYLE);
+        }
+    } else if let Some(style) = s.tooltip_style(None) {
         stack.added.push((
             horizon_protocol::item::component::TOOLTIP_STYLE,
             horizon_protocol::item::Component::Ident(style),
@@ -3125,7 +3244,7 @@ mod tests {
             .encode()
         };
         let now = std::time::Instant::now();
-        seat.settle([0.0; 3], "minecraft:overworld", None);
+        seat.settle([0.0; 3], "minecraft:overworld", None, None);
         seat.request(&far_off(1), now);
         assert_eq!(tap.0.lock().unwrap().len(), 1);
         guest.send(&play::Clientbound::Respawn(play::Respawn {
@@ -3149,7 +3268,7 @@ mod tests {
             1,
             "judged against the old level"
         );
-        seat.settle([0.0; 3], "minecraft:the_nether", None);
+        seat.settle([0.0; 3], "minecraft:the_nether", None, None);
         assert_eq!(tap.0.lock().unwrap().len(), 2);
         // Any other packet leaves it settled.
         guest.send(&play::Clientbound::SetTime(play::SetTime {

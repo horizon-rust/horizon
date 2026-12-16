@@ -68,6 +68,41 @@ pub trait ClientSession {
         )
     }
     /// Side: client.
+    /// The level this client shows, as a handle for the block reads (`block_state`, `block`,
+    /// `block_property`, `is_loaded`, `height`, the fluid reads built on `block_state`) of the
+    /// chunks the server sent it. The same handle `level(dimension())` gives, without naming the
+    /// dimension; it loads no chunk and answers no chunk the client does not hold. None outside a
+    /// logged-in client world, while reconfiguring, and on a server.
+    fn client_level(&self) -> Option<LevelRef> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_level",
+            "client_level",
+            crate::world::phase::LoadAccess::WorldOnly,
+        )
+    }
+    /// Side: client.
+    /// `line` (without its slash) parsed against this client's command tree, as the chat box
+    /// reads it, when it is a command a client mod registered with `register_client_commands`:
+    /// the invocation the `command` hook can act on, with the local player as its source.
+    /// `literals` is the command's literal path, `arguments` are the named, typed values in parse
+    /// order, `dimension` and `position` are where the player is, `rotation` is its yaw and
+    /// pitch, and `player` is the local player. Coordinates resolve against the player;
+    /// `player`/`entity` arguments resolve only when they select the local player; a
+    /// `dimension` argument only for the dimension shown. None without a logged-in client
+    /// world, for a vanilla or unknown command, a malformed usage, a usage above the player's
+    /// permission level, and an argument kind the client cannot resolve (no partial list is
+    /// given). The client reads the world with the level handle (`level(dimension)` and its
+    /// block reads) and changes it only through the server or the player's own actions
+    /// (`send_chat`, `click_mapping`, `set_mapping_down`, `select_hotbar_slot`), never by a
+    /// direct block write.
+    fn client_command_invocation(&self, line: &str) -> Option<CommandInvocation> {
+        crate::world::phase::unprovided(
+            "ClientSession::client_command_invocation",
+            "client_command_invocation",
+            crate::world::phase::LoadAccess::WorldOnly,
+        )
+    }
+    /// Side: client.
     /// The applied language code, not a pending options selection. None outside
     /// a logged-in client world. Read is_paused for the applied pause state.
     fn client_language(&self) -> Option<String> {
@@ -197,13 +232,28 @@ pub trait Commands {
         )
     }
     /// Side: server.
+    /// A command's success feedback, routed to its originating source and broadcast
+    /// to other operators and the server log (`CommandSourceStack.sendSuccess(..., true)`),
+    /// honouring silent sources, `sendCommandFeedback`, `logAdminCommands`,
+    /// `commandBlockOutput`, and operator permissions.
+    /// Refuses text deeper than 512 component nodes before applying any changes.
+    fn feedback_broadcast(&mut self, line: Text) -> Result<(), TextFormError> {
+        crate::world::phase::unprovided(
+            "Commands::feedback_broadcast",
+            "feedback_broadcast",
+            crate::world::phase::LoadAccess::WorldOnly,
+        )
+    }
+    /// Side: server.
     /// Runs `line` (no slash) as the server's console does: permission
     /// level 4, from the overworld's spawn, with no output. A teleport to
     /// another level (`execute in minecraft:the_nether run tp Alex 0 70 0`)
     /// happens at the next tick's start, as the console's. Whether it ran
     /// without failing. During a guest's turn, live players (including the
     /// acting player) are reachable; displaced outer players are excluded
-    /// from name, UUID and selector resolution on this path only.
+    /// from name, UUID and selector resolution on this path only. With
+    /// regions on, what the command works on in another region is done
+    /// there at that region's next tick: true then, whatever it does there.
     fn run_command(&mut self, line: &str) -> bool {
         crate::world::phase::unprovided(
             "Commands::run_command",
@@ -227,8 +277,8 @@ pub trait Commands {
     /// dropped, runs nothing and is `success: false` with no feedback, exactly as
     /// `run_command` answers `false` for it; no refusal type tells those
     /// apart from a failed command, as `run_command` has none either. The
-    /// dedicated console's own commands (`stop`, `op`, `whitelist`, `ban`...)
-    /// are not reached: they answer as an unknown command.
+    /// dedicated console's own commands (`restart`, `horizon-report`, `say`...)
+    /// are not reached: they answer as an unknown command (`run_console_command` reaches them).
     fn run_command_with_output(&mut self, line: &str) -> CommandResult {
         crate::world::phase::unprovided(
             "Commands::run_command_with_output",
@@ -237,6 +287,26 @@ pub trait Commands {
         )
     }
     /// Side: server.
+    /// `run_command_with_output` for the commands only the dedicated server's console has
+    /// (`restart`, `say`, `ban-ip`, `pardon-ip`, a single-name `kick`; `stop`, `op`,
+    /// `whitelist`, `ban`, `save-all` and the rest are the game's own
+    /// and `run_command_with_output` runs them): the line (one leading
+    /// slash dropped) is run as the console runs it, with what it answered as `feedback`
+    /// (Paper's `Bukkit.dispatchCommand(Bukkit.getConsoleSender(), line)`). Any other line is
+    /// `run_command_with_output`'s, the game's own commands and a mod's. `success` of a
+    /// console-only command says the console took the line; a refusal (`op` of an unknown
+    /// player) is in its feedback, as it is on the console. These commands are not reached
+    /// by `run_command`, so a mod that may run them is a deliberate grant: `stop` ends the server
+    /// after the tick. On a server that is not a dedicated one these lines run as
+    /// `run_command_with_output` runs them (an unknown command). `horizon-report` and
+    /// `horizon-trace` are not run from here.
+    fn run_console_command(&mut self, line: &str) -> CommandResult {
+        crate::world::phase::unprovided(
+            "Commands::run_console_command",
+            "run_console_command",
+            crate::world::phase::LoadAccess::WorldOnly,
+        )
+    }
     /// Side: server.
     /// Keeps the source of the mod command whose `run_mod_command` listener is running, so the
     /// mod can answer it after the command has returned (`reply_later`): a long job's result, an
@@ -386,6 +456,18 @@ pub trait Players {
         crate::world::phase::unprovided(
             "Players::acting_player",
             "acting_player",
+            crate::world::phase::LoadAccess::WorldOnly,
+        )
+    }
+    /// Side: server.
+    /// `IntegratedServer.getSingleplayerProfile`: the profile the integrated
+    /// server launched with (its name, UUID and the account's properties once
+    /// fetched). Available before the owner joins and after they leave.
+    /// `None` on a dedicated server or a client.
+    fn singleplayer_profile(&self) -> Option<GameProfile> {
+        crate::world::phase::unprovided(
+            "Players::singleplayer_profile",
+            "singleplayer_profile",
             crate::world::phase::LoadAccess::WorldOnly,
         )
     }

@@ -1077,12 +1077,26 @@ impl Game<'_> {
             b.lectern_update_below(level, ticks, p, state);
         });
     }
-    /// `LecternBlock.resetBookState`: the property with the block change event.
-    fn set_lectern_has_book(&mut self, key: (i32, i32, i32), has_book: bool, who: Option<Who>) {
-        // `LecternBlock.resetBookState`: `setBlockAndUpdate` writes the state and
-        // the `block_change` post follows unconditionally, not only when the
-        // state differs.
-        self.set_lectern_property(key, "has_book", has_book);
+    /// `LecternBlock.resetBookState`: `POWERED=false` and `HAS_BOOK` in one
+    /// `setBlockAndUpdate`, the `block_change` post, then `updateBelow` on
+    /// the block below with its orientation. A book placed on a lectern a
+    /// command left powered (`LecternBlock.placeBook` calls this too) loses
+    /// the signal, as a book taken off does.
+    fn reset_lectern_book_state(&mut self, key: (i32, i32, i32), has_book: bool, who: Option<Who>) {
+        let state = self.world.block(key.0, key.1, key.2);
+        let registry = self.pack.assets.registry;
+        if let Some(mut s) = registry.state(state).cloned()
+            && s.properties.contains_key("has_book")
+        {
+            s.properties.insert("powered".into(), "false".into());
+            s.properties.insert("has_book".into(), has_book.to_string());
+            if let Some(new) = registry.id(&s) {
+                let p = BlockPos::new(key.0, key.1, key.2);
+                self.with_level(|b, level, ticks| {
+                    b.set_block(level, ticks, p, new, level_flags::UPDATE_ALL)
+                });
+            }
+        }
         let after = self.world.block(key.0, key.1, key.2);
         self.post_block_game_event(
             "minecraft:block_change",
@@ -1090,6 +1104,10 @@ impl Game<'_> {
             who,
             Some(after),
         );
+        let p = BlockPos::new(key.0, key.1, key.2);
+        self.with_level(|b, level, ticks| {
+            b.lectern_update_below(level, ticks, p, state);
+        });
     }
     fn set_lectern_property(&mut self, key: (i32, i32, i32), name: &str, value: bool) {
         let state = self.world.block(key.0, key.1, key.2);
@@ -1189,7 +1207,7 @@ impl Game<'_> {
                 page: 0,
             }),
         );
-        self.set_lectern_has_book(key, true, self.remote.is_none().then_some(Who::Player));
+        self.reset_lectern_book_state(key, true, self.remote.is_none().then_some(Who::Player));
         if !self.creative {
             self.consume_held_for_transfer();
         }
@@ -1206,8 +1224,8 @@ impl Game<'_> {
         }
         true
     }
-    /// `LecternBlock.openScreen`: reading the lectern's book.
-    pub(super) fn open_lectern(&mut self, pos: [i32; 3]) -> bool {
+    /// `LecternBlock.openScreen`: reading the lectern's book (`award_stat` false for a spectator).
+    pub(super) fn open_lectern(&mut self, pos: [i32; 3], award_stat: bool) -> bool {
         let key = (pos[0], pos[1], pos[2]);
         let (stored_page, mut book) = match self.world.block_entities.get_mut(&key) {
             Some(BlockEntity::Lectern(l)) => match l.book.take() {
@@ -1224,7 +1242,7 @@ impl Game<'_> {
         if let Some(BlockEntity::Lectern(l)) = self.world.block_entities.get_mut(&key) {
             l.book = Some(book);
         }
-        self.award_custom_stat("interact_with_lectern", 1);
+        if award_stat { self.award_custom_stat("interact_with_lectern", 1); }
         self.open_book(BookScreen::View {
             pages,
             page,
@@ -1402,8 +1420,7 @@ impl Game<'_> {
         l.book = menu.slot(0).cloned();
         l.page = menu.data[0];
         if had && l.book.is_none() {
-            self.set_lectern_powered(key, false);
-            self.set_lectern_has_book(key, false, None);
+            self.reset_lectern_book_state(key, false, None);
             self.container_changed(key);
         } else if menu.data[0] != before {
             self.set_lectern_powered(key, true);
@@ -2320,7 +2337,7 @@ mod lectern_book_removal_tests {
         game.set_lectern_property(key, "has_book", true);
         crate::game::sculk::TEST_POSTED_EVENTS.with(|e| *e.borrow_mut() = Some(Vec::new()));
 
-        game.set_lectern_has_book(key, false, None);
+        game.reset_lectern_book_state(key, false, None);
 
         let has_book = game
             .pack
@@ -2383,7 +2400,7 @@ mod lectern_reach_tests {
                 page: 0,
             }),
         );
-        assert!(game.open_lectern([8, 64, 8]));
+        assert!(game.open_lectern([8, 64, 8], true));
         assert!(game.book.is_some(), "the lectern screen opened");
 
         game.tick_lecterns();
@@ -2569,7 +2586,7 @@ mod lectern_page_resolution_tests {
                 page: 0,
             }),
         );
-        assert!(game.open_lectern([10, 64, 8]));
+        assert!(game.open_lectern([10, 64, 8], true));
         let Some(BlockEntity::Lectern(l)) = game.world.block_entities.get(&saved) else {
             panic!("the saved lectern");
         };

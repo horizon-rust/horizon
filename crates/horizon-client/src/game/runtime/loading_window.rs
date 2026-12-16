@@ -115,6 +115,7 @@ pub(super) fn build_renderer(
         atlas.sunrise_shader.as_deref(),
     );
     renderer.set_lightmap_shader(atlas.lightmap_shader.as_deref());
+    renderer.set_light_palettes(assets.lightmaps.clone());
     renderer.set_custom_sky(&*pack.custom_sky);
     renderer.set_shared_material_maps(&atlas.material_maps);
     let cit_glints = pack.item_renderer.cit.as_ref().map(|c| &c.glint_textures);
@@ -255,7 +256,7 @@ pub(super) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
         outline: Vec::new(),
         outline_after_terrain: false,
         outline_high_contrast: false,
-        pvp: Default::default(),
+        look: Default::default(),
         debug_lines: &[],
         debug_lines_on_top: &[],
         debug_crosshair: &[],
@@ -329,6 +330,7 @@ pub(super) fn start_game<'a>(
         Some(settings) => settings,
         None => Settings::load(&Game::options_path()),
     };
+    settings.packs_override_leaves = Some(pack.packs_override_leaves);
     if let Some(d) = options.distance_override {
         settings.render_distance = d;
     }
@@ -353,7 +355,7 @@ pub(super) fn start_game<'a>(
     if pack_error.is_some() {
         // Minecraft.clearResourcePacksOnError: the selection is cleared and
         // saved, so the next launch starts without the packs.
-        game.settings.resource_packs.clear();
+        game.settings.set_resource_packs(Vec::new());
         game.settings.save(&Game::options_path());
     }
     if game.options.benchmark.is_some() {
@@ -451,6 +453,12 @@ pub(super) fn start_game<'a>(
     if let Some(error) = pack_error {
         game.open_options_at(true, horizon_client::options_ui::Page::Packs);
         game.ui.options.resource_error = Some(error);
+    } else if !game.mods.content_refused.lock().unwrap().is_empty()
+        && horizon_client::options_ui::HORIZON_EXTRAS.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        // A content mod was refused at load: the Mods page says which and why, as a pack's
+        // failure opens the Packs page.
+        game.open_options_at(true, horizon_client::options_ui::Page::Mods);
     }
     match game.options.world.clone() {
         _ if game.options.server.is_some() => {
@@ -478,7 +486,7 @@ pub(super) fn start_game<'a>(
                     game.command_harness_scheduled_tick_range = true;
                 }
                 // Headless, but with the same server and memory connection as play.
-                game.open_integrated(&folder, None, Some(seed), creative, None)?;
+                game.open_integrated(&folder, None, seed, creative, None)?;
             } else {
                 // Start after the window is handed over, so --world uses the
                 // same responsive initialization path as the title screen.
@@ -489,7 +497,7 @@ pub(super) fn start_game<'a>(
                 game.pending_entry = Some(PendingWorldEntry::Local {
                     folder,
                     name: None,
-                    seed: Some(seed),
+                    seed,
                     creative,
                     create: None,
                     existing_only: false,
@@ -503,10 +511,14 @@ pub(super) fn start_game<'a>(
                 .with_user(|| game.options.player_name());
             title.last_server = game.settings.file.string("lastServer");
             title.skip_multiplayer_warning = game.settings.file.bool("skipMultiplayerWarning");
-            // Gui.addInitialScreens: the accessibility onboarding comes first.
-            if game.settings.file.bool("onboardAccessibility") {
+            // Gui.addInitialScreens: the accessibility onboarding comes first,
+            // and having queued it makes the initial title keep its logo
+            // through the fade-in (`new TitleScreen(true, LogoRenderer(keep))`).
+            let onboarding = game.settings.file.bool("onboardAccessibility");
+            if onboarding {
                 title.start_onboarding();
             }
+            title.start_title_fade(onboarding);
             game.show_title(title);
         }
     }

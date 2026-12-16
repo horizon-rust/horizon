@@ -168,8 +168,8 @@ keeps its epoch. Unlike `view_hit` and `raycast`, this does not find blocks
 in distant terrain or return a block behind a targeted entity.
 
 `ClientHost::crosshair_living()` is the vanilla attack-indicator target check: it is
-`Some(true)` for an alive living target inside the current main-hand attack reach,
-and `None` otherwise or without a logged-in local client player.
+`true` for an alive living target inside the current main-hand attack reach,
+and `false` otherwise or without a logged-in local client player.
 
 A client `EntityRef` supports `bounding_box(host)`, `eye_height(host)` and
 `eye_position(host)`. For the local player these use the current predicted body and pose;
@@ -227,6 +227,9 @@ These read the local player as the client sees it. None of them sends packets.
   `0.0..=1.0`, using the same ticker as the HUD. `local_attack_strength_delay()` gives the
   current full recharge in ticks, including attribute modifiers. A nonfinite `partial` or no
   local player gives `None` for the scale.
+- `ClientHost::jump_riding_scale()` is the local player's mount jump charge in `0.0..=1.0`,
+  matching the built-in jump bar (`LocalPlayer.getJumpRidingScale`). It returns `0.0` when not
+  controlling a jumpable mount or outside a client world.
 - `ClientHost::local_sleep_timer()` gives the timer that drives the bed overlay: awake is
   zero, sleep rises to 100, and the wake fade uses 100–109 before going back to zero.
   For current mining, use `host.local_player()?.block_breaking(host)`: it reads predicted
