@@ -351,6 +351,75 @@ capabilities = ["registries"]
                 selected_vibration(game).map(|info| info.event),
                 Some("minecraft:container_close")
             );
+
+            // Copper golem direct open and close route through the mod counter
+            // with immediate hook delivery and single zero-crossing game events.
+            heard.lock().unwrap().clear();
+            reset_sensor(game);
+            game.world.game_time = 200;
+            game.golem_chest_open(pos, true, 77);
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 1, 0)]
+            );
+            assert_eq!(
+                selected_vibration(game).map(|info| info.event),
+                Some("minecraft:container_open")
+            );
+
+            heard.lock().unwrap().clear();
+            reset_sensor(game);
+            game.golem_chest_open(pos, false, 77);
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 0, 1)]
+            );
+            assert_eq!(
+                selected_vibration(game).map(|info| info.event),
+                Some("minecraft:container_close")
+            );
+
+            // Copper golem opens the mod container then walks away without closing:
+            // recheck_golem_openers clears chest_openers while suppressing its own
+            // container_close so tick_mod_container_viewers owns the single close event.
+            heard.lock().unwrap().clear();
+            reset_sensor(game);
+            game.world.game_time = 210;
+            game.golem_chest_open(pos, true, 77);
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 1, 0)]
+            );
+            assert_eq!(
+                selected_vibration(game).map(|info| info.event),
+                Some("minecraft:container_open")
+            );
+            assert!(game.world.chest_openers.contains_key(&CONTAINER_POS));
+
+            heard.lock().unwrap().clear();
+            reset_sensor(game);
+            game.world.game_time = 215;
+            game.recheck_golem_openers();
+            assert!(
+                !game.world.chest_openers.contains_key(&CONTAINER_POS),
+                "recheck_golem_openers must clear the stale golem opener"
+            );
+            assert!(
+                selected_vibration(game).is_none(),
+                "recheck_golem_openers must suppress container_close for a tracked mod container"
+            );
+            assert!(heard.lock().unwrap().is_empty());
+
+            game.tick_mod_container_viewers();
+            assert_eq!(
+                *heard.lock().unwrap(),
+                vec![("minecraft:overworld".to_owned(), pos, 0, 1)]
+            );
+            assert_eq!(
+                selected_vibration(game).map(|info| info.event),
+                Some("minecraft:container_close"),
+                "tick_mod_container_viewers must emit the single container_close on walk-away"
+            );
         });
     }
 }
