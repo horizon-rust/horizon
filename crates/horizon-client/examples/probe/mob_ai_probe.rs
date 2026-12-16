@@ -445,6 +445,23 @@ fn villager_events(
                 horizon_client::mobs::villager_brain::init(&mut child, w.game_time, day_time, seed);
                 born.push(child);
             }
+            MobEvent::VillagerYieldJobSite {
+                from,
+                pos,
+                speed,
+                ref candidates,
+            } => {
+                let candidates = candidates.clone();
+                events.remove(i);
+                horizon_client::mobs::villager_brain::apply_yield_job_site(
+                    mobs,
+                    w,
+                    from,
+                    pos,
+                    speed,
+                    &candidates,
+                );
+            }
             _ => i += 1,
         }
     }
@@ -1208,6 +1225,7 @@ pub fn main() -> horizon_client::Result<()> {
                 armor_cover: 0.0,
                 invisible: false,
                 spectator: false,
+                hidden: false,
                 on_climbable: false,
                 gold_armor: false,
                 hurt_by: None,
@@ -1679,6 +1697,7 @@ pub fn main() -> horizon_client::Result<()> {
                     test_level.random(),
                     &mut host,
                     &mut heart_events,
+                    creaking_heart::creaking_active(&w),
                 );
                 added.append(&mut host.added);
             }
