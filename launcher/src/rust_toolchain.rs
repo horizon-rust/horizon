@@ -1133,21 +1133,19 @@ fn link(full: bool) -> Result<(), String> {
     match std::env::consts::OS {
         // `xcode-select -p` only says where they are; running `cc` without them would open
         // Apple's install dialog by surprise, so the build opens it itself, and says so.
-        "macos" if !ok("xcode-select", &["-p"]) => Err(
-            if ok("xcode-select", &["--install"]) {
-                crate::i18n::tr(
-                    "Native mods need Apple's Command Line Tools to link the game. \
+        "macos" if !ok("xcode-select", &["-p"]) => Err(if ok("xcode-select", &["--install"]) {
+            crate::i18n::tr(
+                "Native mods need Apple's Command Line Tools to link the game. \
                      Apple's installer is open: finish it, then build again.",
-                )
-            } else {
-                crate::i18n::tr(
-                    "Native mods need Apple's Command Line Tools to link the game, and \
+            )
+        } else {
+            crate::i18n::tr(
+                "Native mods need Apple's Command Line Tools to link the game, and \
                      Apple's installer didn't open. Install Xcode or its Command Line \
                      Tools from the App Store, then build again.",
-                )
-            }
-            .to_string(),
-        ),
+            )
+        }
+        .to_string()),
         "linux" => linux_needs(
             ok,
             &fs::read_to_string("/etc/os-release").unwrap_or_default(),
@@ -1201,7 +1199,10 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
     ];
     let mut missing: Vec<&str> = [
         (cc, crate::i18n::tr("a C compiler (cc)")),
-        (!cc || ok("cc", &headers), crate::i18n::tr("the C library's headers")),
+        (
+            !cc || ok("cc", &headers),
+            crate::i18n::tr("the C library's headers"),
+        ),
     ]
     .into_iter()
     .filter(|(found, _)| !found)
@@ -1214,7 +1215,10 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
             [
                 (pkg_config, "pkg-config"),
                 (has("alsa"), crate::i18n::tr("ALSA's development files")),
-                (has("libudev"), crate::i18n::tr("libudev's development files")),
+                (
+                    has("libudev"),
+                    crate::i18n::tr("libudev's development files"),
+                ),
             ]
             .into_iter()
             .filter(|(found, _)| !found)
@@ -1286,7 +1290,7 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
             "{}\n{INSTALL_RUNS}{command}",
             crate::i18n::tr(
                 "Install adds them (your system asks for your password), then the build \
-                 starts again."
+                 starts again.",
             )
         ),
         None => crate::i18n::tr(

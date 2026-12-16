@@ -674,9 +674,8 @@ impl Launcher {
                                 Ok(()) => {
                                     this.native_error = None;
                                     if let Some((id, base, back_up)) = request.clone() {
-                                        if let Some(instance) = instances::list()
-                                            .into_iter()
-                                            .find(|i| i.id == id)
+                                        if let Some(instance) =
+                                            instances::list().into_iter().find(|i| i.id == id)
                                         {
                                             this.build_native_for(instance, base, back_up);
                                         }
