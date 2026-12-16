@@ -363,10 +363,11 @@ impl ModelLibrary {
                 return Err(error("cyclic model parent"));
             }
             chain.push(Arc::clone(model));
-            names.push(name);
             if let Some(visited) = &mut visited {
-                visited.insert(names.last().unwrap().clone());
-            } else if names.len() == CYCLE_SET_THRESHOLD {
+                visited.insert(name.clone());
+            }
+            names.push(name);
+            if visited.is_none() && names.len() == CYCLE_SET_THRESHOLD {
                 visited = Some(names.iter().cloned().collect());
             }
             next = model.parent.clone();
@@ -410,7 +411,6 @@ impl ModelLibrary {
         // walks below visit their names in sorted order, as the old merged
         // map did, without cloning its keys.
         let effective = effective_slots(&chain, fallback, child);
-        let slot_names: Vec<&str> = effective.keys().copied().collect();
         let loader = match chain.iter().find_map(|m| m.loader.as_ref()) {
             Some(Loader::Composite {
                 children,
@@ -499,7 +499,7 @@ impl ModelLibrary {
                 .map(|name| 2 * ENTRY_COST + name.len() + material.sprite.len())
                 .sum()
         };
-        for start in &slot_names {
+        for start in effective.keys() {
             let mut current = *start;
             let mut path = Vec::new();
             // Past `CYCLE_SET_THRESHOLD` steps a set takes over from scanning `path`.
@@ -981,7 +981,10 @@ mod tests {
                 } else {
                     r#"{"textures":{"a":"block/a"}}"#.to_owned()
                 };
-                models.insert(format!("horizon:c{i}"), CuboidModel::from_json(&json).unwrap());
+                models.insert(
+                    format!("horizon:c{i}"),
+                    CuboidModel::from_json(&json).unwrap(),
+                );
             }
             ModelLibrary::new(models).unwrap()
         };
