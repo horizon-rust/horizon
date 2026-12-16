@@ -9,9 +9,10 @@
 ## Behaviour
 
 Evidence: `observed:` `data:` `docs:` `author:` `vanilla:` `assumed:`.
-Status: `todo`, `coded` (written, not proven in the game), `done`, `adapted` (differs from the original, or may),
-`blocked` (Horizon lacks something), `dropped` (left out on purpose).
-Proof: `rule:test_name`, `host:test_name`, `played:BUILD what was seen`. `done` needs `host:` or `played:`.
+Status: `todo`, `coded` (written, nothing shows the game calls it), `done` (a test fires its hook, or it was played),
+`adapted` (differs from the original, or may), `blocked` (Horizon lacks something), `dropped` (left out on purpose).
+Proof: `rule:test_name`, `host:test_name`, `played:BUILD what was seen`. `done` needs `host:` or `played:`;
+rows without `played:` are delivered as never seen in the game.
 
 | ID | Behaviour | Evidence | Horizon home | Proof | Status |
 |---|---|---|---|---|---|

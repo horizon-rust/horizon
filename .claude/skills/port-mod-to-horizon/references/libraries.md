@@ -9,7 +9,9 @@ List only what the mod uses from it, as behaviours. Then take the first that wor
 1. **Horizon has it.** Registries, events, transfer, networking, config, commands and data loading are in the mod API.
    Check this first for anything taken from Fabric API, NeoForge or Architectury.
 2. **A port exists.** Search the registry for the library's id. Check its licence, its pin and that it exposes what you
-   need. Declare it under `[dependencies]` in `horizon-mod.toml`, never in `Cargo.toml`.
+   need. Declare it under `[dependencies]` in `horizon-mod.toml`. A native mod stops there: the launcher adds the
+   Cargo side. A WebAssembly mod that calls the library also lists its crate in `Cargo.toml`, because `build --wasm`
+   points existing entries at the library but adds none.
 3. **A small part is enough.** Write that part inside your mod, as your own code. One animation curve is not a reason to
    port an animation library.
 4. **Several ports need it.** Only now port the library, as its own project, before the mods that need it.

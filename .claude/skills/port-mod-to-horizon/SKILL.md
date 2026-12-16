@@ -56,6 +56,11 @@ port or the size gives them a real choice.
 
 ### 2. Behaviour
 
+Create the project first, because the next step looks things up in its SDK and `new` refuses an existing folder:
+`cargo horizon-mod new <path> --template wasm`, or `native` if the scope already calls for it. WebAssembly is the better
+default, because it is sandboxed, and the same API source builds both ways. Leave `--template` out when the port is
+clearly data files only; such a project has no Rust and no SDK.
+
 Copy `assets/PORT.md` into the project and fill the behaviour table, reading `references/behaviour.md` for what to look
 for and how to observe it. One row is one thing a player could notice and a test could check.
 
@@ -75,9 +80,6 @@ fits exactly one. If the original needs a library, or is one, read `references/l
 
 ### 4. Build
 
-Create the project with `cargo horizon-mod new <path> --template native` (or `wasm`, or no template for content only).
-The same API source builds both ways; prefer WebAssembly when it can do the job, because it is sandboxed.
-
 Work in slices: one row, or a few that only make sense together, from rule to passing test and an updated row, before the next.
 
 - Keep the rules in plain Rust with no game types (`rules.rs`), and let hooks only translate. Rules are then testable
@@ -94,7 +96,7 @@ Work in slices: one row, or a few that only make sense together, from rule to pa
 Read `references/verify.md`. In short:
 
 ```sh
-cargo test
+cargo test                                  # these two only if the project has a Cargo.toml
 cargo clippy --all-targets -- -D warnings
 cargo horizon-mod check --uses
 cargo horizon-mod build
@@ -112,9 +114,9 @@ the rules are right; only playing shows the hooks fire. A row proven by a rule t
 Write the README with a **Differences from the original** section covering every row that isn't `done`, add `NOTICE` and
 the original's licence, set `ported_from`, and run `python <skill>/scripts/check_port.py . --release`.
 
-Close with: what was seen working in the game, what is only `coded`, what differs, which build it was made for, and the API
-gaps worth reporting upstream. For publishing, follow `references/licences-and-publishing.md`; the person submits, or
-explicitly tells you to.
+Close with: what was seen working in the game, what is `done` by test but never played, what is only `coded`, what
+differs, which build it was made for, and the API gaps worth reporting upstream. For publishing, follow
+`references/licences-and-publishing.md`; the person submits, or explicitly tells you to.
 
 ## When stuck
 

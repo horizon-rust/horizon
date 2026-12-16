@@ -14,7 +14,12 @@ EVIDENCE = ("observed:", "data:", "docs:", "author:", "vanilla:", "assumed:")
 STATUS = ("todo", "coded", "done", "adapted", "blocked", "dropped")
 COLUMNS = ["id", "behaviour", "evidence", "horizon home", "proof", "status"]
 SKIP = {"target", ".horizon", ".git", "node_modules"}
-TEST = re.compile(r"#\[test\]\s*(?:#\[[^\]]*\]\s*)*(?:pub\s+)?fn\s+(\w+)")
+TEST = re.compile(r"#\[test\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?fn\s+(\w+)")
+# Rust comments and literals: a test written inside one doesn't run.
+NOT_CODE = re.compile(r"""//[^\n]*|/\*.*?\*/|r(#*)".*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'""", re.S)
+PROOF = re.compile(r"(?<![\w-])(rule|host|played):(\w+)")
+PLACEHOLDER = re.compile(r"<[^>\n]+>")
+ASSETS = pathlib.Path(__file__).resolve().parents[1] / "assets"
 
 
 def files(root):
@@ -48,6 +53,7 @@ def check_row(row, tests, errors):
         errors.append(f"row {row[0] if row else '?'}: {len(row)} cells, not {len(COLUMNS)} (write | as \\|)")
         return None
     rid, what, evidence, home, proof, status = row
+    proofs = PROOF.findall(proof)
     evidence, status = evidence.replace("`", ""), status.strip("`").lower()
     if not what:
         errors.append(f"{rid}: no behaviour described")
@@ -61,12 +67,12 @@ def check_row(row, tests, errors):
     if status in ("coded", "done", "adapted"):
         if not home:
             errors.append(f"{rid}: say where it lives in the port")
-        named = re.findall(r"(?:rule|host):(\w+)", proof)
-        if status == "done" and not re.search(r"(?:host|played):\w+", proof):
+        if status == "done" and not {"host", "played"} & {kind for kind, _ in proofs}:
             errors.append(f"{rid}: 'done' needs proof that reaches the game: host:test_name or played:BUILD ...; "
                           "until then it is 'coded'")
-        errors += [f"{rid}: no #[test] function named {name} in the source" for name in named if name not in tests]
-    return rid, status, tag, "played:" in proof
+        errors += [f"{rid}: no #[test] function named {name} in the source" for kind, name in proofs
+                   if kind != "played" and name not in tests]
+    return rid, status, tag, any(kind == "played" for kind, _ in proofs)
 
 
 def check_release(root, checked, errors):
@@ -75,16 +81,20 @@ def check_release(root, checked, errors):
         if not any(name.startswith(wanted) for name in top):
             errors.append(f"missing {wanted}")
     readme = next((p for name, p in sorted(top.items()) if name.startswith("README")), None)
-    heading = r"^#+ Differences from the original\s*$(.*?)(?=^#+ |\Z)"
+    # The section runs to the next heading of its own level or above, so it keeps its subsections.
+    heading = r"^(#+) Differences from the original\s*$(.*?)(?=^(?!\1#)#+ |\Z)"
     section = re.search(heading, read(readme), re.M | re.S | re.I) if readme else None
     for rid, status, *_ in checked:
         if status == "todo":
             errors.append(f"{rid}: still 'todo'")
-        elif status != "done" and not (section and re.search(rf"\b{re.escape(rid)}\b", section[1])):
+        elif status != "done" and not (section and re.search(rf"\b{re.escape(rid)}\b", section[2])):
             errors.append(f"{rid}: '{status}' but not under 'Differences from the original' in the README")
-    for path in (root / "NOTICE", root / "PORT.md"):
-        if path.is_file() and re.search(r"<(?!https?://)[a-z0-9][^>\n]*>", read(path), re.I):
-            errors.append(f"{path.name}: still has a <placeholder>")
+    for template in ("NOTICE", "PORT.md"):
+        markers = set(PLACEHOLDER.findall(read(ASSETS / template)))
+        for path in (p for name, p in sorted(top.items()) if name.startswith(template.upper())):
+            left = sorted(markers & set(PLACEHOLDER.findall(read(path))))
+            if left:
+                errors.append(f"{path.name}: still has {', '.join(left)}")
 
 
 def main():
@@ -108,7 +118,7 @@ def main():
     errors, tests = [], set()
     for path in files(root):
         if path.suffix == ".rs":
-            tests.update(TEST.findall(read(path)))
+            tests.update(TEST.findall(NOT_CODE.sub(" ", read(path))))
         elif path.suffix in (".class", ".java", ".kt"):
             errors.append(f"{path.relative_to(root)}: Java code doesn't belong in a port")
 
