@@ -72,8 +72,9 @@ impl MobWorld<'_> {
         });
         nearest.map(|(_, i)| &self.others[i as usize])
     }
-    /// [`Self::nearest`] for a `pred` that only accepts the mobs of `species`, using the species'
-    /// slots when they are available and small enough to beat the spatial grid.
+    /// The nearest living mob within `range` of any given species that passes `pred`, with snapshot
+    /// order as the tie-break for equal distances. Uses the species' slots when they are available
+    /// and small enough to beat the spatial grid.
     pub fn nearest_species(
         &self,
         from: Vec3,
