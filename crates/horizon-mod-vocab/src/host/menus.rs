@@ -89,8 +89,8 @@ pub trait MenusBackend {
     /// window 0. None for a stale, foreign or closed menu handle.
     #[access(WorldOnly)]
     fn menu_state_id(&self, menu: MenuRef) -> Option<i32>;
-    /// Side: server.
-    /// Registry menu type; the inventory menu has no MenuType in vanilla.
+    /// Side: both.
+    /// Registry menu type; the inventory and mount menus have no MenuType in vanilla.
     /// The outer None means an unavailable menu.
     #[access(WorldOnly)]
     fn menu_kind(&self, menu: MenuRef) -> Option<Option<String>>;
@@ -124,9 +124,10 @@ pub trait MenusBackend {
     /// the client this is a prediction for the open container screen.
     #[access(WorldOnly)]
     fn menu_slot_holds(&self, menu: MenuRef, slot: usize, stack: &ItemStack) -> Option<u32>;
-    /// Side: server.
+    /// Side: both.
     /// Whether menu slot `slot` gives up what it holds (`Slot.mayPickup`): bound armour stays
-    /// on outside creative.
+    /// on outside creative. `None` means unavailable or out of range; on the client this is a
+    /// prediction for the open container screen.
     #[access(WorldOnly)]
     fn menu_slot_gives(&self, menu: MenuRef, slot: usize) -> Option<bool>;
 }
@@ -136,14 +137,32 @@ pub trait MenusBackend {
 #[horizon_mod_api_macros::host_area]
 pub trait MenusClientBackend {
     /// Side: client.
-    /// The open inventory screen's slot boxes in menu slot order
+    /// The open inventory or creative screen's slot boxes in menu slot order
     /// (`AbstractContainerScreen.leftPos`/`topPos` plus each `Slot.x`/`Slot.y`, 16x16). A box
     /// is `[x, y, width, height]` in GUI pixels, with `None` for a hidden slot.
+    /// On the creative screen, answers for `InventoryMenu`'s 46 slots at the selected tab's
+    /// positions (inventory tab: armour `5..=8`, main `9..=35`, hotbar `36..=44`, offhand `45`,
+    /// with crafting `0..=4` as `None`; item and search tabs: hotbar `36..=44` only).
     /// Returns `None` for a stale menu, another screen, or an inventory covered
     /// by the recipe book. The boxes follow the actual layout, including GUI
     /// scale and the recipe book's horizontal offset.
     #[access(WorldOnly)]
     fn menu_slot_boxes(&self, menu: MenuRef) -> Option<Vec<Option<[f32; 4]>>>;
+    /// Side: client.
+    /// The open creative screen's 9x5 catalog cells in row-major order (left to
+    /// right, then top to bottom), as `(box, stack)` pairs.
+    ///
+    /// Each box is `[x, y, width, height]` in GUI pixels (`leftPos + 9 + col*18`,
+    /// `topPos + 18 + row*18`, 16x16), under the same conventions as
+    /// [`MenuRef::slot_boxes`]. Each stack is the entry at `first_row * 9 + cell`
+    /// of the selected tab's scrolled list (components included), or `None` for
+    /// an empty cell or one past the end of the list.
+    ///
+    /// Returns `Some(vec![])` on the creative inventory tab, which shows no
+    /// catalog grid. Returns `None` for a stale or foreign menu, any screen
+    /// other than creative, or when no window is open.
+    #[access(WorldOnly)]
+    fn menu_creative_catalog(&self, menu: MenuRef) -> Option<Vec<([f32; 4], Option<ItemStack>)>>;
     /// Side: client.
     /// Slot roles from the client layout and content menu declaration, in menu order.
     /// The length equals `slot_count`. Unknown roles are `Other`; these describe

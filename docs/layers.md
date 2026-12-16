@@ -317,7 +317,12 @@ build pays nothing.
 
 The hooks today: `started` (once, when someone plays: not a dedicated server, a benchmark or an automated run),
 `published` (the world opened to or closed from LAN or friends, on change), `shutdown` (the window closed, the
-world saved) and `tunnel` (the resolver of `friend:` addresses, Play with Friends') and `captures` (Open and Share for saved performance captures, `horizon-perf-share`: with none registered the game offers neither). **A hook you need and don't find:** add a method with an empty default to `Hooks` and a function in
+world saved), `tunnel` (the resolver of `friend:` addresses, Play with Friends'), `captures` (Open and Share for saved performance captures, `horizon-perf-share`: with none registered the game offers neither) and a multiplayer connection's
+lifecycle: `connecting` (address, player name, LAN), `joined`, `left` (on purpose) and `ended` (reason, its
+translation key, whether the server sent it). `ended` may return a `Reconnect` (address, name, LAN, when, attempt of
+attempts): the engine shows its countdown on the Disconnected screen, with Cancel, and connects when it is due; every
+hook hears the end and the first plan wins. Auto-reconnect is built on them (`reconnect.rs`); the engine keeps the
+last server itself (`last_server.rs`). **A hook you need and don't find:** add a method with an empty default to `Hooks` and a function in
 `horizon_hooks::engine` that the engine calls where vanilla does the matching thing; give it plain data or a type
 the engine owns, never one from above. A hook that needs engine types the platform doesn't expose yet (a draw
 context for HUD and chat overlays, a settings page) comes with that type's platform API (M6). An extension point
@@ -415,6 +420,8 @@ pub enum Row {
     Slider { label: &'static str, value: f32, text: Label },   // value in 0..=1
     Button { label: &'static str, active: bool, half: bool, footer: bool },  // Row::button(..).half()...
     Key { label: &'static str, key: String },                 // a binding: `key.keyboard.z`
+    PadBind { label: &'static str, action: &'static str },   // Row::pad_bind(..): a controller binding, by action
+    Read { label: &'static str, value: Label },               // Row::read(..): a value to read, nothing acts on it
     Text { text: String, quiet: bool, groups: bool },         // Row::text(..): white or grey, wrapped
     Space(u8),                                                // GUI pixels, on a page drawn as a screen
     Field { label: &'static str, text: String, max: usize },  // Row::field(..).max(n): an EditBox, on a page drawn as a screen
@@ -432,6 +439,9 @@ pub fn connect(address: impl Into<String>);                   // from a Title pa
   button, `.half()` puts two side by side, `.footer()` sets one beside Done on a page drawn as its own screen,
   `.quiet()` greys text, `.groups()` breaks it only between `-`-separated groups (an invite code). In the options
   shell, text is notes and space is nothing.
+- `Row::pad_bind` shows a gameplay action's controller button; a press waits for the next controller button,
+  as the controller settings do, and the game binds it. `Row::read` shows a value beside its label and nothing
+  acts on it.
 - `Title` is the title screen's Friends icon slot (vanilla's `CommonButtons.friends`), not a new row: the icon
   keeps its place and look at every GUI scale, and opens the first page registered there as a form drawn as Join a
   Friend is (`multiplayer/page.rs`): the title, the rows from y 53 (a field's grey label, its 200-wide box 11
@@ -657,8 +667,9 @@ fails when:
   hook and generated helper numbering. A new host call may add its own guest forwarder: a wasm guest links a call
   by its name and signature hash, so the import positions after it may move, as may the record numbers of the types
   after one it brings in, as long as they keep their order. A handler trait (a mod's object the game calls back,
-  `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms; an existing
-  handler's stay as they were. Every other forwarder stays as it was.
+  `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms. A new
+  method on an existing held object must add both its named import and the matching dispatch arm with a fresh
+  id for that receiver and method. Every existing view, forwarder and dispatch arm stays as it was.
 
 A generated registration line for a new `crates/horizon-mod-api/src/parts/<name>.rs` module is accepted with that new source file.
 
@@ -776,7 +787,7 @@ mechanical steps (checks, M1–M4) continue meanwhile. M5 and M6 started on 2026
 | M5 | Horizon's in-game parts (extras, cosmetics, emotes, Discord, Friends, ping, benchmark upload, official server) leave `horizon-client` for Horizon crates linked into the official build through platform hooks | client, client-lib → cosmetics, friends, telemetry, bench | started 2026-11-09 |
 | M6 | The engine crates stop depending on platform crates: the renderer's shader-pack, pack-format, HDR and theme code moves behind engine extension points; the mod host and agent control move to platform crates; controllers, splitscreen, replay recording and the UI page API move to platform crates on the engine's input-source, compositor and screen hooks; the launcher and `horizon-server` reach the engine through platform API (done, #13905) | the engine → platform and Horizon → engine exceptions | started 2026-11-09; HDR's part with NikitaMGrimm, below |
 | P | Optional, longer: gameplay into the portable crates. `Game` holds the world and its presentation (renderer, screens, particles, sound): split its state module by module, turn gameplay's direct particle and sound calls into level events as vanilla's server sends them, then move each clean module into `horizon-gameplay` (server side) or `horizon-client-gameplay` (client only) | | any time, small PRs |
-| R | The Horizon layer moves to its own repository and ships in every official download (the table above) | | after the split, Ludovic's call |
+| R | The Horizon layer moves to its own repository and ships in every official download (the table above) | | after the split, the council's call |
 
 HDR in M6: moving HDR behind engine extension points moves the frame pipeline (float targets, tone mapping,
 present). NikitaMGrimm leads HDR, so that part is planned with them and comes after HDR's step 5 (float targets on
