@@ -256,7 +256,29 @@ fn a_persistent_six_cell_grid_preserves_cooked_output_and_fuel() {
 
 #[test]
 fn existing_damaged_input_is_usable_but_inventory_damaged_tools_are_not_autofilled() {
+    let root = std::env::temp_dir().join(format!(
+        "horizon-place-custom-damaged-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("items.json"),
+        r#"{"minecraft:iron_pickaxe":{"minecraft:max_damage":250}}"#,
+    )
+    .unwrap();
+    let items = crate::items::Items::catalog(
+        &root,
+        &horizon_world::loot::PackOverlay::NONE,
+        &horizon_world::item_defaults::read(&root).unwrap(),
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&root);
     with_env(|env| {
+        let env = &Env {
+            items: &items,
+            ..*env
+        };
         let mut damaged = ItemStack::new("minecraft:iron_pickaxe", 1);
         damaged.damage = 1;
         let plan = single("minecraft:iron_pickaxe");
