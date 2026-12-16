@@ -302,7 +302,7 @@ impl Game<'_> {
         // Marked not read: a game lent again for another level reads that level's.
         w.raiding.loaded = None;
     }
-    fn raids_path(&self, dim: Dim) -> std::path::PathBuf {
+    pub(super) fn raids_path(&self, dim: Dim) -> std::path::PathBuf {
         horizon_client::save::dimension_dir(&self.world_root, dim.id())
             .join("data/minecraft/raids.dat")
     }
@@ -343,7 +343,7 @@ impl Game<'_> {
         let Some(dim) = self.raiding.loaded else {
             return;
         };
-        if !self.raiding.raids.dirty || self.remote.is_some() {
+        if !self.raiding.raids.dirty || self.remote.is_some() || !self.region_write_allowed() {
             return;
         }
         // With regions on, the file holds every game's raids (game/runtime/region_level_data.rs).
@@ -352,7 +352,9 @@ impl Game<'_> {
             if self.write_shared_raids(&path) {
                 self.raiding.raids.dirty = false;
             }
-            self.save_raid_omen_position();
+            if self.region_write_allowed() {
+                self.save_raid_omen_position();
+            }
             return;
         }
         let tag = horizon_core::nbt::Tag::compound([
@@ -362,10 +364,14 @@ impl Game<'_> {
                 horizon_core::nbt::Tag::Int(horizon_world::DATA_VERSION),
             ),
         ]);
-        if horizon_client::save::write_dat(&self.raids_path(dim), tag).is_ok() {
+        if self.region_write_allowed()
+            && horizon_client::save::write_dat(&self.raids_path(dim), tag).is_ok()
+        {
             self.raiding.raids.dirty = false;
         }
-        self.save_raid_omen_position();
+        if self.region_write_allowed() {
+            self.save_raid_omen_position();
+        }
     }
     /// `ServerPlayer.raidOmenPosition` from the player data.
     fn load_raid_omen_position(&mut self) {

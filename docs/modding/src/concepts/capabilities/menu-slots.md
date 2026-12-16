@@ -173,7 +173,12 @@ of stock has its uses at its maximum, so `offer.out_of_stock()` is true, and
 means the handle is no longer current, isn't the local player's, or isn't a merchant menu; an
 open merchant menu reads `Ok(Some(vec![]))` until its offers arrive; `Err(LevelReadError::Unavailable)`
 means the copy couldn't be read. Reading selects nothing, buys nothing and sends nothing; the
-server still decides every trade. The villager's own profession and level are on its
+server still decides every trade. `menu.merchant_selected_trade(host)` reads which of those
+offers the player has selected, as an index into the same list, with the same `Ok(None)` for a
+stale, foreign or non-merchant menu; a fresh menu starts at 0 and later reads return the raw
+hint even if refreshed offers are empty or shrunk, so check the index against the offers before
+using it. The villager's own
+profession and level are on its
 `MerchantRef` ([Villager professions](../../how-to/entities/villager-professions.md#reading-a-villager-on-the-client)).
 
 Mutable client hooks can submit a vanilla click with
@@ -246,6 +251,12 @@ change in place: `host.menu(uuid, window)` is its `MenuRef` while the player sti
 another window, a closed menu or a player who left), and a write to `ItemPlace::MenuSlot { menu, slot }` in a
 transaction is sent with the next tick's container sync, one `ContainerSetSlot` per changed slot, as vanilla's
 `broadcastChanges` sends a menu a mod changed. Nothing reopens and the cursor stays where it is.
+
+`host.open_hopper_menu(uuid, title, items, replace)` opens the same kind of menu with a hopper's five slots
+(`minecraft:hopper`), and `host.open_dispenser_menu(uuid, title, items, replace)` one with the nine slots of a
+dispenser or dropper (`minecraft:generic_3x3`). Items are by slot, padded with empty ones and cut at the menu's size;
+the window id, `replace`, `menu_clicked`, `menu_closed` and the `host.menu(uuid, window)` writes work as for a chest
+menu. A block's own menu is opened with `player.open_menu(host, block_entity)`.
 
 ```rust,ignore
 // In menu_clicked: show the next page's item in slot 4 of the same menu.
@@ -332,12 +343,24 @@ with finite coordinates for every container slot declared by the menu type, in s
 `no_item_icon` to a GUI sprite id (such as `minecraft:container/slot/helmet` or a mod's own sprite)
 draws that sprite at 16 × 16 whenever the slot's displayed stack is empty (after quick-craft preview
 selection), including when `own_background` is set; an unknown sprite id refuses the screen with a
-diagnostic when opening. Choose positions that make the slots usable on the screen. Use the screen
-render and input hooks for custom controls, matching `ScreenView::menu` to the same menu id. A
-block's own menu still uses its block screen, including any registered recipe-book layout, and its
-`BlockEntityPart::screen_draw_v2` hook receives `event.pos: Option<[i32; 3]>` (`Some(pos)` for a block
-menu, `None` for a positionless menu) so both-sided level reads can inspect the client level at that
-position.
+diagnostic when opening. Choose positions that make the slots usable on the screen. For custom
+controls, the same `MenuPart` can also implement:
+
+- `menu_screen_draw`: draw with `event.draw` from `event.origin`, the panel's top left in GUI
+  pixels, after its background and before its labels and items.
+- `menu_screen_click`: for a press outside the slots, read `event.at` relative to the panel
+  and `event.right`. Return `Some(button)` to consume it and send `ContainerButtonClick`
+  to the server, or `None` for normal input. The server decides what a button does.
+- `menu_screen_tooltip`: push text into `event.lines` at the same relative coordinates.
+  Empty slots can show hints; an item keeps its own tooltip.
+
+Each callback receives `event.menu` and the synced `event.data` slots, which may be empty.
+The global screen render and input hooks still see `ScreenView::menu`, matching
+`ScreenView::menu` to the same menu id. A matching block keeps its block screen hooks and
+registered recipe-book layout, even for the same menu id, and its
+`BlockEntityPart::screen_draw_v2` hook receives `event.pos: Option<[i32; 3]>` (`Some(pos)` for a
+block menu, `None` for a positionless menu) so both-sided level reads can inspect the client level
+at that position.
 
 A vanilla menu and a menu no mod backed never take this path: their slots keep the backing they had.
 
