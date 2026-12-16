@@ -15,20 +15,6 @@ pub(super) fn storage_range(view_distance: i32) -> i32 {
     view_distance.max(2).saturating_add(3)
 }
 
-/// `ClientChunkCache.Storage.inRange`: whether column `x`, `z` is within `storage_range`
-/// of the view centre. The radius and the centre are the server's to send, any `i32`:
-/// distances are taken without overflow.
-#[inline]
-pub(in crate::game) fn in_storage_range(
-    view_distance: i32,
-    center: (i32, i32),
-    x: i32,
-    z: i32,
-) -> bool {
-    let range = storage_range(view_distance).unsigned_abs();
-    x.abs_diff(center.0) <= range && z.abs_diff(center.1) <= range
-}
-
 #[inline]
 fn slot_key(view_distance: i32, x: i32, z: i32) -> (i64, i64) {
     let view_range = i64::from(storage_range(view_distance)) * 2 + 1;
