@@ -652,7 +652,7 @@ impl Game<'_> {
     /// `0.0` differs from vanilla's unanswered `0.0` only in this flag.
     fn destroy_progress_parts(&mut self, pos: [i32; 3]) -> (f32, bool) {
         let state = self.world.block(pos[0], pos[1], pos[2]);
-        let vanilla = self.destroy_progress_for_state(pos, state);
+        let vanilla = self.vanilla_destroy_progress(pos, state);
         if !crate::game::api_values::block_state::block_listens(
             mod_api::HookId::DestroyProgress,
             state,
@@ -667,6 +667,14 @@ impl Game<'_> {
             Some(_) => (0.0, true),
             None => (vanilla, false),
         }
+    }
+    /// `BlockBehaviour.getDestroyProgress`'s own rule, before any block part.
+    fn vanilla_destroy_progress(
+        &mut self,
+        pos: [i32; 3],
+        state: horizon_world::registry::BlockStateId,
+    ) -> f32 {
+        self.destroy_progress_for_state(pos, state)
     }
     /// `BlockBehaviour.getDestroyProgress`'s own rule (before any block part) for a supplied
     /// `state` at `pos`, using the acting player's selected hotbar slot (never the offhand),
