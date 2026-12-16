@@ -75,7 +75,14 @@ impl Game<'_> {
 
     /// `ServerPlayer.handleShoulderEntities`: the parrots leave the shoulder
     /// of a player who falls, swims, flies, sleeps, is hurt, dying, a
-    /// spectator or spinning with a riptide.
+    /// spectator or spinning with a riptide. Vanilla's tick checks only
+    /// fall/water/flying/sleeping/powder-snow; hurt removal is synchronous
+    /// in `Player.hurtServer` (offset 48, run by `hurt_player_equipment`).
+    /// The `hurt_time` condition remains as a backstop for hurts applied
+    /// inside the player's own motion tick (environmental and hunger hurts
+    /// on a guest's body), which set `hurt_time` without a Game funnel to
+    /// respawn at; removal clears both compounds, so the two paths cannot
+    /// respawn a parrot twice.
     pub(super) fn handle_shoulder_entities(&mut self) {
         for key in KEYS {
             self.play_shoulder_entity_ambient_sound(key);
@@ -134,6 +141,7 @@ impl Game<'_> {
             .filter(|m| m.alive() && !m.removed && m.bounds().intersects(area))
             .map(|m| (m.kind.id.as_str(), m.silent))
             .collect();
+        let player_silent = self.player_silent();
         let peaceful = self.ui.difficulty == 0;
         let maps = self.world_tables.as_ref().map_or_else(
             || horizon_client::neoforge_mob_maps::NeoForgeMobMaps::vanilla().as_ref(),
@@ -143,7 +151,7 @@ impl Game<'_> {
             maps,
             &mut self.world.random,
             alive,
-            false,
+            player_silent,
             peaceful,
             &nearby,
         ) {
@@ -157,11 +165,16 @@ impl Game<'_> {
     /// player, still owned by them.
     pub(in crate::game) fn remove_entities_on_shoulder(&mut self) {
         let (uuid, now) = (self.acting_uuid(), self.world.game_time);
+        // Vanilla skips while `timeEntitySatOnShoulder + 20 >= gameTime`;
+        // the field defaults to 0 for a parrot loaded with the player.
         if self
             .creatures
             .shoulder_time
             .get(&uuid)
-            .is_some_and(|t| t + 20 >= now)
+            .copied()
+            .unwrap_or(0)
+            + 20
+            >= now
         {
             return;
         }
@@ -284,6 +297,159 @@ mod mod_parrot_tests {
                 game.level.player_extra = None;
                 game.mobs.clear();
             }
+        });
+    }
+
+    /// `Parrot.imitateNearbyMobs` reads the player's own `Silent` flag: a
+    /// Silent-flagged owner hears only the ambient chirp, never an imitation,
+    /// from the parrot on their shoulder.
+    #[test]
+    #[ignore = "daily"]
+    fn a_silent_players_shoulder_parrot_does_not_imitate() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 100.0, 0.5)).unwrap());
+            game.ui.difficulty = 0;
+            // A seed whose one-in-200 gate and imitation coin both win.
+            let seed = (0..100_000_i64)
+                .find(|&seed| {
+                    let mut probe = horizon_core::random::LegacyRandom::new(seed);
+                    probe.next_int_bound(200) == Ok(0) && probe.next_int_bound(2) == Ok(0)
+                })
+                .expect("a winning seed");
+            let zombie = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .cloned()
+                .expect("the zombie type");
+            game.mobs.push(Mob::new(41, zombie, Vec3::new(0.5, 100.0, 0.5), 0.0));
+            let parrot = Tag::compound([("id", Tag::String("minecraft:parrot".into()))]);
+            for (silent, expected) in [
+                (false, "minecraft:entity.parrot.imitate.zombie"),
+                (true, "minecraft:entity.parrot.ambient"),
+            ] {
+                let mut extra = Tag::compound([("ShoulderEntityLeft", parrot.clone())]);
+                if silent && let Tag::Compound(map) = &mut extra {
+                    map.insert("Silent".into(), Tag::Byte(1));
+                }
+                game.level.player_extra = Some(extra);
+                game.world.random.set_seed(seed);
+                game.audio.capture = Some(Vec::new());
+                game.handle_shoulder_entities();
+                let captured = game.audio.capture.take().unwrap();
+                assert_eq!(captured.len(), 1, "silent={silent}: {captured:?}");
+                assert_eq!(captured[0].event, expected, "silent={silent}");
+            }
+        });
+    }
+
+    fn seat_parrot(game: &mut Game<'_>, uuid: [i32; 4], sat_time: i64) {
+        let parrot = Tag::compound([("id", Tag::String("minecraft:parrot".into()))]);
+        game.level.player_extra = Some(Tag::compound([("ShoulderEntityLeft", parrot)]));
+        game.creatures.shoulder_time.insert(uuid, sat_time);
+    }
+
+    fn hurt_setup(game: &mut Game<'_>, sat_time: i64) -> [i32; 4] {
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 100.0, 0.5)).unwrap());
+        crate::game::native_entity_refs::tests::bind_local_player(game, 7, 7);
+        game.set_game_mode(horizon_client::command::args::GameMode::Survival);
+        game.world.game_time = 100;
+        let uuid = horizon_client::lan::playerdata::uuid_ints(7);
+        seat_parrot(game, uuid, sat_time);
+        uuid
+    }
+
+    fn parrot_mobs<'a>(game: &'a Game<'_>) -> Vec<&'a Mob> {
+        game.mobs
+            .iter()
+            .filter(|m| !m.removed && m.species() == Species::Parrot)
+            .collect()
+    }
+
+    fn parrot_on_shoulder(game: &Game<'_>) -> bool {
+        game.level
+            .player_extra
+            .as_ref()
+            .and_then(|e| e.get("ShoulderEntityLeft"))
+            .is_some_and(|t| matches!(t, Tag::Compound(c) if !c.is_empty()))
+    }
+
+    /// `Player.hurtServer` removes the shoulder parrots synchronously at
+    /// offset 48: a normal damaging hit has the parrot back in the world by
+    /// the time the hit returns, with no shoulder tick in between.
+    #[test]
+    #[ignore = "daily"]
+    fn a_normal_hit_takes_the_shoulder_parrot_off_inside_the_hit() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let owner = hurt_setup(game, 0);
+            assert!(game.hurt_player_from(2.0, None, "minecraft:generic", Some(None), false));
+            assert!(!parrot_on_shoulder(game), "the slot is cleared inside the hit");
+            let back = parrot_mobs(game);
+            assert_eq!(back.len(), 1, "the parrot is back in the world at once");
+            assert_eq!(back[0].extra.owner, Some(owner), "still owned by the player");
+        });
+    }
+
+    /// Difficulty scaling runs after offset 48: a peaceful hit scaled to
+    /// zero damage still takes the parrot off, though no damage lands.
+    #[test]
+    #[ignore = "daily"]
+    fn a_peaceful_hit_scaled_to_zero_still_takes_the_shoulder_parrot_off() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            hurt_setup(game, 0);
+            // A mob attack scales with the difficulty in peaceful.
+            let zombie = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .cloned()
+                .expect("the zombie type");
+            game.mobs
+                .push(Mob::new(41, zombie, Vec3::new(0.5, 100.0, 0.5), 0.0));
+            game.world.health_rules.difficulty = horizon_world::food::Difficulty::Peaceful;
+            assert!(!game.hurt_player_from(
+                2.0,
+                None,
+                "minecraft:mob_attack",
+                Some(Some(41)),
+                false
+            ));
+            assert_eq!(game.player.as_ref().unwrap().health.health(), 20.0);
+            assert!(!parrot_on_shoulder(game), "the slot is cleared inside the hit");
+            assert_eq!(parrot_mobs(game).len(), 1, "the parrot is back in the world");
+        });
+    }
+
+    /// `super.hurtServer` runs after offset 48: a hit the hurt cooldown
+    /// refuses still takes the parrot off.
+    #[test]
+    #[ignore = "daily"]
+    fn a_hit_refused_by_the_hurt_cooldown_still_takes_the_shoulder_parrot_off() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let owner = hurt_setup(game, 0);
+            assert!(game.hurt_player_from(2.0, None, "minecraft:generic", Some(None), false));
+            assert_eq!(parrot_mobs(game).len(), 1);
+            // A fresh parrot on the shoulder, still inside the first hit's
+            // cooldown: the weaker second hit is refused outright.
+            seat_parrot(game, owner, 0);
+            let health = game.player.as_ref().unwrap().health.health();
+            assert!(!game.hurt_player_from(1.0, None, "minecraft:generic", Some(None), false));
+            assert_eq!(game.player.as_ref().unwrap().health.health(), health);
+            assert!(!parrot_on_shoulder(game), "the slot is cleared inside the hit");
+            assert_eq!(parrot_mobs(game).len(), 2, "the second parrot is back too");
+        });
+    }
+
+    /// Within twenty ticks of landing (`satTime + 20 >= gameTime`) the
+    /// removal is skipped, though the hit itself lands.
+    #[test]
+    #[ignore = "daily"]
+    fn a_hit_within_twenty_ticks_of_landing_keeps_the_shoulder_parrot() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            hurt_setup(game, 100);
+            assert!(game.hurt_player_from(2.0, None, "minecraft:generic", Some(None), false));
+            assert!(parrot_on_shoulder(game), "the parrot stays within the grace");
+            assert!(parrot_mobs(game).is_empty(), "nothing respawned");
         });
     }
 }

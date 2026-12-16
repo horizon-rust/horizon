@@ -169,6 +169,14 @@ impl Game<'_> {
     pub(super) fn item_keys(&self) -> Vec<ItemKey> {
         mod_api::__private::item_keys()
     }
+    /// The id of every item key, in registry order (`item_keys`); an id the registry cannot
+    /// spell back is left out.
+    pub(in crate::game) fn item_ids(&self) -> Vec<mod_api::Identifier> {
+        self.item_keys()
+            .into_iter()
+            .filter_map(|key| mod_api::Identifier::parse(&self.item_key_id(key)).ok())
+            .collect()
+    }
     /// Every entity-type key in registry order.
     pub(super) fn entity_type_keys(&self) -> Vec<EntityTypeKey> {
         mod_api::__private::entity_type_keys()
@@ -251,10 +259,14 @@ impl Game<'_> {
     }
     /// `block_state_block_entity_type`: the factory the game uses to make the block entity of a
     /// block of this state (`BlockEntity::for_block`, the same call placement makes), named by
-    /// `save::block_entity_id` (a barrel or trapped chest stays its own type). None for an unknown
+    /// `save::block_entity_id` (a barrel or trapped chest stays its own type). A mod's block
+    /// answers the type a mod declared for it, as `new_block_entity` makes it. None for an unknown
     /// state and for a state whose block has no block entity.
     pub(super) fn block_state_block_entity_type(&self, state: BlockStateId) -> Option<String> {
         let name = &self.pack.assets.registry.state(state)?.name;
+        if let Some(declared) = horizon_client::block_entity_types::type_for(name) {
+            return Some(declared.to_owned());
+        }
         let entity = crate::containers::BlockEntity::for_block(name)?;
         let kind = crate::save::block_entity_id(&entity, name);
         (!kind.is_empty()).then(|| kind.to_owned())
@@ -263,6 +275,12 @@ impl Game<'_> {
     pub(super) fn block_state_map_color(&self, state: BlockStateId) -> Option<u8> {
         self.pack.assets.registry.state(state)?;
         Some(self.res.facts().get(state).map_color)
+    }
+    /// `MapColor.getColorFromPackedId`: decode a packed map pixel (upper 6 bits palette ID,
+    /// lower 2 bits shade) to shaded RGBA bytes. Palette ID 0 and undefined IDs decode to
+    /// transparent black.
+    pub(super) fn block_state_map_color_rgba(&self, packed: u8) -> Option<[u8; 4]> {
+        Some(horizon_client::blocks::map_color_rgba(packed))
     }
     /// The immutable local ordinals of `block`, independent of current world ID order.
     pub(super) fn block_states_of(&self, block: BlockKey) -> Option<BlockStateRange> {
@@ -1083,6 +1101,11 @@ mod facts_tests {
             // MapColor.STONE is id 11 and air has none.
             assert_eq!(facts.map_color(stone), Some(11));
             assert_eq!(facts.map_color(air), Some(0));
+            assert_eq!(
+                facts.map_color_rgba((1 << 2) | 2),
+                Some([127, 178, 56, 255])
+            );
+            assert_eq!(facts.map_color_rgba(0), Some([0, 0, 0, 0]));
             // SoundType.STONE: its break event, at volume and pitch 1.
             let sound = facts.sound(stone).unwrap();
             assert_eq!(&*sound.break_sound, "minecraft:block.stone.break");

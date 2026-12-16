@@ -4,7 +4,7 @@ use horizon_client::{
     lan::guest::Guest,
     motion::{MotionResources, PlayerMotion},
 };
-use horizon_core::geometry::Vec3;
+use horizon_core::{geometry::Vec3, random::RandomSource};
 
 pub(super) fn initialize(resources: &MotionResources, guest: &mut Guest) -> bool {
     let p = Vec3::new(guest.position[0], guest.position[1], guest.position[2]);
@@ -27,6 +27,11 @@ pub(super) fn initialize(resources: &MotionResources, guest: &mut Guest) -> bool
         let _ = m.set_walking_speed_base(g.abilities.walking_speed);
         // LivingEntity.readAdditionalSaveData: the saved attributes.
         let _ = m.apply_saved_attributes(g.saved.as_ref().and_then(|t| t.get("attributes")));
+        // Player.readAdditionalSaveData: a loaded player with a zero XpSeed
+        // draws one from its own Entity.random.
+        if g.xp_seed == 0 {
+            g.xp_seed = m.random.next_int();
+        }
     }
     // ServerPlayer.restoreFrom: a body that follows another takes its
     // attributes (a scale of 0.1 stays 0.1 after a respawn or a trip
@@ -249,7 +254,11 @@ impl Game<'_> {
                 let movement = Vec3::new(moved[0], moved[1], moved[2]);
                 at = at.add_vector(movement);
                 let landed = (|| -> horizon_client::Result<()> {
-                    w.set_on_ground_with_movement(on_ground, false, movement)?;
+                    w.set_on_ground_with_movement(
+                        on_ground,
+                        queued.horizontal_collision,
+                        movement,
+                    )?;
                     let pos = w.legacy_on_position()?;
                     let state = w.block_state(pos)?;
                     w.check_fall_damage(moved[1], on_ground, state, pos)?;
@@ -425,7 +434,7 @@ impl Game<'_> {
                     let sleeping = game.sleeping.is_some();
                     // Out of the cell while it runs, as it may reach hooks of the mods.
                     if let Some(mut tail) = MERGED_TAIL.take() {
-                        game.guest_tick_tail(sleeping, &mut tail.recorded);
+                        game.guest_tick_tail(conn, sleeping, &mut tail.recorded);
                         MERGED_TAIL.set(Some(tail));
                     }
                 }

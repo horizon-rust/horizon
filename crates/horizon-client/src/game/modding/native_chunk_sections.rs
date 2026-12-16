@@ -3,10 +3,10 @@
 //! (`level_read_saved_chunk`), and the saved chunks erased while the server runs (`level_delete_chunks`).
 use super::Game;
 use horizon_client::blocks::BlockFacts;
+use horizon_client::fast_hash::FxHashMap;
 use horizon_client::{chunk::Chunk, save::SaveDir};
 use horizon_world::registry::{BlockRegistry, BlockStateId};
 use mod_api::{ChunkRef, LevelRef, SavedChunkState, SectionData};
-use horizon_client::fast_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
@@ -333,6 +333,7 @@ impl Game<'_> {
                     && !self.world.chunks.contains_key(&(x, z))
                     && !self.streaming.commanded().contains(&(x, z))
                     && !self.streaming.mod_tickets().holds((x, z))
+                    && !self.chunk_owned_elsewhere((x, z))
             })
             .collect();
         erase.sort_unstable();

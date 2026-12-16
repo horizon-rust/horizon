@@ -543,7 +543,7 @@ pub fn tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut
     }
     // forgetOutdatedMemories
     mem(m).tick();
-    tick_sensors(m, w);
+    tick_sensors(m, w, events);
     let mut list = std::mem::take(&mut brain_mut(m).list);
     let mut cx = Bx {
         w,
@@ -639,7 +639,7 @@ const EXPLORED_MAX: usize = 20;
 
 // ---- Sensors ------------------------------------------------------------
 
-fn tick_sensors(m: &mut Mob, w: &MobWorld) {
+fn tick_sensors(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     let n = brain_mut(m).sensors.len();
     for i in 0..n {
         let (sensor, fire) = {
@@ -668,8 +668,8 @@ fn tick_sensors(m: &mut Mob, w: &MobWorld) {
                 mem(m).nearest_visible_adult.set_opt(found);
             }
             Sensor::HurtBy => sense_hurt(m, w),
-            Sensor::Players => sense_players(m, w),
-            Sensor::Tempting => sense_tempting(m, w),
+            Sensor::Players => sense_players(m, w, events),
+            Sensor::Tempting => sense_tempting(m, w, events),
             Sensor::AdultAnyType => sense_adult(m, w),
         }
     }
@@ -686,9 +686,12 @@ fn sense_living(m: &mut Mob, w: &MobWorld) {
     });
 }
 /// `Sensor.isEntityTargetable`: `TargetingConditions.forNonCombat()` within
-/// the follow range, in sight.
+/// the follow range, in sight. The range is scaled by the target's
+/// visibility, except for the body's current `ATTACK_TARGET`, which is
+/// tested with invisibility testing ignored.
 fn targetable(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
     let range = m.attrs.follow_range;
+    let current = mem_ref(m).and_then(|mm| mm.attack_target.value()) == Some(who);
     match who {
         Who::Player => {
             // TargetingConditions.forNonCombat(): in range (scaled by the
@@ -699,13 +702,22 @@ fn targetable(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
             if !p.alive || p.spectator {
                 return false;
             }
-            let r =
-                (range * w.player_visibility(p, m.id, p.visibility_percent(m.species()))).max(2.0);
+            let visibility = if current {
+                1.0
+            } else {
+                w.player_visibility(p, m.id, p.visibility_percent(m.species()))
+            };
+            let r = (range * visibility).max(2.0);
             m.distance_sqr(p.position) <= r * r && m.sees(w, who)
         }
         Who::Mob(id) => {
             let Some(s) = w.seen(id) else { return false };
-            s.alive && m.distance_sqr(s.position) <= range * range && m.sees(w, who)
+            let reach = if current {
+                range.max(2.0).powi(2)
+            } else {
+                w.reach_sqr(id, m, range)
+            };
+            s.alive && m.distance_sqr(s.position) <= reach && m.sees(w, who)
         }
     }
 }
@@ -738,30 +750,26 @@ fn visible_contains(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
         .is_some_and(|v| v.list.contains(&who));
     listed && visible_test(m, w, who)
 }
-/// `PlayerSensor`.
-fn sense_players(m: &mut Mob, w: &MobWorld) {
+/// `PlayerSensor`, over every player of the level (`MobWorld::sense_players`).
+fn sense_players(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     let range = m.attrs.follow_range;
-    let near = w
-        .selected_player()
-        .is_some_and(|p| !p.spectator && m.distance_sqr(p.position) < range * range);
-    let players: Vec<Who> = if near { vec![Who::Player] } else { vec![] };
-    let visible: Vec<Who> = players
-        .iter()
-        .copied()
-        .filter(|&p| targetable(m, w, p))
-        .collect();
-    let attackable: Vec<Who> = visible
-        .iter()
-        .copied()
-        .filter(|_| m.can_target_player(w, range, true))
-        .collect();
+    let found = w.sense_players(
+        m,
+        range,
+        false,
+        events,
+        |m, w| targetable(m, w, Who::Player),
+        |m, w| m.can_target_player(w, range, true),
+    );
+    let player = |on: bool| on.then_some(Who::Player);
     let mm = mem(m);
-    mm.nearest_players.set_list(players);
-    mm.nearest_visible_player.set_opt(visible.first().copied());
+    mm.nearest_players
+        .set_list(player(found.near).into_iter().collect());
+    mm.nearest_visible_player.set_opt(player(found.visible));
     mm.nearest_visible_targetable_players
-        .set_list(attackable.clone());
+        .set_list(player(found.attackable).into_iter().collect());
     mm.nearest_visible_targetable_player
-        .set_opt(attackable.first().copied());
+        .set_opt(player(found.attackable));
 }
 /// `HurtBySensor`: the last damage (forgotten 40 ticks after) and who did it.
 fn sense_hurt(m: &mut Mob, w: &MobWorld) {
@@ -786,9 +794,20 @@ fn sense_hurt(m: &mut Mob, w: &MobWorld) {
         mm.hurt_by_entity.clear();
     }
 }
-/// `TemptingSensor.forAnimal`: the nearest player within the tempt range
-/// holding the animal's food (and not riding it).
-fn sense_tempting(m: &mut Mob, w: &MobWorld) {
+/// `TemptingSensor.forAnimal`: of every player of the level (`level.players()`),
+/// the nearest within the tempt range holding the animal's food and not
+/// riding it; the tick's player becomes that one.
+fn sense_tempting(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
+    let at = m.position;
+    let found = w.nearest_player_to_select(m, at, |m, w| tempts(m, w));
+    if let Some(key) = found {
+        w.see_player(m, key, super::level_players::SENSOR_HOLD, events);
+    }
+    mem(m).tempting_player.set_opt(found.map(|_| Who::Player));
+}
+/// `TemptingSensor.doTick`'s filters for the tick's player: not spectating,
+/// within the tempt range, holding the food, not riding the animal.
+pub(super) fn tempts(m: &Mob, w: &MobWorld) -> bool {
     // Attributes.TEMPT_RANGE: 10 for animals, 16 for the happy ghast.
     let range = if m.species() == Species::HappyGhast {
         16.0
@@ -800,16 +819,15 @@ fn sense_tempting(m: &mut Mob, w: &MobWorld) {
         item.as_deref()
             .is_some_and(|i| food.iter().any(|f| f.as_str() == i))
     };
-    let tempting = w.selected_player().is_some_and(|p| {
+    w.selected_player().is_some_and(|p| {
         p.alive
             && !p.spectator
             && m.distance_sqr(p.position) <= range * range
             && (holds(&p.main_hand) || holds(&p.off_hand))
-            && m.rider.is_none()
-    });
-    mem(m)
-        .tempting_player
-        .set_opt(tempting.then_some(Who::Player));
+            // `!body.hasPassenger(player)`: this player, not any rider.
+            && p.riding_vehicle != Some(m.id)
+            && m.extra.rider.is_none_or(|rider| w.selected_key().and_then(|k| k.0) != Some(rider))
+    })
 }
 /// `AdultSensorAnyType`: the nearest visible adult of a followable friendly
 /// type.
@@ -2489,7 +2507,7 @@ fn axolotl_action(m: &mut Mob, cx: &mut Bx, action: AxolotlAction, until: &mut i
             if !cx
                 .w
                 .target_info(target)
-                .is_some_and(|t| t.alive && !t.creative)
+                .is_some_and(|t| t.alive && !t.creative && t.can_be_seen_as_enemy)
             {
                 return false;
             }
@@ -2512,7 +2530,7 @@ fn axolotl_action(m: &mut Mob, cx: &mut Bx, action: AxolotlAction, until: &mut i
                 .is_some_and(|t| cx.now - t > 200);
             let valid =
                 cx.w.target_info(target)
-                    .is_some_and(|t| t.alive && !t.creative)
+                    .is_some_and(|t| t.alive && !t.creative && t.can_be_seen_as_enemy)
                     && match target {
                         Who::Mob(id) => cx.w.seen(id).is_some_and(|s| !s.playing_dead),
                         Who::Player => true,
@@ -3146,6 +3164,87 @@ mod axolotl_parity_tests {
     #[test]
     fn axolotl_has_native_activity_brain_not_fallback_goals() {
         assert!(kind_for_species(Species::Axolotl).is_some());
+    }
+}
+
+#[cfg(test)]
+mod visibility_sensor_tests {
+    use super::*;
+    use crate::mobs::world::{test_player, with_test_world};
+    use std::sync::Arc;
+
+    fn species_mob(id: u32, species: Species, x: f64) -> Mob {
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        Arc::make_mut(&mut kind).species = species;
+        Mob::new(id, kind, Vec3::new(x, 64.0, 0.5), 0.0)
+    }
+
+    /// `Sensor.isEntityTargetable` (which `sense_axolotl_attackables`'s
+    /// visible list uses) scales by visibility: a bare invisible zombie at
+    /// 10 blocks is beyond an axolotl's 2-block floor, and the zombie its
+    /// `ATTACK_TARGET` memory holds ignores invisibility testing.
+    #[test]
+    #[ignore = "daily"]
+    fn an_axolotl_senses_an_invisible_mob_only_within_the_scaled_range() {
+        let items = crate::items::Items::empty();
+        for (name, x, invisible, current, expected) in [
+            ("a visible zombie at 10 blocks", 10.5, false, false, true),
+            (
+                "a bare invisible zombie at 10 blocks (16 * 0.07, floored to 2)",
+                10.5,
+                true,
+                false,
+                false,
+            ),
+            (
+                "the invisible zombie at 1.5 blocks, inside the floor",
+                2.0,
+                true,
+                false,
+                true,
+            ),
+            (
+                "the invisible zombie at 10 blocks as the attack target",
+                10.5,
+                true,
+                true,
+                true,
+            ),
+        ] {
+            let mut zombie = species_mob(2, Species::Zombie, x);
+            zombie.invisible = invisible;
+            let others = [zombie.seen(None, &items)];
+            let ran = with_test_world(&others, |w, _| {
+                let mut w = w.clone();
+                w.others = &others;
+                let mut axolotl = species_mob(1, Species::Axolotl, 0.5);
+                axolotl.attrs.follow_range = 16.0;
+                init(&mut axolotl, 1);
+                if current {
+                    mem(&mut axolotl).attack_target.set(Who::Mob(2));
+                }
+                assert_eq!(
+                    targetable(&mut axolotl, &w, Who::Mob(2)),
+                    expected,
+                    "{name}"
+                );
+            });
+            assert!(ran, "vanilla data is missing");
+        }
+        // The player arm scales, with the same attack-target exemption.
+        let ran = with_test_world(&[], |w, _| {
+            let mut w = w.clone();
+            let mut player = test_player(Vec3::new(10.5, 64.0, 0.5));
+            player.invisible = true;
+            w.player = Some(player);
+            let mut axolotl = species_mob(1, Species::Axolotl, 0.5);
+            axolotl.attrs.follow_range = 16.0;
+            init(&mut axolotl, 1);
+            assert!(!targetable(&mut axolotl, &w, Who::Player));
+            mem(&mut axolotl).attack_target.set(Who::Player);
+            assert!(targetable(&mut axolotl, &w, Who::Player));
+        });
+        assert!(ran, "vanilla data is missing");
     }
 }
 
