@@ -481,8 +481,22 @@ fn remove_data_and_builds(
     }
 }
 
+/// Why a launcher can't uninstall: a portable one would remove the install registered on this
+/// computer, which isn't its own (#17377).
+fn uninstall_refusal_for(portable: bool) -> Option<String> {
+    portable.then(|| {
+        crate::i18n::tr("This launcher is portable: it doesn't uninstall the launcher installed on this computer. To remove the portable launcher, delete its folder.")
+            .to_string()
+    })
+}
+
 /// Takes the install away. Returns what could not be removed (a file in use, say).
+/// A portable launcher refuses ([`uninstall_refusal_for`]): the registered install is another
+/// launcher's, and the portable one is removed by deleting its folder.
 pub fn uninstall(remove_data: bool, progress: impl Fn(Step, f32)) -> Result<Vec<String>, String> {
+    if let Some(why) = uninstall_refusal_for(crate::portable::is_on()) {
+        return Err(why);
+    }
     let dir = registered()
         .ok_or("Horizon Launcher is not installed for this account.")?
         .dir;
@@ -656,6 +670,12 @@ mod tests {
             game: folder.join("game"),
             build: folder.join("build"),
         }
+    }
+
+    #[test]
+    fn a_portable_launcher_never_uninstalls_the_installed_one() {
+        assert!(uninstall_refusal_for(true).is_some_and(|why| why.contains("portable")));
+        assert_eq!(uninstall_refusal_for(false), None);
     }
 
     #[test]

@@ -1938,5 +1938,6 @@
   "This launcher is portable: its data stays in the data folder beside it, except what {folders} points to outside it. Move the launcher's whole folder; it doesn't take those folders along. Move them yourself and point the variable at their new place, or the launcher starts without that data.": "此启动器为便携版：它的数据保存在旁边的 data 文件夹中，但 {folders} 指向的外部文件夹除外。请移动启动器的整个文件夹；这些文件夹不会随之移动。请自行移动它们并将变量指向新位置，否则启动器启动时将没有这些数据。",
   "This launcher is portable: its data stays in the data folder beside it. Move the launcher's whole folder instead.": "此启动器为便携版：它的数据保存在旁边的 data 文件夹中。请改为移动启动器的整个文件夹。",
   "This portable launcher can't build native mods in {folder}: the build tools can't read a folder whose path has a space or a letter outside A to Z. Move the launcher's folder to a path without them, such as E:\\Horizon.": "此便携版启动器无法在 {folder} 中构建原生模组：构建工具无法读取路径中含有空格或 A 到 Z 以外字母的文件夹。请将启动器的文件夹移动到不含这些字符的路径，例如 E:\\Horizon。",
-  "You have portable mode on, so Horizon adds no icons to your desktop's menu.": "你已开启便携模式，因此 Horizon 不会向桌面菜单添加图标。"
+  "You have portable mode on, so Horizon adds no icons to your desktop's menu.": "你已开启便携模式，因此 Horizon 不会向桌面菜单添加图标。",
+  "This launcher is portable: it doesn't uninstall the launcher installed on this computer. To remove the portable launcher, delete its folder.": "此启动器为便携版：它不会卸载这台电脑上已安装的启动器。要移除便携版启动器，请删除它的文件夹。"
 }
