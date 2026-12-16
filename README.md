@@ -19,13 +19,13 @@
   <a href="https://playhorizon.dev/docs/install"><b>Install guide</b></a> ·
   <a href="https://playhorizon.dev/docs/"><b>Docs</b></a> ·
   <a href="https://playhorizon.dev/mods"><b>Mods</b></a> ·
-  <a href="#play-on-the-official-smp"><b>SMP</b></a> ·
+  <a href="#official-smp"><b>SMP</b></a> ·
   <a href="https://discord.gg/playhorizon"><b>Discord</b></a>
 </p>
 
 <p align="center">
   <b>Official SMP:</b> <code>play.playhorizon.dev</code><br>
-  <sub>Join with Horizon or any Minecraft: Java Edition 26.3 client.</sub>
+  <sub>Running on Horizon's Rust server. Join with Horizon or any Minecraft: Java Edition 26.3 client.</sub>
 </p>
 
 <p align="center">
@@ -40,17 +40,11 @@
   <sub>*Against Java Edition with Sodium, Lithium, FerriteCore and ImmediatelyFast on a Ryzen 7 9800X3D with an RTX 5080. More computers on the <a href="https://playhorizon.dev/benchmarks">benchmarks page</a>.</sub>
 </p>
 
-<h2 align="center">Play on the Official SMP</h2>
+<h2 align="center">Official SMP</h2>
 
 <p align="center">
-  <b><code>play.playhorizon.dev</code></b><br>
-  Join with <b>Horizon</b> or any <b>Minecraft: Java Edition 26.3</b> client.<br>
-  No mods required to join; Horizon adds higher FPS and far-terrain LODs.
-</p>
-
-<p align="center">
-  Survival economy, land claims, a player auction house, homes and an active community.<br>
-  Meet other players and follow server updates on <a href="https://discord.gg/playhorizon">Discord</a>.
+  <code>play.playhorizon.dev</code> runs on Horizon's own Rust server as a public survival world where you can try it live.<br>
+  Join with Horizon or any Minecraft: Java Edition 26.3 client, no mods required. Community and updates on <a href="https://discord.gg/playhorizon">Discord</a>.
 </p>
 
 <h2 align="center">What you get</h2>
