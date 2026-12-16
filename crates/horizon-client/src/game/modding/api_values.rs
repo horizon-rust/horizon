@@ -1185,7 +1185,9 @@ impl super::Game<'_> {
         entity: &mut crate::containers::ModBlockEntity,
         carried: &mut Option<EngineStack>,
     ) {
-        if !mod_api::__private::has_part_hook(mod_api::HookId::MenuButton) {
+        if !mod_api::__private::has_part_hook(mod_api::HookId::MenuButton)
+            && !mod_api::__private::has_part_hook(mod_api::HookId::MenuButtonValid)
+        {
             return;
         }
         let (Ok(mut api), Ok(mut cursor)) = (entity.try_into_api(), carried.try_into_api()) else {
@@ -1193,6 +1195,11 @@ impl super::Game<'_> {
         };
         let revision = api.revision();
         let original = cursor.clone();
+        let mut cancel = false;
+        self.native_menu_button_valid(context, &mut api, &mut cancel);
+        if cancel {
+            return;
+        }
         self.native_menu_button(context, &mut api, &mut cursor);
         let cursor = if cursor == original {
             Ok(None)
@@ -2013,6 +2020,15 @@ mod gui_draw_boundary_tests {
                 src: [75, -76],
                 tex: [128, 64],
                 color: 0xAABBCCDD,
+            },
+            D::PlayerFace {
+                uuid: 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210,
+                x: 71,
+                y: -72,
+                size: 16,
+                hat: true,
+                flip: true,
+                color: 0x80FF_CCAA,
             },
             D::Triangles(vec![[
                 horizon_client::hud_layout::GuiVertex {
