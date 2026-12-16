@@ -993,10 +993,20 @@ impl MobWorld<'_> {
                 v.push((d, i));
             }
         };
-        self.visit_nearby_indices(area, |i| {
-            push_slot(i);
-            false
-        });
+        let mut buf = take_near_buf();
+        let indexed = self
+            .others_grid
+            .is_some_and(|grid| grid.candidates(area, &mut buf));
+        if indexed {
+            for &i in &buf {
+                push_slot(i);
+            }
+        } else {
+            for i in 0..self.others.len() as u32 {
+                push_slot(i);
+            }
+        }
+        give_near_buf(buf);
         v.sort_by(|a, b| a.0.total_cmp(&b.0));
         NearbyIter {
             others: self.others,
