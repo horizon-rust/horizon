@@ -29,6 +29,7 @@ pub mod conversion;
 pub mod copper_golem;
 pub mod creaking;
 pub mod creaking_heart;
+mod crouch_pose;
 pub mod cube;
 pub mod dab;
 pub mod data;
@@ -74,8 +75,10 @@ pub use neutral_anger::{
 };
 mod hit_attempt;
 mod knockback;
+pub mod level_players;
 pub mod nav;
 pub mod nether;
+pub mod pack_variants;
 pub mod panda;
 pub mod parrot;
 pub mod part_goals;
@@ -85,6 +88,7 @@ mod path_bench_tests;
 pub mod phantom;
 pub mod piglin;
 pub mod player_selection;
+pub use level_players::PlayerKey;
 pub mod polar_bear;
 pub mod rabbit;
 pub mod raider;
@@ -123,6 +127,7 @@ pub mod village_index;
 pub mod villager;
 pub mod villager_brain;
 pub mod villager_hats;
+pub mod villager_types;
 pub mod visibility;
 pub use visibility::mob_visibility;
 pub mod warden;
@@ -135,6 +140,8 @@ pub mod wolf;
 mod effect_tick_tests;
 #[cfg(test)]
 mod invisible_follow_tests;
+#[cfg(test)]
+mod vanish_target_tests;
 mod world;
 pub use world::{TargetInfo, VisualShape, single_player_pos, visual_clip, visual_shape};
 pub mod dragon_contacts;
@@ -478,9 +485,7 @@ impl MobTypes {
             Arc::new(HashMap::new())
         };
         let mut out = HashMap::new();
-        // A content mod's living type (its row names a vanilla `template`) is
-        // its template's mob under its own id: the template's model, sounds
-        // and behaviour, with the attributes its row has.
+        // A content mod's living type copies its template's mob under its own id.
         let mod_types = types
             .as_object()
             .into_iter()
@@ -534,6 +539,7 @@ impl MobTypes {
             flags.cannot_be_dismounted_by_item_usage = entity_type_tags
                 .get("minecraft:cannot_be_dismounted_by_item_usage")
                 .is_some_and(|members| members.contains(&id));
+            flags.apply_peaceful(t);
             let passenger_attachments =
                 riders::parse_passenger_attachments(&t["passenger_attachments"]);
             let sound_overrides = entity_sounds::Sounds::load(&id, t)?;
@@ -1226,6 +1232,8 @@ pub struct Extra {
     pub love_player: bool,
     /// Texture/model variant index (cat type, horse colour, rabbit type...).
     pub variant: u8,
+    /// Canonical non-vanilla villager outfit; `variant` is the plains fallback when present.
+    pub villager_type: Option<Arc<str>>,
     /// Secondary variant (horse markings, tropical fish pattern colours, panda hidden gene).
     pub variant2: u8,
     /// Villager or zombie-villager profession; no numeric mirror is stored.
@@ -1353,6 +1361,9 @@ pub struct Extra {
     pub swing_stab: bool,
     pub flag: bool,
     pub flag2: bool,
+    /// `Guardian.clientSideTouchedGround`: set out of water while falling
+    /// onto ground that can be stood on; the next tick moving up flopped.
+    pub guardian_touched_ground: bool,
     /// `Bat.DATA_ID_FLAGS`: only bit zero is resting; save and sync the entire byte.
     pub bat_flags: i8,
     /// `AbstractHorse`'s `Bred` save flag: nothing sets it at runtime (no
@@ -1721,6 +1732,10 @@ pub struct Mob {
     /// `LivingEntity.currentImpulseContextResetGraceTime`: ticks left to keep
     /// the impulse context after a wind charge or mace impulse.
     pub impulse_grace_time: i32,
+    /// `LivingEntity.currentImpulseImpactPos`: the point fall damage is
+    /// measured from while the impulse context stands (`storeNullable`
+    /// `current_explosion_impact_pos`, absent when null).
+    pub impulse_impact_pos: Option<Vec3>,
     pub age: u32,
     pub limb_position: f32,
     pub limb_speed: f32,
@@ -1754,6 +1769,12 @@ pub struct Mob {
     pub ai: Box<ai::Ai>,
     pub extra: Extra,
     pub fluids: living::Fluids,
+    /// The dry own-box fluid measure `update_fluids` last took, for
+    /// `check_fall_damage` to reuse when the inputs and revision still match.
+    pub(crate) fluid_measure: Option<living::FluidMeasureStamp>,
+    /// Monotonic count of mod effect ticks run on this mob; a fluid measure
+    /// is not reused once one has run between the measures.
+    pub(crate) mod_effect_ticks: u64,
     /// Entity.wasEyeInWater: the eyes were in water before this tick's fluid
     /// update (`isUnderWater` reads it).
     pub was_eye_in_water: bool,
@@ -1830,6 +1851,10 @@ pub struct Mob {
     /// Tenths of damage this mob's Resistance took off a player's hit, which the attack
     /// awards as `Stats.DAMAGE_DEALT_RESISTED` the same way (`getDamageAfterMagicAbsorb`).
     pub dealt_resisted: i32,
+    /// Whether the last `hurt_server` reached the `LivingEntity.hurtServer`
+    /// tail (past every early return, the sulfur cube's included): the one
+    /// place `PLAYER_HURT_ENTITY` may fire for a player's hit.
+    pub hurt_tail_ran: bool,
     pub last_damage: Option<(Damage, i64)>,
     pub accepted_hit: Option<std::sync::Arc<crate::health::AcceptedHit>>,
     pub death_canceled: bool,
@@ -1945,6 +1970,13 @@ pub enum MobEvent {
     ForPlayer {
         conn: Option<u32>,
         event: Box<MobEvent>,
+    },
+    /// A goal or sensor made another player of the level the tick's player
+    /// (`MobWorld::see_player`): the player events after it act on that
+    /// player (`None` the server's own, `Some` a guest connection). Routing
+    /// removes it.
+    SeePlayer {
+        conn: Option<u32>,
     },
     /// Squid.handleEntityEvent(19), resetting the remote tentacle cycle.
     SquidCycle {
@@ -2778,12 +2810,24 @@ pub enum MobEvent {
     },
     /// Two villagers make a baby (`VillagerMakeLove.tryToGiveBirth`): the
     /// parent has eaten and, with a bed for the child, rests; the partner
-    /// eats, and rests too if `child` holds the child's bed and type
-    /// (`None`: the biome's).
+    /// eats, and rests too if `child` holds the child's bed and the id of the
+    /// parent whose type it inherits (`None`: the biome's).
     VillagerBirth {
         parent: u32,
         partner: u32,
-        child: Option<([i32; 3], Option<u8>)>,
+        child: Option<([i32; 3], Option<u32>)>,
+    },
+    /// `YieldJobSite`: an unemployed villager holding `POTENTIAL_JOB_SITE` at
+    /// `pos` offers it to the first eligible nearby same-profession villager in
+    /// `candidates` (`NEAREST_LIVING_ENTITIES` order). The host verifies
+    /// reachability (`canReachPos`) for jobless candidates, clears `from`'s
+    /// walk/look/potential memories on a match, and hands `POTENTIAL_JOB_SITE`
+    /// plus walk/look targets to a jobless winner.
+    VillagerYieldJobSite {
+        from: u32,
+        pos: [i32; 3],
+        speed: f32,
+        candidates: Vec<u32>,
     },
     /// `WorkAtComposter.useWorkstation`: a farmer at its composter makes
     /// bread and composts seeds (the game applies it to the villager's
@@ -3218,6 +3262,7 @@ impl Mob {
             section: (m.extra.section, m.extra.section_seq),
             delay: m.extra.ints[5],
             hurt_by: m.ai.last_hurt_by.map(|w| (w, m.ai.last_hurt_by_time)),
+            last_hurt_mob: m.last_hurt_mob,
             cover: visibility::cover(m),
             panicking: m.ai.panicking,
             active_raid: raider::has_active_raid(m),
@@ -3660,6 +3705,8 @@ pub struct PlayerView {
     /// The Invisibility effect (`isInvisible`).
     pub invisible: bool,
     pub spectator: bool,
+    /// Vanished via `player_hide` / `player_hide_node`: mobs do not target or aggro on this player.
+    pub hidden: bool,
     /// `Player.onClimbable`: a climbable block at its feet (`LivingEntity.isPushable` vetoes it).
     pub on_climbable: bool,
     /// `PiglinAi.isWearingSafeArmor`: some golden armour.
@@ -4199,6 +4246,7 @@ impl Mob {
             invulnerable_time: 0,
             death_time: 0,
             impulse_grace_time: 0,
+            impulse_impact_pos: None,
             age: 0,
             limb_position: 0.0,
             limb_speed: 0.0,
@@ -4216,6 +4264,8 @@ impl Mob {
             ai: Box::default(),
             extra: Extra::default(),
             fluids: living::Fluids::default(),
+            fluid_measure: None,
+            mod_effect_ticks: 0,
             was_eye_in_water: false,
             first_tick: true,
             no_gravity: false,
@@ -4245,6 +4295,7 @@ impl Mob {
             absorption: 0.0,
             dealt_absorbed: 0,
             dealt_resisted: 0,
+            hurt_tail_ran: false,
             last_damage: None,
             accepted_hit: None,
             death_canceled: false,
@@ -4500,6 +4551,7 @@ impl Mob {
         armor_effectiveness: Option<&mut dyn FnMut(f32, &mut LegacyRandom) -> f32>,
         passed_invulnerability: &mut bool,
     ) -> bool {
+        self.hurt_tail_ran = false;
         axolotl::before_damage(self, amount, &source);
         raider::note_hurt(self);
         // SulfurCube.hurtServer: the priming and a block's immune knockback
@@ -4892,6 +4944,9 @@ impl Mob {
         }
         // Squid.hurtServer (also GlowSquid's result): parent health damage has
         // happened, but without a last living attacker the subclass returns false.
+        // The `LivingEntity.hurtServer` tail ran: past this point every early
+        // return above is behind us, so `PLAYER_HURT_ENTITY` may fire.
+        self.hurt_tail_ran = true;
         success
             && (!matches!(self.species(), Species::Squid | Species::GlowSquid)
                 || self.ai.last_hurt_by.is_some())
@@ -4972,7 +5027,9 @@ impl Mob {
             && self.invulnerable_time == 0
             && self.ai.last_hurt_by_player == 0
             && self.last_hurt_mob.is_none()
+            && self.ai.last_hurt_by_player_ref.is_none()
             && self.impulse_grace_time == 0
+            && self.impulse_impact_pos.is_none()
             && !self.ai.swinging
             && self.velocity == Vec3::ZERO
             && self.position == self.previous

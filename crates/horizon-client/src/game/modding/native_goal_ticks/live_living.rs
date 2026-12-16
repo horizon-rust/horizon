@@ -308,7 +308,12 @@ impl GoalCx<'_, '_> {
         let (id, tick) = if self.is_game_entity(living.entity()) {
             self.w.goal_host?.last_hurt_mob_record(living)?
         } else {
-            self.live_living_mob(living)?.last_hurt_mob?
+            match self.resolve(living.entity())? {
+                Resolved::Own => self.m.last_hurt_mob?,
+                Resolved::Live(mob) => mob.last_hurt_mob?,
+                Resolved::Seen(seen) => seen.last_hurt_mob?,
+                _ => return None,
+            }
         };
         Some((self.lookup_entity(id)?, tick))
     }

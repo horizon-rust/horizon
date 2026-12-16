@@ -162,8 +162,9 @@ fn scoped_host_known_uuid_answers_snapshot_mobs_and_none_without_one() {
             .unwrap()
             .clone();
         let mut actor = Mob::new(9001, kind.clone(), Vec3::ZERO, 0.0);
-        let other = Mob::new(9002, kind.clone(), Vec3::ZERO, 0.0);
+        let mut other = Mob::new(9002, kind.clone(), Vec3::ZERO, 0.0);
         let fresh = Mob::new(9003, kind, Vec3::ZERO, 0.0);
+        other.last_hurt_mob = Some((fresh.id, 42));
         game.persist.uuids.insert(9001, [9, 10, 11, 12]);
         game.persist.uuids.insert(9002, [13, 14, 15, 16]);
         let snapshot = [
@@ -193,6 +194,12 @@ fn scoped_host_known_uuid_answers_snapshot_mobs_and_none_without_one() {
         // A snapshot mob with no known UUID still reads None, unminted.
         assert_eq!(seen_fresh.known_uuid(&context), None);
         assert!(!game.persist.uuids.contains_key(&9003));
+        // Reading another mob's last_hurt_mob on the snapshot-only path (live_mobs = None).
+        assert_eq!(
+            LivingRef::new(seen_other).last_hurt_mob(&context),
+            Some((seen_fresh, 42))
+        );
+        assert_eq!(LivingRef::new(seen_fresh).last_hurt_mob(&context), None);
     });
 }
 

@@ -239,6 +239,38 @@ mod tests {
             assert_eq!(itself.last_hurt_mob(game), Some((victim.entity(), 37)));
             game.tick_creature_entities().unwrap();
             assert_eq!(itself.last_hurt_mob(game), None);
+
+            // Same-pass death: killer in slot 0 kills victim in slot 2 before
+            // attacker in slot 1 runs its base-tick cleanup.
+            let puffer_kind = game
+                .res
+                .mob_types()
+                .get("minecraft:pufferfish")
+                .unwrap()
+                .clone();
+            let zombie_kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
+            let pig_kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            game.mobs.clear();
+            let mut killer = Mob::new(14, puffer_kind, Vec3::new(8.5, 65.0, 8.5), 0.0);
+            killer.extra.size = 2;
+            let mut middle = Mob::new(15, zombie_kind, Vec3::new(3.5, 65.0, 3.5), 0.0);
+            middle.no_ai = true;
+            middle.last_hurt_mob = Some((16, 50));
+            let mut later_victim = Mob::new(16, pig_kind, Vec3::new(8.5, 65.0, 8.5), 0.0);
+            later_victim.no_ai = true;
+            later_victim.health = 1.0;
+            game.mobs.push(killer);
+            game.mobs.push(middle);
+            game.mobs.push(later_victim);
+            let middle_living = game.living(game.entity(15).unwrap()).unwrap();
+            game.tick_creature_entities().unwrap();
+            assert!(!game.mob_by_id(16).unwrap().alive());
+            assert_eq!(middle_living.last_hurt_mob(game), None);
         });
     }
 
