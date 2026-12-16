@@ -1483,7 +1483,9 @@ impl Launcher {
         let mut offer = None;
         if source == SourceId::Horizon && kind == PackKind::Mod {
             offer = match &request {
-                InstallRequest::Browse(p) => self.mods.about(p).and_then(|a| a.offer.clone()),
+                InstallRequest::Browse(p) | InstallRequest::Companion(p) => {
+                    self.mods.about(p).and_then(|a| a.offer.clone())
+                }
                 InstallRequest::Palette(_) => self.mods.palette_offers.get(id).cloned(),
                 InstallRequest::Installed(..) => None,
             };

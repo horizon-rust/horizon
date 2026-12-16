@@ -1548,7 +1548,7 @@ fn install_version_guarded(
     guard: impl FnOnce(&Path) -> Result<Option<bool>, String>,
     progress: &dyn Fn(&str, f32),
 ) -> Result<installed::Entry, String> {
-    install_version_with_jars(
+    install_version_before_publish(
         Install {
             index,
             files,
@@ -1557,6 +1557,25 @@ fn install_version_guarded(
         },
         home,
         guard,
+        || Ok(()),
+        progress,
+    )
+}
+
+/// [`install_version_guarded`], with `before_publish` run after any original-jar download and
+/// immediately before the enabled state or package publication commits.
+fn install_version_before_publish(
+    install: Install<'_>,
+    home: &Path,
+    guard: impl FnOnce(&Path) -> Result<Option<bool>, String>,
+    before_publish: impl FnOnce() -> Result<(), String>,
+    progress: &dyn Fn(&str, f32),
+) -> Result<installed::Entry, String> {
+    install_version_with_jars_and_commit(
+        install,
+        home,
+        guard,
+        before_publish,
         progress,
         |home, reqs| crate::jars::prepare(home, reqs, crate::jars::Permission::Allow),
         false,
@@ -1609,6 +1628,29 @@ fn install_version_with_jars(
     install: Install<'_>,
     home: &Path,
     guard: impl FnOnce(&Path) -> Result<Option<bool>, String>,
+    progress: &dyn Fn(&str, f32),
+    prepare_jars: impl FnMut(
+        &Path,
+        &[horizon_platform::mod_package::manifest::JarRequirement],
+    ) -> Result<(), crate::jars::PrepareError>,
+    dependency: bool,
+) -> Result<installed::Entry, String> {
+    install_version_with_jars_and_commit(
+        install,
+        home,
+        guard,
+        || Ok(()),
+        progress,
+        prepare_jars,
+        dependency,
+    )
+}
+
+fn install_version_with_jars_and_commit(
+    install: Install<'_>,
+    home: &Path,
+    guard: impl FnOnce(&Path) -> Result<Option<bool>, String>,
+    before_publish: impl FnOnce() -> Result<(), String>,
     progress: &dyn Fn(&str, f32),
     mut prepare_jars: impl FnMut(
         &Path,
@@ -1674,6 +1716,7 @@ fn install_version_with_jars(
         if project.kind == Kind::Mod {
             ensure_mod_jars(home, &p.name, &installed_path, &mut prepare_jars, progress)?;
         }
+        before_publish()?;
         if let (Kind::Mod, Some(on)) = (project.kind, enabled) {
             java::set_enabled(home, &p.id, on)?;
         }
@@ -1727,6 +1770,7 @@ fn install_version_with_jars(
     if project.kind == Kind::Mod {
         ensure_mod_jars(home, &p.name, &path, &mut prepare_jars, progress)?;
     }
+    before_publish()?;
     let old_jars = old
         .as_ref()
         .filter(|o| o.kind == Kind::Mod && stale.is_none())

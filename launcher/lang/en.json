@@ -1815,6 +1815,7 @@
   "{mod} does not: {why}. It will be switched off. To use it, update this instance to the version it was made for.": "{mod} does not: {why}. It will be switched off. To use it, update this instance to the version it was made for.",
   "{mod} does not: {why}. It will be switched off. {library} was made for a newer game build than this update offers.": "{mod} does not: {why}. It will be switched off. {library} was made for a newer game build than this update offers.",
   "{mod} isn't compatible with {build}.": "{mod} isn't compatible with {build}.",
+  "{mod} doesn't fit this game.": "{mod} doesn't fit this game.",
   "{mod} doesn't fit {build}.": "{mod} doesn't fit {build}.",
   "{mod} fits this game.": "{mod} fits this game.",
   "{mod} looked compatible with this game but didn't build the last time. This is for {mod}'s author to fix.": "{mod} looked compatible with this game but didn't build the last time. This is for {mod}'s author to fix.",

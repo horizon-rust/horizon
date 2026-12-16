@@ -418,29 +418,39 @@ pub fn install(
     let loaded = &browser.loaded;
     let p = loaded.index.project(&offer.0.project).ok_or_else(changed)?;
     let v = newest(&loaded.index, p)?;
-    // This guard runs under the mod-home lock after verification, including when reusing
-    // an installed file. Keep the store lock until the file, settings and receipt commit.
+    let check_fit = |current: &crate::instances::Instance| -> Result<(), String> {
+        if current.id != instance.id || current.home != home {
+            return Err(changed());
+        }
+        let build = LocalFit::cached_instance(current).ok_or_else(changed)?;
+        let sdk = build.sdk_id();
+        if Key::new(p, v, &build.commit, sdk) != offer.0
+            || known(p, v, &build.commit, sdk, build.content_api.as_deref()) != Verdict::Fits
+        {
+            return Err(changed());
+        }
+        Ok(())
+    };
+    // Check before any original-jar download without holding instances.lock across network I/O,
+    // then lock the instances store right before publishing so pin changes stay serialized with
+    // the file, settings and receipt commit.
     let mut store = None;
-    install_version_guarded(
-        &loaded.index,
-        &loaded.files,
-        p,
-        v,
+    install_version_before_publish(
+        Install {
+            index: &loaded.index,
+            files: &loaded.files,
+            project: p,
+            version: v,
+        },
         home,
         |_| {
+            check_fit(&crate::instances::selected())?;
+            Ok(Some(true))
+        },
+        || {
             let (lock, current) = crate::instances::lock_selected()?;
             store = Some(lock);
-            if current.id != instance.id || current.home != home {
-                return Err(changed());
-            }
-            let build = LocalFit::cached_instance(&current).ok_or_else(changed)?;
-            let sdk = build.sdk_id();
-            if Key::new(p, v, &build.commit, sdk) != offer.0
-                || known(p, v, &build.commit, sdk, build.content_api.as_deref()) != Verdict::Fits
-            {
-                return Err(changed());
-            }
-            Ok(Some(true))
+            check_fit(&current)
         },
         progress,
     )
