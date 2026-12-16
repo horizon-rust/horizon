@@ -198,7 +198,7 @@ impl Game<'_> {
     /// mod took it (the slot then holds what is left); false for every other click
     /// and for one no mod took, so the local routing runs as before.
     pub(in crate::game) fn owner_mod_quick_move(&mut self, game_slot: usize, button: i32) -> bool {
-        if self.remote.is_some() {
+        if self.remote.is_some() || self.mod_quick_move_declined == Some((game_slot, self.ticks)) {
             return false;
         }
         let Some(pos) = self.container else {
@@ -222,7 +222,12 @@ impl Game<'_> {
         let Some(at) = quick_move_slot(QUICK_MOVE, button, menu_slot as i32, size, &[]) else {
             return false;
         };
-        self.mod_menu_quick_move(pos, size, menu_slot, at)
+        // The input fallbacks reach `menu_ops` again for the same click: ask only once.
+        let taken = self.mod_menu_quick_move(pos, size, menu_slot, at);
+        if !taken {
+            self.mod_quick_move_declined = Some((game_slot, self.ticks));
+        }
+        taken
     }
 
     /// The mods' `native_menu_quick_move` on menu slot `slot` (living at
