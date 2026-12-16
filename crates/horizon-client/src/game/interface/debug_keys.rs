@@ -1331,7 +1331,7 @@ impl Game<'_> {
                 (0.0, 0.0),
             );
         }
-        // EntityType.EYE_OF_ENDER: 0.25 by 0.25, never turned.
+        // EntityType.EYE_OF_ENDER: 0.25 by 0.25, never turned; extends Entity, not Projectile.
         for (id, previous, now) in self.end.eye_motions() {
             let v = |p: glam::DVec3| Vec3::new(p.x, p.y, p.z);
             hitbox!(

@@ -140,7 +140,9 @@ impl Game<'_> {
                         if id == r.entity_id {
                             self.riding
                         } else {
-                            r.passenger_vehicles.get(&(id as u32)).copied()
+                            r.passenger_vehicles
+                                .get(&(id as u32))
+                                .map(|seat| seat.vehicle)
                         }
                     })
                     .and_then(|vehicle| {

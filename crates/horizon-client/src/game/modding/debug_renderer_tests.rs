@@ -417,6 +417,8 @@ fn hitbox_replacement_keeps_other_gizmos_and_reads_the_client_view() {
     const PIG: u32 = 40;
     const PEARL: u32 = 41;
     const BOAT: u32 = 42;
+    const POTION: u32 = 43;
+    const EYE: u32 = 44;
     const DRAGON: u32 = 50;
     const ALPHA: f64 = 0.5;
     const BLOCK: [i32; 3] = [100, 63, 100];
@@ -458,6 +460,26 @@ fn hitbox_replacement_keeps_other_gizmos_and_reads_the_client_view() {
                 pearl.projectile_owner_kind.unwrap().id(host),
                 "minecraft:player"
             );
+            let potion = entry(POTION);
+            assert!(potion.projectile);
+            assert_eq!(potion.kind.unwrap().id(host), "minecraft:splash_potion");
+            assert_eq!(potion.position, [102.0, 65.0, 96.0]);
+            assert_eq!(
+                potion.bounds,
+                [
+                    [102.0 - 0.125, 65.0, 96.0 - 0.125],
+                    [102.0 + 0.125, 65.25, 96.0 + 0.125],
+                ]
+            );
+            assert_eq!(potion.eye_height, f64::from(0.2125_f32));
+            assert_eq!(
+                potion.projectile_owner_kind.unwrap().id(host),
+                "minecraft:player"
+            );
+            let eye = entry(EYE);
+            assert!(!eye.projectile);
+            assert_eq!(eye.projectile_owner, None);
+            assert_eq!(eye.kind.unwrap().id(host), "minecraft:eye_of_ender");
             let dragon = entry(DRAGON).entity.unwrap();
             for id in DRAGON + 1..=DRAGON + 8 {
                 let part = entry(id);
@@ -468,6 +490,7 @@ fn hitbox_replacement_keeps_other_gizmos_and_reads_the_client_view() {
             let player = host.local_player().unwrap();
             assert_eq!(player.entity().id(), 7);
             assert_eq!(pearl.projectile_owner, Some(player.entity()));
+            assert_eq!(potion.projectile_owner, Some(player.entity()));
             let living = host.living(player.entity()).unwrap();
             let weapon = living.hand_item(host, Hand::Main).unwrap();
             assert_eq!(weapon.item().id(host), "minecraft:iron_sword");
@@ -538,6 +561,8 @@ fn hitbox_replacement_keeps_other_gizmos_and_reads_the_client_view() {
             (PIG, "minecraft:pig", [104.0, 64.0, 99.0], 0),
             (PEARL, "minecraft:ender_pearl", [103.0, 65.0, 97.0], 7),
             (BOAT, "minecraft:oak_boat", [104.0, 63.5, 99.0], 0),
+            (POTION, "minecraft:splash_potion", [101.0, 65.0, 96.0], 7),
+            (EYE, "minecraft:eye_of_ender", [101.0, 66.0, 95.0], 0),
             (DRAGON, "minecraft:ender_dragon", [110.0, 80.0, 70.0], 0),
         ] {
             game.handle_packet(C::AddEntity(play::AddEntity {
@@ -561,6 +586,13 @@ fn hitbox_replacement_keeps_other_gizmos_and_reads_the_client_view() {
         // Two simulation samples, as read by real frame interpolation (not network target).
         let pig = game.mobs.iter_mut().find(|m| m.id == PIG).unwrap();
         pig.position.x = 106.0;
+        let potion = game
+            .potions
+            .thrown
+            .iter_mut()
+            .find(|t| t.id == POTION)
+            .unwrap();
+        potion.position.x = 103.0;
 
         game.debug_entries = DebugEntries::default();
         game.debug_entries
