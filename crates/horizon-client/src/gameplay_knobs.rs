@@ -1,9 +1,9 @@
 //! Small replaceable decisions that native mods rewrite with mixins (a module of its own with public-only
 //! imports, so the launcher can copy it into a patched build). Vanilla values: nothing changes without a mod.
-use horizon_world::food::Difficulty;
-use horizon_world::living_air::ClimbMotion;
 use crate::items::Items;
 use crate::mobs::Mob;
+use horizon_world::food::Difficulty;
+use horizon_world::living_air::ClimbMotion;
 
 /// The difficulty `FoodData.tick` reads (Peaceful Hunger answers another one); the world's by default.
 #[horizon_mod_api_macros::replaceable]
