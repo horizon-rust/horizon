@@ -546,17 +546,40 @@ mod tests {
         });
     }
 
+    /// Scoped `exp_drop` part for the veto-ask test: must never be called by `break_canceled`.
+    #[derive(Clone)]
+    struct VetoExpPart(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    #[mod_api::horizon_part]
+    impl mod_api::BlockPart for VetoExpPart {
+        fn exp_drop(
+            &self,
+            _level: &dyn mod_api::LevelHost,
+            _event: &mut mod_api::ExpDropEvent<'_>,
+        ) -> Option<i32> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            None
+        }
+    }
+
     /// Listener for the veto-ask test: cancels breaks at `guarded`, cancels placements of glass,
-    /// and records every placement it hears (placer, pos, state name, against name).
+    /// registers a scoped `exp_drop` part on diamond ore, and records every placement it hears
+    /// (placer, pos, state name, against name).
     struct VetoListener {
         guarded: [i32; 3],
         places: std::sync::Arc<
             std::sync::Mutex<Vec<(Option<mod_api::EntityRef>, [i32; 3], String, String)>>,
         >,
+        exp_part: VetoExpPart,
     }
 
     #[mod_api::__subscriptions]
     impl mod_api::Hooks for VetoListener {
+        fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+            let key = r.block_key("minecraft:diamond_ore");
+            r.block_part(key, self.exp_part.clone());
+        }
+
         fn break_block(
             &self,
             _host: &mut dyn mod_api::ServerHost,
@@ -604,15 +627,18 @@ mod tests {
         let above_free = [7, 65, 4];
         let unloaded = [160, 64, 160];
         let places = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let exp_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
             "veto_listener",
             Box::new(VetoListener {
                 guarded,
                 places: std::sync::Arc::clone(&places),
+                exp_part: VetoExpPart(std::sync::Arc::clone(&exp_calls)),
             }),
         )]
         .into();
-        mod_platform::testing::with_mods(mods, || {
+        mod_platform::testing::with_mods(mods.clone(), || {
+            crate::game::api_values::install_parts(&mods).unwrap();
             with_game(|game| {
                 game.world.chunks.insert(
                     (0, 0),
@@ -776,10 +802,131 @@ mod tests {
                     .unwrap()
                     .set_health(20.0, false)
                     .unwrap();
+                // Asking on a block with a scoped `exp_drop` listener (diamond ore) must neither
+                // fire `exp_drop` nor advance `level.world.random`.
+                use horizon_core::random::RandomSource;
+                let ore = [10, 64, 4];
+                place(game, ore, "minecraft:diamond_ore");
+                game.set_mode(GameMode::Survival);
+                let mut reference_rng = horizon_core::random::LevelRandom::for_level(
+                    horizon_core::random::LegacyRandom::new(42),
+                );
+                game.world.random = horizon_core::random::LevelRandom::for_level(
+                    horizon_core::random::LegacyRandom::new(42),
+                );
+                assert_eq!(game.player_break_canceled(player, ore), Some(false));
+                assert_eq!(
+                    exp_calls.load(std::sync::atomic::Ordering::Relaxed),
+                    0,
+                    "break_canceled must not fire scoped exp_drop listeners"
+                );
+                assert_eq!(
+                    game.world.random.next_long(),
+                    reference_rng.next_long(),
+                    "break_canceled must not advance level.world.random"
+                );
+
                 // In adventure mode, the stone break is refused by the player's own checks.
                 game.set_mode(GameMode::Adventure);
                 assert_eq!(game.player_break_canceled(player, free), Some(true));
                 assert_eq!(block(game, free), "minecraft:stone");
+            });
+        });
+    }
+
+    /// Canceling `break_block` for a guest keeps the block on the server and sends a
+    /// `BlockUpdate` correction to that guest (vanilla `ServerPlayerGameMode.destroyAndAck`).
+    #[test]
+    #[ignore = "daily"]
+    fn canceled_guest_break_block_sends_block_update_correction() {
+        use horizon_client::lan::{Joined, Out, PlayerSender, guest::Guest};
+        use horizon_protocol::packets::{configuration::ClientInformation, play::Clientbound as C};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicI32, AtomicUsize, Ordering},
+        };
+
+        struct CancelAll;
+        static CANCELED: AtomicUsize = AtomicUsize::new(0);
+
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for CancelAll {
+            fn break_block(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                _: &mut mod_api::BreakBlockEvent<'_>,
+            ) -> mod_api::Flow {
+                CANCELED.fetch_add(1, Ordering::Relaxed);
+                mod_api::Flow::Cancel
+            }
+        }
+
+        CANCELED.store(0, Ordering::Relaxed);
+        let mods: mod_api::Mods =
+            vec![mod_api::ModEntry::new("cancel-break", Box::new(CancelAll))].into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                game.world.chunks.insert(
+                    (0, 0),
+                    Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+                );
+                let (tx, rx) = std::sync::mpsc::channel();
+                let mut guest = Guest::new(
+                    Joined {
+                        conn: 99,
+                        uuid: 99,
+                        name: "Breaker".into(),
+                        properties: Vec::new(),
+                        info: ClientInformation::new(8),
+                        brand: String::new(),
+                        sender: PlayerSender::new(tx, Arc::new(AtomicUsize::new(0))),
+                        latency: Arc::new(AtomicI32::new(0)),
+                        address: "127.0.0.1:1".parse().unwrap(),
+                        expected: false,
+                    },
+                    2099,
+                    [6.5, 64.0, 4.5],
+                    0,
+                );
+                guest.placed = true;
+                guest.loaded = true;
+                guest.game_mode = 1; // creative instant-break
+                game.lan.as_mut().unwrap().hub.guests.push(guest);
+                game.bind_lan_residents();
+
+                let pos = [6, 64, 4];
+                place(game, pos, "minecraft:stone");
+                let stone_state = game.world.block(pos[0], pos[1], pos[2]).0 as i32;
+                // Drain any initial packets.
+                let _ = rx.try_iter().count();
+
+                let broken = game
+                    .as_guest(99, |g| g.player_break_block(pos))
+                    .unwrap()
+                    .unwrap();
+                assert!(!broken, "canceled break must return Ok(false)");
+                assert_eq!(CANCELED.load(Ordering::Relaxed), 1);
+                assert_eq!(block(game, pos), "minecraft:stone");
+
+                let mut updates = Vec::new();
+                for item in rx.try_iter() {
+                    let bodies = match item {
+                        Out::Packet(b) => vec![b],
+                        Out::Packets(bs) => bs,
+                        Out::Disconnect(_) => continue,
+                    };
+                    for body in bodies {
+                        let mut reader = horizon_protocol::buf::Reader::new(&body);
+                        let id = reader.varint().unwrap();
+                        if let C::BlockUpdate(u) = C::decode(id, reader.rest()).unwrap() {
+                            updates.push((u.pos, u.state));
+                        }
+                    }
+                }
+                assert!(
+                    updates.contains(&(pos, stone_state)),
+                    "guest must receive BlockUpdate correction for canceled break; got {updates:?}"
+                );
             });
         });
     }
