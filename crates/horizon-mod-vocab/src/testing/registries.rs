@@ -142,13 +142,19 @@ impl FakeRegistries {
         }
     }
     /// The fluid held by bucket `item`, or vanilla's water/lava default.
+    /// Returns `None` when more than one fluid claims the same bucket item.
     pub(super) fn bucket_fluid_id(&self, item: &str) -> Option<&str> {
-        if let Some((fluid, _)) = self
-            .fluid_buckets
-            .iter()
-            .find(|(_, bucket)| bucket.as_str() == item)
-        {
-            return Some(fluid.as_str());
+        let mut found = None;
+        for (fluid, bucket) in &self.fluid_buckets {
+            if bucket == item {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(fluid.as_str());
+            }
+        }
+        if found.is_some() {
+            return found;
         }
         match item {
             "minecraft:water_bucket" => Some("minecraft:water"),

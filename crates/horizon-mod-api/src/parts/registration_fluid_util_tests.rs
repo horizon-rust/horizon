@@ -294,4 +294,33 @@ mod tests {
             "minecraft:fluid_place",
         );
     }
+
+    #[test]
+    fn ambiguous_bucket_declaration_returns_none_and_refuses_fill() {
+        let mut host = FakeHost::new();
+        host.registries
+            .resolve_items(
+                ["minecraft:bucket", "mymod:shared_jar"].map(|id| Identifier::parse(id).unwrap()),
+            )
+            .unwrap();
+        host.registries
+            .resolve_fluids(["minecraft:empty", "mymod:one", "mymod:two"])
+            .unwrap();
+        host.registries
+            .fluid_bucket("mymod:one", "mymod:shared_jar")
+            .fluid_bucket("mymod:two", "mymod:shared_jar");
+
+        let jar = crate::prelude::TagsHost::fluid_bucket(&host, "mymod:one").unwrap();
+        assert_eq!(crate::prelude::TagsHost::bucket_fluid(&host, jar), None);
+
+        let mut tank = FakeTank::new(8000);
+        tank.held = Some(fluid("mymod:one", 2000));
+        host.level.block_entity(TANK).tanks = vec![tank];
+        host.join(PLAYER, PLAYER_ENTITY)
+            .slots
+            .insert(0, stack("minecraft:bucket", 1));
+        assert!(!click(&mut host));
+        assert_eq!(hand(&host), Some(stack("minecraft:bucket", 1)));
+        assert_eq!(held(&host), Some(fluid("mymod:one", 2000)));
+    }
 }
