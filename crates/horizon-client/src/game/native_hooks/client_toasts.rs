@@ -86,8 +86,29 @@ impl ModToasts {
     }
 
     /// Give waiting toasts the free slots of `used`, in order. One taller than
-    /// the screen's slots takes them all, rather than waiting forever.
+    /// the screen's slots takes them all, rather than waiting forever. A shown
+    /// toast whose replacement grew beyond its free span is re-allocated so it
+    /// never overlaps a neighbour.
     pub(super) fn take_slots(&mut self, mut used: u32, atlas: &HudAtlas) {
+        used |= self.slots();
+        for shown in self.queue.iter_mut() {
+            let Some(slot) = shown.toast.slot else {
+                continue;
+            };
+            let span = shown.toast.slot_count(atlas).min(Game::TOAST_SLOTS);
+            if span <= shown.span {
+                shown.span = span;
+                continue;
+            }
+            let extra = (span_bits(span) & !span_bits(shown.span)) << slot;
+            if slot + span <= Game::TOAST_SLOTS && used & extra == 0 {
+                shown.span = span;
+                used |= extra;
+            } else {
+                shown.toast.slot = None;
+                shown.span = 1;
+            }
+        }
         for waiting in self.queue.iter_mut().filter(|t| t.toast.slot.is_none()) {
             let span = waiting.toast.slot_count(atlas).min(Game::TOAST_SLOTS);
             let free = |slot: &usize| used & span_bits(span) << slot == 0;

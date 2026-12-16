@@ -4,8 +4,8 @@
 //! in order; a token replaces only its own mod's toast.
 use super::client_toasts::ModToasts;
 use horizon_client::hud::{HudAtlas, HudBatch};
-use mod_api::content::crash::{ModCall, enter_native_mod};
 use mod_api::{AddToastError, ClientHost, Flow, Hooks, ModEntry, ModToast, Text, ToastAddEvent};
+use mod_platform::content::crash::{ModCall, enter_native_mod};
 
 fn toast(title: &str) -> ModToast {
     ModToast::new(Text::literal(title))
@@ -77,6 +77,31 @@ fn a_tall_toast_takes_every_slot_it_covers() {
     added_by(&mut huge, "alpha", toast("huge").description(lines(40)));
     huge.take_slots(0, &atlas);
     assert_eq!(huge.slots(), 0b11111);
+}
+
+#[test]
+fn a_taller_replacement_moves_instead_of_overlapping_its_neighbour() {
+    let (mut toasts, atlas) = (ModToasts::default(), atlas());
+    let lines = |n: usize| Text::literal(vec!["line"; n].join("\n"));
+    added_by(&mut toasts, "alpha", toast("first").token("t"));
+    added_by(&mut toasts, "alpha", toast("neighbour"));
+    toasts.take_slots(0, &atlas);
+    assert_eq!(toasts.shown(), [Some(0), Some(1)]);
+
+    // Same-height replacement stays in place.
+    added_by(&mut toasts, "alpha", toast("same").token("t"));
+    toasts.take_slots(0, &atlas);
+    assert_eq!(toasts.shown(), [Some(0), Some(1)]);
+
+    // Growing to two slots cannot stay at slot 0 because slot 1 is occupied.
+    added_by(
+        &mut toasts,
+        "alpha",
+        toast("tall").description(lines(3)).token("t"),
+    );
+    toasts.take_slots(0, &atlas);
+    assert_eq!(toasts.shown(), [Some(2), Some(1)]);
+    assert_eq!(toasts.slots(), 0b01110);
 }
 
 #[test]
