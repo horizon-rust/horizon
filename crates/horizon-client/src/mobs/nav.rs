@@ -556,21 +556,15 @@ impl Mob {
     pub fn nav_stop(&mut self) {
         self.ai.nav.path = None;
     }
-    /// Once the gate opens, consume the request even if there is no search target.
-    fn take_recompute_request(&mut self, game_time: i64) -> Option<[i32; 3]> {
-        self.ai.nav.delayed_recompute =
-            game_time - self.ai.nav.time_last_recompute <= 20 || !self.can_update_path();
-        if self.ai.nav.delayed_recompute {
-            return None;
-        }
-        self.ai.nav.target_pos
-    }
     fn recompute_path(&mut self, w: &MobWorld) {
-        if let Some(t) = self.take_recompute_request(w.game_time) {
+        if w.game_time - self.ai.nav.time_last_recompute <= 20 || !self.can_update_path() {
+            self.ai.nav.delayed_recompute = true;
+        } else if let Some(t) = self.ai.nav.target_pos {
             self.ai.nav.path = None;
             let reach = self.ai.nav.reach_range;
             self.ai.nav.path = self.create_path_to(w, t, reach);
             self.ai.nav.time_last_recompute = w.game_time;
+            self.ai.nav.delayed_recompute = false;
         }
     }
     /// `PathNavigation.trimPath` for cauldrons, then
@@ -937,19 +931,6 @@ mod recompute_tests {
             dist_to_target: 0.0,
             reached: true,
         }
-    }
-
-    #[test]
-    fn a_delayed_recompute_without_a_target_allows_later_block_changes() {
-        let mut m = walker();
-        m.ai.nav.path = Some(straight(11));
-        m.on_ground = false;
-        assert_eq!(m.take_recompute_request(21), None);
-        assert!(!m.should_recompute_path([5, 0, 0]));
-        m.on_ground = true;
-        assert_eq!(m.take_recompute_request(22), None);
-        assert!(m.should_recompute_path([5, 0, 0]));
-        assert_eq!(m.ai.nav.time_last_recompute, 0);
     }
 
     /// `PathNavigation.shouldRecomputePath`: a block within (nodes left) of the
@@ -1377,6 +1358,18 @@ mod supplied_path_tests {
             assert!(!m.ai.nav.is_done());
             assert!(m.ai.nav.is_in_progress());
             assert!(!m.ai.nav.delayed_recompute);
+            // If the gate fails (e.g. airborne) while target_pos is None,
+            // vanilla sets delayed_recompute and only clears it inside the
+            // target_pos != None branch, so landing leaves it set.
+            m.on_ground = false;
+            m.queue_path_recompute();
+            m.nav_tick(w);
+            assert!(m.ai.nav.delayed_recompute);
+            m.on_ground = true;
+            m.nav_tick(w);
+            assert!(m.ai.nav.delayed_recompute);
+            assert!(!m.should_recompute_path([5, 64, 0]));
+            assert_eq!(m.ai.nav.path.as_ref().unwrap().target, [19, 64, 0]);
         });
     }
 
