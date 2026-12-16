@@ -675,7 +675,9 @@ pub fn install_datapack(
         use std::os::unix::fs::PermissionsExt;
         staging.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let staged = staging.tempdir().map_err(|e| e.to_string())?;
+    let staged = staging
+        .tempdir_in(crate::portable::temp_dir())
+        .map_err(|e| e.to_string())?;
     let folder = staged.path();
     // The registry's are checked against its index (signature, `pack.mcmeta` and `data/`).
     let fetched = match project.source {

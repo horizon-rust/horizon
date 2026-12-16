@@ -1890,5 +1890,11 @@
   "Join Official Horizon SMP ({count} online)": "Join Official Horizon SMP ({count} online)",
   "Join Official Horizon SMP ({address})": "Join Official Horizon SMP ({address})",
   "Wait for the game to finish starting or installing": "Wait for the game to finish starting or installing",
-  "Multiplayer is disabled in offline developer sessions.": "Multiplayer is disabled in offline developer sessions."
+  "Multiplayer is disabled in offline developer sessions.": "Multiplayer is disabled in offline developer sessions.",
+  "This launcher is portable: it doesn't add or remove menu entries, icons or desktop shortcuts on this computer.": "This launcher is portable: it doesn't add or remove menu entries, icons or desktop shortcuts on this computer.",
+  "This launcher is portable: its data stays in the data folder beside it, except what {folders} points to outside it. Move the launcher's whole folder; it doesn't take those folders along. Move them yourself and point the variable at their new place, or the launcher starts without that data.": "This launcher is portable: its data stays in the data folder beside it, except what {folders} points to outside it. Move the launcher's whole folder; it doesn't take those folders along. Move them yourself and point the variable at their new place, or the launcher starts without that data.",
+  "This launcher is portable: its data stays in the data folder beside it. Move the launcher's whole folder instead.": "This launcher is portable: its data stays in the data folder beside it. Move the launcher's whole folder instead.",
+  "This portable launcher can't build native mods in {folder}: the build tools can't read a folder whose path has a space or a letter outside A to Z. Move the launcher's folder to a path without them, such as E:\\Horizon.": "This portable launcher can't build native mods in {folder}: the build tools can't read a folder whose path has a space or a letter outside A to Z. Move the launcher's folder to a path without them, such as E:\\Horizon.",
+  "You have portable mode on, so Horizon adds no icons to your desktop's menu.": "You have portable mode on, so Horizon adds no icons to your desktop's menu.",
+  "This launcher is portable: it doesn't uninstall the launcher installed on this computer. To remove the portable launcher, delete its folder.": "This launcher is portable: it doesn't uninstall the launcher installed on this computer. To remove the portable launcher, delete its folder."
 }

@@ -320,8 +320,8 @@ pub fn benchmark(repeats: usize) -> Result<PathBuf, String> {
     report.conditions.power = horizon_bench::power_source().map(str::to_owned);
     report.conditions.load_avg_1m = horizon_bench::load_average();
     let (mut starts, mut rss, mut cpu) = (Vec::new(), Vec::new(), Vec::new());
-    let scratch =
-        std::env::temp_dir().join(format!("horizon-launcher-bench-{}", std::process::id()));
+    let scratch = horizon_launcher::portable::temp_dir()
+        .join(format!("horizon-launcher-bench-{}", std::process::id()));
     for repeat in 0..repeats {
         let _ = std::fs::remove_file(&scratch);
         let spawned = std::time::SystemTime::now();
