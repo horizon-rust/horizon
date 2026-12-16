@@ -69,11 +69,15 @@ enum Storage {
         prefix: String,
     },
     /// Resolved files, optional shadowed lower-pack copies for files overridden
-    /// across multiple packs in this index (lowest priority first), and the
-    /// layer they were resolved over: what a file the index replaces shadows.
+    /// across multiple packs in this index (lowest priority first), optional
+    /// unmerged top-pack raw copies when `files` holds synthesized merged bytes,
+    /// names whose underlay copy is blocked by a pack filter, and the layer
+    /// they were resolved over: what a file the index replaces shadows.
     Index {
         files: BTreeMap<String, Resource>,
         shadowed: BTreeMap<String, Vec<Resource>>,
+        unmerged: BTreeMap<String, Resource>,
+        blocks_underlay: BTreeSet<String>,
         underlay: Option<ResourceSource>,
     },
     /// `OverlayedPackResources`: a pack's base with its active overlay
@@ -238,19 +242,30 @@ impl ResourceRoot {
         // underlay stays what a file they replace shadows.
         let underlay = source.underlay().unwrap_or(source).clone();
         let mut shadowed = source.shadowed_without(removed);
+        let mut unmerged = source.unmerged_without(removed);
+        let blocks_underlay = source.blocks_underlay_without(removed);
         for (name, resource) in textures {
             if removed.contains(&name) {
                 continue;
             }
-            if source.contains(&name) && !source.forwards_to(&name, &underlay) {
+            if source.contains(&name)
+                && (!source.forwards_to(&name, &underlay) || source.has_unmerged(&name))
+            {
                 shadowed
                     .entry(name.clone())
                     .or_default()
-                    .push(Resource::file(source.clone(), name.clone()));
+                    .push(source.raw_top(&name));
             }
+            unmerged.remove(&name);
             files.insert(name, resource);
         }
-        root.source = ResourceSource::layered_stack(files, shadowed, underlay);
+        root.source = ResourceSource::layered_with_raw_top(
+            files,
+            shadowed,
+            unmerged,
+            blocks_underlay,
+            underlay,
+        );
         root.runtime_block_sprites = block_sprites;
         self
     }
@@ -419,6 +434,8 @@ impl ResourceSource {
         Self(Arc::new(Storage::Index {
             files,
             shadowed: BTreeMap::new(),
+            unmerged: BTreeMap::new(),
+            blocks_underlay: BTreeSet::new(),
             underlay: None,
         }))
     }
@@ -436,9 +453,24 @@ impl ResourceSource {
         shadowed: BTreeMap<String, Vec<Resource>>,
         base: ResourceSource,
     ) -> Self {
+        Self::layered_with_raw_top(files, shadowed, BTreeMap::new(), BTreeSet::new(), base)
+    }
+    /// Like [`Self::layered_stack`], also retaining the raw top-pack copy for
+    /// entries whose `files` value holds synthesized merged bytes (such as
+    /// atlases, lang, sounds, font, and blockstates) and recording names whose
+    /// underlay copy is hidden by a pack filter.
+    pub fn layered_with_raw_top(
+        files: BTreeMap<String, Resource>,
+        shadowed: BTreeMap<String, Vec<Resource>>,
+        unmerged: BTreeMap<String, Resource>,
+        blocks_underlay: BTreeSet<String>,
+        base: ResourceSource,
+    ) -> Self {
         Self(Arc::new(Storage::Index {
             files,
             shadowed,
+            unmerged,
+            blocks_underlay,
             underlay: Some(base),
         }))
     }
@@ -707,6 +739,42 @@ impl ResourceSource {
             _ => BTreeMap::new(),
         }
     }
+    fn unmerged_without(&self, removed: &BTreeSet<String>) -> BTreeMap<String, Resource> {
+        match self.0.as_ref() {
+            Storage::Index { unmerged, .. } => unmerged
+                .iter()
+                .filter(|(name, _)| !removed.contains(name.as_str()))
+                .map(|(name, resource)| (name.clone(), resource.clone()))
+                .collect(),
+            _ => BTreeMap::new(),
+        }
+    }
+    fn blocks_underlay_without(&self, removed: &BTreeSet<String>) -> BTreeSet<String> {
+        match self.0.as_ref() {
+            Storage::Index {
+                blocks_underlay, ..
+            } => blocks_underlay
+                .iter()
+                .filter(|name| !removed.contains(name.as_str()))
+                .cloned()
+                .collect(),
+            _ => BTreeSet::new(),
+        }
+    }
+    fn has_unmerged(&self, name: &str) -> bool {
+        matches!(
+            self.0.as_ref(),
+            Storage::Index { unmerged, .. } if unmerged.contains_key(name)
+        )
+    }
+    fn raw_top(&self, name: &str) -> Resource {
+        if let Storage::Index { unmerged, .. } = self.0.as_ref()
+            && let Some(raw) = unmerged.get(name)
+        {
+            return raw.clone();
+        }
+        Resource::file(self.clone(), name.to_owned())
+    }
     fn forwards_to(&self, name: &str, base: &ResourceSource) -> bool {
         self.same_generation(base)
             || matches!(self.0.as_ref(), Storage::Index { files, .. }
@@ -721,11 +789,14 @@ impl ResourceSource {
             Storage::Index {
                 files,
                 shadowed,
+                unmerged,
+                blocks_underlay,
                 underlay,
             } => {
                 let Some(winner) = files.get(name) else {
                     return;
                 };
+                let include_underlay = !blocks_underlay.contains(name);
                 let is_underlay_passthrough = underlay.as_ref().is_some_and(|base| {
                     matches!(
                         &winner.0,
@@ -733,13 +804,16 @@ impl ResourceSource {
                             if inner == name && source.forwards_to(name, base)
                     )
                 });
-                if is_underlay_passthrough && !shadowed.contains_key(name) {
-                    if let Some(base) = underlay {
+                if is_underlay_passthrough
+                    && !shadowed.contains_key(name)
+                    && !unmerged.contains_key(name)
+                {
+                    if include_underlay && let Some(base) = underlay {
                         base.read_stack_into(name, max, out);
                     }
                     return;
                 }
-                if let Some(base) = underlay {
+                if include_underlay && let Some(base) = underlay {
                     base.read_stack_into(name, max, out);
                 }
                 if let Some(lower) = shadowed.get(name) {
@@ -749,7 +823,8 @@ impl ResourceSource {
                         }
                     }
                 }
-                if let Ok(bytes) = winner.read_limited(max) {
+                let top = unmerged.get(name).unwrap_or(winner);
+                if let Ok(bytes) = top.read_limited(max) {
                     out.push(bytes);
                 }
             }

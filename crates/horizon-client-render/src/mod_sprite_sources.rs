@@ -417,4 +417,104 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn source_resource_reader_read_stack_returns_raw_layers_for_merged_resources() {
+        use crate::packs::{Pack, Source, resources};
+        use horizon_assets::resource_source::{Resource, ResourceRoot};
+        use std::{collections::BTreeMap, path::PathBuf};
+
+        let vanilla_atlas =
+            br#"{"sources":[{"type":"single","resource":"minecraft:block/stone"}]}"#;
+        let pack1_atlas = br#"{"sources":[{"type":"single","resource":"pack1:block/a"}]}"#;
+        let pack2_atlas = br#"{"sources":[{"type":"single","resource":"pack2:block/b"}]}"#;
+        let vanilla_sounds = br#"{"a":{"sounds":["vanilla:a"]}}"#;
+        let pack1_sounds = br#"{"a":{"replace":true,"sounds":["pack1:a"]}}"#;
+        let pack2_sounds = br#"{"a":{"sounds":["pack2:a"]}}"#;
+
+        let base = ResourceSource::indexed(BTreeMap::from([
+            (
+                "assets/minecraft/atlases/blocks.json".into(),
+                Resource::bytes(vanilla_atlas.to_vec()),
+            ),
+            (
+                "assets/minecraft/sounds.json".into(),
+                Resource::bytes(vanilla_sounds.to_vec()),
+            ),
+        ]));
+        let pack1 = Pack::mod_layer(
+            "pack1".into(),
+            Source::Opened(ResourceSource::indexed(BTreeMap::from([
+                (
+                    "assets/minecraft/atlases/blocks.json".into(),
+                    Resource::bytes(pack1_atlas.to_vec()),
+                ),
+                (
+                    "assets/minecraft/sounds.json".into(),
+                    Resource::bytes(pack1_sounds.to_vec()),
+                ),
+            ]))),
+        );
+        let pack2 = Pack::mod_layer(
+            "pack2".into(),
+            Source::Opened(ResourceSource::indexed(BTreeMap::from([
+                (
+                    "assets/minecraft/atlases/blocks.json".into(),
+                    Resource::bytes(pack2_atlas.to_vec()),
+                ),
+                (
+                    "assets/minecraft/sounds.json".into(),
+                    Resource::bytes(pack2_sounds.to_vec()),
+                ),
+            ]))),
+        );
+
+        let resolved = resources(base, &[pack1, pack2]).unwrap();
+        // Winning `read` still returns the merged atlas JSON for normal loaders.
+        let merged_atlas = resolved
+            .read_to_string("assets/minecraft/atlases/blocks.json")
+            .unwrap();
+        assert!(merged_atlas.contains("minecraft:block/stone"));
+        assert!(merged_atlas.contains("pack1:block/a"));
+        assert!(merged_atlas.contains("pack2:block/b"));
+
+        // `read_stack` returns each pack's raw bytes lowest-to-highest, never synthesized merges.
+        let reader = SourceResourceReader::new(&resolved);
+        assert_eq!(
+            reader.read_stack(&id("minecraft:atlases/blocks.json")),
+            vec![
+                vanilla_atlas.to_vec(),
+                pack1_atlas.to_vec(),
+                pack2_atlas.to_vec(),
+            ]
+        );
+        assert_eq!(
+            reader.read_stack(&id("minecraft:sounds.json")),
+            vec![
+                vanilla_sounds.to_vec(),
+                pack1_sounds.to_vec(),
+                pack2_sounds.to_vec(),
+            ]
+        );
+
+        // Wrapping in runtime texture changes preserves the unmerged raw stack.
+        let wrapped =
+            ResourceRoot::new(PathBuf::from("prepared"), PathBuf::from("cache"), resolved)
+                .with_runtime_textures(
+                    BTreeMap::from([(
+                        "assets/demo/textures/runtime.png".into(),
+                        Resource::bytes(vec![1]),
+                    )]),
+                    Vec::new(),
+                );
+        let wrapped_reader = SourceResourceReader::new(wrapped.source());
+        assert_eq!(
+            wrapped_reader.read_stack(&id("minecraft:atlases/blocks.json")),
+            vec![
+                vanilla_atlas.to_vec(),
+                pack1_atlas.to_vec(),
+                pack2_atlas.to_vec(),
+            ]
+        );
+    }
 }

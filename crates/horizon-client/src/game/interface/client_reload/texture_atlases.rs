@@ -135,6 +135,8 @@ fn stage_builtin_atlases(
 ) {
     struct BuiltinPass {
         atlas: Identifier,
+        file: String,
+        text: String,
         is_blocks: bool,
         baseline: BTreeMap<String, SpriteOrigin>,
         resolved: Option<BTreeMap<String, SpriteOrigin>>,
@@ -167,6 +169,8 @@ fn stage_builtin_atlases(
         });
         passes.push(BuiltinPass {
             atlas,
+            file,
+            text,
             is_blocks,
             baseline,
             resolved,
@@ -181,8 +185,10 @@ fn stage_builtin_atlases(
             .iter()
             .find(|p| p.is_blocks != pass.is_blocks)
             .map(|p| p.resolved.as_ref().unwrap_or(&p.baseline));
+        let mut removed_ids = Vec::new();
         for id in pass.baseline.keys() {
             if !resolved.contains_key(id) {
+                removed_ids.push(id.as_str());
                 let path = atlas_sources::texture_resource(id, "textures");
                 if pass.is_blocks {
                     blocks.retain(|entry| entry != id);
@@ -200,6 +206,13 @@ fn stage_builtin_atlases(
                     edits.removed_items.insert(path);
                 }
             }
+        }
+        if !removed_ids.is_empty()
+            && let Some(filtered_def) = append_atlas_filters(&pass.text, &removed_ids)
+        {
+            let resource = Resource::bytes(filtered_def);
+            edits.blocks_files.insert(pass.file.clone(), resource.clone());
+            edits.items_files.insert(pass.file.clone(), resource);
         }
         for (id, origin) in resolved {
             let changed = match pass.baseline.get(id) {
@@ -276,6 +289,40 @@ fn admit(registration: &TextureAtlasRegistration, seen: &[Identifier]) -> Result
 /// the pack filters, as `SpriteSourceList.load` does), so this one read sees all of them.
 fn definition_file(id: &Identifier) -> String {
     format!("assets/{}/atlases/{}.json", id.namespace(), id.path())
+}
+
+/// Append exact `minecraft:filter` entries for `removed_ids` to an atlas definition JSON so
+/// downstream loaders that re-list the definition with `unasked` (HUD `atlas_sprites`,
+/// `glint_atlas`, `model_reducing`) do not regenerate removed `paletted_permutations` or
+/// `unstitch` sprites.
+fn append_atlas_filters(definition_json: &str, removed_ids: &[&str]) -> Option<Vec<u8>> {
+    let mut json: serde_json::Value = serde_json::from_str(definition_json).ok()?;
+    let sources = json.get_mut("sources")?.as_array_mut()?;
+    for id in removed_ids {
+        let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+        sources.push(serde_json::json!({
+            "type": "minecraft:filter",
+            "pattern": {
+                "namespace": format!("^{}$", escape_pattern(ns)),
+                "path": format!("^{}$", escape_pattern(path)),
+            }
+        }));
+    }
+    serde_json::to_vec(&json).ok()
+}
+
+fn escape_pattern(literal: &str) -> String {
+    let mut out = String::with_capacity(literal.len());
+    for c in literal.chars() {
+        if matches!(
+            c,
+            '.' | '^' | '$' | '*' | '+' | '?' | '[' | ']' | '|' | '\\' | '(' | ')' | '{' | '}'
+        ) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn stage_sprite(
@@ -1175,6 +1222,123 @@ mod tests {
                     .read("assets/split_mod/textures/shared_anim.png")
                     .unwrap(),
                 orig
+            );
+        });
+    }
+
+    #[test]
+    fn builtin_removed_generated_sprites_are_filtered_from_atlas_definition() {
+        struct RemoveGeneratedMod;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for RemoveGeneratedMod {
+            fn register_sprite_sources(
+                &self,
+                _: &mod_api::RegistrationContext,
+                event: &mut mod_api::RegisterSpriteSourcesEvent<'_>,
+            ) {
+                event.sources.push("gen_remove:strip".into());
+            }
+            fn sprite_source_read(
+                &self,
+                _: &mod_api::RegistrationContext,
+                event: &mut mod_api::SpriteSourceReadEvent<'_>,
+            ) {
+                if event.source != "gen_remove:strip"
+                    || event.atlas.to_string() != "minecraft:items"
+                {
+                    return;
+                }
+                event.output.push(mod_api::SpriteSourceOutput::Remove {
+                    sprite: Identifier::parse("minecraft:item/trim_gold").unwrap(),
+                });
+                event.output.push(mod_api::SpriteSourceOutput::Remove {
+                    sprite: Identifier::parse("minecraft:item/slice_a").unwrap(),
+                });
+            }
+        }
+
+        let px = encode((2, 2, vec![255; 16])).unwrap();
+        let items_def = r#"{"sources":[
+            {
+                "type": "paletted_permutations",
+                "textures": ["item/trim"],
+                "palette_key": "trims/color_palettes/trim_palette",
+                "permutations": {
+                    "gold": "trims/color_palettes/gold",
+                    "iron": "trims/color_palettes/iron"
+                }
+            },
+            {
+                "type": "unstitch",
+                "resource": "item/sheet",
+                "divisor_x": 2,
+                "divisor_y": 2,
+                "regions": [
+                    {"sprite": "item/slice_a", "x": 0, "y": 0, "width": 1, "height": 1},
+                    {"sprite": "item/slice_b", "x": 1, "y": 0, "width": 1, "height": 1}
+                ]
+            },
+            {"type": "gen_remove:strip"}
+        ]}"#;
+        let base = ResourceSource::indexed(BTreeMap::from([
+            (
+                "assets/minecraft/atlases/items.json".into(),
+                Resource::bytes(items_def.as_bytes().to_vec()),
+            ),
+            (
+                "assets/minecraft/textures/item/trim.png".into(),
+                Resource::bytes(px.clone()),
+            ),
+            (
+                "assets/minecraft/textures/item/sheet.png".into(),
+                Resource::bytes(px.clone()),
+            ),
+            (
+                "assets/minecraft/textures/trims/color_palettes/trim_palette.png".into(),
+                Resource::bytes(px.clone()),
+            ),
+            (
+                "assets/minecraft/textures/trims/color_palettes/gold.png".into(),
+                Resource::bytes(px.clone()),
+            ),
+            (
+                "assets/minecraft/textures/trims/color_palettes/iron.png".into(),
+                Resource::bytes(px),
+            ),
+        ]));
+        let input = ResourceRoot::new("prepared".into(), "cache".into(), base);
+        let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+            "gen_remove",
+            Box::new(RemoveGeneratedMod),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            let mut types = Vec::new();
+            Game::native_register_sprite_sources(&mod_api::RegistrationContext::new(), &mut types);
+            horizon_client_render::mod_sprite_sources::register(types);
+
+            let staged = stage_texture_atlases(input, &[]);
+            let atlases = atlas_sources::atlases(staged.source());
+            let items_sources = atlases.get("minecraft:items").expect("items atlas");
+            let mut textures = atlas_sources::list_textures(staged.source());
+            textures.sort_unstable();
+            let listed =
+                atlas_sources::list(items_sources, &textures, &mut atlas_sources::unasked);
+            assert!(
+                !listed.contains_key("minecraft:item/trim_gold"),
+                "removed paletted_permutations sprite must not be regenerated on unasked re-list"
+            );
+            assert!(
+                !listed.contains_key("minecraft:item/slice_a"),
+                "removed unstitch sprite must not be regenerated on unasked re-list"
+            );
+            assert!(
+                listed.contains_key("minecraft:item/trim_iron"),
+                "unremoved paletted_permutations sibling must remain listed"
+            );
+            assert!(
+                listed.contains_key("minecraft:item/slice_b"),
+                "unremoved unstitch sibling must remain listed"
             );
         });
     }
