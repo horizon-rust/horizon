@@ -1639,7 +1639,6 @@ mod tests {
             }
         };
         post.target.as_mut().unwrap().taa.as_mut().unwrap().external = Some(external);
-        let taa_res = TaaResources::new(&device, post.bind_layout());
         EXTERNAL_SEEN_LINEAR_LIGHT.store(true, std::sync::atomic::Ordering::SeqCst);
         EXTERNAL_SEEN_RESET.store(false, std::sync::atomic::Ordering::SeqCst);
         EXTERNAL_SHOULD_HANDLE.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1648,7 +1647,7 @@ mod tests {
         // 1. First handled frame through `resolve_upscaler_with`: requests reset on handoff,
         //    reports 2.2-encoded target (`linear_light == false`), and returns external output.
         {
-            let (_, frame, taa) = post.taa_frame().expect("TAA frame after jitter+prepare");
+            let (taa_res, frame, taa) = post.taa_frame().expect("TAA frame after jitter+prepare");
             let target = post.target.as_ref().unwrap();
             let mut encoder = device.create_command_encoder(&Default::default());
             let mut uploads = crate::gfx::upload::Uploads::new(&device);
@@ -1658,7 +1657,7 @@ mod tests {
                 &mut uploads,
                 &mut encoder,
                 target,
-                &taa_res,
+                taa_res,
                 frame,
                 taa,
                 None,
@@ -1690,8 +1689,9 @@ mod tests {
         }
 
         // 2. Second handled frame: external remains active, so reset is false.
+        post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         {
-            let (_, frame, taa) = post.taa_frame().expect("TAA frame");
+            let (taa_res, frame, taa) = post.taa_frame().expect("TAA frame");
             let target = post.target.as_ref().unwrap();
             let mut encoder = device.create_command_encoder(&Default::default());
             let mut uploads = crate::gfx::upload::Uploads::new(&device);
@@ -1701,7 +1701,7 @@ mod tests {
                 &mut uploads,
                 &mut encoder,
                 target,
-                &taa_res,
+                taa_res,
                 frame,
                 taa,
                 None,
@@ -1713,8 +1713,9 @@ mod tests {
 
         // 3. Listener declines: falls back to TAA and clears `external_was_active`.
         EXTERNAL_SHOULD_HANDLE.store(false, std::sync::atomic::Ordering::SeqCst);
+        post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         {
-            let (_, frame, taa) = post.taa_frame().expect("TAA frame");
+            let (taa_res, frame, taa) = post.taa_frame().expect("TAA frame");
             let target = post.target.as_ref().unwrap();
             let mut encoder = device.create_command_encoder(&Default::default());
             let mut uploads = crate::gfx::upload::Uploads::new(&device);
@@ -1724,14 +1725,14 @@ mod tests {
                 &mut uploads,
                 &mut encoder,
                 target,
-                &taa_res,
+                taa_res,
                 frame,
                 taa,
                 None,
                 Some(recording_upscale_listener),
             );
             assert!(
-                std::ptr::eq(shown, &taa.show),
+                taa.show.iter().any(|s| std::ptr::eq(shown, s)),
                 "declined frame falls back to TAA"
             );
             assert!(!handled);
@@ -1752,7 +1753,8 @@ mod tests {
         );
         let calls_before_warp = EXTERNAL_LISTENER_CALLS.load(std::sync::atomic::Ordering::SeqCst);
         {
-            let (_, frame, taa) = post.taa_frame().expect("warped TAA frame");
+            let (taa_res, mut frame, taa) = post.taa_frame().expect("warped TAA frame");
+            frame.motion.warp[0][0] = 1.0;
             assert!(frame.motion.is_warped());
             let target = post.target.as_ref().unwrap();
             let mut encoder = device.create_command_encoder(&Default::default());
@@ -1763,14 +1765,14 @@ mod tests {
                 &mut uploads,
                 &mut encoder,
                 target,
-                &taa_res,
+                taa_res,
                 frame,
                 taa,
                 None,
                 Some(recording_upscale_listener),
             );
             assert!(
-                std::ptr::eq(shown, &taa.show),
+                taa.show.iter().any(|s| std::ptr::eq(shown, s)),
                 "warped frame falls back to TAA"
             );
             assert!(!handled);
