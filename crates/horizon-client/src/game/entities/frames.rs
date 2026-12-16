@@ -902,31 +902,34 @@ impl Game<'_> {
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
         let mut round = self.native_tick_round();
-        let mut i = 0;
-        while i < self.item_frames.len() {
+        let ids: Vec<u32> = self.item_frames.iter().map(|f| f.id).collect();
+        let mut hint = 0;
+        for id in ids {
+            let Some(i) = (if self.item_frames.get(hint).is_some_and(|f| f.id == id) {
+                Some(hint)
+            } else {
+                self.item_frames.iter().position(|f| f.id == id)
+            }) else {
+                continue;
+            };
+            hint = i + 1;
             let at = center(&self.item_frames[i]);
             if !ticking(at[0].floor() as i32, at[2].floor() as i32) {
-                i += 1;
                 continue;
             }
-            let (id, kind) = (self.item_frames[i].id, self.item_frames[i].kind());
+            let kind = self.item_frames[i].kind();
             if !self.native_tick_pre_one(&mut round, id, kind) {
-                if self.item_frames.get(i).is_some_and(|f| f.id == id) {
-                    i += 1;
-                } else if let Some(pos) = self.item_frames.iter().position(|f| f.id == id) {
-                    i = pos + 1;
-                }
                 continue;
             }
             // The hook had `&mut self`: find the frame again by id.
-            let Some(pos) = (if self.item_frames.get(i).is_some_and(|f| f.id == id) {
+            let Some(i) = (if self.item_frames.get(i).is_some_and(|f| f.id == id) {
                 Some(i)
             } else {
                 self.item_frames.iter().position(|f| f.id == id)
             }) else {
                 continue;
             };
-            i = pos;
+            hint = i + 1;
             // A Pre hook may have discarded this frame: removal is only
             // queued, so it is still listed. A discard promises no loot,
             // so skip its tick body and Post and leave it for the sweep.
@@ -935,7 +938,6 @@ impl Game<'_> {
                 .removals
                 .contains(&super::commands::Target::Frame(id))
             {
-                i += 1;
                 continue;
             }
             self.item_frames[i].check_interval = self.item_frames[i].check_interval.wrapping_add(1);
@@ -945,7 +947,7 @@ impl Game<'_> {
                 {
                     if let Some(rm) = self.item_frames.iter().position(|g| g.id == id) {
                         self.item_frames.remove(rm);
-                        i = rm;
+                        hint = rm;
                     }
                     // BlockAttachedEntity.tick discards without a death event.
                     self.audio
@@ -960,18 +962,10 @@ impl Game<'_> {
                     continue;
                 }
             }
-            if self.item_frames.get(i).is_some_and(|f| f.id == id) {
+            if self.item_frames.get(i).is_some_and(|f| f.id == id)
+                || self.item_frames.iter().any(|f| f.id == id)
+            {
                 self.native_tick_post_one(&round, id, kind);
-                if self.item_frames.get(i).is_some_and(|f| f.id == id) {
-                    i += 1;
-                } else if let Some(pos) = self.item_frames.iter().position(|f| f.id == id) {
-                    i = pos + 1;
-                }
-            } else if self.item_frames.iter().any(|f| f.id == id) {
-                self.native_tick_post_one(&round, id, kind);
-                if let Some(pos) = self.item_frames.iter().position(|f| f.id == id) {
-                    i = pos + 1;
-                }
             }
         }
     }
@@ -1073,6 +1067,7 @@ impl Game<'_> {
                         yaw: visual_rotation_y_degrees(f),
                         pitch,
                         living: None,
+                        item: None,
                         values: Default::default(),
                     }
                     .into();

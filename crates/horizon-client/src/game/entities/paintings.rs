@@ -419,32 +419,34 @@ impl Game<'_> {
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
         let mut round = self.native_tick_round();
-        let mut i = 0;
-        while i < self.paintings.len() {
+        let ids: Vec<u32> = self.paintings.iter().map(|p| p.id).collect();
+        let mut hint = 0;
+        for id in ids {
+            let Some(i) = (if self.paintings.get(hint).is_some_and(|p| p.id == id) {
+                Some(hint)
+            } else {
+                self.paintings.iter().position(|p| p.id == id)
+            }) else {
+                continue;
+            };
+            hint = i + 1;
             let (lo, hi) = self.paintings[i].bounds();
             let centre = [0, 2].map(|k| ((lo[k] + hi[k]) / 2.0).floor() as i32);
             if !ticking(centre[0], centre[1]) {
-                i += 1;
                 continue;
             }
-            let id = self.paintings[i].id;
             if !self.native_tick_pre_one(&mut round, id, "minecraft:painting") {
-                if self.paintings.get(i).is_some_and(|p| p.id == id) {
-                    i += 1;
-                } else if let Some(pos) = self.paintings.iter().position(|p| p.id == id) {
-                    i = pos + 1;
-                }
                 continue;
             }
             // The hook had `&mut self`: find the painting again by id.
-            let Some(pos) = (if self.paintings.get(i).is_some_and(|p| p.id == id) {
+            let Some(i) = (if self.paintings.get(i).is_some_and(|p| p.id == id) {
                 Some(i)
             } else {
                 self.paintings.iter().position(|p| p.id == id)
             }) else {
                 continue;
             };
-            i = pos;
+            hint = i + 1;
             // A Pre hook may have discarded this painting: removal is only
             // queued, so it is still listed. Skip its tick body and Post
             // and leave it for the sweep.
@@ -453,7 +455,6 @@ impl Game<'_> {
                 .removals
                 .contains(&super::commands::Target::Painting(id))
             {
-                i += 1;
                 continue;
             }
             self.paintings[i].check_interval += 1;
@@ -464,18 +465,10 @@ impl Game<'_> {
                     continue;
                 }
             }
-            if self.paintings.get(i).is_some_and(|p| p.id == id) {
+            if self.paintings.get(i).is_some_and(|p| p.id == id)
+                || self.paintings.iter().any(|p| p.id == id)
+            {
                 self.native_tick_post_one(&round, id, "minecraft:painting");
-                if self.paintings.get(i).is_some_and(|p| p.id == id) {
-                    i += 1;
-                } else if let Some(pos) = self.paintings.iter().position(|p| p.id == id) {
-                    i = pos + 1;
-                }
-            } else if self.paintings.iter().any(|p| p.id == id) {
-                self.native_tick_post_one(&round, id, "minecraft:painting");
-                if let Some(pos) = self.paintings.iter().position(|p| p.id == id) {
-                    i = pos + 1;
-                }
             }
         }
     }

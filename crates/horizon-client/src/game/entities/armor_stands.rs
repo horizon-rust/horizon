@@ -355,6 +355,9 @@ struct StandTickPass {
     expired: Vec<u32>,
     /// Stands whose travel moved them this pass, by id.
     moved: Vec<u32>,
+    /// `EntityTypeTags.POWDER_SNOW_WALKABLE_MOBS` membership for armor stands,
+    /// asked once per pass.
+    powder_snow_walkable: bool,
 }
 impl Game<'_> {
     /// OptiFine CIT: the winning armour or elytra rule (`kind`) of the worn `stack`. No lookup
@@ -1289,6 +1292,12 @@ impl Game<'_> {
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
         let mut round = self.native_tick_round();
+        // `EntityTypeTags.POWDER_SNOW_WALKABLE_MOBS`: a datapack can add the
+        // stand's type, and tag reloads apply to stands already placed.
+        let powder_snow_walkable = self
+            .entity_type_tags()
+            .get("minecraft:powder_snow_walkable_mobs")
+            .is_some_and(|members| members.contains("minecraft:armor_stand"));
         let mut pass = StandTickPass {
             obstacles: None,
             nearby: Vec::new(),
@@ -1296,20 +1305,23 @@ impl Game<'_> {
             dead: Vec::new(),
             expired: Vec::new(),
             moved: Vec::new(),
+            powder_snow_walkable,
         };
-        let mut i = 0;
-        while i < self.armor_stands.len() {
+        let ids: Vec<u32> = self.armor_stands.iter().map(|a| a.id).collect();
+        let mut hint = 0;
+        for id in ids {
+            let Some(i) = (if self.armor_stands.get(hint).is_some_and(|a| a.id == id) {
+                Some(hint)
+            } else {
+                self.armor_stands.iter().position(|a| a.id == id)
+            }) else {
+                continue;
+            };
+            hint = i + 1;
             if !take(&self.armor_stands[i]) {
-                i += 1;
                 continue;
             }
-            let id = self.armor_stands[i].id;
             self.tick_one_armor_stand(i, &mut pass, &ticking, &mut round)?;
-            if self.armor_stands.get(i).is_some_and(|a| a.id == id) {
-                i += 1;
-            } else if let Some(pos) = self.armor_stands.iter().position(|a| a.id == id) {
-                i = pos + 1;
-            }
         }
         // By id: a damage listener run for an earlier death may have removed a stand.
         for (id, damage_type) in pass.dead {
@@ -1389,6 +1401,12 @@ impl Game<'_> {
         ticking: &impl Fn(i32, i32) -> bool,
         round: &mut crate::game::native_ticks::TickRound,
     ) -> Result<()> {
+        // Written only if it changes: a `&mut` is a touch (sync_dirty), and
+        // assigning before the skip paths below would rebuild every resting
+        // stand's network state each tick.
+        if self.armor_stands[i].powder_snow_walkable != pass.powder_snow_walkable {
+            self.armor_stands[i].powder_snow_walkable = pass.powder_snow_walkable;
+        }
         let at = self.armor_stands[i].position;
         if !ticking(at.x.floor() as i32, at.z.floor() as i32) {
             // Written only if it changes: a `&mut` is a touch, and a stand out of range that
@@ -1422,6 +1440,16 @@ impl Game<'_> {
         }) else {
             return Ok(());
         };
+        // A Pre hook may have discarded this stand: removal is only
+        // queued, so it is still listed. A discard promises no loot,
+        // so skip its tick body and Post and leave it for the sweep.
+        if self
+            .persist
+            .removals
+            .contains(&super::commands::Target::Stand(id))
+        {
+            return Ok(());
+        }
         if self.armor_stands[i].first_tick {
             self.armor_stands[i].first_tick = false;
         }
@@ -1651,7 +1679,18 @@ impl Game<'_> {
         self.armor_stands[i].stick_in_blocks(&self.world, self.res.facts());
         let a = &self.armor_stands[i];
         if !a.marker && !a.no_gravity {
-            self.entity_powder_snow_particles(a.previous, a.position, a.bounds(), a.velocity, true);
+            // `Entity.getKnownMovement`: the move this tick made. The
+            // stand's velocity is zeroed by the stuck move powder snow
+            // sets, so it would gate the snowflake away while the stand
+            // still travels sideways.
+            let known = a.position.subtract(a.previous);
+            self.entity_powder_snow_particles(
+                a.previous,
+                a.position,
+                a.bounds(),
+                known,
+                true,
+            );
         }
         // LivingEntity.aiStep calls pushEntities after travel. The stand's
         // own doPush is empty; only this shove runs.
@@ -1841,7 +1880,7 @@ impl Game<'_> {
                     .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
             {
                 for &pos in &snow {
-                    self.powder_snow_melt(pos);
+                    self.powder_snow_melt_nonplayer(pos);
                 }
             }
             let a = &mut self.armor_stands[i];
@@ -4069,6 +4108,18 @@ mod stand_stuck_tests {
     use horizon_client::motion::PlayerMotion;
     use horizon_core::{geometry::Vec3, position::BlockPos};
 
+    /// One particle-engine tick: queued spawns go live (`particlesToAdd`).
+    fn tick_particles(game: &mut crate::game::Game<'_>) {
+        let level = horizon_client::particles::ParticleLevel {
+            world: &game.world,
+            facts: game.res.facts(),
+            collision: game.collision,
+            player: None,
+            cached_chunk: std::cell::Cell::new(None),
+        };
+        game.particles.tick(&level);
+    }
+
     /// A game with a stone floor at y 189, commands on, and a stand summoned at `y` over
     /// (4.5, 4.5) after `setup`.
     fn stand_game<'a>(
@@ -4123,6 +4174,66 @@ mod stand_stuck_tests {
             }
         }
         panic!("the stand never reached the snow");
+    }
+
+    /// `PowderSnowBlock.entityInside` for a stand: a burning stand melts the
+    /// snow it is in even outside the world border, because vanilla's
+    /// `Entity.mayInteract` is unconditional and `ServerLevel` restricts only
+    /// players (`ServerPlayer.mayInteract`).
+    #[test]
+    #[ignore = "daily"]
+    fn a_burning_stand_melts_powder_snow_outside_the_border() {
+        let mut resources = None;
+        let mut game = stand_game(&mut resources, "setblock 4 190 4 powder_snow", 190.0);
+        game.border.set_center([1000.0, 1000.0]);
+        game.border.set_size(100.0);
+        game.armor_stands[0].fire_ticks = 100;
+        game.tick_armor_stands().unwrap();
+        let state = game.world.block(4, 190, 4);
+        assert_eq!(
+            &*game.res.facts().get(state).name,
+            "minecraft:air",
+            "the burning stand melts the snow outside the border"
+        );
+        assert!(
+            game.armor_stands[0].fire_ticks <= 0,
+            "the snow puts the stand out"
+        );
+    }
+
+    /// `PowderSnowBlock.entityInside`'s snowflake for a stand: the gate is
+    /// `getKnownMovement`, the move this tick made, not the velocity the
+    /// stuck move zeroes, so a stand travelling sideways through powder snow
+    /// throws snowflakes tick after tick.
+    #[test]
+    #[ignore = "daily"]
+    fn a_stand_moving_through_powder_snow_throws_snowflakes() {
+        let mut resources = None;
+        let mut game = stand_game(&mut resources, "fill 0 190 0 15 196 15 powder_snow", 193.0);
+        game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
+        // `ClientLevel.addParticle` drops flakes past 32 blocks of the camera.
+        game.particles.camera = [4.5, 193.0, 4.5];
+        // Spawned particles queue in the engine until its next tick.
+        tick_particles(&mut game);
+        // One tick to establish the stuck state before the baseline: a new
+        // stand starts unstuck, so its first move keeps its horizontal
+        // velocity and a velocity-gated snowflake could satisfy the count
+        // below even if every stuck tick emitted nothing.
+        game.armor_stands[0].velocity.x = 0.3;
+        game.tick_armor_stands().unwrap();
+        tick_particles(&mut game);
+        let before = game.particles.len();
+        for _ in 0..40 {
+            game.armor_stands[0].velocity.x = 0.3;
+            game.tick_armor_stands().unwrap();
+        }
+        tick_particles(&mut game);
+        assert!(
+            game.particles.len() > before,
+            "a sideways stand in powder snow throws snowflakes: {} -> {}",
+            before,
+            game.particles.len()
+        );
     }
 
     /// `Entity.applyEffectsFromBlocks` sweeps the whole move: a stand falling 4 blocks in one

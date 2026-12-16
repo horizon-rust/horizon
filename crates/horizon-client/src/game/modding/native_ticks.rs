@@ -1359,4 +1359,235 @@ mod tests {
             assert!(game.armor_stands[0].position.y < 64.0);
         });
     }
+
+    #[test]
+    fn entity_tick_pre_discard_and_mid_pass_removals_keep_siblings_ticking() {
+        if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
+            return;
+        }
+        use horizon_client::chunk::Chunk;
+        use horizon_client::entities::{ArmorStand, ItemFrame, Painting};
+        use horizon_core::geometry::Vec3;
+        use horizon_gameplay::trident::ThrownTrident;
+        use mod_api::{
+            EntityTickListenedEvent, EntityTickPostEvent, EntityTickPreEvent, Flow, Hooks,
+            ModEntry, Mods, ServerHost,
+        };
+        use std::sync::{Arc, Mutex};
+
+        const DISCARD_TRIDENT: u32 = 601;
+        const DISCARD_STAND: u32 = 602;
+        const FRAME_A: u32 = 611;
+        const FRAME_B: u32 = 612;
+        const FRAME_C: u32 = 613;
+        const PAINTING_A: u32 = 621;
+        const PAINTING_B: u32 = 622;
+        const PAINTING_C: u32 = 623;
+        const TRIDENT_A: u32 = 631;
+        const TRIDENT_B: u32 = 632;
+        const TRIDENT_C: u32 = 633;
+        const STAND_A: u32 = 641;
+        const STAND_B: u32 = 642;
+        const STAND_C: u32 = 643;
+
+        struct MutationMod {
+            log: Arc<Mutex<Vec<(u32, &'static str)>>>,
+        }
+        #[mod_api::__subscriptions]
+        impl Hooks for MutationMod {
+            fn entity_tick_listened(
+                &self,
+                _host: &mut dyn ServerHost,
+                event: &mut EntityTickListenedEvent,
+            ) {
+                event.listened = true;
+            }
+            fn entity_tick_pre(
+                &self,
+                host: &mut dyn ServerHost,
+                event: &mut EntityTickPreEvent<'_>,
+            ) -> Flow {
+                self.log.lock().unwrap().push((event.entity, "pre"));
+                if matches!(event.entity, DISCARD_TRIDENT | DISCARD_STAND)
+                    && let Some(entity) = host.entity(event.entity)
+                {
+                    assert!(entity.discard(host));
+                }
+                Flow::Continue
+            }
+            fn entity_tick_post(
+                &self,
+                host: &mut dyn ServerHost,
+                event: &mut EntityTickPostEvent<'_>,
+            ) {
+                self.log.lock().unwrap().push((event.entity, "post"));
+                let cmd = match event.entity {
+                    FRAME_B => {
+                        Some("kill @e[type=minecraft:item_frame,x=1,y=63,z=1,dx=4,dy=2,dz=2]")
+                    }
+                    PAINTING_B => {
+                        Some("kill @e[type=minecraft:painting,x=1,y=63,z=1,dx=4,dy=2,dz=2]")
+                    }
+                    TRIDENT_B => {
+                        Some("kill @e[type=minecraft:trident,x=1,y=63,z=1,dx=4,dy=2,dz=2]")
+                    }
+                    STAND_B => {
+                        Some("kill @e[type=minecraft:armor_stand,x=1,y=63,z=1,dx=4,dy=2,dz=2]")
+                    }
+                    _ => None,
+                };
+                if let Some(cmd) = cmd {
+                    assert!(
+                        host.commands().run_command(cmd),
+                        "kill command failed: {cmd}"
+                    );
+                }
+            }
+        }
+
+        let make_frame = |id: u32, x: i32| ItemFrame {
+            attachment_lifetime: Default::default(),
+            join: Default::default(),
+            id,
+            pos: [x, 64, 2],
+            facing: 3,
+            glow: false,
+            item: None,
+            rotation: 0,
+            drop_chance: 1.0,
+            fixed: false,
+            invisible: false,
+            check_interval: 0,
+            custom_name: None,
+            random: horizon_core::random::EntityRandom::own(
+                horizon_core::random::LegacyRandom::new(0),
+            ),
+            size_answer: None,
+        };
+        let make_painting = |id: u32, x: i32| Painting {
+            attachment_lifetime: Default::default(),
+            join: Default::default(),
+            id,
+            pos: [x, 64, 2],
+            facing: 0,
+            variant: Arc::from("minecraft:kebab"),
+            width: 1,
+            height: 1,
+            check_interval: 0,
+            size_answer: None,
+        };
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mods: Mods = vec![ModEntry::new(
+            "family_mutation_test",
+            Box::new(MutationMod { log: log.clone() }),
+        )]
+        .into();
+
+        mod_platform::testing::with_mods(mods, || {
+            let mut resources = None;
+            let mut game = crate::game::native_machines::tests::server_game(&mut resources);
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+
+            // Pre-discarded trident and armor stand must neither tick nor hear Post.
+            let mut discarded_trident =
+                ThrownTrident::remote(DISCARD_TRIDENT, Vec3::new(10.5, 64.5, 2.5), 0.0, 0.0);
+            discarded_trident.velocity = Vec3::new(1.0, 0.0, 0.0);
+            game.tridents.push(discarded_trident);
+            let mut discarded_stand =
+                ArmorStand::new(DISCARD_STAND, Vec3::new(10.5, 64.0, 2.5), 0.0);
+            discarded_stand.fire_ticks = 20;
+            discarded_stand.health = 0.5;
+            game.armor_stands.push(discarded_stand);
+
+            // Killing current (B) + earlier (A) in Post must still tick sibling C.
+            game.item_frames.push(make_frame(FRAME_A, 2));
+            game.item_frames.push(make_frame(FRAME_B, 4));
+            game.item_frames.push(make_frame(FRAME_C, 8));
+            game.paintings.push(make_painting(PAINTING_A, 2));
+            game.paintings.push(make_painting(PAINTING_B, 4));
+            game.paintings.push(make_painting(PAINTING_C, 8));
+            for (id, x) in [(TRIDENT_A, 2.5), (TRIDENT_B, 4.5), (TRIDENT_C, 8.5)] {
+                let mut t = ThrownTrident::remote(id, Vec3::new(x, 64.5, 2.5), 0.0, 0.0);
+                t.in_ground = true;
+                t.no_physics = true;
+                game.tridents.push(t);
+            }
+            for (id, x) in [(STAND_A, 2.5), (STAND_B, 4.5), (STAND_C, 8.5)] {
+                let mut s = ArmorStand::new(id, Vec3::new(x, 64.0, 2.5), 0.0);
+                s.no_gravity = true;
+                game.armor_stands.push(s);
+            }
+
+            game.tick_item_frames();
+            game.tick_paintings();
+            game.tick_tridents();
+            game.tick_armor_stands().unwrap();
+
+            // Pre-discarded trident and stand stayed untouched (no tick body, no drops).
+            let dt = game
+                .tridents
+                .iter()
+                .find(|t| t.id == DISCARD_TRIDENT)
+                .unwrap();
+            assert_eq!(dt.age, 0);
+            assert_eq!(dt.position.x, 10.5);
+            let ds = game
+                .armor_stands
+                .iter()
+                .find(|a| a.id == DISCARD_STAND)
+                .unwrap();
+            assert!(ds.first_tick);
+            assert_eq!(ds.health, 0.5);
+
+            // Sibling C ticked in every family despite A and B being killed in B's Post.
+            assert_eq!(
+                game.item_frames
+                    .iter()
+                    .find(|f| f.id == FRAME_C)
+                    .map(|f| f.check_interval),
+                Some(1)
+            );
+            assert_eq!(
+                game.paintings
+                    .iter()
+                    .find(|p| p.id == PAINTING_C)
+                    .map(|p| p.check_interval),
+                Some(1)
+            );
+            assert_eq!(
+                game.tridents
+                    .iter()
+                    .find(|t| t.id == TRIDENT_C)
+                    .map(|t| t.age),
+                Some(1)
+            );
+            assert_eq!(
+                game.armor_stands
+                    .iter()
+                    .find(|a| a.id == STAND_C)
+                    .map(|a| a.first_tick),
+                Some(false)
+            );
+
+            let recorded = log.lock().unwrap().clone();
+            assert!(
+                !recorded.contains(&(DISCARD_TRIDENT, "post")),
+                "Pre-discarded trident must not hear Post"
+            );
+            assert!(
+                !recorded.contains(&(DISCARD_STAND, "post")),
+                "Pre-discarded armor stand must not hear Post"
+            );
+            for c in [FRAME_C, PAINTING_C, TRIDENT_C, STAND_C] {
+                assert!(
+                    recorded.contains(&(c, "pre")) && recorded.contains(&(c, "post")),
+                    "sibling {c} must receive both Pre and Post"
+                );
+            }
+        });
+    }
 }
