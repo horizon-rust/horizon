@@ -8226,8 +8226,14 @@ impl Game<'_> {
             .copied()
             .filter(|key| self.world.chunks.contains_key(key))
             .collect();
-        let provenance = self.provenance_on();
-        let mut saved_census = Vec::new();
+        let provenance_sink = self
+            .provenance_on()
+            .then(|| {
+                self.lan
+                    .as_ref()
+                    .and_then(|host| host.hub.provenance().map(|sink| (sink, host.hub.ticks)))
+            })
+            .flatten();
         modified.save_eagerly(
             Instant::now(),
             || Instant::now() < deadline && save.active_chunk_writes() < 128,
@@ -8239,28 +8245,40 @@ impl Game<'_> {
                     return false;
                 }
                 // Stamp and snapshot provenance before `with_entities` captures the chunk for disk,
-                // so the ledger's sealed state matches what `save_later` writes even if the chunk
-                // later unloads without further edits.
-                let census = provenance
-                    .then(|| self.collect_chunk_provenance([key]))
-                    .flatten();
+                // and defer publishing `Pass::Save` until the writer thread durably persists the
+                // chunk so a queued or failed write cannot seal the ledger ahead of disk.
+                let on_persisted: Option<Box<dyn FnOnce() + Send>> =
+                    provenance_sink.as_ref().and_then(|(sink, tick)| {
+                        let census = self.collect_chunk_provenance([key])?;
+                        if census.is_empty() {
+                            return None;
+                        }
+                        let sink = Arc::clone(sink);
+                        let tick = *tick;
+                        Some(Box::new(move || {
+                            for (place, held) in &census {
+                                sink.census(&horizon_core::provenance::Census {
+                                    tick,
+                                    pass: horizon_core::provenance::Pass::Save,
+                                    place: *place,
+                                    held,
+                                });
+                            }
+                        }) as Box<dyn FnOnce() + Send>)
+                    });
                 let Some(chunk) = self.world.chunks.get(&key) else {
                     return false;
                 };
                 let chunks = self.with_entities([chunk]);
-                match save.save_later_with_poi_claims(
+                match save.save_later_with_poi_claims_on_persisted(
                     &chunks,
                     self.pack.assets.registry,
                     world_biomes!(self),
                     abandoned.as_deref(),
                     Some(poi_claims.clone()),
+                    on_persisted,
                 ) {
-                    Ok(_) => {
-                        if let Some(census) = census {
-                            saved_census.extend(census);
-                        }
-                        true
-                    }
+                    Ok(_) => true,
                     Err(e) => {
                         log::warn!("Horizon: failed to save changed chunks: {e}");
                         false
@@ -8269,9 +8287,6 @@ impl Game<'_> {
             },
         );
         self.world.modified = modified;
-        if !saved_census.is_empty() {
-            self.publish_provenance_census(horizon_core::provenance::Pass::Save, &saved_census);
-        }
     }
     fn preview_loading_overlay(&self, desired_ms: u32) -> bool {
         if desired_ms == 0

@@ -482,7 +482,15 @@ impl Game<'_> {
             .add(super::region_profile::Step::StreamEntities, timing);
         self.native_full_chunk_snapshots(&modified);
         let saved: Result<()> = if modified.is_empty() {
-            Ok(())
+            if census.is_some()
+                && unloaded
+                    .iter()
+                    .any(|chunk| self.save.has_pending_region_write((chunk.x, chunk.z)))
+            {
+                self.save.flush()
+            } else {
+                Ok(())
+            }
         } else {
             horizon_client::spans::time("save_chunks", || {
                 let poi_claims = self.poi_claim_snapshot();
