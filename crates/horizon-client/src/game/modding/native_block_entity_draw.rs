@@ -521,6 +521,11 @@ impl BlockEntityDraw {
         self.dynamic_textured_quad(kind, handle, corners, uv, tint)
     }
 
+    #[cfg(test)]
+    pub(super) fn test_set_unlit(&mut self, on: bool) {
+        self.unlit = on;
+    }
+
     /// This frame on the client's animation clock (`Game::animation_time`),
     /// which turns its `spin` parts and `animation_time` reads.
     pub(super) fn animated(mut self, time: f64) -> Self {
@@ -902,7 +907,14 @@ impl BlockEntityDraw {
         } else {
             normal
         };
-        let (color, mut normal_bytes) = if self.spinning() {
+        let light = if self.unlit {
+            horizon_client::mobs::render::FULL_BRIGHT
+        } else {
+            self.light
+        };
+        let (color, mut normal_bytes) = if self.unlit {
+            (shaded(tint, 1.0), [0; 4])
+        } else if self.spinning() || self.shader_lit {
             let n = (normal * 127.0).round();
             (shaded(tint, 1.0), [n.x as i8, n.y as i8, n.z as i8, 127])
         } else {
@@ -925,7 +937,7 @@ impl BlockEntityDraw {
                 uv,
                 layer,
                 color,
-                light: self.light,
+                light,
                 normal: normal_bytes,
                 glint_uv,
             });

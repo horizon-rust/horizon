@@ -494,23 +494,29 @@ impl Game<'_> {
         // carry `u32::MAX` and cloned world mobs their server id, so only the
         // local player matches here.
         let _model_posed = self.mod_model_posed_scope(mob.id == 0);
+        let dynamic_skin = mob
+            .skin
+            .as_deref()
+            .and_then(|s| self.dynamic_textures.lookup(s).map(|(h, _)| h));
         horizon_client::mobs::cem_anim::in_gui(|| {
             if modded {
                 return;
             }
-            horizon_client::mobs::render::render_with_hidden(
-                mob,
-                partial,
-                camera,
-                &lookup,
-                FULL_BRIGHT,
-                self.res.mob_data(),
-                &worn,
-                &[],
-                Default::default(),
-                added.is_some().then_some(&mut parts),
-                out,
-            );
+            horizon_client::mobs::render::with_dynamic_skin(dynamic_skin, || {
+                horizon_client::mobs::render::render_with_hidden(
+                    mob,
+                    partial,
+                    camera,
+                    &lookup,
+                    FULL_BRIGHT,
+                    self.res.mob_data(),
+                    &worn,
+                    &[],
+                    Default::default(),
+                    added.is_some().then_some(&mut parts),
+                    out,
+                );
+            });
         });
         self.mod_layer_geometry(mob, None, parts, added, partial, camera, FULL_BRIGHT, out);
     }

@@ -89,26 +89,59 @@ pub fn collect_dynamic_texture_runs(
     out.push((handle, start..quads.len() as u32));
 }
 
+/// Coalesces consecutive hand quads into `(Option<dynamic_handle>, quad_range)` runs when at
+/// least one quad samples a standalone dynamic GPU texture; leaves `out` empty otherwise.
+pub fn collect_hand_dynamic_runs(
+    quads: &[[Vertex; 4]],
+    out: &mut Vec<(Option<u32>, std::ops::Range<u32>)>,
+) {
+    out.clear();
+    if !quads.iter().any(|q| is_dynamic_overlay(q[0].layer)) {
+        return;
+    }
+    let key =
+        |q: &[Vertex; 4]| is_dynamic_overlay(q[0].layer).then(|| dynamic_texture_handle(&q[0]));
+    let Some((first, rest)) = quads.split_first() else {
+        return;
+    };
+    let mut handle = key(first);
+    let mut start = 0u32;
+    for (i, quad) in rest.iter().enumerate() {
+        let next = key(quad);
+        if next != handle {
+            let end = (i + 1) as u32;
+            out.push((handle, start..end));
+            handle = next;
+            start = end;
+        }
+    }
+    out.push((handle, start..quads.len() as u32));
+}
+
 /// Shared renderer resources passed into [`EntityDynamicTextures::prepare`].
 pub(super) struct EntityDynamicContext<'a> {
     pub device: &'a wgpu::Device,
     pub entity_bindings: &'a wgpu::BindGroupLayout,
     pub globals: &'a wgpu::Buffer,
+    pub hand_globals: &'a wgpu::Buffer,
     pub lightmap_view: &'a wgpu::TextureView,
     pub lightmap_sampler: &'a wgpu::Sampler,
     pub hud: &'a crate::hud::HudBatch,
 }
 
 /// Cached per-handle `entity_bindings` bind groups and per-frame coalesced runs for
-/// standalone dynamic GPU texture quads in the entity/block-entity world pass.
+/// standalone dynamic GPU texture quads in the entity/block-entity world and hand passes.
 pub(super) struct EntityDynamicTextures {
     glint_view: wgpu::TextureView,
     glint_sampler: wgpu::Sampler,
     glint_armor_view: wgpu::TextureView,
     groups: std::collections::HashMap<u32, (u64, wgpu::BindGroup)>,
     missing: Option<wgpu::BindGroup>,
+    hand_groups: std::collections::HashMap<u32, (u64, wgpu::BindGroup)>,
+    hand_missing: Option<wgpu::BindGroup>,
     pub opaque_runs: Vec<(u32, std::ops::Range<u32>)>,
     pub translucent_runs: Vec<(u32, std::ops::Range<u32>)>,
+    pub hand_runs: Vec<(Option<u32>, std::ops::Range<u32>)>,
 }
 
 impl EntityDynamicTextures {
@@ -123,8 +156,11 @@ impl EntityDynamicTextures {
             glint_armor_view,
             groups: std::collections::HashMap::default(),
             missing: None,
+            hand_groups: std::collections::HashMap::default(),
+            hand_missing: None,
             opaque_runs: Vec::new(),
             translucent_runs: Vec::new(),
+            hand_runs: Vec::new(),
         }
     }
 
@@ -135,6 +171,13 @@ impl EntityDynamicTextures {
             .or(self.missing.as_ref())
     }
 
+    pub(super) fn hand_group(&self, handle: u32) -> Option<&wgpu::BindGroup> {
+        self.hand_groups
+            .get(&handle)
+            .map(|(_, g)| g)
+            .or(self.hand_missing.as_ref())
+    }
+
     pub(super) fn prepare(
         &mut self,
         ctx: EntityDynamicContext<'_>,
@@ -142,41 +185,50 @@ impl EntityDynamicTextures {
         encoder: &mut wgpu::CommandEncoder,
         combined: &[Vertex],
         [first_dynamic_quad, opaque_quads, translucent_quads]: [usize; 3],
+        hand: &[Vertex],
     ) {
         self.opaque_runs.clear();
         self.translucent_runs.clear();
+        self.hand_runs.clear();
         let Some(store_arc) = ctx.hud.dynamic_store.as_ref() else {
             self.groups.clear();
+            self.hand_groups.clear();
             return;
         };
         let mut store = store_arc.lock().unwrap();
         self.groups
             .retain(|handle, (revision, _)| store.revision(*handle) == Some(*revision));
-        if opaque_quads == 0 && translucent_quads == 0 {
+        self.hand_groups
+            .retain(|handle, (revision, _)| store.revision(*handle) == Some(*revision));
+        collect_hand_dynamic_runs(hand.as_chunks::<4>().0, &mut self.hand_runs);
+        let has_world = opaque_quads > 0 || translucent_quads > 0;
+        let has_hand = !self.hand_runs.is_empty();
+        if !has_world && !has_hand {
             return;
         }
-        let all_quads = combined.as_chunks::<4>().0;
-        if first_dynamic_quad + opaque_quads + translucent_quads > all_quads.len() {
-            return;
+        if has_world {
+            let all_quads = combined.as_chunks::<4>().0;
+            if first_dynamic_quad + opaque_quads + translucent_quads <= all_quads.len() {
+                collect_dynamic_texture_runs(
+                    &all_quads[first_dynamic_quad..first_dynamic_quad + opaque_quads],
+                    &mut self.opaque_runs,
+                );
+                collect_dynamic_texture_runs(
+                    &all_quads[first_dynamic_quad + opaque_quads
+                        ..first_dynamic_quad + opaque_quads + translucent_quads],
+                    &mut self.translucent_runs,
+                );
+            }
         }
-        collect_dynamic_texture_runs(
-            &all_quads[first_dynamic_quad..first_dynamic_quad + opaque_quads],
-            &mut self.opaque_runs,
-        );
-        collect_dynamic_texture_runs(
-            &all_quads[first_dynamic_quad + opaque_quads
-                ..first_dynamic_quad + opaque_quads + translucent_quads],
-            &mut self.translucent_runs,
-        );
         let sampler = store.sampler(ctx.device);
-        let make_group = |view: &wgpu::TextureView, label: &'static str| {
+        let make_group = |globals: &wgpu::Buffer, view: &wgpu::TextureView, label: &'static str| {
             ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: ctx.entity_bindings,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: ctx.globals.as_entire_binding(),
+                        resource: globals.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -214,14 +266,46 @@ impl EntityDynamicTextures {
             if rev == 0 {
                 self.groups.remove(&handle);
                 if self.missing.is_none() {
-                    self.missing = Some(make_group(&view, "Entity dynamic missing"));
+                    self.missing = Some(make_group(ctx.globals, &view, "Entity dynamic missing"));
                 }
                 continue;
             }
             let cached = self.groups.get(&handle).is_some_and(|(r, _)| *r == rev);
             if !cached {
-                self.groups
-                    .insert(handle, (rev, make_group(&view, "Entity dynamic texture")));
+                self.groups.insert(
+                    handle,
+                    (
+                        rev,
+                        make_group(ctx.globals, &view, "Entity dynamic texture"),
+                    ),
+                );
+            }
+        }
+        for &(handle, _) in &self.hand_runs {
+            let Some(handle) = handle else {
+                continue;
+            };
+            let (view, rev) = store.view_and_revision(ctx.device, uploads, encoder, handle);
+            if rev == 0 {
+                self.hand_groups.remove(&handle);
+                if self.hand_missing.is_none() {
+                    self.hand_missing =
+                        Some(make_group(ctx.hand_globals, &view, "Hand dynamic missing"));
+                }
+                continue;
+            }
+            let cached = self
+                .hand_groups
+                .get(&handle)
+                .is_some_and(|(r, _)| *r == rev);
+            if !cached {
+                self.hand_groups.insert(
+                    handle,
+                    (
+                        rev,
+                        make_group(ctx.hand_globals, &view, "Hand dynamic texture"),
+                    ),
+                );
             }
         }
     }
@@ -1635,5 +1719,24 @@ mod tests {
         let mut trans_runs = Vec::new();
         collect_dynamic_texture_runs(&combined_quads[3..5], &mut trans_runs);
         assert_eq!(trans_runs, vec![(9, 0..1), (5, 1..2)]);
+
+        // Hand dynamic runs stay empty when no dynamic quads are present, and coalesce mixed
+        // atlas + dynamic-arm quads otherwise.
+        let mut hand_runs = Vec::new();
+        let plain_hand = [quad(0, 0, 0.0), quad(0, 0, 0.0)];
+        collect_hand_dynamic_runs(&plain_hand, &mut hand_runs);
+        assert!(hand_runs.is_empty());
+
+        let mixed_hand = [
+            quad(DYNAMIC_OPAQUE_OVERLAY, 7, 0.0),
+            quad(DYNAMIC_OPAQUE_OVERLAY, 7, 0.0),
+            quad(0, 0, 0.0),
+            quad(DYNAMIC_OPAQUE_OVERLAY, 11, 0.0),
+        ];
+        collect_hand_dynamic_runs(&mixed_hand, &mut hand_runs);
+        assert_eq!(
+            hand_runs,
+            vec![(Some(7), 0..2), (None, 2..3), (Some(11), 3..4)]
+        );
     }
 }

@@ -5848,10 +5848,25 @@ impl Renderer {
     /// The first-person hand's quads, which follow `first` quads of the entity buffer.
     fn draw_hand(&self, pass: &mut wgpu::RenderPass<'_>, quads: u32, first: u32) {
         pass.set_pipeline(&self.entity_pipeline);
-        pass.set_bind_group(0, &self.hand_group, &[]);
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
-        pass.draw_indexed(0..quads * 6, (first * 4) as i32, 0..1);
+        self.draw_hand_runs(pass, quads, (first * 4) as i32);
+    }
+
+    fn draw_hand_runs(&self, pass: &mut wgpu::RenderPass<'_>, quads: u32, first_vertex: i32) {
+        if self.entity_dynamic.hand_runs.is_empty() {
+            pass.set_bind_group(0, &self.hand_group, &[]);
+            pass.draw_indexed(0..quads * 6, first_vertex, 0..1);
+            return;
+        }
+        for (handle, range) in &self.entity_dynamic.hand_runs {
+            let group = handle
+                .and_then(|h| self.entity_dynamic.hand_group(h))
+                .unwrap_or(&self.hand_group);
+            pass.set_bind_group(0, group, &[]);
+            let count = range.end - range.start;
+            pass.draw_indexed(0..count * 6, first_vertex + (range.start * 4) as i32, 0..1);
+        }
     }
     /// The shared atlas's LabPBR maps (`HudAtlas::material_maps`), uploaded for the shader packs
     /// loaded from now on; a map too large for this GPU is left out.
@@ -12672,6 +12687,7 @@ impl Renderer {
                 device: &self.device,
                 entity_bindings: &self.entity_bindings,
                 globals: &self.globals,
+                hand_globals: &self.hand_globals,
                 lightmap_view: &self.lightmap_view,
                 lightmap_sampler: &self.lightmap_sampler,
                 hud: frame.hud,
@@ -12685,6 +12701,7 @@ impl Renderer {
                 dynamic_opaque_quads as usize,
                 dynamic_translucent_quads as usize,
             ],
+            frame.hand,
         );
         if culling && let Some(cull) = &mut self.cull {
             cull.upload(
@@ -15957,10 +15974,9 @@ impl Renderer {
                 .and_then(|n| n.entity_layers());
             let stage = stage.and_then(|l| l.hand(self.output.frame.overlay_format));
             external::set_entity_pipeline(&mut pass, stage, own, false, self.entity_quads.group());
-            pass.set_bind_group(0, &self.hand_group, &[]);
             pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
-            pass.draw_indexed(0..overlay.hand_quads * 6, overlay.first_hand_vertex, 0..1);
+            self.draw_hand_runs(&mut pass, overlay.hand_quads, overlay.first_hand_vertex);
         }
         // A native mod's turn after the hand, on the real frame only.
         if overlay.real && world && native_render::hand_drawn_hooked() {

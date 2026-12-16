@@ -163,6 +163,28 @@ fn textured_quad_validates_live_texture_hand_draw_and_encodes_handle() {
     assert_eq!(dynamic_texture_handle(&verts[4]), handle);
     assert!(!culls_back(verts[4].normal));
 
+    // Unlit textured_quad emits FULL_BRIGHT light and full-brightness tint even at light 0.
+    let mut unlit_draw = BlockEntityDraw::posed(
+        0.0,
+        0,
+        0,
+        [0; 3],
+        Mat4::IDENTITY,
+        diffuse_lights(false),
+        Vec::new(),
+    );
+    unlit_draw.test_set_unlit(true);
+    assert!(submit(&mut unlit_draw, trans_rt, corners, uv, &textures));
+    assert!(submit(&mut unlit_draw, solid_rt, corners, uv, &textures));
+    let unlit_verts = unlit_draw.into_vertices();
+    assert_eq!(unlit_verts.len(), 8);
+    for v in &unlit_verts {
+        assert_eq!(v.light, horizon_client::mobs::render::FULL_BRIGHT);
+        assert_eq!(v.color, 0xFFFF_FFFF);
+    }
+    assert!(!culls_back(unlit_verts[0].normal));
+    assert!(culls_back(unlit_verts[4].normal));
+
     // Releasing the texture makes future submissions return false.
     textures.free(Some("api-only"), &tex_id).unwrap();
     let mut after = BlockEntityDraw::posed(

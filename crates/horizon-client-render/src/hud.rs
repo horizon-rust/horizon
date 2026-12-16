@@ -2391,7 +2391,13 @@ impl Blend {
 
     fn shares_depth_pass(self, next: Self) -> bool {
         match (self, next) {
-            (Self::Depth(a) | Self::DepthGlint(a), Self::DepthGlint(b)) => a == b,
+            (
+                Self::Depth(a)
+                | Self::DepthGlint(a)
+                | Self::DepthScene { clip: a, .. }
+                | Self::DepthDynamicTexture(a, _, Some(_)),
+                Self::DepthGlint(b),
+            ) => a == b,
             (
                 Self::DepthScene {
                     clip: a, pass: p, ..
@@ -2802,6 +2808,19 @@ impl HudBatch {
         rect: [f32; 4],
         handles: impl Iterator<Item = Option<u32>>,
     ) {
+        self.depth_materials_glint_since(start, self.vertices.len(), rect, handles);
+    }
+
+    /// Draw a sorted model with atlas and standalone faces, followed by glint faces from `glint`
+    /// onward, all sharing one depth range and pass.
+    pub fn depth_materials_glint_since(
+        &mut self,
+        start: usize,
+        glint: usize,
+        rect: [f32; 4],
+        handles: impl Iterator<Item = Option<u32>>,
+    ) {
+        let glint = glint.clamp(start, self.vertices.len());
         let Some(clip) = self.normalize_depth_since(start, self.vertices.len(), 1.0, rect) else {
             return;
         };
@@ -2821,6 +2840,11 @@ impl HudBatch {
                 Some((range, previous)) if *previous == blend && range.end == at => range.end += 6,
                 _ => self.blends.push((at..at + 6, blend)),
             }
+        }
+        let end = self.vertices.len();
+        if end > glint {
+            self.blends
+                .push((glint as u32..end as u32, Blend::DepthGlint(clip)));
         }
     }
 
