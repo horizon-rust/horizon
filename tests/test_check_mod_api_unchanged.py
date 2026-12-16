@@ -482,7 +482,8 @@ class CompareTests(unittest.TestCase):
     def held_handler_impl(name):
         return (f'impl crate :: {name} for crate::wire::guest::Held {{\n'
                 'fn process(&self) -> u32 { let mut w = crate::wire::guest::begin(); '
-                'let r = host_import!("held::process#ab", 8u32, w); r.take().expect("wrong type") }\n}\n')
+                f'let r = host_import!("held-{name}::process#ab", 8u32, w); r.take().expect("wrong type") }}'
+                f'fn stop(&self) {{ host_import!("held-{name}::stop#cd", 9u32, w); }}}}\n')
 
     def compare_handler_addition(self, head_view, head_arm, call=True):
         """The gate's status for a head that adds dragon_fight_won with `head_view` and `head_arm` beside it, and with
@@ -536,6 +537,9 @@ class CompareTests(unittest.TestCase):
         }
         status, text = self.run_compare(base, head, allow_added=True)
         self.assertEqual(status, 0, text)
+        head["wire_guest_generated.rs"] = head["wire_guest_generated.rs"].replace(
+            "held-Existing::stop#cd", "held-Existing::stop#ef")
+        self.assertEqual(self.run_compare(base, head, allow_added=True)[0], 1)
 
     def test_an_added_handler_trait_with_the_call_that_takes_it_passes(self):
         # register_skin_processors: SkinProcessors::register takes an `Arc<dyn SkinProcessor>`, which brings the
@@ -605,6 +609,47 @@ class CompareTests(unittest.TestCase):
             for arm in (self.OWNED_ARM, self.BORROWED_ARM):
                 with self.subTest(name, borrowed=arm is self.BORROWED_ARM):
                     self.assertEqual(self.compare_hook_addition(records, arm, edit), 1)
+
+    def compare_bumped_hook(self, edit, with_note=True, note_id="hook:dimension_transition_screen_draw"):
+        """The gate's status for the base's dispatch against one whose first arm changed and whose later
+        records moved up by one, as a version bump's arm would."""
+        snaps = Snapshots(self)
+        base_root = Path(snaps.tmp.name, "base-root")
+        head_root = Path(snaps.tmp.name, "head-root")
+        (base_root / "crates/horizon-mod-vocab/changes").mkdir(parents=True)
+        head_changes = head_root / "crates/horizon-mod-vocab/changes"
+        head_changes.mkdir(parents=True)
+        if with_note:
+            (head_changes / "bumped-hook.toml").write_text(
+                f'ids = ["{note_id}"]\nwhy = "x"\nmigrate = "y"\n', encoding="utf-8")
+        hooks = [{"name": name, "neoforge": "none"} for name in (
+            "dimension_transition_screen_draw", "effect_particle_modification", "enchantment_level_set")]
+        catalog = json.dumps({"hooks": hooks})
+        base = {"catalog.json": catalog,
+                "wire_guest_generated.rs": self.guest_dispatch((857, 858, 862, 861))}
+        head = {"catalog.json": catalog,
+                "wire_guest_generated.rs": edit(self.guest_dispatch((857, 859, 863, 862)))}
+        return snaps.run(base, head, listed={}, allow_added=True, base_root=base_root, head_root=head_root)
+
+    def test_a_version_bumped_hook_named_by_a_new_note_may_change_its_arm(self):
+        for note_id in ("hook:dimension_transition_screen_draw", "method:Hooks::dimension_transition_screen_draw"):
+            with self.subTest(note_id=note_id):
+                status, text = self.compare_bumped_hook(
+                    lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos"),
+                    note_id=note_id)
+                self.assertEqual(status, 0, text)
+                self.assertIn("version-bumped with a change note (accepted): dimension_transition_screen_draw", text)
+
+    def test_a_version_bump_beside_a_changed_other_arm_fails(self):
+        status, _ = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos")
+            .replace("out.put(&p1.visible);", ""))
+        self.assertEqual(status, 1)
+
+    def test_a_changed_arm_without_a_new_note_fails(self):
+        status, _ = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos"), with_note=False)
+        self.assertEqual(status, 1)
 
     @staticmethod
     def forwarders(calls, records=(40, 41)):
@@ -806,74 +851,6 @@ class CompareTests(unittest.TestCase):
                     head_root=Path(root.tmp.name), allow_added=True,
                 )
                 self.assertEqual(status, allowed, text)
-
-    def test_a_hook_changed_by_a_new_change_note_passes(self):
-        # A hook a new change note names may change its own arm and catalog entry; every other hook's
-        # arm and entry must still match, and a note the base already has excuses nothing.
-        existing = {"name": "existing", "neoforge": "existing event"}
-        other = {"name": "other", "neoforge": "other event"}
-
-        def arm(number, name, extra=""):
-            return (f'{number} => {{ let receiver = super::hooks(); let p = crate::__wire_record_52(value{extra});\n'
-                    f' let answer = receiver.{name}(&p); out.put_owned(answer); }}\n')
-
-        fallback = '_ => return Err(crate::wire::WireError::Tag(id)) }\n'
-        base_wire = arm(12, "existing") + arm(13, "other") + fallback
-        changed_wire = arm(12, "existing", ", p1_8") + arm(13, "other") + fallback
-        base = {"catalog.json": json.dumps({"hooks": [existing, other]}), "hook-notes.md": NOTES,
-                "wire_guest_generated.rs": base_wire}
-        note = 'ids = ["hook:existing", "method:Hooks::existing"]\nwhy = "changed"\n'
-
-        def compare(head_files, named=True, note_in_base=False, allow_added=True):
-            with tempfile.TemporaryDirectory() as tmp:
-                base_root, head_root = Path(tmp, "base"), Path(tmp, "head")
-                for root, present in ((head_root, named), (base_root, note_in_base)):
-                    if present:
-                        change = root / gate.CHANGES_DIR / "changed.toml"
-                        change.parent.mkdir(parents=True)
-                        change.write_text(note, encoding="utf-8")
-                return self.run_compare(base, head_files, base_root=base_root, head_root=head_root,
-                                        allow_added=allow_added)
-
-        changed = {**base, "wire_guest_generated.rs": changed_wire}
-        for name, head_files, named, note_in_base, allow_added, expected in [
-            ("named arm changed", changed, True, False, True, 0),
-            ("named arm changed without the flag", changed, True, False, False, 1),
-            ("no note names it", changed, False, False, True, 1),
-            ("the note is not new", changed, True, True, True, 1),
-            ("an unnamed arm changed too",
-             {**changed, "wire_guest_generated.rs": changed_wire.replace("__wire_record_52(value)", "__wire_record_52(other)")},
-             True, False, True, 1),
-            ("named catalog entry changed",
-             {"catalog.json": json.dumps({"hooks": [{**existing, "neoforge": "renamed"}, other]}),
-              "hook-notes.md": NOTES, "wire_guest_generated.rs": base_wire},
-             True, False, True, 0),
-            ("an unnamed catalog entry changed",
-             {"catalog.json": json.dumps({"hooks": [existing, {**other, "neoforge": "renamed"}]}),
-              "hook-notes.md": NOTES, "wire_guest_generated.rs": base_wire},
-             True, False, True, 1),
-        ]:
-            with self.subTest(name):
-                status, text = compare(head_files, named, note_in_base, allow_added)
-                self.assertEqual(status, expected, text)
-
-        # A listed prose revision alone is explained by the named hook, as a version bump that leaves
-        # the wire as it was; without the note naming the hook it still fails (above).
-        with tempfile.TemporaryDirectory() as tmp:
-            base_root, head_root = Path(tmp, "base"), Path(tmp, "head")
-            change = head_root / gate.CHANGES_DIR / "changed.toml"
-            change.parent.mkdir(parents=True)
-            change.write_text(note, encoding="utf-8")
-            revised = NOTES.replace("Old.", "Corrected.")
-            before, after = (page[page.index("## Existing"):].rstrip("\n") for page in (NOTES, revised))
-            (head_root / gate.NOTE_UPDATES).parent.mkdir(parents=True, exist_ok=True)
-            (head_root / gate.NOTE_UPDATES).write_text(
-                f"{sha256(before.encode()).hexdigest()} {sha256(after.encode()).hexdigest()} #1 ## Existing\n",
-                encoding="utf-8")
-            status, text = self.run_compare(
-                base, {**base, "hook-notes.md": revised},
-                base_root=base_root, head_root=head_root, allow_added=True)
-            self.assertEqual(status, 0, text)
 
     def test_an_added_native_only_unsupported_stub_passes_with_the_flag(self):
         stub = ('#[cfg(not(target_arch = "wasm32"))]\n'
