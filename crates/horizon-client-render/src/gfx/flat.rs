@@ -2398,16 +2398,20 @@ mod tests {
             .flags
             .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION)
         {
-            eprintln!("skipped: no indirect draws");
+            crate::gfx::test_gpu::skip_or_fail("no indirect draws");
             return;
         }
-        let (device, queue) = crate::gfx::test_gpu::device(&adapter);
+        let Some((device, queue)) =
+            crate::gfx::test_gpu::request_device(&adapter, &Default::default())
+        else {
+            return;
+        };
         let terrain_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Flat test terrain layout"),
             entries: &[],
         });
         let Some(mut flat) = Flat::test_flat(&device, &terrain_layout, 4 * GRAIN, true) else {
-            eprintln!("skipped: flat pipelines unavailable");
+            crate::gfx::test_gpu::skip_or_fail("flat pipelines unavailable");
             return;
         };
         let (origins_start, indices_start, ranges_start, calls_start) = (

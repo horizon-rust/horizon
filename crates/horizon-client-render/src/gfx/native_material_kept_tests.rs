@@ -603,6 +603,7 @@ fn the_material_makes_its_kept_groups_once() {
     let material = SHOWS_COUNT.to_owned() + MATERIAL;
     // Without a report (a backend outside wgpu-core) there is nothing to count.
     let Some(with) = made(reads, &material) else {
+        crate::gfx::test_gpu::skip_or_fail("backend provides no instance report");
         return;
     };
     let plain = "fn shown() -> vec4<f32> { return vec4<f32>(1.0); }\n".to_owned() + MATERIAL;

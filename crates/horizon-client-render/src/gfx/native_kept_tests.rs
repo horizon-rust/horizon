@@ -1505,6 +1505,7 @@ fn a_pack_without_kept_resources_makes_the_layouts_and_groups_it_made_before() {
     };
     // Without a report (a backend outside wgpu-core) there is nothing to count.
     let Some(plain) = made(plain, &plain_files) else {
+        crate::gfx::test_gpu::skip_or_fail("backend provides no instance report");
         return;
     };
     assert_eq!(plain, [[1, 0, 0], [0, 4, 0], [0, 0, 0]]);
@@ -1549,6 +1550,7 @@ fn a_reload_never_holds_two_stores() {
         Some([hub.buffers.num_allocated, hub.textures.num_allocated])
     };
     if count().is_none() {
+        crate::gfx::test_gpu::skip_or_fail("backend provides no instance report");
         return;
     }
     let frame =

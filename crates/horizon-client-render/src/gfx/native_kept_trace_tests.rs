@@ -476,6 +476,7 @@ fn a_traced_pack_makes_its_layouts_and_groups_once() {
     let plain = "[ray_tracing]\n[[post]]\nfile = \"a.wgsl\"\n[[post]]\nfile = \"b.wgsl\"\n";
     // Without a report (a backend outside wgpu-core) there is nothing to count.
     let Some(plain) = made(plain, &[("a.wgsl", post), ("b.wgsl", post)]) else {
+        crate::gfx::test_gpu::skip_or_fail("backend provides no instance report");
         return;
     };
     eprintln!("traced chain: {plain:?}");

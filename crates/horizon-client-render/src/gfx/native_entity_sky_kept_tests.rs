@@ -351,6 +351,7 @@ fn the_entity_and_sky_stages_make_their_kept_groups_once() {
     );
     // Without a report (a backend outside wgpu-core) there is nothing to count.
     let Some((with, with_frame_s)) = made(reads, (&entity, &sky)) else {
+        crate::gfx::test_gpu::skip_or_fail("backend provides no instance report");
         return;
     };
     assert!(!with_frame_s);

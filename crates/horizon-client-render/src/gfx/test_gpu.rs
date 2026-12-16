@@ -46,6 +46,21 @@ pub(crate) fn require_any_tested(tested: bool, reason: impl std::fmt::Display) {
 }
 
 #[cfg(test)]
+/// Return `true` when `supported` holds; otherwise call [`skip_or_fail`] and return `false`.
+pub(crate) fn require_support(supported: bool, reason: impl std::fmt::Display) -> bool {
+    require_support_with(require_adapter(), supported, reason)
+}
+
+#[cfg(test)]
+fn require_support_with(required: bool, supported: bool, reason: impl std::fmt::Display) -> bool {
+    if supported {
+        return true;
+    }
+    skip_or_fail_with(required, reason);
+    false
+}
+
+#[cfg(test)]
 fn skip_or_fail_with(required: bool, reason: impl std::fmt::Display) {
     if required {
         panic!("GPU test required ({REQUIRE_ADAPTER_ENV}) but unavailable: {reason}");
@@ -250,6 +265,30 @@ mod tests {
 
         let err = std::panic::catch_unwind(|| skip_or_fail_with(true, capability))
             .expect_err("required adapter gate must panic when capability is missing");
+        let message = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains(REQUIRE_ADAPTER_ENV),
+            "panic message should name env var {REQUIRE_ADAPTER_ENV}: {message}"
+        );
+        assert!(
+            message.contains(capability),
+            "panic message should name missing capability: {message}"
+        );
+    }
+
+    #[test]
+    fn require_support_respects_required_mode() {
+        let capability = "adapter lacks R32Float RENDER_ATTACHMENT | TEXTURE_BINDING";
+        assert!(require_support_with(false, true, capability));
+        assert!(require_support_with(true, true, capability));
+        assert!(!require_support_with(false, false, capability));
+
+        let err = std::panic::catch_unwind(|| require_support_with(true, false, capability))
+            .expect_err("required adapter gate must panic when capability is unsupported");
         let message = err
             .downcast_ref::<String>()
             .map(String::as_str)
