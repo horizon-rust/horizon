@@ -1011,13 +1011,16 @@ impl World {
             .get("components")
             .filter(|map| matches!(map, Tag::Compound(map) if !map.is_empty()));
         let source = self.block_entity_source(key);
+        let new_mod_keys = mod_block_entity_keys(tag);
+        let mod_keys_changed = load_components
+            && source.map_or_else(horizon_core::nbt::Compound::new, mod_block_entity_keys) != new_mod_keys;
         let lock_changed = source.and_then(|tag| tag.get("lock")) != lock;
         let components_changed = load_components
             && source
                 .and_then(|tag| tag.get("components"))
                 .filter(|map| matches!(map, Tag::Compound(map) if !map.is_empty()))
                 != components;
-        if !lock_changed && !components_changed {
+        if !lock_changed && !components_changed && !mod_keys_changed {
             return false;
         }
         self.with_chunk_extras(key, |extras| {
@@ -1027,6 +1030,20 @@ impl World {
                 .position(|(p, _)| *p == key);
             if let Some(i) = at {
                 if let Tag::Compound(source) = &mut extras.block_entity_sources[i].1 {
+                    if mod_keys_changed {
+                        // A load replaces the mods' keys: the new data is the whole truth.
+                        let old: Vec<_> = source
+                            .keys()
+                            .filter(|key| is_mod_block_entity_key(&key.to_string_lossy()))
+                            .cloned()
+                            .collect();
+                        for key in old {
+                            source.remove(&key);
+                        }
+                        for (key, value) in new_mod_keys.iter() {
+                            source.insert(key.clone(), value.clone());
+                        }
+                    }
                     for (field, value, changed) in [
                         ("lock", lock, lock_changed),
                         ("components", components, components_changed),
@@ -1060,6 +1077,14 @@ impl World {
             }
         });
         true
+    }
+    /// The keys mods added to the vanilla block entity at `key` (`<mod>:<name>`, see
+    /// [`is_mod_block_entity_key`]): kept beside the typed model with the tag it was loaded or
+    /// set with, saved with the chunk, and read and written through `BlockEntityRef::data` and
+    /// `merge_data`. Empty for none.
+    pub fn block_entity_mod_keys(&self, key: (i32, i32, i32)) -> horizon_core::nbt::Compound {
+        self.block_entity_source(key)
+            .map_or_else(horizon_core::nbt::Compound::new, mod_block_entity_keys)
     }
     /// The fields Horizon keeps beside a block entity's model, for a journal: the tag it was
     /// loaded or set with (its `lock`) and its pending loot metadata.
@@ -1274,6 +1299,43 @@ mod tests {
         assert_eq!(world.container_stack_limit(key), None);
     }
 
+    /// A mod's namespaced keys on a vanilla block entity ride in its source tag: a load replaces
+    /// them, `minecraft:` and `horizon:` keys are not theirs, and a load without them clears them.
+    #[test]
+    fn mod_keys_of_a_vanilla_block_entity_follow_loads() {
+        use horizon_core::nbt::{Compound, Tag};
+        let key = (3, 70, 4);
+        let tag = |keys: &[(&str, i32)]| {
+            let mut tag = Compound::new();
+            tag.insert("id".into(), Tag::String("minecraft:hanging_sign".into()));
+            tag.insert("x".into(), Tag::Int(3));
+            tag.insert("y".into(), Tag::Int(70));
+            tag.insert("z".into(), Tag::Int(4));
+            for (name, n) in keys {
+                tag.insert((*name).into(), Tag::Int(*n));
+            }
+            Tag::Compound(tag)
+        };
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        assert!(world.block_entity_mod_keys(key).is_empty());
+        world.set_block_entity_metadata(key, &tag(&[("amendments:ItemFront", 1)]));
+        assert_eq!(world.block_entity_mod_keys(key).len(), 1);
+        world.set_container_stack_limit(key, 7);
+        // A second load replaces the keys; the stack limit (`horizon:`) is not a mod's key.
+        assert!(world.set_block_entity_metadata(
+            key,
+            &tag(&[("amendments:ItemBack", 2), ("minecraft:x", 3)])
+        ));
+        let keys = world.block_entity_mod_keys(key);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys.get(&"amendments:ItemBack".into()), Some(&Tag::Int(2)));
+        assert_eq!(world.container_stack_limit(key), Some(7));
+        assert!(!world.set_block_entity_metadata(key, &tag(&[("amendments:ItemBack", 2)])));
+        assert!(world.set_block_entity_metadata(key, &tag(&[])));
+        assert!(world.block_entity_mod_keys(key).is_empty());
+    }
+
     /// `/weather thunder` then `/weather clear` in a frozen world: the levels sit at their
     /// targets at every partial tick, where a tick of fading would have moved them 0.01.
     #[test]
@@ -1471,4 +1533,24 @@ mod region_stamp_tests {
             "a box of too many sections"
         );
     }
+}
+
+/// Whether `key` is one a mod added to a vanilla block entity: `<namespace>:<name>` with a
+/// namespace that is neither `minecraft` nor Horizon's own (`horizon:stack_limit`).
+pub fn is_mod_block_entity_key(key: &str) -> bool {
+    key.split_once(':')
+        .is_some_and(|(namespace, _)| namespace != "minecraft" && namespace != "horizon")
+}
+
+/// The mods' keys of a block entity tag, in a compound of their own.
+fn mod_block_entity_keys(tag: &horizon_core::nbt::Tag) -> horizon_core::nbt::Compound {
+    let mut keys = horizon_core::nbt::Compound::new();
+    if let horizon_core::nbt::Tag::Compound(map) = tag {
+        for (key, value) in map.iter() {
+            if is_mod_block_entity_key(&key.to_string_lossy()) {
+                keys.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    keys
 }

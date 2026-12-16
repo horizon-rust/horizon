@@ -689,6 +689,12 @@ fn save_with_metadata(
     let Tag::Compound(mut data) = tag else {
         return None;
     };
+    // A vanilla block entity's typed model has no field for a mod's keys: they travel beside it.
+    if !matches!(entity, BlockEntity::Mod(_)) {
+        for (key, value) in world.block_entity_mod_keys(pos).iter() {
+            data.insert(key.clone(), value.clone());
+        }
+    }
     if let Some(name) = world.block_names.get(&pos) {
         data.insert("CustomName".into(), name.clone());
     }
