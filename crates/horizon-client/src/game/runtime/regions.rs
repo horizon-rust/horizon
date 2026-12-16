@@ -566,6 +566,7 @@ impl Spares {
         game.love_cause.clear();
         game.last_hurt_by_player.clear();
         game.lead_killers.clear();
+        game.guest_combat.clear();
         game.portals.entities.clear();
         game.stand_states.clear();
         game.world = super::World::new(game.world.air, 0);
@@ -1335,6 +1336,39 @@ impl Game<'_> {
         self.streaming.remote = false;
     }
 
+    /// Takes a player kit from this game's host together with their `CombatTracker`.
+    pub(super) fn take_player_kit(
+        &mut self,
+        conn: u32,
+        dim: Dim,
+    ) -> Option<super::lan::PlayerKit> {
+        let mut kit = self.lan.as_mut()?.take_player_kit(conn, dim)?;
+        kit.combat = self.guest_combat.remove(&conn);
+        Some(kit)
+    }
+
+    /// Gives a player kit to this game's host together with their `CombatTracker`.
+    pub(super) fn give_player_kit(&mut self, mut kit: super::lan::PlayerKit, dim: Dim) {
+        let conn = kit.guest.conn;
+        if let Some(combat) = kit.combat.take() {
+            self.guest_combat.insert(conn, combat);
+        } else {
+            self.guest_combat.remove(&conn);
+        }
+        if let Some(host) = self.lan.as_mut() {
+            host.give_player_kit(kit, dim);
+        }
+    }
+
+    /// Moves `guest_combat` trackers for `conns` into a newly split region game `dest`.
+    fn lend_guest_combat(&mut self, dest: &mut Game<'_>, conns: &[u32]) {
+        for &conn in conns {
+            if let Some(combat) = self.guest_combat.remove(&conn) {
+                dest.guest_combat.insert(conn, combat);
+            }
+        }
+    }
+
     /// Region `part` of the level in place, moved into region game `w`: its chunks with their block entities,
     /// block and fluid ticks and random-tick caches, every entity that stands in it, and what is kept by block or
     /// by entity in it.
@@ -1590,6 +1624,7 @@ impl Game<'_> {
                 .filter_map(|c| self.world.chunks.get(&(c.x, c.z))),
         );
         self.mobs.append(&mut w.mobs);
+        self.guest_combat.extend(w.guest_combat.drain());
         self.creaking.take_scanned_back(&mut w.creaking);
         self.dropped.append(&mut w.dropped);
         self.orbs.append(&mut w.orbs);
@@ -1952,6 +1987,7 @@ impl Game<'_> {
             w.lan = Some(shell);
             w.bind_lan_residents();
             self.lend_server_trips(&mut w, &conns);
+            self.lend_guest_combat(&mut w, &conns);
             for (_, parcel) in self
                 .take_arrivals_by(|d, c| (d == dim && regions.of_chunk(c) == Some(k)).then_some(()))
             {
@@ -2782,18 +2818,20 @@ impl Game<'_> {
         let handoffs = self.regions.tasks.take_handoffs(|_| true);
         if !transfers.is_empty() || !handoffs.is_empty() {
             let mut restored_conns = Vec::new();
-            if let Some(host) = self.lan.as_mut() {
+            if self.lan.is_some() {
                 for (_, transfer) in transfers {
                     let conn = transfer.kit.guest.conn;
-                    host.give_player_kit(transfer.kit, transfer.arrival.dim);
+                    self.give_player_kit(transfer.kit, transfer.arrival.dim);
                     restored_conns.push(conn);
                 }
                 for handoff in handoffs {
                     let conn = handoff.kit.guest.conn;
-                    host.give_player_kit(handoff.kit, handoff.from);
+                    self.give_player_kit(handoff.kit, handoff.from);
                     restored_conns.push(conn);
                 }
-                host.hub.release_away_conns(&restored_conns);
+                if let Some(host) = self.lan.as_mut() {
+                    host.hub.release_away_conns(&restored_conns);
+                }
             }
             for &conn in &restored_conns {
                 for (_, set) in &mut parked {
@@ -3480,6 +3518,7 @@ impl Game<'_> {
         dest.bind_lan_residents();
         self.bind_lan_residents();
         self.lend_server_trips(&mut dest, &conns);
+        self.lend_guest_combat(&mut dest, &conns);
         for (_, parcel) in self
             .take_arrivals_by(|d, c| (d == dim && layout.of_chunk(c).is_some()).then_some(()))
         {
@@ -5613,6 +5652,7 @@ pub(super) mod tests {
                 g.lan = None;
                 g.world.chunks.clear();
                 assert!(region_is_spent(&g), "empty region starts spent");
+                assert_eq!(g.entity_count(), 0, "empty region has 0 entities");
 
                 g.crystals.push(crate::game::dragon::Crystal::new(
                     1,
@@ -5621,6 +5661,7 @@ pub(super) mod tests {
                     0,
                 ));
                 assert!(!region_is_spent(&g), "crystals prevent spent");
+                assert_eq!(g.entity_count(), 1, "crystals counted in entity_count");
                 g.crystals.clear();
 
                 g.others.push(crate::game::commands::OtherEntity {
@@ -5637,6 +5678,7 @@ pub(super) mod tests {
                     eye: None,
                 });
                 assert!(!region_is_spent(&g), "others prevent spent");
+                assert_eq!(g.entity_count(), 1, "others counted in entity_count");
                 g.others.clear();
 
                 g.dragon.replace(crate::game::dragon::Dragon::new(
@@ -5645,6 +5687,7 @@ pub(super) mod tests {
                     3,
                 ));
                 assert!(!region_is_spent(&g), "dragon prevents spent");
+                assert_eq!(g.entity_count(), 1, "dragon counted in entity_count");
                 let _ = g.dragon.extract();
 
                 g.resident_entities.knots.push(crate::game::leads::Knot {
@@ -5655,6 +5698,7 @@ pub(super) mod tests {
                     base: Default::default(),
                 });
                 assert!(!region_is_spent(&g), "knots prevent spent");
+                assert_eq!(g.entity_count(), 1, "knots counted in entity_count");
                 g.resident_entities.knots.clear();
 
                 g.world.loaded_entities.push(((0, 0), Vec::new()));
@@ -7708,6 +7752,204 @@ pub(super) mod tests {
                 CHANGED_HEARD.load(Ordering::Relaxed) >= 1,
                 "BlockChangedByEvent must fire on worker thread"
             );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn console_ban_ip_reaches_away_worker_players() {
+        use horizon_client::server::user_lists::{BanList, IpBanList, OpList, WhiteList};
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, mut worker, _shared, _spares| {
+                let dir = std::env::temp_dir().join(format!(
+                    "horizon-console-ban-ip-worker-{}",
+                    std::process::id()
+                ));
+                let _ = std::fs::create_dir_all(&dir);
+                let lists = Arc::new(std::sync::Mutex::new(crate::game::dedicated::Lists {
+                    ops: OpList::new(dir.join("ops.json")),
+                    white: WhiteList::new(dir.join("whitelist.json")),
+                    bans: BanList::new(dir.join("banned-players.json")),
+                    ip_bans: IpBanList::new(dir.join("banned-ips.json")),
+                    use_whitelist: false,
+                    enforce_whitelist: false,
+                    op_level: 4,
+                    player_idle_timeout: 0,
+                    stop: false,
+                    autosave: true,
+                    whitelist_bypass: Vec::new(),
+                }));
+
+                // Place player 12 ("Bob") at 198.51.100.42 in `worker`, while `home` is the server thread
+                // with `worker` registered as a resident region reporting `AwayStatus`.
+                let mut home = spare_game(a);
+                home.regions.worker = false;
+                home.regions.link = None;
+                home.regions.global = Arc::clone(&a.regions.global);
+                home.regions.tasks = Arc::clone(&a.regions.tasks);
+                home.server_lists = Some(Arc::clone(&lists));
+                let mut home_host = a.lan.as_ref().unwrap().region_shell();
+                home_host.hub.region_shell = false;
+                home.lan = Some(home_host);
+
+                let bob_addr: std::net::SocketAddr = "198.51.100.42:25565".parse().unwrap();
+                let mut worker_shell = a.lan.as_ref().unwrap().region_shell();
+                let mut kit = a.take_player_kit(12, Dim::Overworld).unwrap();
+                kit.guest.name = "Bob".into();
+                kit.guest.address = bob_addr;
+                let bob_uuid = kit.guest.uuid;
+                worker_shell.give_player_kit(kit, Dim::Overworld);
+                worker.lan = Some(worker_shell);
+                worker.regions.worker = true;
+                worker.regions.global = Arc::clone(&home.regions.global);
+                worker.regions.tasks = Arc::clone(&home.regions.tasks);
+                worker.server_lists = Some(Arc::clone(&lists));
+
+                let mut slot = Slot::new(worker, 7);
+                slot.status.push(AwayStatus {
+                    name: "Bob".into(),
+                    uuid: bob_uuid,
+                    address: bob_addr,
+                    latency: Arc::new(std::sync::atomic::AtomicI32::new(0)),
+                    dimension: Dim::Overworld.id().into(),
+                    position: [0.0, 64.0, 0.0],
+                });
+                home.regions.resident.insert(
+                    Dim::Overworld,
+                    ResidentSet {
+                        shared: Arc::new(SetShared::default()),
+                        games: vec![slot],
+                        lent: Arc::default(),
+                    },
+                );
+
+                // Console `/ban-ip Bob` resolves Bob's IP from the away worker region, bans it,
+                // bumps `regions.global.lists`, and triggers worker reconciliation to kick Bob.
+                assert_eq!(home.ban_ip_target("Bob").as_deref(), Some("198.51.100.42"));
+                assert_eq!(home.ip_ban_players("198.51.100.42"), vec![bob_uuid]);
+                let rev_before = home.regions.global.lists.load(Ordering::Relaxed);
+                home.console_ban_ip(&lists, &["Bob", "griefing"]);
+                assert!(lists.lock().unwrap().ip_bans.contains(&"198.51.100.42".to_owned()));
+                assert!(
+                    home.regions.global.lists.load(Ordering::Relaxed) > rev_before,
+                    "console /ban-ip must notify worker regions via server_lists_changed"
+                );
+
+                let set = home.regions.resident.get_mut(&Dim::Overworld).unwrap();
+                let w = set.games[0].game.as_deref_mut().unwrap();
+                assert!(
+                    w.lan
+                        .as_ref()
+                        .unwrap()
+                        .hub
+                        .guest(12)
+                        .is_some_and(|g| !g.disconnect_pending && !g.leaving)
+                );
+                w.reconcile_server_lists();
+                assert!(
+                    w.lan
+                        .as_ref()
+                        .unwrap()
+                        .hub
+                        .guest(12)
+                        .is_none_or(|g| g.disconnect_pending || g.leaving),
+                    "worker region must kick IP-banned player on list reconciliation"
+                );
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn guest_combat_survives_region_handoff_split_merge_and_clears_on_spare_give() {
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, mut spare, _shared, spares| {
+                // 1. Spares::give clears stale `guest_combat` entries.
+                spare
+                    .guest_combat
+                    .entry(99)
+                    .or_default()
+                    .arm_death_leave_for_test(10);
+                spares.give(spare);
+                let recycled = spares.take().unwrap();
+                assert!(
+                    recycled.guest_combat.is_empty(),
+                    "Spares::give must clear guest_combat"
+                );
+                spares.give(recycled);
+
+                // 2. Split (`carve_into`) and take-back (`take_region_back`) transfer `guest_combat`.
+                a.guest_combat
+                    .entry(13)
+                    .or_default()
+                    .arm_death_leave_for_test(77);
+                let mut born = a.region_topology().born.into_iter().next().unwrap();
+                assert!(!a.guest_combat.contains_key(&13));
+                assert!(born.game.guest_combat.contains_key(&13));
+
+                let chunks = chunks_of(&born.game);
+                a.take_region_back(&mut born.game, &chunks);
+                assert!(!born.game.guest_combat.contains_key(&13));
+                assert_eq!(
+                    a.guest_combat
+                        .get_mut(&13)
+                        .and_then(|c| c.take_death_leave()),
+                    Some(77),
+                    "take_region_back must restore guest_combat with its pending death leave"
+                );
+
+                // 3. Cross-dim respawn handoff preserves `guest_combat` (`death_leave_pending`)
+                //    so `deliver_respawn_handoffs` -> `guest_respawn` consumes it and sends `PlayerCombatEnd`.
+                a.guest_combat
+                    .entry(12)
+                    .or_default()
+                    .arm_death_leave_for_test(45);
+                a.dim = Dim::Nether;
+                a.lan.as_mut().unwrap().hub.config.dimension = Dim::Nether.id().to_owned();
+                a.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(12, |g| {
+                        g.dimension = Dim::Nether.id().into();
+                        g.dead = true;
+                        g.health = 0.0;
+                        g.respawn_elsewhere = None;
+                        g.spawn = None;
+                    })
+                    .unwrap();
+
+                a.guest_respawn(12);
+                assert!(
+                    !a.guest_combat.contains_key(&12),
+                    "worker must move guest_combat into PlayerKit on respawn handoff"
+                );
+
+                let mut home = spare_game(a);
+                home.regions.worker = false;
+                home.regions.link = None;
+                home.regions.tasks = Arc::clone(&a.regions.tasks);
+                home.level.world_spawn = Some([0, 64, 0]);
+                let mut home_host = a.lan.as_ref().unwrap().region_shell();
+                home_host.hub.region_shell = false;
+                home.lan = Some(home_host);
+                home.enter_level(Dim::Nether).unwrap();
+                home.lan.as_mut().unwrap().hub.config.dimension = Dim::Nether.id().to_owned();
+
+                home.deliver_respawn_handoffs();
+                assert!(
+                    home.guest_combat.contains_key(&12),
+                    "server must receive guest_combat from respawn handoff"
+                );
+                assert_eq!(
+                    home.guest_combat
+                        .get_mut(&12)
+                        .and_then(|c| c.take_death_leave()),
+                    None,
+                    "guest_respawn must have consumed death_leave_pending and sent PlayerCombatEnd"
+                );
+            });
         });
     }
 }
