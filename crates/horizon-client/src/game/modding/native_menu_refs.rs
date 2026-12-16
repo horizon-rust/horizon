@@ -88,8 +88,25 @@ impl Game<'_> {
         });
         if window == 0 {
             host.hub.send_inventory(gi);
+            return Some(had);
+        }
+        // The slots are read from the guest's own level, which an online guest may not share
+        // with the host's current one.
+        let dimension = host.hub.guests[gi].dimension.clone();
+        let world = if dimension == self.dim.id() {
+            Some(&self.world)
         } else {
-            host.hub.resend_menu(conn, window, &self.world);
+            self.levels.parked_world_of(&dimension)
+        };
+        let resent = world.is_some_and(|world| host.hub.resend_menu(conn, window, world));
+        if !resent {
+            // The menu cannot be read (its block entity is gone, or its level is not open): the
+            // guest's cursor must not keep the stack the server deleted, so the container
+            // closes and the inventory is sent again.
+            self.guest_close_menus_and_tell(conn);
+            if let Some(host) = self.lan.as_mut() {
+                host.hub.send_inventory(gi);
+            }
         }
         Some(had)
     }
@@ -1127,6 +1144,28 @@ mod tests {
             assert_ne!(menu.container_id(game), Some(0));
             assert_eq!(menu.discard_carried(game), Some(true));
             assert!(game.lan.as_ref().unwrap().hub.guests[0].carried.is_none());
+
+            // A container whose block entity is gone cannot be resent: the menu closes, so the
+            // client does not keep showing the stack the server deleted.
+            let host = game.lan.as_mut().unwrap();
+            let value = Some(stone.clone());
+            host.hub.guests.update(0, |guest| guest.carried = value);
+            host.hub.open_container(
+                1,
+                "minecraft:generic_9x3",
+                None,
+                horizon_core::nbt::Tag::String("gone".into()),
+                (0, 70, 0),
+                horizon_client::lan::menu::Slots::Block((0, 70, 0)),
+                vec![None; 27],
+                None,
+            );
+            let menu = game.player_container_menu(player).unwrap();
+            assert_ne!(menu.container_id(game), Some(0));
+            assert_eq!(menu.discard_carried(game), Some(true));
+            let guest = &game.lan.as_ref().unwrap().hub.guests[0];
+            assert!(guest.carried.is_none());
+            assert!(guest.menu.is_none(), "an unreadable menu is closed");
         });
     }
 
