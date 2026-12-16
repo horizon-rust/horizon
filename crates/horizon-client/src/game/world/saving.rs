@@ -615,6 +615,9 @@ impl Game<'_> {
             && error.is::<horizon_client::save::StorageFailed>()
         {
             self.save.flush().ok();
+            if let Err(error) = self.world_writes.flush() {
+                log::warn!("Horizon: an autosave's level.dat did not reach the disk: {error}");
+            }
             result = self.finish_player_autosaves(true);
         }
         match result {

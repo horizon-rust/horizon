@@ -6728,6 +6728,10 @@ impl Game<'_> {
         self.ui.dispatcher = Default::default();
         self.server_loot.set(None);
         self.set_server_items(None);
+        if let Err(error) = self.world_writes.flush() {
+            log::warn!("Horizon: an autosave's level.dat did not reach the disk: {error}");
+        }
+        self.world_writes.clear_error();
         self.session_lock = None;
         self.clear_world_parts();
         self.world_adopted = false;

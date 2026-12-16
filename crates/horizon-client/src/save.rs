@@ -3640,7 +3640,7 @@ pub struct SaveDir {
     /// changes nothing, so [`Self::write_entities`] queues a delete only for a
     /// chunk in this set. A successful entity read refreshes what a chunk
     /// holds, and a save of entities adds its chunk.
-    entity_records: Mutex<HashSet<(i32, i32)>>,
+    entity_records: Arc<Mutex<HashSet<(i32, i32)>>>,
 }
 fn intern_saved_fluids(root: &NamedTag) {
     if let Some(Tag::List(entities)) = root.tag.get("block_entities") {
@@ -4447,13 +4447,17 @@ impl SaveDir {
     /// What the chunk's entity record holds, as [`Self::load_entities`] read it: an empty
     /// record is no record for saving.
     fn note_entity_record(&self, x: i32, z: i32, present: bool) {
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut records = self
             .entity_records
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if present {
             records.insert((x, z));
-        } else {
+        } else if !pending.contains_key(&(Folder::Entities, x, z)) {
             records.remove(&(x, z));
         }
     }
@@ -4700,10 +4704,6 @@ impl SaveDir {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|key| !chunks.contains(key));
-        self.entity_records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|key| !chunks.contains(key));
         for folder in ["region", "entities", "poi"] {
             let records = chunks.iter().map(|&key| (key, None)).collect();
             self.write_records(folder, records, false)?;
@@ -4846,7 +4846,7 @@ impl SaveDir {
                     .failed_entity_reads
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut present = self
+                let present = self
                     .entity_records
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4855,11 +4855,10 @@ impl SaveDir {
                         continue;
                     }
                     if !entities.is_empty() {
-                        present.insert((x, z));
                         queued.push(Queued::Write((x, z), entities));
                         continue;
                     }
-                    if present.remove(&(x, z)) {
+                    if present.contains(&(x, z)) {
                         queued.push(Queued::Erase((x, z)));
                     }
                 }
@@ -5531,15 +5530,26 @@ pub struct LevelDat {
     path: PathBuf,
     tag: Tag,
     atomic: bool,
+    remove_after_write: Option<PathBuf>,
 }
 
 impl LevelDat {
+    /// Remove `path` only after this metadata file has been written successfully.
+    pub fn remove_after_write(mut self, path: PathBuf) -> Self {
+        self.remove_after_write = Some(path);
+        self
+    }
+
     fn write(self) -> Result<()> {
         if self.atomic {
-            write_dat_atomic(&self.path, self.tag)
+            write_dat_atomic(&self.path, self.tag)?;
         } else {
-            write_dat(&self.path, self.tag)
+            write_dat(&self.path, self.tag)?;
         }
+        if let Some(path) = self.remove_after_write {
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
     }
 }
 
@@ -5590,7 +5600,16 @@ impl DatWrites {
             }
         }
         let Some(send) = self.writer.as_ref().map(|writer| writer.send.clone()) else {
-            return dat.write();
+            return match dat.write() {
+                Ok(()) => {
+                    self.error = None;
+                    Ok(())
+                }
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    Err(error)
+                }
+            };
         };
         match send.send(dat) {
             Ok(()) => {
@@ -5607,30 +5626,44 @@ impl DatWrites {
                     let _ = writer.thread.join();
                 }
                 self.pending = 0;
-                self.error
-                    .get_or_insert_with(|| "the world metadata writer stopped".into());
-                dat.write()
+                match dat.write() {
+                    Ok(()) => {
+                        self.error = None;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        self.error = Some(error.to_string());
+                        Err(error)
+                    }
+                }
             }
         }
     }
 
     /// Whether every write queued so far is on the disk. Unlike [`Self::flush`] this does not
-    /// wait: an error from a write that finished since the last poll is returned.
+    /// wait: a failure stays latched until a later write succeeds (or [`Self::clear_error`] is
+    /// called after a synchronous replacement write or world close).
     pub fn writes_finished(&mut self) -> Result<bool> {
         self.drain();
-        match self.error.take() {
-            Some(error) => Err(error.into()),
-            None => Ok(self.pending == 0),
+        if let Some(error) = &self.error {
+            return Err(error.clone().into());
         }
+        Ok(self.pending == 0)
     }
 
-    /// Wait for every write queued so far, reporting the first failure.
+    /// Wait for every write queued so far, reporting any unrecovered failure.
     pub fn flush(&mut self) -> Result<()> {
         self.collect();
-        match self.error.take() {
-            Some(error) => Err(error.into()),
-            None => Ok(()),
+        if let Some(error) = &self.error {
+            return Err(error.clone().into());
         }
+        Ok(())
+    }
+
+    /// Clear a latched write failure after a synchronous replacement write succeeded or the
+    /// world closed.
+    pub fn clear_error(&mut self) {
+        self.error = None;
     }
 
     fn collect(&mut self) {
@@ -5640,7 +5673,10 @@ impl DatWrites {
         let mut pending = std::mem::take(&mut self.pending);
         while pending > 0 {
             match writer.done.recv() {
-                Ok(Ok(())) => pending -= 1,
+                Ok(Ok(())) => {
+                    self.error = None;
+                    pending -= 1;
+                }
                 Ok(Err(error)) => {
                     log::warn!("Horizon: {error}");
                     self.error = Some(error);
@@ -5648,7 +5684,7 @@ impl DatWrites {
                 }
                 Err(_) => {
                     self.error = Some("the world metadata writer stopped".into());
-                    self.pending = pending;
+                    self.pending = 0;
                     return;
                 }
             }
@@ -5663,7 +5699,10 @@ impl DatWrites {
         };
         while self.pending > 0 {
             match writer.done.try_recv() {
-                Ok(Ok(())) => self.pending -= 1,
+                Ok(Ok(())) => {
+                    self.error = None;
+                    self.pending -= 1;
+                }
                 Ok(Err(error)) => {
                     log::warn!("Horizon: {error}");
                     self.error = Some(error);
@@ -7406,6 +7445,7 @@ impl Level {
             path,
             tag: root,
             atomic: native,
+            remove_after_write: None,
         })
     }
 }
