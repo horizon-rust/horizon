@@ -336,6 +336,19 @@ impl Game<'_> {
         scratch: &mut Scratch,
     ) -> Result<(), GuiEntityError> {
         let centre = view_centre(view).ok_or(GuiEntityError::BadView)?;
+        // An armour stand is not a mob: its own model, with its pose, hands and armour.
+        if let GuiEntity::Kind { kind, data } = entity
+            && kind == ARMOR_STAND
+        {
+            let mut stand = gui_armor_stand(data)?;
+            let (yaw, tilt) = stand_turn(view.look, centre);
+            stand.yaw = yaw;
+            stand.previous_yaw = yaw;
+            scratch.verts.clear();
+            self.gui_armor_stand_geometry(&stand, &mut scratch.verts);
+            let height = stand.box_size().1;
+            return emit_gui_geometry(batch, scratch, view, centre, height, tilt);
+        }
         let turned = turn(view.look, centre);
         let mut existing;
         let mob: &mut Mob = match entity {
@@ -540,6 +553,42 @@ fn draw_player_model(
         });
         emit_gui_geometry(batch, scratch, view, centre, mob.height(), turned.3)
     })
+}
+
+/// The armour stand `GuiEntity::Kind` draws (it is not one of the living `mob_types`).
+const ARMOR_STAND: &str = "minecraft:armor_stand";
+
+/// The turn `look` gives a stand in the box centred at `centre`: its body yaw (as a mob's: 180
+/// faces the viewer) and the tilt of the whole stand about the horizontal axis, in degrees. A
+/// stand has no head of its own to pitch, so `Turned`'s `pitch` is the tilt, as vanilla's smithing
+/// preview tilts its stand (`ARMOR_STAND_ANGLE`, -25 degrees here); `At` tilts it as it does a mob.
+fn stand_turn(look: GuiEntityLook, centre: [f32; 2]) -> (f32, f32) {
+    let (body, _, _, tilt) = turn(look, centre);
+    match look {
+        GuiEntityLook::Turned { pitch, .. } => (body, pitch),
+        _ => (body, tilt),
+    }
+}
+
+/// The stand `data` describes (`NoBasePlate`, `ShowArms`, `Small`, `Invisible`, `Pose`,
+/// `equipment`, as `/summon minecraft:armor_stand` reads them), made for drawing only.
+fn gui_armor_stand(data: &Compound) -> Result<horizon_client::entities::ArmorStand, GuiEntityError> {
+    let named = JavaString::from(ARMOR_STAND);
+    if data
+        .get(&JavaString::from("id"))
+        .is_some_and(|id| !matches!(id, Tag::String(s) if *s == named))
+    {
+        return Err(GuiEntityError::BadData);
+    }
+    let mut tag = data.clone();
+    tag.insert("id".into(), Tag::String(named));
+    // The stand is drawn about the origin; a `Pos` of the data is ignored.
+    tag.insert(
+        "Pos".into(),
+        Tag::List(vec![Tag::Double(0.0_f64.to_bits()); 3]),
+    );
+    horizon_client::entity_nbt::armor_stand_from_nbt(&Tag::Compound(tag), u32::MAX)
+        .ok_or(GuiEntityError::BadData)
 }
 
 fn view_centre(view: GuiEntityView) -> Option<[f32; 2]> {
@@ -889,6 +938,67 @@ mod tests {
             assert_eq!(shade_of([0, 0, -127, w], false), front, "w {w}");
         }
         assert!(shade_of([0, 0, -127, 127], false) < front);
+    }
+
+    #[test]
+    fn a_stand_is_turned_by_its_yaw_and_tilted_by_the_looks_pitch() {
+        // Turned: `yaw` is the body turn from facing the viewer, `pitch` the tilt of the whole stand.
+        let turned = GuiEntityLook::Turned {
+            yaw: 30.0,
+            pitch: -25.0,
+        };
+        assert_eq!(stand_turn(turned, [0.0; 2]), (210.0, -25.0));
+        // The cursor turns it and leans it as it does a mob.
+        let (body, _, _, lean) = turn(GuiEntityLook::At([10.0, 20.0]), [50.0, 60.0]);
+        assert_eq!(
+            stand_turn(GuiEntityLook::At([10.0, 20.0]), [50.0, 60.0]),
+            (body, lean)
+        );
+    }
+
+    #[test]
+    fn a_stands_data_reads_as_a_summon_does_and_ignores_its_position() {
+        let mut data = Compound::new();
+        data.insert("ShowArms".into(), Tag::Byte(1));
+        data.insert("NoBasePlate".into(), Tag::Byte(1));
+        data.insert("Small".into(), Tag::Byte(1));
+        let stand = gui_armor_stand(&data).unwrap();
+        assert!(stand.show_arms && stand.no_base_plate && stand.small);
+        let plain = gui_armor_stand(&Compound::new()).unwrap();
+        assert!(!plain.show_arms && !plain.no_base_plate);
+        data.insert("id".into(), Tag::String("minecraft:zombie".into()));
+        assert_eq!(gui_armor_stand(&data).err(), Some(GuiEntityError::BadData));
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_screen_draws_an_armor_stand_by_type_with_its_arms_and_pose() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let look = GuiEntityLook::Turned {
+                yaw: 30.0,
+                pitch: -25.0,
+            };
+            let view = GuiEntityView::new([26.0, 8.0, 75.0, 78.0], 25.0, 0.0, look);
+            let mut batch = HudBatch::scratch([320, 240]);
+            let plain = GuiEntity::kind(ARMOR_STAND);
+            assert_eq!(game.native_draw_entity(&mut batch, &plain, view), Ok(()));
+            let bare = batch.vertices.len();
+            assert!(bare > 0, "the stand's body is drawn");
+            let mut data = Compound::new();
+            data.insert("ShowArms".into(), Tag::Byte(1));
+            let arms = GuiEntity::with_data(ARMOR_STAND, data);
+            assert_eq!(game.native_draw_entity(&mut batch, &arms, view), Ok(()));
+            assert!(batch.vertices.len() - bare > bare, "the arms and sticks add geometry");
+            // A mob's data under a stand's name is refused, drawing nothing.
+            let mut other = Compound::new();
+            other.insert("id".into(), Tag::String("minecraft:zombie".into()));
+            let mut refused = HudBatch::scratch([320, 240]);
+            assert_eq!(
+                game.native_draw_entity(&mut refused, &GuiEntity::with_data(ARMOR_STAND, other), view),
+                Err(GuiEntityError::BadData)
+            );
+            assert!(refused.vertices.is_empty());
+        });
     }
 
     #[test]

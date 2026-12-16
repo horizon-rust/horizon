@@ -2513,6 +2513,22 @@ impl Game<'_> {
             out,
         );
     }
+    /// `stand` as a screen draws it (the smithing preview, `DrawContext::entity`): upright around
+    /// its feet at the origin, turned about y by its own yaw (180 faces the viewer, as for a mob),
+    /// at full light and not posed on the GPU. The stand's own `Pose`, hands, head and armour are
+    /// all in it.
+    pub(in crate::game) fn gui_armor_stand_geometry(
+        &self,
+        stand: &ArmorStand,
+        out: &mut Vec<Vertex>,
+    ) {
+        // LivingEntityRenderer: setupRotations (180 - body yaw), the flip and
+        // the 1.501 drop, at full light.
+        let base = glam::Mat4::from_rotation_y((180.0 - stand.yaw).to_radians())
+            * glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0))
+            * glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.501, 0.0));
+        self.armor_stand_vertices(stand, base, 240 | 240 << 8, None, out);
+    }
     /// `SmithingScreen`'s armour stand: `updateArmorStandPreview` puts the
     /// result on a stand without its base plate and with its arms, turned to
     /// 210 degrees, and `extractEntityInInventory` draws it at scale 25 in
@@ -2534,13 +2550,8 @@ impl Game<'_> {
                 .and_then(|i| i.equip_slot.clone());
             stand.equipment[preview_slot(equip.as_deref())] = Some(stack.clone());
         }
-        // LivingEntityRenderer: setupRotations (180 - body yaw), the flip and
-        // the 1.501 drop, at full light.
-        let base = glam::Mat4::from_rotation_y((180.0 - stand.yaw).to_radians())
-            * glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0))
-            * glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.501, 0.0));
         let mut verts = Vec::new();
-        self.armor_stand_vertices(&stand, base, 240 | 240 << 8, None, &mut verts);
+        self.gui_armor_stand_geometry(&stand, &mut verts);
         // ARMOR_STAND_ANGLE: rotationXYZ(0.43633232, 0, PI).
         let gui =
             glam::Mat4::from_translation(glam::Vec3::new((x0 + x1) / 2.0, (y0 + y1) / 2.0, 0.0))

@@ -16,6 +16,12 @@ pub enum GuiEntity {
     /// the type's defaults. The game keeps the few it made last, so drawing the
     /// same `kind` and `data` every frame makes it once, as a screen that keeps
     /// its `LivingEntity` does.
+    ///
+    /// `minecraft:armor_stand` is drawn too, though it is not a living type of the mob
+    /// list: `data` takes its `NoBasePlate`, `ShowArms`, `Small`, `Invisible`, `Pose` and
+    /// `equipment` as `/summon` reads them (a smithing table's preview is `{NoBasePlate:1b,
+    /// ShowArms:1b}` with the piece in its `equipment`), and `GuiEntityLook::Turned`'s `pitch`
+    /// tilts the whole stand (vanilla's preview leans it -25 degrees).
     Kind {
         /// The living entity type's id.
         kind: String,
@@ -61,7 +67,8 @@ pub enum GuiEntityLook {
     /// `renderEntityInInventory` with a turn of the mod's own: the body `yaw`
     /// degrees from facing the viewer (counterclockwise seen from above; a
     /// spinning mob adds to it each frame), the head pitched `pitch` degrees
-    /// (down is positive), the head facing where the body does.
+    /// (down is positive), the head facing where the body does. An armour stand
+    /// has no head of its own to pitch: its `pitch` tilts the whole stand.
     Turned {
         /// The body's turn, degrees.
         yaw: f32,
