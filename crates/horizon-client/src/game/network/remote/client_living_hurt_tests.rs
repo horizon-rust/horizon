@@ -8,7 +8,7 @@ use horizon_protocol::{
 use mod_api::{ClientHost, ClientLivingHurtEvent, Hooks};
 use std::sync::{Arc, Mutex};
 
-type Notice = (u32, Option<u32>, Option<u32>);
+type Notice = (u32, Option<String>, Option<u32>, Option<u32>);
 struct Probe(Arc<Mutex<Vec<Notice>>>);
 
 #[mod_api::__subscriptions]
@@ -16,12 +16,10 @@ impl Hooks for Probe {
     fn client_living_hurt(&self, host: &mut dyn ClientHost, event: &mut ClientLivingHurtEvent) {
         assert_eq!(host.entity(event.entity.id()), Some(event.entity));
         assert_eq!(event.entity.position(host), Some([10.0, 64.0, 12.0]));
-        assert_eq!(
-            event.entity.kind(host).map(|key| key.id(host)).as_deref(),
-            Some("minecraft:creeper")
-        );
+        let kind = event.entity.kind(host).map(|key| key.id(host));
         self.0.lock().unwrap().push((
             event.entity.id(),
+            kind,
             event.causing_entity.map(|entity| entity.id()),
             event.direct_entity.map(|entity| entity.id()),
         ));
@@ -64,7 +62,12 @@ fn client_living_hurt_keeps_same_tick_notices_and_ignores_tilt_and_stale_victims
             remote.entity_id = 7;
             game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
 
-            for (id, kind) in [(31, "minecraft:creeper"), (32, "minecraft:arrow")] {
+            for (id, kind) in [
+                (31, "minecraft:creeper"),
+                (32, "minecraft:arrow"),
+                (33, "minecraft:armor_stand"),
+                (34, "minecraft:player"),
+            ] {
                 let kind = game
                     .remote
                     .as_ref()
@@ -104,13 +107,24 @@ fn client_living_hurt_keeps_same_tick_notices_and_ignores_tilt_and_stale_victims
             game.handle_packet(hit(31, None, Some(99))).unwrap();
             assert_eq!(game.mob_index.get(&game.mobs, 31).unwrap().hurt_time, 10);
             game.handle_packet(hit(32, Some(7), None)).unwrap();
-            game.handle_packet(C::RemoveEntities(play::RemoveEntities { ids: vec![31] }))
-                .unwrap();
+            game.handle_packet(hit(33, Some(7), None)).unwrap();
+            game.handle_packet(hit(34, Some(7), None)).unwrap();
+            game.handle_packet(C::RemoveEntities(play::RemoveEntities {
+                ids: vec![31, 33, 34],
+            }))
+            .unwrap();
             game.handle_packet(hit(31, Some(7), Some(32))).unwrap();
+            game.handle_packet(hit(33, Some(7), None)).unwrap();
+            game.handle_packet(hit(34, Some(7), None)).unwrap();
         });
     });
     assert_eq!(
         calls.lock().unwrap().as_slice(),
-        [(31, Some(7), Some(32)), (31, None, None)]
+        [
+            (31, Some("minecraft:creeper".into()), Some(7), Some(32)),
+            (31, Some("minecraft:creeper".into()), None, None),
+            (33, Some("minecraft:armor_stand".into()), Some(7), None),
+            (34, Some("minecraft:player".into()), Some(7), None),
+        ]
     );
 }

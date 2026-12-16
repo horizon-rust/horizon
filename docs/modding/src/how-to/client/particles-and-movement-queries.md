@@ -89,7 +89,7 @@ reads the local stack. Distinguish real enchantments from a forced glint by chec
 a nonempty `minecraft:enchantments` compound via `ItemResource::of(&stack).value(host, &component_id)`.
 
 Use `client_living_hurt` for one trigger per received damage notice for a tracked living
-victim (player, mob, or dragon), not a tick-polled hurt timer. The event has `entity`,
+victim (player, mob, armor stand, or dragon), not a tick-polled hurt timer. The event has `entity`,
 `causing_entity`, and `direct_entity`. Some sources
 are absent or not tracked by the client; skip them if the effect needs an attacker.
 For a local-attacker effect compare `causing_entity` with the local player's `EntityRef`

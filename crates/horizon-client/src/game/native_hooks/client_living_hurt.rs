@@ -12,10 +12,13 @@ impl Game<'_> {
             return;
         };
         let entity = EntityRef::new(epoch, id);
-        if !matches!(
+        let is_living_victim = matches!(
             self.native_client_entity_target(entity),
-            Some(Target::Player | Target::Mob(_) | Target::Dragon(_))
-        ) {
+            Some(Target::Player | Target::Mob(_) | Target::Stand(_) | Target::Dragon(_))
+        ) || self
+            .native_client_tracked(entity)
+            .is_some_and(|(kind, _)| kind == "minecraft:player");
+        if !is_living_victim {
             return;
         }
         let resolve = |id: i32| self.entity(u32::try_from(id).ok()?);
