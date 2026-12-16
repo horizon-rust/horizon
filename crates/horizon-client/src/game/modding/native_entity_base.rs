@@ -52,6 +52,16 @@ pub(super) fn projectile_fire_ticks(p: &crate::projectiles::Projectile) -> i32 {
     }
 }
 
+/// A write to an arrow's fire: only a changed value reaches its own state, so an update of
+/// another field (no gravity, say) never turns the read value (1 for a flag-only arrow) into
+/// the arrow's real countdown. Both of its fire fields follow the write.
+fn write_arrow_fire(arrow: &mut crate::arrows::ArrowState, before: i32, after: i32) {
+    if after != before {
+        arrow.fire_ticks = after;
+        arrow.synced_fire = after > 0;
+    }
+}
+
 /// Fire behavior of built-in non-mob, non-item entity types (`EntityTypes`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BuiltinFireKind {
@@ -561,10 +571,7 @@ impl Game<'_> {
                 self.creatures.projectiles.update(index, |p| {
                     p.fire_ticks = after.fire_ticks;
                     if let Some(arrow) = p.arrow.as_mut() {
-                        // An arrow keeps its fire in its own state; keep both of its
-                        // fire fields in step with the write.
-                        arrow.fire_ticks = after.fire_ticks;
-                        arrow.synced_fire = after.fire_ticks > 0;
+                        write_arrow_fire(arrow, before.fire_ticks, after.fire_ticks);
                     }
                     p.no_gravity = after.no_gravity;
                 });
@@ -889,6 +896,20 @@ mod tests {
         let a = p.arrow.as_mut().unwrap();
         a.synced_fire = false;
         assert_eq!(projectile_fire_ticks(&p), 0);
+    }
+
+    #[test]
+    fn an_update_that_leaves_the_fire_alone_leaves_the_arrow_alone() {
+        let mut arrow = crate::arrows::ArrowState::new();
+        arrow.fire_ticks = 0;
+        arrow.synced_fire = true;
+        // The read value of a flag-only arrow is 1; writing it back unchanged keeps the arrow.
+        write_arrow_fire(&mut arrow, 1, 1);
+        assert_eq!((arrow.fire_ticks, arrow.synced_fire), (0, true));
+        write_arrow_fire(&mut arrow, 1, 80);
+        assert_eq!((arrow.fire_ticks, arrow.synced_fire), (80, true));
+        write_arrow_fire(&mut arrow, 80, 0);
+        assert_eq!((arrow.fire_ticks, arrow.synced_fire), (0, false));
     }
 
     #[test]
