@@ -6105,6 +6105,7 @@ impl Hub {
             match packet {
                 // hasClientLoaded: these handlers ignore the player's actions until
                 // the client says the level around it is loaded (or 60 ticks pass),
+                // while it is landing on a server trip (matching `move_player`),
                 // and while it is dead.
                 S::PlayerAction(_)
                 | S::UseItemOn(_)
@@ -6113,7 +6114,7 @@ impl Hub {
                 | S::Interact(_)
                 | S::SpectatorAction(_)
                 | S::PlayerCommand(_)
-                    if !self.guests[i].client_loaded() => {}
+                    if self.guests[i].landing || !self.guests[i].client_loaded() => {}
                 // handleAcceptTeleportPacket.
                 S::AcceptTeleportation(p) => {
                     let recording = self.recording();
@@ -7531,9 +7532,11 @@ impl Hub {
             g.collision_exclusions.clear();
             g.claim_blocks = ghost_blocks::ClaimBlocks::entered(&g.dimension);
             // restartClientLoadTimerAfterRespawn: the client loads a whole new level before it
-            // reports it loaded.
+            // reports it loaded. A previous landing hold does not survive respawn.
             g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
             g.loading = true;
+            g.landing = false;
+            g.tp_held = false;
             // The new player hovers over nothing until its chunks come (a respawn out of the End
             // is no death, which would have ended the floating).
             g.client_is_floating = false;
@@ -7789,6 +7792,10 @@ impl Hub {
                 g.teleport_counter = (g.teleport_counter + 1) & 0x7FFF_FFFF;
             });
         } else {
+            self.guests.update(i, |g| {
+                g.landing = false;
+                g.tp_held = false;
+            });
             self.resend_teleport(i, None);
         }
         let g = &self.guests[i];

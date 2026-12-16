@@ -120,6 +120,49 @@ fn loading_blocks_movement_and_attacks_until_the_load_timeout_expires() {
 }
 
 #[test]
+fn landing_blocks_actions_as_well_as_movement_until_cleared() {
+    let dig = S::PlayerAction(play::PlayerAction {
+        action: 0,
+        pos: [1, 64, 0],
+        direction: 1,
+        sequence: 1,
+    });
+    for (landing, accepted) in [(true, false), (false, true)] {
+        let mut hub = standing(false, vec![dig.clone(), walking(1.0)]);
+        hub.guests.update(0, |g| {
+            g.loaded = true;
+            g.load_timeout = 0;
+            g.landing = landing;
+        });
+        let mut events = drain(&mut hub);
+        events.extend(drain(&mut hub));
+        assert_eq!(
+            events.iter().any(|event| matches!(event,
+                HostEvent::Packet(_, packet) if matches!(&**packet, S::PlayerAction(_)))),
+            accepted
+        );
+        assert_eq!(
+            hub.guests[0].position,
+            [if accepted { 1.0 } else { 0.0 }, 64.0, 0.0]
+        );
+    }
+}
+
+#[test]
+fn respawn_clears_stale_landing_and_tp_held() {
+    let mut hub = standing(false, vec![]);
+    hub.guests.update(0, |g| {
+        g.landing = true;
+        g.tp_held = true;
+    });
+    with_input_context(|ctx| {
+        hub.respawn_with(0, [0.5, 64.0, 0.5], None, ctx, false);
+    });
+    assert!(!hub.guests[0].landing);
+    assert!(!hub.guests[0].tp_held);
+}
+
+#[test]
 fn two_reports_in_one_tick_are_heard_in_order_each_from_the_one_before_when_both_pass() {
     let mut hub = standing(true, vec![turned(10.0), turned(20.0)]);
     let conn = hub.guests[0].conn;
