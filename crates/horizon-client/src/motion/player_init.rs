@@ -131,6 +131,7 @@ impl PlayerMotion {
             teleported: false,
             teleported_delta: [false; 3],
             events: Vec::new(),
+            shoulder_removal_pending: false,
             attributes,
             fluids: PlayerFluids::default(),
             in_powder_snow: false,
