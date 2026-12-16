@@ -8,7 +8,7 @@ use horizon_client::{
     packs::{self, Pack, Position, Source},
 };
 use mod_api::{
-    ClientHost, HookId, Host, HostSide, PackFinderError, PackFinders, PackPosition,
+    ClientHost, GeneratedPack, HookId, Host, HostSide, PackFinderError, PackFinders, PackPosition,
     PackRegistration, PackSource, PackType, ServerHost,
 };
 
@@ -85,6 +85,67 @@ impl PackFinders for Registry {
             _ => return Err(PackFinderError::InvalidMetadata),
         };
         let title = entry.title.try_into_engine(&())?;
+        self.push(
+            id,
+            title,
+            source,
+            format,
+            (entry.source, entry.always_active, entry.position, entry.hidden),
+        )
+    }
+    fn add_generated_pack(&mut self, entry: GeneratedPack) -> Result<(), PackFinderError> {
+        if entry.pack_type != self.kind {
+            return Ok(());
+        }
+        let id = format!("mod/{}", entry.id);
+        if self.packs.iter().any(|pack| pack.id == id) {
+            return Err(PackFinderError::Duplicate);
+        }
+        let format = match self.kind {
+            PackType::ClientResources => horizon_core::version::RESOURCE_PACK_FORMAT,
+            PackType::ServerData => horizon_core::version::DATA_PACK_FORMAT,
+            _ => return Err(PackFinderError::InvalidMetadata),
+        };
+        let title = entry.title.try_into_engine(&())?;
+        let mut files = std::collections::BTreeMap::new();
+        for file in entry.files {
+            if !stays_inside(&file.path) || file.path == "pack.mcmeta" {
+                return Err(PackFinderError::InvalidFile);
+            }
+            let bytes = horizon_assets::resource_source::Resource::bytes(file.bytes);
+            if files.insert(file.path, bytes).is_some() {
+                return Err(PackFinderError::InvalidFile);
+            }
+        }
+        let meta = serde_json::json!({"pack": {
+            "description": title.plain(),
+            "min_format": [format.0, format.1],
+            "max_format": [format.0, format.1],
+        }});
+        files.insert(
+            "pack.mcmeta".to_owned(),
+            horizon_assets::resource_source::Resource::bytes(meta.to_string().into_bytes()),
+        );
+        let source = ResourceSource::indexed(files);
+        self.push(
+            id,
+            title,
+            source,
+            format,
+            (entry.source, entry.always_active, entry.position, entry.hidden),
+        )
+    }
+}
+impl Registry {
+    /// The repository entry of a pack whose files are `source`.
+    fn push(
+        &mut self,
+        id: String,
+        title: horizon_client::text::Text,
+        source: ResourceSource,
+        format: (i64, i64),
+        (pack_source, always_active, position, hidden): (PackSource, bool, PackPosition, bool),
+    ) -> Result<(), PackFinderError> {
         let mut pack = packs::pack_for(id, title, Source::Opened(source), format)
             .ok_or(PackFinderError::InvalidMetadata)?;
         pack.selection = Some(PackInfo {
@@ -92,21 +153,21 @@ impl PackFinders for Registry {
             title: pack.title.clone(),
             description: pack.raw_description.clone(),
             description_style: pack.description_style.clone(),
-            source: match entry.source {
+            source: match pack_source {
                 PackSource::BuiltIn => ScreenSource::BuiltIn,
                 PackSource::Feature => ScreenSource::Feature,
                 _ => return Err(PackFinderError::InvalidMetadata),
             },
             compat: pack.compatibility,
             icon: pack.icon_png().as_deref().and_then(load_icon),
-            required: entry.always_active,
-            position: match entry.position {
+            required: always_active,
+            position: match position {
                 PackPosition::Top => Position::Top,
                 PackPosition::Bottom => Position::Bottom,
                 _ => return Err(PackFinderError::InvalidMetadata),
             },
             fixed: false,
-            hidden: entry.hidden,
+            hidden,
         });
         self.packs.push(pack);
         Ok(())

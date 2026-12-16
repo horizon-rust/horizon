@@ -85,6 +85,80 @@ impl PackRegistration {
     }
 }
 
+/// One file of a generated pack: its path from the pack root (`data/<namespace>/...`, forward
+/// slashes) and its bytes.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct GeneratedPackFile {
+    /// The path beneath the pack root, e.g. `data/example/worldgen/template_pool/houses.json`.
+    pub path: String,
+    /// The file's content.
+    pub bytes: Vec<u8>,
+}
+impl GeneratedPackFile {
+    /// A file at the path beneath the pack root, with its bytes.
+    pub fn new(path: impl Into<String>, bytes: impl Into<Vec<u8>>) -> Self {
+        Self {
+            path: path.into(),
+            bytes: bytes.into(),
+        }
+    }
+}
+
+/// A pack whose files the mod writes while the repository is discovered, from its config or
+/// its own state, instead of shipping them in its package. The same repository entry as a
+/// [`PackRegistration`]: `id` names it `mod/<id>`, `title` and the flags mean what they do there.
+/// The engine writes the `pack.mcmeta` (its description is `title`'s plain text).
+///
+/// Discovery runs again at every world open and `/reload`, so the files are recomputed each time
+/// and a changed config applies then. The files count as any pack's: worldgen files, tags,
+/// recipes, loot, functions. In a worldgen file of a structure set, template pool or processor
+/// list, `horizon:add_to` names the sets, pools or lists whose list it appends its entries to.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct GeneratedPack {
+    /// The pack's id beneath `mod/`, as `example:botanist_houses`: the namespace names the mod.
+    pub id: Identifier,
+    /// The kind of repository this pack contributes to.
+    pub pack_type: PackType,
+    /// The pack screen's title; use a translated component for visible text.
+    pub title: Text,
+    /// The pack's source label and experiment classification.
+    pub source: PackSource,
+    /// Require this pack in every selection, preventing it from being disabled.
+    pub always_active: bool,
+    /// The default insertion position of an always-active pack.
+    pub position: PackPosition,
+    /// Keep the pack out of the pack screens.
+    pub hidden: bool,
+    /// The pack's files.
+    pub files: Vec<GeneratedPackFile>,
+}
+impl GeneratedPack {
+    /// An always-active, hidden, bottom-priority pack of `files`, which is what generated
+    /// pool additions and the like want: players never see or toggle it, packs of the world
+    /// still override it.
+    pub fn hidden(
+        id: Identifier,
+        pack_type: PackType,
+        title: Text,
+        files: Vec<GeneratedPackFile>,
+    ) -> Self {
+        Self {
+            id,
+            pack_type,
+            title,
+            source: PackSource::BuiltIn,
+            always_active: true,
+            position: PackPosition::Bottom,
+            hidden: true,
+            files,
+        }
+    }
+}
+
 /// A registration that the repository could not accept. No partial pack is added.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -102,6 +176,8 @@ pub enum PackFinderError {
     InvalidMetadata,
     /// Another source already supplied the same repository id.
     Duplicate,
+    /// A generated pack's file path is outside the pack, or its two files share a path.
+    InvalidFile,
 }
 impl std::fmt::Display for PackFinderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -111,6 +187,7 @@ impl std::fmt::Display for PackFinderError {
             Self::MissingPackage => f.write_str("the pack's mod package is not loaded"),
             Self::InvalidMetadata => f.write_str("the pack metadata could not be read"),
             Self::Duplicate => f.write_str("the repository already contains this pack id"),
+            Self::InvalidFile => f.write_str("a generated pack file has an invalid or repeated path"),
         }
     }
 }
@@ -132,4 +209,8 @@ pub trait PackFinders {
     /// Refuses an invalid title with [`PackFinderError::Text`], including components
     /// deeper than 512 nodes; a refusal leaves the repository unchanged.
     fn add_pack_finders(&mut self, pack: PackRegistration) -> Result<(), PackFinderError>;
+    /// Add a pack whose files the mod generates now (see [`GeneratedPack`]). A pack for the
+    /// other pack type is ignored. Refuses an invalid title, a path leaving the pack or a
+    /// repeated one, and a repeated id; a refusal leaves the repository unchanged.
+    fn add_generated_pack(&mut self, pack: GeneratedPack) -> Result<(), PackFinderError>;
 }

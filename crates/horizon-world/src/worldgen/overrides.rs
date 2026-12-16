@@ -208,6 +208,92 @@ pub struct WorldgenOverrides {
     entries: BTreeMap<String, BTreeMap<String, String>>,
     /// Tag bundle name → (tag id, pack id, tag file text), lowest pack first.
     tags: BTreeMap<String, Vec<(String, String, String)>>,
+    /// Bundle name → the packs' `horizon:add_to` files for it, lowest pack first.
+    additions: BTreeMap<String, Vec<PackAddition>>,
+}
+
+/// The key of a pack's structure set, template pool or processor list file that adds its
+/// entries to other sets, pools or lists (vanilla's, another pack's) instead of being one of its
+/// own, as `data/<ns>/worldgen/template_pool/<path>.json` of a mod package (`mod_content`).
+pub const ADD_TO: &str = "horizon:add_to";
+/// An addition's place among the others (lower first; 1000 by default).
+pub const PRIORITY: &str = "horizon:priority";
+/// The bundles a pack may add to, and the list of each entry that the additions go into.
+const ADDABLE: [(&str, &str); 3] = [
+    ("structure_sets", "structures"),
+    ("template_pools", "elements"),
+    ("processor_lists", "processors"),
+];
+
+/// One pack file with `horizon:add_to`: the entries it appends to each target.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct PackAddition {
+    /// The file's own id, for a later pack's filter to hide it.
+    id: String,
+    targets: Vec<String>,
+    list: &'static str,
+    /// Each entry's JSON text.
+    entries: Vec<String>,
+    priority: i64,
+}
+impl PackAddition {
+    /// What `json` adds, if it is an addition file. `Err` for a malformed one.
+    fn read(bundle: &str, id: &str, json: &str) -> Result<Option<Self>, String> {
+        let Some((_, list)) = ADDABLE.iter().find(|(b, _)| *b == bundle) else {
+            return Ok(None);
+        };
+        if !json.contains(ADD_TO) {
+            return Ok(None);
+        }
+        let doc: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let Some(targets) = doc.get(ADD_TO) else {
+            return Ok(None);
+        };
+        let targets = match targets {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) => a
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect::<Option<_>>()
+                .ok_or(format!("{ADD_TO}: not a list of ids"))?,
+            _ => return Err(format!("{ADD_TO}: not an id or a list of ids")),
+        };
+        let Some(Value::Array(entries)) = doc.get(*list) else {
+            return Err(format!("{ADD_TO} without a {list} list"));
+        };
+        let priority = match doc.get(PRIORITY) {
+            None => 1000,
+            Some(n) => n.as_i64().ok_or(format!("{PRIORITY}: not an integer"))?,
+        };
+        Ok(Some(Self {
+            id: id.to_owned(),
+            targets,
+            list,
+            entries: entries.iter().map(Value::to_string).collect(),
+            priority,
+        }))
+    }
+    /// Appends the entries to each target of `base` (id to the file's text). A target nobody
+    /// defines is skipped, as a tag entry naming an unknown id is.
+    fn apply(&self, base: &mut BTreeMap<String, String>) {
+        for target in &self.targets {
+            let Some(text) = base.get(target) else {
+                continue;
+            };
+            let Ok(mut doc) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            let Some(Value::Array(list)) = doc.get_mut(self.list) else {
+                continue;
+            };
+            list.extend(
+                self.entries
+                    .iter()
+                    .filter_map(|entry| serde_json::from_str::<Value>(entry).ok()),
+            );
+            base.insert(target.clone(), doc.to_string());
+        }
+    }
 }
 impl WorldgenOverrides {
     /// Lazy gzip NBT entries, retaining their source generation for cache identity.
@@ -223,7 +309,10 @@ impl WorldgenOverrides {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.tags.is_empty() && self.templates.is_empty()
+        self.entries.is_empty()
+            && self.tags.is_empty()
+            && self.templates.is_empty()
+            && self.additions.is_empty()
     }
     /// A pack's file for `id` in `bundle`: called for packs from the lowest
     /// to the highest, so the last call for an id wins.
@@ -254,6 +343,15 @@ impl WorldgenOverrides {
             entries.retain(|id, _| !filter.hides_resource(kind, id, ".json"));
             if entries.is_empty() {
                 self.entries.remove(bundle);
+            }
+        }
+        for (kind, bundle) in KINDS {
+            let Some(additions) = self.additions.get_mut(bundle) else {
+                continue;
+            };
+            additions.retain(|a| !filter.hides_resource(kind, &a.id, ".json"));
+            if additions.is_empty() {
+                self.additions.remove(bundle);
             }
         }
         for (kind, bundle) in TAG_KINDS {
@@ -294,6 +392,17 @@ impl WorldgenOverrides {
             let Some(json) = read() else {
                 return PackFile::Unreadable;
             };
+            match PackAddition::read(bundle, &id, &json) {
+                Ok(Some(addition)) => {
+                    self.additions
+                        .entry((*bundle).to_owned())
+                        .or_default()
+                        .push(addition);
+                    return PackFile::Read;
+                }
+                Ok(None) => {}
+                Err(_) => return PackFile::Unreadable,
+            }
             self.set(bundle, &id, json);
             PackFile::Read
         } else if let Some((bundle, id)) = TAG_KINDS
@@ -523,6 +632,15 @@ impl WorldgenOverrides {
     ) -> BTreeMap<String, String> {
         for (id, json) in self.entries(bundle) {
             base.insert(id.to_owned(), json.to_owned());
+        }
+        // The packs' `horizon:add_to` files append to what the packs and the prepared bundle
+        // define, by priority; equal priorities keep pack order, then file order.
+        if let Some(additions) = self.additions.get(bundle) {
+            let mut order: Vec<&PackAddition> = additions.iter().collect();
+            order.sort_by_key(|a| a.priority);
+            for addition in order {
+                addition.apply(&mut base);
+            }
         }
         base
     }
@@ -979,5 +1097,89 @@ mod stem_sea_level_tests {
         assert_eq!(stem_sea_level(&flat, &read), None);
         let bad = json!({"generator": {"type": "minecraft:noise", "settings": {"sea_level": "x"}}});
         assert_eq!(stem_sea_level(&bad, &read), None);
+    }
+}
+
+#[cfg(test)]
+mod pack_addition_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn add(o: &mut WorldgenOverrides, file: &str, value: Value) -> PackFile {
+        let text = value.to_string();
+        o.add_file("file/p", file, || Some(text))
+    }
+    fn pool(elements: &[&str]) -> String {
+        json!({"fallback": "minecraft:empty", "elements": elements.iter()
+            .map(|e| json!({"weight": 1, "element": {"location": e}})).collect::<Vec<_>>()})
+        .to_string()
+    }
+    fn elements(base: &BTreeMap<String, String>, id: &str) -> Vec<String> {
+        let doc: Value = serde_json::from_str(&base[id]).unwrap();
+        doc["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["element"]["location"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// A pack's `horizon:add_to` pool file appends to the prepared pool instead of replacing
+    /// or joining it as a pool of its own; priorities order the additions, a target nobody
+    /// defines is skipped, and a pack's own replacement of the pool is what is added to.
+    #[test]
+    fn a_pack_addition_appends_to_the_pool_it_names() {
+        let mut o = WorldgenOverrides::default();
+        let base = BTreeMap::from([
+            ("minecraft:streets".to_owned(), pool(&["a"])),
+            ("minecraft:other".to_owned(), pool(&["x"])),
+        ]);
+        let late = json!({ADD_TO: ["minecraft:streets", "test:absent"], PRIORITY: 5000,
+            "elements": [{"weight": 2, "element": {"location": "late"}}]});
+        let early = json!({ADD_TO: "minecraft:streets", PRIORITY: 10,
+            "elements": [{"weight": 2, "element": {"location": "early"}}]});
+        assert_eq!(add(&mut o, "data/t/worldgen/template_pool/late.json", late), PackFile::Read);
+        assert_eq!(add(&mut o, "data/t/worldgen/template_pool/early.json", early), PackFile::Read);
+        assert!(!o.is_empty());
+        // The addition files are not pools of their own.
+        assert_eq!(o.entries("template_pools").count(), 0);
+        let applied = o.apply("template_pools", base.clone());
+        assert_eq!(applied.len(), 2);
+        assert_eq!(elements(&applied, "minecraft:streets"), ["a", "early", "late"]);
+        assert_eq!(elements(&applied, "minecraft:other"), ["x"]);
+
+        // A pack's replacement of the pool comes first, then the addition goes onto it.
+        add(&mut o, "data/minecraft/worldgen/template_pool/streets.json", serde_json::from_str(&pool(&["b"])).unwrap());
+        let applied = o.apply("template_pools", base);
+        assert_eq!(elements(&applied, "minecraft:streets"), ["b", "early", "late"]);
+    }
+
+    /// Structure sets and processor lists take additions to their own lists, and a malformed
+    /// file is refused instead of read as a set of its own.
+    #[test]
+    fn other_addable_bundles_and_malformed_files() {
+        let mut o = WorldgenOverrides::default();
+        let set = json!({ADD_TO: "minecraft:villages", "structures": [{"structure": "t:s", "weight": 1}]});
+        assert_eq!(add(&mut o, "data/t/worldgen/structure_set/s.json", set), PackFile::Read);
+        let list = json!({ADD_TO: "minecraft:empty", "processors": [{"processor_type": "minecraft:nop"}]});
+        assert_eq!(add(&mut o, "data/t/worldgen/processor_list/p.json", list), PackFile::Read);
+        let base = BTreeMap::from([
+            ("minecraft:villages".to_owned(), json!({"structures": [], "placement": {}}).to_string()),
+        ]);
+        let applied = o.apply("structure_sets", base);
+        let doc: Value = serde_json::from_str(&applied["minecraft:villages"]).unwrap();
+        assert_eq!(doc["structures"].as_array().unwrap().len(), 1);
+        let applied = o.apply(
+            "processor_lists",
+            BTreeMap::from([("minecraft:empty".to_owned(), json!({"processors": []}).to_string())]),
+        );
+        assert!(applied["minecraft:empty"].contains("minecraft:nop"));
+
+        let no_list = json!({ADD_TO: "minecraft:streets"});
+        assert_eq!(add(&mut o, "data/t/worldgen/template_pool/bad.json", no_list), PackFile::Unreadable);
+        // Without the key a pool is a pool.
+        let plain: Value = serde_json::from_str(&pool(&["c"])).unwrap();
+        assert_eq!(add(&mut o, "data/t/worldgen/template_pool/plain.json", plain), PackFile::Read);
+        assert_eq!(o.entries("template_pools").map(|(id, _)| id).collect::<Vec<_>>(), ["t:plain"]);
     }
 }

@@ -747,3 +747,104 @@ fn a_replaced_package_that_names_another_mod_is_not_mounted() {
     assert!(found.is_err());
     assert!(reloaded.packs.is_empty());
 }
+
+static GENERATED_WEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(2);
+struct Generator;
+#[mod_api::__subscriptions]
+impl Hooks for Generator {
+    fn add_pack_finders(&self, _host: HostSide<'_>, event: &mut AddPackFindersEvent<'_>) {
+        let weight = GENERATED_WEIGHT.load(std::sync::atomic::Ordering::Relaxed);
+        let pool = serde_json::json!({
+            "horizon:add_to": "minecraft:village/plains/houses",
+            "elements": [{"weight": weight, "element": {
+                "element_type": "minecraft:single_pool_element",
+                "location": "packmod:house", "processors": "minecraft:empty",
+                "projection": "rigid"}}],
+        });
+        let files = vec![mod_api::GeneratedPackFile::new(
+            "data/packmod/worldgen/template_pool/add_house.json",
+            pool.to_string(),
+        )];
+        let pack = mod_api::GeneratedPack::hidden(
+            Identifier::parse("packmod:houses").unwrap(),
+            PackType::ServerData,
+            mod_api::Text::translate("packmod.optional.title", vec![]),
+            files,
+        );
+        event.packs.add_generated_pack(pack).unwrap();
+        // The other repository's, a repeated id, and a path leaving the pack are refused or ignored.
+        let other = mod_api::GeneratedPack::hidden(
+            Identifier::parse("packmod:houses").unwrap(),
+            PackType::ClientResources,
+            mod_api::Text::translate("packmod.optional.title", vec![]),
+            Vec::new(),
+        );
+        event.packs.add_generated_pack(other).unwrap();
+        let repeated = mod_api::GeneratedPack::hidden(
+            Identifier::parse("packmod:houses").unwrap(),
+            PackType::ServerData,
+            mod_api::Text::translate("packmod.optional.title", vec![]),
+            Vec::new(),
+        );
+        let server = event.packs.pack_type() == PackType::ServerData;
+        // The registrations of the other repository are ignored, refusals included.
+        assert_eq!(
+            event.packs.add_generated_pack(repeated),
+            if server { Err(mod_api::PackFinderError::Duplicate) } else { Ok(()) }
+        );
+        let outside = mod_api::GeneratedPack::hidden(
+            Identifier::parse("packmod:outside").unwrap(),
+            PackType::ServerData,
+            mod_api::Text::translate("packmod.optional.title", vec![]),
+            vec![mod_api::GeneratedPackFile::new("../escape.json", "{}")],
+        );
+        assert_eq!(
+            event.packs.add_generated_pack(outside),
+            if server { Err(mod_api::PackFinderError::InvalidFile) } else { Ok(()) }
+        );
+    }
+}
+
+/// A mod writes a pool addition from its config while the repository is discovered: the pack is
+/// hidden and required, the worldgen reads the addition (`horizon:add_to`) onto the pool of the
+/// prepared bundle, and the next discovery (a world open or `/reload`) picks up a changed weight.
+#[test]
+fn a_generated_pack_adds_config_driven_pool_elements_to_worldgen() {
+    with_mods(
+        vec![ModEntry::new("packmod", Box::new(Generator))].into(),
+        || {
+            let sources = ModsState::default();
+            let base = std::collections::BTreeMap::from([(
+                "minecraft:village/plains/houses".to_owned(),
+                serde_json::json!({"fallback": "minecraft:empty", "elements": [
+                    {"weight": 1, "element": {"element_type": "minecraft:empty_pool_element"}}
+                ]})
+                .to_string(),
+            )]);
+            let weights = |weight: u32| {
+                GENERATED_WEIGHT.store(weight, std::sync::atomic::Ordering::Relaxed);
+                let data = data_packs(&sources);
+                assert_eq!(data.len(), 1);
+                assert_eq!(data[0].id, "mod/packmod:houses");
+                let info = data[0].selection.as_ref().unwrap();
+                assert!(info.hidden && info.required);
+                assert_eq!(discover(PackType::ClientResources, &sources).len(), 1);
+                let packs = [data[0].as_ref()];
+                let (overrides, warnings) = horizon_client::datapack::worldgen_overrides(&packs, |_| true);
+                assert!(warnings.is_empty(), "{warnings:?}");
+                let applied = overrides.apply("template_pools", base.clone());
+                let pool: serde_json::Value =
+                    serde_json::from_str(&applied["minecraft:village/plains/houses"]).unwrap();
+                pool["elements"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|e| e["weight"].as_u64().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(weights(2), [1, 2]);
+            // Config weight 0: the original adds the houses with weight 0, so none is placed.
+            assert_eq!(weights(0), [1, 0]);
+        },
+    );
+}
