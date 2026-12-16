@@ -420,7 +420,7 @@ impl Gpu {
     fn of(adapter: &wgpu::Adapter, features: wgpu::Features) -> Self {
         use wgpu::DownlevelFlags as D;
         let flags = adapter.get_downlevel_capabilities().flags;
-        let mut gpu = Gpu {
+        let gpu = Gpu {
             independent_blend: flags.contains(D::INDEPENDENT_BLEND),
             compute: flags.contains(D::COMPUTE_SHADERS),
             indirect: flags.contains(D::INDIRECT_EXECUTION),
@@ -431,20 +431,25 @@ impl Gpu {
             adapter_formats: features
                 .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
         };
-        // `HORIZON_SHADER_PACK_WITHOUT=compute,indirect,fragment-storage,vertex-storage,clear` tries the
-        // fallbacks on a device that has it all.
+        // `HORIZON_SHADER_PACK_WITHOUT=compute,indirect,fragment-storage,vertex-storage,clear,independent-blend`
+        // tries the fallbacks on a device that has it all.
         let without = std::env::var("HORIZON_SHADER_PACK_WITHOUT").unwrap_or_default();
-        for w in without.split(',') {
+        gpu.without(&without)
+    }
+
+    fn without(mut self, list: &str) -> Self {
+        for w in list.split(',') {
             match w.trim() {
-                "compute" => gpu.compute = false,
-                "indirect" => gpu.indirect = false,
-                "fragment-storage" => gpu.fragment_storage = false,
-                "vertex-storage" => gpu.vertex_storage = false,
-                "clear" => gpu.clear = false,
+                "compute" => self.compute = false,
+                "indirect" => self.indirect = false,
+                "fragment-storage" => self.fragment_storage = false,
+                "vertex-storage" => self.vertex_storage = false,
+                "clear" => self.clear = false,
+                "independent-blend" => self.independent_blend = false,
                 _ => {}
             }
         }
-        gpu
+        self
     }
 
     /// Whether textures of `format` can be bound as images.
@@ -2063,6 +2068,7 @@ fn build_pass(
     // Each output's own `blend.<program>.<buffer>`, and whether its buffer blends at all: what
     // the sky's part pipelines keep (`PostProgram::vanilla_sky_blends`).
     let mut own_blends: Vec<(Option<wgpu::BlendState>, bool)> = Vec::new();
+    let mut all_blendable = true;
     for &location in &interface.outputs {
         let l = location as usize;
         if targets.len() <= l {
@@ -2096,6 +2102,7 @@ fn build_pass(
                 .flags
                 .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE)
                 && !pack.unblendable.contains(&format);
+            all_blendable &= blendable;
             let wants = own.map_or(p.blend, |(_, b)| *b).is_some()
                 || (extra == ExtraPipeline::TranslucentPart && p.vanilla_translucent_parts);
             if wants && pack.unblendable.contains(&format) {
@@ -2134,14 +2141,30 @@ fn build_pass(
     while targets.last().is_some_and(Option::is_none) {
         targets.pop();
     }
-    if p.group == Group::Translucent
-        && !pack.gpu.independent_blend
-        && blend_capability::disable_mixed_blends(&mut targets)
-    {
-        notes.push(format!(
-            "{}: this GPU can't blend attachments independently; drawn without blending",
-            p.name
-        ));
+    if !pack.gpu.independent_blend {
+        if p.group == Group::Translucent
+            && let Some(kept_program_blend) = blend_capability::unify_mixed_blends(
+                &mut targets,
+                p.blend.map(blend_state),
+                all_blendable,
+            )
+        {
+            notes.push(format!(
+                "{}: this GPU can't blend attachments independently; {}",
+                p.name,
+                if kept_program_blend {
+                    "using the program blend for all outputs"
+                } else {
+                    "drawn without blending"
+                }
+            ));
+        }
+        if blend_capability::unify_mixed_write_masks(&mut targets) {
+            notes.push(format!(
+                "{}: this GPU can't mask attachments independently; keeping shared colour channels",
+                p.name
+            ));
+        }
     }
     // A program that only writes images draws into a sink that keeps nothing; one drawing
     // geometry has the depth buffer, and draws with no colour target at all.
@@ -2245,7 +2268,7 @@ fn build_pass(
         // with the others (`compile`).
         let sky_parts = p.vanilla_sky_blends.then(|| {
             [None, Some(blend_state(horizon_shaders::STARS_BLEND))].map(|part| {
-                let targets: Vec<_> = (job.targets.iter().enumerate())
+                let mut targets: Vec<_> = (job.targets.iter().enumerate())
                     .map(|(l, t)| {
                         let (own, blendable) = own_blends.get(l).copied().unwrap_or((None, false));
                         t.clone().map(|t| wgpu::ColorTargetState {
@@ -2254,6 +2277,9 @@ fn build_pass(
                         })
                     })
                     .collect();
+                if !pack.gpu.independent_blend {
+                    blend_capability::unify_mixed_blends(&mut targets, part, all_blendable);
+                }
                 pack.render_pipeline(
                     device,
                     RenderJob {
@@ -2292,7 +2318,7 @@ fn build_pass(
         )
         .then(|| {
             let blend = blend_state(horizon_shaders::TRANSLUCENT_BLEND);
-            let targets = (job.targets.iter().enumerate())
+            let mut targets: Vec<_> = (job.targets.iter().enumerate())
                 .map(|(l, t)| {
                     let (own, blendable) = own_blends.get(l).copied().unwrap_or((None, false));
                     t.clone().map(|t| wgpu::ColorTargetState {
@@ -2305,6 +2331,9 @@ fn build_pass(
                     })
                 })
                 .collect();
+            if !pack.gpu.independent_blend && translucent {
+                blend_capability::unify_mixed_blends(&mut targets, Some(blend), all_blendable);
+            }
             pack.render_pipeline(
                 device,
                 RenderJob {
@@ -2608,10 +2637,11 @@ impl PackPost {
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Self, Refused> {
         use std::sync::atomic::Ordering;
-        blend_capability::check(
-            post.per_buffer_blending_required,
-            adapter.get_downlevel_capabilities().flags,
-        )?;
+        let mut flags = adapter.get_downlevel_capabilities().flags;
+        if !Gpu::of(adapter, device.features()).independent_blend {
+            flags.remove(wgpu::DownlevelFlags::INDEPENDENT_BLEND);
+        }
+        blend_capability::check(post.per_buffer_blending_required, flags)?;
         let spare = (post.clone(), world.clone());
         let (built, jobs) = Self::build(device, queue, adapter, post, screen, world, true, cancel)?;
         let refused = compile(device, &jobs, cancel);

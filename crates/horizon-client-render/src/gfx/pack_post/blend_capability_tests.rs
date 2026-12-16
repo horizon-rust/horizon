@@ -158,81 +158,242 @@ fn required_blending_loads_on_capable_adapters_and_preserves_attachment_states()
 }
 
 #[test]
-fn mixed_attachment_blends_fall_back_to_writes() {
-    let target = |blend| {
+fn mixed_attachment_blends_and_write_masks_unify_for_non_independent_adapters() {
+    let target = |blend, write_mask| {
         Some(wgpu::ColorTargetState {
             format: wgpu::TextureFormat::Rgba8Unorm,
             blend,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask,
         })
     };
-    let mut targets = [
-        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+    let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
+    let mut mixed_with_program_blend = [
+        target(alpha, wgpu::ColorWrites::ALL),
         None,
-        target(None),
+        target(None, wgpu::ColorWrites::ALL),
     ];
-    assert!(blend_capability::disable_mixed_blends(&mut targets));
+    assert_eq!(
+        blend_capability::unify_mixed_blends(&mut mixed_with_program_blend, alpha, true),
+        Some(true)
+    );
+    assert_eq!(
+        mixed_with_program_blend
+            .iter()
+            .flatten()
+            .map(|target| target.blend)
+            .collect::<Vec<_>>(),
+        vec![alpha, alpha]
+    );
+    assert_eq!(
+        blend_capability::unify_mixed_blends(&mut mixed_with_program_blend, alpha, true),
+        None
+    );
+
+    let mut mixed_unblendable = [
+        target(alpha, wgpu::ColorWrites::ALL),
+        target(None, wgpu::ColorWrites::ALL),
+    ];
+    assert_eq!(
+        blend_capability::unify_mixed_blends(&mut mixed_unblendable, alpha, false),
+        Some(false)
+    );
     assert!(
-        targets
+        mixed_unblendable
             .iter()
             .flatten()
             .all(|target| target.blend.is_none())
     );
-    assert!(!blend_capability::disable_mixed_blends(&mut targets));
-    let mut uniform = [
-        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
-        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+
+    let mut mixed_without_program_blend = [
+        target(None, wgpu::ColorWrites::ALL),
+        target(alpha, wgpu::ColorWrites::ALL),
     ];
-    assert!(!blend_capability::disable_mixed_blends(&mut uniform));
+    assert_eq!(
+        blend_capability::unify_mixed_blends(&mut mixed_without_program_blend, None, true),
+        Some(false)
+    );
+    assert!(
+        mixed_without_program_blend
+            .iter()
+            .flatten()
+            .all(|target| target.blend.is_none())
+    );
+
     let mut gap = [
-        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+        target(alpha, wgpu::ColorWrites::ALL),
         None,
-        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+        target(alpha, wgpu::ColorWrites::ALL),
     ];
-    assert!(!blend_capability::disable_mixed_blends(&mut gap));
+    assert_eq!(
+        blend_capability::unify_mixed_blends(&mut gap, alpha, true),
+        None
+    );
     assert_eq!(
         gap.iter()
             .flatten()
             .map(|target| target.blend)
             .collect::<Vec<_>>(),
-        vec![
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-        ]
+        vec![alpha, alpha]
     );
+
     let mut leading_none_uniform = [
         None,
-        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
-        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
+        target(alpha, wgpu::ColorWrites::ALL),
+        target(alpha, wgpu::ColorWrites::ALL),
     ];
-    assert!(!blend_capability::disable_mixed_blends(
-        &mut leading_none_uniform
-    ));
+    assert_eq!(
+        blend_capability::unify_mixed_blends(&mut leading_none_uniform, alpha, true),
+        None
+    );
     assert_eq!(
         leading_none_uniform
             .iter()
             .flatten()
             .map(|target| target.blend)
             .collect::<Vec<_>>(),
-        vec![
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-        ]
+        vec![alpha, alpha]
     );
-    let mut leading_none_mixed = [
+
+    let mut absent_only = [None, None];
+    assert_eq!(
+        blend_capability::unify_mixed_blends(&mut absent_only, alpha, true),
+        None
+    );
+    assert!(!blend_capability::unify_mixed_write_masks(&mut absent_only));
+
+    let mut mixed_masks = [
         None,
-        target(Some(wgpu::BlendState::ALPHA_BLENDING)),
-        target(None),
+        target(alpha, wgpu::ColorWrites::ALL),
+        None,
+        target(alpha, wgpu::ColorWrites::COLOR),
     ];
-    assert!(blend_capability::disable_mixed_blends(
-        &mut leading_none_mixed
-    ));
-    assert!(
-        leading_none_mixed
+    assert!(blend_capability::unify_mixed_write_masks(&mut mixed_masks));
+    assert_eq!(
+        mixed_masks
             .iter()
             .flatten()
-            .all(|target| target.blend.is_none())
+            .map(|target| target.write_mask)
+            .collect::<Vec<_>>(),
+        vec![wgpu::ColorWrites::COLOR, wgpu::ColorWrites::COLOR]
     );
-    let mut absent_only = [None, None];
-    assert!(!blend_capability::disable_mixed_blends(&mut absent_only));
+    assert!(!blend_capability::unify_mixed_write_masks(&mut mixed_masks));
+}
+
+#[test]
+fn without_independent_blend_water_with_rgb_buffer_builds_and_notes_fallback() {
+    let Some(gpu) = Fixture::new() else {
+        eprintln!("without_independent_blend GPU test skipped: no adapter");
+        return;
+    };
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, source) in [
+        (
+            "gbuffers_water.vsh",
+            "#version 120\nvoid main() { gl_Position = gl_Vertex; }\n",
+        ),
+        (
+            "gbuffers_water.fsh",
+            "#version 120\n/* DRAWBUFFERS:02 */\n\
+             void main() {\n\
+             gl_FragData[0] = vec4(0.2, 0.4, 0.8, 0.25);\n\
+             gl_FragData[1] = vec4(0.9, 0.2, 0.1, 0.25);\n}\n",
+        ),
+    ] {
+        zip.start_file(
+            format!("shaders/{name}"),
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(source.as_bytes()).unwrap();
+    }
+    let pack = horizon_shaders::Pack::from_zip_bytes(
+        "water-rgb-without-independent-blend",
+        zip.finish().unwrap().into_inner(),
+    )
+    .unwrap();
+    let macros = horizon_shaders::Macros::standard();
+    let inputs = horizon_shaders::GameInputs {
+        terrain: Some(horizon_shaders::GbuffersInputs {
+            declarations: "layout(location=0) in vec2 fixture_position;\n".into(),
+            body: "hz_Vertex=vec4(fixture_position,-1.0,1.0);\n".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let post = horizon_shaders::load_post(
+        &pack,
+        "",
+        &horizon_shaders::Properties::parse("", &macros),
+        &macros,
+        &inputs,
+    );
+    let water = post.water.expect("water program loaded");
+    let buffers = pack_images::Buffers::new(
+        &gpu.device,
+        Default::default(),
+        Default::default(),
+        wgpu::ShaderStages::FRAGMENT,
+    );
+    let stand_ins = std::cell::RefCell::new(Vec::new());
+    let resources = Resources {
+        textures: &[],
+        images: &[],
+        left_out: &[],
+        buffers: &buffers,
+        indices: None,
+        gpu: Gpu::of(&gpu.adapter, gpu.device.features()).without("independent-blend"),
+        storable: 0,
+        shadow_storable: 0,
+        unblendable: Vec::new(),
+        rgb: 1 << 2,
+        packed: [None; BUFFERS],
+        released: std::cell::Cell::new(("", 0)),
+        stand_ins: &stand_ins,
+        shadow_linear: 0,
+        jobs: None,
+    };
+    assert!(!resources.gpu.independent_blend);
+    const ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![0 => Float32x2];
+    let layouts = [Some(wgpu::VertexBufferLayout {
+        array_stride: 8,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRIBUTES,
+    })];
+    let geometry = Some(Geometry {
+        buffers: &layouts,
+        table: None,
+        depth_write: false,
+        atlas: None,
+        material_maps: false,
+        ids: None,
+        cull: false,
+    });
+    let draws = DrawUniforms::new(&gpu.device);
+    let mut notes = Vec::new();
+    let pass = build_pass(
+        &gpu.device,
+        water,
+        &[wgpu::TextureFormat::Rgba8Unorm; BUFFERS],
+        None,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &mut notes,
+        geometry.as_ref(),
+        &[],
+        &draws.layout,
+        &resources,
+        ExtraPipeline::None,
+    );
+    assert!(pass.is_some(), "water pass must build: {notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("using the program blend for all outputs")),
+        "{notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("keeping shared colour channels")),
+        "{notes:?}"
+    );
 }
