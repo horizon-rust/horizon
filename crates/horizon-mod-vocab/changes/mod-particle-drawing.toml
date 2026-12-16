@@ -1,0 +1,3 @@
+ids = ["type:ModParticle", "type:ParticleFacing"]
+why = "A code-defined mod particle was always a camera-facing quad lit by the world, with no collision, so Subtle Effects could not draw glowing fireflies and sparks, flat ripples, splash and potion rings, slime trails or egg splats, rolling petals and feathers, or petals and droplets that land. ModParticle gains light, facing, roll, physics and on_ground, which the particle renderer already had for resource-pack (Polytone) particles."
+migrate = "The new fields change the wasm layout of ModParticle: rebuild wasm mods against the new SDK. A provider that does not touch them keeps today\x27s look: light None, facing Billboard, roll 0, physics false. Native mods that build a ModParticle by hand must fill the five fields."

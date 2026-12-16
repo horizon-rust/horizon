@@ -42,6 +42,44 @@ pub struct ModParticle {
     /// Four numbers that stay with this particle from one tick to the next, zero when it
     /// spawns.
     pub state: [f64; 4],
+    /// How bright the quad is drawn: none for the world's light at its position (vanilla's
+    /// default `getLightCoords`), `Some(n)` for at least block light `n` (0 to 15) there, and
+    /// `Some(15)` for full bright, vanilla's `getLightCoords` returning 240 (a firefly, a spark,
+    /// an amethyst sparkle).
+    pub light: Option<u8>,
+    /// How the quad turns: toward the camera by default.
+    pub facing: ParticleFacing,
+    /// `Particle.roll`, in radians: the quad turned about its facing axis (about the up axis for
+    /// `Flat`). The game keeps the last tick's roll to interpolate a frame from.
+    pub roll: f32,
+    /// `Particle.hasPhysics`: the tick's move from `previous` to `position` is cut short by the
+    /// blocks' collision shapes (`Entity.collideBoundingBox`, a box as wide and tall as the
+    /// particle's declared size), as vanilla moves a particle that has physics. A velocity
+    /// component that was blocked is zeroed. A provider that sets it also decides the gravity
+    /// and friction itself, as the game applies none.
+    pub physics: bool,
+    /// `Particle.onGround`: the last move with physics came down on a block. Read-only: the game
+    /// writes it, a provider's write is ignored.
+    pub on_ground: bool,
+}
+
+/// How a provider's particle quad is turned (`ModParticle::facing`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+// exhaustive: a closed set the game matches without a wildcard
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum ParticleFacing {
+    /// Faces the camera (vanilla's billboard).
+    #[default]
+    Billboard,
+    /// Faces the camera turning around the vertical axis only.
+    AroundY,
+    /// Lies flat on the horizontal plane, its face up (ripples, rings on the ground, slime and egg
+    /// splats); `roll` turns it about the up axis.
+    Flat,
+    /// Stands along its velocity, facing the camera around it (a spark streak).
+    Movement,
+    /// Fixed in the world's axes, its front facing south.
+    Fixed,
 }
 
 /// A mod's particle provider: NeoForge's `ParticleProvider`, held by the game for every particle
@@ -112,6 +150,11 @@ mod tests {
             frame: 0,
             removed: false,
             state: [0.0; 4],
+            light: None,
+            facing: ParticleFacing::Billboard,
+            roll: 0.0,
+            physics: false,
+            on_ground: false,
         }
     }
 

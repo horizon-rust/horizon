@@ -1608,6 +1608,11 @@ mod tests {
             frame: 3,
             removed: true,
             state: [8.0, -9.0, 10.0, 11.0],
+            light: Some(15),
+            facing: crate::ParticleFacing::Flat,
+            roll: 1.5,
+            physics: true,
+            on_ground: true,
         });
     }
 

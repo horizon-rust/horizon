@@ -1,7 +1,8 @@
 //! Opt-in, compiled particle behavior. The ordinary engine still owns the
 //! particle, its sprite set, interpolation, rendering and total count limits.
 use super::{Particle, ParticleLevel, ParticleOptions};
-use mod_api::{ModParticle, ParticleProvider};
+use mod_api::{ModParticle, ParticleFacing, ParticleProvider};
+use super::{Light, polytone_gpu::Orientation};
 use std::{collections::BTreeMap, fmt::Debug, sync::Arc, sync::OnceLock};
 
 /// Requests made by one particle tick, submitted through normal spawn limits.
@@ -69,6 +70,9 @@ pub(super) struct Provided {
     state: [f64; 4],
     /// The frame of the sprite set drawn, as the provider last saw it.
     frame: u32,
+    /// `ModParticle::physics`, kept from one tick to the next: off at spawn whatever the declared
+    /// particle's own collision is, as a provider's particle never collided before it.
+    physics: bool,
 }
 impl Debug for Provided {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -84,11 +88,38 @@ impl Provided {
             provider,
             state: [0.0; 4],
             frame,
+            physics: false,
         }
     }
 }
+/// The light a provider reads: the world's, or the brightness the particle was given.
+fn light_of(light: Light) -> Option<u8> {
+    match light {
+        Light::FullBright => Some(15),
+        Light::MinBlock(n) => Some(n.min(15)),
+        _ => None,
+    }
+}
+fn facing_of(orientation: Orientation) -> ParticleFacing {
+    match orientation {
+        Orientation::Camera => ParticleFacing::Billboard,
+        Orientation::AroundY => ParticleFacing::AroundY,
+        Orientation::Flat => ParticleFacing::Flat,
+        Orientation::Movement => ParticleFacing::Movement,
+        Orientation::Fixed => ParticleFacing::Fixed,
+    }
+}
+fn orientation_of(facing: ParticleFacing) -> Orientation {
+    match facing {
+        ParticleFacing::Billboard => Orientation::Camera,
+        ParticleFacing::AroundY => Orientation::AroundY,
+        ParticleFacing::Flat => Orientation::Flat,
+        ParticleFacing::Movement => Orientation::Movement,
+        ParticleFacing::Fixed => Orientation::Fixed,
+    }
+}
 impl ParticleController for Provided {
-    fn tick(&mut self, particle: &mut Particle, _: &ParticleLevel<'_>) -> ParticleUpdate {
+    fn tick(&mut self, particle: &mut Particle, level: &ParticleLevel<'_>) -> ParticleUpdate {
         if !particle.advance_age() {
             return ParticleUpdate::default();
         }
@@ -103,7 +134,13 @@ impl ParticleController for Provided {
             frame: self.frame,
             removed: false,
             state: self.state,
+            light: light_of(particle.light),
+            facing: facing_of(particle.orientation),
+            roll: particle.roll,
+            physics: self.physics,
+            on_ground: particle.on_ground,
         };
+        let (light, facing) = (view.light, view.facing);
         self.provider.tick(&mut view);
         let finite = |v: &[f64; 3]| v.iter().all(|c| c.abs() <= LIMIT);
         if view.removed
@@ -112,10 +149,12 @@ impl ParticleController for Provided {
             || !finite(&view.velocity)
             || !view.size.is_finite()
             || !view.rgba.iter().all(|c| c.is_finite())
+            || !view.roll.is_finite()
         {
             particle.remove();
             return ParticleUpdate::default();
         }
+        let from = particle.position;
         particle.position = view.position;
         particle.previous = view.previous;
         particle.velocity = view.velocity;
@@ -124,6 +163,27 @@ impl ParticleController for Provided {
         particle.size = view.size.clamp(0.0, 16.0);
         particle.rgba = view.rgba.map(|c| c.clamp(0.0, 1.0));
         self.state = view.state;
+        // A light or facing the provider left as it read it stays what the type declared.
+        if view.light != light {
+            particle.light = match view.light {
+                None => Light::World,
+                Some(n) if n >= 15 => Light::FullBright,
+                Some(n) => Light::MinBlock(n),
+            };
+        }
+        if view.facing != facing {
+            particle.orientation = orientation_of(view.facing);
+        }
+        particle.roll = view.roll;
+        self.physics = view.physics;
+        particle.has_physics = view.physics;
+        if view.physics {
+            // `Particle.move`: from where it was, as far as the blocks let it go.
+            let d = std::array::from_fn(|i| view.position[i] - from[i]);
+            particle.position = from;
+            particle.bb = super::aabb_at(from, particle.bb_width, particle.bb_height);
+            particle.move_by(level, d);
+        }
         let frame = (view.frame != self.frame).then_some(view.frame as usize);
         self.frame = view.frame;
         ParticleUpdate {
@@ -136,7 +196,8 @@ impl ParticleController for Provided {
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::*;
-    use mod_api::{ModParticle, ParticleProvider};
+    use super::{Orientation, Provided, light_of};
+    use mod_api::{ModParticle, ParticleFacing, ParticleProvider};
     use std::sync::Arc;
     use {
         horizon_core::nbt::Tag,
@@ -362,6 +423,55 @@ pub(super) mod tests {
         e.tick_particle(&mut p, &level);
         assert!(p.removed);
         assert_eq!(p.position, [4.0, 0.5, 1.0]);
+    }
+    /// Draws full bright and flat, rolls, and moves with physics.
+    struct Flat;
+    impl ParticleProvider for Flat {
+        fn tick(&self, particle: &mut ModParticle) {
+            particle.light = Some(15);
+            particle.facing = ParticleFacing::Flat;
+            particle.roll += 1.0;
+            particle.physics = true;
+            particle.position[1] -= 0.5;
+        }
+    }
+    /// Leaves what it reads as it is, except the light, which it hands back to the world.
+    struct Keep;
+    impl ParticleProvider for Keep {
+        fn tick(&self, particle: &mut ModParticle) {
+            assert_eq!(particle.light, Some(15));
+            assert_eq!(particle.facing, ParticleFacing::Flat);
+            assert_eq!(particle.roll, 1.0);
+            assert!(!particle.on_ground);
+            particle.light = None;
+            particle.on_ground = true; // ignored: the game writes it
+        }
+    }
+    #[test]
+    fn a_providers_particle_can_glow_lie_flat_roll_and_move_with_physics() {
+        let scene = Scene::new();
+        let level = scene.level();
+        let mut e = engine();
+        let mut p = provided(&mut e, Arc::new(Flat));
+        assert!(p.light == Light::World && p.orientation == Orientation::Camera);
+        e.tick_particle(&mut p, &level);
+        assert!(p.light == Light::FullBright);
+        assert!(p.orientation == Orientation::Flat);
+        assert!(p.has_physics);
+        assert_eq!((p.roll, p.o_roll), (1.0, 0.0));
+        // nothing is in its way in an empty world: the move is the provider's
+        assert_eq!(p.position, [1.0, 0.5, 1.0]);
+        assert!(!p.on_ground);
+        // the provider reads back what the game holds, and may change it
+        e.mod_sets.get_mut("example:orbit").unwrap().provider = Some(Arc::new(Keep));
+        p.controller = Some(Box::new(Provided::new(Arc::new(Keep), 0)));
+        e.tick_particle(&mut p, &level);
+        assert!(p.light == Light::World);
+        assert!(p.orientation == Orientation::Flat && !p.on_ground);
+        assert_eq!((p.roll, p.o_roll), (1.0, 1.0));
+        // a light of block level 7 asks for at least that
+        assert_eq!(light_of(Light::MinBlock(7)), Some(7));
+        assert_eq!(light_of(Light::Block15), None);
     }
     #[test]
     fn the_engine_expires_a_providers_particle_at_its_lifetime_without_calling_the_provider() {
