@@ -33,6 +33,7 @@ fn frame() -> ItemFrame {
         custom_name: None,
         random: horizon_core::random::EntityRandom::own(horizon_core::random::LegacyRandom::new(0)),
         check_interval: 0,
+        size_answer: None,
     }
 }
 
@@ -48,6 +49,7 @@ fn with_hanging_in(game: &mut super::Game<'_>) {
         width: 1,
         height: 1,
         check_interval: 0,
+        size_answer: None,
     });
     game.next_entity = game.next_entity.max(PAINTING);
 }

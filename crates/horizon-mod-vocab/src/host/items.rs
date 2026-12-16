@@ -22,6 +22,13 @@ pub trait ItemsHost {
     #[access(Metadata)]
     fn item_key(&self, id: &Identifier) -> Option<ItemKey>;
     /// Side: both.
+    /// Every item id the completed registry holds, in registry order: vanilla's first, mod
+    /// items after them, each id once (`Material.values()`, as Bukkit lists the materials). A
+    /// mod uses it to offer item names, such as tab completion; it reads no stack and changes
+    /// nothing.
+    #[access(Metadata)]
+    fn item_ids(&self) -> Vec<Identifier>;
+    /// Side: both.
     /// Item `item`'s default value of component `component`, in its prototype
     /// (`Item.components().get`): `minecraft:max_damage` on an iron sword is `250`, data
     /// packs' and native mods' changes included. Read from the item report's JSON, so a
@@ -87,6 +94,18 @@ pub trait ItemsHost {
     #[access(WorldOnly)]
     fn item_from_snbt(&self, snbt: &str) -> Option<ItemStack>;
     /// Side: both.
+    /// `stack` written as an SNBT item compound (`id`, `count` and, when it has any,
+    /// `components`), as `ItemStack.CODEC` saves an item and `Tag.toString` prints it — the
+    /// inverse of [`item_from_snbt`](Self::item_from_snbt). Components the item has by
+    /// default are left out (for example a zero damage on a durable item is not written), so
+    /// it reads back to that normalized stack. Returns None for what the codec does not write
+    /// or this world cannot read back: air, an item this world does not have, a count outside
+    /// 1 to 99, and components the text cannot carry (a string that is not valid UTF-16, an
+    /// infinity, NaN or negative zero anywhere in them, text over 2 MiB, or nesting past 512
+    /// levels).
+    #[access(WorldOnly)]
+    fn item_to_snbt(&self, stack: &ItemStack) -> Option<String>;
+    /// Side: both.
     /// The jukebox song facts (`JukeboxSong`) resolved from `stack`'s effective
     /// `minecraft:jukebox_playable` component (per-stack override, else item default),
     /// looked up in the loaded `minecraft:jukebox_song` registry (vanilla, data packs,
@@ -95,6 +114,23 @@ pub trait ItemsHost {
     /// the component is an inline song without a registry id, or the song id is unknown.
     #[access(WorldOnly)]
     fn jukebox_song(&self, stack: &ItemStack) -> Option<JukeboxSongInfo>;
+    /// Side: both.
+    /// Encodes an optional [`ItemStack`] as vanilla JSON matching `ItemStack.OPTIONAL_CODEC`
+    /// over `JsonOps`: `None` encodes as `{}`; a non-empty stack writes `"id"`, `"count"`
+    /// (`1..=99`), and `"components"` when non-empty (with `"!id": {}` for explicit removals,
+    /// eliding prototype defaults and transient components). Returns [`ItemJsonError`] when
+    /// unavailable or when the stack cannot be represented by the codec.
+    #[access(WorldOnly)]
+    fn item_to_json(&self, stack: Option<&ItemStack>) -> Result<String, ItemJsonError>;
+    /// Side: both.
+    /// Decodes an optional [`ItemStack`] from vanilla JSON matching `ItemStack.OPTIONAL_CODEC`
+    /// over `JsonOps`: `{}` decodes as `Ok(None)`; a non-empty object requires `"id"` (a valid
+    /// non-air registered item identifier, bare names defaulting to `minecraft:`), optional
+    /// `"count"` (`1..=99`, defaulting to 1; JSON `null` treated as absent), and optional
+    /// `"components"` (with `"!id": {}` for removals). Returns [`ItemJsonError`] naming the
+    /// failing field on decode or validation failure.
+    #[access(WorldOnly)]
+    fn item_from_json(&self, json: &str) -> Result<Option<ItemStack>, ItemJsonError>;
     /// Side: both.
     /// `ItemStack.getHoverName()` as a text component, in vanilla order: the custom name as
     /// written, else a written book's non-blank title, else the item's own name (potion or
