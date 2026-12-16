@@ -1849,27 +1849,20 @@ impl Goal for NearestTarget {
                         }
                 };
                 let found = match prey {
-                    Prey::Species(list) | Prey::PlayerOrSpecies(list) => w.nearest_species(
-                        pos,
-                        range,
-                        list,
-                        |s| {
+                    Prey::Species(list) | Prey::PlayerOrSpecies(list) => {
+                        w.nearest_species(pos, range, list, |s| {
                             let cpos = s.position;
                             accepts(s)
                                 && m.distance_sqr(cpos) <= w.reach_sqr(s.id, m, range)
-                                && !self
-                                    .beyond_sqr
-                                    .is_some_and(|d| m.distance_sqr(cpos) <= d)
+                                && !self.beyond_sqr.is_some_and(|d| m.distance_sqr(cpos) <= d)
                                 && m.sees(w, Who::Mob(s.id))
-                        },
-                    ),
+                        })
+                    }
                     _ => w.nearest(pos, range, |s| {
                         let cpos = s.position;
                         accepts(s)
                             && m.distance_sqr(cpos) <= w.reach_sqr(s.id, m, range)
-                            && !self
-                                .beyond_sqr
-                                .is_some_and(|d| m.distance_sqr(cpos) <= d)
+                            && !self.beyond_sqr.is_some_and(|d| m.distance_sqr(cpos) <= d)
                             && m.sees(w, Who::Mob(s.id))
                     }),
                 };
@@ -2424,9 +2417,8 @@ impl Goal for Breed {
         {
             return false;
         }
-        self.partner = cx
-            .w
-            .nearest(m.position, 8.0, move |s| {
+        self.partner =
+            cx.w.nearest(m.position, 8.0, move |s| {
                 let same = s.species == species
                     || llama && super::llama::is_llama(s.species)
                     || !llama && equine && matches!(s.species, Species::Horse | Species::Donkey);

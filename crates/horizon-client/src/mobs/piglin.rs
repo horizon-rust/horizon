@@ -2250,9 +2250,8 @@ impl Goal for HuntHoglin {
             return false;
         }
         // PiglinSpecificSensor: only a hoglin that `canBeHunted`.
-        self.found = cx
-            .w
-            .nearest(pos, range, |s| {
+        self.found =
+            cx.w.nearest(pos, range, |s| {
                 s.huntable
                     && m.distance_sqr(s.position) <= range * range
                     && m.sees(cx.w, Who::Mob(s.id))

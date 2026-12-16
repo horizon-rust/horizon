@@ -4,20 +4,13 @@ use horizon_core::geometry::{Aabb, Vec3};
 #[inline]
 fn nearer(d: f64, index: u32, best: Option<(f64, u32)>) -> bool {
     best.is_none_or(|(best_d, best_index)| {
-        d.total_cmp(&best_d)
-            .then(index.cmp(&best_index))
-            .is_lt()
+        d.total_cmp(&best_d).then(index.cmp(&best_index)).is_lt()
     })
 }
 
 impl MobWorld<'_> {
     /// Whether a living mob within `range` passes `pred`.
-    pub fn any_nearby(
-        &self,
-        from: Vec3,
-        range: f64,
-        mut pred: impl FnMut(&Seen) -> bool,
-    ) -> bool {
+    pub fn any_nearby(&self, from: Vec3, range: f64, mut pred: impl FnMut(&Seen) -> bool) -> bool {
         // A position within `range` puts the box's bottom face in this area
         // (one block wider, as the box test is strict).
         let r = range + 1.0;
