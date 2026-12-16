@@ -2603,28 +2603,27 @@ impl Launcher {
         }
         let shown = m.shown();
         if shown.is_empty() {
-            let line = if m.kind == PackKind::Shader && m.java.is_some() {
-                tr("Shader packs for Java instances aren't supported yet.")
+            let line: std::borrow::Cow<'_, str> = if m.kind == PackKind::Shader && m.java.is_some()
+            {
+                tr("Shader packs for Java instances aren't supported yet.").into()
             } else if m.searching || !m.searched {
-                tr("Searching…")
+                tr("Searching…").into()
             } else if !m.results.is_empty() {
-                tr("Nothing found that runs in Horizon. Show everything lists the rest.")
+                tr("Nothing found that runs in Horizon. Show everything lists the rest.").into()
             } else if let Some(target) = m.java_for(m.kind) {
-                return centered(
-                    &trf(
-                        "Nothing found for {target}.",
-                        &[("target", &target.describe(m.kind))],
-                    ),
-                    &t,
-                );
+                trf(
+                    "Nothing found for {target}.",
+                    &[("target", &target.describe(m.kind))],
+                )
+                .into()
             } else if m.source() == SourceId::Horizon {
-                tr("Nothing in Horizon's registry matches yet.")
+                tr("Nothing in Horizon's registry matches yet.").into()
             } else if m.everything || !m.can_show_everything() {
-                tr("Nothing found.")
+                tr("Nothing found.").into()
             } else {
-                tr("Nothing found that runs in Horizon. Show everything lists the rest.")
+                tr("Nothing found that runs in Horizon. Show everything lists the rest.").into()
             };
-            let out = div().flex().flex_col().child(centered(line, &t));
+            let out = div().flex().flex_col().child(centered(&line, &t));
             return self.mods_pagination(out, cx);
         }
         let result_count = shown.len();
