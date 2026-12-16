@@ -797,8 +797,6 @@ fn client_host_crosshair_living_gates_on_client_window_title_and_player() {
     with_interaction_game(true, |game| {
         let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::Setup);
         game.set_mode_id(0);
-        game.entity_reach = 3.0;
-        game.block_reach = 4.5;
         game.yaw = 0.0;
         game.pitch = 0.0;
 
