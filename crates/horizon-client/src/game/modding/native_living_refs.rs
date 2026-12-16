@@ -905,11 +905,16 @@ impl Game<'_> {
         slot: EquipmentSlot,
         enchantment: &str,
     ) -> Option<u32> {
-        self.native_living_read_target(living)?;
-        Some(
-            self.living_equipment(living, slot)
-                .map_or(0, |stack| stack.enchantment_level(enchantment)),
-        )
+        let stack = match self.native_living_read_target(living)? {
+            // A mob keeps a loot table's enchantments in its gear overlay, which `equipment_stacks`
+            // leaves out for a plain single stack: `equipment_stack` merges it.
+            Target::Mob(id) => {
+                let mob = self.mobs.iter().find(|m| m.id == id)?;
+                horizon_client::mobs::finalize::equipment_stack(mob, world_equipment_slot(slot))
+            }
+            _ => self.living_equipment(living, slot),
+        };
+        Some(stack.map_or(0, |stack| stack.enchantment_level(enchantment)))
     }
     /// The stack in hand `hand` (`LivingEntity.getItemInHand`). API 382.
     pub(super) fn living_hand_item(&self, living: LivingRef, hand: Hand) -> Option<ItemStack> {
@@ -2404,6 +2409,22 @@ mod tests {
             assert_eq!(
                 game.living_enchantment_level(zombie, EquipmentSlot::Head, "minecraft:frost_walker"),
                 Some(0)
+            );
+            // A loot table's enchanted boots live in the gear overlay of a plain stack.
+            let skeleton = game.res.mob_types().get("minecraft:skeleton").unwrap().clone();
+            let mut mob = Mob::new(32, skeleton, Vec3::ZERO, 0.0);
+            horizon_client::mobs::finalize::set_item(&mut mob, horizon_client::mobs::finalize::FEET, "minecraft:iron_boots");
+            horizon_client::mobs::finalize::set_slot_enchantments(
+                &mut mob,
+                horizon_client::mobs::finalize::FEET,
+                vec![("minecraft:frost_walker".into(), 3)],
+            );
+            game.mobs.push(mob);
+            let skeleton = game.living(game.entity(32).unwrap()).unwrap();
+            assert_eq!(
+                skeleton.enchantment_level(game, EquipmentSlot::Feet, "minecraft:frost_walker"),
+                Some(3),
+                "the overlay's level"
             );
         });
     }

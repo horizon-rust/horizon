@@ -204,7 +204,8 @@ pub trait LivingBackend {
     /// sees it (`EnchantmentHelper.getItemEnchantmentLevel` on `getItemBySlot(slot)`, after the
     /// mods' `get_enchantment_level`): 0 for an empty slot, a slot the entity does not have or an
     /// enchantment the stack does not carry. Players, guests, mobs, armor stands and the dragon.
-    /// None for a stale handle.
+    /// None for a stale handle, and for a player another region of the same server holds (its gear is
+    /// not read from here).
     #[access(WorldOnly)]
     fn living_enchantment_level(
         &self,
