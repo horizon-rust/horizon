@@ -14,6 +14,19 @@ pub struct SpriteRef {
     /// Some of its pixels are clear (alpha 0): leaves, glass, flowers. Draw those as holes.
     pub cutout: bool,
 }
+/// What a connected-texture picker draws instead of a face (`ClientRenderClientHost::face_sprite_pick`).
+#[derive(Clone, Debug, PartialEq)]
+// exhaustive: the game builds it with a literal; mods only read it
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct SpritePickRect {
+    /// The picked sprite by the name `BlockEntityDrawContext::quad` takes, as the picker registered it
+    /// (`mymod:block/casing_connected`).
+    pub texture: String,
+    /// The rectangle of it, `[u0, v0, u1, v1]` from 0 to 1, that the face's own texture is squeezed into:
+    /// a point at `(u, v)` of the face (0 to 1 across its sprite) shows
+    /// `(u0 + u * (u1 - u0), v0 + v * (v1 - v0))` of the picked sprite.
+    pub uv: [f32; 4],
+}
 /// One face of a block's model on one of its sides.
 #[derive(Clone, Debug, PartialEq)]
 // exhaustive: the game builds it with a literal; mods only read it

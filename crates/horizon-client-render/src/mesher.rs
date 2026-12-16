@@ -1676,6 +1676,35 @@ impl MeshTables {
                 .and_then(|i| colors.get(i).copied().flatten())
         }
     }
+    /// What a mod's face sprite picker answers for a face of `state` drawing block atlas sprite
+    /// `layer`, facing `side`, as if `state` stood at `pos`: the picked sprite's name (as the
+    /// picker registered it) and the rectangle of it, `[u0, v0, u1, v1]`, the face's texture is
+    /// squeezed into. For block models drawn outside the chunk mesh (a copycat drawing its
+    /// material's connected textures); the picker reads `region` (the chunk of `pos` and its eight
+    /// neighbours) as it reads a section's. None to keep the face. `nether_shading` as for
+    /// [`MeshTables::terrain_particle_tint`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn pick_face_sprite(
+        &self,
+        state: BlockStateId,
+        layer: u16,
+        side: ModelDirection,
+        pos: [i32; 3],
+        region: &[[Option<&Chunk>; 3]; 3],
+        biomes: &Biomes,
+        zoom: BiomeZoom,
+        blend_radius: i32,
+        nether_shading: bool,
+    ) -> Option<(String, [f32; 4])> {
+        if self.face_pickers.is_empty() {
+            return None;
+        }
+        let [x, y, z] = pos;
+        let origin = [x >> 4, z >> 4, y & !15];
+        let mut tints = Tints::new(region, biomes, zoom, blend_radius, origin).with_colormaps(self);
+        self.face_pickers
+            .pick_named(self, &mut tints, (state.0, layer), side, pos, nether_shading)
+    }
     /// Tint source `index` of a state (its id and info) at section-local `pos` of `tints`'
     /// section: its `colorInWorld`, or with `particle` its `colorAsTerrainParticle`; `None` for
     /// an untinted (-1) layer. `nether` is the level's `CardinalLighting.NETHER`.

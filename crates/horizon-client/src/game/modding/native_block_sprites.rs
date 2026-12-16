@@ -30,6 +30,51 @@ impl Game<'_> {
             })
             .collect()
     }
+    /// For a client mod drawing a block's faces itself (a copycat of a connected-texture block): what the
+    /// face sprite picker of `state`'s block answers for a face facing `side` that draws `sprite`, as if
+    /// `state` stood at `pos` (`MeshTables::pick_face_sprite`), reading this client's copy of the world
+    /// around `pos`. The picked sprite's name and the rectangle of it; None to keep the face, and when the
+    /// sprite is not on the first array or `pos`'s chunk is not loaded.
+    pub(super) fn face_sprite_pick(
+        &self,
+        state: BlockStateId,
+        side: horizon_core::geometry::Direction,
+        pos: [i32; 3],
+        sprite: SpriteRef,
+    ) -> Option<mod_api::SpritePickRect> {
+        use horizon_assets::model::Direction as D;
+        let (cx, cz) = (pos[0] >> 4, pos[2] >> 4);
+        self.world.chunks.get(&(cx, cz))?;
+        let region: [[Option<&horizon_client::chunk::Chunk>; 3]; 3] = std::array::from_fn(|dz| {
+            std::array::from_fn(|dx| {
+                self.world
+                    .chunks
+                    .get(&(cx + dx as i32 - 1, cz + dz as i32 - 1))
+                    .map(|c| &**c)
+            })
+        });
+        let layer = u16::try_from(sprite.layer).ok().filter(|_| sprite.array == 0)?;
+        let side = match side {
+            horizon_core::geometry::Direction::Down => D::Down,
+            horizon_core::geometry::Direction::Up => D::Up,
+            horizon_core::geometry::Direction::North => D::North,
+            horizon_core::geometry::Direction::South => D::South,
+            horizon_core::geometry::Direction::West => D::West,
+            horizon_core::geometry::Direction::East => D::East,
+        };
+        let (texture, uv) = self.pack.context.tables.pick_face_sprite(
+            state,
+            layer,
+            side,
+            pos,
+            &region,
+            world_biomes!(self),
+            self.streaming.biome_zoom,
+            self.streaming.biome_blend,
+            self.streaming.nether_shading,
+        )?;
+        Some(mod_api::SpritePickRect { texture, uv })
+    }
     /// For a client mod: each texture's sprite by name (`minecraft:block/stone`, `block/stone`), none for one no
     /// model uses. API 380.
     pub(super) fn texture_sprites(&self, textures: &[&str]) -> Vec<Option<SpriteRef>> {

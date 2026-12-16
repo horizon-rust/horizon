@@ -141,6 +141,27 @@ pub trait ClientRenderClientHost {
     #[access(PublishedResources)]
     fn block_sprites(&self, blocks: &[BlockState]) -> Vec<Option<BlockSprites>>;
     /// Side: client.
+    /// For a client mod drawing a block's faces itself (a copycat drawing its material's, from
+    /// `block_sprites`): what the connected-texture picker registered for `state`'s block
+    /// (`Hooks::register_face_sprite_pickers`: Create's casings, windows and sheet metal) answers for
+    /// a face of `state` facing `side` that draws `sprite` (one of the sprites `block_sprites` gave for
+    /// it), asked as if `state` stood at `pos` and reading this client's copy of the world around
+    /// `pos` (block states, fluids and light, as the picker reads a section's; block entities are
+    /// not part of it). The picked sprite's name and the rectangle of it to draw
+    /// ([`SpritePickRect`]), None to keep the face: no picker names the block, the face draws none of
+    /// the picker's sprites, the picker keeps it, or `pos` is not loaded. A face that is not on the
+    /// block's own side is asked for the side it lies on. The picker never sees a copycat's own
+    /// neighbours as the material they show (no `getAppearance` yet), so a copy joins real blocks
+    /// of its material but not other copies.
+    #[access(WorldOnly)]
+    fn face_sprite_pick(
+        &self,
+        state: BlockState,
+        side: Direction,
+        pos: [i32; 3],
+        sprite: SpriteRef,
+    ) -> Option<SpritePickRect>;
+    /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: each texture's sprite by name (`minecraft:block/stone`, `block/stone`), none for one no
     /// model uses. API 380.

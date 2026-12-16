@@ -118,10 +118,11 @@ impl FacePickers {
         self.by_state.is_empty()
     }
 
-    /// The sprite and the rectangle of it a face of state `id` drawing sprite `layer`, facing
-    /// `side`, at block `world` draws instead, as its picker answers; none to keep the face. Only a
-    /// face drawing one of its picker's sprites asks it.
-    pub(super) fn pick(
+    /// What the picker of a face of state `id` drawing sprite `layer`, facing `side`, at block
+    /// `world`, answers: its slot and the sprite index and rectangle it names, unchecked. None
+    /// to keep the face: no picker names the state, the face draws none of its sprites, the
+    /// picker keeps it, or it panicked (then it is asked no more).
+    fn ask(
         &self,
         tables: &MeshTables,
         tints: &mut Tints<'_>,
@@ -129,7 +130,7 @@ impl FacePickers {
         side: D,
         world: [i32; 3],
         nether: bool,
-    ) -> Option<(TileLayer, [f32; 4])> {
+    ) -> Option<(&Slot, u32, [f32; 4])> {
         let slot = usize::from(*self.by_state.get(id as usize)?).checked_sub(1)?;
         let slot = &self.slots[slot];
         let first = slot.originals.partition_point(|&(l, _)| l < layer);
@@ -148,16 +149,31 @@ impl FacePickers {
         let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             slot.picker.callback().pick(&face, &region)
         }));
-        let (sprite, uv) = match picked {
-            Ok(SpritePick::Keep) => return None,
-            Ok(SpritePick::Sprite { sprite, uv }) => (sprite, uv),
+        match picked {
+            Ok(SpritePick::Keep) => None,
+            Ok(SpritePick::Sprite { sprite, uv }) => Some((slot, sprite, uv)),
             Err(_) => {
                 if slot.picker.mark_failed() {
                     log::warn!("Horizon: a face sprite picker panicked; it is asked no more");
                 }
-                return None;
+                None
             }
-        };
+        }
+    }
+
+    /// The sprite and the rectangle of it a face of state `id` drawing sprite `layer`, facing
+    /// `side`, at block `world` draws instead, as its picker answers; none to keep the face. Only a
+    /// face drawing one of its picker's sprites asks it.
+    pub(super) fn pick(
+        &self,
+        tables: &MeshTables,
+        tints: &mut Tints<'_>,
+        face: (u32, u16),
+        side: D,
+        world: [i32; 3],
+        nether: bool,
+    ) -> Option<(TileLayer, [f32; 4])> {
+        let (slot, sprite, uv) = self.ask(tables, tints, face, side, world, nether)?;
         let target = slot.targets.get(sprite as usize).copied().flatten();
         let inside = uv.iter().all(|c| (0.0..=1.0).contains(c));
         match target {
@@ -181,6 +197,27 @@ impl FacePickers {
                 None
             }
         }
+    }
+
+    /// Like [`FacePickers::pick`], for a client mod drawing the face itself (a copycat of a
+    /// connected-texture block, `ClientRenderClientHost::face_sprite_pick`): the picked sprite's
+    /// name as the picker registered it (`mymod:block/casing_connected`) and the rectangle of it,
+    /// `[u0, v0, u1, v1]` from 0 to 1, that the face's texture is squeezed into. None to keep the
+    /// face, and for a pick naming a sprite past the list or a rectangle outside 0 to 1 (as the
+    /// mesher keeps the face for those).
+    pub(super) fn pick_named(
+        &self,
+        tables: &MeshTables,
+        tints: &mut Tints<'_>,
+        face: (u32, u16),
+        side: D,
+        world: [i32; 3],
+        nether: bool,
+    ) -> Option<(String, [f32; 4])> {
+        let (slot, sprite, uv) = self.ask(tables, tints, face, side, world, nether)?;
+        let name = slot.picker.sprites.get(sprite as usize)?;
+        let inside = uv.iter().all(|c| (0.0..=1.0).contains(c));
+        inside.then(|| (name.clone(), uv))
     }
 }
 

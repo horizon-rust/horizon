@@ -39,13 +39,6 @@ impl BlockMetadata for NoMetadata {
     fn property(&self, _: BlockStateRecord, _: &str) -> Result<Option<&str>, BlockStateError> {
         Err(BlockStateError::Unavailable)
     }
-    fn visit_properties(
-        &self,
-        _: BlockStateRecord,
-        _: &mut dyn FnMut(&str, &str),
-    ) -> Result<(), BlockStateError> {
-        Err(BlockStateError::Unavailable)
-    }
     fn with(
         &self,
         _: BlockStateRecord,
@@ -360,6 +353,50 @@ fn a_picker_changes_a_face_only_where_its_neighbour_joins() {
             assert!(close(bounds(&uvs), [0.0, 0.0, 1.0, 1.0]), "{uvs:?}");
         }
     }
+}
+
+/// A client mod drawing a block's faces itself (a copycat of a casing) asks the picker through
+/// `MeshTables::pick_face_sprite`: it gets the picked sprite's name and rectangle only where the
+/// picker joins the face at the asked position, and nothing for a block no picker names or a
+/// sprite the block's picker does not own.
+#[test]
+fn a_mod_can_ask_the_picker_for_a_face_it_draws_itself() {
+    let mut world = world();
+    world.pick_with(|r| {
+        r.register(
+            std::sync::Arc::new(JoinEast),
+            vec!["fixture:casing".into()],
+            vec![CASING_SPRITE.into(), SHEET_SPRITE.into()],
+        )
+    });
+    let mut chunk = Chunk::with_layout(0, 0, crate::chunk::ColumnLayout::new(0, 16).unwrap());
+    chunk.set(3, 3, 4, CASING);
+    chunk.set(8, 3, 4, CASING);
+    chunk.set(9, 3, 5, OTHER);
+    let region = [
+        [None, None, None],
+        [None, Some(&chunk), None],
+        [None, None, None],
+    ];
+    let ask = |state: u32, layer: u16, pos: [i32; 3]| {
+        world.tables.pick_face_sprite(
+            BlockStateId(state),
+            layer,
+            ModelDirection::East,
+            pos,
+            &region,
+            &world.biomes,
+            BiomeZoom::new(0),
+            0,
+            false,
+        )
+    };
+    let (name, uv) = ask(CASING, world.casing, [2, 3, 4]).expect("joined to the casing east");
+    assert_eq!(name, SHEET_SPRITE);
+    assert!(close(uv, [0.5, 0.0, 1.0, 0.5]), "{uv:?}");
+    assert_eq!(ask(CASING, world.casing, [5, 3, 4]), None, "nothing joins");
+    assert_eq!(ask(CASING, SHEET + 1, [2, 3, 4]), None, "not a sprite of the picker");
+    assert_eq!(ask(OTHER, world.casing, [8, 3, 5]), None, "no picker names the block");
 }
 
 /// Counts the faces it is asked about and keeps them.
