@@ -227,7 +227,8 @@ pub fn server_ai_step(m: &mut Mob, w: &MobWorld) {
     let eye = Vec3::new(m.position.x, m.eye_y(), m.position.z);
     let nearest = w
         .nearest(m.position, DETECTION_DISTANCE, |s| {
-            can_eat(w, s)
+            s.id != m.id
+                && can_eat(w, s)
                 && !unreachable.contains(&s.id)
                 && s.position.distance_squared(m.position) < DETECTION_DISTANCE * DETECTION_DISTANCE
                 && w.line_of_sight(eye, Vec3::new(s.position.x, s.eye_y, s.position.z))
