@@ -267,6 +267,9 @@ pub struct Block {
     /// Whether this block uses scaffolding-style collision (stand on top when above and not
     /// descending; climb up and descend through like vanilla scaffolding).
     pub scaffolding_collision: bool,
+    /// A block entity type of another mod (or this one's) whose entities this block creates, as a
+    /// content file's `block_entity_type` (`supplementaries:sack`); the template's when unset.
+    pub block_entity_type: Option<String>,
 }
 
 /// Rarity in a load-time content declaration.
@@ -341,6 +344,7 @@ impl Default for Block {
             sign_text_glow: None,
             base_block: None,
             scaffolding_collision: false,
+            block_entity_type: None,
         }
     }
 }

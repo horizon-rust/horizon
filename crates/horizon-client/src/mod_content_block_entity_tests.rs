@@ -207,6 +207,47 @@ fn only_the_water_cauldron_can_opt_in_to_a_native_factory() {
     fs::remove_dir_all(base).unwrap();
 }
 
+
+#[test]
+fn a_block_can_name_another_types_factory() {
+    let base = base("adopt");
+    let mut mods = [declared_mod()];
+    mods[0].content.block_entity_types = vec![kind("test:machine", &["test:a"])];
+    let adopt = |mods: &mut [ContentMod], block: &str, kind: &str| {
+        mods[0]
+            .content
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == block)
+            .unwrap()
+            .block_entity_type = Some(kind.into());
+    };
+    adopt(&mut mods, "test:b", "test:machine");
+    let plan = Plan::new(&base, &mods).unwrap();
+    assert_eq!(
+        serde_json::to_string(&plan.block_entity_factories).unwrap(),
+        r#"{"test:a":"test:machine","test:b":"test:machine"}"#
+    );
+    drop(plan);
+    adopt(&mut mods, "test:b", "other:sack");
+    assert_eq!(
+        Plan::new(&base, &mods).err().unwrap().to_string(),
+        "mod test: block test:b names block entity type other:sack, which no mod declares"
+    );
+    adopt(&mut mods, "test:b", "minecraft:sign");
+    assert_eq!(
+        Plan::new(&base, &mods).err().unwrap().to_string(),
+        "mod test: block test:b cannot take vanilla block entity type minecraft:sign"
+    );
+    adopt(&mut mods, "test:a", "test:machine");
+    mods[0].content.block_entity_types = vec![kind("test:machine", &["test:a"])];
+    adopt(&mut mods, "test:b", "test:machine");
+    assert_eq!(
+        Plan::new(&base, &mods).err().unwrap().to_string(),
+        "block test:a belongs to both block entity types test:machine and test:machine"
+    );
+    fs::remove_dir_all(base).unwrap();
+}
 #[test]
 fn code_declared_types_build_a_root_and_membership_changes_invalidate_its_cache() {
     let base = base("cache");

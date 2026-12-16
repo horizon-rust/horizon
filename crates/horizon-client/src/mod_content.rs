@@ -1465,7 +1465,11 @@ impl<'a> Plan<'a> {
             .collect();
         block_entity_types.sort_by(|(_, a), (_, b)| a.id.cmp(&b.id));
         let mut block_entity_factories = BTreeMap::new();
-        if !block_entity_types.is_empty() {
+        let adopting = mods
+            .iter()
+            .flat_map(|m| m.content.blocks.iter().map(move |b| (m.id.as_str(), b)))
+            .any(|(_, b)| b.block_entity_type.is_some());
+        if !block_entity_types.is_empty() || adopting {
             let registry = read_json(&base.join("registries.json"))?;
             let Some(J::Obj(entries)) = registry
                 .get("minecraft:block_entity_type")
@@ -1512,6 +1516,37 @@ impl<'a> Plan<'a> {
                         )
                         .into());
                     }
+                }
+            }
+            // A block that names a type's factory (`block_entity_type`): the type may be
+            // another mod's, so it is checked once every declaration is in `ids`.
+            for (mod_id, block) in mods
+                .iter()
+                .flat_map(|m| m.content.blocks.iter().map(move |b| (m.id.as_str(), b)))
+            {
+                let Some(kind) = block.block_entity_type.as_deref() else {
+                    continue;
+                };
+                if kind.starts_with("minecraft:") {
+                    return Err(format!(
+                        "mod {mod_id}: block {} cannot take vanilla block entity type {kind}",
+                        block.id
+                    )
+                    .into());
+                }
+                if !ids.contains(kind) {
+                    return Err(format!(
+                        "mod {mod_id}: block {} names block entity type {kind}, which no mod declares",
+                        block.id
+                    )
+                    .into());
+                }
+                if let Some(previous) = block_entity_factories.insert(block.id.as_str(), kind) {
+                    return Err(format!(
+                        "block {} belongs to both block entity types {previous} and {kind}",
+                        block.id
+                    )
+                    .into());
                 }
             }
         }

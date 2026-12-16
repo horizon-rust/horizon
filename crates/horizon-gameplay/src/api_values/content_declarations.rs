@@ -183,6 +183,7 @@ impl TryIntoEngine<()> for mod_api::Block {
             sign_text_glow: self.sign_text_glow,
             base_block: self.base_block.clone(),
             scaffolding_collision: self.scaffolding_collision,
+            block_entity_type: self.block_entity_type.clone(),
         })
     }
 }

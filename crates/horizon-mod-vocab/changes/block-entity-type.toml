@@ -1,0 +1,3 @@
+ids = ["type:Block"]
+why = "Block gains an optional block_entity_type (a block entity type id, `supplementaries:sack`) so a content block creates the block entities of a type another mod declares, as a NeoForge block does when newBlockEntity returns that mod's type. The Block record a mod hands over carries the new field, so the blocks hook changes layout."
+migrate = "Rebuild mods that declare blocks against this version. A block without block_entity_type behaves as before; set it in the block file or on mod_api::Block to use another mod's type, which must be declared by an installed mod."

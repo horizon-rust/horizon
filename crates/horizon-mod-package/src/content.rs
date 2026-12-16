@@ -532,6 +532,8 @@ struct BlockFile {
     base_block: Option<String>,
     #[serde(default)]
     scaffolding_collision: bool,
+    #[serde(default)]
+    block_entity_type: Option<String>,
     #[serde(default = "yes")]
     item: bool,
     #[serde(default)]
@@ -625,6 +627,11 @@ pub struct Block {
     /// Whether this block uses scaffolding-style collision (stand on top, climb up, descend
     /// through like vanilla scaffolding).
     pub scaffolding_collision: bool,
+    /// A block entity type, of this mod or another's (`supplementaries:sack`), this block's
+    /// entities are made of: the block picks that type's factory, as NeoForge's `newBlockEntity`
+    /// does, instead of inheriting its template's. Refused for a block another type's
+    /// declaration already lists, and at startup when no mod declares the type.
+    pub block_entity_type: Option<String>,
 }
 
 /// The paired blocks and vertical direction of a content growing plant.
@@ -1592,6 +1599,7 @@ impl Content {
                 sign_text_glow: file.sign_text_glow,
                 base_block: file.base_block,
                 scaffolding_collision: file.scaffolding_collision,
+                block_entity_type: file.block_entity_type,
             };
             check_block(&block).map_err(|e| format!("{name}: {e}"))?;
             if block.item {
@@ -2217,6 +2225,11 @@ fn check_block(file: &Block) -> Result<(), String> {
         if !namespaced_id(base) {
             return Err("base_block is a block id, namespace:path".into());
         }
+    }
+    if let Some(kind) = &file.block_entity_type
+        && !namespaced_id(kind)
+    {
+        return Err("block_entity_type is a block entity type id, namespace:path".into());
     }
     if let Some(family) = &file.growing_plant {
         if file.id != family.head {
@@ -2910,6 +2923,7 @@ capabilities = ["registries"]
                 sign_text_glow: None,
                 base_block: None,
                 scaffolding_collision: false,
+                block_entity_type: None,
             }]
         );
         assert_eq!(content.items[0].id, "ruby:ruby");
@@ -4021,6 +4035,30 @@ capabilities = ["registries"]
                 "{bad}: {e}"
             );
         }
+    }
+
+    #[test]
+    fn block_file_parses_block_entity_type() {
+        let block = |json: &str| {
+            hmod(
+                "sack",
+                MANIFEST_TEXT,
+                &[("data/ruby/horizon/block/sack.json", json.as_bytes())],
+            )
+        };
+        let plain = block(r#"{"template":"minecraft:stone"}"#).unwrap();
+        assert_eq!(plain.blocks[0].block_entity_type, None);
+        let sack = block(
+            r#"{"template":"minecraft:stone","block_entity_type":"supplementaries:sack"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            sack.blocks[0].block_entity_type.as_deref(),
+            Some("supplementaries:sack")
+        );
+        let error =
+            block(r#"{"template":"minecraft:stone","block_entity_type":"sack"}"#).unwrap_err();
+        assert!(error.contains("block_entity_type"), "{error}");
     }
 
     #[test]

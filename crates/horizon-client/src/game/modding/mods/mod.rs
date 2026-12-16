@@ -1242,6 +1242,8 @@ fn register_block_entity_types(
         .get("minecraft:block_entity_type")
         .ok_or("missing block entity type registry")?
         .names;
+    // A block's own `block_entity_type` picks another mod's type as its factory; the content
+    // plan has already refused a block that two types claim.
     let membership = mods
         .iter()
         .flat_map(|m| &m.content.block_entity_types)
@@ -1250,6 +1252,9 @@ fn register_block_entity_types(
                 .iter()
                 .map(|block| (block.clone(), kind.id.clone()))
         })
+        .chain(mods.iter().flat_map(|m| &m.content.blocks).filter_map(|block| {
+            Some((block.id.clone(), block.block_entity_type.clone()?))
+        }))
         .collect();
     let mut types = BlockEntityTypes::new(membership, names.clone());
     let blocks = builtin.get("minecraft:block");
