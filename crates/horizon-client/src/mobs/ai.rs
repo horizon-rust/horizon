@@ -444,6 +444,9 @@ pub struct Ai {
     /// `LivingEntity.lastHurtByPlayerMemoryTime`: ticks left during which
     /// kills count as player kills.
     pub last_hurt_by_player: i32,
+    /// The age until which a goal's or sensor's choice keeps the tick's
+    /// player on this mob (`MobWorld::see_player`, `lan_mobs::player_for`).
+    pub player_hold: i32,
     /// `LivingEntity.lastHurtByPlayer`: the player reference (its UUID), saved
     /// beside the memory time above; `baseTick` drops it once that runs out.
     pub last_hurt_by_player_ref: Option<[i32; 4]>,
@@ -3525,7 +3528,7 @@ fn species_ai_step(
             }
         }
         s if super::equine::is_equine(s) => super::equine::ai_step(m, w, events),
-        Species::Phantom => super::phantom::flap_sound(m, events),
+        Species::Phantom => super::phantom::flap_sound_server(m, events),
         Species::Warden => super::warden::ai_step(m, events),
         Species::Guardian | Species::ElderGuardian => super::guardian::ai_step(m, w, events),
         Species::Vex => super::vex::ai_step(m, w, level),

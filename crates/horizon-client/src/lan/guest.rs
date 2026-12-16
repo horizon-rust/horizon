@@ -133,6 +133,30 @@ pub struct SentEffect {
     pub tick_count: i32,
 }
 
+/// The scope of a sent boss bar: global (`/bossbar`) or tied to a level
+/// (Ender Dragon, Wither, Raid) by dimension id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SentBossBarScope {
+    Global,
+    Level(String),
+}
+
+/// A boss bar as last sent to a viewer in `ClientboundBossEventPacket`, so a
+/// change becomes one packet and a vanished bar emits `BossAction::Remove`.
+#[derive(Clone, Debug)]
+pub struct SentBossBar {
+    pub id: u128,
+    pub name: horizon_core::nbt::Tag,
+    pub progress: f32,
+    /// `BossBarColor` and `BossBarOverlay` ordinals.
+    pub color: i32,
+    pub overlay: i32,
+    pub darken: bool,
+    pub music: bool,
+    pub fog: bool,
+    pub scope: SentBossBarScope,
+}
+
 /// ServerGamePacketListenerImpl.CLIENT_LOADED_TIMEOUT_TIME.
 pub const CLIENT_LOADED_TIMEOUT: u8 = 60;
 /// Ticks after a join or a respawn that a client on its loading screen hovers without floating
@@ -528,9 +552,10 @@ pub struct Guest {
     /// The 36 inventory slots (hotbar first), armor (head..feet) and off hand.
     pub inventory: Vec<Option<ItemStack>>,
     pub armor: [Option<ItemStack>; 4],
-    /// Armor as of this player's last `collectEquipmentChanges` look; swapped
-    /// with `armor` so each player compares against their own snapshot.
-    pub location_armor: [Option<ItemStack>; 4],
+    /// Equipment as of this player's last `collectEquipmentChanges` look;
+    /// swapped with `armor` so each player compares against their own
+    /// snapshot. In `EquipmentSlot` order.
+    pub location_equipment: [Option<ItemStack>; 8],
     pub offhand: Option<ItemStack>,
     /// `EquipmentSlot.BODY` and `SADDLE`, kept and saved like `Game::equipment`.
     pub equipment: horizon_items::equipment::Equipment,
@@ -573,6 +598,10 @@ pub struct Guest {
     /// the duration and `effects.tick_count` at the time, so a duration that
     /// only counted down is not sent again (`ServerPlayer.onEffectUpdated`).
     pub sent_effects: Vec<SentEffect>,
+    /// What the client was last told of each boss bar (`ClientboundBossEventPacket`),
+    /// keyed by bar UUID. Lives on the guest so region handoffs, splits, merges,
+    /// landings, portals, and teleports carry exact client HUD state.
+    pub sent_boss_bars: std::collections::HashMap<u128, SentBossBar>,
     /// The living vehicle whose effects the client was told (`ServerPlayer.startRiding`,
     /// `LivingEntity.sendEffectToPassengers`), and each effect as last seen there
     /// (`Hub::sync_vehicle_effects`).
@@ -1041,7 +1070,7 @@ impl Guest {
             logs_kept: None,
             inventory: vec![None; 36],
             armor: [None, None, None, None],
-            location_armor: [None, None, None, None],
+            location_equipment: Default::default(),
             offhand: None,
             equipment: Default::default(),
             equipment_cache: Default::default(),
@@ -1067,6 +1096,7 @@ impl Guest {
             effects: Default::default(),
             modified_effect_particles: None,
             sent_effects: Vec::new(),
+            sent_boss_bars: std::collections::HashMap::new(),
             vehicle_effects: None,
             menu_sent: vec![None; 46],
             menu_state: 0,
