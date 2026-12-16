@@ -232,6 +232,28 @@ fn bubble_columns_touching(
         f64::from(1.0e-5f32),
     ));
     let (lo, hi) = (b.min_position(), b.max_position());
+    // Most boxes are in sections without a bubble column: their palettes say
+    // so without reading a cell (a missing chunk reads as air there too).
+    let cells = (
+        [
+            lo.x.floor() as i32,
+            lo.y.floor() as i32,
+            lo.z.floor() as i32,
+        ],
+        [
+            hi.x.ceil() as i32 - 1,
+            hi.y.ceil() as i32 - 1,
+            hi.z.ceil() as i32 - 1,
+        ],
+    );
+    if (0..3)
+        .all(|i| cells.0[i] <= cells.1[i] && i64::from(cells.1[i]) - i64::from(cells.0[i]) <= 64)
+        && !world.may_hold(cells.0, cells.1, |s| {
+            &*facts.get(s).name == "minecraft:bubble_column"
+        })
+    {
+        return;
+    }
     for x in lo.x.floor() as i32..=(hi.x.ceil() as i32 - 1) {
         for y in lo.y.floor() as i32..=(hi.y.ceil() as i32 - 1) {
             for z in lo.z.floor() as i32..=(hi.z.ceil() as i32 - 1) {
@@ -783,6 +805,10 @@ where
     type Error = W::Error;
     type Block = BlockStateId;
     type Fluid = FluidState;
+
+    fn clip_height(&self) -> Option<std::ops::Range<i32>> {
+        self.world.clip_height()
+    }
 
     fn block_state(&mut self, p: BlockPos) -> std::result::Result<BlockStateId, Self::Error> {
         let state = self.world.block_state(p)?;
@@ -1393,5 +1419,131 @@ mod fluid_clip_tests {
         .unwrap();
         assert!(!long_hit.miss);
         assert_eq!(long_hit.hit.block, BlockPos::new(4120, 64, 1));
+    }
+
+    #[test]
+    fn fluid_rays_forwards_clip_height_above_top_y() {
+        struct HeightClampedRayWorld<'a> {
+            world: &'a World,
+            shapes: Vec<VoxelShape>,
+        }
+
+        impl RayWorld for HeightClampedRayWorld<'_> {
+            type Error = io::Error;
+            type Block = BlockStateId;
+            type Fluid = ();
+
+            fn clip_height(&self) -> Option<std::ops::Range<i32>> {
+                Some(self.world.bottom_y()..self.world.top_y())
+            }
+
+            fn block_state(&mut self, p: BlockPos) -> io::Result<BlockStateId> {
+                if !self.world.chunks.contains_key(&(p.x >> 4, p.z >> 4)) {
+                    return Err(io::Error::other("ray entered an unloaded column"));
+                }
+                if !(self.world.bottom_y()..self.world.top_y()).contains(&p.y) {
+                    return Ok(self.world.air);
+                }
+                Ok(self.world.block(p.x, p.y, p.z))
+            }
+
+            fn fluid_state(&mut self, _: BlockPos) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn block_shape(
+                &mut self,
+                state: BlockStateId,
+                _: BlockPos,
+                _: RayBlockMode,
+            ) -> io::Result<VoxelShape> {
+                Ok(self.shapes[state.0 as usize].clone())
+            }
+
+            fn interaction_shape(
+                &mut self,
+                _: BlockStateId,
+                _: BlockPos,
+            ) -> io::Result<VoxelShape> {
+                Ok(VoxelShape::empty())
+            }
+
+            fn fluid_is_source(&mut self, _: ()) -> io::Result<bool> {
+                Ok(false)
+            }
+
+            fn fluid_is_empty(&mut self, _: ()) -> io::Result<bool> {
+                Ok(true)
+            }
+
+            fn fluid_is_water(&mut self, _: ()) -> io::Result<bool> {
+                Ok(false)
+            }
+
+            fn fluid_shape(&mut self, _: (), _: BlockPos) -> io::Result<VoxelShape> {
+                Ok(VoxelShape::empty())
+            }
+        }
+
+        let facts_json = br#"{
+            "defaults": {
+                "minecraft:air": 0,
+                "minecraft:water": 1
+            },
+            "states": [
+                ["air", true, false, "", "minecraft:air"],
+                ["water0", false, false, "", {"id": "minecraft:water", "properties": {"level": "0"}}]
+            ]
+        }"#;
+        let registry = BlockRegistry::from_facts_json(facts_json.as_slice()).unwrap();
+        let fluid_table = FluidStateTable::new(&registry).unwrap();
+        let (air, water_src) = (BlockStateId(0), BlockStateId(1));
+        let shapes = vec![VoxelShape::empty(), VoxelShape::empty()];
+        let cache = Mutex::new(FluidShapeCache::default());
+
+        let mut world = World::new(air, 0);
+        world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let top = world.top_y();
+        world.set(1, top - 1, 1, water_src).unwrap();
+
+        let mut rays = HeightClampedRayWorld {
+            world: &world,
+            shapes,
+        };
+        let make_fluids = || FluidClip {
+            world: &world,
+            fluids: &fluid_table,
+            water_tag: None,
+            shapes: &cache,
+        };
+
+        // Horizontal ray above top_y in a loaded column returns a miss, not an error.
+        let high_y = f64::from(top) + 10.5;
+        let miss = clip_world_with_fluids(
+            &mut rays,
+            Vec3::new(0.5, high_y, 1.5),
+            Vec3::new(3.5, high_y, 1.5),
+            RayBlockMode::Outline,
+            RayFluidMode::Any,
+            usize::MAX,
+            make_fluids,
+        )
+        .unwrap();
+        assert!(miss.miss);
+
+        // Downward ray from above top_y skips out-of-height air and hits the top fluid cell.
+        let hit = clip_world_with_fluids(
+            &mut rays,
+            Vec3::new(1.5, high_y, 1.5),
+            Vec3::new(1.5, f64::from(top - 2) + 0.5, 1.5),
+            RayBlockMode::Outline,
+            RayFluidMode::Any,
+            usize::MAX,
+            make_fluids,
+        )
+        .unwrap();
+        assert!(!hit.miss);
+        assert_eq!(hit.hit.block, BlockPos::new(1, top - 1, 1));
+        assert_eq!(hit.hit.direction, Direction::Up);
     }
 }

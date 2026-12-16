@@ -8,7 +8,7 @@ use super::entity::{Entity as _, EntityHandle, with_entity, with_entity_mut};
 use super::{Game, commands::Target};
 use horizon_core::geometry::{Aabb, Axis, Vec3};
 use horizon_core::position::BlockPos;
-use mod_api::{BlockFace, ClipBlock, ClipFluid, ClipHit, EntityRef, LevelRef};
+use mod_api::{ClipBlock, ClipFluid, ClipHit, EntityRef};
 
 /// `Entity.calculateViewVector` for a look turned `pitch_offset` degrees down: the unit
 /// vector along `yaw` and `pitch + pitch_offset`.
@@ -457,94 +457,6 @@ impl Game<'_> {
         }
         None
     }
-    /// Clip an empty-context ray against collider or outline shapes and optional fluids in the
-    /// world `native_level_view_world` reads. None on failed reads, dynamic shapes, or invalid
-    /// rays.
-    pub(super) fn level_clip(
-        &self,
-        level: LevelRef,
-        from: [f64; 3],
-        to: [f64; 3],
-        blocks: ClipBlock,
-        fluids: ClipFluid,
-    ) -> Option<ClipHit> {
-        use horizon_client::{
-            collisions::SceneCollisions,
-            motion::{FluidClip, clip_world_with_fluids},
-        };
-        use horizon_core::geometry::Direction;
-        use horizon_world::{
-            collision_context::CollisionContext,
-            world_ray::{RayBlockMode, RayFluidMode},
-        };
-        let world = self.native_level_view_world(level)?;
-        let mut rays = super::explosion::ColliderRays {
-            scene: SceneCollisions {
-                world,
-                binding: self.collision,
-                subject: None,
-            },
-            context: CollisionContext::empty(false),
-            clip_data: Some(super::explosion::ClipData {
-                facts: self.res.facts(),
-                behaviours: self.res.behaviours(),
-                tables: &self.pack.context.tables,
-                registry: self.pack.assets.registry,
-            }),
-        };
-        let mode = match blocks {
-            ClipBlock::Collider => RayBlockMode::Collider,
-            ClipBlock::Outline => RayBlockMode::Outline,
-            _ => unreachable!("ClipBlock: unhandled variant"),
-        };
-        let fluid = match fluids {
-            ClipFluid::None => RayFluidMode::None,
-            ClipFluid::SourceOnly => RayFluidMode::SourceOnly,
-            ClipFluid::Any => RayFluidMode::Any,
-            ClipFluid::Water => RayFluidMode::Water,
-            _ => unreachable!("ClipFluid: unhandled variant"),
-        };
-        let result = clip_world_with_fluids(
-            &mut rays,
-            Vec3::new(from[0], from[1], from[2]),
-            Vec3::new(to[0], to[1], to[2]),
-            mode,
-            fluid,
-            usize::MAX,
-            || {
-                let fluid_resources = &self.res.motion().fluids;
-                FluidClip {
-                    world,
-                    fluids: fluid_resources.states(),
-                    water_tag: if fluid == RayFluidMode::Water {
-                        self.native_tag_items()
-                            .and_then(|items| items.fluid_tags.get("minecraft:water"))
-                    } else {
-                        None
-                    },
-                    shapes: &fluid_resources.shapes,
-                }
-            },
-        )
-        .ok()?;
-        let h = result.hit;
-        let face = match h.direction {
-            Direction::Down => BlockFace::Down,
-            Direction::Up => BlockFace::Up,
-            Direction::North => BlockFace::North,
-            Direction::South => BlockFace::South,
-            Direction::West => BlockFace::West,
-            Direction::East => BlockFace::East,
-        };
-        Some(ClipHit {
-            miss: result.miss,
-            block: [h.block.x, h.block.y, h.block.z],
-            face,
-            location: [h.location.x, h.location.y, h.location.z],
-            inside: h.inside,
-            world_border: false,
-        })
-    }
     pub(super) fn entity_pick(&self, entity: EntityRef, distance: f64) -> Option<ClipHit> {
         self.entity_pick_with_fluids(entity, distance, false)
     }
@@ -580,13 +492,15 @@ impl Game<'_> {
         } else {
             ClipFluid::None
         };
-        self.level_clip(
+        let outcome = self.level_clip_typed(
             self.entity_level(entity)?,
             from,
             to,
             ClipBlock::Outline,
             fluids,
-        )
+            mod_api::CollisionContext::Entity(entity),
+        );
+        Self::clip_outcome_to_legacy_hit(outcome, from, to)
     }
     /// The square of the distance from the entity's feet to `pos`
     /// (`Entity.distanceToSqr`). API 379.
