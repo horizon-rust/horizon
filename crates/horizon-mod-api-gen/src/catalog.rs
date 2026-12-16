@@ -386,11 +386,12 @@ impl Hook {
                 || scope.is_some()
                 || answered_by_mod
                 || api.owner.is_some()
-                || isolate)
+                || isolate
+                || entry.context == Some(PhaseContext::Worldgen))
         {
             return Err(CatalogError::InvalidHook {
                 hook: name.clone(),
-                error: "part = \"item\" requires a plain global cancel hook".into(),
+                error: "part = \"item\" requires a non-worldgen plain global cancel hook".into(),
             });
         }
         let counterparts = Counterparts {
@@ -1362,6 +1363,9 @@ mod stack_count_tests {
             fn stacked(); }"#,
             r#"trait Hooks { /// Doc.
             #[hook(side="both", contract="cancel", out="canceled", answered_by="mod", part="item")]
+            fn stacked(); }"#,
+            r#"trait Hooks { /// Doc.
+            #[hook(side="server", contract="cancel", out="canceled", context="worldgen", part="item")]
             fn stacked(); }"#,
         ] {
             assert!(parse(bad).is_err(), "expected error for {bad}");
