@@ -3555,7 +3555,6 @@ mod png_size_tests {
         sprites.opaque.push(false);
         sprites.translucent.push(true);
         sprites.mips.push(crate::mipmap::Settings::default());
-        sprites.pbr.push([None, None]);
         sprites
             .native
             .push((16, Arc::new(vec![f0.clone(), f1.clone()]), 0));
@@ -3568,7 +3567,6 @@ mod png_size_tests {
         sprites.opaque.push(false);
         sprites.translucent.push(false);
         sprites.mips.push(crate::mipmap::Settings::default());
-        sprites.pbr.push([None, None]);
         sprites.native.push((16, Arc::new(vec![rect.clone()]), 0));
         sprites.alpha_prefix.push(std::sync::OnceLock::new());
         sprites.native_charges.push(0);
@@ -3579,7 +3577,6 @@ mod png_size_tests {
         sprites.opaque.push(false);
         sprites.translucent.push(false);
         sprites.mips.push(crate::mipmap::Settings::default());
-        sprites.pbr.push([None, None]);
         sprites.native.push((16, Arc::new(vec![solid]), 0));
         sprites.alpha_prefix.push(std::sync::OnceLock::new());
         sprites.native_charges.push(0);
