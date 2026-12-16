@@ -2149,6 +2149,19 @@ impl Game<'_> {
         }
     }
 
+    /// Return to the level that was active before processing one queued teleport.
+    /// A failed source or destination open must not leave the server ticking a parked level.
+    fn restore_level_after_teleport(&mut self, restore: Dim) -> bool {
+        if self.dim == restore {
+            return true;
+        }
+        if let Err(e) = self.enter_level(restore) {
+            log::error!("could not reopen {}: {e}", restore.id());
+            return false;
+        }
+        true
+    }
+
     /// The players the command just run sends to another level
     /// (`ServerPlayer.teleport` from TeleportCommand): a Respawn packet
     /// keeping all data and the teleport, with no portal sound. The server
@@ -2157,8 +2170,13 @@ impl Game<'_> {
         if self.lan.is_none() {
             return;
         }
-        for t in std::mem::take(&mut self.level_teleports) {
-            let Some(host) = self.lan.as_mut() else {
+        let mut pending = std::mem::take(&mut self.level_teleports).into_iter();
+        while let Some(t) = pending.next() {
+            let place = self.dim;
+            let source = t.from.unwrap_or(place);
+            let Some(host) = self.lan.as_ref() else {
+                self.level_teleports.push(t);
+                self.level_teleports.extend(pending);
                 return;
             };
             let Some(i) = host.hub.guests.iter().position(|g| g.conn == t.conn) else {
@@ -2211,18 +2229,42 @@ impl Game<'_> {
                 );
                 continue;
             }
-            // The level in place comes back once the move is made; `source` is
-            // the level the player leaves, their own for a pearl's owner.
-            let place = self.dim;
-            let source = t.from.unwrap_or(place);
+            if self.dim != source && let Err(e) = self.enter_level(source) {
+                log::error!("could not open {}: {e}", source.id());
+                if !self.restore_level_after_teleport(place) {
+                    self.level_teleports.push(t);
+                    self.level_teleports.extend(pending);
+                    break;
+                }
+                continue;
+            }
+            let Some(i) = self
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guests.iter().position(|g| g.conn == t.conn))
+            else {
+                if !self.restore_level_after_teleport(place) {
+                    self.level_teleports.extend(pending);
+                    break;
+                }
+                continue;
+            };
             // ServerPlayer.teleportTo wakes a sleeper before the move, in the
             // level they leave (`stopSleepInBed(true, true)`): their own sleep
             // counter stays 0 and their client fades from the animate packet
             // `Hub::wake` sends, so a command into another level wakes them too.
-            if host.hub.guests[i].bed.is_some() {
+            let sleeping = self
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guests.get(i))
+                .is_some_and(|guest| guest.bed.is_some());
+            if sleeping {
                 self.wake_guest(i, true, true);
             }
             let Some(host) = self.lan.as_mut() else {
+                self.level_teleports.push(t);
+                self.level_teleports.extend(pending);
+                let _ = self.restore_level_after_teleport(place);
                 return;
             };
             if t.dim != source {
@@ -2230,9 +2272,17 @@ impl Game<'_> {
             }
             if let Err(e) = self.enter_level(t.dim) {
                 log::error!("could not open {}: {e}", t.dim.id());
+                if !self.restore_level_after_teleport(place) {
+                    self.level_teleports.push(t);
+                    self.level_teleports.extend(pending);
+                    break;
+                }
                 continue;
             }
             let Some(host) = self.lan.as_mut() else {
+                self.level_teleports.push(t);
+                self.level_teleports.extend(pending);
+                let _ = self.restore_level_after_teleport(place);
                 return;
             };
             // The wake and the level opening run mod listeners, and one may
@@ -2240,8 +2290,9 @@ impl Game<'_> {
             // index is found again, and a connection that left has nothing
             // left to move.
             let Some(i) = host.hub.guests.iter().position(|g| g.conn == t.conn) else {
-                if let Err(e) = self.enter_level(source) {
-                    log::error!("could not reopen {}: {e}", source.id());
+                if !self.restore_level_after_teleport(place) {
+                    self.level_teleports.extend(pending);
+                    break;
                 }
                 continue;
             };
@@ -2299,7 +2350,7 @@ impl Game<'_> {
                 g.teleported_because(uuid, &name, origin, t.at, t.dim.id(), cause);
                 // A pearl hurts its owner after the move, in the level arrived
                 // in (`ThrownEnderpearl.onHit` hurts the returned player).
-                if let Some((damage_type, amount)) = t.hurt {
+                if let Some((damage_type, amount)) = t.hurt.filter(|(_, amount)| *amount > 0.0) {
                     g.hurt_player_by(damage_type, amount);
                 }
             });
@@ -2330,9 +2381,9 @@ impl Game<'_> {
                 with: None,
                 gateway_warned: false,
             });
-            if let Err(e) = self.enter_level(place) {
-                log::error!("could not reopen {}: {e}", place.id());
-                continue;
+            if !self.restore_level_after_teleport(place) {
+                self.level_teleports.extend(pending);
+                break;
             }
             // ServerPlayer.teleport: the spectators watching through the player come along, to
             // the same point with the rotation the command sets.
@@ -2405,6 +2456,52 @@ mod tests {
     use super::*;
     use mod_api::ServerHost;
     use std::sync::Arc;
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_failed_level_teleport_restores_the_active_level() {
+        super::super::native_guest_turn_tests::with_guests(|game| {
+            let restore = game.dim;
+            assert_eq!(restore, Dim::Overworld);
+            // Park the source first so it can open even when opening a new
+            // destination is blocked by an unfinished storage conversion.
+            game.enter_level(Dim::Nether).unwrap();
+            game.enter_level(restore).unwrap();
+            assert!(game.levels.parked_world(Dim::Nether).is_some());
+            assert!(game.levels.parked_world(Dim::End).is_none());
+            let scratch = tempfile::tempdir().unwrap();
+            std::fs::write(
+                scratch
+                    .path()
+                    .join(horizon_world::world_storage::CONVERT_JOURNAL),
+                "native",
+            )
+            .unwrap();
+            let world_root = std::mem::replace(&mut game.world_root, scratch.path().to_path_buf());
+            let destination_fails = game.open_level(Dim::End).is_err();
+            game.level_teleports.push(LevelTeleport {
+                conn: 12,
+                dim: Dim::End,
+                from: Some(Dim::Nether),
+                at: [0.5, 64.0, 0.5],
+                rotation: None,
+                vehicle: None,
+                hurt: None,
+            });
+
+            game.run_level_teleports();
+            let active = game.dim;
+            let pending = game.level_teleports.len();
+            game.world_root = world_root;
+
+            assert!(destination_fails, "the destination cannot open");
+            assert_eq!(
+                pending, 0,
+                "the existing guest's failed teleport was processed"
+            );
+            assert_eq!(active, restore, "the server returns from the parked source");
+        });
+    }
 
     #[test]
     #[ignore = "daily"]
