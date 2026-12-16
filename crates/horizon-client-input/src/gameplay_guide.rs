@@ -158,6 +158,29 @@ impl Guide {
     }
 }
 
+impl Guide {
+    /// One column on a side, when the player chose one: the right column's rows (what the
+    /// buttons do to what is in front of the player) first, then the left's.
+    pub fn at_position(self, position: crate::gamepad::GuidePosition) -> Self {
+        use crate::gamepad::GuidePosition;
+        if position == GuidePosition::Split {
+            return self;
+        }
+        let merged: Vec<Row> = self.right.into_iter().chain(self.left).collect();
+        if position == GuidePosition::Left {
+            Guide {
+                left: merged,
+                right: Vec::new(),
+            }
+        } else {
+            Guide {
+                left: Vec::new(),
+                right: merged,
+            }
+        }
+    }
+}
+
 /// The rows for these facts on these bindings. An unbound action has no row, and neither has one
 /// on Start, which is always pause.
 pub fn resolve(facts: &Facts, settings: &PadSettings) -> Guide {

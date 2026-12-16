@@ -2406,6 +2406,41 @@ mod inventory_add_tests {
     }
 }
 
+/// How far down (degrees of pitch) the player looks for a reach-around to aim at the block's side.
+const REACH_AROUND_PITCH: f64 = 40.0;
+/// The horizontal side a look of `yaw` degrees faces (yaw 0 looks south, +z; 90 west, -x; 180
+/// north, -z; 270 east, +x): a block face's normal.
+fn horizontal_face(yaw: f64) -> [i32; 3] {
+    let yaw = yaw.to_radians();
+    let (dx, dz) = (-yaw.sin(), yaw.cos());
+    if dx.abs() > dz.abs() {
+        [dx.signum() as i32, 0, 0]
+    } else {
+        [0, 0, dz.signum() as i32]
+    }
+}
+#[cfg(test)]
+mod reach_around_face_tests {
+    use super::horizontal_face;
+
+    #[test]
+    fn the_facing_side_follows_the_yaw_through_all_four_quarters() {
+        for (yaw, face) in [
+            (0.0, [0, 0, 1]),
+            (90.0, [-1, 0, 0]),
+            (180.0, [0, 0, -1]),
+            (270.0, [1, 0, 0]),
+            (-90.0, [1, 0, 0]),
+            (360.0, [0, 0, 1]),
+            (40.0, [0, 0, 1]),
+            (50.0, [-1, 0, 0]),
+            (-130.0, [1, 0, 0]),
+            (-140.0, [0, 0, -1]),
+        ] {
+            assert_eq!(horizontal_face(yaw), face, "yaw {yaw}");
+        }
+    }
+}
 fn facing_offset(facing: &str) -> [i32; 3] {
     match facing {
         "north" => [0, 0, -1],
@@ -2736,6 +2771,59 @@ impl Game<'_> {
                 let distance: [f64; 3] = std::array::from_fn(|i| hit.point[i] - origin[i]);
                 distance.iter().map(|v| v * v).sum::<f64>() <= self.block_reach.powi(2)
             })
+            .or_else(|| self.reach_around_hit())
+    }
+    /// Controller reach-around (`PadSettings::reach_around`, Controlify's `reach_around`):
+    /// looking down past the edge of the block under the feet, with nothing in reach, the use
+    /// aims at that block's side in the facing direction, so the block goes where the platform
+    /// would go on (Bedrock's bridging). Only while a controller plays, on the ground, in a
+    /// world the setting allows.
+    fn reach_around_hit(&self) -> Option<Hit> {
+        let settings = &self.settings.controller;
+        if settings.reach_around == horizon_client::gamepad::ReachAround::Off || !self.pad.in_use {
+            return None;
+        }
+        let integrated = self.integrated.as_ref();
+        let own_world = integrated.is_some() || self.lan.is_some();
+        let opened_to_lan =
+            self.lan.is_some() || integrated.is_some_and(|i| i.published().is_some());
+        if !settings.reach_around.allows(own_world, opened_to_lan) {
+            return None;
+        }
+        let player = self.player.as_ref()?;
+        if !player.ground.on_ground
+            || player.spectator
+            || self.riding.is_some()
+            || f64::from(self.pitch) < REACH_AROUND_PITCH
+        {
+            return None;
+        }
+        let at = player.position;
+        let stand = [
+            at.x.floor() as i32,
+            (at.y - 0.001).floor() as i32,
+            at.z.floor() as i32,
+        ];
+        let facts = self.res.facts();
+        if facts.is_air(self.world.block(stand[0], stand[1], stand[2])) {
+            return None;
+        }
+        let face = horizontal_face(f64::from(self.yaw));
+        let beside = [stand[0] + face[0], stand[1], stand[2] + face[2]];
+        if !facts.is_air(self.world.block(beside[0], beside[1], beside[2])) {
+            return None;
+        }
+        let point = [
+            f64::from(stand[0]) + 0.5 + f64::from(face[0]) * 0.5,
+            f64::from(stand[1]) + 0.5,
+            f64::from(stand[2]) + 0.5 + f64::from(face[2]) * 0.5,
+        ];
+        Some(Hit {
+            pos: stand,
+            face,
+            point,
+            inside: false,
+        })
     }
     /// The first block outline hit within `reach` along the unit `dir`.
     fn clip_ray(&self, origin: [f64; 3], dir: [f64; 3], reach: f64) -> Option<Hit> {

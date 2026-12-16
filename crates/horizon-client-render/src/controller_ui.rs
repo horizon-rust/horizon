@@ -49,6 +49,7 @@ pub enum Info {
     Ids,
     Detected,
     Using,
+    Battery,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +59,11 @@ pub enum Item {
     Switch(Switch),
     /// Wait for a button to bind to this action.
     Bind(&'static str),
+    /// Wait for one more input (a second button, or a combination) for the action: the name is
+    /// `+` and the action's (`add_name`), which is what the options screen waits on.
+    BindAdd(&'static str),
+    /// A setting the controller screen lists itself (`PadRow`).
+    Pad(PadRow),
     ResetBinds,
     /// Opens the radial menu's pages (`radial_editor`).
     Radial,
@@ -95,6 +101,193 @@ impl Switch {
             }
         }
     }
+}
+
+/// A controller setting the screen draws and changes itself, outside the oversized `Opt`
+/// matches: Controlify parity's rows (docs/controllers.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadRow {
+    LookSensitivityY,
+    StickCalibration,
+    FlickStick,
+    Gyro,
+    GyroSensitivity,
+    GyroInvertX,
+    GyroInvertY,
+    LowBattery,
+    ReachAround,
+    GuidePosition,
+    GuideScale,
+}
+
+/// A value 0..2 of a 0..1 setting as the percent the look sensitivity rows show.
+fn percent_text(v: f32) -> String {
+    format!("{}%", (200.0 * v).round() as i32)
+}
+
+impl PadRow {
+    pub const ALL: [PadRow; 11] = [
+        PadRow::LookSensitivityY,
+        PadRow::StickCalibration,
+        PadRow::FlickStick,
+        PadRow::Gyro,
+        PadRow::GyroSensitivity,
+        PadRow::GyroInvertX,
+        PadRow::GyroInvertY,
+        PadRow::LowBattery,
+        PadRow::ReachAround,
+        PadRow::GuidePosition,
+        PadRow::GuideScale,
+    ];
+    fn caption(self) -> &'static str {
+        match self {
+            PadRow::LookSensitivityY => "Vertical Look Sensitivity",
+            PadRow::StickCalibration => "Stick Drift Calibration",
+            PadRow::FlickStick => "Flick Stick",
+            PadRow::Gyro => "Gyro Aiming",
+            PadRow::GyroSensitivity => "Gyro Sensitivity",
+            PadRow::GyroInvertX => "Invert Gyro Left and Right",
+            PadRow::GyroInvertY => "Invert Gyro Up and Down",
+            PadRow::LowBattery => "Low Battery Notice",
+            PadRow::ReachAround => "Block Reach-Around",
+            PadRow::GuidePosition => "Button Guide Position",
+            PadRow::GuideScale => "Button Guide Scale",
+        }
+    }
+    /// What the setting does, for the strip.
+    fn about(self) -> &'static str {
+        match self {
+            PadRow::LookSensitivityY => {
+                "How fast the right stick turns the view up and down. It follows the left and right speed until you change it."
+            }
+            PadRow::StickCalibration => {
+                "A right stick resting off centre is re-centred, so the view stops drifting."
+            }
+            PadRow::FlickStick => {
+                "Flick the right stick's rim to turn the view by its angle; then steer it by turning the stick."
+            }
+            PadRow::Gyro => "Whether the controller's motion sensor turns the view.",
+            PadRow::GyroSensitivity => "How far the view turns for a turn of the controller.",
+            PadRow::GyroInvertX => "Turn the view the other way, left and right, with the gyro.",
+            PadRow::GyroInvertY => "Turn the view the other way, up and down, with the gyro.",
+            PadRow::LowBattery => {
+                "Shows a notice when a wireless controller's charge drops to Low and again at Empty."
+            }
+            PadRow::ReachAround => {
+                "Looking down past the edge of the block you stand on, using an item places against its side, as in Bedrock. Singleplayer and LAN mean your own worlds."
+            }
+            PadRow::GuidePosition => {
+                "Where the guide of what your buttons do stands: in both bottom corners, or in one column on a side."
+            }
+            PadRow::GuideScale => "How large the button guide is, as a share of the GUI scale.",
+        }
+    }
+    fn value(self, c: &PadSettings) -> Value {
+        let slider = |position: f32, steps: Option<u32>, text: String| Value::Slider {
+            position: position.clamp(0.0, 1.0),
+            steps,
+            text,
+        };
+        match self {
+            PadRow::LookSensitivityY => {
+                let v = c.look_sensitivity_y.unwrap_or(c.look_sensitivity);
+                slider(v, Some(20), percent_text(v))
+            }
+            PadRow::StickCalibration => Value::Switch(c.stick_calibration),
+            PadRow::FlickStick => Value::Switch(c.flick_stick),
+            PadRow::Gyro => Value::Choice(lang::get(match c.gyro {
+                gamepad::GyroMode::Off => "Off",
+                gamepad::GyroMode::Always => "Always",
+                gamepad::GyroMode::WhileUse => "While Using an Item",
+            })),
+            PadRow::GyroSensitivity => slider(
+                (c.gyro_sensitivity - 0.1) / 3.9,
+                Some(39),
+                format!("{}%", (c.gyro_sensitivity * 100.0).round() as i32),
+            ),
+            PadRow::GyroInvertX => Value::Switch(c.gyro_invert_x),
+            PadRow::GyroInvertY => Value::Switch(c.gyro_invert_y),
+            PadRow::LowBattery => Value::Switch(c.low_battery_notice),
+            PadRow::ReachAround => Value::Choice(lang::get(match c.reach_around {
+                gamepad::ReachAround::Off => "Off",
+                gamepad::ReachAround::Singleplayer => "Singleplayer Only",
+                gamepad::ReachAround::Lan => "Singleplayer and LAN",
+                gamepad::ReachAround::Everywhere => "Everywhere",
+            })),
+            PadRow::GuidePosition => Value::Choice(lang::get(match c.guide_position {
+                gamepad::GuidePosition::Split => "Both Corners",
+                gamepad::GuidePosition::Left => "Left",
+                gamepad::GuidePosition::Right => "Right",
+            })),
+            PadRow::GuideScale => {
+                let (lo, hi) = (
+                    gamepad::GUIDE_SCALE_MIN as f32,
+                    gamepad::GUIDE_SCALE_MAX as f32,
+                );
+                slider(
+                    (c.guide_scale as f32 - lo) / (hi - lo),
+                    Some(30),
+                    format!("{}%", c.guide_scale),
+                )
+            }
+        }
+    }
+    /// A press: flips a switch, steps a choice (back with `back`); a slider isn't pressed.
+    fn press(self, c: &mut PadSettings, back: bool) {
+        fn step<T: Copy + PartialEq>(all: &[T], now: T, back: bool) -> T {
+            let at = all.iter().position(|v| *v == now).unwrap_or(0);
+            all[(at + if back { all.len() - 1 } else { 1 }) % all.len()]
+        }
+        match self {
+            PadRow::StickCalibration => c.stick_calibration = !c.stick_calibration,
+            PadRow::FlickStick => c.flick_stick = !c.flick_stick,
+            PadRow::Gyro => c.gyro = step(&gamepad::GyroMode::ALL, c.gyro, back),
+            PadRow::GyroInvertX => c.gyro_invert_x = !c.gyro_invert_x,
+            PadRow::GyroInvertY => c.gyro_invert_y = !c.gyro_invert_y,
+            PadRow::LowBattery => c.low_battery_notice = !c.low_battery_notice,
+            PadRow::ReachAround => {
+                c.reach_around = step(&gamepad::ReachAround::ALL, c.reach_around, back)
+            }
+            PadRow::GuidePosition => {
+                c.guide_position = step(&gamepad::GuidePosition::ALL, c.guide_position, back)
+            }
+            PadRow::LookSensitivityY | PadRow::GyroSensitivity | PadRow::GuideScale => {}
+        }
+    }
+    /// A slider set to `position` (0..1).
+    fn slide(self, c: &mut PadSettings, position: f32) {
+        let p = position.clamp(0.0, 1.0);
+        match self {
+            PadRow::LookSensitivityY => c.look_sensitivity_y = Some((p * 20.0).round() / 20.0),
+            PadRow::GyroSensitivity => {
+                c.gyro_sensitivity = (0.1 + p * 3.9).clamp(0.1, 4.0);
+                // Whole percents, so the file reads cleanly.
+                c.gyro_sensitivity = (c.gyro_sensitivity * 100.0).round() / 100.0;
+            }
+            PadRow::GuideScale => {
+                let (lo, hi) = (
+                    gamepad::GUIDE_SCALE_MIN as f32,
+                    gamepad::GUIDE_SCALE_MAX as f32,
+                );
+                c.guide_scale = ((lo + p * (hi - lo)) / 5.0).round() as u32 * 5;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The `+action` names a binding's "another button" row waits on, which the options screen holds
+/// as a `&'static str` like an action's.
+pub fn add_name(action: &str) -> Option<&'static str> {
+    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        gamepad::ACTIONS
+            .iter()
+            .filter(|(action, _)| *action != gamepad::RADIAL)
+            .map(|(action, _)| &*Box::leak(format!("+{action}").into_boxed_str()))
+            .collect()
+    });
+    names.iter().copied().find(|name| &name[1..] == action)
 }
 
 #[derive(Clone, Copy)]
@@ -164,6 +357,12 @@ fn option(opt: Opt, text: &'static str) -> Setting {
         text,
     }
 }
+fn pad_row(row: PadRow) -> Setting {
+    Setting {
+        item: Item::Pad(row),
+        text: row.about(),
+    }
+}
 fn switch(setting: Switch, text: &'static str) -> Setting {
     Setting {
         item: Item::Switch(setting),
@@ -185,14 +384,24 @@ const RADIAL_PAGES: &str = "horizon.pages.open.controller_radial";
 /// Shown on a binding's row until it is focused, and in the search.
 const BIND_TEXT: &str = "Press this row, then the button that should do it.";
 
+/// Shown on an "another button" row until it is focused, and in the search.
+const BIND_ADD_TEXT: &str = "Press this row, then a second button for the action, or hold one button and press another for a combination.";
+
 /// Every page's settings, in named groups of related rows. Settings another controller feature
 /// brings get a group here, or a new `Page` when they are a subject of their own.
 pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
     let binds: Vec<Setting> = gamepad::ACTIONS
         .iter()
-        .map(|(action, _)| Setting {
-            item: Item::Bind(action),
-            text: BIND_TEXT,
+        .flat_map(|(action, _)| {
+            let bind = Setting {
+                item: Item::Bind(action),
+                text: BIND_TEXT,
+            };
+            let add = add_name(action).map(|name| Setting {
+                item: Item::BindAdd(name),
+                text: BIND_ADD_TEXT,
+            });
+            std::iter::once(bind).chain(add)
         })
         .collect();
     vec![
@@ -228,6 +437,18 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Opt::PadLookDeadzone,
                             "How far the right stick moves before the view turns. Raise it if the view drifts.",
                         ),
+                        pad_row(PadRow::LookSensitivityY),
+                        pad_row(PadRow::StickCalibration),
+                        pad_row(PadRow::FlickStick),
+                    ],
+                ),
+                (
+                    "Gyro",
+                    vec![
+                        pad_row(PadRow::Gyro),
+                        pad_row(PadRow::GyroSensitivity),
+                        pad_row(PadRow::GyroInvertX),
+                        pad_row(PadRow::GyroInvertY),
                     ],
                 ),
                 (
@@ -250,6 +471,9 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Opt::PadGameplayGuide,
                             "Show the buttons for what you can do, while you play with a controller.",
                         ),
+                        pad_row(PadRow::ReachAround),
+                        pad_row(PadRow::GuidePosition),
+                        pad_row(PadRow::GuideScale),
                         option(
                             Opt::PadCraftOnServers,
                             "Lets LT + A craft on servers other than your own worlds. Some servers count it as a macro.",
@@ -336,6 +560,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Info::Detected,
                             "The glyph family the game picked from the controller's maker.",
                         ),
+                        info(
+                            Info::Battery,
+                            "The charge a wireless controller reports: Unknown, Empty, Low, Medium, High or Full.",
+                        ),
+                        pad_row(PadRow::LowBattery),
                     ],
                 ),
                 (
@@ -393,6 +622,8 @@ pub struct Device {
     pub name: String,
     pub vendor: Option<u16>,
     pub product: Option<u16>,
+    /// What the pad says about its charge.
+    pub battery: gamepad::Battery,
 }
 
 /// Who and what the screen is about; the game fills it in as it draws.
@@ -405,6 +636,23 @@ pub struct Context {
     pub detected: GlyphStyle,
     /// The glyphs menus show, letter mode included.
     pub glyphs: Glyphs,
+}
+
+/// A pad's charge in words: its level, and "Charging" while it is on a cable.
+fn battery_text(battery: gamepad::Battery) -> String {
+    let level = lang::get(match battery.level {
+        gamepad::BatteryLevel::Unknown => "Unknown",
+        gamepad::BatteryLevel::Empty => "Empty",
+        gamepad::BatteryLevel::Low => "Low",
+        gamepad::BatteryLevel::Medium => "Medium",
+        gamepad::BatteryLevel::High => "High",
+        gamepad::BatteryLevel::Full => "Full",
+    });
+    if battery.charging {
+        format!("{level} ({})", lang::get("Charging"))
+    } else {
+        level
+    }
 }
 
 fn glyphs_name(style: GlyphStyle) -> String {
@@ -464,6 +712,12 @@ impl Context {
             ),
             Info::Detected => ("Detected glyphs", glyphs_name(self.detected)),
             Info::Using => ("Glyphs in use", glyphs_name(self.glyphs.family())),
+            Info::Battery => (
+                "Battery",
+                self.device
+                    .as_ref()
+                    .map_or_else(|| lang::get("Unknown"), |d| battery_text(d.battery)),
+            ),
         }
     }
     fn device_name(&self) -> String {
@@ -476,15 +730,18 @@ impl Context {
 /// An action's binding: its button in the player's glyphs, what else that button does, and a
 /// reset while it isn't the default.
 fn binding(action: &'static str, pad: &PadSettings, glyphs: Glyphs) -> Binding {
-    let shared = match pad.binding(action) {
-        Some(button) if pad.conflicts(action) => pad
-            .actions_of(button)
-            .into_iter()
-            .filter(|other| *other != action)
-            .map(|other| lang::get(gamepad::action_caption(other)))
-            .collect(),
-        _ => Vec::new(),
-    };
+    let mut others: Vec<&'static str> = Vec::new();
+    for input in pad.inputs(action) {
+        for other in pad.actions_of_input(input) {
+            if other != action && !others.contains(&other) {
+                others.push(other);
+            }
+        }
+    }
+    let shared = others
+        .into_iter()
+        .map(|other| lang::get(gamepad::action_caption(other)))
+        .collect();
     Binding {
         capture: Capture::Pad(action),
         shown: Shown::Pad {
@@ -497,6 +754,16 @@ fn binding(action: &'static str, pad: &PadSettings, glyphs: Glyphs) -> Binding {
         } else {
             Reset::Changed
         },
+    }
+}
+
+/// An added input as a line of words: `LB + Y`, by the player's glyph names.
+fn input_text(input: gamepad::PadInput, glyphs: Glyphs) -> String {
+    let name =
+        |button: gamepad::Button| Glyph::physical(button, glyphs.family()).text().into_owned();
+    match input.modifier {
+        Some(modifier) => format!("{} + {}", name(modifier), name(input.button)),
+        None => name(input.button),
     }
 }
 
@@ -531,7 +798,27 @@ fn row(setting: Setting, s: &Settings, context: &Context) -> Row<Item> {
         Item::Bind(action) => {
             let name = lang::get(gamepad::action_caption(action));
             let value = Value::Binding(binding(action, &s.controller, context.glyphs));
-            Row::new(item, name, value).about(about)
+            // What else sets it off: the inputs added to it, named in the strip.
+            let also: Vec<String> = s
+                .controller
+                .extra_inputs(action)
+                .iter()
+                .map(|input| input_text(*input, context.glyphs))
+                .collect();
+            Row {
+                chosen: (!also.is_empty()).then(|| lang::tr("Also: %s", &[&also.join(", ")])),
+                ..Row::new(item, name, value).about(about)
+            }
+        }
+        Item::BindAdd(plus) => {
+            let name = lang::tr(
+                "%s (another button)",
+                &[&lang::get(gamepad::action_caption(&plus[1..]))],
+            );
+            Row::new(item, name, Value::Press).about(about)
+        }
+        Item::Pad(pad) => {
+            Row::new(item, lang::get(pad.caption()), pad.value(&s.controller)).about(about)
         }
         Item::ResetBinds => Row::new(item, lang::get(RESET_ALL), Value::Press).about(about),
         Item::Radial => Row::new(item, lang::get(RADIAL_PAGES), Value::Press).about(about),
@@ -600,17 +887,33 @@ impl Screen for ControllerScreen {
                 vec![Output::Event(Event::Changed)]
             }
             Item::Radial => vec![Output::Push(crate::options_ui::Page::ControllerRadial)],
+            Item::Pad(row) => {
+                row.press(&mut s.controller, back);
+                vec![Output::Event(Event::Changed)]
+            }
+            // The options screen waits for the next input on the `+action` name.
+            Item::BindAdd(plus) => vec![Output::Bind(Capture::Pad(plus))],
             Item::Bind(_) | Item::Info(_) => Vec::new(),
         }
     }
     fn slide(&mut self, s: &mut Settings, item: Item, position: f32) {
-        if let Item::Option(o) = item {
-            o.set_slider(s, position);
+        match item {
+            Item::Option(o) => o.set_slider(s, position),
+            Item::Pad(row) => row.slide(&mut s.controller, position),
+            _ => {}
         }
     }
     /// With the "Scroll wheel changes settings" extra, the wheel steps a value between `<` `>`;
     /// the other rows leave it to scroll the list.
     fn wheel_step(&mut self, s: &mut Settings, item: Item, back: bool) -> Option<Vec<Output>> {
+        if let Item::Pad(row @ (PadRow::Gyro | PadRow::ReachAround | PadRow::GuidePosition)) = item
+        {
+            row.press(&mut s.controller, back);
+            return Some(vec![
+                Output::Event(Event::ButtonClick),
+                Output::Event(Event::Changed),
+            ]);
+        }
         let Item::Option(o) = item else {
             return None;
         };
@@ -1195,6 +1498,75 @@ mod tests {
         }
     }
 
+    /// Controlify parity's rows are listed, and pressing, stepping and sliding them change the
+    /// pad settings they name; "another button" rows wait on a `+action` capture.
+    #[test]
+    fn the_parity_rows_are_listed_and_change_their_settings() {
+        let items: Vec<Item> = rows()
+            .into_iter()
+            .flat_map(|(_, groups)| groups)
+            .flat_map(|(_, rows)| rows)
+            .map(|r| r.item)
+            .collect();
+        for row in PadRow::ALL {
+            assert!(items.contains(&Item::Pad(row)), "{row:?}");
+        }
+        assert!(items.contains(&Item::Info(Info::Battery)));
+        for (action, _) in gamepad::ACTIONS {
+            let another = add_name(action).map(Item::BindAdd);
+            // The radial menu's opener is one plain button: no second input.
+            assert_eq!(another.is_some(), *action != gamepad::RADIAL, "{action}");
+            assert!(another.is_none_or(|item| items.contains(&item)), "{action}");
+        }
+        assert_eq!(add_name(JUMP), Some("+key.jump"));
+
+        let mut s = Settings::default();
+        let mut screen = ControllerScreen::default();
+        let mut press = |s: &mut Settings, row: PadRow| {
+            let outputs = screen.press(s, Item::Pad(row), false);
+            assert_eq!(outputs, [CHANGED]);
+        };
+        press(&mut s, PadRow::FlickStick);
+        press(&mut s, PadRow::StickCalibration);
+        press(&mut s, PadRow::GyroInvertX);
+        press(&mut s, PadRow::GyroInvertY);
+        press(&mut s, PadRow::LowBattery);
+        press(&mut s, PadRow::Gyro);
+        press(&mut s, PadRow::ReachAround);
+        press(&mut s, PadRow::GuidePosition);
+        let c = &s.controller;
+        assert!(c.flick_stick && c.stick_calibration && c.gyro_invert_x && c.gyro_invert_y);
+        assert!(
+            !c.low_battery_notice,
+            "on by default, so a press turns it off"
+        );
+        assert_eq!(c.gyro, gamepad::GyroMode::Always);
+        assert_eq!(c.reach_around, gamepad::ReachAround::Singleplayer);
+        assert_eq!(c.guide_position, gamepad::GuidePosition::Left);
+        // Back a step wraps round to the last.
+        screen.press(&mut s, Item::Pad(PadRow::ReachAround), true);
+        screen.press(&mut s, Item::Pad(PadRow::ReachAround), true);
+        assert_eq!(s.controller.reach_around, gamepad::ReachAround::Everywhere);
+
+        screen.slide(&mut s, Item::Pad(PadRow::GuideScale), 1.0);
+        assert_eq!(s.controller.guide_scale, gamepad::GUIDE_SCALE_MAX);
+        screen.slide(&mut s, Item::Pad(PadRow::GuideScale), 0.0);
+        assert_eq!(s.controller.guide_scale, gamepad::GUIDE_SCALE_MIN);
+        screen.slide(&mut s, Item::Pad(PadRow::GyroSensitivity), 1.0);
+        assert_eq!(s.controller.gyro_sensitivity, 4.0);
+        assert_eq!(s.controller.look_sensitivity_y, None);
+        screen.slide(&mut s, Item::Pad(PadRow::LookSensitivityY), 0.25);
+        assert_eq!(s.controller.look_sensitivity_y, Some(0.25));
+        // The file keeps what was set.
+        let back = PadSettings::parse(&s.controller.serialize());
+        assert_eq!(back, s.controller);
+
+        assert_eq!(
+            screen.press(&mut s, Item::BindAdd("+key.jump"), false),
+            [Output::Bind(Capture::Pad("+key.jump"))]
+        );
+    }
+
     #[test]
     fn every_text_is_in_the_language_table() {
         let (_, missed) = lang::scoped(lang::Language::load(&[], "de_de"), || {
@@ -1230,8 +1602,27 @@ mod tests {
                 Info::Ids,
                 Info::Detected,
                 Info::Using,
+                Info::Battery,
             ] {
                 lang::get(context.read(which).0);
+            }
+            // The rows this screen draws itself: every caption, and every word a value says.
+            for pad in PadRow::ALL {
+                lang::get(pad.caption());
+                lang::get(pad.about());
+                for _ in 0..5 {
+                    pad.value(&settings.controller);
+                    pad.press(&mut settings.controller, false);
+                }
+            }
+            for level in gamepad::BatteryLevel::ALL {
+                for charging in [false, true] {
+                    battery_text(gamepad::Battery { level, charging });
+                }
+            }
+            // The words a binding row adds around the action's own caption (a vanilla key).
+            for text in ["Also: %s", "%s (another button)"] {
+                lang::get(text);
             }
             ControllerScreen::default().side();
             lang::get(TITLE);
@@ -1240,9 +1631,15 @@ mod tests {
                 "Press the button for this. %s cancels.",
                 "This button also does: %s",
                 "Not bound: press this row, then the button that should do it.",
+                BIND_ADD_TEXT,
+                "Low Battery",
             ] {
                 lang::get(text);
             }
+            lang::tr(
+                "Your controller '%s' is on %s. Please charge it soon.",
+                &[&"a", &"b"],
+            );
         });
         assert_eq!(missed, Vec::<String>::new());
     }

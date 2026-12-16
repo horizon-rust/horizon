@@ -506,6 +506,32 @@ fn device_of(pad: &gilrs::Gamepad) -> Device {
         name: pad.name().to_owned(),
         vendor: pad.vendor_id(),
         product: pad.product_id(),
+        battery: battery_of(pad),
+    }
+}
+
+/// What the pad says about its charge. A cable or a dock counts as charging, and so does a pad
+/// that is full on one; a pad that doesn't say has an Unknown level.
+fn battery_of(pad: &gilrs::Gamepad) -> gamepad::Battery {
+    use gamepad::{Battery, BatteryLevel};
+    match pad.power_info() {
+        gilrs::PowerInfo::Unknown => Battery::default(),
+        gilrs::PowerInfo::Wired => Battery {
+            level: BatteryLevel::Unknown,
+            charging: true,
+        },
+        gilrs::PowerInfo::Discharging(percent) => Battery {
+            level: BatteryLevel::from_percent(percent),
+            charging: false,
+        },
+        gilrs::PowerInfo::Charging(percent) => Battery {
+            level: BatteryLevel::from_percent(percent),
+            charging: true,
+        },
+        gilrs::PowerInfo::Charged => Battery {
+            level: BatteryLevel::Full,
+            charging: true,
+        },
     }
 }
 

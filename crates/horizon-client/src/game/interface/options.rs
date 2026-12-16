@@ -1138,6 +1138,7 @@ mod controller_context_tests {
             name: "pad".into(),
             vendor: Some(0x054c),
             product: None,
+            battery: Default::default(),
         };
         assert_eq!(
             detected_controller_style(Some(&device), GlyphStyle::Xbox),

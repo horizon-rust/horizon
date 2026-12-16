@@ -45,6 +45,7 @@ pub(super) const HELP: &[&str] = &[
     "pad status                     connected controllers, the active one and its state",
     "pad connection connected [FAMILY]|disconnected   as if a controller (PlayStation unless FAMILY) came or went at this game's own reader",
     "pad family xbox|playstation|nintendo|auto   the pad playing is that family's (its glyphs; a Nintendo one's letters)",
+    "pad battery unknown|empty|low|medium|high|full [charging]|auto   the pad says it has that charge (auto: what it reports)",
 ];
 
 /// A pad family `pad` names; `auto` is a pad of no known maker.
@@ -71,6 +72,13 @@ pub(super) struct Pads {
     injected: PadState,
     /// The virtual pad was in use at the last poll.
     virtual_input: bool,
+    /// `pad battery LEVEL`: the charge the pad is said to have, in place of what it reports.
+    battery_override: Option<gamepad::Battery>,
+    /// When the low-battery notice is due (`gamepad::BatteryWatch`).
+    battery_watch: gamepad::BatteryWatch,
+    /// While a binding waits for a button: the first one pressed, which is the modifier if a
+    /// second goes down before it comes up, else the binding itself.
+    pub(super) bind_first: Option<Button>,
     /// Buttons a `pad ... tap` releases at the next poll.
     taps: Vec<Button>,
     pub(super) edges: Edges,
@@ -335,7 +343,7 @@ impl Pads {
     }
     /// The device the controller settings name: a real one, else `horizon-ctl`'s virtual pad.
     pub(super) fn device_or_virtual(&self) -> Option<Device> {
-        self.device.clone().or_else(|| {
+        let device = self.device.clone().or_else(|| {
             self.in_use.then(|| Device {
                 name: horizon_client::lang::get_or(
                     "horizon.pad.virtual_controller",
@@ -343,8 +351,18 @@ impl Pads {
                 ),
                 vendor: None,
                 product: None,
+                battery: gamepad::Battery::default(),
             })
-        })
+        });
+        match (device, self.battery_override) {
+            (Some(device), Some(battery)) => Some(Device { battery, ..device }),
+            (device, _) => device,
+        }
+    }
+    /// The charge the pad reports now (or `pad battery` says), if a pad is there.
+    fn battery(&self) -> Option<gamepad::Battery> {
+        self.battery_override
+            .or_else(|| self.device.as_ref().map(|device| device.battery))
     }
     /// A replay ended: let go of everything it held.
     pub(super) fn clear_injected(&mut self) {
@@ -459,6 +477,7 @@ impl Game<'_> {
         for change in std::mem::take(&mut self.pad.connections) {
             self.pad_connection_notice(change);
         }
+        self.pad_battery_notice();
         self.ui.options.pad_glyphs = Glyphs::of(&self.settings.controller, self.pad.style);
         self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
         let mut state = hardware.merge(&self.pad.injected);
@@ -682,7 +701,12 @@ impl Game<'_> {
         // Releases always reach the mappings, so nothing stays held when a
         // screen opened in between.
         let actions = if down {
-            let mut actions = self.settings.controller.actions_of(button);
+            // A combo (a held modifier and this button) takes the press from the plain action.
+            let edges = &self.pad.edges;
+            let mut actions = self
+                .settings
+                .controller
+                .actions_for_press(button, |held| edges.is_held(held));
             // An opener sharing its button (marked in the binds list) has it to
             // itself wherever it can open, and gives it up elsewhere.
             if actions.contains(&gamepad::RADIAL) {
@@ -1085,6 +1109,39 @@ impl Game<'_> {
         self.split_hud.notice.raise(notice);
     }
 
+    /// A wireless pad's charge dropped to Low or Empty: say so once on this view
+    /// (`gamepad::BatteryWatch`), in Controlify's words, unless the player turned the notice off.
+    fn pad_battery_notice(&mut self) {
+        let Some(battery) = self.pad.battery() else {
+            self.pad.battery_watch.forget();
+            return;
+        };
+        if !self.settings.controller.enabled || !self.settings.controller.low_battery_notice {
+            self.pad.battery_watch.forget();
+            return;
+        }
+        let Some(level) = self.pad.battery_watch.observe(battery) else {
+            return;
+        };
+        let name = self
+            .pad
+            .device_or_virtual()
+            .map_or_else(String::new, |device| device.name);
+        let level = horizon_client::lang::get(match level {
+            gamepad::BatteryLevel::Empty => "Empty",
+            _ => "Low",
+        });
+        self.split_hud.notice.raise(Notice::new(
+            NoticeId::Battery,
+            Priority::Attention,
+            horizon_client::lang::get("Low Battery"),
+            horizon_client::lang::tr(
+                "Your controller '%s' is on %s. Please charge it soon.",
+                &[&name, &level.to_lowercase()],
+            ),
+        ));
+    }
+
     pub(super) fn pad_command(&mut self, words: &[&str]) -> Result<Value> {
         let arg = |i: usize| -> Result<&str> {
             words
@@ -1116,6 +1173,9 @@ impl Game<'_> {
                         "triggers": p.triggers, "ms": p.millis,
                     })),
                     "in_use": self.pad.in_use,
+                    "battery": self.pad.battery().map(|b| json!({
+                        "level": b.level.name(), "charging": b.charging,
+                    })),
                     "notice": self.split_hud.notice.showing().map(|(title, body)| {
                         json!({ "title": title, "body": body })
                     }),
@@ -1171,6 +1231,20 @@ impl Game<'_> {
                     "right" => self.pad.injected.right = v,
                     other => return Err(format!("stick must be left or right, not {other}").into()),
                 }
+                Ok(json!({ "ok": true }))
+            }
+            // `pad battery unknown|empty|low|medium|high|full [charging]`, or `auto`: the pad
+            // says this about its charge, in place of what it reports.
+            "battery" => {
+                self.pad.battery_override = match arg(2)? {
+                    "auto" => None,
+                    name => Some(gamepad::Battery {
+                        level: gamepad::BatteryLevel::parse(name).ok_or_else(|| {
+                            format!("battery must be unknown, empty, low, medium, high, full or auto, not {name}")
+                        })?,
+                        charging: words.get(3) == Some(&"charging"),
+                    }),
+                };
                 Ok(json!({ "ok": true }))
             }
             "gyro" => {

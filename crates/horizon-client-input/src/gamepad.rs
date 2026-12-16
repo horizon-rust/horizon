@@ -597,6 +597,227 @@ impl GuideDetail {
     }
 }
 
+/// Where the gameplay guide's rows stand (Controlify's `ingame_button_guide_position`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GuidePosition {
+    /// Horizon's own layout: the rows split over the bottom-left and bottom-right corners.
+    #[default]
+    Split,
+    /// Every row in one column in the bottom-left corner.
+    Left,
+    /// Every row in one column in the bottom-right corner.
+    Right,
+}
+impl GuidePosition {
+    pub const ALL: [GuidePosition; 3] = [
+        GuidePosition::Split,
+        GuidePosition::Left,
+        GuidePosition::Right,
+    ];
+    /// The name in `horizon-controller.txt`.
+    pub fn name(self) -> &'static str {
+        match self {
+            GuidePosition::Split => "split",
+            GuidePosition::Left => "left",
+            GuidePosition::Right => "right",
+        }
+    }
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "left" => GuidePosition::Left,
+            "right" => GuidePosition::Right,
+            _ => GuidePosition::Split,
+        }
+    }
+}
+
+/// The guide's size range, in percent of the GUI scale (Controlify's `ingame_button_guide_scale`).
+pub const GUIDE_SCALE_MIN: u32 = 50;
+pub const GUIDE_SCALE_MAX: u32 = 200;
+
+/// When using an item while looking past the edge of the block you stand on places against that
+/// block's side (Controlify's `reach_around`, Bedrock's reach-around).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ReachAround {
+    #[default]
+    Off,
+    /// In a world of your own (an integrated server nobody else joined).
+    Singleplayer,
+    /// In a world of your own, or one you opened to the LAN.
+    Lan,
+    /// On every server that accepts it.
+    Everywhere,
+}
+impl ReachAround {
+    pub const ALL: [ReachAround; 4] = [
+        ReachAround::Off,
+        ReachAround::Singleplayer,
+        ReachAround::Lan,
+        ReachAround::Everywhere,
+    ];
+    /// The name in `horizon-controller.txt`.
+    pub fn name(self) -> &'static str {
+        match self {
+            ReachAround::Off => "off",
+            ReachAround::Singleplayer => "singleplayer",
+            ReachAround::Lan => "lan",
+            ReachAround::Everywhere => "everywhere",
+        }
+    }
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "singleplayer" => ReachAround::Singleplayer,
+            "lan" => ReachAround::Lan,
+            "everywhere" => ReachAround::Everywhere,
+            _ => ReachAround::Off,
+        }
+    }
+    /// Whether it applies in a world that is `own` (a singleplayer world, even one opened to the
+    /// LAN) / `lan` (opened to the LAN) / neither (another's server).
+    pub fn allows(self, own_world: bool, opened_to_lan: bool) -> bool {
+        match self {
+            ReachAround::Off => false,
+            ReachAround::Singleplayer => own_world && !opened_to_lan,
+            ReachAround::Lan => own_world,
+            ReachAround::Everywhere => true,
+        }
+    }
+}
+
+/// A wireless pad's charge, as Controlify's `BatteryLevel`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum BatteryLevel {
+    #[default]
+    Unknown,
+    Empty,
+    Low,
+    Medium,
+    High,
+    Full,
+}
+impl BatteryLevel {
+    pub const ALL: [BatteryLevel; 6] = [
+        BatteryLevel::Unknown,
+        BatteryLevel::Empty,
+        BatteryLevel::Low,
+        BatteryLevel::Medium,
+        BatteryLevel::High,
+        BatteryLevel::Full,
+    ];
+    /// The name `pad battery` takes and the settings page shows (translated there).
+    pub fn name(self) -> &'static str {
+        match self {
+            BatteryLevel::Unknown => "unknown",
+            BatteryLevel::Empty => "empty",
+            BatteryLevel::Low => "low",
+            BatteryLevel::Medium => "medium",
+            BatteryLevel::High => "high",
+            BatteryLevel::Full => "full",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.name() == value)
+    }
+    /// The level of a pad reporting `percent` charged: up to 5 is Empty, up to 20 Low, up to 60
+    /// Medium, up to 90 High, above that Full.
+    pub fn from_percent(percent: u8) -> Self {
+        match percent {
+            0..=5 => BatteryLevel::Empty,
+            6..=20 => BatteryLevel::Low,
+            21..=60 => BatteryLevel::Medium,
+            61..=90 => BatteryLevel::High,
+            _ => BatteryLevel::Full,
+        }
+    }
+}
+
+/// What a pad says about its power now: its charge, and whether a cable or a dock is giving it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Battery {
+    pub level: BatteryLevel,
+    pub charging: bool,
+}
+
+/// When the low-battery notice is due: once as the charge drops to Low, once more at Empty, and
+/// not again until the pad has charged above Low.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BatteryWatch {
+    warned: Option<BatteryLevel>,
+}
+impl BatteryWatch {
+    /// The level to warn about (`Low` or `Empty`), if this reading is a new low.
+    pub fn observe(&mut self, battery: Battery) -> Option<BatteryLevel> {
+        match battery.level {
+            _ if battery.charging => {
+                self.warned = None;
+                None
+            }
+            BatteryLevel::Unknown => None,
+            BatteryLevel::Medium | BatteryLevel::High | BatteryLevel::Full => {
+                self.warned = None;
+                None
+            }
+            level @ (BatteryLevel::Low | BatteryLevel::Empty) => {
+                // Told at Low, Empty is news; told at Empty, nothing is (rising to Low included).
+                let due = match self.warned {
+                    None => true,
+                    Some(BatteryLevel::Low) => level == BatteryLevel::Empty,
+                    Some(_) => false,
+                };
+                if due {
+                    self.warned = Some(level);
+                    Some(level)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+    /// Forget what was said (another pad, or the notice turned off).
+    pub fn forget(&mut self) {
+        self.warned = None;
+    }
+}
+
+/// One controller input: a button, or a button with another held (`lb+north`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PadInput {
+    /// A button that has to be held when `button` goes down.
+    pub modifier: Option<Button>,
+    pub button: Button,
+}
+impl PadInput {
+    pub fn plain(button: Button) -> Self {
+        Self {
+            modifier: None,
+            button,
+        }
+    }
+    /// `button` with `modifier` held; `None` when they are the same button.
+    pub fn combo(modifier: Button, button: Button) -> Option<Self> {
+        (modifier != button).then_some(Self {
+            modifier: Some(modifier),
+            button,
+        })
+    }
+    /// The name in `horizon-controller.txt`: `north`, or `lb+north`.
+    pub fn name(self) -> String {
+        match self.modifier {
+            Some(m) => format!("{}+{}", m.name(), self.button.name()),
+            None => self.button.name().to_owned(),
+        }
+    }
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().split_once('+') {
+            Some((modifier, button)) => Self::combo(
+                Button::parse(modifier.trim())?,
+                Button::parse(button.trim())?,
+            ),
+            None => Button::parse(text.trim()).map(Self::plain),
+        }
+    }
+}
+
 /// The on-screen keyboard A opens on a text field in focus mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TextKeyboard {
@@ -707,6 +928,13 @@ pub struct PadSettings {
     pub keyboard: TextKeyboard,
     /// The gameplay guide: what the buttons do now, in the HUD's corners while the pad plays.
     pub guide_detail: GuideDetail,
+    /// Where the guide's rows stand, and how large they are (percent of the GUI scale).
+    pub guide_position: GuidePosition,
+    pub guide_scale: u32,
+    /// A toast when a wireless pad's charge drops to Low and to Empty.
+    pub low_battery_notice: bool,
+    /// Place against the side of the block you stand on when looking past its edge.
+    pub reach_around: ReachAround,
     /// Menu pointer multiplier, scroll lines/second, and repeat times in seconds.
     pub pointer_speed: f32,
     pub scroll_speed: f32,
@@ -714,6 +942,8 @@ pub struct PadSettings {
     pub repeat_interval: f32,
     /// Action name -> button, `None` for unbound; missing means the default.
     bindings: BTreeMap<&'static str, Option<Button>>,
+    /// Inputs besides the action's button: another button, or a button with a modifier held.
+    more: BTreeMap<&'static str, Vec<PadInput>>,
     /// The radial menu's pages.
     pub radial: crate::radial::Pages,
     /// Whether the radial menu's opener is held or pressed once.
@@ -761,11 +991,16 @@ impl Default for PadSettings {
             nintendo_letters: cfg!(target_os = "horizon"),
             keyboard: TextKeyboard::Auto,
             guide_detail: GuideDetail::Full,
+            guide_position: GuidePosition::Split,
+            guide_scale: 100,
+            low_battery_notice: true,
+            reach_around: ReachAround::Off,
             pointer_speed: 1.0,
             scroll_speed: 12.0,
             repeat_delay: 0.35,
             repeat_interval: 0.09,
             bindings: BTreeMap::new(),
+            more: BTreeMap::new(),
             radial: Default::default(),
             radial_mode: RadialMode::Hold,
             radial_stick: RadialStick::Right,
@@ -845,6 +1080,17 @@ impl PadSettings {
                 "nintendoLetters" => s.nintendo_letters = flag(s.nintendo_letters),
                 "keyboard" => s.keyboard = TextKeyboard::parse(value),
                 "gameplayGuide" => s.guide_detail = GuideDetail::parse(value),
+                "guidePosition" => s.guide_position = GuidePosition::parse(value),
+                "guideScale" => {
+                    s.guide_scale = bounded(
+                        s.guide_scale as f32,
+                        GUIDE_SCALE_MIN as f32,
+                        GUIDE_SCALE_MAX as f32,
+                    )
+                    .round() as u32
+                }
+                "lowBatteryNotice" => s.low_battery_notice = flag(s.low_battery_notice),
+                "reachAround" => s.reach_around = ReachAround::parse(value),
                 "pointerSpeed" => s.pointer_speed = bounded(s.pointer_speed, 0.25, 3.0),
                 "scrollSpeed" => s.scroll_speed = bounded(s.scroll_speed, 1.0, 36.0),
                 "repeatDelay" => s.repeat_delay = bounded(s.repeat_delay, 0.1, 1.0),
@@ -859,15 +1105,23 @@ impl PadSettings {
                     let known = other
                         .strip_prefix("bind_")
                         .filter(|action| ACTIONS.iter().any(|a| a.0 == *action));
-                    let button = if value == "none" {
-                        Some(None)
+                    // `south`, `none`, or several inputs split by `|`: `south|lb+north`.
+                    let inputs: Option<Vec<PadInput>> = if value == "none" {
+                        Some(Vec::new())
                     } else {
-                        Button::parse(value).map(Some)
+                        value.split('|').map(PadInput::parse).collect()
                     };
-                    match (known, button) {
-                        // The opener once the selecting stick is known.
-                        (Some(RADIAL), Some(button)) => saved_opener = Some(button),
-                        (Some(action), Some(button)) => s.bind(action, button),
+                    match (known, inputs) {
+                        // The opener once the selecting stick is known: one plain button.
+                        (Some(RADIAL), Some(inputs)) => {
+                            saved_opener = Some(
+                                inputs
+                                    .first()
+                                    .filter(|input| input.modifier.is_none())
+                                    .map(|input| input.button),
+                            )
+                        }
+                        (Some(action), Some(inputs)) => s.set_inputs(action, &inputs),
                         _ => s.extra.push((other.to_owned(), value.to_owned())),
                     }
                 }
@@ -981,15 +1235,36 @@ impl PadSettings {
             bool_text(self.gyro_invert_y),
         ));
         text.push_str(&format!(
-            "craftOnServers:{}\ngameplayGuide:{}\npointerSpeed:{}\nscrollSpeed:{}\nrepeatDelay:{}\nrepeatInterval:{}\n",
+            "craftOnServers:{}\ngameplayGuide:{}\nguidePosition:{}\nguideScale:{}\nlowBatteryNotice:{}\nreachAround:{}\npointerSpeed:{}\nscrollSpeed:{}\nrepeatDelay:{}\nrepeatInterval:{}\n",
             bool_text(self.craft_on_servers),
             self.guide_detail.name(),
+            self.guide_position.name(),
+            self.guide_scale,
+            bool_text(self.low_battery_notice),
+            self.reach_around.name(),
             self.pointer_speed, self.scroll_speed, self.repeat_delay, self.repeat_interval,
         ));
-        for (action, button) in &self.bindings {
+        let mut saved: Vec<&'static str> = self
+            .bindings
+            .keys()
+            .chain(self.more.keys())
+            .copied()
+            .collect();
+        saved.sort_unstable();
+        saved.dedup();
+        for action in saved {
+            let inputs: Vec<String> = self
+                .inputs(action)
+                .into_iter()
+                .map(PadInput::name)
+                .collect();
             text.push_str(&format!(
                 "bind_{action}:{}\n",
-                button.map_or("none", Button::name)
+                if inputs.is_empty() {
+                    "none".to_owned()
+                } else {
+                    inputs.join("|")
+                }
             ));
         }
         text.push_str(&format!(
@@ -1044,6 +1319,7 @@ impl PadSettings {
     }
     /// Restore an action's default when this stick allows it, otherwise unbind it.
     pub fn reset_binding(&mut self, action: &str) {
+        self.more.retain(|name, _| *name != action);
         let default = Self::default_of(action).filter(|b| self.can_bind(action, *b));
         self.bind(action, default);
         if action == RADIAL {
@@ -1052,23 +1328,98 @@ impl PadSettings {
     }
     pub fn reset_bindings(&mut self) {
         self.bindings.clear();
+        self.more.clear();
         self.reset_binding(RADIAL);
     }
     /// Other actions on the same button (marked in the binds list).
     pub fn conflicts(&self, action: &str) -> bool {
-        self.binding(action)
-            .is_some_and(|b| self.actions_of(b).iter().any(|a| *a != action))
+        self.inputs(action).into_iter().any(|input| {
+            self.actions_of_input(input)
+                .iter()
+                .any(|other| *other != action)
+        })
     }
     pub fn is_default(&self, action: &str) -> bool {
         self.binding(action) == Self::default_of(action).filter(|b| self.can_bind(action, *b))
+            && self.extra_inputs(action).is_empty()
     }
-    /// The actions a button triggers, in `ACTIONS` order.
+    /// The actions a button triggers on its own (a plain input, the first or one added), in
+    /// `ACTIONS` order.
     pub fn actions_of(&self, button: Button) -> Vec<&'static str> {
+        self.actions_of_input(PadInput::plain(button))
+    }
+    /// The actions bound to exactly this input, in `ACTIONS` order.
+    pub fn actions_of_input(&self, input: PadInput) -> Vec<&'static str> {
         ACTIONS
             .iter()
             .map(|a| a.0)
-            .filter(|a| self.binding(a) == Some(button))
+            .filter(|a| self.inputs(a).contains(&input))
             .collect()
+    }
+    /// Every input of an action: its button, then the ones added (`add_input`).
+    pub fn inputs(&self, action: &str) -> Vec<PadInput> {
+        self.binding(action)
+            .map(PadInput::plain)
+            .into_iter()
+            .chain(self.extra_inputs(action).iter().copied())
+            .collect()
+    }
+    /// The inputs added to an action besides its button.
+    pub fn extra_inputs(&self, action: &str) -> &[PadInput] {
+        self.more.get(action).map_or(&[], Vec::as_slice)
+    }
+    /// Another input for `action`: a second button, or a button with a modifier held
+    /// (`PadInput::combo`). Nothing changes for an unknown action, the radial menu's opener (one
+    /// plain button), a button the action can't take, or an input it has already.
+    pub fn add_input(&mut self, action: &str, input: PadInput) -> bool {
+        let Some((name, _)) = ACTIONS.iter().find(|a| a.0 == action) else {
+            return false;
+        };
+        if action == RADIAL
+            || !self.can_bind(action, input.button)
+            || self.inputs(action).contains(&input)
+        {
+            return false;
+        }
+        self.more.entry(name).or_default().push(input);
+        true
+    }
+    /// Take back the inputs added to `action`.
+    pub fn clear_extra_inputs(&mut self, action: &str) {
+        self.more.retain(|name, _| *name != action);
+    }
+    /// Set an action's inputs as the file says them: the first plain one is its button (else it
+    /// has none), the rest are added.
+    fn set_inputs(&mut self, action: &str, inputs: &[PadInput]) {
+        self.clear_extra_inputs(action);
+        let first = inputs.first().filter(|input| input.modifier.is_none());
+        self.bind(action, first.map(|input| input.button));
+        for input in &inputs[usize::from(first.is_some())..] {
+            self.add_input(action, *input);
+        }
+    }
+    /// The actions a press of `button` does, given which buttons are held (not counting it): the
+    /// actions with a combo of a held modifier and this button, if there are any (the plain
+    /// action doesn't fire under them), else the ones on the button itself.
+    pub fn actions_for_press(
+        &self,
+        button: Button,
+        held: impl Fn(Button) -> bool,
+    ) -> Vec<&'static str> {
+        let combos: Vec<&'static str> = ACTIONS
+            .iter()
+            .map(|a| a.0)
+            .filter(|a| {
+                self.inputs(a).iter().any(|input| {
+                    input.button == button && input.modifier.is_some_and(|m| m != button && held(m))
+                })
+            })
+            .collect();
+        if combos.is_empty() {
+            self.actions_of(button)
+        } else {
+            combos
+        }
     }
 }
 
@@ -1214,7 +1565,11 @@ pub fn look_delta(
     let curve = len;
     let scope = if scoping { 0.25 } else { 1.0 };
     let speed = settings.look_sensitivity * 2.0 * scope;
-    let speed_y = settings.look_sensitivity_y.unwrap_or(settings.look_sensitivity) * 2.0 * scope;
+    let speed_y = settings
+        .look_sensitivity_y
+        .unwrap_or(settings.look_sensitivity)
+        * 2.0
+        * scope;
     let x = v[0] * curve * if settings.invert_x { -1.0 } else { 1.0 };
     let y = v[1] * curve * if settings.invert_y { -1.0 } else { 1.0 };
     (
@@ -3234,7 +3589,6 @@ bind_key.hotbar.2:north
     }
 }
 
-
 // ---- Controlify parity: gyro, Flick Stick, drift calibration (docs/controllers.md "Gyro and Flick Stick") ----
 
 /// When the pad's gyroscope turns the view.
@@ -3360,7 +3714,9 @@ impl StickCalibration {
             return raw;
         }
         let len = (raw[0] * raw[0] + raw[1] * raw[1]).sqrt();
-        let drift = (raw[0] - self.first[0]).abs().max((raw[1] - self.first[1]).abs());
+        let drift = (raw[0] - self.first[0])
+            .abs()
+            .max((raw[1] - self.first[1]).abs());
         if len > Self::MAX_REST || (self.count > 0 && drift > 0.06) {
             self.count = 0;
             self.sum = [0.0; 2];
@@ -3399,7 +3755,10 @@ mod parity_tests {
         let (_, fast) = look_delta([0.0, 1.0], &s, 1.0, false);
         assert!(fast.abs() > same.abs() * 1.9);
         let (yaw, _) = look_delta([1.0, 0.0], &s, 1.0, false);
-        assert!((yaw - YAW_SPEED).abs() < 1.0, "yaw keeps the horizontal speed");
+        assert!(
+            (yaw - YAW_SPEED).abs() < 1.0,
+            "yaw keeps the horizontal speed"
+        );
     }
 
     #[test]
@@ -3488,5 +3847,225 @@ mod parity_tests {
         // Off clears it.
         c.apply([0.0, 0.0], 0.016, false);
         assert_eq!(c.offset(), [0.0, 0.0]);
+    }
+}
+
+#[cfg(test)]
+mod parity2_tests {
+    use super::*;
+
+    fn battery(level: BatteryLevel) -> Battery {
+        Battery {
+            level,
+            charging: false,
+        }
+    }
+
+    #[test]
+    fn the_low_battery_notice_comes_once_per_drop_and_again_only_after_a_charge() {
+        let mut watch = BatteryWatch::default();
+        assert_eq!(watch.observe(battery(BatteryLevel::Full)), None);
+        assert_eq!(watch.observe(battery(BatteryLevel::Medium)), None);
+        assert_eq!(
+            watch.observe(battery(BatteryLevel::Low)),
+            Some(BatteryLevel::Low)
+        );
+        assert_eq!(
+            watch.observe(battery(BatteryLevel::Low)),
+            None,
+            "not repeated"
+        );
+        assert_eq!(
+            watch.observe(battery(BatteryLevel::Empty)),
+            Some(BatteryLevel::Empty),
+            "Empty is one more"
+        );
+        assert_eq!(watch.observe(battery(BatteryLevel::Empty)), None);
+        assert_eq!(
+            watch.observe(battery(BatteryLevel::Low)),
+            None,
+            "rising isn't news"
+        );
+        // Charged above Low, the next drop is news again.
+        assert_eq!(watch.observe(battery(BatteryLevel::High)), None);
+        assert_eq!(
+            watch.observe(battery(BatteryLevel::Low)),
+            Some(BatteryLevel::Low)
+        );
+        // On a cable it is never news, and forgets: Low again after unplugging warns again.
+        let charging = Battery {
+            level: BatteryLevel::Low,
+            charging: true,
+        };
+        assert_eq!(watch.observe(charging), None);
+        assert_eq!(
+            watch.observe(battery(BatteryLevel::Low)),
+            Some(BatteryLevel::Low)
+        );
+        // A pad that doesn't say is never news.
+        assert_eq!(watch.observe(battery(BatteryLevel::Unknown)), None);
+    }
+
+    #[test]
+    fn a_percent_is_a_level() {
+        for (percent, level) in [
+            (0, BatteryLevel::Empty),
+            (5, BatteryLevel::Empty),
+            (6, BatteryLevel::Low),
+            (20, BatteryLevel::Low),
+            (21, BatteryLevel::Medium),
+            (60, BatteryLevel::Medium),
+            (61, BatteryLevel::High),
+            (90, BatteryLevel::High),
+            (91, BatteryLevel::Full),
+            (100, BatteryLevel::Full),
+        ] {
+            assert_eq!(BatteryLevel::from_percent(percent), level, "{percent}");
+        }
+        for level in BatteryLevel::ALL {
+            assert_eq!(BatteryLevel::parse(level.name()), Some(level));
+        }
+    }
+
+    #[test]
+    fn reach_around_goes_by_whose_world_it_is() {
+        use ReachAround::*;
+        // (own world, opened to the LAN)
+        for (own, lan) in [(true, false), (true, true), (false, false)] {
+            assert!(!Off.allows(own, lan));
+            assert!(Everywhere.allows(own, lan));
+        }
+        assert!(Singleplayer.allows(true, false));
+        assert!(
+            !Singleplayer.allows(true, true),
+            "opened to the LAN: not single player"
+        );
+        assert!(!Singleplayer.allows(false, false));
+        assert!(Lan.allows(true, true));
+        assert!(Lan.allows(true, false));
+        assert!(!Lan.allows(false, false), "another's server");
+    }
+
+    #[test]
+    fn the_new_settings_round_trip_and_stay_in_range() {
+        let mut s = PadSettings::default();
+        assert!(s.low_battery_notice);
+        assert_eq!(s.reach_around, ReachAround::Off);
+        assert_eq!(s.guide_position, GuidePosition::Split);
+        assert_eq!(s.guide_scale, 100);
+        s.low_battery_notice = false;
+        s.reach_around = ReachAround::Lan;
+        s.guide_position = GuidePosition::Right;
+        s.guide_scale = 150;
+        let back = PadSettings::parse(&s.serialize());
+        assert_eq!(back, s);
+        let wild = PadSettings::parse("guideScale:900\nreachAround:nonsense\nguidePosition:up\n");
+        assert_eq!(wild.guide_scale, GUIDE_SCALE_MAX);
+        assert_eq!(wild.reach_around, ReachAround::Off);
+        assert_eq!(wild.guide_position, GuidePosition::Split);
+        assert_eq!(
+            PadSettings::parse("guideScale:1").guide_scale,
+            GUIDE_SCALE_MIN
+        );
+    }
+
+    #[test]
+    fn an_input_is_a_button_or_a_modifier_and_a_button() {
+        let combo = PadInput::combo(Button::LeftBumper, Button::North).unwrap();
+        assert_eq!(combo.name(), "lb+north");
+        assert_eq!(PadInput::parse("lb+north"), Some(combo));
+        assert_eq!(
+            PadInput::parse(" south "),
+            Some(PadInput::plain(Button::South))
+        );
+        assert_eq!(PadInput::parse("lb+lb"), None);
+        assert_eq!(PadInput::parse("lb+nothing"), None);
+        assert_eq!(PadInput::parse("nothing"), None);
+    }
+
+    #[test]
+    fn several_inputs_per_action_round_trip_through_the_file() {
+        let mut s = PadSettings::default();
+        let lb_y = PadInput::combo(Button::LeftBumper, Button::North).unwrap();
+        assert!(s.add_input("key.jump", lb_y));
+        assert!(!s.add_input("key.jump", lb_y), "once");
+        assert!(s.add_input("key.jump", PadInput::plain(Button::DPadUp)));
+        assert!(!s.add_input("not.an.action", lb_y));
+        assert!(
+            !s.add_input(RADIAL, lb_y),
+            "the radial menu's opener is one plain button"
+        );
+        let text = s.serialize();
+        assert!(text.contains("bind_key.jump:south|lb+north|up\n"), "{text}");
+        let back = PadSettings::parse(&text);
+        assert_eq!(back, s);
+        assert_eq!(back.binding("key.jump"), Some(Button::South));
+        assert_eq!(back.extra_inputs("key.jump").len(), 2);
+        assert!(!back.is_default("key.jump"));
+        // The primary button can be moved and the rest stays; a reset takes it all back.
+        let mut moved = back.clone();
+        moved.bind("key.jump", Some(Button::East));
+        assert_eq!(moved.extra_inputs("key.jump").len(), 2);
+        moved.reset_binding("key.jump");
+        assert!(moved.is_default("key.jump"));
+        assert_eq!(moved.serialize(), PadSettings::default().serialize());
+        // A file with only a combo: the action has no button of its own.
+        let only = PadSettings::parse("bind_key.jump:lb+north\n");
+        assert_eq!(only.binding("key.jump"), None);
+        assert_eq!(only.inputs("key.jump"), vec![lb_y]);
+        assert_eq!(PadSettings::parse(&only.serialize()), only);
+        // A line with a button this game doesn't know is kept as it was.
+        let odd = PadSettings::parse("bind_key.jump:south|lb+touchpad\n");
+        assert!(
+            odd.serialize()
+                .contains("bind_key.jump:south|lb+touchpad\n")
+        );
+    }
+
+    #[test]
+    fn a_combo_takes_the_press_from_the_plain_action() {
+        let mut s = PadSettings::default();
+        // Default: Y (north) opens the inventory.
+        assert_eq!(s.binding("key.inventory"), Some(Button::North));
+        let lb_y = PadInput::combo(Button::LeftBumper, Button::North).unwrap();
+        s.bind("key.jump", None);
+        assert!(s.add_input("key.jump", lb_y));
+        let none = |_: Button| false;
+        let lb = |b: Button| b == Button::LeftBumper;
+        // Y alone: the plain action.
+        assert_eq!(s.actions_for_press(Button::North, none), ["key.inventory"]);
+        // LB held: jump, and the plain Y action stays quiet.
+        assert_eq!(s.actions_for_press(Button::North, lb), ["key.jump"]);
+        // A combo isn't what a plain press of its button is.
+        assert!(!s.actions_of(Button::North).contains(&"key.jump"));
+        // The same combo on two actions is a conflict; a plain button under it is none.
+        assert!(!s.conflicts("key.jump"));
+        assert!(s.add_input("key.drop", lb_y));
+        assert!(s.conflicts("key.jump") && s.conflicts("key.drop"));
+    }
+
+    #[test]
+    fn the_guide_stands_in_one_column_on_the_chosen_side() {
+        use crate::gameplay_guide::{Guide, Row};
+        let row = |caption| Row {
+            with: None,
+            of: GlyphOf::Menu(MenuJob::Confirm),
+            caption,
+        };
+        let guide = Guide {
+            left: vec![row("a"), row("b")],
+            right: vec![row("c")],
+        };
+        assert_eq!(guide.clone().at_position(GuidePosition::Split), guide);
+        let left = guide.clone().at_position(GuidePosition::Left);
+        assert!(left.right.is_empty());
+        assert_eq!(
+            left.left.iter().map(|r| r.caption).collect::<Vec<_>>(),
+            ["c", "a", "b"],
+            "the right column's rows, the ones about what is in front of you, come first"
+        );
+        let right = guide.at_position(GuidePosition::Right);
+        assert!(right.left.is_empty());
+        assert_eq!(right.right.len(), 3);
     }
 }

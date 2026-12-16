@@ -818,12 +818,38 @@ impl Game<'_> {
     }
 
     /// A button in a menu.
+    /// A binding row's wait ended on `input`. The row's own button is replaced by a plain one (an
+    /// opener or a button the action can't take is refused: the binding stays); the "another
+    /// button" row (`+action`) and any combination add an input.
+    fn pad_bind_input(&mut self, waiting: &str, input: gamepad::PadInput) {
+        let (action, add) = match waiting.strip_prefix('+') {
+            Some(action) => (action, true),
+            None => (waiting, false),
+        };
+        let pad = &mut self.settings.controller;
+        if add || input.modifier.is_some() {
+            pad.add_input(action, input);
+        } else if pad.can_bind(action, input.button) {
+            pad.bind(action, Some(input.button));
+        }
+    }
     pub(super) fn pad_menu_button(
         &mut self,
         event_loop: &dyn EventLoopCtl,
         button: Button,
         down: bool,
     ) -> Result<()> {
+        // A binding waiting for a button: the one that comes up before any other went down is it.
+        if !down
+            && self.pad.bind_first == Some(button)
+            && !self.prompt_open()
+            && self.screen == Screen::Options
+            && let Some(action) = self.ui.options.selected_pad_action.take()
+        {
+            self.pad.bind_first = None;
+            self.pad_bind_input(action, gamepad::PadInput::plain(button));
+            return self.handle_option_events(vec![Event::Changed]);
+        }
         if !down {
             match button {
                 Button::LeftTrigger if self.pad.menu.trigger.is_some() => {
@@ -880,15 +906,35 @@ impl Game<'_> {
         // cancels).
         if !prompt
             && self.screen == Screen::Options
-            && let Some(action) = self.ui.options.selected_pad_action.take()
+            && let Some(action) = self.ui.options.selected_pad_action
         {
             // Start cancels, and so does a button the action can't take (the radial menu's
             // opener under the selecting thumb or on B, `gamepad::opener_refused`): the binding
             // stays.
-            if button != Button::Start && self.settings.controller.can_bind(action, button) {
-                self.settings.controller.bind(action, Some(button));
+            if button == Button::Start {
+                self.ui.options.selected_pad_action = None;
+                self.pad.bind_first = None;
+                return self.handle_option_events(vec![Event::Changed]);
             }
-            return self.handle_option_events(vec![Event::Changed]);
+            // The first button waits for what comes next: a second one pressed while it is held
+            // makes a combination of the two, else it is the binding when it comes up.
+            let first = self
+                .pad
+                .bind_first
+                .filter(|first| self.pad.edges.is_held(*first));
+            match first {
+                None => self.pad.bind_first = Some(button),
+                Some(first) if first != button => {
+                    self.ui.options.selected_pad_action = None;
+                    self.pad.bind_first = None;
+                    if let Some(input) = gamepad::PadInput::combo(first, button) {
+                        self.pad_bind_input(action, input);
+                    }
+                    return self.handle_option_events(vec![Event::Changed]);
+                }
+                Some(_) => {}
+            }
+            return Ok(());
         }
         // A key row waiting for its key takes a mouse button: anything that clicks would bind it.
         // B or Start is Escape, which unbinds (`pad_back`).

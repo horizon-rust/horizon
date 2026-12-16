@@ -746,6 +746,35 @@ remaining range is rescaled to 0..1. Look uses a squared curve for precise
 aim near the centre, up to 200°/s yaw and 140°/s pitch at the default
 sensitivity, slower while scoping with a spyglass.
 
+### Controlify parity, round 5
+
+Five more of Controlify 2.1.2's controller options, all in `horizon-controller.txt` and on the Controller
+Settings screen:
+
+- `lowBatteryNotice:true` (Device page): a wireless pad's charge is read from the OS (`gilrs` `power_info`;
+  Unknown, Empty up to 5 %, Low up to 20 %, Medium up to 60 %, High up to 90 %, else Full; a cable or a full
+  charge counts as charging). One notice, "Low Battery: Your controller '...' is on low. Please charge it
+  soon.", when the charge drops to Low, one more at Empty, and not again until it has charged above Low
+  (`gamepad::BatteryWatch`). The level shows as a line on the Device page. `horizon-ctl pad battery LEVEL
+  [charging]` says the pad has that charge, `pad battery auto` goes back to what it reports.
+- `reachAround:off|singleplayer|lan|everywhere` (default off): with a controller playing, on the ground and
+  looking down (40 degrees or more) with nothing in reach, a use aims at the side of the block under the
+  feet that the player faces, so the item goes where the platform would go on (Bedrock's bridging). The
+  server accepts it as a use on that block, and its normal reach and placement rules apply. `singleplayer` is
+  your own world with nobody else joined, `lan` also one you opened to the LAN.
+- Several inputs for an action, and button combinations: `bind_key.jump:south|lb+north` is Jump on A and on
+  LB held then Y. The first plain button is the action's own button; the rest are added. A combination takes
+  the press from the plain action of its button while its modifier is held (LB + Y does not also open the
+  inventory), whichever button went down first. On the Bindings page each action has an "(another button)"
+  row: press it, then press a second button, or hold one button and press another for a combination; a plain
+  press on the action's own row still replaces its button, and Reset (or Escape on the keyboard) on the row
+  takes the added inputs back. The radial menu's opener stays one plain button.
+- `guidePosition:split|left|right` and `guideScale:50..200`: the gameplay guide in both bottom corners as
+  before (`split`) or in one column on a side, and its size as a percent of the GUI scale. They apply to the
+  screen hint rows as well.
+- Rows on the General and Device pages for the earlier settings that had only a file entry: vertical look
+  sensitivity, stick drift calibration, Flick Stick, gyro mode, gyro sensitivity and its two inversions.
+
 ## Playing in the background
 
 Play in Background (off by default, per player) lets the pad keep driving the game while its window

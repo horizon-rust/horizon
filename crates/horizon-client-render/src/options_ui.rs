@@ -4352,9 +4352,16 @@ impl OptionsUi {
             }
         }
         if let Some(action) = self.selected_pad_action.take() {
-            // As on Key Binds, Escape unbinds; other keys cancel.
+            // As on Key Binds, Escape unbinds; other keys cancel. The "another button" row
+            // (`+action`) takes back what was added.
             if key == K::Escape {
-                s.controller.bind(action, None);
+                match action.strip_prefix('+') {
+                    Some(action) => s.controller.clear_extra_inputs(action),
+                    None => {
+                        s.controller.bind(action, None);
+                        s.controller.clear_extra_inputs(action);
+                    }
+                }
             }
             return vec![Event::Changed];
         }

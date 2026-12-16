@@ -104,6 +104,45 @@ impl Game<'_> {
         guide: &gameplay_guide::Guide,
         taken: &mut Vec<Rect>,
     ) {
+        // One column on a side when the player chose one (`guidePosition`).
+        let guide = guide
+            .clone()
+            .at_position(self.settings.controller.guide_position);
+        // The size: the rows are laid out on a view that much smaller or larger, and then drawn
+        // at their size (`guideScale`, a percent of the GUI scale), from the view's own corners.
+        let scale = self.settings.controller.guide_scale as f32 / 100.0;
+        if (scale - 1.0).abs() < 0.005 || scale <= 0.0 {
+            self.draw_guide_rows(batch, up, &guide, taken);
+            return;
+        }
+        let real = (batch.width, batch.height);
+        let shown_from = self.pad.guide_shown.len();
+        let vertices_from = batch.vertices.len();
+        for rect in taken.iter_mut() {
+            *rect = rect.map(|v| v / scale);
+        }
+        (batch.width, batch.height) = (real.0 / scale, real.1 / scale);
+        self.draw_guide_rows(batch, up, &guide, taken);
+        (batch.width, batch.height) = real;
+        for vertex in &mut batch.vertices[vertices_from..] {
+            vertex.pos = vertex.pos.map(|v| v * scale);
+        }
+        for shown in &mut self.pad.guide_shown[shown_from..] {
+            shown.rect = shown.rect.map(|v| v * scale);
+        }
+        for rect in taken.iter_mut() {
+            *rect = rect.map(|v| v * scale);
+        }
+    }
+
+    /// The two columns of `guide`, the right first, on `batch`'s view.
+    fn draw_guide_rows(
+        &mut self,
+        batch: &mut HudBatch,
+        up: bool,
+        guide: &gameplay_guide::Guide,
+        taken: &mut Vec<Rect>,
+    ) {
         let view = batch.width;
         let right = gameplay_guide::row_room(view);
         let widest = self.draw_guide_column(batch, false, up, &guide.right, taken, right);

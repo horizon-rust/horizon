@@ -20,6 +20,8 @@ pub enum NoticeId {
     PlayerLeft,
     /// The stick stopped moving the player at its own angle on this server.
     Movement,
+    /// A wireless controller's charge dropped to Low or Empty.
+    Battery,
 }
 
 /// Which of two notices about different things stays up.
