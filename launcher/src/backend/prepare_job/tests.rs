@@ -50,6 +50,13 @@ fn preparer_tree() {
         return;
     }
 
+    if role == "sounds-err" {
+        println!("copying sounds");
+        eprintln!("error: missing asset index");
+        eprintln!("caused by: permission denied");
+        std::process::exit(1);
+    }
+
     #[cfg(unix)]
     // SAFETY: this test process has no other signal users, and must survive TERM.
     unsafe {
@@ -174,4 +181,69 @@ fn check_stop(case: &'static str) {
         file.try_lock()
             .unwrap_or_else(|e| panic!("{case}: still locked: {e}"));
     }
+}
+
+#[test]
+fn panicking_output_kills_child_tree() {
+    let root = tempfile::tempdir().unwrap();
+    let cmd = actor(root.path(), "panic");
+    let flag = AtomicBool::new(false);
+    let stop = Stop::Window(&flag);
+    let locks_cell = Mutex::new(None);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut output = |_: bool, line: String| {
+            if line.ends_with("ready") {
+                let locks = ["prepare.lock", "helper.lock"].map(|file| {
+                    File::options()
+                        .write(true)
+                        .open(root.path().join(file))
+                        .unwrap()
+                });
+                for file in &locks {
+                    assert!(matches!(
+                        file.try_lock(),
+                        Err(std::fs::TryLockError::WouldBlock)
+                    ));
+                }
+                *locks_cell.lock().unwrap() = Some(locks);
+                panic!("simulated broken pipe");
+            }
+        };
+        let _ = execute(cmd, Some(&mut output), &stop);
+    }));
+    assert!(result.is_err(), "expected output closure panic to unwind");
+    let locks = locks_cell
+        .into_inner()
+        .unwrap()
+        .expect("child reached ready before panic");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    for file in &locks {
+        while matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)) {
+            assert!(
+                Instant::now() < deadline,
+                "child or helper stayed alive after output closure panicked"
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+#[test]
+fn sounds_failure_preserves_all_stderr_lines() {
+    let root = tempfile::tempdir().unwrap();
+    let flag = AtomicBool::new(false);
+    let stop = Stop::Window(&flag);
+    let logged = Mutex::new(Vec::new());
+    let err = super::super::run_sounds(
+        actor(root.path(), "sounds-err"),
+        &|line| logged.lock().unwrap().push(line),
+        &stop,
+    )
+    .unwrap_err();
+    assert_eq!(err, "missing asset index\ncaused by: permission denied");
+    assert!(logged
+        .into_inner()
+        .unwrap()
+        .iter()
+        .any(|line| line.ends_with("copying sounds")));
 }

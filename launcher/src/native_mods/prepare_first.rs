@@ -53,11 +53,18 @@ pub struct Waiting {
     pub started: bool,
 }
 
+impl Waiting {
+    /// Whether this build started `base`'s preparation or needs `base`'s prepared files.
+    pub fn depends_on(&self, base: &str) -> bool {
+        self.started || self.needs == base
+    }
+}
+
 /// A build can be waiting its turn behind an unrelated preparation. Only
 /// cancel one that started this preparation or needs the same files.
 pub fn cancel_for(waiting: &mut Option<Waiting>, base: &str) -> bool {
     waiting
-        .take_if(|request| request.started || request.needs == base)
+        .take_if(|request| request.depends_on(base))
         .is_some()
 }
 

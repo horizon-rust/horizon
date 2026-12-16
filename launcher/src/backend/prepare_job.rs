@@ -104,6 +104,18 @@ impl Preparation {
         job
     }
 
+    /// Inert placeholder for UI state previews: never spawns a worker or registers in `ACTIVE`.
+    pub fn preview(tag: String) -> Self {
+        let (_, done) = mpsc::channel();
+        Self {
+            tag,
+            control: Arc::new(Control {
+                stopped: AtomicBool::new(false),
+                done: Mutex::new(done),
+            }),
+        }
+    }
+
     pub fn cancel(&self) {
         self.control.cancel();
     }
@@ -341,19 +353,77 @@ pub(super) fn execute(
     supervise(cmd, output, || stop.requested(), fail)
 }
 
+struct ManagedChild {
+    child: Option<Child>,
+    tree: tree::Tree,
+}
+
+impl ManagedChild {
+    fn child_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("child still owned")
+    }
+
+    fn finish_exited(&mut self) -> io::Result<Option<ExitStatus>> {
+        let child = self.child.as_mut().expect("child still owned");
+        // A helper can still hold the pipes and locks. On Unix we haven't
+        // reaped yet: the group ID cannot have been reused.
+        self.tree.kill(child);
+        let status = child.try_wait()?;
+        if status.is_some() {
+            self.child = None;
+        }
+        Ok(status)
+    }
+
+    fn terminate_and_reap(&mut self) -> Option<ExitStatus> {
+        let mut child = self.child.take()?;
+        #[cfg(unix)]
+        self.tree.terminate(&child);
+        self.tree.kill(&mut child);
+        let until = Instant::now() + REAP;
+        loop {
+            match child.try_wait() {
+                Ok(Some(exit)) => return Some(exit),
+                Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
+                _ => {
+                    reap_later(child);
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for ManagedChild {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // Unwinding (e.g. a panicking output closure): kill the whole tree
+            // before leaving so no child or helper is left orphaned.
+            self.tree.kill(&mut child);
+            if matches!(child.try_wait(), Ok(None)) {
+                reap_later(child);
+            }
+        }
+    }
+}
+
 fn supervise(
     cmd: Command,
     mut output: Option<&mut Lines<'_>>,
     stopped: impl Fn() -> bool,
     fail: impl Fn(io::Error) -> String,
 ) -> Result<ExitStatus, String> {
-    let (mut child, tree) = tree::spawn(cmd).map_err(&fail)?;
-    drop(child.stdin.take());
+    let (child, tree) = tree::spawn(cmd).map_err(&fail)?;
+    let mut managed = ManagedChild {
+        child: Some(child),
+        tree,
+    };
+    drop(managed.child_mut().stdin.take());
     let (tx, rx) = mpsc::sync_channel(64);
-    if let Some(stdout) = child.stdout.take() {
+    if let Some(stdout) = managed.child_mut().stdout.take() {
         read_pipe(stdout, false, tx.clone());
     }
-    if let Some(stderr) = child.stderr.take() {
+    if let Some(stderr) = managed.child_mut().stderr.take() {
         read_pipe(stderr, true, tx.clone());
     }
     drop(tx);
@@ -370,13 +440,10 @@ fn supervise(
                 break;
             }
         } else {
-            match tree::exited(&mut child) {
+            match tree::exited(managed.child_mut()) {
                 Ok(false) => {}
                 Ok(true) => {
-                    // A helper can still hold the pipes and locks. On Unix we
-                    // haven't reaped yet: the group ID cannot have been reused.
-                    tree.kill(&mut child);
-                    match child.try_wait() {
+                    match managed.finish_exited() {
                         Ok(Some(exit)) => status = Some(exit),
                         Ok(None) => break,
                         Err(e) => {
@@ -406,23 +473,7 @@ fn supervise(
     }
     if status.is_none() {
         drop(rx);
-        #[cfg(unix)]
-        tree.terminate(&child);
-        tree.kill(&mut child);
-        let until = Instant::now() + REAP;
-        loop {
-            match child.try_wait() {
-                Ok(Some(exit)) => {
-                    status = Some(exit);
-                    break;
-                }
-                Ok(None) if Instant::now() < until => std::thread::sleep(POLL),
-                _ => {
-                    reap_later(child);
-                    break;
-                }
-            }
-        }
+        status = managed.terminate_and_reap();
     }
     if stopped() {
         Err(cancelled())
@@ -461,7 +512,7 @@ mod tests;
 
 #[cfg(windows)]
 mod tree {
-    pub(super) use crate::launch::hook::tree::spawn;
+    pub(super) use crate::launch::hook::tree::{spawn, Tree};
     pub(super) fn exited(child: &mut std::process::Child) -> std::io::Result<bool> {
         Ok(child.try_wait()?.is_some())
     }
