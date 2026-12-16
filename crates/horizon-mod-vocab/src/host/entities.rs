@@ -1268,6 +1268,19 @@ pub trait EntitiesBackendMut {
     #[access(WorldOnly)]
     fn entity_set_dimensions(&mut self, entity: EntityRef, width: f64, height: f64) -> bool;
     /// Side: server.
+    /// Sets a declared general entity's hit box (`min` and `max` corners, in blocks relative to
+    /// its position), in place of the square box `entity_set_dimensions` and the type's declared
+    /// dimensions give: a one-block plate flat against a wall for a hanging entity, a beam. The
+    /// box is what the crosshair picks, what blocks a player, a guest and an item when the type is
+    /// pickable, and the default of the render culling box. Non-finite corners or inverted axes
+    /// (`min > max`) are refused. Pass `None` to return to the width and height box. Overrides
+    /// are session-only: they are not saved and revert on reload, so set it again when the entity
+    /// loads (`general_entity_tick`'s first tick). The server's pick and collisions use it; a
+    /// client of another game does not hear it. False for any other entity kind, a stale handle,
+    /// or on a client.
+    #[access(WorldOnly)]
+    fn entity_set_hit_box(&mut self, entity: EntityRef, bounds: Option<[[f64; 3]; 2]>) -> bool;
+    /// Side: server.
     /// Sets a declared general entity's render culling box (`min` and `max` corners, in blocks
     /// relative to its position, as `block_entity_render_bounding_box` widens a block entity's
     /// render box). Non-finite corners (except infinite bounds for never-culled entities) or

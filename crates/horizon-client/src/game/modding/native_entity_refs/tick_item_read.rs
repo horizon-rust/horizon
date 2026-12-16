@@ -51,6 +51,7 @@ mod general_handle_tests {
             previous_rotation: [0.0, 0.0],
             age: 0,
             dimensions_override: None,
+            hit_box_override: None,
             render_bounds_override: None,
             fall_distance: fall,
             payload_version: 1,

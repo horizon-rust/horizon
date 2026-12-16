@@ -428,6 +428,7 @@ fn a_general_row_aboard_a_ghast_blocks_both_goggles_edges() {
         previous_rotation: [0.0, 0.0],
         age: 0,
         dimensions_override: None,
+        hit_box_override: None,
         render_bounds_override: None,
         fall_distance: 0.0,
         payload_version: 1,

@@ -539,6 +539,33 @@ impl Game<'_> {
             })
     }
 
+    /// Sets or clears a declared general entity's hit box (relative to its position).
+    pub(super) fn entity_set_hit_box(
+        &mut self,
+        entity: EntityRef,
+        bounds: Option<[[f64; 3]; 2]>,
+    ) -> bool {
+        if let Some([min, max]) = bounds {
+            for axis in 0..3 {
+                if !min[axis].is_finite() || !max[axis].is_finite() || min[axis] > max[axis] {
+                    return false;
+                }
+            }
+        }
+        let Some(Target::General(id)) = self.native_entity_target(entity) else {
+            return false;
+        };
+        self.resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .is_some_and(|row| {
+                row.hit_box_override = bounds;
+                true
+            })
+    }
+
     /// Sets or clears a declared general entity's render culling box (relative to its position).
     pub(super) fn entity_set_render_bounding_box(
         &mut self,

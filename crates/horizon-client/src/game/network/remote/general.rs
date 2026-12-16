@@ -231,6 +231,7 @@ impl Game<'_> {
                         previous_rotation: [yaw, pitch],
                         age: 0,
                         dimensions_override: None,
+                        hit_box_override: None,
                         render_bounds_override: None,
                         fall_distance: 0.0,
                         payload_version: 0,

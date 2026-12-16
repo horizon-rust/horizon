@@ -1984,6 +1984,7 @@ mod tests {
             previous_rotation: [0.0, 0.0],
             age: 0,
             dimensions_override: None,
+            hit_box_override: None,
             render_bounds_override: None,
             fall_distance: 0.0,
             payload_version: 1,
@@ -2088,6 +2089,22 @@ mod tests {
                 assert!(!game.entity_set_render_bounding_box(
                     vehicle,
                     Some([[1.0, 0.0, 0.0], [-1.0, 2.0, 1.0]])
+                ));
+                // A hanging plate: one block wide, a sixteenth deep, flush with the wall at its position.
+                assert!(game.entity_set_hit_box(
+                    vehicle,
+                    Some([[-0.5, 0.0, 0.46875], [0.5, 1.0, 0.5]])
+                ));
+                let plate = game.resident_entities.general.rows.iter().find(|r| r.id == 9001).unwrap();
+                let (min, max) = (plate.pick_bounds().min_position(), plate.pick_bounds().max_position());
+                assert_eq!((max.x - min.x, max.y - min.y), (1.0, 1.0));
+                assert!((max.z - min.z - 0.03125).abs() < 1e-9, "{min:?} {max:?}");
+                assert!(!game.entity_set_hit_box(vehicle, Some([[0.5, 0.0, 0.0], [-0.5, 1.0, 1.0]])));
+                assert!(!game.entity_set_hit_box(vehicle, Some([[f64::NAN, 0.0, 0.0], [1.0, 1.0, 1.0]])));
+                assert!(game.entity_set_hit_box(vehicle, None));
+                assert!(!game.entity_set_hit_box(
+                    EntityRef::new(vehicle.epoch(), 9999),
+                    None
                 ));
                 assert!(!game.entity_set_dimensions(
                     EntityRef::new(vehicle.epoch(), 9999),

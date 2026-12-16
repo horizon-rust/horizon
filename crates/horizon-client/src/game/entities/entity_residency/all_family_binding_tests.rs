@@ -127,6 +127,7 @@ fn every_ordinary_resident_family_binds_its_actual_owned_slot() {
                 previous_rotation: [0.0, 0.0],
                 age: 0,
                 dimensions_override: None,
+                hit_box_override: None,
                 render_bounds_override: None,
                 fall_distance: 0.0,
                 payload_version: 1,

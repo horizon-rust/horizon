@@ -636,6 +636,10 @@ pub struct GeneralRow {
     pub age: u32,
     /// Optional per-instance `(width, height)` override, in blocks; `None` uses the type's declared dimensions.
     pub dimensions_override: Option<(f64, f64)>,
+    /// Optional per-instance hit box `[min, max]` relative to position, in blocks, in place of the
+    /// square `dimensions_override` / type box: a thin plate against a wall (a hanging entity), a
+    /// beam. `None` uses `effective_dimensions` around the position. Session-only, set by the server.
+    pub hit_box_override: Option<[[f64; 3]; 2]>,
     /// Optional per-instance render culling box `[min, max]` relative to position; `None` uses the entity's bounding box.
     pub render_bounds_override: Option<[[f64; 3]; 2]>,
     /// How far the row has fallen; stage 3's load and stage 4's tick own it.
@@ -671,18 +675,13 @@ impl GeneralRow {
     /// The row's hit box (`Entity.getBoundingBox`): its effective width and height around its
     /// position. A pick uses this, not the render culling box.
     pub fn pick_bounds(&self) -> Aabb {
-        let (width, height) = self.effective_dimensions();
-        let half = width / 2.0;
-        let p = self.position;
-        Aabb::new(
-            Vec3::new(p.x - half, p.y, p.z - half),
-            Vec3::new(p.x + half, p.y + height, p.z + half),
-        )
+        self.hit_box(self.position)
     }
 
-    /// World-space render culling box at interpolated position `at`, widened by any per-instance override.
-    pub fn render_cull_bounds(&self, at: Vec3) -> Aabb {
-        if let Some([min, max]) = self.render_bounds_override {
+    /// The row's hit box with its feet at `at`: `hit_box_override` relative to `at`, else its
+    /// effective width and height centered on `at` horizontally.
+    pub fn hit_box(&self, at: Vec3) -> Aabb {
+        if let Some([min, max]) = self.hit_box_override {
             return Aabb::new(
                 Vec3::new(at.x + min[0], at.y + min[1], at.z + min[2]),
                 Vec3::new(at.x + max[0], at.y + max[1], at.z + max[2]),
@@ -694,6 +693,17 @@ impl GeneralRow {
             Vec3::new(at.x - half, at.y, at.z - half),
             Vec3::new(at.x + half, at.y + height, at.z + half),
         )
+    }
+
+    /// World-space render culling box at interpolated position `at`, widened by any per-instance override.
+    pub fn render_cull_bounds(&self, at: Vec3) -> Aabb {
+        if let Some([min, max]) = self.render_bounds_override {
+            return Aabb::new(
+                Vec3::new(at.x + min[0], at.y + min[1], at.z + min[2]),
+                Vec3::new(at.x + max[0], at.y + max[1], at.z + max[2]),
+            );
+        }
+        self.hit_box(at)
     }
 }
 
@@ -1119,6 +1129,7 @@ impl Game<'_> {
             previous_rotation: [rotation[0], super::commands::entity_pitch(rotation[1])],
             age: 0,
             dimensions_override: None,
+            hit_box_override: None,
             render_bounds_override: None,
             fall_distance: 0.0,
             payload_version: catalog.payload_version(slot),
@@ -1166,6 +1177,7 @@ impl Game<'_> {
             previous_rotation: record.rotation,
             age: 0,
             dimensions_override: None,
+            hit_box_override: None,
             render_bounds_override: None,
             fall_distance: 0.0,
             payload_version: record.envelope.payload_version,
@@ -1259,13 +1271,7 @@ impl Entity for GeneralRow {
         self.rotation = rotation;
     }
     fn bounds(&self) -> Aabb {
-        let (width, height) = self.effective_dimensions();
-        let half = width / 2.0;
-        let at = self.position;
-        Aabb::new(
-            Vec3::new(at.x - half, at.y, at.z - half),
-            Vec3::new(at.x + half, at.y + height, at.z + half),
-        )
+        self.hit_box(self.position)
     }
     fn selector_target(&self) -> Option<Target> {
         // Stage 2 rows never join a world; a selector cannot name one yet.
@@ -1645,6 +1651,7 @@ mod tests {
             previous_rotation: [0.0, 0.0],
             age: 0,
             dimensions_override: None,
+            hit_box_override: None,
             render_bounds_override: None,
             fall_distance: 0.0,
             payload_version: 1,
@@ -1933,6 +1940,7 @@ mod tests {
             previous_rotation: [0.0, 0.0],
             age: 0,
             dimensions_override: Some((2.0, 3.0)),
+            hit_box_override: None,
             render_bounds_override: None,
             fall_distance: 0.0,
             payload_version: 1,
@@ -1951,5 +1959,53 @@ mod tests {
         let widened = row.render_cull_bounds(row.position);
         assert_eq!(widened.min_position(), Vec3::new(5.0, 63.0, -9.0));
         assert_eq!(widened.max_position(), Vec3::new(15.0, 72.0, 1.0));
+    }
+
+    /// A hit box override replaces the square box for the pick, the collisions (`bounds`) and the
+    /// default render culling box, around the interpolated position; the render override still
+    /// wins for culling.
+    #[test]
+    fn general_row_hit_box_override_is_the_pick_bounds_and_the_default_cull_box() {
+        let mut row = GeneralRow {
+            id: 78,
+            uuid: [9, 8, 7, 6],
+            join: horizon_client::join_seq::JoinSeq::UNJOINED,
+            type_slot: 0,
+            position: Vec3::new(10.5, 64.0, -3.5),
+            previous: Vec3::new(10.5, 64.0, -3.5),
+            velocity: Vec3::ZERO,
+            rotation: [0.0, 0.0],
+            previous_rotation: [0.0, 0.0],
+            age: 0,
+            dimensions_override: Some((1.0, 1.0)),
+            hit_box_override: None,
+            render_bounds_override: None,
+            fall_distance: 0.0,
+            payload_version: 1,
+            payload_bytes: Vec::new(),
+            mount: None,
+            attachment_lifetime: Default::default(),
+            base: Default::default(),
+        };
+        let square = row.pick_bounds();
+        assert_eq!(square.min_position(), Vec3::new(10.0, 64.0, -4.0));
+        row.hit_box_override = Some([[-0.5, 0.0, 0.0], [0.5, 1.0, 0.0625]]);
+        let plate = Vec3::new(10.0, 64.0, -3.5);
+        let expect_min = plate;
+        let expect_max = Vec3::new(11.0, 65.0, -3.4375);
+        assert_eq!(row.pick_bounds().min_position(), expect_min);
+        assert_eq!(row.pick_bounds().max_position(), expect_max);
+        assert_eq!(row.bounds(), row.pick_bounds());
+        assert_eq!(row.render_cull_bounds(row.position), row.pick_bounds());
+        let moved = row.render_cull_bounds(Vec3::new(11.5, 64.0, -3.5));
+        assert_eq!(moved.min_position(), Vec3::new(11.0, 64.0, -3.5));
+        row.render_bounds_override = Some([[-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]]);
+        assert_eq!(
+            row.render_cull_bounds(row.position).min_position(),
+            Vec3::new(9.5, 63.0, -4.5)
+        );
+        assert_eq!(row.pick_bounds().max_position(), expect_max);
+        row.hit_box_override = None;
+        assert_eq!(row.pick_bounds(), square);
     }
 }
