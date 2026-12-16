@@ -326,7 +326,10 @@ fn a_gated_title_asks_for_realms_after_a_realm_disconnect() {
         f.title.mode,
         Mode::Multiplayer(crate::multiplayer::Screen::Disconnected { .. })
     ));
-    assert!(matches!(f.title.take_requested(), Some((Mode::Realms(_), _))));
+    assert!(matches!(
+        f.title.take_requested(),
+        Some((Mode::Realms(_), _))
+    ));
 }
 
 #[test]
@@ -3509,7 +3512,10 @@ fn a_vetoed_realms_cancel_keeps_the_request_and_the_create_form() {
     let (_, pending) = f.title.take_requested().expect("cancel is asked for");
     f.title.reject_requested(pending);
     assert_eq!(f.title.realms_create.as_ref().unwrap().slot, 1);
-    assert!(pack_dir.exists(), "the form's temp folder survives the veto");
+    assert!(
+        pack_dir.exists(),
+        "the form's temp folder survives the veto"
+    );
     // Asked again and admitted, the cancel runs as before.
     f.title.gated = false;
     f.title.cancel_create();
