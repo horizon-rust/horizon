@@ -318,10 +318,12 @@ def serve(listen, target, out_path, full=False, ready=None, stop=None, sealed=Fa
                         fixture.failed = True
                     session.close()
             if fixture and not fixture.failed and sessions and all(
-                    s.stream.count and all(p.clean and not p.is_alive() for p in s.pipes) for s in sessions):
-                for session in sessions:
-                    fixture.write(session.stream.seal())
-                fixture.write({'connections': len(sessions)})
+                    all(p.clean and not p.is_alive() for p in s.pipes) for s in sessions):
+                recorded = [s for s in sessions if s.stream.count]
+                if recorded:
+                    for session in recorded:
+                        fixture.write(session.stream.seal())
+                    fixture.write({'connections': len(recorded)})
     finally:
         server.close()
 
