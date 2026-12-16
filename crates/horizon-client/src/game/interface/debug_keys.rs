@@ -1111,12 +1111,18 @@ impl Game<'_> {
         for p in &self.paintings {
             let (min, max) = p.bounds();
             let centre = std::array::from_fn(|i| (min[i] + max[i]) / 2.0);
-            g.entity_box(min, max, centre, 0.425, false, step_view(p.step()));
+            let eye = self
+                .client_copy_eye_height_for_id(p.id)
+                .map_or(0.425, |e| e as f32);
+            g.entity_box(min, max, centre, eye, false, step_view(p.step()));
         }
         for f in self.item_frames.iter().filter(|f| !f.invisible) {
             let (min, max) = f.bounds();
             let centre = std::array::from_fn(|i| (min[i] + max[i]) / 2.0);
-            g.entity_box(min, max, centre, 0.0, false, step_view(f.step()));
+            let eye = self
+                .client_copy_eye_height_for_id(f.id)
+                .map_or(0.0, |e| e as f32);
+            g.entity_box(min, max, centre, eye, false, step_view(f.step()));
         }
         for c in &self.cushions {
             let (min, max) = c.bounds();
@@ -1180,7 +1186,7 @@ impl Game<'_> {
             g.hitbox(at(o.previous, o.position), size, eye, false, (0.0, 0.0));
         }
         for f in &self.falling {
-            let (size, eye) = copy_dims(f.id, [0.98, 0.98, 0.833]);
+            let (size, eye) = copy_dims(f.id, f.vanilla_dims());
             g.hitbox(at(f.previous, f.position), size, eye, false, (0.0, 0.0));
         }
         for t in &self.tnts {

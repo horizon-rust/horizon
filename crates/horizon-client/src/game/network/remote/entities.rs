@@ -100,6 +100,43 @@ impl Game<'_> {
                 },
             );
         }
+        // A declared general entity arriving here gets a client row unless
+        // the object-spawn path already made one: the draw reads the rows,
+        // and move packets below keep the copy in step.
+        if let Some(slot) = crate::game::general::general_type_catalog().slot(kind)
+            && self
+                .resident_entities
+                .general
+                .rows
+                .iter()
+                .all(|row| row.id != id as u32)
+        {
+            self.resident_entities
+                .general
+                .rows
+                .push(crate::game::general::GeneralRow {
+                    id: id as u32,
+                    uuid: horizon_client::lan::playerdata::uuid_ints(uuid),
+                    join: horizon_client::join_seq::JoinSeq::UNJOINED,
+                    type_slot: slot,
+                    position: at,
+                    previous: at,
+                    velocity: Vec3::ZERO,
+                    rotation: [yaw, pitch],
+                    previous_rotation: [yaw, pitch],
+                    age: 0,
+                    dimensions_override: None,
+                    render_bounds_override: None,
+                    fall_distance: 0.0,
+                    payload_version: 0,
+                    payload_bytes: Vec::new(),
+                    custom_name: None,
+                    custom_name_visible: false,
+                    mount: None,
+                    attachment_lifetime: Default::default(),
+                    base: Default::default(),
+                });
+        }
     }
     /// A move packet for entity `id`: to the end of `path` (None: a
     /// rotation alone), turned to `rotation` if it has one. `packet` says
@@ -413,6 +450,22 @@ impl Game<'_> {
                         steps: 3,
                     },
                 );
+            }
+        }
+        // A declared general entity's client row follows its server copy:
+        // moves set position (and rotation when the packet carries it).
+        if let Some(row) = self
+            .resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|row| row.id == id as u32)
+        {
+            row.previous = row.position;
+            row.position = Vec3::new(position[0], position[1], position[2]);
+            if let Some((yaw, pitch)) = rotation {
+                row.previous_rotation = row.rotation;
+                row.rotation = [yaw, pitch];
             }
         }
         self.turn_remote_object(id, rotation.map(|(yaw, _)| yaw), on_ground);
