@@ -133,6 +133,17 @@ impl Game<'_> {
             return;
         }
         let (slot, outside) = self.inventory_target();
+        let extra_press = slot
+            .and_then(|i| self.inventory_extra_slot(i))
+            .map(|extra| {
+                (
+                    extra.id.clone(),
+                    self.remote.as_ref().unwrap().inventory_extra_generation,
+                )
+            });
+        if let Some(remote) = self.remote.as_mut() {
+            remote.inventory_extra_press = extra_press;
+        }
         // mouseClicked: `lastClickSlot = slot` for every press that reaches
         // the container, and the double click is the same slot and button
         // within 250 ms. A click outside records no slot, ending the chain.
@@ -144,7 +155,10 @@ impl Game<'_> {
         );
         // mouseClicked: `doubleclick` is the same slot and button again; it
         // sticks until the release decides what the chain does.
-        self.inv_double_click = double;
+        self.inv_double_click = double
+            && !slot.is_some_and(|slot| {
+                self.shows_inventory_extra_slots() && Self::is_inventory_extra_slot(slot)
+            });
         let shift = self.has_shift_down();
         let target = Target::of(slot, outside);
         let input = self.inv_clicks.press(
@@ -314,6 +328,13 @@ impl Game<'_> {
     /// `hasClickedOutside` of the open screen at the cursor.
     pub(super) fn clicked_outside(&self, batch: &HudBatch) -> bool {
         use horizon_client::container_screen::{Book, clicked_outside};
+        if self.shows_inventory_extra_slots()
+            && self
+                .slot_at(batch, self.cursor.0, self.cursor.1)
+                .is_some_and(Self::is_inventory_extra_slot)
+        {
+            return false;
+        }
         let image = self.container_image(batch);
         let book = self
             .recipe_book_area(batch)
@@ -423,6 +444,24 @@ impl Game<'_> {
         use horizon_client::menu::Input;
         self.tweak_release();
         let (slot, outside) = self.inventory_target();
+        let release_extra = slot
+            .and_then(|i| self.inventory_extra_slot(i))
+            .map(|extra| {
+                (
+                    extra.id.clone(),
+                    self.remote.as_ref().unwrap().inventory_extra_generation,
+                )
+            });
+        let pressed_extra = self
+            .remote
+            .as_mut()
+            .and_then(|remote| remote.inventory_extra_press.take());
+        if (pressed_extra.is_some() || release_extra.is_some()) && pressed_extra != release_extra {
+            self.inv_drag = None;
+            self.inv_double_click = false;
+            self.inv_clicks.skip_release();
+            return;
+        }
         // mouseReleased's double click: on the release ending the chain, a
         // Shift still held quick-moves every stack of `lastQuickMoved`'s
         // item in this container (the hotkeyless sequence's second press
@@ -432,6 +471,7 @@ impl Game<'_> {
             && !right
             && !outside
             && let Some(slot) = slot
+            && !(self.shows_inventory_extra_slots() && Self::is_inventory_extra_slot(slot))
             && self.pick_all_allowed(slot)
         {
             self.inv_double_click = false;

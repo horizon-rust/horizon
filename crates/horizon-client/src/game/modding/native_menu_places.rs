@@ -373,6 +373,21 @@ impl Game<'_> {
         open
     }
 
+    /// Defers a `ModItem` place-change notice from a direct provider/nested write until the root
+    /// transaction commits so rolled-back writes never notify open backed menus.
+    pub(super) fn notice_place_write(&mut self, place: &ItemPlace, tx: &mod_api::Transaction) {
+        if !self.transaction_holds(tx) || !self.is_logical_server() {
+            return;
+        }
+        let mut root = place;
+        while let ItemPlace::Nested { parent, .. } = root {
+            root = &**parent;
+        }
+        if let ItemPlace::Mod { provider, key } = *root {
+            self.after_commit(super::transactions::After::ModPlaceWrite { provider, key });
+        }
+    }
+
     /// The storage-change notice: an `ItemPlace` write to `place`, if it is a place of a player
     /// whose open menu a mod backed (their hand or inventory, a container held there, their
     /// menu's slots), queues one look at that menu's places for after the write
@@ -382,6 +397,44 @@ impl Game<'_> {
         let mut root = place;
         while let ItemPlace::Nested { parent, .. } = root {
             root = &**parent;
+        }
+        if let ItemPlace::Mod { provider, key } = *root {
+            let Some(lan) = self.lan.as_mut() else {
+                return;
+            };
+            let mut notices = Vec::new();
+            for (&conn, menus) in &mut lan.menus {
+                let Some(backed) = menus.slot_places.as_mut().filter(|backed| !backed.noticed)
+                else {
+                    continue;
+                };
+                if backed
+                    .mod_bound
+                    .iter()
+                    .any(|(p, k, _)| (*p, *k) == (provider, key))
+                    || backed.places.iter().any(|place| {
+                        matches!(
+                            place,
+                            MenuSlotPlace::ModItem {
+                                provider: p,
+                                key: k,
+                                ..
+                            } if (*p, *k) == (provider, key)
+                        )
+                    })
+                {
+                    let Some(uuid) = lan.hub.guest(conn).map(|g| g.uuid) else {
+                        continue;
+                    };
+                    backed.noticed = true;
+                    notices.push(NativeMenuEvent::PlacesChanged {
+                        uuid,
+                        window: backed.window,
+                    });
+                }
+            }
+            lan.hub.native_menu_events.extend(notices);
+            return;
         }
         let uuid = match root {
             ItemPlace::PlayerHand { player, .. } | ItemPlace::PlayerSlot { player, .. } => *player,
