@@ -160,6 +160,16 @@ pub trait PlayersServerHost {
     #[access(WorldOnly)]
     fn profile_by_uuid(&self, uuid: u128) -> Option<GameProfile>;
     /// Side: server.
+    /// The permission level, 0 to 4, a player with this UUID has or will get when they log in
+    /// (`PlayerList.getProfilePermissions`: the operators' level, the single-player owner's 4
+    /// when commands are allowed), for a mod that decides about a login in `player_login`,
+    /// before `player_permission_level` has a `PlayerRef` to ask. The record of a player who is
+    /// connected and not placed yet answers with the level it holds; for any other UUID it is the
+    /// level the server would give them now. None when no server is open to players, and on a
+    /// client.
+    #[access(WorldOnly)]
+    fn pre_login_permission_level(&self, uuid: u128) -> Option<u8>;
+    /// Side: server.
     /// The whole saved player file of the player with this UUID (`players/data/<uuid>.dat`), as the
     /// vanilla player compound `PlayerDataStorage` loads, so a mod can copy or restore a player who
     /// is not online. None for no file, a file that does not read, a client, or a remote world. An
@@ -693,6 +703,19 @@ pub trait PlayersBackend {
     /// experience orb.
     #[access(WorldOnly)]
     fn player_exp_cooldown(&self, player: PlayerRef) -> Option<u32>;
+    /// Side: server.
+    /// The player's `WardenSpawnTracker.cooldownTicks`: the ticks left
+    /// during which sculk shriekers they set off, or set off near them,
+    /// don't warn. `Some(0)` when no cooldown is running. None for a
+    /// stale, offline, or displaced player.
+    #[access(WorldOnly)]
+    fn player_warden_warning_cooldown(&self, player: PlayerRef) -> Option<u32>;
+    /// Side: server.
+    /// The player's `WardenSpawnTracker.warningLevel`: how close they are
+    /// to a warden spawn, as stored. None for a stale, offline, or
+    /// displaced player.
+    #[access(WorldOnly)]
+    fn player_warden_warning_level(&self, player: PlayerRef) -> Option<i32>;
     /// Side: both.
     /// The dimension and block of the player's last death
     /// (`Player.getLastDeathLocation`).
@@ -1886,6 +1909,16 @@ pub trait PlayersBackendMut {
         pitch: f32,
     ) -> bool;
     /// Side: server.
+    /// Applies the profile properties a mod set (`player_set_profile_property`) the way
+    /// SkinsRestorer's `applySkin` does: the other players get the player again as
+    /// `player_refresh` sends it, and the player's own client is sent their own entry in the player
+    /// list again, removed and added with the profile as it is now, so their own view of their
+    /// skin changes without a rejoin. A skin's cape and model parts are read from the same
+    /// entry. False for a stale or unavailable player, a fake player, and a player not placed in
+    /// a level yet (a login still under way).
+    #[access(WorldOnly)]
+    fn player_apply_skin(&mut self, player: PlayerRef) -> bool;
+    /// Side: server.
     /// The calling mod's chunk areas for this player, in place of the ones it asked before; an
     /// empty slice withdraws them, and other mods' areas stay. The engine keeps each area's
     /// chunks loaded with a ticket of its own (`Loaded`, or `Ticking` as a player's simulation
@@ -1940,13 +1973,25 @@ pub trait PlayersBackendMut {
         into_inventory: bool,
     ) -> bool;
     /// Side: both.
-    /// Simulate one client movement tick for this server player without changing the player. Refuses stale, absent, dead, spectator or riding players and invalid input.
+    /// Simulate one client movement tick for this server player or fake player without
+    /// changing it. Refuses stale, absent, dead, spectator or riding players and invalid
+    /// input.
     #[access(WorldOnly)]
     fn player_simulate_move(
         &mut self,
         player: PlayerRef,
         input: PlayerInput,
     ) -> Option<SimulatedMove>;
+    /// Side: server.
+    /// Runs one movement tick of `input` on a fake player and keeps it: its position,
+    /// velocity, look, ground and sprint become the simulated ones, as a client's own move
+    /// would leave them, and the next call starts from there. A real player's client owns its
+    /// movement, so only a fake takes it; the level is read as `player_simulate_move` reads
+    /// it. None for a real player, a stale handle, an input refused there, and inside another
+    /// player's turn (a fake's own included) or while a guest is swapped in.
+    #[access(WorldOnly)]
+    fn player_apply_move(&mut self, player: PlayerRef, input: PlayerInput)
+    -> Option<SimulatedMove>;
     /// Side: server.
     /// Respawns a dead player as their client's Respawn button does
     /// (`ServerGamePacketListenerImpl.handleClientCommand`'s `PERFORM_RESPAWN`, then
@@ -1999,6 +2044,74 @@ pub trait PlayersBackendMut {
         pos: [i32; 3],
         state: BlockState,
     ) -> Result<(), PlayerWorldRefusal>;
+    /// Side: server.
+    /// Points that player's view at `entity` (`ClientboundSetCameraPacket`), as a spectator's
+    /// click on an entity does, or with `None` back at the player. Only the client's view
+    /// changes: the server only remembers which entity a mod pointed the view at (a disguise change points it again), moves nothing and checks nothing, so
+    /// the game mode, position and chunks stay the player's own. The client follows an entity it
+    /// tracks and ignores one it does not have, so a mod points the camera from
+    /// `player_start_tracking` or at an entity the player sees. A client takes the view back on
+    /// its own when the entity goes, and the player's sneak key ends the view of a client in
+    /// spectator mode only, and only for a camera the server keeps: a view this call set on
+    /// a spectator the server has no camera for stays until the mod sends `None` (from a sneak
+    /// hook, for one). Refuses with `ViewerPresentationRefusal`: `Client`, `Stale`, `NoConnection`
+    /// and `StaleEntity`.
+    #[access(WorldOnly)]
+    fn player_set_camera_entity(
+        &mut self,
+        player: PlayerRef,
+        entity: Option<EntityRef>,
+    ) -> Result<(), ViewerPresentationRefusal>;
+    /// Side: server.
+    /// Sets the name the player's profile has in the Tab list entry other clients are sent
+    /// (`name` in `ClientboundPlayerInfoUpdatePacket`'s add-player entry), which their name tag
+    /// shows when no team or display name replaces it, or with `None` the real one again. Other
+    /// players see it once the player is sent to them again (`player_refresh`); chat, commands,
+    /// scoreboards, saves and `player_profile` keep the real name. A name is 1 to 16 characters
+    /// from the printable ASCII range 33..=126 (vanilla's `isValidPlayerName`). Refuses with
+    /// `ViewerPresentationRefusal`: `Client`, `Stale`, `NoConnection` and `InvalidName`.
+    #[access(WorldOnly)]
+    fn player_set_profile_name(
+        &mut self,
+        player: PlayerRef,
+        name: Option<&str>,
+    ) -> Result<(), ViewerPresentationRefusal>;
+    /// Side: server.
+    /// Shows that player alone `text` in place of the number of `target`'s score in the
+    /// objective the world shows in display slot `slot` (`list`, `sidebar`, `below_name`, or a
+    /// team colour's `sidebar.team.<colour>`): `ClientboundSetScorePacket` with a fixed number
+    /// format. `score` is the value the client holds the score at (it orders a sidebar); `None`
+    /// sends it with the objective's own format, which is how the real number shows again. The
+    /// server's scoreboard is untouched, and the next score update the server sends for that
+    /// holder shows the real number again. Refuses, sending nothing, with `ViewerPresentationRefusal`:
+    /// `Client`, `Stale`, `NoConnection`, `NoObjective` (no such slot, or nothing shown in it),
+    /// `EmptyTarget` and `TooLarge` (a text the network cannot carry).
+    #[access(WorldOnly)]
+    fn player_set_display_score_text(
+        &mut self,
+        player: PlayerRef,
+        slot: &str,
+        target: &str,
+        score: i32,
+        text: Option<Text>,
+    ) -> Result<(), ViewerPresentationRefusal>;
+    /// Side: server.
+    /// Shows that player alone `state` at `pos` with the block entity data `nbt`
+    /// (`ClientboundBlockUpdatePacket` then `ClientboundBlockEntityDataPacket`), for the data a
+    /// client draws from a block entity: a sign's text, a banner's patterns, a skull's profile,
+    /// a structure block's box. Like `player_show_block` the world is not changed and the real
+    /// block comes back when it or its chunk is next sent. Refuses, sending nothing, with
+    /// `ViewerPresentationRefusal`: `Client`, `Stale`, `NoConnection`, `UnknownState`,
+    /// `PositionNotSendable`, `NoBlockEntity` (a state whose block has no block entity) and
+    /// `TooLarge` (data past the network NBT limits).
+    #[access(WorldOnly)]
+    fn player_show_block_entity(
+        &mut self,
+        player: PlayerRef,
+        pos: [i32; 3],
+        state: BlockState,
+        nbt: Compound,
+    ) -> Result<(), ViewerPresentationRefusal>;
     /// Side: server.
     /// Sends that player the block the world has at `pos` in `level` now, as a
     /// `ClientboundBlockUpdatePacket` (Paper's `Player.sendBlockChange` with the block's own
