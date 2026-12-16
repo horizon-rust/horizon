@@ -15641,8 +15641,9 @@ impl Renderer {
         } else if let Some((real, generated)) = fg_frames {
             self.present_generated(real, generated, fg_made);
         }
-        if self.surface.is_none() || self.unpaced() {
-            // No swapchain paces these frames: keep two on the GPU at most.
+        if self.surface.is_none() || self.unpaced() || cfg!(target_os = "macos") {
+            // No swapchain paces these frames: keep two on the GPU at most. On macOS Metal
+            // command buffers queue ahead without backpressure either (#16346, #16350).
             self.in_flight.push_back(submission);
             if !self.paced_elsewhere {
                 self.wait_in_flight();
