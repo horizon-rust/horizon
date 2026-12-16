@@ -287,11 +287,7 @@ impl Game<'_> {
             }
         }
         for (slot, stack) in changed {
-            let item = self.to_network(&stack);
-            self.send(S::SetCreativeModeSlot(play::SetCreativeModeSlot {
-                slot,
-                item,
-            }));
+            self.send_creative_slot(slot, stack);
         }
     }
     /// Inventory as the server last described it.

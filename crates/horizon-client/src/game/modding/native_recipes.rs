@@ -329,7 +329,9 @@ impl Game<'_> {
     fn creative_give_engine_stack(&mut self, stack: ItemStack) -> Option<ItemStack> {
         let stacks_before = self.creative_stacks();
         let before = stack.count;
-        let remainder = self.add_stack_to_inventory(stack);
+        // Pass `instabuild = false` so a damaged stack with no free slot is returned as a
+        // remainder instead of silently voided by `Inventory.add`.
+        let remainder = self.add_stack_to_inventory_with_instabuild(stack, false);
         let added = remainder
             .as_ref()
             .map_or(before, |left| before - left.count);

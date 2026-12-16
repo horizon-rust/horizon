@@ -409,6 +409,22 @@ fn creative_give_stack_preserves_components_respects_stack_limit_and_syncs_immed
             "full inventory must not send SetCreativeModeSlot"
         );
 
+        // Full inventory with a damaged damageable stack returns it as remainder rather than
+        // voiding it via creative `Inventory.add` (`instabuild = true`).
+        let damaged_sword = ItemsHost::item_from_snbt(
+            game,
+            r#"{id:"minecraft:diamond_sword",count:1,components:{"minecraft:damage":10}}"#,
+        )
+        .expect("damaged diamond sword");
+        let damaged_remainder = ItemsClientHost::give_stack(game, &damaged_sword)
+            .expect("full inventory returns damaged remainder")
+            .expect("damaged sword must not be voided");
+        assert_eq!(damaged_remainder, damaged_sword);
+        assert!(
+            sent(packets).is_empty(),
+            "full inventory damaged stack must not send SetCreativeModeSlot"
+        );
+
         // Count exceeding the stack's own max_stack_size is refused at the write boundary.
         let over_limit = ItemsHost::item_from_snbt(
             game,
@@ -463,6 +479,40 @@ fn creative_give_stack_preserves_components_respects_stack_limit_and_syncs_immed
                 .count(),
             1,
             "legacy give must sync only its own slot: {legacy_sent:?}"
+        );
+
+        // Items whose required features are not enabled on the remote connection must not emit
+        // SetCreativeModeSlot (matching `send_creative_slot` / `handleCreativeModeItemAdd`).
+        let mut gated_items = game.items().clone();
+        std::sync::Arc::make_mut(&mut gated_items.items)
+            .get_mut("minecraft:stone")
+            .expect("stone item")
+            .required_features = vec!["minecraft:redstone_experiments".into()];
+        game.server_items = Some(std::sync::Arc::new(gated_items));
+        game.inventory[1] = None;
+        game.remote_synced();
+        assert_eq!(ItemsClientHost::give_stack(game, &stack), Ok(None));
+        assert!(
+            sent(packets).is_empty(),
+            "disabled-feature item must not emit SetCreativeModeSlot"
+        );
+        // Once the connection enables the feature, give_stack syncs immediately.
+        game.remote.as_mut().unwrap().features = [
+            "minecraft:vanilla".to_string(),
+            "minecraft:redstone_experiments".to_string(),
+        ]
+        .into();
+        game.inventory[1] = None;
+        game.remote_synced();
+        assert_eq!(ItemsClientHost::give_stack(game, &stack), Ok(None));
+        let enabled_sent = sent(packets);
+        assert_eq!(
+            enabled_sent
+                .iter()
+                .filter(|p| p.as_str() == "minecraft:set_creative_mode_slot")
+                .count(),
+            1,
+            "enabled-feature item must emit SetCreativeModeSlot: {enabled_sent:?}"
         );
 
         // Missing player is refused as Unavailable without sending anything.
