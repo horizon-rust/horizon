@@ -1534,8 +1534,7 @@ impl Content {
                 vanilla_shapes.push(name.clone());
             } else {
                 return Err(format!(
-                    "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, potion/, brewing_mix/, creative_tab/, fluid/, entity_type/, menu/ and vanilla_block_shapes/*.json only"
-                    "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, structure_piece_entity/, creative_tab/, fluid/, entity_type/, menu/ and vanilla_block_shapes/*.json only"
+                    "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, potion/, brewing_mix/, structure_piece_entity/, creative_tab/, fluid/, entity_type/, menu/ and vanilla_block_shapes/*.json only"
                 ));
             }
         }
