@@ -68,6 +68,7 @@ impl Game<'_> {
                         yaw: o.rotation[0],
                         pitch: o.rotation[1],
                         living: None,
+                        item: None,
                         values: Default::default(),
                     }
                     .into();
