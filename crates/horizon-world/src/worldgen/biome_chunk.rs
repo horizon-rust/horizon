@@ -228,7 +228,11 @@ pub fn bake_block_biomes<T: Clone>(
     for x in 0..6 {
         for z in 0..6 {
             for y in 0..y_size {
-                let quart = [min_quart[0] + x, min_quart[1] + y, min_quart[2] + z];
+                let quart = [
+                    min_quart[0].wrapping_add(x),
+                    min_quart[1].wrapping_add(y),
+                    min_quart[2].wrapping_add(z),
+                ];
                 noise.push(noise_biome(quart));
                 let mut mixed = prepare_fiddle_seed(seed, quart);
                 let x_fiddle = fiddle_value(mixed);
@@ -244,16 +248,20 @@ pub fn bake_block_biomes<T: Clone>(
         |x: i32, y: i32, z: i32| -> usize { ((x * 6 + z) as usize) * y_size as usize + y as usize };
     let noise_at = |x: i32, y: i32, z: i32| -> &T { &noise[index(x, y, z)] };
     let fiddle_at = |x: i32, y: i32, z: i32| -> [f64; 3] { fiddles[index(x, y, z)] };
+    let base_z = position.z.wrapping_mul(16);
+    let base_x = position.x.wrapping_mul(16);
     for y in min_y..min_y + height {
-        for z in position.z * 16..position.z * 16 + 16 {
-            for x in position.x * 16..position.x * 16 + 16 {
-                let shifted = [x - 2, y - 2, z - 2];
+        for z_off in 0..16 {
+            let z = base_z.wrapping_add(z_off);
+            for x_off in 0..16 {
+                let x = base_x.wrapping_add(x_off);
+                let shifted = [x.wrapping_sub(2), y.wrapping_sub(2), z.wrapping_sub(2)];
                 let base = shifted.map(|v| v >> 2);
                 let fraction = shifted.map(|v| f64::from(v & 3) / 4.0);
                 let parent = [
-                    base[0] - min_quart[0],
-                    base[1] - min_quart[1],
-                    base[2] - min_quart[2],
+                    base[0].wrapping_sub(min_quart[0]),
+                    base[1].wrapping_sub(min_quart[1]),
+                    base[2].wrapping_sub(min_quart[2]),
                 ];
                 let mut selected = 0;
                 let mut best = f64::INFINITY;

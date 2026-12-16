@@ -6891,7 +6891,7 @@ mod durable_batch_tests {
         )
         .unwrap();
         let tag = Tag::compound([
-            ("Status", Tag::String("minecraft:noise_biomes".into())),
+            ("status", Tag::String("minecraft:noise_biomes".into())),
             (
                 "retrogen",
                 Tag::compound([
