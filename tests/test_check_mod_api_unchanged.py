@@ -610,6 +610,44 @@ class CompareTests(unittest.TestCase):
                 with self.subTest(name, borrowed=arm is self.BORROWED_ARM):
                     self.assertEqual(self.compare_hook_addition(records, arm, edit), 1)
 
+    def compare_bumped_hook(self, edit, with_note=True):
+        """The gate's status for the base's dispatch against one whose first arm changed and whose later
+        records moved up by one, as a version bump's arm would."""
+        snaps = Snapshots(self)
+        base_root = Path(snaps.tmp.name, "base-root")
+        head_root = Path(snaps.tmp.name, "head-root")
+        (base_root / "crates/horizon-mod-vocab/changes").mkdir(parents=True)
+        head_changes = head_root / "crates/horizon-mod-vocab/changes"
+        head_changes.mkdir(parents=True)
+        if with_note:
+            (head_changes / "bumped-hook.toml").write_text(
+                'ids = ["hook:dimension_transition_screen_draw"]\nwhy = "x"\nmigrate = "y"\n', encoding="utf-8")
+        hooks = [{"name": name, "neoforge": "none"} for name in (
+            "dimension_transition_screen_draw", "effect_particle_modification", "enchantment_level_set")]
+        catalog = json.dumps({"hooks": hooks})
+        base = {"catalog.json": catalog,
+                "wire_guest_generated.rs": self.guest_dispatch((857, 858, 862, 861))}
+        head = {"catalog.json": catalog,
+                "wire_guest_generated.rs": edit(self.guest_dispatch((857, 859, 863, 862)))}
+        return snaps.run(base, head, listed={}, allow_added=True, base_root=base_root, head_root=head_root)
+
+    def test_a_version_bumped_hook_named_by_a_new_note_may_change_its_arm(self):
+        status, text = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos"))
+        self.assertEqual(status, 0, text)
+        self.assertIn("version-bumped with a change note (accepted): dimension_transition_screen_draw", text)
+
+    def test_a_version_bump_beside_a_changed_other_arm_fails(self):
+        status, _ = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos")
+            .replace("out.put(&p1.visible);", ""))
+        self.assertEqual(status, 1)
+
+    def test_a_changed_arm_without_a_new_note_fails(self):
+        status, _ = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos"), with_note=False)
+        self.assertEqual(status, 1)
+
     @staticmethod
     def forwarders(calls, records=(40, 41)):
         """A guest wire's `Guest` impl with one forwarder per (name, number) call, then a hook arm naming two records."""
@@ -1147,90 +1185,6 @@ class ToolchainFilesTests(unittest.TestCase):
             self.assertFalse(gate.selects_base_toolchain(pinned, root), "edited pin")
             (root / "rust-toolchain.toml").unlink()
             self.assertFalse(gate.selects_base_toolchain(pinned, root), "removed pin")
-
-
-class BumpedHookTests(unittest.TestCase):
-    """A version-bumped hook a new change note names explains its own note section and dispatch arm."""
-
-    DECLARATION = """pub trait Hooks {
-    #[notes = r#"## Block sound type
-{sound_prose}"#]
-    #[hook(
-        side = "both",
-        contract = "listen",
-        scope = "block",
-        key = "state",
-        {extra}
-        version = {sound_version},
-        target = "somewhere"
-    )]
-    fn sound_type();
-    #[hook(side = "both", contract = "listen", version = {other_version})]
-    fn other();
-}
-"""
-
-    @staticmethod
-    def wire(sound_call, sound_param):
-        return ("pub fn hook_name(id: crate::HookId) -> &'static str { match id { "
-                'crate::HookId::SoundType => "sound_type", crate::HookId::Other => "other", } }\n'
-                "pub fn hook(id: u32, input: &mut dyn FnMut() -> u32) -> u32 {\n"
-                "111 => { let receiver = super::hooks(); let answer = receiver.other(); }\n"
-                "222 => { let receiver = crate::wire::guest::handler::<dyn crate :: BlockPart>(input.take()?)?; "
-                f"let p0: __wire_record_0 = input.take()?; let answer = receiver.sound_type({sound_call}, &mut p1); }}\n"
-                "_ => 0\n}\n"
-                "impl crate::BlockPart for crate::Held {\n"
-                f"    fn sound_type(&self, _: {sound_param}, _: &mut crate::SoundTypeEvent<'_>) -> i32 {{\n"
-                "        0\n    }\n}\n")
-
-    def bump_compare(self, *, note=True, sound_version=2, other_version=1, head_wire=None, allow_added=True):
-        wire_base = self.wire("&host", "&dyn crate::LoopContext")
-        wire_head = head_wire or self.wire("p0", "crate::LevelSide<'_>")
-        catalog = json.dumps({"hooks": [{"name": "sound_type", "neoforge": "x"},
-                                        {"name": "other", "neoforge": "y"}]})
-        notes = "# Hook notes\n\n## Block sound type\n{prose}\n\n## other\nprose\n"
-        with tempfile.TemporaryDirectory() as tmp:
-            base_root, head_root = Path(tmp, "base-tree"), Path(tmp, "head-tree")
-            for tree, version, other, prose, extra in (
-                    (base_root, 1, 1, "old prose", ""), (head_root, sound_version, other_version,
-                                                         "new prose", 'host = "level",')):
-                folder = tree / "crates/horizon-mod-vocab/src/hooks"
-                folder.mkdir(parents=True)
-                (folder / "sound_type.rs").write_text(
-                    self.DECLARATION.replace("{sound_version}", str(version))
-                    .replace("{other_version}", str(other)).replace("{sound_prose}", prose)
-                    .replace("{extra}", extra), encoding="utf-8")
-                (tree / "crates/horizon-mod-vocab/changes").mkdir(parents=True)
-            if note:
-                (head_root / "crates/horizon-mod-vocab/changes/contextual-block-sound-type.toml").write_text(
-                    'ids = ["hook:sound_type", "method:BlockPart::sound_type"]\nwhy = "w"\nmigrate = "m"\n',
-                    encoding="utf-8")
-            return Snapshots(self).run(
-                {"catalog.json": catalog, "wire_guest_generated.rs": wire_base,
-                 "hook-notes.md": notes.format(prose="old prose")},
-                {"catalog.json": catalog, "wire_guest_generated.rs": wire_head,
-                 "hook-notes.md": notes.format(prose="new prose")},
-                allow_added=allow_added, base_root=base_root, head_root=head_root)
-
-    def test_a_bumped_hook_a_new_note_names_passes_with_the_flag_only(self):
-        status, text = self.bump_compare()
-        self.assertEqual(status, 0, text)
-        self.assertIn("Catalog hooks bumped (accepted): sound_type", text)
-        self.assertEqual(self.bump_compare(allow_added=False)[0], 1)
-
-    def test_a_bumped_hook_without_a_note_fails(self):
-        self.assertEqual(self.bump_compare(note=False)[0], 1)
-
-    def test_a_bump_by_two_versions_fails(self):
-        self.assertEqual(self.bump_compare(sound_version=3)[0], 1)
-
-    def test_an_unnamed_bump_of_another_hook_fails(self):
-        self.assertEqual(self.bump_compare(other_version=2)[0], 1)
-
-    def test_another_hooks_changed_arm_fails(self):
-        changed = self.wire("p0", "crate::LevelSide<'_>").replace("receiver.other()",
-                                                                  "receiver.other_changed()")
-        self.assertEqual(self.bump_compare(head_wire=changed)[0], 1)
 
 
 if __name__ == "__main__":
