@@ -26,6 +26,7 @@ use horizon_client::fast_hash::{FxHashMap, FxHashSet};
 use horizon_client::join_seq::{JoinList, Joined, ResidentList};
 use horizon_client::mobs::Who;
 use horizon_client::mobs::leash::{Holder, Pending};
+use horizon_core::geometry::Vec3;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,6 +51,8 @@ pub(super) struct Crossing {
     held: Vec<Parcel>,
     /// Mobs whose target is in another region: the target's UUID and the question asked about it.
     targets: FxHashMap<u32, FarRef>,
+    /// Outstanding landing checks in the owner's region, keyed by pet id.
+    pets: FxHashMap<u32, std::sync::mpsc::Receiver<(u128, Vec3)>>,
     /// Mobs whose lead's holder is in another region: the question asked about the holder.
     leashes: FxHashMap<u32, FarRef>,
     /// Mobs that go where another entity stands at the next hand-off (a lead's holder in another region): the
@@ -148,6 +151,7 @@ impl Crossing {
         self.held.append(&mut other.held);
         self.targets.extend(other.targets.drain());
         self.leashes.extend(other.leashes.drain());
+        self.pets.extend(other.pets.drain());
         self.follow.extend(other.follow.drain());
         self.trips.append(&mut other.trips);
         other.arrivals_stuck = 0;
@@ -656,12 +660,110 @@ impl Game<'_> {
         out
     }
 
+    /// Check a landing on the owner's thread. The pet stays here until a safe
+    /// position is available, then travels in the ordinary stray parcel.
+    fn follow_remote_owners(&mut self, owner: &dyn Fn((i32, i32)) -> Option<RegionId>) {
+        use horizon_client::lan::playerdata::ints_uuid;
+        use horizon_client::mobs::tame::{PetTeleport, mobile_pet_owner, teleport_offsets};
+        use std::sync::mpsc::{TryRecvError, channel};
+
+        let Some(host) = &self.lan else { return };
+        let dim = self.dim;
+        let ticking = self.entity_ticking_area();
+        let mut roster = None;
+        let mut pending = std::mem::take(&mut self.regions.crossing.pets);
+        for i in 0..self.mobs.len() {
+            let m = &self.mobs[i];
+            if !m.extra.tame {
+                continue;
+            }
+            let id = m.id;
+            let reply = pending.remove(&id);
+            if reply.is_none() && !m.age.is_multiple_of(10) {
+                continue;
+            }
+            let Some(uuid) = mobile_pet_owner(m).map(ints_uuid) else {
+                continue;
+            };
+            let (x, z) = (m.position.x.floor() as i32, m.position.z.floor() as i32);
+            if !self.world.loaded(x, z) || !ticking(x, z) {
+                continue;
+            }
+            let others = roster.get_or_insert_with(|| host.hub.roster_others_list());
+            let Some(place) = others
+                .iter()
+                .find(|e| e.uuid == uuid)
+                .and_then(|e| e.place.as_ref())
+            else {
+                continue;
+            };
+            if Dim::from_id(&place.dimension) != dim
+                || place.game_mode == 3
+                || place.health <= 0.0
+                || distance_sq(m.position, place.position) < 144.0
+            {
+                continue;
+            }
+            if let Some(rx) = reply {
+                // Ignore stale answers if ownership changed, the player moved away
+                // from the landing area, or the destination region went home.
+                match rx.try_recv() {
+                    Ok((who, to))
+                        if who == uuid
+                            && distance_sq(to, place.position) < 36.0
+                            && owner(((to.x.floor() as i32) >> 4, (to.z.floor() as i32) >> 4))
+                                .is_some() =>
+                    {
+                        self.mobs.update(i, |m| {
+                            horizon_client::mobs::living::teleports::snap_to(m, to);
+                            m.nav_stop();
+                        });
+                    }
+                    Err(TryRecvError::Empty) => {
+                        self.regions.crossing.pets.insert(id, rx);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            let pet = PetTeleport::new(m);
+            let attempts = self
+                .mobs
+                .update(i, |m| teleport_offsets(m).collect::<Vec<_>>());
+            let (tx, rx) = channel();
+            self.regions.crossing.pets.insert(id, rx);
+            self.regions.tasks.entity(
+                uuid,
+                move |game| {
+                    if game.dim != dim {
+                        return;
+                    }
+                    let Some(host) = &game.lan else { return };
+                    let Some(g) =
+                        host.hub.guests.iter().find(|g| {
+                            g.uuid == uuid && host.hub.here(g) && !g.dead && !g.spectator()
+                        })
+                    else {
+                        return;
+                    };
+                    let [x, y, z] = g.position;
+                    let w = game.mob_world_base_without_teams(&[]);
+                    if let Some(to) = pet.landing(&w, Vec3::new(x, y, z), attempts) {
+                        let _ = tx.send((uuid, to));
+                    }
+                },
+                None,
+            );
+        }
+    }
+
     /// Takes out of this game every entity that stands in a chunk it does not hold and another region (`owner`)
     /// owns, one parcel per region. `held` is this game's own chunks.
     fn take_strays(
         &mut self,
         owner: &dyn Fn((i32, i32)) -> Option<RegionId>,
     ) -> Vec<(RegionId, Parcel)> {
+        self.follow_remote_owners(owner);
         let gateway_waiting: FxHashSet<u32> = self
             .end
             .arrivals
@@ -860,6 +962,7 @@ impl Game<'_> {
                     uuid: horizon_client::lan::playerdata::ints_uuid(uuid),
                 });
             }
+            self.regions.crossing.pets.remove(&mob);
             self.regions.crossing.follow.remove(&mob);
             self.regions.crossing.targets.remove(&mob);
             self.regions.crossing.leashes.remove(&mob);
