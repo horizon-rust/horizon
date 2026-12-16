@@ -92,8 +92,8 @@ impl Game<'_> {
         }
         // The slots are read from the guest's own level, which an online guest may not share
         // with the host's current one.
-        let dimension = host.hub.guests[gi].dimension.clone();
-        let world = if dimension == self.dim.id() {
+        let dimension = host.hub.guests[gi].dimension;
+        let world = if &*dimension == self.dim.id() {
             Some(&self.world)
         } else {
             self.levels.parked_world_of(&dimension)
