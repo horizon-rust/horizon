@@ -8436,6 +8436,7 @@ mod reload_tests {
         struct GatedLoad {
             entered: Arc<(Mutex<bool>, Condvar)>,
             release: Arc<(Mutex<bool>, Condvar)>,
+            finished: Arc<AtomicBool>,
         }
         impl ChunkGenerator for GatedLoad {
             type Worker = ();
@@ -8469,6 +8470,7 @@ mod reload_tests {
                         .push(Tag::compound([("id", Tag::String("minecraft:pig".into()))]));
                     stale.lit = true;
                     stale.light_loaded = true;
+                    self.finished.store(true, Ordering::Release);
                     return Some(stale);
                 }
                 let mut chunk = Chunk::empty(x, z);
@@ -8492,9 +8494,11 @@ mod reload_tests {
 
         let entered = Arc::new((Mutex::new(false), Condvar::new()));
         let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let finished = Arc::new(AtomicBool::new(false));
         let generator = Arc::new(GatedLoad {
             entered: entered.clone(),
             release: release.clone(),
+            finished: finished.clone(),
         });
         let owns_one = Arc::new(AtomicBool::new(false));
         let owns_one_cb = owns_one.clone();
@@ -8524,8 +8528,29 @@ mod reload_tests {
             }
         }
 
+        // Drain all sibling neighbor jobs scheduled alongside `(1, 0)` while `(1, 0)`
+        // remains parked on `release`, so `(1, 0)` is the sole in-flight job when released.
+        streaming.extra.clear();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let _ = streaming.update(&mut world);
+            if streaming.generating.iter().all(|&k| k == (1, 0))
+                && streaming.pending() == 0
+                && !streaming.has_done()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "neighbor jobs did not drain before releasing load(1, 0)"
+            );
+            streaming.wait(Duration::from_millis(5));
+        }
+
         // Simulate `absorb_region`: live column `(1, 0)` is installed and adopted,
-        // and ownership flips to this region while `load(1, 0)` is still in flight.
+        // `(1, 0)` stays in range, and ownership flips to this region while `load(1, 0)`
+        // is still in flight.
+        streaming.extra = vec![((1, 0), 0)];
         let mut live_chunk = Chunk::empty(1, 0);
         live_chunk.set(0, 64, 0, 42);
         live_chunk.lit = true;
@@ -8538,15 +8563,18 @@ mod reload_tests {
         );
         streaming.adopt_columns(std::iter::once(&live));
         owns_one.store(true, Ordering::Release);
+        assert!(streaming.generating.is_empty());
+        assert!(!streaming.has_done());
 
-        // Release the stale disk load and drain its `Done::Generated` result.
+        // Release the stale disk load; since it is the sole in-flight job, `has_done()`
+        // guarantees `Done::Generated(1, 0)` is queued for the next `update`.
         {
             let (lock, cvar) = &*release;
             *lock.lock().unwrap() = true;
             cvar.notify_all();
         }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !streaming.has_done() {
+        while !finished.load(Ordering::Acquire) || !streaming.has_done() {
             assert!(
                 Instant::now() < deadline,
                 "stale Done::Generated(1, 0) did not arrive in time"
@@ -8555,6 +8583,7 @@ mod reload_tests {
         }
         let _ = streaming.update(&mut world);
 
+        assert!(finished.load(Ordering::Acquire));
         assert!(
             world.loaded_entities.is_empty(),
             "stale disk chunk must not queue duplicate entities: {:?}",
@@ -8577,12 +8606,14 @@ mod reload_tests {
     #[test]
     fn done_proto_ignores_column_adopted_while_in_flight() {
         use horizon_world::registry::BlockStateId;
+        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Condvar, Mutex};
         use std::time::{Duration, Instant};
 
         struct GatedProto {
             entered: Arc<(Mutex<bool>, Condvar)>,
             release: Arc<(Mutex<bool>, Condvar)>,
+            finished: Arc<AtomicBool>,
         }
         impl ChunkGenerator for GatedProto {
             type Worker = ();
@@ -8599,6 +8630,7 @@ mod reload_tests {
                     while !*released {
                         released = cvar.wait(released).unwrap();
                     }
+                    self.finished.store(true, Ordering::Release);
                 }
                 Box::new((x, z))
             }
@@ -8622,9 +8654,11 @@ mod reload_tests {
 
         let entered = Arc::new((Mutex::new(false), Condvar::new()));
         let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let finished = Arc::new(AtomicBool::new(false));
         let generator = Arc::new(GatedProto {
             entered: entered.clone(),
             release: release.clone(),
+            finished: finished.clone(),
         });
 
         let mut streaming = Streaming::new(generator, context, 2);
@@ -8649,13 +8683,36 @@ mod reload_tests {
             }
         }
 
-        // Adopt `(1, 0)` into `world.chunks` while its proto generation is in flight.
+        // Drain all sibling neighbor jobs scheduled alongside `(1, 0)` while `(1, 0)`
+        // remains parked on `release`, so `(1, 0)` is the sole in-flight job when released.
+        streaming.extra.clear();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let _ = streaming.update(&mut world);
+            if streaming.generating.iter().all(|&k| k == (1, 0))
+                && streaming.pending() == 0
+                && !streaming.has_done()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "neighbor jobs did not drain before releasing proto(1, 0)"
+            );
+            streaming.wait(Duration::from_millis(5));
+        }
+
+        // Adopt `(1, 0)` into `world.chunks` while its proto generation is in flight,
+        // keeping `(1, 0)` in range so only the `world.chunks` guard drops `Done::Proto`.
+        streaming.extra = vec![((1, 0), 0)];
         let mut live_chunk = Chunk::empty(1, 0);
         live_chunk.lit = true;
         live_chunk.light_loaded = true;
         let live = Arc::new(live_chunk);
         world.chunks.insert((1, 0), live.clone());
         streaming.adopt_columns(std::iter::once(&live));
+        assert!(streaming.generating.is_empty());
+        assert!(!streaming.has_done());
 
         // Release `proto(1, 0)` and drain its `Done::Proto` result.
         {
@@ -8664,7 +8721,7 @@ mod reload_tests {
             cvar.notify_all();
         }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !streaming.has_done() {
+        while !finished.load(Ordering::Acquire) || !streaming.has_done() {
             assert!(
                 Instant::now() < deadline,
                 "stale Done::Proto(1, 0) did not arrive in time"
@@ -8673,6 +8730,7 @@ mod reload_tests {
         }
         let _ = streaming.update(&mut world);
 
+        assert!(finished.load(Ordering::Acquire));
         assert!(
             !streaming.protos.contains_key(&(1, 0)),
             "stale Done::Proto for an already-adopted column must not enter streaming.protos"
