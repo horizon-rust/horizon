@@ -896,6 +896,21 @@ impl Game<'_> {
         broken
     }
 
+    /// The gameplay level of `enchantment` on the stack in `slot`
+    /// (`EnchantmentHelper.getItemEnchantmentLevel(enchantment, getItemBySlot(slot))`): 0 when the
+    /// slot is empty or missing, None for a stale handle.
+    pub(super) fn living_enchantment_level(
+        &self,
+        living: LivingRef,
+        slot: EquipmentSlot,
+        enchantment: &str,
+    ) -> Option<u32> {
+        self.native_living_read_target(living)?;
+        Some(
+            self.living_equipment(living, slot)
+                .map_or(0, |stack| stack.enchantment_level(enchantment)),
+        )
+    }
     /// The stack in hand `hand` (`LivingEntity.getItemInHand`). API 382.
     pub(super) fn living_hand_item(&self, living: LivingRef, hand: Hand) -> Option<ItemStack> {
         self.living_equipment(living, hand_slot(hand))
@@ -2358,6 +2373,38 @@ mod tests {
             let count = |name: &str| events.iter().filter(|e| e.ends_with(name)).count();
             assert_eq!(count("minecraft:equip"), 3);
             assert_eq!(count("minecraft:unequip"), 2);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn enchantment_level_reads_a_mobs_worn_stack() {
+        use horizon_client::mobs::Mob;
+        use horizon_core::geometry::Vec3;
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let kind = game.res.mob_types().get("minecraft:zombie").unwrap().clone();
+            game.mobs.push(Mob::new(31, kind, Vec3::ZERO, 0.0));
+            let zombie = game.living(game.entity(31).unwrap()).unwrap();
+            assert_eq!(
+                game.living_enchantment_level(zombie, EquipmentSlot::Feet, "minecraft:frost_walker"),
+                Some(0),
+                "an empty slot reads 0"
+            );
+            let mut boots = ItemStack::new("minecraft:iron_boots", 1);
+            boots.data_mut().enchantments = vec![("minecraft:frost_walker".into(), 2)];
+            assert!(game.living_set_equipment(zombie, EquipmentSlot::Feet, Some(boots)));
+            assert_eq!(
+                zombie.enchantment_level(game, EquipmentSlot::Feet, "minecraft:frost_walker"),
+                Some(2)
+            );
+            assert_eq!(
+                game.living_enchantment_level(zombie, EquipmentSlot::Feet, "minecraft:protection"),
+                Some(0)
+            );
+            assert_eq!(
+                game.living_enchantment_level(zombie, EquipmentSlot::Head, "minecraft:frost_walker"),
+                Some(0)
+            );
         });
     }
 
