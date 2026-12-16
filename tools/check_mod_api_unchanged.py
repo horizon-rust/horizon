@@ -11,9 +11,9 @@ the hook catalog (catalog.json, hook-notes.md) and the guest's generated hook di
   (`cargo horizon-mod update` reports signature-hash changes for declared internals);
 - a path a native mod could declare without a kind that gains a second kind (E_INTERNAL_AMBIGUOUS), always;
 - any other difference in the generated files, except an added hook's own catalog, note sections and dispatch,
-  or an added host call's guest forwarder and generated numbering, with --allow-added. A hook a new change
-  note in crates/horizon-mod-vocab/changes/ names may instead bump its version: its own dispatch arm (and the
-  record numbering the surface report checks) may change, beside --allow-added. An additive change
+  or an added host call's guest forwarder and generated numbering, with --allow-added. A version-bumped hook
+  named by a new surface change note in crates/horizon-mod-vocab/changes/ may change its own dispatch arm
+  (the surface report checks its breaking change is noted); every other arm must still match. An additive change
   may also make an exact prose revision listed in tools/mod_api_hook_notes_updates.txt.
 The injection points' outputs (points.json, points_generated.rs) are never compared: `[[inject]]` and its points are
 removed (#19576), and a base that still writes them compares without them. The mod API's types and calls are the surface report's
@@ -56,6 +56,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = "docs/layers.md#the-mod-api-stays-put"
@@ -66,8 +67,6 @@ MAX_LISTED = 40
 ROOT_MARK = "<repository>"
 REMOVED = "tools/mod_api_removed_internals.txt"
 NOTE_UPDATES = "tools/mod_api_hook_notes_updates.txt"
-CHANGES_DIR = "crates/horizon-mod-vocab/changes"
-HOOK_ID = re.compile(r'"hook:([A-Za-z0-9_]+)"')
 # Files the generator writes into the output folder that are not output: phase timings (and incremental-*/ or, from
 # older builds, interfaces-*/, its cache).
 SCRATCH_FILES = {"points-timing.txt"}
@@ -177,7 +176,7 @@ def added_catalog_hooks(base_dir, head_dir):
     return after - before if {**head, "hooks": retained} == base else set()
 
 
-def native_hook_records(path):
+def hook_records(path):
     """Optional generator provenance, keyed by hook name, with half-open record index intervals."""
     if not path.is_file():
         return {}
@@ -197,10 +196,10 @@ def guest_wire_without_hooks(guest, hooks, base, *, added_calls=False, native_re
     numbers they consumed closed, or None where no such removal turns it into `base`.
 
     A record number is the generator's index of a named type in the order it first meets them, method by method, and
-    the dispatch arms follow that order. Snapshot provenance names the exact numbers first allocated by native-only
-    hooks, including Part hooks whose trait methods do not follow global catalog order. Older snapshots only have the
-    full `hook_name` table and use the neighboring global arms there. Extra numbers must be explained by an added
-    hook's actual allocation or recognized dispatch window; the retained text then has to match the base exactly.
+    the dispatch arms follow that order. Snapshot provenance names the exact numbers first allocated by hooks,
+    including Part hooks whose trait methods do not follow global catalog order. Older snapshots only have the full
+    `hook_name` table and use the neighboring global arms there. Extra numbers must be explained by an added hook's
+    actual allocation or recognized dispatch window; the retained text then has to match the base exactly.
 
     Owned types are invisible here: an owned event or answer has no record constructor, and an answer's type is not
     even written in its arm. So an owned type an existing hook gains or loses inside an added hook's window is absorbed
@@ -251,8 +250,8 @@ def guest_wire_without_hooks(guest, hooks, base, *, added_calls=False, native_re
     native_hooks = hooks - added_names
     unrecorded = native_hooks - native_records.keys()
     if catalog and unrecorded:
-        # Native-only hooks have no dispatch position. Apply the same bounds to the retained arm
-        # records in catalog order, skipping other entries that have no guest-side records.
+        # Older snapshots lack provenance for hooks without a guest dispatch arm. Apply the same
+        # bounds to retained arm records in catalog order, skipping other entries with no records.
         catalog_records = [before_dispatch]
         splits = set()
         for name in HOOK_NAME.findall(catalog[1]):
@@ -272,7 +271,7 @@ def guest_wire_without_hooks(guest, hooks, base, *, added_calls=False, native_re
     used = sorted(pairs)
     used_numbers, last_used = set(used), used[-1] if used else 0
     exact_gaps = {
-        n for name in native_hooks & native_records.keys()
+        n for name in hooks & native_records.keys()
         for first, end in native_records[name] for n in range(first, min(end, last_used))
         if n not in used_numbers
     }
@@ -440,6 +439,11 @@ def guest_wire_without_calls(guest, base):
             new_impl = len(kept) if line not in known_impls else None
             removed_forwarder = False
         names = HOST_IMPORT.findall(line)
+        # Held methods share a line, including the impl's closing brace. Compare them
+        # intact unless guest_wire_without_handlers proves the whole handler is new.
+        if names and all(name.startswith("held-") for name in names):
+            kept.append(line)
+            continue
         if any(name not in known for name in names):
             if len(names) != 1:
                 return None, None, set()
@@ -525,6 +529,57 @@ def records_in_order(guest):
     return WIRE_RECORD.sub(lambda match: f"__wire_record_{rank[int(match[1])]}", guest)
 
 
+def guest_wire_without_named_hooks(guest, names):
+    """The guest wire with the dispatch arms of the hooks `names` removed, and the names found."""
+    dispatch = max(guest.find(GUEST_DISPATCH), 0)
+    removed = set()
+    for arm in reversed(list(GUEST_ARM.finditer(guest, dispatch))):
+        call = GUEST_HOOK_CALL.search(arm[0]) if GUEST_HOOK_ARM.match(arm[0]) else None
+        if call and call[1] in names:
+            removed.add(call[1])
+            guest = guest[:arm.start()] + guest[arm.end():]
+    return guest, removed
+
+
+def noted_bumped_hooks(base_dir, head_dir, base_root, head_root, base_revision=None):
+    """Hooks a new surface change note names that are in both catalogs: a version bump.
+
+    The catalog carries no version, so this only names the hooks whose own dispatch arm the
+    bumped explanation may let differ; that the bump is breaking and noted is the surface
+    report's verdict (tools/ci/surface_report.py), which runs beside this check."""
+    if base_root is None or head_root is None:
+        return set()
+    head_root, base_root = Path(head_root), Path(base_root)
+    head_changes = head_root / "crates/horizon-mod-vocab/changes"
+    if not head_changes.is_dir():
+        return set()
+    try:
+        before = {hook["name"] for hook in json.loads((base_dir / HOOK_CATALOG).read_text(encoding="utf-8"))["hooks"]}
+        after = {hook["name"] for hook in json.loads((head_dir / HOOK_CATALOG).read_text(encoding="utf-8"))["hooks"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+    named = set()
+    for path in sorted(head_changes.glob("*.toml")):
+        relative = path.relative_to(head_root)
+        if base_revision:
+            try:
+                git("cat-file", "-e", f"{base_revision}:{relative.as_posix()}")
+            except RuntimeError:
+                pass
+            else:
+                continue
+        elif (base_root / relative).exists():
+            continue
+        try:
+            note = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        for entry in note.get("ids", []):
+            if isinstance(entry, str) and entry.startswith("hook:"):
+                named.add(entry[len("hook:"):].split(".", 1)[0])
+    return named & before & after
+
+
 def first_difference(head, base):
     """The first line of `head` that differs from `base`, for the report."""
     for new, old in zip(head.splitlines(), base.splitlines()):
@@ -563,70 +618,10 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
     return modules
 
 
-def named_hook_bumps(base_dir, head_dir, base_root, head_root, base_revision=None):
-    """Hooks present in both catalogs that a new change note names (`hook:<name>` ids): their version bump may
-    change their own guest dispatch, as the surface report's gate accepts a breaking change such a note names.
-    A note is new when its file is absent from the base, read from the base revision when given, else from the
-    base tree when it is not the head tree; without either, nothing is named (the check stays strict)."""
-    if not head_root:
-        return set()
-    try:
-        def catalog_names(folder):
-            hooks = json.loads((Path(folder) / HOOK_CATALOG).read_text(encoding="utf-8"))["hooks"]
-            return {hook["name"] for hook in hooks if isinstance(hook, dict) and isinstance(hook.get("name"), str)}
-        names = catalog_names(base_dir) & catalog_names(head_dir)
-    except (OSError, ValueError, KeyError, TypeError):
-        return set()
-    if not names:
-        return set()
-    head_changes = Path(head_root) / CHANGES_DIR
-    if not head_changes.is_dir():
-        return set()
-    base_files = None
-    if base_revision:
-        try:
-            listed = git("ls-tree", "--name-only", base_revision, "--", CHANGES_DIR + "/")
-            base_files = {Path(line).name for line in listed.splitlines() if line}
-        except RuntimeError:
-            base_files = None
-    if base_files is None and base_root and Path(base_root) != Path(head_root):
-        base_changes = Path(base_root) / CHANGES_DIR
-        if base_changes.is_dir():
-            base_files = {path.name for path in base_changes.glob("*.toml")}
-    if base_files is None:
-        return set()
-    bumps = set()
-    for path in sorted(head_changes.glob("*.toml")):
-        if path.name in base_files:
-            continue
-        try:
-            bumps |= set(HOOK_ID.findall(path.read_text(encoding="utf-8", errors="replace"))) & names
-        except OSError:
-            continue
-    return bumps
-
-
-def guest_wire_without_named_hooks(guest, names):
-    """The guest wire with the dispatch arms of `names` removed, and the arm names found. Both sides lose the
-    same arms, so a version-bumped hook's changed arm is dropped from the comparison while every other arm
-    still has to match; the surface report is what checks the bumped hook's own new shape."""
-    dispatch = max(guest.find(GUEST_DISPATCH), 0)
-    arms = list(GUEST_ARM.finditer(guest, dispatch))
-    found, spans = set(), []
-    for arm in arms:
-        call = GUEST_HOOK_CALL.search(arm[0]) if GUEST_HOOK_ARM.match(arm[0]) else None
-        if call and call[1] in names:
-            found.add(call[1])
-            spans.append((arm.start(), arm.end()))
-    for start, end in reversed(spans):
-        guest = guest[:start] + guest[end:]
-    return guest, found
-
-
 def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None):
-    """The catalog hooks, host calls, handler traits, parts modules the head adds and hooks it bumps, when they
-    explain every generated difference, and whether a listed exact hook-notes revision was used; empty sets and
-    False when they don't."""
+    """The catalog hooks, host calls, handler traits, parts modules and change-noted version-bumped hooks
+    the head adds or bumps, when they explain every generated difference, and whether a listed exact
+    hook-notes revision was used; empty sets and False when they don't."""
     nothing = set(), set(), set(), set(), set(), False
     changed = {name for name, _ in diffs}
     if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
@@ -640,6 +635,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
     hooks = added_catalog_hooks(base_dir, head_dir) if HOOK_CATALOG in changed else set()
     if HOOK_CATALOG in changed and not hooks:
         return nothing
+    bumped = set() if hooks else noted_bumped_hooks(base_dir, head_dir, base_root, head_root, base_revision)
     notes_revised = False
     if "hook-notes.md" in changed:
         revisions = load_note_updates(Path(head_root or ROOT) / NOTE_UPDATES)
@@ -652,12 +648,12 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         # A listed exact revision (tools/mod_api_hook_notes_updates.txt) is itself the explanation
         # for a prose-only change, such as a hook version bump with no new hook or call.
         notes_revised = len(revisions) < before
-    bumps = named_hook_bumps(base_dir, head_dir, base_root, head_root, base_revision)
     calls, handlers = set(), set()
+    explained_bumped = set()
     if GUEST_WIRE in changed:
         base = read_text(base_dir / GUEST_WIRE, [base_root] if base_root else [])
         head = read_text(head_dir / GUEST_WIRE, [head_root] if head_root else [])
-        full = head
+        full, base_full = head, base
         head, held_calls = guest_wire_without_held_additions(head, base)
         if head is None:
             return nothing
@@ -666,32 +662,34 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
             return nothing
         head, handlers = guest_wire_without_handlers(head, base, handlers_taken_by_calls(full, calls))
         calls.update(held_calls)
-        if bumps:
-            head, found_head = guest_wire_without_named_hooks(head, bumps)
-            base, found_base = guest_wire_without_named_hooks(base, bumps)
-            if found_head != found_base:
-                return nothing
         if hooks:
             try:
-                native_records = native_hook_records(head_dir / NATIVE_HOOK_RECORDS)
-            except ValueError as error:
-                print(f"Cannot read native hook record provenance: {error}")
+                native_records = hook_records(head_dir / NATIVE_HOOK_RECORDS)
+            except ValueError:
                 return nothing
             explained = guest_wire_without_hooks(
                 head, hooks, base, added_calls=bool(calls), native_records=native_records)
             if calls:
                 base = records_in_order(base)
-        elif calls or bumps:
+        elif calls:
             head, base = records_in_order(head), records_in_order(base)
             explained = head
+        elif bumped:
+            stripped_head, found_head = guest_wire_without_named_hooks(full, bumped)
+            stripped_base, found_base = guest_wire_without_named_hooks(base_full, bumped)
+            if found_head == bumped and found_base == bumped:
+                explained, base = records_in_order(stripped_head), records_in_order(stripped_base)
+                explained_bumped = bumped
+            else:
+                explained = None
         else:
             explained = None
         if explained != base:
             if explained is not None:
-                print(f"{GUEST_WIRE} differs after the added hooks and host calls, first at: "
+                print(f"{GUEST_WIRE} differs after the added or version-bumped hooks and host calls, first at: "
                       + first_difference(explained, base)[:300])
             return nothing
-    return hooks, calls, handlers, parts, bumps, notes_revised
+    return hooks, calls, handlers, parts, explained_bumped, notes_revised
 
 
 def internal_entries(text):
@@ -913,21 +911,23 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     explained = False
     # A new named hook or host call changes its generated files; nothing else may.
     if allow_added and not files_added and not files_removed:
-        hook_additions, call_additions, handler_additions, parts_additions, bump_additions, notes_revised = explained_additions(
+        (hook_additions, call_additions, handler_additions, parts_additions,
+         bumped_hooks, notes_revised) = explained_additions(
             base_dir, head_dir, diffs, base_root, head_root, base_revision)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
+        if bumped_hooks:
+            print("Catalog hooks version-bumped with a change note (accepted): "
+                  + ", ".join(sorted(bumped_hooks)))
         if call_additions:
             print("Host calls added (accepted): " + ", ".join(sorted(call_additions)))
         if handler_additions:
             print("Handler traits added with them (accepted): " + ", ".join(sorted(handler_additions)))
         if parts_additions:
             print("Parts modules added (accepted): " + ", ".join(sorted(parts_additions)))
-        if bump_additions:
-            print("Hook versions bumped (accepted): " + ", ".join(sorted(bump_additions)))
         if notes_revised:
             print(f"Hook notes revised under a listed exact revision (accepted): {NOTE_UPDATES}")
-        explained = bool(hook_additions or call_additions or parts_additions or bump_additions or notes_revised)
+        explained = bool(hook_additions or bumped_hooks or call_additions or parts_additions or notes_revised)
     status = verdict(files_added, files_removed, diffs, explained, allow_added, internals, failing + ambiguous, stale)
     lines = summary(files_added, files_removed, diffs, internals=internals, accepted=accepted, stale=stale,
                     ambiguous=ambiguous)
@@ -950,7 +950,8 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
         if any(name in STRICT_FILES for name, _ in diffs) or any(name in STRICT_FILES for name in files_removed):
             print("loops.json has to match the base exactly, and the head has to write it and internals.json.")
         if (diffs or files_added or files_removed) and not explained:
-            print("The generated API differs from the base with no added catalog hook or host call to explain it.")
+            print("The generated API differs from the base with no added catalog hook, noted version-bumped "
+                  "hook, or host call to explain it.")
     return status
 
 

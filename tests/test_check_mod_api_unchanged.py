@@ -324,53 +324,6 @@ class CompareTests(unittest.TestCase):
                 status, _ = self.run_compare(base, {**head, "hook-notes.md": notes}, allow_added=True)
                 self.assertEqual(status, 1)
 
-    def test_a_named_hook_version_bump_may_change_its_own_arm(self):
-        # A hook a new change note names (crates/horizon-mod-vocab/changes) may bump its version: its own
-        # dispatch arm may change, every other arm must still match, and without --allow-added it still fails.
-        hook = {"name": "existing", "neoforge": "existing event"}
-        other = {"name": "other", "neoforge": "other event"}
-        name = 'crate::HookId::Existing => "existing",crate::HookId::Other => "other",'
-        fallback = '_ => return Err(crate::wire::WireError::Tag(id)) }\n'
-        dispatch = "pub fn hook(id: u32, input: &mut crate::wire::Reader<'_>) {\nmatch id {\n"
-        arm = ('12 => { let receiver = super::hooks(); let p = crate::__wire_record_52(value);\n'
-               ' let answer = receiver.existing(&p); out.put_owned(answer); }\n')
-        other_arm = ('13 => { let receiver = super::hooks(); let p = crate::__wire_record_53(value);\n'
-                     ' let answer = receiver.other(&p); out.put_owned(answer); }\n')
-        base = {"catalog.json": json.dumps({"hooks": [hook, other]}), "hook-notes.md": NOTES,
-                "wire_guest_generated.rs": name + "\n" + dispatch + arm + other_arm + fallback}
-        bumped = arm.replace("receiver.existing(&p)", "receiver.existing(&p, &level)")
-        head = {**base, "wire_guest_generated.rs": name + "\n" + dispatch + bumped + other_arm + fallback}
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        base_root, head_root = Path(tmp.name, "base-root"), Path(tmp.name, "head-root")
-        for root in (base_root, head_root):
-            (root / "crates/horizon-mod-vocab/changes").mkdir(parents=True)
-        note = head_root / "crates/horizon-mod-vocab/changes/bump.toml"
-        note.write_text('ids = ["hook:existing"]\n', encoding="utf-8")
-        status, text = self.run_compare(base, head, allow_added=True,
-                                        base_root=str(base_root), head_root=str(head_root))
-        self.assertEqual(status, 0, text)
-        self.assertIn("Hook versions bumped (accepted): existing", text)
-        status, _ = self.run_compare(base, head, allow_added=False,
-                                     base_root=str(base_root), head_root=str(head_root))
-        self.assertEqual(status, 1)
-        # Without a new note naming the hook, its changed arm is unexplained.
-        status, _ = self.run_compare(base, head, allow_added=True,
-                                     base_root=str(base_root), head_root=str(base_root))
-        self.assertEqual(status, 1)
-        # A note naming a different hook does not explain this hook's arm.
-        note.write_text('ids = ["hook:other"]\n', encoding="utf-8")
-        status, _ = self.run_compare(base, head, allow_added=True,
-                                     base_root=str(base_root), head_root=str(head_root))
-        self.assertEqual(status, 1)
-        # Another hook's arm may not change beside the bump.
-        note.write_text('ids = ["hook:existing"]\n', encoding="utf-8")
-        changed_other = {**head, "wire_guest_generated.rs":
-                         head["wire_guest_generated.rs"].replace("receiver.other(&p)", "receiver.other(&q)")}
-        status, _ = self.run_compare(base, changed_other, allow_added=True,
-                                     base_root=str(base_root), head_root=str(head_root))
-        self.assertEqual(status, 1)
-
     def guest_dispatch(self, records, added=None, added_name=False):
         """A guest wire around the arms of #18539's log: `records` numbers the preceding arm, effect_particle_modification,
         and enchantment_level_set's nested and outer record; `added` is an arm put after the first."""
@@ -529,7 +482,8 @@ class CompareTests(unittest.TestCase):
     def held_handler_impl(name):
         return (f'impl crate :: {name} for crate::wire::guest::Held {{\n'
                 'fn process(&self) -> u32 { let mut w = crate::wire::guest::begin(); '
-                'let r = host_import!("held::process#ab", 8u32, w); r.take().expect("wrong type") }\n}\n')
+                f'let r = host_import!("held-{name}::process#ab", 8u32, w); r.take().expect("wrong type") }}'
+                f'fn stop(&self) {{ host_import!("held-{name}::stop#cd", 9u32, w); }}}}\n')
 
     def compare_handler_addition(self, head_view, head_arm, call=True):
         """The gate's status for a head that adds dragon_fight_won with `head_view` and `head_arm` beside it, and with
@@ -583,6 +537,9 @@ class CompareTests(unittest.TestCase):
         }
         status, text = self.run_compare(base, head, allow_added=True)
         self.assertEqual(status, 0, text)
+        head["wire_guest_generated.rs"] = head["wire_guest_generated.rs"].replace(
+            "held-Existing::stop#cd", "held-Existing::stop#ef")
+        self.assertEqual(self.run_compare(base, head, allow_added=True)[0], 1)
 
     def test_an_added_handler_trait_with_the_call_that_takes_it_passes(self):
         # register_skin_processors: SkinProcessors::register takes an `Arc<dyn SkinProcessor>`, which brings the
@@ -652,6 +609,44 @@ class CompareTests(unittest.TestCase):
             for arm in (self.OWNED_ARM, self.BORROWED_ARM):
                 with self.subTest(name, borrowed=arm is self.BORROWED_ARM):
                     self.assertEqual(self.compare_hook_addition(records, arm, edit), 1)
+
+    def compare_bumped_hook(self, edit, with_note=True):
+        """The gate's status for the base's dispatch against one whose first arm changed and whose later
+        records moved up by one, as a version bump's arm would."""
+        snaps = Snapshots(self)
+        base_root = Path(snaps.tmp.name, "base-root")
+        head_root = Path(snaps.tmp.name, "head-root")
+        (base_root / "crates/horizon-mod-vocab/changes").mkdir(parents=True)
+        head_changes = head_root / "crates/horizon-mod-vocab/changes"
+        head_changes.mkdir(parents=True)
+        if with_note:
+            (head_changes / "bumped-hook.toml").write_text(
+                'ids = ["hook:dimension_transition_screen_draw"]\nwhy = "x"\nmigrate = "y"\n', encoding="utf-8")
+        hooks = [{"name": name, "neoforge": "none"} for name in (
+            "dimension_transition_screen_draw", "effect_particle_modification", "enchantment_level_set")]
+        catalog = json.dumps({"hooks": hooks})
+        base = {"catalog.json": catalog,
+                "wire_guest_generated.rs": self.guest_dispatch((857, 858, 862, 861))}
+        head = {"catalog.json": catalog,
+                "wire_guest_generated.rs": edit(self.guest_dispatch((857, 859, 863, 862)))}
+        return snaps.run(base, head, listed={}, allow_added=True, base_root=base_root, head_root=head_root)
+
+    def test_a_version_bumped_hook_named_by_a_new_note_may_change_its_arm(self):
+        status, text = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos"))
+        self.assertEqual(status, 0, text)
+        self.assertIn("version-bumped with a change note (accepted): dimension_transition_screen_draw", text)
+
+    def test_a_version_bump_beside_a_changed_other_arm_fails(self):
+        status, _ = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos")
+            .replace("out.put(&p1.visible);", ""))
+        self.assertEqual(status, 1)
+
+    def test_a_changed_arm_without_a_new_note_fails(self):
+        status, _ = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos"), with_note=False)
+        self.assertEqual(status, 1)
 
     @staticmethod
     def forwarders(calls, records=(40, 41)):
