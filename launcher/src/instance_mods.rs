@@ -1218,16 +1218,20 @@ mod tests {
         // Explicit invalidation reads at once.
         mods.invalidate();
         assert!(mods.read_due(now));
-        // A fingerprint change (background writes) starts the settle window.
+        // Starting that read spends the claim; a later background change (with no
+        // explicit invalidation pending) starts the settle window.
+        let _ = mods.begin_read();
         mods.observe_fingerprint("a".to_string(), now);
         assert!(!mods.read_due(now));
         assert!(!mods.read_due(now + FINGERPRINT_SETTLE / 2));
         assert!(mods.read_due(now + FINGERPRINT_SETTLE + Duration::from_secs(1)));
         // Another change restarts the window; explicit invalidation ends it.
-        mods.observe_fingerprint("b".to_string(), now);
-        assert!(!mods.read_due(now + FINGERPRINT_SETTLE));
+        let later = now + FINGERPRINT_SETTLE;
+        mods.observe_fingerprint("b".to_string(), later);
+        assert!(!mods.read_due(later));
+        assert!(!mods.read_due(later + FINGERPRINT_SETTLE / 2));
         mods.invalidate();
-        assert!(mods.read_due(now + FINGERPRINT_SETTLE));
+        assert!(mods.read_due(later));
     }
 
     #[test]
