@@ -105,12 +105,17 @@ impl Game<'_> {
                     return Err(Refusal::Unavailable);
                 }
                 let (places, locked) = self.menu_places_snapshot(conn, window);
-                // Native slot indices are distinct only when their physical places are.
-                if places
-                    .iter()
-                    .enumerate()
-                    .any(|(i, place)| places[..i].contains(place))
-                {
+                // Native slot indices are distinct only when their physical places are,
+                // and an EntityItems place on the menu player itself aliases player stock.
+                let self_entity = self.player(g.uuid).map(|player| player.entity());
+                if places.iter().enumerate().any(|(i, place)| {
+                    places[..i].contains(place)
+                        || matches!(
+                            place,
+                            mod_api::MenuSlotPlace::EntityItems { entity, .. }
+                                if Some(*entity) == self_entity
+                        )
+                }) {
                     return Err(Refusal::Unavailable);
                 }
                 if !places.is_empty() && !self.menu_places_held_bound(conn, g.uuid) {
