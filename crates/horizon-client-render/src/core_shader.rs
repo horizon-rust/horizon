@@ -169,7 +169,9 @@ pub(crate) fn translate_core_in_dirs(
     let mut stage = |input: CoreStage<'_>, kind, fragment_glue: Option<&FragmentGlue<'_>>| {
         let mut map = SourceMap::default();
         let expanded = expand_mapped(input.src, input.dir, include, Some(&mut map))?;
-        let text = glsl_fixups::fixups(&strip_null_directives(&strip_comments(&expanded)));
+        let (text, fixup_lines) =
+            glsl_fixups::fixups_mapped(&strip_null_directives(&strip_comments(&expanded)));
+        map.fixup_lines = fixup_lines;
         let code = rewrite(&text, kind, glue, &mut names, fragment_glue, &mut map)?;
         compile(kind, &code, &map, defines, &names, provided)
     };
@@ -214,7 +216,9 @@ struct SourceMap {
     files: Vec<String>,
     // First expanded line, file (zero is the stage), first original line.
     spans: Vec<(usize, usize, usize)>,
-    // First rewritten line, expanded line that produced it.
+    // For each 0-based line of the post-fixup text, its 1-based expanded line.
+    fixup_lines: Vec<usize>,
+    // First rewritten line, post-fixup line that produced it.
     rewrites: Vec<(usize, usize)>,
     expanded: usize,
 }
@@ -222,10 +226,15 @@ struct SourceMap {
 impl SourceMap {
     fn location(&self, raw: usize) -> String {
         let i = self.rewrites.partition_point(|&(start, _)| start <= raw);
-        let line = match self.rewrites[..i].last() {
+        let fixup_line = match self.rewrites[..i].last() {
             Some(&(start, original)) => original + raw - start,
             None => raw,
         };
+        let line = self
+            .fixup_lines
+            .get(fixup_line.saturating_sub(1))
+            .copied()
+            .unwrap_or(fixup_line);
         let i = self.spans.partition_point(|&(start, _, _)| start <= line);
         let Some(&(start, file, original)) = self.spans[..i].last() else {
             return format!("line {line}");

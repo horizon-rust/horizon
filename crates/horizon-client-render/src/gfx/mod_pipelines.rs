@@ -1765,11 +1765,11 @@ mod tests {
         let red_green = vec![255, 0, 0, 255, 0, 255, 0, 255];
         let set = Pipelines::build(&registered, 7, |file| {
             Ok(if file.ends_with(".vsh") {
-                "#version 330\n#if 0\nlayout(std140) uniform Extra { vec4 unused; };\n#endif\nin vec3 Position;\nin vec4 Color;\nout vec4 tint;\nvoid main() { tint = Color; gl_Position = vec4(Position, 1.0); }"
+                "#version 330\n#if 0\nlayout(std140) uniform Extra { vec4 unused; };\n#endif\nlayout(std140) uniform Projection { mat4 ProjMat; };\nlayout(std140) uniform DynamicTransforms { mat4 ModelViewMat; mat4 TextureMat; vec4 ColorModulator; vec3 ModelOffset; };\nin vec3 Position;\nin vec4 Color;\nout vec4 tint;\nvoid main() { tint = Color; gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0); }"
             } else if file.ends_with("p4.fsh") {
                 "#version 330\nuniform sampler2D Sampler0;\n#include <horizon:pipeline_sprite.glsl>\nin vec4 tint;\nout vec4 color;\nvoid main() { color = tint * sampleSprite(vec2(0.1)); }"
             } else if file.ends_with("p5.fsh") {
-                "#version 330\nin vec4 tint;\nout vec4 color;\nvoid main() { color = vec4(0.5, tint.g, 0.0, 1.0); }"
+                "#version 330\nlayout(std140) uniform Globals { ivec3 CameraBlockPos; float GlintAlpha; vec3 CameraOffset; float GameTime; vec2 ScreenSize; int MenuBlurRadius; int UseRgss; };\nlayout(std140) uniform Fog { vec4 FogColor; float FogEnvironmentalStart; };\nin vec4 tint;\nout vec4 color;\nvoid main() { color = vec4(GameTime, tint.g, FogColor.b, 1.0); }"
             } else if file.ends_with("p3.wgsl") {
                 PASS
             } else {
@@ -1841,12 +1841,32 @@ mod tests {
             }
             vertices.extend(quad);
         }
+        let pack = crate::gfx::core_text::PackBlocks {
+            globals: crate::post_chain::Globals {
+                game_time: 0.5,
+                ..Default::default()
+            }
+            .bytes([SIZE, SIZE], 0),
+            fog: [0.0; 6],
+        };
+        let view = crate::gfx::View {
+            view: Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0)),
+            projection: crate::gfx::world_projection(70.0, 1.0, 512.0),
+            aspect: 1.0,
+            tan_half_fov: (70.0f32.to_radians() * 0.5).tan(),
+        };
+        primitives.set_core_blocks(
+            &pack,
+            &view,
+            Mat4::IDENTITY,
+            Mat4::IDENTITY,
+            [0.0, 0.0, 0.25, 1.0],
+        );
         for left in [0.0, 32.0] {
             let mut glsl = quad([left, 48.0, left + 32.0, 64.0], 2.0, [128, 128, 128, 255]);
+            // Offset in world space so only a live `ModelViewMat` (+1 on Z) + `ProjMat` lands on the quad.
             for vertex in &mut glsl {
-                vertex.pos = view_proj()
-                    .project_point3(Vec3::from_array(vertex.pos))
-                    .to_array();
+                vertex.pos[2] -= 1.0;
             }
             vertices.extend(glsl);
         }
@@ -1882,9 +1902,9 @@ mod tests {
         );
         assert_near(
             pixel(48, 56),
-            [186.0, 128.0, 0.0, 255.0],
+            [186.0, 128.0, 136.0, 255.0],
             1.0,
-            "GLSL linear output and vertex tint",
+            "GLSL core uniforms (Globals/Fog/ProjMat/ModelViewMat) and vertex tint",
         );
     }
 

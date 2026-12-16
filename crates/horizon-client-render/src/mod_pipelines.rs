@@ -1720,6 +1720,67 @@ void main() {
             "{included}"
         );
 
+        // A helper taking `sampler2D` included above `uniform sampler2D Sampler0;` is moved past
+        // the declaration by `glsl_fixups`; errors inside the moved helper and after it in the
+        // stage file still report their original file and line.
+        let moved_stage = "\
+#version 330
+#include <example:shade.glsl>
+uniform sampler2D Sampler0;
+in vec4 vertexColor;
+out vec4 fragColor;
+void main() {
+    fragColor = shade(Sampler0, vertexColor.xy);
+}
+";
+        let moved_helper_err = Pipelines::build(
+            &[pipeline("example:moved_helper", "example:moved")
+                .vertex_shader(id("example:ok"))
+                .textured(PipelineTexture::Sprite(id("minecraft:block/stone")))],
+            1,
+            |path| match path {
+                "assets/example/shaders/core/moved.fsh" => Ok(moved_stage.to_owned()),
+                "assets/example/shaders/include/shade.glsl" => Ok("\
+vec4 shade(sampler2D s, vec2 uv) {
+    vec4 t = texture(s, uv);
+    return t + missing_in_helper;
+}"
+                .into()),
+                _ => read(path),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            moved_helper_err.contains("assets/example/shaders/include/shade.glsl: line 3 ("),
+            "{moved_helper_err}"
+        );
+
+        let after_moved_err = Pipelines::build(
+            &[pipeline("example:after_moved", "example:moved")
+                .vertex_shader(id("example:ok"))
+                .textured(PipelineTexture::Sprite(id("minecraft:block/stone")))],
+            1,
+            |path| match path {
+                "assets/example/shaders/core/moved.fsh" => Ok(moved_stage.replace(
+                    "    fragColor = shade(Sampler0, vertexColor.xy);",
+                    "    fragColor = shade(Sampler0, vertexColor.xy) + missing_in_stage;",
+                )),
+                "assets/example/shaders/include/shade.glsl" => Ok("\
+vec4 shade(sampler2D s, vec2 uv) {
+    vec4 t = texture(s, uv);
+    return t;
+}"
+                .into()),
+                _ => read(path),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            after_moved_err.contains("assets/example/shaders/core/moved.fsh")
+                && after_moved_err.contains("line 7 ("),
+            "{after_moved_err}"
+        );
+
         // Optional broken GLSL pipeline resolves Invalid while a healthy one still resolves.
         let mixed = [
             pipeline("example:bad_opt", "example:bad_f")
