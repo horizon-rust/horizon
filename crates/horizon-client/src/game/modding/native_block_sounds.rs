@@ -6,7 +6,9 @@ use super::api_values::{TryIntoApi, block_state};
 use super::{Game, GameLevel};
 use horizon_client::block_sounds::SoundLevel;
 use horizon_core::{identifier::Identifier, position::BlockPos};
-use horizon_world::{level::data::Sounds, native_load_context::LoopContext, registry::BlockStateId};
+use horizon_world::{
+    level::data::Sounds, native_load_context::LoopContext, registry::BlockStateId,
+};
 use mod_api::{BlockSoundCause, BlockSoundType};
 use std::sync::Arc;
 
@@ -49,7 +51,8 @@ pub(crate) fn sound_type_v2(
     cause: BlockSoundCause,
     sound: &mut BlockSoundType,
 ) {
-    let own = block_state::block_listens(mod_api::HookId::SoundTypeV2, state).then(|| sound.clone());
+    let own =
+        block_state::block_listens(mod_api::HookId::SoundTypeV2, state).then(|| sound.clone());
     horizon_client::block_sounds::native_sound_type(
         level.loop_context,
         pos,
@@ -59,7 +62,8 @@ pub(crate) fn sound_type_v2(
         sound,
     );
     if let Some(own) = own {
-        super::native_hooks::SoundView(level).native_sound_type_v2(pos, state, entity, cause, sound);
+        super::native_hooks::SoundView(level)
+            .native_sound_type_v2(pos, state, entity, cause, sound);
         if !playable(sound) {
             *sound = own;
         }
@@ -463,6 +467,65 @@ mod tests {
                     "minecraft:block.wood.place".to_owned(),
                 ]
             );
+            // SoundView on both Game and MobWorld answers is_raining_at, enabled_features, and
+            // block_entity_data identically (pinning the mob-path plumbing).
+            {
+                use super::super::native_hooks::SoundView;
+                use horizon_client::block_sounds::SoundLevel;
+                use mod_api::LevelHost;
+
+                let plains_id = game.res.biomes().id("minecraft:plains");
+                let mut plains_chunk = horizon_client::chunk::Chunk::empty(0, 0);
+                for qy in 0..plains_chunk.sections.len() as i32 * 4 {
+                    for (qx, qz) in (0..4).flat_map(|qx| (0..4).map(move |qz| (qx, qz))) {
+                        plains_chunk.set_biome_cell(qx, qy, qz, plains_id);
+                    }
+                }
+                game.world.chunks.insert((0, 0), Arc::new(plains_chunk));
+                game.world.set(3, 100, 3, stone).unwrap();
+                let chest = registry.default_state("minecraft:chest").unwrap();
+                game.world.set(1, 64, 1, chest).unwrap();
+                game.world.block_entities.insert(
+                    (1, 64, 1),
+                    crate::game::BlockEntity::Chest(vec![None; 27]),
+                );
+                let api_level = game.level(game.dim.id()).unwrap();
+                let chest_ref = game.block_entity(api_level, [1, 64, 1]).unwrap();
+                game.level.enabled_features = [
+                    "minecraft:vanilla".to_string(),
+                    "minecraft:redstone_experiments".to_string(),
+                ]
+                .into();
+                game.world.weather.rain_level = (1.0, 1.0);
+
+                let game_level = game.sound_level();
+                let game_view = SoundView(&game_level);
+                let mob_world = game.mob_world_base(&[]);
+                let mob_level = SoundLevel::from_mob_world(&mob_world);
+                let mob_view = SoundView(&mob_level);
+
+                for view in [&game_view, &mob_view] {
+                    assert!(view.is_raining_at([1, 70, 1]));
+                    assert!(!view.is_raining_at([3, 70, 3]));
+                    assert!(
+                        view.enabled_features()
+                            .contains("minecraft:redstone_experiments")
+                    );
+                    let data = view
+                        .block_entity_data(chest_ref)
+                        .expect("resident chest data");
+                    assert!(data.contains_key(&"Items".into()), "{data:?}");
+                }
+                assert_eq!(
+                    mob_view.block_entity_data(chest_ref),
+                    game_view.block_entity_data(chest_ref)
+                );
+
+                game.world.weather.rain_level = (0.0, 0.0);
+                let dry_mob_world = game.mob_world_base(&[]);
+                let dry_mob_level = SoundLevel::from_mob_world(&dry_mob_world);
+                assert!(!SoundView(&dry_mob_level).is_raining_at([1, 70, 1]));
+            }
         });
     }
 }
