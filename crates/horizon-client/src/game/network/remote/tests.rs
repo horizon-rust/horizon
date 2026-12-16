@@ -2773,7 +2773,10 @@ fn client_handles_reach_a_custom_level() {
         let mut registries = (*game.remote.as_ref().unwrap().registries).clone();
         let json = serde_json::json!({"min_y": 0, "height": 256,
             "coordinate_scale": 4.0, "ambient_light": 0.3,
-            "attributes": {"minecraft:gameplay/fast_lava": true}});
+            "attributes": {"minecraft:gameplay/fast_lava": true},
+            "horizon": {"sky": {
+                "hide_sun": true, "hide_moon": true, "hide_sunrise": true
+            }}});
         registries.registries.insert(
             "minecraft:dimension_type".into(),
             vec![(
@@ -2807,6 +2810,7 @@ fn client_handles_reach_a_custom_level() {
         assert_eq!(facts.coordinate_scale, 4.0);
         assert_eq!(facts.ambient_light, 0.3);
         assert!(facts.fast_lava);
+        assert!(facts.hide_sun && facts.hide_moon && facts.hide_sunrise);
         assert_eq!(game.dimension_type().coordinate_scale, 4.0);
         let overworld = LevelRef::new(level.epoch(), DimensionKey::OVERWORLD);
         assert_eq!(overworld.height(game), None);
@@ -6979,6 +6983,98 @@ fn a_servers_player_gets_its_skin_with_chat_open_or_the_hud_hidden() {
                 "{screen:?}, hide_gui {hide_gui}: skin slots flush only once per frame"
             );
         }
+    });
+}
+
+/// `LivingEntity.updateUsingItem` draws the use crumbs for every living
+/// copy: a remote mob with a particle-bearing consumable in its hand (here
+/// a wandering trader eating at the emit tick) puffs item crumbs at its
+/// mouth, as a remote player does.
+#[test]
+#[ignore = "daily"]
+fn a_remote_mobs_use_draws_its_crumbs() {
+    use horizon_client::particles::ParticleType;
+    super::super::native_entity_refs::tests::with_client_game(|game| {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "trader-client").unwrap();
+        let kind = game
+            .res
+            .mob_types()
+            .get("minecraft:wandering_trader")
+            .unwrap()
+            .clone();
+        let mut mob = horizon_client::mobs::Mob::new(
+            77,
+            kind,
+            horizon_core::geometry::Vec3::new(2.5, 64.0, 2.5),
+            0.0,
+        );
+        // An apple's 32-tick use at its 9th tick leaves 24 remaining:
+        // past the 21.875% threshold and on the every-4-ticks emit.
+        mob.extra.using_item = 9;
+        mob.extra.set_slot_stack(
+            horizon_items::equipment::MAINHAND,
+            Some(horizon_client::items::ItemStack::new("minecraft:apple", 1)),
+        );
+        game.mobs.push(mob);
+        game.particles.requested = Some(Vec::new());
+        game.tick_remote_entities(true);
+        let requested = game.particles.requested.as_ref().unwrap();
+        assert!(
+            requested
+                .iter()
+                .any(|(options, _, _)| options.ty == ParticleType::Item),
+            "{requested:?}"
+        );
+    });
+}
+
+/// The equipped stack's own consumable wins over the item default: an apple
+/// whose override sets `has_consume_particles=false` draws no crumbs at the
+/// emit tick, where the plain apple above does.
+#[test]
+#[ignore = "daily"]
+fn a_remote_mobs_use_with_particles_overridden_off_draws_no_crumbs() {
+    use horizon_client::particles::ParticleType;
+    super::super::native_entity_refs::tests::with_client_game(|game| {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "trader-client").unwrap();
+        let kind = game
+            .res
+            .mob_types()
+            .get("minecraft:wandering_trader")
+            .unwrap()
+            .clone();
+        let mut mob = horizon_client::mobs::Mob::new(
+            77,
+            kind,
+            horizon_core::geometry::Vec3::new(2.5, 64.0, 2.5),
+            0.0,
+        );
+        mob.extra.using_item = 9;
+        let mut stack = horizon_client::items::ItemStack::new("minecraft:apple", 1);
+        stack.data_mut().set_other(
+            "minecraft:consumable",
+            Some(
+                horizon_core::nbt::parse_snbt(
+                    "{consume_seconds:1.6f,has_consume_particles:0b,on_consume_effects:[]}",
+                )
+                .unwrap()
+                .0,
+            ),
+        );
+        mob.extra
+            .set_slot_stack(horizon_items::equipment::MAINHAND, Some(stack));
+        game.mobs.push(mob);
+        game.particles.requested = Some(Vec::new());
+        game.tick_remote_entities(true);
+        let requested = game.particles.requested.as_ref().unwrap();
+        assert!(
+            !requested
+                .iter()
+                .any(|(options, _, _)| options.ty == ParticleType::Item),
+            "{requested:?}"
+        );
     });
 }
 
