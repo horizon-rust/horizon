@@ -960,8 +960,10 @@ fn a_canceled_passenger_still_follows_and_his_passengers_tick() {
                 (ids[2], "post"),
             ]
         );
+        // The canceled passenger's bookkeeping (including `tick_count`) still ran;
+        // only its own tick callback and Post were skipped.
         let epoch = game.native_lifecycle.epoch().unwrap();
-        for (id, age) in [(root, i32::MIN + 1), (ids[1], 1), (ids[2], 2)] {
+        for (id, age) in [(root, i32::MIN + 1), (ids[1], 2), (ids[2], 2)] {
             assert_eq!(mod_api::EntityRef::new(epoch, id).tick_count(game), Some(age));
         }
         // The canceled passenger still follows its vehicle: its bookkeeping
