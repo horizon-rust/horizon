@@ -9,8 +9,12 @@ pub const ENV: &str = "HORIZON_LAUNCHER_DEVELOPER_OFFLINE";
 pub const FLAG: &str = "--developer-single-player";
 pub const NOTICE: &str = "Offline developer session: single-player only; no account features.";
 
+fn requested() -> bool {
+    std::env::var_os(ENV).as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 pub fn enabled(tag: &str) -> bool {
-    if std::env::var_os(ENV).as_deref() != Some(std::ffi::OsStr::new("1")) {
+    if !requested() {
         return false;
     }
     let native = crate::native_mods::about(tag);
@@ -129,6 +133,11 @@ pub fn validate(cmd: &Command) -> Result<(), String> {
 }
 
 pub fn selected() -> bool {
+    // This runs while drawing the launcher. Resolving a native version can read
+    // and hash its enabled mod archives, so check the opt-in before resolving it.
+    if !requested() {
+        return false;
+    }
     let instance = crate::instances::selected();
     instance.java.is_none()
         && instance
