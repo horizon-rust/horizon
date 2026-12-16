@@ -1487,9 +1487,9 @@ pub trait EntitiesBackendMut {
     ///
     /// - **Mobs**: stored in the synced `DATA_POSE` field and marked for sync; `hold` has no
     ///   effect on a mob (it keeps the pose until something sets it again; a frog's, goat's or
-    ///   cat's own AI may replace it). Refused for species whose pose is derived from their own
-    ///   state (warden, breeze, camel, camel husk), a villager asleep in a bed, and avatar-like
-    ///   mobs (mannequins).
+    ///   cat's own AI may replace it). Refused for species whose pose or pose dimensions are
+    ///   derived from their own state (warden, breeze, camel, camel husk, sniffer), a villager
+    ///   asleep in a bed, and avatar-like mobs (mannequins).
     /// - **Players**: takes only the six avatar poses (`Standing`, `Crouching`, `Swimming`,
     ///   `FallFlying`, `SpinAttack`, `Sleeping`); other poses are refused. When `hold` is true,
     ///   `Player.updatePlayerPose` keeps the held pose (fitting or not) and other players see it.

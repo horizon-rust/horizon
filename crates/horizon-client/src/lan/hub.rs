@@ -5145,9 +5145,11 @@ impl Hub {
     ) {
         let (sneaking, sprinting, sleeping) = flags;
         let shared = shared_flags(sneaking, sprinting, &body);
-        // Player.getDesiredPose (and updatePlayerPose's crawl): sleeping,
-        // swimming, gliding, Riptide's spin, crouching.
-        let pose = if sleeping {
+        // Player.getDesiredPose (and updatePlayerPose's crawl): held pose first,
+        // then sleeping, swimming, gliding, Riptide's spin, crouching.
+        let pose = if let Some(held) = body.held_pose {
+            held.id()
+        } else if sleeping {
             2
         } else if body.swimming || body.crawling {
             3

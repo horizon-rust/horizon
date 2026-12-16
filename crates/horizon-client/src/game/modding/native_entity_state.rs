@@ -694,6 +694,7 @@ impl Game<'_> {
                         | Species::Breeze
                         | Species::Camel
                         | Species::CamelHusk
+                        | Species::Sniffer
                         | Species::Mannequin
                 ) || matches!(&*mob.kind.id, "minecraft:player" | "minecraft:mannequin")
                     || horizon_client::mobs::villager::sleeping(mob)
@@ -2232,20 +2233,18 @@ mod pose_tests {
             let [w, h] = cow_ref.dimensions(game).unwrap();
             assert!((w - 0.9).abs() < 1e-5 && (h - 1.4).abs() < 1e-5);
 
-            // Refused species: warden, breeze, camel, sleeping villager, mannequin.
-            for (id, kind_id) in [
-                (43, "minecraft:warden"),
-                (44, "minecraft:breeze"),
-                (45, "minecraft:camel"),
-                (46, "minecraft:mannequin"),
+            // Refused species: warden, breeze, camel, sniffer, sleeping villager, mannequin.
+            for (id, kind_id, pose) in [
+                (43, "minecraft:warden", Pose::Sleeping),
+                (44, "minecraft:breeze", Pose::Sleeping),
+                (45, "minecraft:camel", Pose::Sleeping),
+                (46, "minecraft:mannequin", Pose::Sleeping),
+                (49, "minecraft:sniffer", Pose::Digging),
             ] {
                 let kind = game.res.mob_types().get(kind_id).unwrap().clone();
                 game.mobs.push(Mob::new(id, kind, Vec3::ZERO, 0.0));
                 let r = game.entity(id).unwrap();
-                assert!(
-                    !r.set_pose(game, Pose::Sleeping, false),
-                    "should refuse {kind_id}"
-                );
+                assert!(!r.set_pose(game, pose, false), "should refuse {kind_id}");
             }
             let villager_kind = game
                 .res
