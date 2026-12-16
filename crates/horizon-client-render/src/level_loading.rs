@@ -531,13 +531,13 @@ pub fn draw_loading_overlay_with_style(
     batch.fill(atlas, 0.0, 0.0, w, h, swap_red_blue(style.background));
     let (_, _, half_width, logo_height) = logo_layout(w, h);
     let rects = mark_rects(w, (w as i32) / 2, (h as i32) / 2, logo_height);
+    // Native fills record one run under `blend`; a pack's `core/gui` would add a second.
     let mut draw_logo = |tint: u32, blend| {
-        let start = batch.vertices.len();
         for ([x, y, rw, rh], color) in rects {
             let color = swap_red_blue(modulate(color, tint));
-            batch.fill(atlas, x as f32, y as f32, rw as f32, rh as f32, color);
+            let rect = [x as f32, y as f32, rw as f32, rh as f32];
+            batch.fill_native(atlas, rect, color, blend);
         }
-        batch.blend_since(start, blend);
     };
     match &style.logo {
         LoadingOverlayLogo::Original => draw_logo(u32::MAX, Blend::Alpha),
