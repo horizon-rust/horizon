@@ -350,6 +350,17 @@ struct TaggedInputs {
     biomes: Vec<String>,
 }
 
+/// Bound the work a server can trigger with repeated changes to referenced tags.
+fn classic_retag_due(
+    last: Option<std::time::Instant>,
+    now: std::time::Instant,
+    building: bool,
+) -> bool {
+    last.is_none_or(|last| {
+        !building && now.saturating_duration_since(last) >= std::time::Duration::from_secs(5)
+    })
+}
+
 impl TaggedInputs {
     /// Only the tags in `names` count; a world's other tags do not concern the pack.
     fn of(names: &[String], world: &HashMap<String, HashSet<String>>, biomes: Vec<String>) -> Self {
@@ -393,6 +404,29 @@ pub(in crate::game) fn synced_block_tags(
 mod tag_source_tests {
     use super::*;
     use horizon_protocol::registry::{Builtin, Dynamic, Ids};
+
+    #[test]
+    fn classic_retag_waits_for_build_and_limits_rebuild_frequency() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        assert!(classic_retag_due(None, now, false));
+        assert!(classic_retag_due(None, now, true));
+        assert!(!classic_retag_due(
+            Some(now),
+            now + Duration::from_secs(4),
+            false
+        ));
+        assert!(!classic_retag_due(
+            Some(now),
+            now + Duration::from_secs(5),
+            true
+        ));
+        assert!(classic_retag_due(
+            Some(now),
+            now + Duration::from_secs(5),
+            false
+        ));
+    }
 
     #[test]
     fn a_pack_compares_only_the_tags_it_names_and_the_biomes() {
@@ -863,6 +897,11 @@ impl Game<'_> {
                         // The driver compiles the programs on a thread of their own; the game
                         // draws without a pack meanwhile, and the next frames pick it up.
                         renderer.load_shader_pack(dimension, post, table, name.to_owned(), started);
+                        if !renderer.classic_shader_pack_loading() {
+                            // Thread exhaustion is transient: allow the same pack to be picked again.
+                            no_room = true;
+                            return Err("could not start the shader pack build thread".into());
+                        }
                     }
                     Err(e) => {
                         remember(&path, fingerprint(&path), false);
@@ -1044,15 +1083,21 @@ impl Game<'_> {
         let separate_ao = ids.is_some_and(|ids| ids.separate_ao);
         let layers = ids.map(|ids| ids.layers.clone()).unwrap_or_default();
         let streaming = &mut self.streaming;
-        if (streaming.shader_pack_lighting, streaming.shader_pack) != (lighting, shader_pack)
-            || streaming.separate_ao != separate_ao
-            || streaming.block_layers != layers
-        {
+        let flags_changed = (streaming.shader_pack_lighting, streaming.shader_pack)
+            != (lighting, shader_pack)
+            || streaming.separate_ao != separate_ao;
+        if flags_changed || streaming.block_layers != layers {
             streaming.shader_pack_lighting = lighting;
             streaming.shader_pack = shader_pack;
             streaming.separate_ao = separate_ao;
             streaming.block_layers = layers;
-            self.all_sections_changed();
+            if flags_changed {
+                self.all_sections_changed();
+            } else {
+                // Keep resident sections visible until their new layer routing is ready.
+                self.streaming.free(self.pending_uploads.take_all());
+                self.streaming.reload_sections(&mut self.world);
+            }
         }
     }
 
@@ -1085,10 +1130,17 @@ impl Game<'_> {
     /// differ from those it took. The same ones, as after an `UpdateTags` for items only, keep
     /// it running: unloading it would drop every mesh laid out for its programs.
     fn drop_retagged_ids(&mut self) {
-        let Some(ids) = self.pack_ids.as_mut().filter(|ids| ids.retag) else {
+        if !self.pack_ids.as_ref().is_some_and(|ids| ids.retag) {
             return;
-        };
-        ids.retag = false;
+        }
+        let now = std::time::Instant::now();
+        let building = self
+            .renderer
+            .as_ref()
+            .is_some_and(|r| r.classic_shader_pack_loading());
+        if !classic_retag_due(self.native_shaders.classic_retagged_at, now, building) {
+            return;
+        }
         let world = current_block_tags(
             &world_items!(self).block_tags,
             self.remote
@@ -1100,13 +1152,15 @@ impl Game<'_> {
             .iter()
             .map(|b| b.name.clone())
             .collect();
-        if let Some(ids) = &self.pack_ids
-            && ids.tagged.as_ref() != Some(&TaggedInputs::of(&ids.tag_names, &world, biomes))
-        {
-            self.pack_ids = None;
-            if let Some(renderer) = &mut self.renderer {
-                renderer.unload_shader_pack();
-            }
+        let ids = self.pack_ids.as_ref().unwrap();
+        if ids.tagged.as_ref() == Some(&TaggedInputs::of(&ids.tag_names, &world, biomes)) {
+            self.pack_ids.as_mut().unwrap().retag = false;
+            return;
+        }
+        self.native_shaders.classic_retagged_at = Some(now);
+        self.pack_ids = None;
+        if let Some(renderer) = &mut self.renderer {
+            renderer.unload_shader_pack();
         }
     }
 

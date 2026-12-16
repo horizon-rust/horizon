@@ -202,9 +202,59 @@ fn new_tags_reroute_a_shaders_pack_s_layers() {
         frame(game);
         assert!(!remeshed(game), "once");
 
+        // A second change during the cooldown stays pending and applies the latest tag later.
+        layered_is(game, "minecraft:iron_bars");
+        game.invalidate_tagged_shader_ids();
+        frame(game);
+        assert!(
+            routed(game) == poppy && !remeshed(game),
+            "retag is deferred"
+        );
+        // Simulate the cooldown expiring without a wall-clock sleep or waiting for the driver.
+        game.native_shaders.classic_retagged_at = None;
+        frame(game);
+        assert!(routed(game) == bars && remeshed(game), "latest tags apply");
+
         game.settings.horizon.shader_pack.clear();
         frame(game);
         assert!(!game.streaming.shader_pack && game.streaming.block_layers == off);
         assert!(remeshed(game), "the pack's routing is gone");
+    });
+}
+
+/// A temporary failure to start the build must not publish pack meshing or blacklist the pack.
+#[test]
+#[ignore = "daily"]
+fn classic_pack_thread_failure_clears_meshing_and_allows_retry() {
+    let name = "game::shader_pack_retag_tests::classic_pack_thread_failure_clears_meshing_and_allows_retry";
+    if run_fresh_cases(name, "HORIZON_SHADER_PACK_THREAD_CHILD", &["thread"]) {
+        return;
+    }
+    with_client_game(|game| {
+        let _event_loop = frame_scene(game);
+        let shaders = super::Game::shader_packs_dir().join("thread/shaders");
+        std::fs::create_dir_all(&shaders).unwrap();
+        std::fs::write(
+            shaders.join("block.properties"),
+            "layer.solid=minecraft:poppy\n",
+        )
+        .unwrap();
+        let off = game.streaming.block_layers.clone();
+        game.settings.horizon.shader_pack = "thread".into();
+        horizon_client::gfx::fail_next_classic_pack_thread();
+        game.shader_pack_inputs(glam::DVec3::ZERO, 0.0, &Default::default());
+        assert!(game.pack_ids.is_none());
+        assert!(!game.streaming.shader_pack);
+        assert!(!game.streaming.shader_pack_lighting);
+        assert!(!game.streaming.separate_ao);
+        assert_eq!(game.streaming.block_layers, off);
+        assert!(game.settings.horizon.shader_pack.is_empty());
+
+        // The next frame sees the pack off; picking it again then builds it.
+        game.shader_pack_inputs(glam::DVec3::ZERO, 0.0, &Default::default());
+        game.settings.horizon.shader_pack = "thread".into();
+        game.shader_pack_inputs(glam::DVec3::ZERO, 0.0, &Default::default());
+        assert!(game.pack_ids.is_some(), "the same pack may be picked again");
+        assert!(game.streaming.shader_pack);
     });
 }
