@@ -151,6 +151,58 @@ fn item_to_snbt_refuses_what_cannot_be_read_back() {
     });
 }
 
+/// `item_to_snbt` writes nothing when its text would not read back to the same item: numbers
+/// SNBT has no literal for (at any depth), text over 2 MiB, and nesting past 512 levels.
+#[test]
+#[ignore = "daily"]
+fn item_to_snbt_refuses_components_its_text_cannot_carry() {
+    use horizon_core::nbt::{JavaString, Tag};
+    with_guests(|game| {
+        let host: &dyn Host = game;
+        let written = |value: Tag| {
+            let mut stack = api_item(game, r#"{id:"minecraft:stone"}"#).unwrap();
+            let data = Tag::compound([("x", value)]);
+            stack
+                .set_components([(JavaString::from("minecraft:custom_data"), data)].into())
+                .unwrap();
+            let text = host.item_to_snbt(&stack)?;
+            assert_eq!(host.item_from_snbt(&text), Some(stack), "reads back");
+            Some(text.len())
+        };
+        let float = |v: f32| Tag::Float(v.to_bits());
+        let double = |v: f64| Tag::Double(v.to_bits());
+        for value in [
+            float(1.5),
+            float(f32::MAX),
+            double(f64::MIN_POSITIVE),
+            Tag::String("Infinityf".into()),
+        ] {
+            assert!(written(value.clone()).is_some(), "{value:?}");
+        }
+        for value in [
+            float(f32::INFINITY),
+            float(f32::NEG_INFINITY),
+            float(f32::NAN),
+            float(-0.0),
+            double(f64::INFINITY),
+            double(f64::NAN),
+            Tag::List(vec![Tag::compound([("deep", float(f32::INFINITY))])]),
+        ] {
+            assert_eq!(written(value.clone()), None, "{value:?}");
+        }
+
+        let text = |len: usize| Tag::String("a".repeat(len).as_str().into());
+        let max = 2 * 1024 * 1024;
+        let around = written(text(0)).unwrap();
+        assert_eq!(written(text(max - around)), Some(max), "2 MiB is written");
+        assert_eq!(written(text(max - around + 1)), None, "one byte more is not");
+
+        let nested = |levels: usize| (0..levels).fold(Tag::Int(0), |tag, _| Tag::List(vec![tag]));
+        assert!(written(nested(8)).is_some());
+        assert_eq!(written(nested(600)), None, "nested past 512 levels");
+    });
+}
+
 /// A given stack goes into the inventory where it fits, components and all; the rest is
 /// thrown for the player alone, with no pickup delay.
 #[test]

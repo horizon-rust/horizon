@@ -92,7 +92,9 @@ pub trait ItemsHost {
     /// [`item_from_snbt`](Self::item_from_snbt) reads it back to the same stack. Components
     /// the item has by default are left out, as a saved item leaves them out. Returns None for
     /// what the codec does not write or this world cannot read back: air, an item this world
-    /// does not have, and a count outside 1 to 99.
+    /// does not have, a count outside 1 to 99, and components the text cannot carry (an
+    /// infinity, NaN or negative zero anywhere in them, text over 2 MiB, or nesting past 512
+    /// levels).
     #[access(WorldOnly)]
     fn item_to_snbt(&self, stack: &ItemStack) -> Option<String>;
     /// Side: both.

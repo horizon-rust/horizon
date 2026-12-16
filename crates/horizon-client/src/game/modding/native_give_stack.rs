@@ -3,6 +3,7 @@
 //! written back to it (`item_to_snbt`).
 use super::Game;
 use horizon_client::{items::ItemStack, lan::playerdata};
+use horizon_core::nbt::Tag;
 use mod_api::{PlayerDataRefusal, PlayerRef};
 
 /// The most SNBT text `item_from_snbt` reads: `NbtAccounter`'s default quota, 2 MiB.
@@ -49,13 +50,11 @@ impl Game<'_> {
     /// neither limit (deep text ends in a stack overflow); they are this API's bound so
     /// mod-supplied text cannot overflow the parser.
     pub(super) fn item_from_snbt(&self, snbt: &str) -> Option<ItemStack> {
-        if snbt.len() > MAX_SNBT_BYTES {
-            return None;
-        }
-        let (tag, end) = horizon_core::nbt::parse_snbt(snbt).ok()?;
-        if !snbt.as_bytes()[end..].iter().all(u8::is_ascii_whitespace) {
-            return None;
-        }
+        self.item_from_saved(&read_snbt(snbt)?)
+    }
+
+    /// The stack `tag` saves, of an item this world has.
+    fn item_from_saved(&self, tag: &Tag) -> Option<ItemStack> {
         // `ItemStack.CODEC`'s `count` is 1 to 99 and is refused outside it: a stack read here
         // is never a different count from the one written.
         if let Some(count) = tag.get("count")
@@ -64,14 +63,15 @@ impl Game<'_> {
         {
             return None;
         }
-        let stack = horizon_items::item_nbt::item_from_nbt(&tag)?;
+        let stack = horizon_items::item_nbt::item_from_nbt(tag)?;
         self.items().get(&stack.item).is_some().then_some(stack)
     }
 
     /// `ItemStack.CODEC` writing `stack` as a saved item, as SNBT (`Tag.toString`): the
     /// compound `item_from_snbt` reads back to the same stack. None for what the codec does
-    /// not write or this world cannot read back: air, an item this world does not have, and a
-    /// count outside 1 to 99.
+    /// not write or this world cannot read back: air, an item this world does not have, a
+    /// count outside 1 to 99, and components the text cannot carry: a number SNBT has no
+    /// literal for (an infinity, NaN, negative zero), or more than `item_from_snbt`'s limits.
     pub(super) fn item_to_snbt(&self, stack: &ItemStack) -> Option<String> {
         if &*stack.item == "minecraft:air"
             || !(1..=99).contains(&stack.count)
@@ -80,7 +80,8 @@ impl Game<'_> {
             return None;
         }
         let tag = horizon_items::item_nbt::item_to_nbt_with_items(stack, self.items());
-        Some(horizon_client::snbt::to_snbt(&tag))
+        let snbt = horizon_client::snbt::to_snbt(&tag);
+        (read_snbt(&snbt)? == tag && self.item_from_saved(&tag).is_some()).then_some(snbt)
     }
 
     /// Encode an optional stack as vanilla `ItemStack.OPTIONAL_CODEC` JSON over `JsonOps`.
@@ -118,6 +119,18 @@ impl Game<'_> {
         })
         .map_err(map_item_json_error)
     }
+}
+
+/// The one tag `snbt` stands for, with only whitespace after it, within this API's limits.
+fn read_snbt(snbt: &str) -> Option<Tag> {
+    if snbt.len() > MAX_SNBT_BYTES {
+        return None;
+    }
+    let (tag, end) = horizon_core::nbt::parse_snbt(snbt).ok()?;
+    snbt.as_bytes()[end..]
+        .iter()
+        .all(u8::is_ascii_whitespace)
+        .then_some(tag)
 }
 
 fn map_item_json_error(err: horizon_items::item_nbt::ItemJsonCodecError) -> mod_api::ItemJsonError {
