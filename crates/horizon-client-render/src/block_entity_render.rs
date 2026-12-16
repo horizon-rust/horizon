@@ -1051,6 +1051,7 @@ fn emit_text(
                 color,
                 depth: z,
                 glint_uv: [0.0; 2],
+                cit_tint: u32::MAX,
                 text: 0,
             };
             if let Some(page) = page
