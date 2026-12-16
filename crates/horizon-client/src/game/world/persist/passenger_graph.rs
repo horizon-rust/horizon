@@ -36,7 +36,7 @@ impl Game<'_> {
         })
     }
 
-    pub(super) fn passenger_object_present(&self, id: u32) -> bool {
+    pub(in crate::game) fn passenger_object_present(&self, id: u32) -> bool {
         self.mob_object(id).is_some_and(|mob| !mob.removed)
             || self.boat_object(id).is_some()
             || self.cart_object(id).is_some()

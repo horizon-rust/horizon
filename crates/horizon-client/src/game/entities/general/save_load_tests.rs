@@ -225,6 +225,155 @@ fn general_rider_nested_discard_cannot_override_the_inflight_dismount_veto() {
 
 #[test]
 #[ignore = "daily"]
+fn general_vehicle_ride_command_saves_mob_passenger_and_root_walks_mixed_tree() {
+    use crate::game::boats::Boat;
+    use horizon_client::{chunk::Chunk, mobs::Mob};
+    with_types(|game| {
+        game.options.dedicated = Some(Vec::new());
+        game.build_registries();
+        game.world
+            .chunks
+            .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
+        let at = Vec3::new(1.0, 64.0, 1.0);
+        let boat_id = game.take_entity_id();
+        game.boats.push(Boat::new(boat_id, "oak".into(), at, 0.0));
+        let other_boat_id = game.take_entity_id();
+        game.boats
+            .push(Boat::new(other_boat_id, "spruce".into(), at, 0.0));
+        let pig_id = game.take_entity_id();
+        let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+        game.mobs.push(Mob::new(pig_id, kind, at, 0.0));
+
+        let parent_tag = record_tag("mymod:robot", [10, 20, 30, 40], b"parent", Vec::new());
+        game.load_listed("mymod:robot", None, None, parent_tag)
+            .unwrap();
+        let parent_id = game.resident_entities.general.rows[0].id;
+
+        game.set_allow_commands(true);
+        // `/ride` must use `start_riding_target` for mobs boarding a general vehicle,
+        // and refuse unsupported non-mob/non-general/non-player riders rather than
+        // creating an unpersisted `passenger_slots` link.
+        assert!(game.run_command(
+            "ride @e[type=minecraft:pig,limit=1] mount @e[type=mymod:robot,limit=1]"
+        ));
+        assert_eq!(
+            game.mobs
+                .iter()
+                .find(|m| m.id == pig_id)
+                .unwrap()
+                .extra
+                .mount,
+            Some(parent_id)
+        );
+        assert!(!game.run_command(
+            "ride @e[type=minecraft:spruce_boat,limit=1] mount @e[type=mymod:robot,limit=1]"
+        ));
+
+        let child_tag = record_tag("mymod:robot", [11, 21, 31, 41], b"child", Vec::new());
+        game.load_listed("mymod:robot", None, None, child_tag)
+            .unwrap();
+        let child_id = game.resident_entities.general.rows[1].id;
+        let boat = game.entity(boat_id).unwrap();
+        let parent = game.entity(parent_id).unwrap();
+        let child = game.entity(child_id).unwrap();
+        let pig = game.entity(pig_id).unwrap();
+        assert!(game.entity_start_riding(child, parent, true));
+        assert!(game.entity_start_riding(parent, boat, true));
+
+        // Root vehicle walk must step through general intermediates up to the boat.
+        assert_eq!(game.entity_root_vehicle(child), Some(boat));
+        assert_eq!(game.entity_root_vehicle(pig), Some(boat));
+
+        // Discard the unused spruce boat so chunk save has only the mixed tree.
+        assert!(game.entity_discard(game.entity(other_boat_id).unwrap()));
+        game.native_removals_flush();
+        let mut chunks = game.entity_chunks(&HashSet::from([(0, 0)]), true);
+        assert!(game.resident_entities.general.rows.is_empty());
+        assert!(game.mobs.is_empty());
+        let (_, records) = chunks.pop().unwrap();
+        assert_eq!(records.len(), 1);
+        let boat_tag = records.into_iter().next().unwrap();
+
+        game.load_listed("minecraft:oak_boat", None, None, boat_tag)
+            .unwrap();
+        assert_eq!(game.boats.len(), 1);
+        assert_eq!(game.resident_entities.general.rows.len(), 2);
+        assert_eq!(game.mobs.len(), 1);
+        let reloaded_boat = game.entity(game.boats[0].id).unwrap();
+        let reloaded_parent = game
+            .resident_entities
+            .general
+            .rows
+            .iter()
+            .find(|r| r.uuid == [10, 20, 30, 40])
+            .unwrap()
+            .id;
+        let reloaded_child = game
+            .resident_entities
+            .general
+            .rows
+            .iter()
+            .find(|r| r.uuid == [11, 21, 31, 41])
+            .unwrap()
+            .id;
+        assert_eq!(
+            game.entity_root_vehicle(game.entity(reloaded_child).unwrap()),
+            Some(reloaded_boat)
+        );
+        assert_eq!(game.mobs[0].extra.mount, Some(reloaded_parent));
+        assert_eq!(
+            game.entity_root_vehicle(game.entity(game.mobs[0].id).unwrap()),
+            Some(reloaded_boat)
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn vetoed_general_rider_saves_as_root_when_mount_is_gone() {
+    use crate::game::boats::Boat;
+    struct AlwaysVetoDismount;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for AlwaysVetoDismount {
+        fn entity_mount(
+            &self,
+            _: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::EntityMountEvent<'_>,
+        ) -> mod_api::Flow {
+            if !event.mounting {
+                mod_api::Flow::Cancel
+            } else {
+                mod_api::Flow::Continue
+            }
+        }
+    }
+    let hook = mod_api::ModEntry::new("veto", Box::new(AlwaysVetoDismount));
+    with_types_and(vec![hook], |game| {
+        game.options.dedicated = Some(Vec::new());
+        let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        game.boats
+            .push(Boat::new(71, "oak".into(), Vec3::new(1.0, 64.0, 1.0), 0.0));
+        let tag = record_tag("mymod:robot", [5, 6, 7, 8], b"keep", Vec::new());
+        game.load_listed("mymod:robot", None, None, tag).unwrap();
+        let row_id = game.resident_entities.general.rows[0].id;
+        let row = game.entity(row_id).unwrap();
+        let boat = game.entity(71).unwrap();
+        assert!(game.entity_start_riding(row, boat, false));
+        assert!(game.entity_discard(boat));
+        game.native_removals_flush();
+        assert!(game.boats.is_empty());
+        assert_eq!(game.general_row(row_id).unwrap().mount, Some(71));
+        let saved = saved_chunk(game, (0, 0));
+        assert_eq!(saved.len(), 1);
+        assert_eq!(
+            saved[0].get(format::PAYLOAD),
+            Some(&Tag::ByteArray(b"keep".to_vec()))
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn general_rider_discard_rechecks_later_edges_and_keeps_vetoes() {
     use crate::game::{
         boats::Boat,

@@ -2212,6 +2212,7 @@ impl Game<'_> {
         // Existing simulated seats keep their rules. Other registered entities
         // use Entity.startRiding's forced relationship, not a mob-only stand-in.
         if !matches!(target, Target::Player | Target::General(_))
+            && !matches!(vehicle, Target::General(_))
             && (!matches!(target, Target::Mob(_))
                 || !matches!(
                     vehicle,

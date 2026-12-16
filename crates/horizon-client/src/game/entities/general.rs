@@ -882,11 +882,55 @@ impl Game<'_> {
 
     /// `Entity.saveWithoutId`: a general passenger of a vanilla vehicle
     /// needs its own attachments too; the root save walk never visits it.
-    pub(in crate::game) fn general_passenger_tag(&self, id: u32) -> Option<Tag> {
+    pub(in crate::game) fn general_passenger_tag(&mut self, id: u32) -> Option<Tag> {
         let mut tag = self.general_row_record(id, &mut HashSet::new())?.to_tag();
         crate::game::persist::write_attachments(&mut tag, id, &self.entity_attachments);
         self.write_general_rider_attachments(&mut tag, id);
+        self.write_general_mob_passengers(&mut tag, id);
         Some(tag)
+    }
+
+    /// Mobs riding a general row (or any general descendant inside its
+    /// `Passengers` list) save inside that row's tag as their own compounds,
+    /// so mixed trees reload whole whether the general row is a root or a
+    /// passenger of another vehicle.
+    fn write_general_mob_passengers(&mut self, tag: &mut Tag, vehicle: u32) {
+        let mob_riders: Vec<usize> = self
+            .mobs
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.extra.mount == Some(vehicle) && !m.removed)
+            .map(|(i, _)| i)
+            .collect();
+        if !mob_riders.is_empty() {
+            let tags: Vec<Tag> = mob_riders
+                .into_iter()
+                .map(|i| self.mob_tree_nbt(i))
+                .collect();
+            if let Tag::Compound(compound) = tag {
+                compound.insert(format::MOB_PASSENGERS.into(), Tag::List(tags));
+            }
+        }
+        let Some(Tag::List(riders)) = tag.get_mut(format::PASSENGERS) else {
+            return;
+        };
+        for rider in riders.iter_mut() {
+            let Some(Tag::IntArray(words)) = rider.get(format::UUID) else {
+                continue;
+            };
+            if words.len() != 4 {
+                continue;
+            }
+            let uuid = [words[0], words[1], words[2], words[3]];
+            let Some(rider_id) = self
+                .general_riders(vehicle)
+                .find(|row| row.uuid == uuid)
+                .map(|row| row.id)
+            else {
+                continue;
+            };
+            self.write_general_mob_passengers(rider, rider_id);
+        }
     }
 
     /// One general row as a record: its own state, and its riders' records
@@ -1383,37 +1427,20 @@ impl Entity for GeneralRow {
         if catalog.save_policy(row.type_slot) == mod_api::GeneralSavePolicy::NoSave {
             return None;
         }
-        // A rider saves inside its root's record, never as its own.
-        if row.mount.is_some() {
+        // A rider saves inside its root's record, never as its own — unless its
+        // mount entity is gone (e.g. a vetoed dismount after vehicle removal).
+        if row.mount.is_some_and(|v| game.passenger_object_present(v)) {
             return None;
         }
         let key = chunk_of(row.position);
         if !keys.contains(&key) {
             return None;
         }
-        let record = game.general_row_record(row.id, &mut HashSet::new())?;
-        let mut tag = record.to_tag();
-        game.write_general_rider_attachments(&mut tag, row.id);
-        // Mobs riding this row save inside its tag (their own compounds, not
-        // general records), and the mob save path keeps them from saving as
-        // roots: the mixed tree reloads whole, as a mob root's Passengers do.
         let vehicle = row.id;
-        let mob_riders: Vec<usize> = game
-            .mobs
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.extra.mount == Some(vehicle) && !m.removed)
-            .map(|(i, _)| i)
-            .collect();
-        if !mob_riders.is_empty() {
-            let tags: Vec<Tag> = mob_riders
-                .into_iter()
-                .map(|i| game.mob_tree_nbt(i))
-                .collect();
-            if let Tag::Compound(compound) = &mut tag {
-                compound.insert(format::MOB_PASSENGERS.into(), Tag::List(tags));
-            }
-        }
+        let record = game.general_row_record(vehicle, &mut HashSet::new())?;
+        let mut tag = record.to_tag();
+        game.write_general_rider_attachments(&mut tag, vehicle);
+        game.write_general_mob_passengers(&mut tag, vehicle);
         Some((key, tag))
     }
     fn load_nbt(
@@ -2034,6 +2061,8 @@ mod tests {
             custom_name: None,
             custom_name_visible: false,
             mount: None,
+            vehicle_order: 0,
+            boarding_cooldown: 0,
             attachment_lifetime: Default::default(),
             base: Default::default(),
         };
