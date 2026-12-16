@@ -231,6 +231,12 @@ pub(crate) fn install() {
                     *pose = mod_api::Pose::Swimming;
                 }
             },
+            // A part gives cat 4242 (a pet bowl's fed cat) a sure gift; every other cat keeps vanilla's.
+            cat_gift_chance: |_, _, entity, _, _, chance| {
+                if entity == 4242 {
+                    *chance = Some(1.0);
+                }
+            },
             ender_entity_teleport: |context, _, _, _, target, cancel| {
                 if context.setting("rules_mod", "stack").is_some() {
                     target[1] += 1.0;

@@ -1,0 +1,3 @@
+ids = ["hook:cat_gift_chance", "type:CatGiftChanceEvent"]
+why = "Farm & Charm raises a tamed cat's morning gift chance to 100% when the cat ate from a pet bowl (CatGiftChanceMixin wraps the 0.7 in CatRelaxOnOwnerGoal.stop). The engine's gift roll was not reachable from a mod."
+migrate = "Additive. A mod answers cat_gift_chance with Some(chance) for the cats it cares about; with no listener the vanilla chance stands."

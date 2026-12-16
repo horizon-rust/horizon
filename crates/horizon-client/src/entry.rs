@@ -531,6 +531,14 @@ pub(crate) fn install_client_hooks() {
             let context = reader.context();
             mod_api::dispatch_player_pose(&context, entity, effects, amplifiers, durations, pose);
         },
+        cat_gift_chance: |context, dimension, entity, pos, vanilla, chance| {
+            if !mod_api::__private::listened(mod_api::HookId::CatGiftChance) {
+                return;
+            }
+            let reader = horizon_client_render::api_context::LoopReader(context);
+            let context = reader.context();
+            mod_api::dispatch_cat_gift_chance(&context, dimension, entity, pos, vanilla, chance);
+        },
         ender_entity_teleport: |context, entity, kind, from, target, cancel| {
             if !mod_api::__private::listened(mod_api::HookId::EnderEntityTeleport) {
                 return;

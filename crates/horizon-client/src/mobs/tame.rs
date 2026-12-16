@@ -1562,18 +1562,30 @@ impl Goal for CatRelaxOnOwner {
         // The `gameplay/cat_waking_up_gift_chance` of the `day` timeline: 0.7
         // from tick 23667 of the day to tick 362 of the next, 0 in between.
         let day = cx.w.day_time.rem_euclid(24000);
-        let chance =
+        let vanilla: f32 =
             if cx.w.dimension_type.has_timeline("minecraft:day") && !(362..23667).contains(&day) {
                 0.7
             } else {
                 0.0
             };
-        if cx
+        let slept = cx
             .w
             .selected_player()
-            .is_some_and(|p| is_owner_of(m, p) && p.sleep_timer >= 100)
-            && m.random.next_float() < chance
-        {
+            .is_some_and(|p| is_owner_of(m, p) && p.sleep_timer >= 100);
+        // `cat_gift_chance`: a mod may change the chance, asked only inside the gift window
+        // when the roll would happen (a pet bowl's fed cat always leaves a gift).
+        let chance = if slept && vanilla > 0.0 {
+            crate::cat_gift::cat_gift_chance(
+                cx.w.loop_context,
+                cx.w.level.id(),
+                m.id,
+                [m.position.x, m.position.y, m.position.z],
+                vanilla,
+            )
+        } else {
+            vanilla
+        };
+        if slept && m.random.next_float() < chance {
             give_morning_gift(m, cx);
         }
         self.on_bed_ticks = 0;

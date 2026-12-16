@@ -59,6 +59,7 @@ pub struct NativeClientHooks {
     pub player_motion: PlayerMotion,
     pub player_pose: fn(&LoopContext, u32, &[String], &[i32], &[i32], &mut mod_api::Pose),
     pub ender_entity_teleport: fn(&LoopContext, u32, &str, [f64; 3], &mut [f64; 3], &mut bool),
+    pub cat_gift_chance: fn(&LoopContext, &str, u32, [f64; 3], f32, &mut Option<f32>),
     pub fluid_flow: fn(&LoopContext, &str, BlockPos, &mut [f64; 3]),
     pub sound_type: fn(
         &LoopContext,
@@ -452,6 +453,19 @@ pub(crate) fn player_pose(
 ) {
     if let Some(hooks) = HOOKS.get() {
         (hooks.player_pose)(context, entity, effects, amplifiers, durations, pose);
+    }
+}
+
+pub(crate) fn cat_gift_chance(
+    context: &LoopContext,
+    dimension: &str,
+    entity: u32,
+    pos: [f64; 3],
+    vanilla: f32,
+    chance: &mut Option<f32>,
+) {
+    if let Some(hooks) = HOOKS.get() {
+        (hooks.cat_gift_chance)(context, dimension, entity, pos, vanilla, chance);
     }
 }
 
