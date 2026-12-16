@@ -447,10 +447,10 @@ impl Game<'_> {
         });
         self.process_level_events()?;
         self.swing_arm();
-        if item == "minecraft:flint_and_steel" {
-            self.damage_held(1);
-        } else {
+        if item == "minecraft:fire_charge" {
             self.consume_held();
+        } else {
+            self.damage_held(1);
         }
         self.award_stat("used", item, 1);
         Ok(true)

@@ -515,7 +515,8 @@ fn parts_answer_the_abilities_at_every_site_isolated() {
             ));
             assert_eq!(block_name(game, [6, 65, 5]), "minecraft:air");
 
-            // Stick granted firestarter_light primes TNT, while denied fire_charge does not.
+            // Stick granted firestarter_light primes TNT in survival without being consumed,
+            // while denied fire_charge does not.
             let tnt = game
                 .pack
                 .assets
@@ -529,6 +530,7 @@ fn parts_answer_the_abilities_at_every_site_isolated() {
                 point: [0.5, 64.5, 2.0],
                 inside: false,
             });
+            game.creative = false;
             game.tnts.clear();
             *game.held_mut() = Some(fire_charge.clone());
             assert!(!game.ignite_tnt(&fire_charge).unwrap());
@@ -536,6 +538,11 @@ fn parts_answer_the_abilities_at_every_site_isolated() {
             *game.held_mut() = Some(stick.clone());
             assert!(game.ignite_tnt(&stick).unwrap());
             assert_eq!(game.tnts.len(), 1);
+            assert_eq!(
+                game.held().as_ref().map(|s| (&*s.item, s.count)),
+                Some(("minecraft:stick", 1)),
+                "granted firestarter_light stack must survive priming TNT in survival"
+            );
 
             // 4. host.item_abilities() returns all 14 ability names, sorted.
             let abilities = seen_abilities.lock().unwrap().clone();
@@ -544,6 +551,51 @@ fn parts_answer_the_abilities_at_every_site_isolated() {
             let mut sorted = abilities.clone();
             sorted.sort();
             assert_eq!(abilities, sorted);
+
+            // 5. Remote prediction: a granted firestarter_light stick on a non-lightable
+            //    block returns PASS (false) so the off hand can act, lights an unlit campfire
+            //    (true), and vanilla flint_and_steel still ends the click on FAIL (true).
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "firestarter-pred").unwrap();
+            game.remote.as_mut().unwrap().entity_id = 7;
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(5.5, 65.0, 4.5))
+                    .unwrap(),
+            );
+            game.world.set(6, 64, 5, dirt).unwrap();
+            game.world.set(6, 65, 5, dirt).unwrap();
+            *game.held_mut() = Some(stick.clone());
+            game.offhand = Some(ItemStack::new("minecraft:torch", 1));
+            game.forced_hit = Some(super::Hit {
+                pos: [6, 64, 5],
+                face: [0, 1, 0],
+                point: [6.5, 65.0, 5.5],
+                inside: false,
+            });
+            assert!(
+                !game.remote_use_block(horizon_client::first_person::Hand::Main),
+                "granted firestarter_light stack on dirt must PASS so off hand can proceed"
+            );
+            *game.held_mut() = Some(flint.clone());
+            assert!(
+                game.remote_use_block(horizon_client::first_person::Hand::Main),
+                "vanilla flint_and_steel FAIL must still end the click"
+            );
+            game.world.set(5, 64, 5, unlit_campfire).unwrap();
+            *game.held_mut() = Some(stick.clone());
+            game.forced_hit = Some(super::Hit {
+                pos: [5, 64, 5],
+                face: [0, 1, 0],
+                point: [5.5, 65.0, 5.5],
+                inside: false,
+            });
+            assert!(
+                game.remote_use_block(horizon_client::first_person::Hand::Main),
+                "granted firestarter_light stack on unlit campfire must predict SUCCESS"
+            );
         });
     });
 }
