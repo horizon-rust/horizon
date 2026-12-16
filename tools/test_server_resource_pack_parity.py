@@ -185,7 +185,8 @@ def main():
               '(id, URL, hash, required, prompt), its place among the configuration packets, the keep-alives while '
               'the player decides, and each answer\'s outcome (declined, loaded, failed download, declined in '
               'play) for a required and an optional pack, with the server\'s rejection log lines. Only Horizon\'s '
-              'horizon:build and horizon:payloads configuration handshake before known packs is projected out.'))
+              'horizon:build and horizon:payloads configuration handshake before known packs is projected out per '
+              'player for comparison (raw transcripts keep both lines, while failure diffs compare the projected view).'))
     print(f'server resource pack: {len(PLAYERS)} players identical')
 
 

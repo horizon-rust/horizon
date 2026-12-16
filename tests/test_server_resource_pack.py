@@ -23,7 +23,9 @@ class ServerResourcePackTranscriptTests(unittest.TestCase):
                 trace = [brand, features, build, extra, packs, *outcome]
                 self.assertEqual(vanilla_config_view(trace), trace)
 
-        for trace in ([brand, features, packs, build, query, *outcome],
+        for trace in ([brand, features, build, packs, *outcome],
+                      [brand, features, query, packs, *outcome],
+                      [brand, features, packs, build, query, *outcome],
                       [brand, features, query, build, packs, *outcome],
                       [brand, features, build, query, query, packs, *outcome]):
             with self.subTest(trace=trace):
