@@ -8503,7 +8503,28 @@ mod reload_tests {
         let owns_one = Arc::new(AtomicBool::new(false));
         let owns_one_cb = owns_one.clone();
 
+        struct ReleaseGuard {
+            release: Arc<(Mutex<bool>, Condvar)>,
+        }
+        impl ReleaseGuard {
+            fn release(&self) {
+                let (lock, cvar) = &*self.release;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+            }
+        }
+        impl Drop for ReleaseGuard {
+            fn drop(&mut self) {
+                self.release();
+            }
+        }
+
         let mut streaming = Streaming::new(generator, context, 2);
+        // Declared after `streaming` so unwind always opens `release` before
+        // `Streaming`'s `Registration::drop` waits on worker threads.
+        let release_guard = ReleaseGuard {
+            release: release.clone(),
+        };
         streaming.mesh = false;
         streaming.radius = -1;
         streaming.center = (0, 0);
@@ -8528,9 +8549,18 @@ mod reload_tests {
             }
         }
 
-        // Drain all sibling neighbor jobs scheduled alongside `(1, 0)` while `(1, 0)`
-        // remains parked on `release`, so `(1, 0)` is the sole in-flight job when released.
+        // Cancel unstarted sibling jobs still sitting in the queue (required on 1-worker
+        // pools where `(1, 0)` occupies the sole worker) and drain any sibling jobs already
+        // running on other workers, so `(1, 0)` is the sole in-flight job when released.
         streaming.extra.clear();
+        {
+            let mut queue = streaming.shared.queue.lock().unwrap();
+            for queued in queue.drain() {
+                if let Job::Generate(x, z) = queued.job {
+                    streaming.generating.remove(&(x, z));
+                }
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let _ = streaming.update(&mut world);
@@ -8568,11 +8598,7 @@ mod reload_tests {
 
         // Release the stale disk load; since it is the sole in-flight job, `has_done()`
         // guarantees `Done::Generated(1, 0)` is queued for the next `update`.
-        {
-            let (lock, cvar) = &*release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        release_guard.release();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !finished.load(Ordering::Acquire) || !streaming.has_done() {
             assert!(
@@ -8661,7 +8687,28 @@ mod reload_tests {
             finished: finished.clone(),
         });
 
+        struct ReleaseGuard {
+            release: Arc<(Mutex<bool>, Condvar)>,
+        }
+        impl ReleaseGuard {
+            fn release(&self) {
+                let (lock, cvar) = &*self.release;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+            }
+        }
+        impl Drop for ReleaseGuard {
+            fn drop(&mut self) {
+                self.release();
+            }
+        }
+
         let mut streaming = Streaming::new(generator, context, 2);
+        // Declared after `streaming` so unwind always opens `release` before
+        // `Streaming`'s `Registration::drop` waits on worker threads.
+        let release_guard = ReleaseGuard {
+            release: release.clone(),
+        };
         streaming.mesh = false;
         streaming.radius = -1;
         streaming.center = (0, 0);
@@ -8683,9 +8730,18 @@ mod reload_tests {
             }
         }
 
-        // Drain all sibling neighbor jobs scheduled alongside `(1, 0)` while `(1, 0)`
-        // remains parked on `release`, so `(1, 0)` is the sole in-flight job when released.
+        // Cancel unstarted sibling jobs still sitting in the queue (required on 1-worker
+        // pools where `(1, 0)` occupies the sole worker) and drain any sibling jobs already
+        // running on other workers, so `(1, 0)` is the sole in-flight job when released.
         streaming.extra.clear();
+        {
+            let mut queue = streaming.shared.queue.lock().unwrap();
+            for queued in queue.drain() {
+                if let Job::Generate(x, z) = queued.job {
+                    streaming.generating.remove(&(x, z));
+                }
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let _ = streaming.update(&mut world);
@@ -8715,11 +8771,7 @@ mod reload_tests {
         assert!(!streaming.has_done());
 
         // Release `proto(1, 0)` and drain its `Done::Proto` result.
-        {
-            let (lock, cvar) = &*release;
-            *lock.lock().unwrap() = true;
-            cvar.notify_all();
-        }
+        release_guard.release();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !finished.load(Ordering::Acquire) || !streaming.has_done() {
             assert!(
