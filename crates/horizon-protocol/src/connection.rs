@@ -1296,7 +1296,7 @@ mod tests {
                 true
             }
         }
-        let version = crate::adapter::ServerVersion::V1_21_4;
+        let version = crate::adapter::ServerVersion::V26_3;
         let body = Clientbound::CustomPayload(CustomPayload {
             channel: "test:small".into(),
             data: vec![1, 2],
@@ -1340,7 +1340,7 @@ mod tests {
             Clientbound::AddEntity(AddEntity {
                 id: 5,
                 uuid: 9,
-                kind: 100,
+                kind: 10,
                 position: [1.5, 64.0, -3.25],
                 velocity: [0.25, 0.5, -0.125],
                 pitch: 0,
