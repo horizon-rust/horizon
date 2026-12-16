@@ -46,8 +46,9 @@ fn numbered(
 
 /// The entries of `entries` whose stack converts for mods. The host converts a returned list
 /// whole, so one stack that doesn't (an item id the registry no longer knows, as a removed mod
-/// leaves in a save) would turn the whole answer into `None`: such a stack is left out and
-/// logged instead, and the rest is still read.
+/// leaves in a save) would turn the whole answer into `None`: such a stack is left out instead,
+/// and the rest is still read. Each item id left out is logged once a run, as a mod may read
+/// inventories every tick.
 pub(in crate::game) fn convertible_stacks<T>(
     entries: impl IntoIterator<Item = T>,
     stack: impl Fn(&T) -> &ItemStack,
@@ -59,7 +60,13 @@ pub(in crate::game) fn convertible_stacks<T>(
             match stack.try_into_api() {
                 Ok(_) => true,
                 Err(error) => {
-                    log::warn!("{} left out of an inventory read for mods: {error:?}", stack.item);
+                    static LOGGED: std::sync::Mutex<Vec<std::sync::Arc<str>>> =
+                        std::sync::Mutex::new(Vec::new());
+                    let mut logged = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+                    if !logged.contains(&stack.item) {
+                        log::warn!("{} left out of mods' inventory reads: {error:?}", stack.item);
+                        logged.push(stack.item.clone());
+                    }
                     false
                 }
             }
