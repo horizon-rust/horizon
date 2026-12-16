@@ -10,7 +10,9 @@
 //! horizon-official.
 use super::{Game, lan::LanSettings};
 use horizon_client::{Result, hud::HudBatch, lang, text::Text};
-use horizon_friends::{Host, HostConfig, HostEvent, PathMode, host::DEFAULT_PORT, reach, stun};
+use horizon_friends::{
+    Host, HostConfig, HostEvent, HostState, PathMode, host::DEFAULT_PORT, reach, stun,
+};
 use horizon_protocol::{GAME_VERSION, PROTOCOL_VERSION};
 use std::time::{Duration, Instant};
 
@@ -20,8 +22,52 @@ mod screen;
 use screen::{self as friends_screen, Action, FriendsView};
 pub use screen::{TITLE, title};
 
+enum SharingHost {
+    Standard(Host),
+    #[cfg(feature = "atyha-friends")]
+    Atyha(horizon_friends::atyha_bridge::Host),
+}
+impl SharingHost {
+    fn state(&self) -> HostState {
+        match self {
+            Self::Standard(host) => host.state(),
+            #[cfg(feature = "atyha-friends")]
+            Self::Atyha(_) => HostState::default(),
+        }
+    }
+    fn sessions(&self) -> usize {
+        match self {
+            Self::Standard(host) => host.sessions(),
+            #[cfg(feature = "atyha-friends")]
+            Self::Atyha(_) => 0,
+        }
+    }
+    fn stop(&mut self) {
+        match self {
+            Self::Standard(host) => host.stop(),
+            // Dropping the sharing state closes the room and all bridges.
+            #[cfg(feature = "atyha-friends")]
+            Self::Atyha(_) => {}
+        }
+    }
+    fn is_atyha(&self) -> bool {
+        match self {
+            Self::Standard(_) => false,
+            #[cfg(feature = "atyha-friends")]
+            Self::Atyha(_) => true,
+        }
+    }
+    fn poll(&mut self) -> Vec<std::result::Result<HostEvent, ()>> {
+        match self {
+            Self::Standard(host) => host.poll().into_iter().map(Ok).collect(),
+            #[cfg(feature = "atyha-friends")]
+            Self::Atyha(host) => host.poll(),
+        }
+    }
+}
+
 pub(super) struct Sharing {
-    host: Host,
+    host: SharingHost,
     /// Sharing opened the world to LAN, so stopping closes it again.
     opened_lan: bool,
     code: Option<String>,
@@ -58,6 +104,10 @@ fn env_flag(name: &str, default: bool) -> bool {
 impl Game<'_> {
     /// Start sharing the open world.
     pub(super) fn friends_start(&mut self) -> Result<()> {
+        self.friends_start_with(false)
+    }
+
+    fn friends_start_with(&mut self, atyha: bool) -> Result<()> {
         if self.friends.is_some() {
             return Ok(());
         }
@@ -76,24 +126,40 @@ impl Game<'_> {
             })?;
         }
         let port = self.lan_port().ok_or("the world isn't open to LAN")?;
-        let host = match Host::start(HostConfig {
-            lan: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-            protocol: PROTOCOL_VERSION,
-            game: GAME_VERSION.to_owned(),
-            relay: horizon_client::net::friends_relay_setting(),
-            path: PathMode::from_env(),
-            port: std::env::var("HORIZON_FRIENDS_PORT")
-                .ok()
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(DEFAULT_PORT),
-            reach: reach::Options {
-                // HORIZON_FRIENDS_UPNP=0 leaves the router alone.
-                map_port: env_flag("HORIZON_FRIENDS_UPNP", true),
-                stun: stun_servers(),
-                // Both ends on one machine (tests).
-                loopback: env_flag("HORIZON_FRIENDS_LOOPBACK", false),
-            },
-        }) {
+        let standard = || {
+            Host::start(HostConfig {
+                lan: std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                protocol: PROTOCOL_VERSION,
+                game: GAME_VERSION.to_owned(),
+                relay: horizon_client::net::friends_relay_setting(),
+                path: PathMode::from_env(),
+                port: std::env::var("HORIZON_FRIENDS_PORT")
+                    .ok()
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(DEFAULT_PORT),
+                reach: reach::Options {
+                    // HORIZON_FRIENDS_UPNP=0 leaves the router alone.
+                    map_port: env_flag("HORIZON_FRIENDS_UPNP", true),
+                    stun: stun_servers(),
+                    // Both ends on one machine (tests).
+                    loopback: env_flag("HORIZON_FRIENDS_LOOPBACK", false),
+                },
+            })
+            .map(SharingHost::Standard)
+        };
+        let chosen = if atyha {
+            #[cfg(feature = "atyha-friends")]
+            {
+                horizon_friends::atyha_bridge::Host::start(port).map(SharingHost::Atyha)
+            }
+            #[cfg(not(feature = "atyha-friends"))]
+            {
+                unreachable!("Atyha sharing is not built in")
+            }
+        } else {
+            standard()
+        };
+        let host = match chosen {
             Ok(h) => h,
             Err(e) => {
                 if opened_lan {
@@ -146,6 +212,14 @@ impl Game<'_> {
         let mut announce = false;
         let mut stopped = None;
         for event in sharing.host.poll() {
+            let Ok(event) = event else {
+                sharing.code = None;
+                sharing.notice = Some(lang::get_or(
+                    "horizon.friends.atyha_failed",
+                    "Couldn't start Atyha sharing. Stop sharing to try again or use standard sharing.",
+                ));
+                continue;
+            };
             match event {
                 HostEvent::Code(code) => {
                     if sharing.code.is_some() && sharing.wrong >= horizon_friends::host::MAX_WRONG {
@@ -226,8 +300,8 @@ impl Game<'_> {
         };
         self.audio.play_button_click();
         match action {
-            Action::Share => {
-                if let Err(e) = self.friends_start() {
+            Action::Share | Action::ShareAtyha => {
+                if let Err(e) = self.friends_start_with(action == Action::ShareAtyha) {
                     self.system_message(Text::literal(
                         lang::get_or(
                             "horizon.friends.share_failed",
@@ -270,9 +344,35 @@ impl Game<'_> {
         let Some(s) = &self.friends else {
             return FriendsView {
                 shown: self.remote.is_none() || self.integrated.is_some(),
+                offer_atyha: cfg!(feature = "atyha-friends"),
                 ..FriendsView::default()
             };
         };
+        if s.host.is_atyha() {
+            return FriendsView {
+                shown: true,
+                atyha: true,
+                sharing: true,
+                code: s.code.clone(),
+                status: if s.notice.is_some() {
+                    String::new()
+                } else if s.code.is_some() {
+                    lang::get_or(
+                        "horizon.friends.atyha_ready",
+                        "Atyha sharing is ready. Keep this invite private.",
+                    )
+                } else {
+                    lang::get_or("horizon.friends.atyha_pending", "Starting Atyha sharing…")
+                },
+                reachable: false,
+                guests,
+                notice: s.notice.clone(),
+                copied: s
+                    .copied
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2)),
+                ..FriendsView::default()
+            };
+        }
         let state = s.host.state();
         let mut status = if s.code.is_none() {
             lang::get_or(
@@ -295,6 +395,8 @@ impl Game<'_> {
         ) || state.short.is_some();
         FriendsView {
             shown: true,
+            offer_atyha: false,
+            atyha: false,
             sharing: true,
             code: s.code.clone(),
             status,
@@ -326,10 +428,14 @@ impl Game<'_> {
             Some("status") => {
                 self.tick_friends();
                 let view = self.friends_view();
-                let state = self.friends.as_ref().map(|s| s.host.state());
+                let state = self
+                    .friends
+                    .as_ref()
+                    .filter(|s| !s.host.is_atyha())
+                    .map(|s| s.host.state());
                 Ok(Some(json!({
                     "sharing": view.sharing,
-                    "code": view.code,
+                    "code": if self.friends.as_ref().is_some_and(|s| s.host.is_atyha()) { None } else { view.code },
                     "short": state.as_ref().and_then(|s| s.short.as_ref().map(ToString::to_string)),
                     "summary": view.status,
                     "reachable": view.reachable,

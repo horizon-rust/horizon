@@ -21,10 +21,12 @@ pub fn title() -> String {
     tr("horizon.friends.title", TITLE)
 }
 /// What the screen shows (game/network/friends.rs fills it).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct FriendsView {
     /// A singleplayer world (not a server): sharing is offered.
     pub shown: bool,
+    pub offer_atyha: bool,
+    pub atyha: bool,
     pub sharing: bool,
     pub code: Option<String>,
     /// Who can join and what to do when friends on the internet can't (or,
@@ -45,6 +47,7 @@ pub struct FriendsView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Share,
+    ShareAtyha,
     Copy,
     Stop,
     /// Open the troubleshooting page.
@@ -148,7 +151,14 @@ fn layout(
             add(&mut lines, notice, WHITE, &mut y);
         }
         // Where friends paste the code, while it fits above the footer.
-        let hint = hint();
+        let hint = if view.atyha {
+            tr(
+                "horizon.friends.atyha_hint",
+                "Friends paste this private code under Join a Friend in the game.",
+            )
+        } else {
+            hint()
+        };
         if y + 10.0 * wrap(&hint, width, atlas).len() as f32 <= h - 33.0 {
             add(&mut lines, &hint, grey(), &mut y);
         }
@@ -165,13 +175,23 @@ fn layout(
         y += 4.0;
         add(&mut lines, &hint(), grey(), &mut y);
         buttons.push(Button {
-            x: cx - 100.0,
+            x: cx - if view.offer_atyha { 154.0 } else { 100.0 },
             y: y + 8.0,
-            w: 200.0,
+            w: if view.offer_atyha { 150.0 } else { 200.0 },
             label: tr("horizon.friends.start_sharing", "Start Sharing"),
             action: Action::Share,
             active: view.shown,
         });
+        if view.offer_atyha {
+            buttons.push(Button {
+                x: cx + 4.0,
+                y: y + 8.0,
+                w: 150.0,
+                label: tr("horizon.friends.start_atyha", "Share via Atyha"),
+                action: Action::ShareAtyha,
+                active: view.shown,
+            });
+        }
     }
     // HeaderAndFooterLayout's footer: Done, beside Troubleshooting when
     // friends on the internet can't reach the host.
@@ -330,6 +350,31 @@ mod tests {
             let b = buttons.iter().find(|b| b.action == action).unwrap();
             assert_eq!(
                 click(&atlas, size, (b.x + 1.0, b.y + 1.0), &with_code),
+                Some(action)
+            );
+        }
+    }
+
+    #[test]
+    fn optional_atyha_button_leaves_standard_sharing_available() {
+        let atlas = atlas();
+        let size = (427.0, 240.0);
+        let mut view = FriendsView {
+            shown: true,
+            ..FriendsView::default()
+        };
+        assert!(
+            !layout(&atlas, size, &view)
+                .1
+                .iter()
+                .any(|b| b.action == Action::ShareAtyha)
+        );
+        view.offer_atyha = true;
+        let (_, buttons) = layout(&atlas, size, &view);
+        for action in [Action::Share, Action::ShareAtyha] {
+            let button = buttons.iter().find(|b| b.action == action).unwrap();
+            assert_eq!(
+                click(&atlas, size, (button.x + 1.0, button.y + 1.0), &view),
                 Some(action)
             );
         }

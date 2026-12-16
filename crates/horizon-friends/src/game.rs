@@ -31,6 +31,10 @@ struct Invites;
 
 impl Resolver for Invites {
     fn is_code(&self, code: &str, full: bool) -> bool {
+        #[cfg(feature = "atyha-bridge")]
+        if crate::atyha_bridge::has_invite_prefix(code) {
+            return true;
+        }
         match parse(code) {
             Some(Parsed::Long(_)) => true,
             Some(Parsed::Short(_)) => !full,
@@ -48,6 +52,11 @@ impl Resolver for Invites {
     /// The relay is kept beside the addresses: two hosts on other networks can
     /// share a private address and the fixed direct port.
     fn public_part(&self, code: &str) -> String {
+        #[cfg(feature = "atyha-bridge")]
+        if let Some(id) = crate::atyha_bridge::public_id(code) {
+            return id;
+        }
+
         match parse(code) {
             Some(Parsed::Short(code)) => code.nameplate,
             Some(Parsed::Long(invite)) => {
@@ -71,6 +80,15 @@ impl Resolver for Invites {
         relay: Option<String>,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<Opened, String> {
+        #[cfg(feature = "atyha-bridge")]
+        if crate::atyha_bridge::has_invite_prefix(code) {
+            progress(Progress::Finding);
+            let tunnel = crate::atyha_bridge::open(code).map_err(|err| err.to_string())?;
+            return Ok(Opened {
+                port: tunnel.port,
+                token: tunnel.token.to_vec(),
+            });
+        }
         progress(Progress::Finding);
         let tunnel = guest::join(&GuestConfig {
             code: code.to_owned(),
@@ -110,6 +128,24 @@ mod tests {
     #[test]
     fn the_engine_and_the_codes_name_the_same_addresses() {
         assert_eq!(tunnel::PREFIX, crate::ADDRESS_PREFIX);
+    }
+
+    #[cfg(feature = "atyha-bridge")]
+    #[test]
+    fn opt_in_code_is_dispatched_without_exposing_its_secret() {
+        let code = format!(
+            "ATYHA-{}-0123456789abcdef0123456789abcdef",
+            atyha::Code::generate().unwrap()
+        );
+        assert!(Invites.is_code(&code, false));
+        assert!(Invites.is_code(&code, true));
+        assert!(Invites.nameplate(&code).is_none());
+        assert!(Invites.public_part(&code).starts_with("atyha:"));
+        assert!(!Invites.public_part(&code).contains("0123456789abcdef"));
+        let malformed = &code[..code.len() - 1];
+        assert!(Invites.is_code(malformed, true));
+        assert!(Invites.public_part(malformed).is_empty());
+        assert!(crate::atyha_bridge::open(malformed).is_err());
     }
 
     #[test]

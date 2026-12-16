@@ -33,11 +33,6 @@ atyha-bridge = ["dep:atyha", "dep:tokio"]
 # (`game.rs`), which horizon-official registers. The launcher and the relay don't need it.
 game = ["dep:horizon-platform"]
 
-[[bin]]
-name = "horizon-atyha"
-path = "src/bin/horizon-atyha.rs"
-required-features = ["atyha-bridge"]
-
 [lints]
 workspace = true
 

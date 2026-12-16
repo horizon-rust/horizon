@@ -270,35 +270,22 @@ host's version), `host_unreachable`, `full`, `rate_limited`, `bad_request`.
   other).
 
 
-## Optional Atyha transport for a LAN world
+## Optional Atyha sharing
 
-This experimental companion is off by default and does not change the existing
-Friends menu or invite codes. Both players build it from the same checkout:
+In the official game, open a single-player world and go to **Play with Friends
+→ Share via Atyha**. Copy the resulting invite with **Copy Code** and send it
+privately. Your friend opens **Join a Friend**, pastes the whole `ATYHA-…` code
+and presses **Join**. No command line, dedicated game server, or manual router
+port is needed. **Start Sharing** still uses the existing transport and codes.
 
-```sh
-cargo build --locked -p horizon-friends --features atyha-bridge --bin horizon-atyha
-```
+Only choosing **Share via Atyha** starts its signaling connections. The host
+keeps the existing LAN world and account checks, but Atyha does not ask the
+router to open a port. The world is still shared on the local network as with
+Open to LAN. Stop sharing to end the code and the Atyha sessions.
 
-1. The host opens a single-player world and uses **Open to LAN** as usual.
-2. Both players set `HORIZON_ATYHA_PASSWORD` to the same strong random password
-   and keep it private. The host runs `target/debug/horizon-atyha host <LAN-port>`.
-   Share the printed invite code and password privately.
-3. The guest runs `target/debug/horizon-atyha join <invite-code>` and pastes the
-   printed loopback address into **Multiplayer → Direct Connection**.
-4. Stop the host companion with Ctrl+C to close the room. Close the LAN world
-   separately if desired. A reconnect needs a fresh guest companion.
-
-This does not start a dedicated game server or ask the router to forward a
-port. The host's normal Open to LAN setting can still expose the world to
-nearby devices on their own network. The companion only connects to that
-world on loopback and does not change online-mode authentication. The guest
-listener is loopback-only and intended for a trusted local desktop, not a
-shared machine with untrusted local users.
-
-Atyha uses Nostr relays for signaling and STUN for peer discovery. Restrictive
-networks can require TURN; no TURN service is bundled. Supply the host's ICE
-servers via `HORIZON_ATYHA_ICE`, a JSON list of objects with `urls` and,
-where applicable, `username` and `credential`. To choose signaling relays,
-set `HORIZON_ATYHA_RELAYS` to the same comma-separated secure WebSocket URLs
-on both machines. Relays and any STUN/TURN service see connection metadata.
-The Minecraft stream is carried over the authenticated WebRTC connection.
+Atyha uses public Nostr relays for signaling and STUN for peer discovery.
+The Minecraft stream goes through WebRTC. Neither relay nor STUN is a game
+server; each can see connection metadata. If direct ICE cannot work across
+restrictive NATs, try standard sharing with a reachable relay or VPN. This
+mode does not bundle a TURN service. Official builds can omit the experimental
+transport by disabling the `atyha-friends` feature.

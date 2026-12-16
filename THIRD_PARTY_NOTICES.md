@@ -2,7 +2,7 @@
 
 ## Atyha
 
-The optional `horizon-atyha` companion uses [Atyha](https://github.com/ngspades/atyha)
+The optional Play with Friends Atyha transport uses [Atyha](https://github.com/ngspades/atyha)
 under MIT, pinned to the Rust SDK revision recorded in `Cargo.lock`.
 
 ```text

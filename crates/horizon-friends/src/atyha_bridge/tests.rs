@@ -1,41 +1,22 @@
-#![cfg(feature = "atyha-bridge")]
 //! Local signalling, real ICE/DTLS/SCTP peers, and a Minecraft status exchange.
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     net::{TcpListener as Listener, TcpStream as Stream},
-    process::{Child, Command, Stdio},
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::broadcast, time::timeout};
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
-struct Process(Child);
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
+use super::*;
 
-fn start(mode: &str, arg: &str, relay: &str) -> (Process, String) {
-    let mut child = Process(
-        Command::new(env!("CARGO_BIN_EXE_horizon-atyha"))
-            .args([mode, arg])
-            .env("HORIZON_ATYHA_PASSWORD", "test-only password with spaces")
-            .env("HORIZON_ATYHA_RELAYS", relay)
-            .env("HORIZON_ATYHA_ICE", "[]")
-            .env("HORIZON_ATYHA_LOOPBACK", "1")
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut ready = String::new();
-    BufReader::new(child.0.stdout.take().unwrap())
-        .read_line(&mut ready)
-        .unwrap();
-    (child, ready.trim().split_once(": ").unwrap().1.to_owned())
+fn local_config(password: String, relay: &str) -> Config {
+    let mut config = config(password);
+    config.relays = vec![relay.to_owned()];
+    config.ice.clear();
+    config.loopback = true;
+    config
 }
 
 #[tokio::test]
@@ -78,7 +59,7 @@ async fn two_guests_exchange_vanilla_status_packets() {
     });
     let test = tokio::task::spawn_blocking(move || {
         // Minecraft handshake (status) followed by an empty status request.
-        let request = [8, 0, 0x83, 0x06, 1, b'x', 99, 221, 1, 1, 0];
+        let request = [8, 0, 0x89, 0x06, 1, b'x', 99, 221, 1, 1, 0];
         // Status JSON with a larger body to exercise multiple WebRTC chunks and ACKs.
         let body = format!("{{\"description\":\"{}\"}}", "x".repeat(40000));
         fn varint(mut value: usize) -> Vec<u8> {
@@ -113,15 +94,37 @@ async fn two_guests_exchange_vanilla_status_packets() {
                 client.write_all(&expected).unwrap();
             }
         });
-        let (_host, code) = start("host", &port.to_string(), &relay);
+        let host = Host::start_with(port, |password| local_config(password, &relay)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let code = loop {
+            if let Some(Ok(HostEvent::Code(code))) = host.poll().pop() {
+                break code;
+            }
+            assert!(std::time::Instant::now() < deadline, "room not started");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(has_invite_prefix(&code));
+        let (room, password) = parse(&code).unwrap();
+        assert_eq!(password.len(), 32);
+        assert!(!public_id(&code).unwrap().contains(&password));
+        assert!(!public_id(&code).unwrap().contains(room.as_str()));
         let mut joins = Vec::new();
         for _ in 0..2 {
             let relay = relay.clone();
             let code = code.clone();
             let response = response.clone();
             joins.push(std::thread::spawn(move || {
-                let (_guest, address) = start("join", &code, &relay);
+                let tunnel =
+                    open_with(&code, move |password| local_config(password, &relay)).unwrap();
+                let address = ("127.0.0.1", tunnel.port);
+                let mut rejected = Stream::connect(address).unwrap();
+                rejected.write_all(&[0; TOKEN_LEN]).unwrap();
+                rejected
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                assert_eq!(rejected.read(&mut [0]).unwrap(), 0);
                 let mut client = Stream::connect(address).unwrap();
+                client.write_all(&tunnel.token).unwrap();
                 client
                     .set_read_timeout(Some(Duration::from_secs(15)))
                     .unwrap();

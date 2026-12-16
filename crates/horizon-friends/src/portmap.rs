@@ -943,7 +943,10 @@ mod tests {
         };
         let mut m = map(&targets, Ipv4Addr::new(192, 168, 1, 20), 25580, LEASE).unwrap();
         assert_eq!(m.method, Method::Pcp);
-        assert_eq!(m.external, "198.51.100.7:26580".parse().unwrap());
+        assert_eq!(
+            m.external,
+            "198.51.100.7:26580".parse::<SocketAddr>().unwrap()
+        );
         assert_eq!(table.lock().unwrap()[&25580], (26580, 3600));
         assert!(!m.due());
         m.renew().unwrap();
@@ -992,7 +995,10 @@ mod tests {
 
     #[test]
     fn a_short_lease_is_renewed_no_more_than_every_30_seconds() {
-        let mut m = Mapping::granted(Method::Pcp, "198.51.100.7:26580".parse().unwrap());
+        let mut m = Mapping::granted(
+            Method::Pcp,
+            "198.51.100.7:26580".parse::<SocketAddr>().unwrap(),
+        );
         m.lifetime = Duration::from_secs(10);
         m.renewed = Instant::now() - Duration::from_secs(20);
         assert!(!m.due(), "half of 10 s has passed, 30 s hasn't");
@@ -1014,7 +1020,10 @@ mod tests {
         };
         let m = map(&targets, Ipv4Addr::new(192, 168, 1, 20), 25580, LEASE).unwrap();
         assert_eq!(m.method, Method::NatPmp);
-        assert_eq!(m.external, "198.51.100.7:26580".parse().unwrap());
+        assert_eq!(
+            m.external,
+            "198.51.100.7:26580".parse::<SocketAddr>().unwrap()
+        );
         m.remove();
         assert!(table.lock().unwrap().is_empty());
     }
@@ -1099,7 +1108,10 @@ mod tests {
         let client = Ipv4Addr::new(192, 168, 1, 20);
         let mut m = map(&targets, client, 25580, LEASE).unwrap();
         assert_eq!(m.method, Method::Upnp);
-        assert_eq!(m.external, "198.51.100.8:25580".parse().unwrap());
+        assert_eq!(
+            m.external,
+            "198.51.100.8:25580".parse::<SocketAddr>().unwrap()
+        );
         assert_eq!(
             table.lock().unwrap()[&25580],
             (25580, "192.168.1.20".into(), 3600)
