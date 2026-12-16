@@ -2226,32 +2226,72 @@ fn a_session_change_while_reading_fails_immediately_before_read_finishes() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let cancel = Arc::new(AtomicBool::new(false));
     let (_tx, rx) = std::sync::mpsc::channel();
-    let mut request_id = 0;
-    let heard = with_heard(|game| {
-        let scope = game.replay_scope();
-        request_id = 42;
-        game.replay.opening = Some(ReplayOpening {
-            origin: Some(ReplayOrigin {
-                recording: "slow".into(),
-                request: request_id,
-                archive: None,
-                replacing: None,
-            }),
-            scope,
-            cancel: cancel.clone(),
-            prepared: rx,
-            thread: None,
-        });
-        // A new connection happened while the recording was still being read.
-        game.replay.connections += 1;
-        game.native_replay_requests();
-        assert!(
-            cancel.load(Ordering::Relaxed),
-            "in-flight read should be cancelled immediately on session change"
-        );
-        assert!(game.replay.opening.is_none());
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let _ = release_rx.recv();
     });
-    assert_eq!(heard, [format!("failed slow WorldBusy #{request_id}")]);
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let mods: mod_api::Mods =
+        vec![ModEntry::new("editor", Box::new(Heard(Arc::clone(&heard))))].into();
+    let request_id = 42;
+    with_mods(mods, || {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let scope = game.replay_scope();
+            game.replay.opening = Some(ReplayOpening {
+                origin: Some(ReplayOrigin {
+                    recording: "slow".into(),
+                    request: request_id,
+                    archive: None,
+                    replacing: None,
+                }),
+                scope,
+                cancel: cancel.clone(),
+                prepared: rx,
+                thread: Some(worker),
+            });
+            // A new connection happened while the recording was still being read.
+            game.replay.connections += 1;
+            game.native_replay_requests();
+            assert!(
+                cancel.load(Ordering::Relaxed),
+                "in-flight read should be cancelled immediately on session change"
+            );
+            assert_eq!(
+                heard.lock().unwrap().as_slice(),
+                [format!("failed slow WorldBusy #{request_id}")],
+                "failure should be reported immediately before the reading thread finishes"
+            );
+            let opening = game
+                .replay
+                .opening
+                .as_ref()
+                .expect("unfinished worker should keep the opening slot occupied until exit");
+            assert!(opening.origin.is_none());
+
+            // Release the worker and wait for it to finish, then poll again to clean up.
+            drop(release_tx);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while game
+                .replay
+                .opening
+                .as_ref()
+                .and_then(|o| o.thread.as_ref())
+                .is_some_and(|t| !t.is_finished())
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for cancelled replay reader worker to exit"
+                );
+                std::thread::yield_now();
+            }
+            game.native_replay_requests();
+            assert!(game.replay.opening.is_none());
+        });
+    });
+    assert_eq!(
+        heard.lock().unwrap().as_slice(),
+        [format!("failed slow WorldBusy #{request_id}")]
+    );
 }
 
 /// Dropping the game while a recording is still being read cancels the in-flight read cleanly.
