@@ -1816,6 +1816,7 @@ fn read_stack(r: &mut Reader, delimited: bool) -> Result<Option<Stack>> {
             + removed.iter().map(|kind| varint_size(*kind)).sum::<usize>();
         let mut patch = Writer {
             data: Vec::with_capacity(capacity),
+            large_nbt: Vec::new(),
         };
         patch.varint(added.len() as i32);
         patch.varint(removed.len() as i32);
