@@ -3084,7 +3084,7 @@ impl Game<'_> {
     /// a loot place is captured for every roll, so it must not build a
     /// `MobWorld` (and its mob/team view) to ask.
     pub(in crate::game) fn smokey_at(&self, pos: [i32; 3]) -> bool {
-        horizon_client::beehive::smokey_with(
+        horizon_client::beehive::smokey_with_source(
             pos,
             |x, y, z| &self.res.facts().get(self.world.block(x, y, z)).name,
             |x, y, z, key| {
@@ -3120,6 +3120,7 @@ impl Game<'_> {
                     })
                     .unwrap_or_default()
             },
+            |x, y, z| self.mod_smokey_source(x, y, z),
         )
     }
     /// Where a loot roll at `origin` happens, for a mod's own loot kinds:
