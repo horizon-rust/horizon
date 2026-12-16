@@ -2216,6 +2216,7 @@ impl<'a> Plan<'a> {
     }
 
     /// One JSON table, rewritten.
+    #[cfg(test)]
     fn json(&self, name: &str, doc: &mut J) -> Result<()> {
         self.json_with(name, doc, None)
     }
