@@ -1546,6 +1546,22 @@ pub(crate) fn may_start(
     )
     .is_some()
 }
+
+pub(crate) fn may_start_with_seed(
+    registry: &StructureRegistry,
+    resources: &StructureResources,
+    bindings: &FeatureBlockBindings<'_>,
+    context: &mut impl StartContext,
+    structure: usize,
+    chunk: ChunkPos,
+    seed: i64,
+) -> bool {
+    let mut salted = SaltedStartContext {
+        inner: context,
+        seed,
+    };
+    may_start(registry, resources, bindings, &mut salted, structure, chunk)
+}
 /// What [`generate`] made: the start, or with `stub_only` only that it may start.
 enum Generated {
     Start(StructureStart),

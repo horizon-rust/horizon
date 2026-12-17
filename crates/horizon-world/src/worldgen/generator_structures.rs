@@ -11,7 +11,7 @@ use super::{
         start::{
             Piece, Rings, StartContext, StartPlacement, StructureDef, StructureKind,
             StructureRegistry, StructureStart, beardifier, create_starts, create_starts_salted,
-            may_start, trim_starts, try_generate,
+            may_start_with_seed, trim_starts, try_generate,
         },
         stronghold::RingSearch,
     },
@@ -579,7 +579,7 @@ impl StructureState {
                 continue;
             }
             for &(s, _) in &set.structures {
-                let may = may_start(
+                let may = super::structure::start::may_start(
                     &self.registry,
                     &self.resources,
                     &self.bindings,
@@ -895,6 +895,10 @@ impl StructureState {
             return Some(found);
         }
         let saved = self.saved.get().and_then(|source| source(chunk));
+        let saved_seed = self
+            .salting
+            .get()
+            .map_or_else(|| context.seed(), |s| s.seed_for(context.seed(), chunk));
         let saved = saved
             .iter()
             .flat_map(|starts| starts.iter())
@@ -909,7 +913,7 @@ impl StructureState {
                     &self.registry.structures[index],
                     chunk,
                     tag,
-                    context.seed(),
+                    saved_seed,
                     &self.resources,
                     &self.bindings,
                 )
@@ -1038,32 +1042,34 @@ impl StructureState {
         let wanted_structures: Vec<usize> = (0..self.registry.structures.len())
             .filter(|&s| wanted(s))
             .collect();
-        let found_at = |this: &Self, context: &mut C, chunk: ChunkPos| -> Option<String> {
-            // StructureCheck.checkStart: a chunk with no starts built or saved yet is first
-            // asked whether a wanted structure could start there (canCreateStructure, a
-            // jigsaw's start piece and its biome), and only then are all its starts built,
-            // layouts included. A map's search for a camp of a rarer biome built thousands of
-            // chunks' starts on the server thread, seconds of it (#8669).
-            if this.starts.get((chunk.x, chunk.z)).is_none()
-                && !context.is_old_chunk(chunk)
-                && !wanted_structures.iter().any(|&s| {
-                    may_start(
-                        &this.registry,
-                        &this.resources,
-                        &this.bindings,
-                        context,
-                        s,
-                        chunk,
-                    )
-                })
-            {
-                return None;
-            }
-            this.starts_at(context, chunk)
-                .iter()
-                .find(|s| wanted(s.structure) && !skip(&s.name, chunk))
-                .map(|s| s.name.clone())
-        };
+        let found_at =
+            |this: &Self, context: &mut C, chunk: ChunkPos, eff_seed: i64| -> Option<String> {
+                // StructureCheck.checkStart: a chunk with no starts built or saved yet is first
+                // asked whether a wanted structure could start there (canCreateStructure, a
+                // jigsaw's start piece and its biome), and only then are all its starts built,
+                // layouts included. A map's search for a camp of a rarer biome built thousands of
+                // chunks' starts on the server thread, seconds of it (#8669).
+                if this.starts.get((chunk.x, chunk.z)).is_none()
+                    && !context.is_old_chunk(chunk)
+                    && !wanted_structures.iter().any(|&s| {
+                        may_start_with_seed(
+                            &this.registry,
+                            &this.resources,
+                            &this.bindings,
+                            context,
+                            s,
+                            chunk,
+                            eff_seed,
+                        )
+                    })
+                {
+                    return None;
+                }
+                this.starts_at(context, chunk)
+                    .iter()
+                    .find(|s| wanted(s.structure) && !skip(&s.name, chunk))
+                    .map(|s| s.name.clone())
+            };
         let mut spaced_sets = Vec::new();
         for &si in &self.possible_sets {
             let set = &self.registry.sets[si];
@@ -1082,7 +1088,7 @@ impl StructureState {
                         let d = dist([c.x * 16 + 8, 32, c.z * 16 + 8]);
                         if nearest.as_ref().is_none_or(|(n, ..)| d < *n)
                             && self.registry.is_structure_chunk(set, seed, c.x, c.z, rings)
-                            && let Some(name) = found_at(self, context, c)
+                            && let Some(name) = found_at(self, context, c, seed)
                         {
                             nearest = Some((d, c, name));
                         }
@@ -1150,7 +1156,7 @@ impl StructureState {
                                 ) {
                                     continue;
                                 }
-                                if let Some(name) = found_at(self, context, c) {
+                                if let Some(name) = found_at(self, context, c, eff_seed) {
                                     let p = set.locate_pos(c);
                                     let d = dist(p);
                                     if best.as_ref().is_none_or(|(b, ..)| d < *b) {
