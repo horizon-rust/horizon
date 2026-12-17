@@ -103,7 +103,7 @@ fn valid_open_uri(uri: &str) -> bool {
 /// A web URL accepted from a client mod (`ClientHost::open_url`): `http://` or `https://`
 /// (case-insensitive) with a non-empty host and no whitespace or control characters.
 pub fn valid_web_url(uri: &str) -> bool {
-    if !valid_open_uri(uri) {
+    if !valid_open_uri(uri) || uri.chars().any(char::is_whitespace) {
         return false;
     }
     let Some((_, rest)) = uri.split_once(':') else {
@@ -116,7 +116,31 @@ pub fn valid_web_url(uri: &str) -> bool {
         .split(['/', '?', '#'])
         .next()
         .unwrap_or_default();
-    !authority.is_empty()
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        let Some((inner, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if !after.is_empty()
+            && !after
+                .strip_prefix(':')
+                .is_some_and(|p| p.chars().all(|c| c.is_ascii_digit()))
+        {
+            return false;
+        }
+        inner
+    } else {
+        match host_port.split_once(':') {
+            Some((h, port)) => {
+                if !port.chars().all(|c| c.is_ascii_digit()) {
+                    return false;
+                }
+                h
+            }
+            None => host_port,
+        }
+    };
+    !host.is_empty()
 }
 
 /// Starts the desktop opener on `arg` and reaps it without blocking the UI thread.
@@ -291,6 +315,7 @@ mod tests {
             "https://example.com",
             "http://example.com/wiki?page=1#top",
             "HTTPS://LOCALHOST:8080/docs",
+            "http://[::1]:8080/status",
         ] {
             assert!(valid_web_url(ok), "{ok}");
         }
@@ -301,11 +326,18 @@ mod tests {
             "https:///path",
             "https://?query=1",
             "https://#frag",
+            "https://:8080",
+            "https://user@",
+            "https://user@:8080",
+            "https://[]",
+            "https://[::1",
+            "https://example.com:abc",
             "http:example.com",
             "file:///C:/Windows",
             "ftp://example.com",
             "javascript:alert(1)",
             "https://exa mple.com",
+            "https://exa\u{00A0}mple.com",
             "https://example.com/\n",
             "",
         ] {

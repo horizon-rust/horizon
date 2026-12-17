@@ -2,7 +2,7 @@
 //! player to open an `http`/`https` link through vanilla's link confirmation screen
 //! (`ConfirmLinkScreen`), or open its own config/data folder or the player's
 //! screenshots folder in the desktop file manager (`Blaze3D.openPath`).
-use super::Game;
+use super::{Game, Screen};
 use mod_api::ClientFolder;
 use std::path::{Path, PathBuf};
 
@@ -29,7 +29,7 @@ impl Game<'_> {
         if !self.can_open_desktop() || !horizon_client::desktop::valid_web_url(url) {
             return false;
         }
-        if self.link_prompt.is_some() {
+        if self.link_prompt.is_some() || self.screen == Screen::ConfirmLink {
             return false;
         }
         let mut pending = self.pending_mod_link.borrow_mut();
@@ -46,10 +46,14 @@ impl Game<'_> {
         let Some(url) = self.pending_mod_link.borrow_mut().take() else {
             return;
         };
-        if self.link_prompt.is_some() {
+        if self.link_prompt.is_some() || self.screen == Screen::ConfirmLink {
             return;
         }
-        if self.open_screen_overlay("link_prompt", |game| game.link_prompt = Some(url)) {
+        if self.open_screen_overlay("link_prompt", |game| {
+            // Gui.setScreen: KeyMapping.releaseAll, so held movement keys don't keep moving the player.
+            game.keys.clear();
+            game.link_prompt = Some(url);
+        }) {
             self.capture(false);
         }
     }
@@ -186,12 +190,25 @@ mod tests {
             // Dismissing via No clears the prompt and allows another request.
             game.answer_link_prompt(false);
             assert!(game.link_prompt.is_none());
+
+            // The server-link confirmation screen (`Screen::ConfirmLink`) also blocks stacking.
+            let prev_screen = game.screen;
+            game.screen = Screen::ConfirmLink;
+            assert!(!(game as &dyn ClientHost).open_url("https://example.com/stacked"));
+            game.screen = prev_screen;
+
+            // Opening the prompt releases held movement keys so the player stops walking behind it.
+            game.keys.press(
+                winit::keyboard::KeyCode::KeyW,
+                horizon_client::held::Source::Keyboard,
+            );
             assert!((game as &dyn ClientHost).open_url("http://example.com/donate"));
             game.apply_pending_mod_link();
             assert_eq!(
                 game.link_prompt.as_deref(),
                 Some("http://example.com/donate")
             );
+            assert!(!game.keys.raw(&winit::keyboard::KeyCode::KeyW));
             game.answer_link_prompt(false);
 
             // Server, splitscreen guest, and headless modes do nothing.
