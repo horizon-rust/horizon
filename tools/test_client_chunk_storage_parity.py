@@ -35,7 +35,7 @@ def main():
     build.mkdir(exist_ok=True)
     report = build / 'report.json'
     report.unlink(missing_ok=True)
-    classes, deps, oracle = harness.compile_oracle(build, ORACLE, jars, libraries, lock['minecraft']['java_major'])
+    oracle = lab.ROOT / 'mods/horizon/src/test/java/dev/horizonlab/parity' / (ORACLE + '.java')
     client = lab.ROOT / 'crates/horizon-client/src'
     sources = [Path(__file__).resolve(), oracle,
                client / 'game/network/remote/chunk_cache.rs',
@@ -45,6 +45,7 @@ def main():
                client / 'game/network/remote/tests.rs',
                client / 'game/network/remote_chunks.rs']
     hashes = base.source_hashes(sources)
+    classes, deps, _ = harness.compile_oracle(build, ORACLE, jars, libraries, lock['minecraft']['java_major'])
     with tempfile.TemporaryDirectory(prefix='horizon-client-chunk-storage-') as tmp:
         scratch = Path(tmp)
         env = game_environment(os.environ, scratch)

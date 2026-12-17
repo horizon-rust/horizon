@@ -1208,7 +1208,7 @@ impl Game<'_> {
     ) {
         self.enter_remote_dimension_body(spawn, keep_world, reason)
     }
-    pub(in crate::game) fn remote_chunk_in_range(&self, x: i32, z: i32) -> bool {
+    pub(super) fn remote_chunk_in_range(&self, x: i32, z: i32) -> bool {
         self.remote_chunk_in_range_body(x, z)
     }
     pub(in crate::game) fn chunk_inside_remote_range(center: (i32, i32), distance: i32, x: i32, z: i32) -> bool {

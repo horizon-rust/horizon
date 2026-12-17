@@ -76,6 +76,11 @@ impl Game<'_> {
     /// mods, as when it goes (`forget_all_remote_columns`); a placeholder stands until
     /// `enter_remote_dimension` makes the new level's world.
     fn keep_as_viewed(&mut self, slot: i32, cap: u32, seed: i64) {
+        // Columns outside the view stay behind: a viewed world takes no new column past its cap.
+        if let Some(r) = self.remote.as_ref() {
+            let (center, distance) = (r.chunk_center, r.view_distance);
+            self.drop_remote_chunks_out_of_range(center, distance);
+        }
         let mut columns: Vec<(i32, i32)> = self.world.chunks.keys().copied().collect();
         columns.sort_unstable();
         for (x, z) in columns {
@@ -216,6 +221,29 @@ mod tests {
         game.handle_packet(run(1, &[column(6, 6)])).unwrap();
         let b = viewed(&game, 1).unwrap();
         assert!(b.chunks.contains_key(&(5, 5)) && b.chunks.contains_key(&(6, 6)));
+    }
+
+    /// A column the view centre left behind does not travel into the viewed world of the level
+    /// left.
+    #[test]
+    #[ignore = "daily"]
+    fn a_travel_leaves_behind_columns_outside_the_view() {
+        let mut resources = None;
+        let mut game = client(&mut resources);
+        game.handle_packet(column(0, 0)).unwrap();
+        game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+            x: 400,
+            z: 1,
+        }))
+        .unwrap();
+        game.handle_packet(column(400, 1)).unwrap();
+        assert_eq!(own(&game), vec![(0, 0), (400, 1)]);
+        game.handle_packet(open(1, NETHER)).unwrap();
+        game.handle_packet(respawn(NETHER, 3)).unwrap();
+        game.handle_packet(swap(1)).unwrap();
+        let left = viewed(&game, 1).unwrap();
+        assert!(left.chunks.contains_key(&(400, 1)));
+        assert!(!left.chunks.contains_key(&(0, 0)));
     }
 
     /// A travel the client does not take as a swap, here into a viewed level whose dimension type
