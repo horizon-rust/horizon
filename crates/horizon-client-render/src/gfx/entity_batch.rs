@@ -39,10 +39,10 @@ pub const TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY: u32 = 44;
 pub const ADDITIVE_PARTICLE_OVERLAY: u32 = 45;
 /// Opaque or alpha-cutout entity/block-entity quad sampling a standalone dynamic GPU texture
 /// whose non-zero handle is bit-packed in `Vertex::glint_uv[0]`.
-pub const DYNAMIC_OPAQUE_OVERLAY: u32 = 47;
+pub const DYNAMIC_OPAQUE_OVERLAY: u32 = 49;
 /// Alpha-blended entity/block-entity quad sampling a standalone dynamic GPU texture (sorted
 /// far-to-near), whose non-zero handle is bit-packed in `Vertex::glint_uv[0]`.
-pub const DYNAMIC_TRANSLUCENT_OVERLAY: u32 = 48;
+pub const DYNAMIC_TRANSLUCENT_OVERLAY: u32 = 50;
 
 /// Whether `layer` names a standalone dynamic-texture quad material.
 #[inline]
@@ -352,6 +352,9 @@ pub const WATER_MASK_OVERLAY: u32 = 13;
 /// powered wither's armour). The light bytes carry the sprite's origin and the colour bytes its
 /// size (`breaking::stage_light`), the UV the scrolled position in the sprite.
 pub const ENERGY_SWIRL_OVERLAY: u32 = 34;
+/// Standalone additive armour enchantment foil: submits only the scrolling armour glint where the
+/// armour texture is opaque, without drawing the hidden armour material or writing depth/outlines.
+pub const ARMOR_GLINT_ONLY_OVERLAY: u32 = 47;
 /// The overlay of entity shadow quads (`RenderTypes.entityShadow`).
 pub const SHADOW_OVERLAY: u32 = 14;
 /// The overlay of translucent-layer particles (`SingleQuadParticle.Layer.translucent`).
@@ -410,8 +413,8 @@ pub(super) fn ordinary_vertices_at_cuts(
     walked
 }
 
-const OVERLAY_MATERIAL: [u8; 49] = {
-    let mut table = [0u8; 49];
+const OVERLAY_MATERIAL: [u8; 51] = {
+    let mut table = [0u8; 51];
     table[11] = 2;
     table[12] = 3;
     table[WATER_MASK_OVERLAY as usize] = 4;
@@ -421,6 +424,7 @@ const OVERLAY_MATERIAL: [u8; 49] = {
     table[TRANSLUCENT_GLINT_ITEM_OVERLAY as usize] = 8;
     table[FADED_GLINT_ITEM_OVERLAY as usize] = 8;
     table[ENERGY_SWIRL_OVERLAY as usize] = 5;
+    table[ARMOR_GLINT_ONLY_OVERLAY as usize] = 5;
     table[TEXT_POLYGON_OFFSET_OVERLAY as usize] = 1;
     table[WORLD_TEXT_OVERLAY as usize] = 11;
     table[WORLD_TEXT_POLYGON_OFFSET_OVERLAY as usize] = 12;
@@ -1056,6 +1060,7 @@ mod tests {
             TRANSLUCENT_ITEM_OVERLAY,
             TRANSLUCENT_GLINT_ITEM_OVERLAY,
             ENERGY_SWIRL_OVERLAY,
+            ARMOR_GLINT_ONLY_OVERLAY,
             WATER_MASK_OVERLAY,
             TRANSLUCENT_PARTICLE_OVERLAY,
             7,
@@ -1329,7 +1334,7 @@ mod tests {
                 11 => 2,
                 12 => 3,
                 WATER_MASK_OVERLAY => 4,
-                ENERGY_SWIRL_OVERLAY => 5,
+                ENERGY_SWIRL_OVERLAY | ARMOR_GLINT_ONLY_OVERLAY => 5,
                 SHADOW_OVERLAY => 6,
                 TRANSLUCENT_PARTICLE_OVERLAY => 7,
                 TRANSLUCENT_ITEM_OVERLAY
