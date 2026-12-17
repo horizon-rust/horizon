@@ -1137,3 +1137,14 @@ fn item_predicate_codecs_match_vanilla_26_3_sub_predicates_and_reject_malformed(
         );
     }
 }
+
+/// A mod axolotl variant is `<namespace>:<name>`; vanilla's bare names, `minecraft:` ids and junk are not it.
+#[test]
+fn a_mod_axolotl_variant_is_a_namespaced_name() {
+    use super::modded_axolotl_variant as modded;
+    assert!(modded("mavm:green"));
+    assert!(modded("my_mod:deep/blue-1"));
+    for no in ["lucy", "minecraft:lucy", "Mavm:green", "mavm:", ":green", "mavm:Green", "mavm:gr een", ""] {
+        assert!(!modded(no), "{no}");
+    }
+}
