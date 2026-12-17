@@ -118,6 +118,7 @@ impl Game<'_> {
                 random: horizon_core::random::EntityRandom::own(
                     horizon_client::random_source::entity(),
                 ),
+                size_answer: None,
             });
         } else if kind == "minecraft:cushion" {
             // BlockAttachedEntity.pos: `BlockPos.containing` of the spawn.
@@ -131,6 +132,7 @@ impl Game<'_> {
                 color: 0,
                 check_interval: 0,
                 custom_name: None,
+                size_answer: None,
             });
         } else if kind == "minecraft:lightning_bolt" {
             self.spawn_remote_bolt(id, position);
@@ -159,6 +161,7 @@ impl Game<'_> {
                 width,
                 height,
                 check_interval: 0,
+                size_answer: None,
             });
         } else if let Some(type_slot) = super::general::general_type_catalog().slot(kind) {
             let uuid = self.persist.uuids.get(&id).copied().unwrap_or([0; 4]);
@@ -175,6 +178,10 @@ impl Game<'_> {
                     previous: at,
                     velocity: Vec3::ZERO,
                     rotation: [yaw, pitch],
+                    previous_rotation: [yaw, pitch],
+                    age: 0,
+                    dimensions_override: None,
+                    render_bounds_override: None,
                     fall_distance: 0.0,
                     payload_version: catalog.payload_version(type_slot),
                     payload_bytes: Vec::new(),
@@ -194,7 +201,7 @@ impl Game<'_> {
     fn remote_painting_variant(&self, id: i32) -> Option<super::paintings::Variant> {
         let r = self.remote.as_ref()?;
         let name = r.registries.name("minecraft:painting_variant", id)?;
-        self.painting_variants.get(name).cloned()
+        self.painting_variants().get(name).cloned()
     }
 
     /// `handleSetEntityData` for an object: what changes how it looks.

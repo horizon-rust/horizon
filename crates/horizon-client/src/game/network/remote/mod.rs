@@ -255,8 +255,12 @@ pub(super) struct Tracked {
     /// this base, so the server's next delta still lands where it means.
     codec_base: [f64; 3],
     silent: bool,
+    /// AddEntity data (for projectiles, the owner's entity id).
+    spawn_data: i32,
     /// `Entity.vehicle`: the entity it rides (`SetPassengers`), whatever either one's type.
     pub(in crate::game) vehicle: Option<u32>,
+    /// `Entity.tickCount` on the client copy, wrapping like vanilla's `int`.
+    pub(in crate::game) tick_count: i32,
 }
 
 /// `Entity.startRiding` / `removePassenger` for a `SetPassengers` packet: the
@@ -455,13 +459,15 @@ impl CartLerp {
     }
 }
 
-/// `SteppedInterpolationHandler.doInterpolate`'s `setPos` and `setRot` on a
-/// mob: its yaw kept continuous (the same turn as vanilla's, without the
-/// wrap that would spin it in the frame between ticks), its pitch clamped.
+/// `SteppedInterpolationHandler.doInterpolate`: `setPos` and finite `setRot`.
 fn place_interpolated(m: &mut Mob, at: PosRot) {
     m.position = Vec3::new(at.position[0], at.position[1], at.position[2]);
-    m.yaw += wrap_degrees(at.yaw - m.yaw);
-    m.head_pitch = (at.pitch % 360.0).clamp(-90.0, 90.0);
+    let (y, p) = (
+        m.yaw + wrap_degrees(at.yaw - m.yaw),
+        (at.pitch % 360.0).clamp(-90.0, 90.0),
+    );
+    m.yaw = if y.is_finite() { y } else { m.yaw };
+    m.head_pitch = if p.is_finite() { p } else { m.head_pitch };
 }
 
 /// The packet a living entity's move came in.
@@ -597,6 +603,7 @@ pub(super) struct Remote {
     /// The block, item and fluid tags of `registries` by name, as native mods read them
     /// (`install_remote_tags`).
     pub(super) tags: Option<horizon_client::items::Items>,
+    pub(super) has_item_tags: bool,
     /// Synced data maps sent by the server on join or `/reload` (`install_remote_data_maps`).
     pub(in crate::game) data_maps: Option<crate::game::native_data_maps::DataMaps>,
     initial_data_maps: Option<Vec<u8>>,
@@ -606,6 +613,8 @@ pub(super) struct Remote {
     pub(super) enchantments: Option<Arc<horizon_client::enchant::Enchantments>>,
     /// The host's banner patterns and ordered loom tags, when synchronized.
     pub(super) banners: Option<Arc<horizon_client::banner::Banners>>,
+    /// The host's painting variants and `#minecraft:placeable` tag, when synchronized.
+    pub(super) painting_variants: Option<crate::game::paintings::PaintingVariants>,
     pub(super) joined: bool,
     /// The connection follows a `/transfer` (`ConnectScreen.startConnecting` with a
     /// `TransferState`): a failed join is titled `connect.failed.transfer`.
@@ -620,12 +629,14 @@ pub(super) struct Remote {
     pub(super) logged_in: bool,
     status: String,
     pub(in crate::game) entity_id: i32,
+    /// `Entity.tickCount` of the client's own `LocalPlayer`, wrapping like vanilla's `int`.
+    pub(in crate::game) own_tick_count: i32,
     local_entity_silent: bool,
     /// `Minecraft.cameraEntity` when the server put the view on another
     /// entity (ClientboundSetCameraPacket); None while it is the player.
     pub(super) camera: Option<i32>,
-    /// The item the player's use began with (`LivingEntity.useItem`).
-    pub(super) use_item: Option<Arc<str>>,
+    /// The stack the player's use began with (`LivingEntity.useItem`).
+    pub(super) use_item: Option<ItemStack>,
     pub(super) dimension: DimensionType,
     /// The level's key (`minecraft:overworld`): where its far terrain is kept.
     pub(in crate::game) level: String,
@@ -751,8 +762,9 @@ pub(super) struct Remote {
     pub(super) first_passenger: bool,
     /// The player's place in its vehicle's `getPassengers`.
     pub(super) passenger_index: usize,
-    /// Item entities waiting for their item data: where they are and their motion.
-    pub(super) pending_items: HashMap<i32, ([f64; 3], Vec3)>,
+    /// Item entities waiting for their item data: where they are, their motion,
+    /// and any entity flags (`DATA_NO_GRAVITY`) that arrived before the stack.
+    pub(super) pending_items: HashMap<i32, entity_updates::PendingItem>,
     /// The entities in view as the server's packets last said them, for a recording that starts
     /// mid-session (`studio::entity_mirror`).
     pub(super) entity_mirror: horizon_client::studio::entity_mirror::EntityMirror,
@@ -855,7 +867,7 @@ pub(super) struct Remote {
     /// The local player's profile UUID (always in the level).
     pub(in crate::game) profile: u128,
     /// The local player's profile name: its score holder and team member.
-    pub(super) profile_name: String,
+    pub(in crate::game) profile_name: String,
     /// `MultiPlayerGameMode.destroyBlockPos`, `.destroyProgress` and the face last sent: the block
     /// the break targets, which outlives the break itself.
     destroying: Option<([i32; 3], u8, f32)>,
@@ -1314,7 +1326,7 @@ impl Game<'_> {
     pub(super) fn inventory_screen_slot(menu: &str, slot: i32) -> Option<usize> {
         Self::inventory_screen_slot_body(menu, slot)
     }
-    pub(super) fn menu_slot_index(menu: &str, internal: usize) -> Option<usize> {
+    pub(in crate::game) fn menu_slot_index(menu: &str, internal: usize) -> Option<usize> {
         Self::menu_slot_index_body(menu, internal)
     }
     pub(super) fn remote_station_kind(menu: &str) -> Option<super::stations::Kind> {
@@ -1372,18 +1384,17 @@ impl Game<'_> {
     pub(super) fn store_skin(&mut self, location: String, rgba: Vec<u8>) {
         self.store_skin_body(location, rgba)
     }
-    fn again_skin(&mut self, location: &str) -> bool {
+    fn again_skin(&self, location: &str) -> bool {
         self.again_skin_body(location)
     }
-    pub(super) fn drawn_skin(
-        &mut self,
-        uuid: u128,
-        (skin, slim): (String, bool),
-    ) -> (String, bool) {
+    pub(super) fn drawn_skin(&self, uuid: u128, (skin, slim): (String, bool)) -> (String, bool) {
         self.drawn_skin_body(uuid, (skin, slim))
     }
-    pub(super) fn face_skin(&mut self, uuid: u128, skin: &str) -> String {
+    pub(super) fn face_skin(&self, uuid: u128, skin: &str) -> String {
         self.face_skin_body(uuid, skin)
+    }
+    pub(in crate::game) fn player_face_skin(&self, uuid: u128) -> String {
+        self.player_face_skin_body(uuid)
     }
     pub(super) fn spectator_live_parts<'a>(
         remote: Option<&'a Remote>,
@@ -1477,14 +1488,14 @@ impl Game<'_> {
     }
     fn remote_player_eating(
         &mut self,
-        item: &str,
+        stack: &ItemStack,
         ticks: u32,
         at: [f64; 3],
         eye: f64,
         pitch: f32,
         yaw: f32,
     ) {
-        self.remote_player_eating_body(item, ticks, at, eye, pitch, yaw)
+        self.remote_player_eating_body(stack, ticks, at, eye, pitch, yaw)
     }
     pub(in crate::game) fn send_export_view_position(&mut self) {
         if !self.replay.playing()
@@ -1502,6 +1513,9 @@ impl Game<'_> {
     }
     pub(super) fn send_creative_slots(&mut self) {
         self.send_creative_slots_body()
+    }
+    pub(super) fn send_creative_slots_since(&mut self, before: &[Option<ItemStack>]) {
+        self.send_creative_slots_since_body(before)
     }
     fn remote_synced(&mut self) {
         self.remote_synced_body()
@@ -1652,7 +1666,7 @@ impl Game<'_> {
     fn remote_handle_input(&mut self) {
         self.remote_handle_input_body()
     }
-    fn remote_send_carried(&self) {
+    pub(super) fn remote_send_carried(&self) {
         self.remote_send_carried_body()
     }
     fn remote_sweep_event(&mut self, target: &str, living: bool) {
@@ -1702,7 +1716,7 @@ impl Game<'_> {
     }
 
     // menus.rs
-    pub(super) fn remote_menu(&self) -> (i32, String) {
+    pub(in crate::game) fn remote_menu(&self) -> (i32, String) {
         self.remote_menu_body()
     }
     pub(super) fn remote_menu_ops(&mut self, ops: &[(Option<usize>, i32, Input)]) -> bool {
@@ -1738,7 +1752,7 @@ impl Game<'_> {
     fn remote_reject_container(&mut self, container: i32) {
         self.remote_reject_container_body(container)
     }
-    fn remote_close_local(&mut self) {
+    pub(in crate::game) fn remote_close_local(&mut self) {
         self.remote_close_local_body()
     }
     fn remote_open_merchant(
@@ -1760,7 +1774,7 @@ impl Game<'_> {
     }
 
     // screens.rs
-    pub(super) fn remote_menu_type(&self) -> Option<&str> {
+    pub(in crate::game) fn remote_menu_type(&self) -> Option<&str> {
         self.remote_menu_type_body()
     }
     pub(super) fn remote_menu_title(&self) -> Option<horizon_client::text::Text> {
@@ -1836,7 +1850,7 @@ fn look_at_rotation(from: [f64; 3], to: [f64; 3]) -> (f32, f32) {
 
 /// `PositionMoveRotation.calculateAbsolute`'s pitch: the packet's pitch,
 /// added to `source` when it is relative, clamped to +-90.
-fn position_packet_pitch(source: f32, change: f32, relative: bool) -> f32 {
+pub(super) fn position_packet_pitch(source: f32, change: f32, relative: bool) -> f32 {
     let offset = if relative { source } else { 0.0 };
     (offset + change).clamp(-90.0, 90.0)
 }
@@ -2275,8 +2289,17 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
     fn pick(&mut self) {
         // Minecraft.pickBlockOrEntity: an entity before the block is asked
         // for (`handlePickItemFromEntity`), else the block.
-        if let Some(entity) = self.0.pick_entity_hit() {
-            if let Some(id) = entity {
+        let mut block = None;
+        let mut entity = None;
+        if let Some(hit) = self.0.pick_entity_hit() {
+            let Some(id) = hit else { return };
+            entity = self
+                .0
+                .native_lifecycle
+                .epoch()
+                .map(|epoch| mod_api::EntityRef::new(epoch, id as u32));
+            if entity.is_none() {
+                // No epoch to name the entity with: vanilla pick stands.
                 if self
                     .0
                     .native_interaction(
@@ -2292,21 +2315,44 @@ impl horizon_client::interaction_input::InteractionWorld for RemoteInputWorld<'_
                     id,
                     include_data: self.0.has_control_down(),
                 }));
-            }
-        } else if let Some(hit) = self.0.pick() {
-            if self
-                .0
-                .native_interaction(
-                    InteractionKey::PickBlock,
-                    Hand::Main,
-                    mod_api::InteractionAttempt::Press,
-                )
-                .canceled
-            {
                 return;
             }
+        } else if let Some(hit) = self.0.pick() {
+            block = Some(mod_api::BlockPos::new(hit.pos[0], hit.pos[1], hit.pos[2]));
+        } else {
+            return;
+        }
+        if self
+            .0
+            .native_interaction(
+                InteractionKey::PickBlock,
+                Hand::Main,
+                mod_api::InteractionAttempt::Press,
+            )
+            .canceled
+        {
+            return;
+        }
+        // `client_pick`: observe, cancel, or redirect the target. The stack
+        // is the server's to decide here, so a set stack is ignored.
+        let mut stack = None;
+        let mut canceled = false;
+        self.0
+            .native_client_pick(&mut block, &mut entity, &mut stack, &mut canceled);
+        // Clearing both targets cancels; a final target outside vanilla
+        // reach, or a stale-epoch entity, is not sent either. The server
+        // checks reach again, but it cannot recover a discarded epoch.
+        if canceled || !self.0.client_pick_target_ok(block, entity) {
+            return;
+        }
+        if let Some(entity) = entity {
+            self.0.send(S::PickItemFromEntity(play::PickItemFromEntity {
+                id: entity.id() as i32,
+                include_data: self.0.has_control_down(),
+            }));
+        } else if let Some(block) = block {
             self.0.send(S::PickItemFromBlock(play::PickItemFromBlock {
-                pos: hit.pos,
+                pos: [block.x, block.y, block.z],
                 include_data: self.0.has_control_down(),
             }));
         }
@@ -2434,6 +2480,12 @@ impl Remote {
         self.entities
             .get(&id)
             .map(|t| (t.kind.as_str(), t.position))
+    }
+    /// Owner id from `Projectile.recreateFromPacket`. Only call for a projectile:
+    /// other entity classes give the packet's data field different meanings.
+    pub(super) fn tracked_projectile_owner(&self, id: i32) -> Option<i32> {
+        let owner = self.entities.get(&id)?.spawn_data;
+        (owner != 0 && owner != id).then_some(owner)
     }
     /// The profile of the player entity `id`: this window's own player, or
     /// another one by the UUID it was added with and its profile name.
@@ -2806,6 +2858,8 @@ pub(crate) mod tests;
 mod client_tick_rate_tests;
 #[cfg(test)]
 mod movement_input_tests;
+#[cfg(test)]
+mod no_gravity_tests;
 #[cfg(test)]
 #[path = "player_tick_tests.rs"]
 mod player_tick_tests;

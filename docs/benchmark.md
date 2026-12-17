@@ -80,7 +80,7 @@ The report is the [benchmark report format](benchmark-report.md): startup to the
 
 ## Reproduce it
 
-You need Horizon built (`cargo build --release -p horizon-game -p horizon-client-lib --bins`) and its resources prepared from your own copy of 26.3 (which also provides `.local/minecraft/26.3`, the vanilla client the driver starts), Java 25 with `javac`, and Python 3.11 or newer.
+You need Horizon built (`cargo build --release -p horizon-game -p horizon-ctl --bins`) and its resources prepared from your own copy of 26.3 (which also provides `.local/minecraft/26.3`, the vanilla client the driver starts), Java 25 with `javac`, and Python 3.11 or newer.
 
 ```sh
 python3 tools/perf_bench.py --game horizon --label horizon-mine
@@ -172,6 +172,16 @@ python3 tools/mob_tick_compare.py base.json branch.json   # per-phase median del
 ```
 
 A phase whose median moves by more than the run-to-run spread of the same commit (check by running one build three times back to back) is VM noise, not a result. The harness lives in `crates/horizon-client/src/game/mobs/mob_tick_bench.rs` behind the `mob-tick-bench` feature, which no shipped build enables.
+
+### Structure reach microbenchmark
+
+Natural spawning asks which structures reach a position on every attempt (`structures::reaching`, reached from `reaches_in` via `mobs_at`), but neither bench above exercises it: `spawning_bench` stubs `structures_at` and `mob_tick_bench`'s fixture chunks carry no structure references. `structures_reach_bench` drives `reaching` directly over a fixed fixture (a 128-piece fortress, a bastion sharing its start chunk, an unwanted mineshaft and a settled shipwreck) at a fixed position sequence, hashing every reach result: the hash is the outcome gate for a change to the test (`--expect-hash` against a base run's hash), and `--small` (2000 probes, 1 repeat) is the callgrind mode for exact instruction counts. The harness lives in `crates/horizon-client/src/game/administration/structures_bench.rs` behind the `structures-reach-bench` feature, which no shipped build enables.
+
+```sh
+cargo build --locked --release -p horizon-client --example structures_reach_bench --features structures-reach-bench
+./target/release/examples/structures_reach_bench [--small] [--iters N] [--repeats N] [--expect-hash HASH] [--json]
+valgrind --tool=callgrind ./target/release/examples/structures_reach_bench --small
+```
 
 ## Frame pacing
 

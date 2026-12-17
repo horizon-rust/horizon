@@ -23,6 +23,7 @@ use horizon_core::{
 use horizon_mod_package::content::{
     Block, BlockEntityType, BlockShapes, Content, CreativeTab, EntityType, FluidLook, MenuType,
     MobEffect, Rarity, StateProperty, StateValues, VanillaBlockShapes, VanillaShape,
+    sort_creative_tabs,
 };
 use horizon_mod_package::manifest::{
     JarInputsError, JarRef, collect_jar_requirements, missing_jars,
@@ -1037,6 +1038,10 @@ struct NewItem {
     arm_pose: Option<horizon_mod_package::content::ArmPose>,
     /// Explicit standing/wall placement: wall block, attachment direction, hanging sign.
     wall_pair: Option<(String, &'static str, bool)>,
+    /// Own mod block id for a generated `BlockItem`, so `block-behaviours.json`
+    /// points `fields.block` at the mod block even when cloning a template with
+    /// a shared item.
+    generated_block: Option<String>,
     template: Option<String>,
 }
 
@@ -1064,11 +1069,13 @@ struct Plan<'a> {
     defaults: BTreeMap<String, u32>,
     /// The gameplay rows' sound objects, by block, for `sounds` overrides.
     sounds: BTreeMap<String, J>,
-    /// The mods' creative tabs, in mod order.
+    /// The mods' creative tabs, in display order.
     tabs: Vec<&'a CreativeTab>,
     /// The mods' English names of their items and blocks (`item.<ns>.<path>`,
     /// `block.<ns>.<path>`), for the search tab.
     names: BTreeMap<String, String>,
+    /// Resolved `suspicious_stew_effects` declared by mod blocks, keyed by block id.
+    stew_effects: BTreeMap<String, Vec<(String, i32)>>,
 }
 
 /// Component types present in the vanilla item table.
@@ -1531,6 +1538,18 @@ impl<'a> Plan<'a> {
                     Some(file) => format!("{file}: {}", decl.id),
                     None => decl.id.clone(),
                 };
+                // Its block entity publishes its shapes, so one must stand there: a block entity
+                // type's, or the one a block with a menu gets.
+                if decl.shapes_from_block_entity
+                    && !block_entity_factories.contains_key(decl.id.as_str())
+                    && decl.menu.is_none()
+                {
+                    return Err(format!(
+                        "{decl_label}: shapes_from_block_entity needs a block entity type that \
+                         owns the block"
+                    )
+                    .into());
+                }
                 for key in decl.state_properties.keys() {
                     if properties(default).is_some_and(|p| p.get(key).is_some()) {
                         return Err(format!(
@@ -1777,6 +1796,7 @@ impl<'a> Plan<'a> {
                         };
                         (wall.clone(), attachment, hanging_sign)
                     }),
+                    generated_block: Some(b.decl.id.clone()),
                     template: None,
                 });
             }
@@ -1800,6 +1820,7 @@ impl<'a> Plan<'a> {
                     block: i.block.clone(),
                     arm_pose: i.arm_pose,
                     wall_pair: None,
+                    generated_block: None,
                     template: i.block.is_none().then(|| i.template.clone()),
                 });
             }
@@ -1808,9 +1829,50 @@ impl<'a> Plan<'a> {
         // Block items and standalone items share the same registry. Sort
         // them together by mod ID and entry name before assigning IDs.
         items.sort_by(|a, b| a.rename.to.cmp(&b.rename.to));
-        let mut tabs = Vec::new();
-        for m in &sorted {
-            tabs.extend(m.content.creative_tabs.iter());
+        let mut tabs: Vec<_> = sorted
+            .iter()
+            .flat_map(|m| &m.content.creative_tabs)
+            .collect();
+        sort_creative_tabs(&mut tabs)?;
+        let effects = mob_effects(mods);
+        let mut stew_effects = BTreeMap::new();
+        if blocks
+            .iter()
+            .any(|b| !b.decl.suspicious_stew_effects.is_empty())
+        {
+            let mut known_effects: BTreeSet<String> =
+                effects.iter().map(|e| e.id.clone()).collect();
+            if base.join("registries.json").exists() {
+                let registry = read_json(&base.join("registries.json"))?;
+                if let Some(J::Obj(entries)) = registry
+                    .get("minecraft:mob_effect")
+                    .and_then(|r| r.get("entries"))
+                {
+                    known_effects.extend(entries.iter().map(|(id, _)| id.clone()));
+                }
+            }
+            for b in &blocks {
+                if b.decl.suspicious_stew_effects.is_empty() {
+                    continue;
+                }
+                let mut resolved = Vec::with_capacity(b.decl.suspicious_stew_effects.len());
+                for entry in &b.decl.suspicious_stew_effects {
+                    let id = if entry.id.contains(':') {
+                        entry.id.clone()
+                    } else {
+                        format!("minecraft:{}", entry.id)
+                    };
+                    if !known_effects.contains(&id) {
+                        return Err(format!(
+                            "{}: suspicious_stew_effects references unknown mob effect {:?}",
+                            b.decl.id, entry.id
+                        )
+                        .into());
+                    }
+                    resolved.push((id, entry.duration));
+                }
+                stew_effects.insert(b.decl.id.clone(), resolved);
+            }
         }
         let lang = lang_names::for_mods(&sorted);
         let (vanilla_contexts, warnings) = vanilla_contexts(base, &sorted, &facts, &range)?;
@@ -1818,7 +1880,7 @@ impl<'a> Plan<'a> {
             blocks,
             items,
             vanilla_items,
-            effects: mob_effects(mods),
+            effects,
             fluids: fluids(mods),
             entity_types: entity_types(mods),
             block_entity_types: block_entity_types
@@ -1834,6 +1896,7 @@ impl<'a> Plan<'a> {
             sounds,
             tabs,
             names: lang,
+            stew_effects,
         })
     }
 
@@ -2090,6 +2153,19 @@ impl<'a> Plan<'a> {
             };
             let mut v = v.clone();
             v.rename(&i.rename, false);
+            // A generated `BlockItem` points at its own mod block in `block-behaviours.json`,
+            // even when its template shares an item whose `fields.block` named another block.
+            if !components
+                && let Some(block) = &i.generated_block
+                && matches!(v.get("class"), Some(J::Arr(classes)) if classes.iter().any(|c| matches!(c, J::Str(name) if name == "BlockItem")))
+            {
+                let mut fields = v
+                    .get("fields")
+                    .cloned()
+                    .unwrap_or(J::Obj(Default::default()));
+                fields.set("block", J::Str(block.clone()));
+                v.set("fields", fields);
+            }
             if components {
                 if i.own_item_name {
                     let key = i.rename.to.replacen(':', ".", 1).replace('/', ".");
@@ -2591,6 +2667,17 @@ impl<'a> Plan<'a> {
             if !scaffolding.is_empty() {
                 root.insert("scaffolding_collision".into(), Tag::IntArray(scaffolding));
             }
+            let mut published = Vec::new();
+            for block in &self.blocks {
+                if block.decl.shapes_from_block_entity {
+                    for offset in 0..block.order.len() {
+                        published.push((block.rename.first as usize + offset) as i32);
+                    }
+                }
+            }
+            if !published.is_empty() {
+                root.insert("block_entity_shapes".into(), Tag::IntArray(published));
+            }
         }
         let Some(Tag::IntArray(mapping)) = root.get_mut(&JavaString::from("cached_shapes")) else {
             return Err("collision table has no mapping".into());
@@ -2628,7 +2715,17 @@ impl<'a> Plan<'a> {
             row.set("column", J::Num((slot % 5).into()));
             row.set("page", J::Num((1 + i / 10).into()));
             row.set("title", J::Str(tab.title.clone()));
-            row.set("icon", stack(&tab.icon));
+            let icon = tab.icon_components.as_ref().map_or_else(
+                || stack(&tab.icon),
+                |components| {
+                    J::Str(format!(
+                        "{{count:1,id:\"{}\",components:{}}}",
+                        tab.icon,
+                        horizon_world::snbt_text::to_snbt(components)
+                    ))
+                },
+            );
+            row.set("icon", icon);
             row.set("visible", J::Bool(true));
             let items = tab
                 .items
@@ -3353,7 +3450,7 @@ struct Known {
     /// The worldgen loader's biomes and biome tags.
     biomes: std::collections::BTreeSet<String>,
     biome_tags: std::collections::BTreeSet<String>,
-    /// `data/<ns>/tags/<kind>/<path>.json` files the mods add.
+    /// The mods' tag paths and the virtual files in the convention layer.
     tag_files: std::collections::BTreeSet<String>,
     /// Vanilla's block and item tags, by kind (their paths in the base's
     /// `data/minecraft/tags/<kind>/`); a kind whose folder the base lacks is
@@ -3380,7 +3477,12 @@ impl Known {
             })
         };
         let mut vanilla_tags = BTreeMap::new();
+        let mut tag_files: std::collections::BTreeSet<_> = tags.keys().cloned().collect();
         for kind in ["block", "item"] {
+            for (id, _) in horizon_core::convention_tags::defaults(kind) {
+                let (ns, path) = id.split_once(':').unwrap();
+                tag_files.insert(format!("data/{ns}/tags/{kind}/{path}.json"));
+            }
             let dir = base.join("data/minecraft/tags").join(kind);
             if dir.is_dir() {
                 let mut paths = std::collections::BTreeSet::new();
@@ -3393,7 +3495,7 @@ impl Known {
             items,
             biomes: keys("worldgen/biomes.json")?,
             biome_tags: keys(BIOME_TAGS)?,
-            tag_files: tags.keys().cloned().collect(),
+            tag_files,
             vanilla_tags,
         })
     }

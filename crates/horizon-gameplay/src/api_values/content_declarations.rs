@@ -221,6 +221,15 @@ impl TryIntoEngine<()> for mod_api::Block {
             sign_text_glow: self.sign_text_glow,
             base_block: self.base_block.clone(),
             scaffolding_collision: self.scaffolding_collision,
+            shapes_from_block_entity: self.shapes_from_block_entity,
+            suspicious_stew_effects: self
+                .suspicious_stew_effects
+                .iter()
+                .map(|effect| engine::SuspiciousStewEffect {
+                    id: effect.id.clone(),
+                    duration: effect.duration,
+                })
+                .collect(),
         })
     }
 }

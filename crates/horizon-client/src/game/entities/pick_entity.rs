@@ -440,10 +440,8 @@ impl Game<'_> {
         else {
             return false;
         };
-        let d2: f64 = (0..3)
-            .map(|a| (eye[a] - eye[a].clamp(b.0[a], b.1[a])).powi(2))
-            .sum();
-        let range = self.entity_reach + 3.0;
+        let d2 = horizon_client::lan::guest::eye_to_box_distance_squared(eye, b.0, b.1);
+        let range = self.entity_interaction_range() + 3.0;
         d2 < range * range
     }
 }
@@ -642,6 +640,7 @@ mod frame_pick_tests {
             random: horizon_core::random::EntityRandom::own(
                 horizon_core::random::LegacyRandom::new(0),
             ),
+            size_answer: None,
         };
         let picked = f.item.clone().unwrap_or_else(|| f.item_stack_with_data());
         assert_eq!(&*picked.item, "minecraft:item_frame");

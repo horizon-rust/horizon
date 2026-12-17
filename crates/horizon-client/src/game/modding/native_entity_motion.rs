@@ -36,6 +36,10 @@ fn ray_end(from: [f64; 3], look: [f64; 3], distance: f64) -> [f64; 3] {
     std::array::from_fn(|i| from[i] + look[i] * distance)
 }
 
+fn pick_vector([yaw, pitch]: [f32; 2], head_yaw: Option<f32>) -> [f64; 3] {
+    turned_view_vector(head_yaw.unwrap_or(yaw), pitch, 0.0)
+}
+
 fn corners(b: Aabb) -> [[f64; 3]; 2] {
     let axes = [Axis::X, Axis::Y, Axis::Z];
     [axes.map(|a| b.min(a)), axes.map(|a| b.max(a))]
@@ -132,6 +136,12 @@ impl Game<'_> {
     /// zero. On a client, another entity's is the motion the server last
     /// sent it (`Entity.lerpMotion`). API 379.
     pub(super) fn entity_velocity(&self, entity: EntityRef) -> Option<[f64; 3]> {
+        if let Some((id, write)) = self.native_lifecycle.entity_sections.player_write
+            && id == entity.id()
+            && self.native_lifecycle.epoch() == Some(entity.epoch())
+        {
+            return Some([write.velocity.x, write.velocity.y, write.velocity.z]);
+        }
         let t = self.native_entity_read_target(entity)?;
         if !self.is_logical_server() {
             // The client's copy: its own player's motion, and the motion the
@@ -312,6 +322,12 @@ impl Game<'_> {
     /// Whether the entity stands on a block (`Entity.onGround`). API
     /// 379.
     pub(super) fn entity_on_ground(&self, entity: EntityRef) -> Option<bool> {
+        if let Some((id, write)) = self.native_lifecycle.entity_sections.player_write
+            && id == entity.id()
+            && self.native_lifecycle.epoch() == Some(entity.epoch())
+        {
+            return Some(write.on_ground);
+        }
         let t = self.native_entity_target(entity)?;
         if let Some(p) = self.native_client_player(t) {
             return Some(p.ground.on_ground);
@@ -441,20 +457,47 @@ impl Game<'_> {
         }
         None
     }
-    /// What the entity looks at within `distance` blocks of its eyes: `Entity.pick`'s block
-    /// ray along the view vector, outlines and no fluids.
     pub(super) fn entity_pick(&self, entity: EntityRef, distance: f64) -> Option<ClipHit> {
-        if !(distance.is_finite() && distance >= 0.0) {
+        self.entity_pick_with_fluids(entity, distance, false)
+    }
+    /// View vector used by `Entity.pick`: living entities use head yaw
+    /// (`LivingEntity.getViewYRot(1.0F)`), non-living entities use entity yaw.
+    fn entity_pick_view_vector(&self, entity: EntityRef) -> Option<[f64; 3]> {
+        let target = self.native_entity_read_target(entity)?;
+        let rotation = self.target_rotation(target);
+        let head = match target {
+            Target::Mob(id) => self.mob_by_id(id).map(|mob| mob.head_yaw),
+            Target::Player | Target::Guest(_) => {
+                self.native_target_guest(target).map(|guest| guest.head_yaw)
+            }
+            _ => None,
+        };
+        Some(pick_vector(rotation, head))
+    }
+    /// What the entity looks at within `distance` blocks of its eyes: `Entity.pick(distance,
+    /// 1.0F, includeFluids)` along its view vector, outlines and optional fluids.
+    pub(super) fn entity_pick_with_fluids(
+        &self,
+        entity: EntityRef,
+        distance: f64,
+        include_fluids: bool,
+    ) -> Option<ClipHit> {
+        if !distance.is_finite() {
             return None;
         }
         let from = self.entity_eye_position(entity)?;
-        let to = ray_end(from, self.entity_view_vector(entity)?, distance);
+        let to = ray_end(from, self.entity_pick_view_vector(entity)?, distance);
+        let fluids = if include_fluids {
+            ClipFluid::Any
+        } else {
+            ClipFluid::None
+        };
         let outcome = self.level_clip_typed(
             self.entity_level(entity)?,
             from,
             to,
             ClipBlock::Outline,
-            ClipFluid::None,
+            fluids,
             mod_api::CollisionContext::Entity(entity),
         );
         Self::clip_outcome_to_legacy_hit(outcome, from, to)
@@ -529,6 +572,15 @@ mod tests {
 
     #[test]
     fn a_pick_ray_ends_a_distance_along_the_look() {
+        let look = super::pick_vector([90.0, 0.0], Some(0.0));
+        assert_near(look, [0.0, 0.0, 1.0]);
+        if let Ok(expected) = std::env::var("HORIZON_PICK_VECTOR") {
+            let mut xyz = expected.split_whitespace();
+            assert_near(
+                look,
+                std::array::from_fn(|_| xyz.next().unwrap().parse().unwrap()),
+            );
+        }
         assert_eq!(
             super::ray_end([1.0, 2.0, 3.0], [0.0, -1.0, 0.0], 4.5),
             [1.0, -2.5, 3.0]
@@ -536,6 +588,11 @@ mod tests {
         assert_eq!(
             super::ray_end([1.0, 2.0, 3.0], [0.6, 0.0, 0.8], 0.0),
             [1.0, 2.0, 3.0]
+        );
+        // Negative finite distances cast along `-view_vector`.
+        assert_eq!(
+            super::ray_end([1.0, 2.0, 3.0], [0.0, -1.0, 0.0], -2.5),
+            [1.0, 4.5, 3.0]
         );
     }
 
@@ -609,7 +666,19 @@ mod tests {
             let down = game.entity_pick(entity, 3.0).unwrap();
             assert_eq!((down.block, down.face), ([1, 64, 0], BlockFace::Up));
             assert_near(down.location, [1.5, 65.0, 0.5]);
+            // Negative finite distance casts along -view_vector (upward when looking down).
+            let up = game.entity_pick(entity, -1.0).unwrap();
+            assert!(up.miss);
+            // Head yaw drives living entity pick even when body yaw differs.
+            game.mobs[0].position = Vec3::new(0.5, 65.0, 0.5);
+            game.mobs[0].yaw = 90.0;
+            game.mobs[0].head_yaw = 0.0;
+            game.mobs[0].head_pitch = 0.0;
+            let head_hit = game.entity_pick(entity, 3.0).unwrap();
+            assert!(!head_hit.miss);
+            assert_eq!(head_hit.block, wall);
             // Looking down 45 degrees tilts the up vector forward.
+            game.mobs[0].yaw = 0.0;
             game.mobs[0].head_pitch = 45.0;
             assert_near(
                 game.entity_up_vector(entity).unwrap(),
@@ -619,9 +688,9 @@ mod tests {
                     std::f64::consts::FRAC_1_SQRT_2,
                 ],
             );
-            // A ray without a length, or with none, or from a stale handle: nothing.
-            assert!(game.entity_pick(entity, -1.0).is_none());
+            // A non-finite distance or stale handle returns nothing.
             assert!(game.entity_pick(entity, f64::NAN).is_none());
+            assert!(game.entity_pick(entity, f64::INFINITY).is_none());
             let stale = EntityRef::new(mod_api::WorldEpoch::new(entity.epoch().get() + 1), 40);
             assert!(game.entity_pick(stale, 3.0).is_none());
             assert!(game.entity_on_block(stale).is_none());

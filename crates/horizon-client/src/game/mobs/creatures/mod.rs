@@ -31,6 +31,9 @@ pub(in crate::game) mod section_steps;
 #[path = "../../creatures/spawn_egg_mob_tests.rs"]
 mod spawn_egg_mob_tests;
 #[cfg(test)]
+#[path = "../../creatures/spawn_eggs_tests.rs"]
+mod spawn_eggs_tests;
+#[cfg(test)]
 #[path = "../../creatures/spawn_egg_tests.rs"]
 mod spawn_egg_tests;
 #[cfg(test)]
@@ -320,6 +323,30 @@ pub(super) struct Creatures {
 /// `projectiles[j]` during `tick_projectiles`, below the dragon's reserved ids.
 const PICKABLE_PROJECTILE_IDS: u32 = super::dragon::SPECIAL - 0x10000;
 
+/// The pearl already received its push in Projectile::tick. Only collect the
+/// bubble-column tops for the server's particle pass.
+fn collect_pearl_bubble_tops(
+    w: &MobWorld<'_>,
+    p: &Projectile,
+    keep: bool,
+    hit: Hit,
+    bubble_tops: &mut Vec<BlockPos>,
+) {
+    if keep && hit == Hit::None && matches!(p.kind, ProjectileKind::EnderPearl) {
+        let (at, h) = (p.position, 0.125);
+        bubble_tops.extend(horizon_client::motion::bubble_column_surfaces(
+            w.world,
+            w.registry,
+            w.facts,
+            w.collision,
+            Aabb::new(
+                Vec3::new(at.x - h, at.y, at.z - h),
+                Vec3::new(at.x + h, at.y + 2.0 * h, at.z + h),
+            ),
+        ));
+    }
+}
+
 /// The index of the projectile a `pickable_projectile_hitboxes` id stands for.
 pub(super) fn pickable_projectile_hit(id: u32) -> Option<usize> {
     (PICKABLE_PROJECTILE_IDS..super::dragon::SPECIAL)
@@ -472,6 +499,8 @@ pub(super) type Skinned = Option<((usize, usize, u32), Option<(glam::Vec3, glam:
 /// (`FishingHook.onHitBlock` calls `Projectile.onHitBlock` too).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ProjectileHitter {
+    /// Its entity id.
+    pub(super) id: u32,
     /// `Projectile.getOwner`.
     pub(super) owner: Option<Who>,
     /// On a server, the guest (by connection) who owns it.
@@ -485,6 +514,7 @@ pub(super) struct ProjectileHitter {
 impl ProjectileHitter {
     pub(super) fn of(p: &Projectile) -> Self {
         Self {
+            id: p.id,
             owner: p.owner,
             guest: p.guest,
             arrow: p.arrow.is_some(),
@@ -567,12 +597,21 @@ impl Game<'_> {
             armor_cover: self.armor.iter().filter(|a| a.is_some()).count() as f32 / 4.0,
             invisible: self.potions.effects.get("invisibility").is_some(),
             spectator: self.spectator(),
+            hidden: self.lan.as_ref().is_some_and(|host| {
+                self.lan_acting_uuid
+                    .or_else(|| {
+                        self.level
+                            .player_uuid
+                            .map(horizon_client::lan::playerdata::ints_uuid)
+                    })
+                    .is_some_and(|uuid| host.hub.hidden.contains_key(&uuid))
+            }),
             gold_armor: self.wearing_gold(),
             hurt_by: self.player_hurt_by(),
             last_hurt: self
                 .combat
                 .last_hurt_mob
-                .map(|(id, at)| (self.hurt_mob_who(id, own_id), at)),
+                .map(|(id, at)| (self.hurt_mob_who(id, own_id), i64::from(at))),
             team: self
                 .player_team()
                 .map(|t| (std::sync::Arc::from(t.name.as_str()), t.allow_friendly_fire)),
@@ -1486,6 +1525,11 @@ impl Game<'_> {
         // `EntityEvent.Size` for the sizes that changed outside the mob ticks (spawns,
         // commands, a player's interaction), before the ticks move by them.
         self.native_mob_sizes();
+        // Resolve saved attacker UUIDs and restore saved player credit
+        // before anything reads them — a loaded mob already dead at the
+        // start of this pass takes its killer from the credit map in
+        // `mob_died` below.
+        self.resolve_last_hurt_by_refs();
         // LivingEntity.die runs when the killing blow lands: mobs killed
         // since the last tick (by the player, explosions...) die first.
         let killed: Vec<Mob> = self
@@ -1500,8 +1544,7 @@ impl Game<'_> {
         }
         // Their victims have been looted and mourned: no charged creeper is
         // waiting any more.
-        // Resolve saved attacker UUIDs before the mobs run baseTick.
-        self.resolve_last_hurt_by_refs();
+        // Resolve saved anger UUIDs before the mobs run baseTick.
         self.resolve_angry_at_refs();
         self.combat.charged_exploders.clear();
         self.combat.exploded.clear();
@@ -1866,6 +1909,34 @@ impl Game<'_> {
             self.wake_villager(m.id);
             // The body may be gone already.
             self.set_bed_occupied(bed, false);
+        }
+        // `LivingEntity.die` calls `stopUsingItem` before anything is dropped:
+        // the synced use ends, with its interact-finish vibration.
+        let using_off_hand = self
+            .mobs
+            .iter()
+            .find(|body| body.id == m.id)
+            .filter(|body| horizon_client::mobs::spear_use::is_using_item(body))
+            .map(|body| body.extra.using_off_hand);
+        if let Some(off_hand) = using_off_hand {
+            // The use ends before the finish vibration (vanilla clears the
+            // using flag first): a listener the vibration runs synchronously
+            // must find no active use to release a second time.
+            let stack = self.mob_hand_stack(m.id, off_hand);
+            if let Some(body) = self.mobs.iter_mut().find(|body| body.id == m.id) {
+                horizon_client::mobs::spear_use::stop_using_item(body);
+            }
+            if let Some(stack) = stack {
+                self.mob_use_vibration(m.id, &stack, "minecraft:item_interact_finish");
+            }
+        }
+        // `LivingEntity.die`: a named entity's death reaches the server log.
+        if !m.removed && (m.custom_name.is_some() || m.custom_name_text.is_some()) {
+            let message = self.mob_death_message(m, killer).plain();
+            ::log::info!(
+                "{}",
+                crate::game::combat::named_death_line(m, &self.level.name, &message)
+            );
         }
         // LivingEntity.die leaves `lastHurtByPlayer` intact while the body
         // stays in the world; it expires with the memory timer or body removal.
@@ -2393,6 +2464,7 @@ impl Game<'_> {
             return;
         };
         m.ai.last_hurt_by_player = if owner.is_some() { 100 } else { 0 };
+        m.ai.last_hurt_by_player_ref = owner;
         match owner {
             Some(uuid) => self.last_hurt_by_player.insert(
                 victim,
@@ -2404,6 +2476,13 @@ impl Game<'_> {
     /// Remember the acting player for a mob's `lastHurtByPlayer`.
     pub(super) fn remember_mob_player_credit(&mut self, victim: u32) {
         if let Some(uuid) = self.player_uuid_of(self.lan_acting) {
+            if let Some(m) = self.mobs.iter_mut().find(|m| m.id == victim) {
+                // `setLastHurtByPlayer(player, 100)`: the reference and its
+                // memory time are set as one pair, not left to whichever
+                // hurt resolve happened to run before this credit.
+                m.ai.last_hurt_by_player_ref = Some(uuid);
+                m.ai.last_hurt_by_player = 100;
+            }
             self.last_hurt_by_player.insert(
                 victim,
                 super::combat::PlayerCredit(horizon_client::lan::playerdata::ints_uuid(uuid)),
@@ -2510,6 +2589,20 @@ impl Game<'_> {
                 Some(Who::Mob(id)) => Some(self.uuid_for(id)),
                 None => None,
             };
+        }
+        // `ShulkerBullet`'s target reference: `EntityReference.of(target)`,
+        // the UUID its save keeps until a tick fails to resolve it (resolved
+        // in `tick_projectiles_now`, where a miss latches it away). A loaded
+        // bullet already carries the UUID it was saved with.
+        if p.target_uuid.is_none()
+            && let ProjectileKind::ShulkerBullet {
+                target: Some(who), ..
+            } = &p.kind
+        {
+            p.target_uuid = Some(match who {
+                Who::Player => self.acting_player_uuid(),
+                Who::Mob(id) => self.uuid_for(*id),
+            });
         }
         let player = (p.owner == Some(Who::Player))
             .then(|| horizon_client::lan::playerdata::ints_uuid(self.acting_player_uuid()));
@@ -2642,6 +2735,8 @@ impl Game<'_> {
             let actor = frame.actor;
             let broke = &mut frame.broke;
             match e {
+                // The mob ticks' routing takes it out; one left over does nothing.
+                MobEvent::SeePlayer { .. } => {}
                 MobEvent::ForPlayer { conn, event } => {
                     let mut event = *event;
                     // An alert carries its player itself rather than running as a guest.
@@ -2902,8 +2997,22 @@ impl Game<'_> {
                     self.combat.post_attack = attack;
                     // The landed hit of this blow, as `AttackPlayer` records
                     // it: what follows it in the batch (`IgniteIfHit`, a
-                    // spear stab's Fire Aspect) runs only if it hurt.
+                    // spear stab's Fire Aspect, `RememberHurtTarget`) runs only
+                    // if it hurt.
                     self.combat.hit_landed = self.mob_hits_player(amount, from, kind);
+                }
+                MobEvent::RememberHurtTarget {
+                    attacker,
+                    target,
+                    require_damage,
+                } => {
+                    if !require_damage || self.combat.hit_landed {
+                        let id = match target {
+                            Who::Mob(id) => id,
+                            Who::Player => self.own_entity_id() as u32,
+                        };
+                        self.set_mob_hurt_target(attacker, Some(id));
+                    }
                 }
                 MobEvent::ElderCurse { at, silent } => self.elder_curse(at, silent),
                 MobEvent::SetVelocity { target, velocity } => {
@@ -4088,11 +4197,9 @@ impl Game<'_> {
                     let state = self.world.block(block[0], block[1], block[2]);
                     self.level_event_at(2001, pos, state.0 as i32);
                 }
-                MobEvent::Darkness {
-                    at,
-                    radius,
-                    source,
-                } => self.apply_darkness(at, radius, source),
+                MobEvent::Darkness { at, radius, source } => {
+                    self.apply_darkness(at, radius, source)
+                }
                 MobEvent::CreakingHurt {
                     home,
                     by_player,
@@ -4113,6 +4220,12 @@ impl Game<'_> {
                     partner,
                     child,
                 } => self.villager_birth(parent, partner, child),
+                MobEvent::VillagerYieldJobSite {
+                    from,
+                    pos,
+                    speed,
+                    candidates,
+                } => self.villager_yield_job_site(from, pos, speed, &candidates),
                 MobEvent::WorkAtComposter { mob, pos } => self.villager_work_at_composter(mob, pos),
                 MobEvent::GolemCheck { mob, needed } => self.villager_golem_check(mob, needed),
                 MobEvent::Firework { at, color, flight } => {
@@ -4921,31 +5034,40 @@ impl Game<'_> {
         // LivingEntity.hurtServer: ENTITY_HURT_PLAYER, unless it returned
         // early (invulnerable, or inside the hurt cooldown).
         // A hit a native mod canceled records no damage (hurtServer never ran).
+        // The view is stashed for `record_combat` to fire when the hurt's
+        // Criterion event drains: environmental hurts fire from there too,
+        // and no hurt fires twice.
         self.combat.forget_noted(outcome.canceled);
         if outcome.hurt || outcome.sound {
             let source = attacker
                 .or(owner)
                 .and_then(|id| self.mob_index.get(&self.mobs, id))
                 .map(|m| self.mob_entity(m));
-            self.trigger_entity_hurt_player(&horizon_client::advancements::DamageView {
-                kind: damage_type.to_owned(),
-                // Arrows and the like name no direct entity here; a
-                // rocket's burst names the rocket.
-                direct: if rocket {
-                    Some(horizon_client::advancements::EntityView {
-                        kind: "minecraft:firework_rocket".to_owned(),
-                        position: from.unwrap_or_default(),
-                        ..Default::default()
-                    })
-                } else {
-                    source.clone().filter(|_| !projectile)
+            self.combat.criterion_views.push((
+                horizon_client::advancements::DamageView {
+                    kind: damage_type.to_owned(),
+                    // Arrows and the like name no direct entity here; a
+                    // rocket's burst names the rocket.
+                    direct: if rocket {
+                        Some(horizon_client::advancements::EntityView {
+                            kind: "minecraft:firework_rocket".to_owned(),
+                            position: from.unwrap_or_default(),
+                            ..Default::default()
+                        })
+                    } else {
+                        source.clone().filter(|_| !projectile)
+                    },
+                    is_direct: !projectile,
+                    source,
+                    original: amount,
+                    actual: outcome.dealt,
+                    blocked: outcome.blocked > 0.0,
                 },
-                is_direct: !projectile,
-                source,
-                original: amount,
-                actual: outcome.dealt,
-                blocked: outcome.blocked > 0.0,
-            });
+                // The player's effects at the hurt, before any the hit
+                // applies afterwards (a shulker bullet's levitation): the
+                // trigger reads these, not the drain-time effects.
+                self.player_effect_views(),
+            ));
         }
         if raised {
             let source = HurtSource {
@@ -5083,8 +5205,60 @@ impl Game<'_> {
             self.flush_lan_explosions();
             return self.flush_wind_bursts();
         }
-        let mut projectiles = self.creatures.projectiles.lift();
+        self.native_projectile_sizes();
         let ticking = self.entity_ticking_area();
+        // `EntityTickList.forEach`: a projectile that joined during this
+        // tick's entity pass (a mob's shot) first ticks on the next one; a
+        // player's or a dispenser's, which join before the pass, tick now.
+        let (mut round, has_each) = self.native_projectile_pre_batch(&ticking);
+        // `ShulkerBullet.tick`: the bullet resolves its `EntityReference`
+        // (`Target`) at the top of its tick, and a lookup that answers
+        // nothing latches — `finalTarget` stays null for good, the bullet
+        // falls, and its save writes no `Target`. Only a bullet that ticks
+        // this pass resolves (past the joined-after-the-cutoff and
+        // no-ticking-ticket skips the loop below makes): one that has not
+        // ticked yet keeps its UUID, so a bullet saved before its first
+        // tick — loaded with its target away, say — still saves its
+        // `Target`, and only bullets carrying a retained UUID take part (a
+        // summoned or remote one keeps the `Who` it was spawned with).
+        // Runs after the native pre-batch, so the indices below still
+        // match the list as the pre-batch left it (it can mutate it).
+        let mut bullet_targets: Vec<(usize, Option<Who>)> = Vec::new();
+        for (i, p) in self.creatures.projectiles.iter().enumerate() {
+            let Some(uuid) = p.target_uuid else {
+                continue;
+            };
+            if !matches!(p.kind, ProjectileKind::ShulkerBullet { .. })
+                || self.entity_joined_this_pass(p.id)
+                || !ticking(p.position.x.floor() as i32, p.position.z.floor() as i32)
+            {
+                continue;
+            }
+            bullet_targets.push((i, self.bullet_target_who(uuid)));
+        }
+        if !bullet_targets.is_empty() {
+            let mut bullet_targets = bullet_targets.into_iter().peekable();
+            let mut i = 0;
+            self.creatures.projectiles.for_each_mut(|p| {
+                if bullet_targets.peek().is_some_and(|(at, _)| *at == i)
+                    && let Some((_, who)) = bullet_targets.next()
+                    && let ProjectileKind::ShulkerBullet { target, .. } = &mut p.kind
+                {
+                    *target = who;
+                    if who.is_none() {
+                        // Latched: the reference is gone, as vanilla's is.
+                        p.target_uuid = None;
+                    }
+                }
+                i += 1;
+            });
+        }
+        let mut projectiles = self.creatures.projectiles.lift();
+        let mut proj_ids: Vec<u32> = if has_each {
+            projectiles.iter().map(|p| p.id).collect()
+        } else {
+            Vec::new()
+        };
         let mut hits = Vec::new();
         // Shulker bullets a fire hurt destroyed in their tick.
         let mut burned = Vec::new();
@@ -5102,71 +5276,32 @@ impl Game<'_> {
         let hear = self.native_hears_impacts();
         let mut impacts: Vec<Impact> = Vec::new();
         let mut vehicle_winds = self.vehicle_winds();
-        let targets = self.projectile_targets();
-        // A stand without gravity has `noPhysics`: hurting projectiles skip it.
-        let free_stands = self
-            .armor_stands
-            .iter()
-            .any(|a| a.no_physics.unwrap_or(a.marker || a.no_gravity));
-        let breezes: Vec<u32> = self
-            .mobs
-            .iter()
-            .filter(|m| m.alive() && m.species() == Species::Breeze)
-            .map(|m| m.id)
-            .collect();
-        // Mobs' projectiles also hit the guests (game/network/lan_mobs.rs). Their boxes are gathered at the
-        // first projectile that asks for them: a pass of stuck arrows and wind charges asks for none.
-        let has_guests = self.lan_has_projectile_targets();
-        let lazy = has_guests && self.lan_projectile_guests_lazy();
-        let mut guests_due = lazy;
-        let (mut targets_guests, mut cells_guests) = if has_guests && !lazy {
-            self.lan_projectile_guest_cells(&targets)
-        } else {
-            Default::default()
-        };
-        // Each projectile is handed the boxes within its reach and the ones it names (its owner, a
-        // shulker bullet's target), in list order: the same hits as the whole list, which with
-        // thousands of players was players x projectiles boxes and a copy of them per projectile.
-        let mut cells = horizon_client::projectile_reach::TargetCells::new(&targets);
+        let mut cache = self.projectile_target_cache();
         let mut near: Vec<(Who, Aabb)> = Vec::new();
         let border = Some(self.border.bounds());
-        // Every guest, not only the ones a projectile can hit: a dead or
-        // spectating guest's pearl or arrow still resolves to them.
-        let guest_entities = self.lan_guest_entities();
         // ThrownEnderpearl.tick: a dead player's pearl is discarded in
         // place of its tick while ender_pearls_vanish_on_death is on.
         let vanish = self
             .ui
             .rules
             .bool_at(horizon_client::gamerules::vanilla::ENDER_PEARLS_VANISH_ON_DEATH);
-        let host_dead = self.player_view().is_some_and(|p| !p.alive);
-        let dead_guests: Vec<u32> = self.lan.as_ref().map_or_else(Vec::new, |h| {
-            h.hub
-                .guests
-                .iter()
-                .filter(|g| g.dead)
-                .map(|g| g.conn)
-                .collect()
-        });
-        // `EntityTickList.forEach`: a projectile that joined during this
-        // tick's entity pass (a mob's shot) first ticks on the next one; a
-        // player's or a dispenser's, which join before the pass, tick now.
-        let through = self.ticked_entities_through;
         // `#minecraft:redirectable_projectile`'s members this tick: what a
         // pearl, arrow or trident may strike (`Projectile.isPickable`).
         let redirectable_types = self.redirectable_types();
         // The projectiles of those types, listed once for the whole pass
-        // (nothing below adds to or removes from the list until the loop
-        // ends), so each projectile's search goes over these alone.
-        let redirectable_candidates =
+        // (recomputed below if a per-entity hook changes the list), so each
+        // projectile's search goes over these alone.
+        let mut redirectable_candidates =
             redirectable_projectile_indices(&projectiles, &redirectable_types);
-        for i in 0..projectiles.len() {
-            if projectiles[i].id > through {
+        let mut i = 0;
+        while i < projectiles.len() {
+            if self.entity_joined_this_pass(projectiles[i].id) {
+                i += 1;
                 continue;
             }
             // ServerLevel.tick: losing an entity-ticking ticket must not
             // advance projectile flags or motion while its chunk unloads.
-            let at = projectiles[i].position;
+            let mut at = projectiles[i].position;
             // `AbstractHurtingProjectile.tick`'s discard, applied here
             // because a projectile outside the ticking area never reaches
             // its tick: on the server a hurting projectile in a chunk that
@@ -5176,12 +5311,77 @@ impl Game<'_> {
                 && !self.world.loaded(at.x.floor() as i32, at.z.floor() as i32)
             {
                 keep_flags[i] = false;
+                i += 1;
                 continue;
             }
             if !ticking(at.x.floor() as i32, at.z.floor() as i32) {
                 projectiles.update(i, |p| p.previous = at);
+                i += 1;
                 continue;
             }
+            let current_id = projectiles[i].id;
+            if round.canceled(current_id) {
+                i += 1;
+                continue;
+            }
+            let mut current_join = projectiles[i].join;
+            let current_kind = projectiles[i].entity_type();
+            let each_here = has_each && round.each(current_kind);
+            if each_here {
+                let mut canceled = false;
+                let proj_changed = self.projectile_yield_each(
+                    &mut projectiles,
+                    &mut proj_ids,
+                    &mut keep_flags,
+                    &mut impacts,
+                    &mut cache,
+                    |game| {
+                        game.native_entity_tick_pre(
+                            game.dim.id(),
+                            current_id,
+                            current_kind,
+                            &mut canceled,
+                        );
+                    },
+                );
+                if proj_changed {
+                    redirectable_candidates =
+                        redirectable_projectile_indices(&projectiles, &redirectable_types);
+                }
+                if canceled {
+                    round.cancel(current_id);
+                    i = if proj_changed {
+                        projectiles
+                            .iter()
+                            .position(|p| {
+                                !self.entity_joined_this_pass(p.id) && p.join > current_join
+                            })
+                            .unwrap_or(projectiles.len())
+                    } else {
+                        i + 1
+                    };
+                    continue;
+                }
+                if proj_changed {
+                    let Some(new_i) = projectiles.iter().position(|p| p.id == current_id) else {
+                        i = projectiles
+                            .iter()
+                            .position(|p| {
+                                !self.entity_joined_this_pass(p.id) && p.join > current_join
+                            })
+                            .unwrap_or(projectiles.len());
+                        continue;
+                    };
+                    i = new_i;
+                    current_join = projectiles[i].join;
+                }
+                at = projectiles[i].position;
+            }
+            horizon_threads::work::set_chunk(
+                horizon_core::jmath::floor_i32(at.x) >> 4,
+                horizon_core::jmath::floor_i32(at.z) >> 4,
+            );
+            horizon_threads::work::set_entity(horizon_threads::work::entity_id(current_kind));
             // A ghast's fireball or a wind charge is pickable, so a pearl, an
             // arrow or a trident can strike it (`Projectile.isPickable`,
             // `Projectile.onHit`).
@@ -5211,7 +5411,8 @@ impl Game<'_> {
                     if vanish
                         && matches!(p.kind, ProjectileKind::EnderPearl)
                         && p.owner == Some(Who::Player)
-                        && p.guest.map_or(host_dead, |c| dead_guests.contains(&c))
+                        && p.guest
+                            .map_or(cache.host_dead, |c| cache.dead_guests.contains(&c))
                     {
                         keep_flags[i] = false;
                         return;
@@ -5227,12 +5428,12 @@ impl Game<'_> {
                     let shooter = p
                         .guest
                         .filter(|_| pvp)
-                        .and_then(|c| guest_entities.iter().find(|(g, _)| *g == c))
+                        .and_then(|c| cache.guest_entities.iter().find(|(g, _)| *g == c))
                         .map(|&(_, id)| Who::Mob(id));
                     if shooter.is_some() {
                         p.owner = shooter;
                     }
-                    let use_guests = (mob_shot || pvp) && has_guests;
+                    let use_guests = (mob_shot || pvp) && cache.has_guests;
                     if p.arrow.is_some() && !horizon_client::arrows::reads_targets(p) {
                         // A stuck arrow's tick asks no box: none is gathered for it (thousands of
                         // arrows lie in the ground after a battle).
@@ -5254,13 +5455,20 @@ impl Game<'_> {
                             n += 1;
                         }
                         if use_guests {
-                            if std::mem::take(&mut guests_due) {
-                                (targets_guests, cells_guests) =
-                                    self.lan_projectile_guest_cells(&targets);
+                            if std::mem::take(&mut cache.guests_due) {
+                                (cache.targets_guests, cache.cells_guests) =
+                                    self.lan_projectile_guest_cells(&cache.targets);
                             }
-                            cells_guests.select(&targets_guests, reach, &named[..n], &mut near);
+                            cache.cells_guests.select(
+                                &cache.targets_guests,
+                                reach,
+                                &named[..n],
+                                &mut near,
+                            );
                         } else {
-                            cells.select(&targets, reach, &named[..n], &mut near);
+                            cache
+                                .cells
+                                .select(&cache.targets, reach, &named[..n], &mut near);
                         }
                         // The pickable projectiles come after the entities.
                         near.extend_from_slice(&winds);
@@ -5268,7 +5476,7 @@ impl Game<'_> {
                     let (keep, hit) = if p.arrow.is_some() {
                         horizon_client::arrows::tick(p, &scene, &near)
                     } else {
-                        if free_stands {
+                        if cache.free_stands {
                             self.drop_no_physics_stands(&p.kind, &mut near);
                         }
                         p.tick(&ProjWorld {
@@ -5308,22 +5516,7 @@ impl Game<'_> {
                     if super::remote_projectiles::has_smoke_trail(&p.kind) {
                         trails.push(p.position);
                     }
-                    // ThrownEnderpearl.onAboveBubbleColumn / onInsideBubbleColumn.
-                    if keep && hit == Hit::None && matches!(p.kind, ProjectileKind::EnderPearl) {
-                        let (at, h) = (p.position, 0.125);
-                        horizon_client::motion::bubble_column_push_over(
-                            w.world,
-                            w.registry,
-                            w.facts,
-                            w.collision,
-                            Aabb::new(
-                                Vec3::new(at.x - h, at.y, at.z - h),
-                                Vec3::new(at.x + h, at.y + 2.0 * h, at.z + h),
-                            ),
-                            &mut p.velocity,
-                            |pos| bubble_tops.push(pos),
-                        );
-                    }
+                    collect_pearl_bubble_tops(&w, p, keep, hit, &mut bubble_tops);
                     let events_from = arrow_events.len();
                     if let Some(a) = p.arrow.as_mut() {
                         arrow_events.extend(a.events.drain(..).map(|e| {
@@ -5343,7 +5536,7 @@ impl Game<'_> {
                         at,
                     } = hit
                         && !wind
-                        && breezes.contains(&id)
+                        && cache.breezes.contains(&id)
                     {
                         // `Projectile.hitTargetOrDeflectSelf`: the same
                         // deflector again neither deflects (no draw, no
@@ -5424,7 +5617,34 @@ impl Game<'_> {
                     at,
                     keep_flags[i],
                 );
+            if each_here {
+                let proj_changed = self.projectile_yield_each(
+                    &mut projectiles,
+                    &mut proj_ids,
+                    &mut keep_flags,
+                    &mut impacts,
+                    &mut cache,
+                    |game| {
+                        game.native_entity_tick_post(game.dim.id(), current_id, current_kind);
+                    },
+                );
+                if proj_changed {
+                    redirectable_candidates =
+                        redirectable_projectile_indices(&projectiles, &redirectable_types);
+                }
+                i = if proj_changed {
+                    projectiles
+                        .iter()
+                        .position(|p| !self.entity_joined_this_pass(p.id) && p.join > current_join)
+                        .unwrap_or(projectiles.len())
+                } else {
+                    i + 1
+                };
+            } else {
+                i += 1;
+            }
         }
+        horizon_threads::work::clear_work();
         self.creatures.pickable_projectile_targets = winds;
         for (block, position, movement) in snow_contacts {
             self.powder_snow_particle(block, position, movement);
@@ -5483,6 +5703,11 @@ impl Game<'_> {
             if last_ticked_join.is_none_or(|last| projectiles[i].join > last) {
                 continue;
             }
+            // A canceled tick skips the flight and its block contacts alike:
+            // `applyEffectsFromBlocks` is part of the tick that did not run.
+            if round.canceled(projectiles[i].id) {
+                continue;
+            }
             let mut swept = None;
             projectiles.update(i, |p| {
                 swept = Some((p.previous, p.position));
@@ -5517,6 +5742,7 @@ impl Game<'_> {
                     .play("minecraft:entity.generic.burn", Some(at), 0.4, pitch);
             }
         }
+        self.native_tick_post_batch(round);
         for (p, hit) in hits {
             let Some((mut p, hit)) = self.broken_vehicle_retick(p, hit, &mut vehicle_winds) else {
                 continue;
@@ -5560,7 +5786,7 @@ impl Game<'_> {
                         }
                     ) =>
                 {
-                    self.guest_projectile_hit(conn, &p, hit)?;
+                    self.guest_projectile_hit(conn, &mut p, hit)?;
                 }
                 _ => self.projectile_hit(&p, hit)?,
             }
@@ -5608,11 +5834,11 @@ impl Game<'_> {
         Ok(())
     }
     /// `projectile_hit` for a projectile the guest `conn` shot, run as them;
-    /// as the host's when they have left.
+    /// without a live owner when they have left.
     pub(super) fn guest_projectile_hit(
         &mut self,
         conn: u32,
-        p: &Projectile,
+        p: &mut Projectile,
         hit: Hit,
     ) -> Result<()> {
         // A pearl whose thrower another region holds now: it lands here, and takes them there
@@ -5650,7 +5876,13 @@ impl Game<'_> {
         }
         match result {
             Some(r) => r,
-            None => self.projectile_hit(p, hit),
+            None => {
+                // Keep the saved UUID, but do not transfer the hit (or a
+                // reflected fireball's blast) to the host.
+                p.owner = None;
+                p.guest = None;
+                self.projectile_hit(p, hit)
+            }
         }
     }
     /// `EnchantmentHelper.doPostAttackEffects` after the player's shot `p`
@@ -6138,6 +6370,32 @@ impl Game<'_> {
         });
     }
 
+    /// `LivingEntity.setLastHurtMob` for a mob's own attack or projectile.
+    fn set_mob_hurt_target(&mut self, attacker: u32, target: Option<u32>) {
+        if let Some(m) = self.mobs.iter_mut().find(|m| m.id == attacker && !m.removed) {
+            m.last_hurt_mob = target.map(|id| (id, m.age as i32));
+        }
+    }
+
+    /// `LivingEntity.setLastHurtMob` for a projectile's living owner.
+    /// The player in place on impact may be the victim, not the shooter.
+    pub(super) fn remember_projectile_target(&mut self, p: &Projectile, target: Option<u32>) {
+        match p.owner {
+            Some(Who::Mob(id)) => self.set_mob_hurt_target(id, target),
+            Some(Who::Player) if p.guest == self.lan_acting => self.set_player_hurt_target(target),
+            Some(Who::Player) => {
+                if let Some(conn) = p.guest
+                    && let Some(shooter) = self.lan.as_ref().and_then(|h| h.hub.guest(conn))
+                    && let Some(body) = shooter.motion.as_ref()
+                {
+                    self.guest_combat.entry(conn).or_default().last_hurt_mob =
+                        target.map(|id| (id, body.health.tick_count));
+                }
+            }
+            None => {}
+        }
+    }
+
     /// A projectile's hit, landed in the attack of its owner.
     pub(super) fn projectile_hit(&mut self, p: &Projectile, hit: Hit) -> Result<()> {
         let attack = self.projectile_attack(p);
@@ -6190,6 +6448,28 @@ impl Game<'_> {
             && self.lan_projectile_hit(p, id, at)
         {
             return Ok(());
+        }
+        // AbstractArrow.onHitEntity and AbstractWindCharge.onHitEntity
+        // record contact before asking the victim to take damage. A trident
+        // overrides the former, even though it also carries arrow state.
+        if let Hit::Entity { who, .. } = hit
+            && p.owner.is_some()
+            && matches!(
+                p.kind,
+                ProjectileKind::Arrow { .. }
+                    | ProjectileKind::WindCharge
+                    | ProjectileKind::BreezeWindCharge
+            )
+        {
+            let target = match who {
+                Who::Player => Some(self.own_entity_id() as u32),
+                Who::Mob(id) => matches!(
+                    self.level_entity(id as i32),
+                    Some(super::commands::Target::Mob(_) | super::commands::Target::Stand(_))
+                )
+                .then_some(id),
+            };
+            self.remember_projectile_target(p, target);
         }
         // An armor stand or an item frame (`projectile_targets.rs`).
         if let Hit::Entity {
@@ -6366,9 +6646,8 @@ impl Game<'_> {
         // Projectile.onHit: the landing is heard, as the shooter's, even in
         // the turn of the player it hit.
         self.projectile_landed_by(p.id, p.owner, p.guest, atp);
-        // Both fireballs keep the `fireball` damage kind (a small one is
-        // refused by a ghast's fire immunity, a large one's direct hit from
-        // a player reflects: the arms below mark it via `damage_projectile`).
+        // Both fireballs keep the `fireball` damage kind. The scoped
+        // projectile attack carries their actual class.
         let source_kind = self.projectile_damage_kind(p);
         let attacker_species = match p.owner {
             Some(Who::Mob(id)) => self.mobs.iter().find(|m| m.id == id).map(|m| m.species()),
@@ -6384,7 +6663,9 @@ impl Game<'_> {
         ) && (p.on_fire() || p.arrow.as_ref().is_some_and(|a| a.on_fire()));
         let source = Damage {
             kind: source_kind,
-            attacker: p.owner,
+            attacker: p
+                .owner
+                .filter(|who| *who == Who::Player || attacker_species.is_some()),
             from: Some([p.previous.x, p.previous.y, p.previous.z]),
             attacker_species,
             direct: true,
@@ -6702,7 +6983,6 @@ impl Game<'_> {
                         source,
                         aim,
                         [p.velocity.x, p.velocity.z],
-                        false,
                     );
                     self.settle_creaking_hurt(id);
                     if hurt {
@@ -6733,7 +7013,6 @@ impl Game<'_> {
                                 source,
                                 aim,
                                 push,
-                                false,
                             )
                         });
                         self.settle_creaking_hurt(id);
@@ -6787,7 +7066,6 @@ impl Game<'_> {
                         source,
                         aim,
                         [p.velocity.x, p.velocity.z],
-                        false,
                     );
                     self.settle_creaking_hurt(id);
                     if hurt {
@@ -6868,7 +7146,6 @@ impl Game<'_> {
                         source,
                         aim,
                         [p.velocity.x, p.velocity.z],
-                        false,
                     );
                     self.settle_creaking_hurt(id);
                     if hurt {
@@ -6965,7 +7242,6 @@ impl Game<'_> {
                                 source,
                                 aim,
                                 [p.velocity.x, p.velocity.z],
-                                matches!(p.kind, ProjectileKind::LargeFireball { .. }),
                             );
                             if !hurt {
                                 m.fire_ticks = remaining;
@@ -7037,7 +7313,6 @@ impl Game<'_> {
                                     source,
                                     aim,
                                     [p.velocity.x, p.velocity.z],
-                                    matches!(p.kind, ProjectileKind::LargeFireball { .. }),
                                 )
                             });
                             self.settle_creaking_hurt(id);
@@ -7150,7 +7425,6 @@ impl Game<'_> {
                             source,
                             aim,
                             [p.velocity.x, p.velocity.z],
-                            false,
                         );
                         self.settle_creaking_hurt(id);
                         if hurt {
@@ -7179,7 +7453,6 @@ impl Game<'_> {
                             source,
                             aim,
                             [p.velocity.x, p.velocity.z],
-                            false,
                         );
                         if hurt {
                             // Shulker.hurtServer: a shulker hit by a bullet.
@@ -7670,7 +7943,7 @@ impl Game<'_> {
         let baby_turtle = species == Species::Turtle && m.is_baby();
         // MushroomCow.getEffectsFromItemStack: the item's block supplies them.
         let flower = if species == Species::Mooshroom {
-            horizon_client::flowers::stew_effect(&item)
+            world_items!(self).stew_effects(&item).map(<[_]>::to_vec)
         } else {
             None
         };
@@ -7727,8 +8000,7 @@ impl Game<'_> {
                 if m.extra.stew_effects.is_some() {
                     stew_particles = Some(false);
                 } else {
-                    let (effect, ticks) = flower.expect("the guard checked");
-                    m.extra.stew_effects = Some(vec![(Arc::from(effect), ticks)]);
+                    m.extra.stew_effects = Some(flower.expect("the guard checked"));
                     consume = true;
                     eat = Some(("entity.mooshroom.eat", 2.0, 1.0));
                     stew_particles = Some(true);
@@ -7844,6 +8116,11 @@ impl Game<'_> {
                     && !(is_food && takes_food(m)) =>
             {
                 m.extra.sitting = !m.extra.sitting;
+                // The goal's stop normally clears the pose, but a goal that
+                // never started (a loaded pose) has no stop to run.
+                if !m.extra.sitting {
+                    m.extra.sitting_pose = false;
+                }
                 m.ai.jumping = false;
                 m.nav_stop();
                 clear_wolf_target = true;
@@ -7919,6 +8196,10 @@ impl Game<'_> {
                 if m.extra.tame && m.extra.owner == Some(acting) && !(is_food && takes_food(m)) =>
             {
                 m.extra.sitting = !m.extra.sitting;
+                // A loaded pose has no goal stop to clear it.
+                if !m.extra.sitting {
+                    m.extra.sitting_pose = false;
+                }
                 self.world.mark_dirty((
                     m.position.x.floor() as i32 >> 4,
                     m.position.z.floor() as i32 >> 4,
@@ -7933,6 +8214,10 @@ impl Game<'_> {
                     && !parrot_poisonous =>
             {
                 m.extra.sitting = !m.extra.sitting;
+                // A loaded pose has no goal stop to clear it.
+                if !m.extra.sitting {
+                    m.extra.sitting_pose = false;
+                }
                 self.world.mark_dirty((
                     m.position.x.floor() as i32 >> 4,
                     m.position.z.floor() as i32 >> 4,
@@ -8472,7 +8757,13 @@ impl Game<'_> {
                 }
                 return Ok(thrown);
             }
-            _ if item.ends_with("_spawn_egg") => return self.use_spawn_egg(stack),
+            _ if horizon_client::block_entity_item::is_spawn_egg(
+                stack,
+                world_items!(self).get(&stack.item),
+            ) =>
+            {
+                return self.use_spawn_egg(stack);
+            }
             _ => match horizon_client::projectiles::thrown_by_item(item) {
                 Some(t) => ProjectileKind::Thrown(t),
                 None => return Ok(false),
@@ -8528,15 +8819,17 @@ impl Game<'_> {
     }
     /// `Mob.checkAndHandleImportantInteractions` with a spawn egg of mob
     /// `index`'s own kind (`SpawnEggItem.spawnOffspringFromSpawnEgg`): a baby
-    /// at the mob's feet, taking the parent's variant as `getBreedOffspring`
-    /// does, and one egg used. False (PASS) when the mob has no baby form.
+    /// at the mob's feet, with the variant, colour, tameness and owner that
+    /// `getBreedOffspring` gives it, and one egg used. False (PASS) when the
+    /// mob has no baby form.
     fn spawn_egg_offspring(&mut self, index: usize) -> bool {
         let Some(stack) = self.held().cloned() else {
             return false;
         };
         let parent = &self.mobs[index];
         if !parent.alive()
-            || !horizon_client::mobs::finalize::spawn_egg_is_for(&stack, &parent.kind.id)
+            || self.spawn_egg_type(&stack).as_deref() != Some(parent.kind.id.as_str())
+            || (self.ui.difficulty == 0 && !parent.kind.allowed_in_peaceful())
             || !horizon_client::mobs::species::can_be_a_baby(parent.species())
             // WanderingTrader.getBreedOffspring returns null: no offspring, the
             // click carries on to trading.
@@ -8550,6 +8843,7 @@ impl Game<'_> {
         );
         let (species, variant, color) =
             (parent.species(), parent.extra.variant, parent.extra.color);
+        let (tame, owner) = (parent.extra.tame, parent.extra.owner);
         // `MushroomCow.getBreedOffspring(level, this)`: the egg's mate is the
         // parent itself, so the colour always rolls `nextInt(1024) == 0` to
         // flip, and every other roll spends the coin flip that can only pick
@@ -8567,8 +8861,6 @@ impl Game<'_> {
         };
         let target = self.mob_entity(&self.mobs[index]);
         let parent_id = self.mobs[index].id;
-        // `Zombie.onOffspringSpawnedFromEgg` rolls from the parent's random.
-        let mut parent_random = self.mobs[index].random.clone();
         let special = self.local_difficulty(at).special();
         // SpawnEggItem.spawnOffspringFromSpawnEgg: `type.create(level, SPAWN_ITEM_USE)`
         // creates the baby without finalizeSpawn, and `snapTo(pos, 0, 0)` faces
@@ -8583,12 +8875,58 @@ impl Game<'_> {
         if let Some(child) = self.mobs.iter_mut().find(|m| m.id == id) {
             horizon_client::mobs::finalize::spawn_egg_offspring(child, species, variant, color);
         }
+        // `getBreedOffspring(level, this)`: the parent is its own partner, so
+        // the coat coin is its own first draw (the coat is the same either
+        // way, but vanilla takes the draw).
+        if horizon_client::mobs::draws_parent_variant(species)
+            && let Some(parent) = self.mobs.iter_mut().find(|m| m.id == parent_id)
+        {
+            let _ = parent.random.next_boolean();
+        }
+        // `Wolf`/`Cat.getBreedOffspring`: a tame parent's baby is tame and
+        // belongs to the same player, before the collar colour mixes.
+        if tame
+            && matches!(species, Species::Wolf | Species::Cat)
+            && let Some(child) = self.mobs.iter_mut().find(|m| m.id == id)
+        {
+            child.extra.owner = owner;
+            if species == Species::Wolf {
+                horizon_client::mobs::tame::set_tame(child, true);
+            } else {
+                child.extra.tame = true;
+            }
+        }
+        // `DyeColor.getMixedColor(level, c, c)` for a lamb's wool or a tame
+        // wolf's or cat's collar: a colour mixed with itself, but the level's
+        // random still answers the recipe miss.
+        if species == Species::Sheep || (tame && matches!(species, Species::Wolf | Species::Cat)) {
+            let mixed = dye_mix(
+                &self.loop_context,
+                world_recipes!(self),
+                &mut self.world.random,
+                color,
+                color,
+            );
+            if let Some(child) = self.mobs.iter_mut().find(|m| m.id == id) {
+                child.extra.color = mixed;
+            }
+        }
+        // `Wolf.getBreedOffspring`'s last draw, a voice for any pup.
+        if species == Species::Wolf {
+            let voice = self.bred_wolf_voice(parent_id);
+            if let Some(child) = self.mobs.iter_mut().find(|m| m.id == id) {
+                child.extra.sound_variant = voice;
+            }
+        }
         // SpawnEggItem.spawnOffspringFromSpawnEgg: applyComponentsFromItemStack
         // (the egg's name, custom data and variants), no entity data.
         if let Some(child) = self.mobs.iter_mut().find(|m| m.id == id) {
             horizon_client::entity_nbt::apply_item_components(child, &stack);
         }
         self.apply_spawn_egg_entity_data(id, &stack, false);
+        // `Zombie.onOffspringSpawnedFromEgg` rolls from the parent's random,
+        // copied after the breed draws above so the write-back keeps them.
+        let mut parent_random = self.mobs[index].random.clone();
         if let Some(child) = self.mobs.iter_mut().find(|m| m.id == id) {
             horizon_client::mobs::finalize::zombie_egg_pick_up_loot(
                 child,
@@ -8628,19 +8966,12 @@ impl Game<'_> {
         )
         .then_some(hit)
     }
-    /// `SpawnEggItem.useOn` and `use`'s first test: the egg has a type
-    /// (`getType`, its `entity_data` id) and `EntityType.canSpawn` lets it
-    /// spawn here (no Peaceful for a monster). False is the use's FAIL.
+    /// `SpawnEggItem.useOn` / `use`: the egg has a type and may spawn here.
     pub(super) fn spawn_egg_allowed(&self, stack: &ItemStack) -> bool {
-        let Some(kind) = horizon_client::block_entity_item::spawn_egg_type(stack) else {
+        let Some(kind) = self.spawn_egg_type(stack) else {
             return false;
         };
-        self.ui.difficulty != 0
-            || self
-                .res
-                .mob_types()
-                .get(&kind)
-                .is_none_or(|t| horizon_client::mobs::spawn_rules::allowed_in_peaceful(t.species))
+        self.ui.difficulty != 0 || self.entity_allowed_in_peaceful(&kind)
     }
     /// `SpawnEggItem.useOn` for a block, or `use` for a fluid source.
     fn use_spawn_egg(&mut self, stack: &ItemStack) -> Result<bool> {
@@ -8657,14 +8988,17 @@ impl Game<'_> {
         if !fluid && !self.may_use_on(hit.pos) {
             return Ok(false);
         }
-        // SpawnEggItem.getType: the type in the egg's `entity_data`, not its
-        // item id; an egg without the component fails.
-        let Some(kind) = horizon_client::block_entity_item::spawn_egg_type(stack)
-            .filter(|_| self.spawn_egg_allowed(stack))
+        // SpawnEggItem.getType: resolve the effective `entity_data` once; an egg
+        // without the component or disallowed in Peaceful fails.
+        let info = world_items!(self).get(&stack.item);
+        let Some(kind) = horizon_client::block_entity_item::spawn_egg_type_with(stack, info)
+            .filter(|k| self.ui.difficulty != 0 || self.entity_allowed_in_peaceful(k))
         else {
             self.use_failed = true;
             return Ok(true);
         };
+        // `SpawnEggItem.use` (a fluid source) asks `Player.mayUseItemAt` after
+        // `canSpawn`, and answers FAIL instead.
         if fluid
             && !self.may_build()
             && !self.can_place_on_in_adventure([
@@ -8677,8 +9011,9 @@ impl Game<'_> {
             return Ok(true);
         }
         // SpawnEggItem.useOn on a spawner sets its mob (and an op's egg data).
-        let data = horizon_client::block_entity_item::spawn_egg_on_spawner(
+        let data = horizon_client::block_entity_item::spawn_egg_on_spawner_with(
             stack,
+            info,
             self.acting_player_is_op(),
         )
         .and_then(|(_, data)| data);
@@ -8732,10 +9067,14 @@ impl Game<'_> {
             horizon_client::entity_nbt::apply_item_components(m, stack);
         }
         self.apply_spawn_egg_entity_data(id, stack, true);
+        // `EntityType.spawn`: the mob is in the level, so it calls out
+        // (`Mob.playAmbientSound`), before the egg is used up and the place
+        // is announced.
+        self.mob_ambient(id)?;
+        self.consume_held();
         self.post_block_game_event("minecraft:entity_place", p, Some(Who::Player), None);
         self.award_stat("used", &stack.item, 1);
         self.swing_arm();
-        self.consume_held();
         Ok(true)
     }
     /// `MobBucketItem.spawn`: the bucket's components, then
@@ -8771,8 +9110,11 @@ impl Game<'_> {
             .data()
             .and_then(|d| d.other("minecraft:custom_data"))
             .cloned();
-        let data = horizon_client::block_entity_item::spawn_egg_entity_data(stack, &kind, op)
-            .filter(|_| entity_data);
+        let info = world_items!(self).get(&stack.item);
+        let data =
+            horizon_client::block_entity_item::spawn_egg_entity_data_with(stack, info, &kind, op)
+                .filter(|_| entity_data)
+                .cloned();
         if name.is_none() && custom.is_none() && data.is_none() {
             return;
         }
@@ -8785,7 +9127,7 @@ impl Game<'_> {
                 map.insert("data".into(), custom);
             }
         }
-        let tag = match data {
+        let tag = match &data {
             Some(data) => horizon_client::data_cmd::merged(&own, data),
             None => own,
         };
@@ -9152,6 +9494,7 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            let _model_posed = self.mod_model_posed_scope(false);
             // A mod's renderer for the type (`register_entity_renderers`) draws in place of its
             // model and vanilla layers; the mods' layers and post hooks still follow.
             let modded = self.mod_living_renderer_geometry(mob, alpha as f32, camera, packed, out);
@@ -10408,7 +10751,8 @@ mod tests {
                     .get("minecraft:evoker")
                     .unwrap()
                     .clone();
-                game.mobs.push(Mob::new(100, kind, Vec3::new(0.5, 64.0, 0.5), 0.0));
+                game.mobs
+                    .push(Mob::new(100, kind, Vec3::new(0.5, 64.0, 0.5), 0.0));
                 game.next_entity = 100;
                 game.load_scoreboard();
                 if teamed {
@@ -11576,6 +11920,13 @@ mod living_drops_tests {
                         &mut golem,
                         Some(ItemStack::new("minecraft:diamond", 1)),
                     );
+                    // `TransportItemsBetweenContainers.pickUpItems`:
+                    // `setGuaranteedDrop(MAINHAND)`, so the held stack is preserved.
+                    horizon_client::mobs::finalize::set_drop_chance(
+                        &mut golem,
+                        horizon_items::equipment::MAINHAND,
+                        2.0,
+                    );
                     golem.health = 0.0;
                     golem
                 };
@@ -11878,12 +12229,7 @@ mod pickable_projectile_tests {
         use horizon_client::mobs::Mob;
 
         crate::game::native_entity_refs::tests::with_game(|game| {
-            let kind = game
-                .res
-                .mob_types()
-                .get("minecraft:ghast")
-                .unwrap()
-                .clone();
+            let kind = game.res.mob_types().get("minecraft:ghast").unwrap().clone();
             let at = Vec3::new(0.5, 64.0, 0.5);
             game.mobs.push(Mob::new(9001, kind, at, 0.0));
             let health = game.mobs[0].health;
@@ -12356,9 +12702,7 @@ mod loaded_mob_arrow_permission_tests {
                 let x = 7;
                 let z = 1 + 4 * ((n - 11) % 3);
                 assert!(game.run_command(&format!("setblock {x} 199 {z} end_stone")));
-                assert!(game.run_command(&format!(
-                    "setblock {x} 200 {z} chorus_flower[age=0]"
-                )));
+                assert!(game.run_command(&format!("setblock {x} 200 {z} chorus_flower[age=0]")));
                 let field = predicate.map_or(String::new(), |p| {
                     format!(",can_break:{{blocks:\"minecraft:{p}\"}}")
                 });
