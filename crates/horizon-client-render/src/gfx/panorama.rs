@@ -360,7 +360,7 @@ impl Panorama {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
-                texture_binding_view_dimension: None,
+                texture_binding_view_dimension: Some(wgpu::TextureViewDimension::Cube),
             },
             data,
         );
