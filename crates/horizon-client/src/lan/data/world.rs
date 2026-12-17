@@ -1,12 +1,12 @@
 //! World registries read once, before the owning server publishes its tables.
 //! Keep the source of each winning entry alongside its data: a replacement of
 //! a core entry needs its payload even for clients that know the core pack.
-use super::{Entries, SyncData, file_order, json_to_nbt, valid_resource_id};
+use super::{Entries, file_order, json_to_nbt, valid_resource_id};
 use horizon_client_core::identifier::parse_identifier;
 use horizon_world::{environment_timeline::Timeline, loot::PackOverlay};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     path::Path,
 };
 
@@ -109,7 +109,7 @@ impl Definitions {
             timeline_tags: HashMap::new(),
         };
         result.bind_clocks(false)?;
-        result.bind_tags(root, overlay)?;
+        result.bind_tags(root, overlay);
         Ok(result)
     }
 
@@ -148,40 +148,22 @@ impl Definitions {
         Ok(())
     }
 
-    fn bind_tags(&mut self, root: &Path, overlay: &PackOverlay) -> Result<(), String> {
-        let mut layers: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-        for (id, bytes) in horizon_world::damage_source::resource_files(root, "tags/timeline")
-            .map_err(|e| e.to_string())?
-        {
-            if !overlay.hides_id("tags/timeline", &id)
-                && let Ok(v) = serde_json::from_slice(&bytes)
-            {
-                layers.entry(id).or_default().push(v);
-            }
-        }
-        for (id, versions) in overlay.tag_kind("timeline") {
-            layers.entry(id).or_default().extend(
-                versions
-                    .iter()
-                    .filter_map(|b| serde_json::from_slice::<Value>(b).ok()),
-            );
-        }
+    fn bind_tags(&mut self, root: &Path, overlay: &PackOverlay) {
+        let namespaces = horizon_world::json_folder::namespaces(&root.join("data"));
+        let definitions =
+            crate::items::load_tag_definitions(root, &namespaces, "timeline", overlay);
         let timelines = &self.files["timeline"];
-        let names = timelines
+        let names: HashMap<&str, usize> = timelines
             .iter()
             .enumerate()
-            .map(|(i, (name, ..))| (name.as_str(), i as i32))
+            .map(|(i, (name, ..))| (name.as_str(), i))
             .collect();
-        for tag in SyncData::synced_tag_entries(layers, &names) {
+        for (name, ids) in definitions.build_resources(|id| names.get(id).copied()) {
             self.timeline_tags.insert(
-                tag.name,
-                tag.ids
-                    .into_iter()
-                    .map(|i| timelines[i as usize].0.clone())
-                    .collect(),
+                name,
+                ids.into_iter().map(|i| timelines[i].0.clone()).collect(),
             );
         }
-        Ok(())
     }
 
     /// Entries have already passed through `fill_known_entries`. Tags refer
