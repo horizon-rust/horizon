@@ -161,6 +161,7 @@ fn scene_pot_sherds(entity: &mod_api::SceneBlockEntity) -> [Option<String>; 4] {
 fn scene_block_entity_context<'a>(
     game: &'a Game<'_>,
     world: &'a World,
+    camera: DVec3,
     partial: f32,
     game_time: i64,
     anim: &'a dyn Fn([i32; 3], horizon_client::block_entity_render::AnimKind) -> BlockAnim,
@@ -453,6 +454,10 @@ fn append_entity_quads(
             } else {
                 q[0].color
             },
+            light: Some([
+                (q[0].light & 0xFF).min(240) as u8 / 16,
+                (q[0].light >> 8 & 0xFF).min(240) as u8 / 16,
+            ]),
             normal,
             cull: horizon_client::mesher::culls_back(q[0].normal),
         });
@@ -732,6 +737,7 @@ impl Game<'_> {
                         ]
                     }),
                     color,
+                    light: None,
                     normal,
                     cull: true,
                 });
@@ -802,9 +808,12 @@ impl Game<'_> {
                     append_entity_quads(&mut quads, &placed, Vec3::ZERO, &point, &direction);
                 }
             }
-            if let (Some(light), Some(lightmap)) = (block.light, lightmap) {
+            if let Some(lightmap) = lightmap {
+                let block_light = block.light;
                 for q in &mut quads[first..] {
-                    q.color = lit(q.color, lightmap, light);
+                    if let Some(light) = q.light.or(block_light) {
+                        q.color = lit(q.color, lightmap, light);
+                    }
                 }
             }
         }
