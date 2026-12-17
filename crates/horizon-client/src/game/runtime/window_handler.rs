@@ -406,7 +406,6 @@ impl Game<'_> {
         if let Some((button, pressed, modifiers)) = mouse {
             self.native_mouse_button_post(button, pressed, modifiers);
         }
-        self.apply_pending_mod_link();
     }
 
     /// The loop ended: close the pads' output, save the world.
