@@ -430,8 +430,6 @@ impl Launcher {
                 .px(px(14.))
                 // The button's bottom lip isn't part of its face: centre the text on the face.
                 .pb(px(theme::LIP))
-                .border_2()
-                .border_color(t.outline)
                 .bg(t.button)
                 .children(blocks::edges(t.button_bevel, t.lip, theme::LIP))
                 .cursor_pointer()
@@ -458,8 +456,6 @@ impl Launcher {
                 .left_0()
                 .w(px(220.))
                 .p(px(6.))
-                .border_2()
-                .border_color(t.outline)
                 .bg(t.surface)
                 .flex()
                 .flex_col()
@@ -1266,9 +1262,8 @@ impl Launcher {
                     .id(SharedString::from(format!("mods-shot-{i}")))
                     .flex_none()
                     .overflow_hidden()
-                    .border_2()
-                    .border_color(if i == shot { t.accent } else { t.outline })
                     .cursor_pointer()
+                    .when(i != shot, |d| d.opacity(0.5).hover(|s| s.opacity(0.8)))
                     .child(thumb)
                     .on_click(pick(i)),
             );
