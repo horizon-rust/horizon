@@ -1,0 +1,2 @@
+ids = ["method:DrawContext::gui_additive"]
+why = "Mod GUI draws can blend additively: DrawContext::gui_additive(true) makes the quads, fills, gradients and sprites that follow add their colour (SRC_ALPHA, ONE) until it is switched off, as the effect layers of Tooltip Overhaul do with RenderSystem.blendFuncSeparate."

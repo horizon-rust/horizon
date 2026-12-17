@@ -256,6 +256,16 @@ pub trait DrawContext {
     fn pop_clip(&mut self) -> Result<(), GuiClipRefusal> {
         unimplemented!("DrawContext::pop_clip")
     }
+    /// `RenderSystem.blendFuncSeparate(SRC_ALPHA, ONE, ONE, ONE_MINUS_SRC_ALPHA)` on (`true`) or off
+    /// (`false`, the default translucent blend): everything this hook call draws between the two
+    /// ([`quad`](Self::quad), [`fill`](Self::fill), [`fill_gradient`](Self::fill_gradient),
+    /// [`gui_paint`](Self::gui_paint), sprites, text) adds its colour times its alpha to what is
+    /// under it, so a dark colour adds next to nothing. Clips ([`push_clip`](Self::push_clip))
+    /// still apply. Items and entities keep their own blending. Additive blending still on when
+    /// the hook call returns is closed then. A client's call; nothing is drawn on a server.
+    fn gui_additive(&mut self, on: bool) {
+        unimplemented!("DrawContext::gui_additive")
+    }
     /// Draws living entity `entity` standing in `view.rect`, `view.size` GUI
     /// pixels a block, turned as `view.look` says: vanilla's
     /// `InventoryScreen.renderEntityInInventoryFollowsMouse` (`GuiEntityLook::At`
