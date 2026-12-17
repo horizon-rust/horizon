@@ -664,12 +664,16 @@ fails when:
   `cargo horizon-mod update` already reports signature-hash changes for declared internals;
 - any other generated file differs. With `--allow-added`, a new catalog hook may add its own guest dispatch and update
   the catalog and its own new hook-notes sections; existing guest dispatch must match after accounting for the new
-  hook and generated helper numbering. A new host call may add its own guest forwarder: a wasm guest links a call
+  hook and generated helper numbering. A version-bumped hook named by a new surface change note in
+  `crates/horizon-mod-vocab/changes/` may change its own guest dispatch arm; every other arm must still match (by
+  record rank), and the surface report checks that the bump's breaking change is noted. A new host call may add its own guest forwarder: a wasm guest links a call
   by its name and signature hash, so the import positions after it may move, as may the record numbers of the types
   after one it brings in, as long as they keep their order. A handler trait (a mod's object the game calls back,
   `Arc<dyn Trait>`) that an added call takes may add its own view line and its methods' dispatch arms. A new
   method on an existing held object must add both its named import and the matching dispatch arm with a fresh
-  id for that receiver and method. Every existing view, forwarder and dispatch arm stays as it was.
+  id for that receiver and method. A global hook can add an `ItemPart` override under the same `HookId`
+  (`part = "item"`): only the dispatch id and receiver of the new arm may differ from the global arm. The
+  global arm and every other existing view, forwarder and dispatch arm stay as they were.
 
 A generated registration line for a new `crates/horizon-mod-api/src/parts/<name>.rs` module is accepted with that new source file.
 
