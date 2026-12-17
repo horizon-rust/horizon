@@ -12,6 +12,8 @@ pub(crate) struct GameDrawContext<'a, 'g> {
     pub(crate) surface: &'a mut crate::hud::HudBatch,
     /// The call's open clips (`push_clip`), closed when the call returns.
     clips: crate::game::gui_clips::GuiClips,
+    /// Where `gui_additive(true)` began in the batch's vertices, while it is on.
+    additive_from: Option<usize>,
     translations: [[f32; 2]; 9],
     translation_depth: usize,
 }
@@ -21,8 +23,22 @@ impl<'a, 'g> GameDrawContext<'a, 'g> {
             game,
             surface,
             clips: Default::default(),
+            additive_from: None,
             translations: [[0.0; 2]; 9],
             translation_depth: 0,
+        }
+    }
+
+    /// `gui_additive`: the vertices drawn since it was switched on blend additively.
+    fn set_additive(&mut self, on: bool) {
+        match (on, self.additive_from) {
+            (true, None) => self.additive_from = Some(self.surface.vertices.len()),
+            (false, Some(start)) => {
+                self.surface
+                    .blend_since(start, crate::hud::Blend::AlphaAdd);
+                self.additive_from = None;
+            }
+            _ => {}
         }
     }
 
@@ -52,6 +68,7 @@ impl<'a, 'g> GameDrawContext<'a, 'g> {
 impl Drop for GameDrawContext<'_, '_> {
     fn drop(&mut self) {
         self.clips.close_all(self.surface);
+        self.set_additive(false);
     }
 }
 impl DrawContext for GameDrawContext<'_, '_> {
@@ -249,6 +266,9 @@ impl DrawContext for GameDrawContext<'_, '_> {
     }
     fn pop_clip(&mut self) -> Result<(), GuiClipRefusal> {
         self.clips.pop(self.surface)
+    }
+    fn gui_additive(&mut self, on: bool) {
+        self.set_additive(on);
     }
     fn entity(&mut self, entity: &GuiEntity, view: GuiEntityView) -> Result<(), GuiEntityError> {
         let view = self.translated_entity_view(view);
