@@ -347,7 +347,8 @@ fn material_module(
         Default::default(),
         None,
         false,
-    );
+    )
+    .unwrap();
     pack_frame(queue, &frame, globals, &lightmap, rows);
     let n = sprites.len() as u32;
     let texels: Vec<u8> = sprites
@@ -590,6 +591,9 @@ fn the_look_packs_material_stage_draws_horizons_blocks() {
         eprintln!("{backend}: material stage, {n} cases, worst {worst:?}");
         tested.push(backend);
     }
+    if tested.is_empty() {
+        super::test_gpu::skip_or_fail("no adapter with look pack material stage support");
+    }
     eprintln!("the look pack's material stage ran on {tested:?}");
 }
 
@@ -665,6 +669,9 @@ fn an_occluded_corner_beside_a_torch_is_horizons() {
             "{backend}: occluded corner by a torch, worst {steps:.5} steps of 255: {worst:?}"
         );
         tested.push(backend);
+    }
+    if tested.is_empty() {
+        super::test_gpu::skip_or_fail("no adapter with look pack occluded corner support");
     }
     eprintln!("the occluded corner ran on {tested:?}");
 }
@@ -816,6 +823,9 @@ fn lit_tint_is_the_colour_horizon_smooths_over_a_face() {
         eprintln!("{backend}: lit_tint, worst {worst:?}");
         tested.push(backend);
     }
+    if tested.is_empty() {
+        super::test_gpu::skip_or_fail("no adapter with look pack lit_tint support");
+    }
     eprintln!("lit_tint ran on {tested:?}");
 }
 
@@ -898,7 +908,8 @@ fn the_look_packs_entity_stage_draws_horizons_entities() {
             Default::default(),
             None,
             false,
-        );
+        )
+        .unwrap();
         pack_frame(&queue, &frame, &globals, &lightmap, rows);
         let mut atlas: Vec<u8> = TEXELS
             .iter()
@@ -981,6 +992,9 @@ fn the_look_packs_entity_stage_draws_horizons_entities() {
         eprintln!("{backend}: entity stage, {n} cases, worst {worst:?}");
         tested.push(backend);
     }
+    if tested.is_empty() {
+        super::test_gpu::skip_or_fail("no adapter with look pack entity stage support");
+    }
     eprintln!("the look pack's entity stage ran on {tested:?}");
 }
 
@@ -1004,7 +1018,8 @@ fn the_look_packs_tone_curve_builds_in_the_renderer() {
             Default::default(),
             None,
             false,
-        );
+        )
+        .unwrap();
         let format = wgpu::TextureFormat::Rgba16Float;
         let built = super::native_post::NativePost::new(
             &device,
@@ -1017,6 +1032,9 @@ fn the_look_packs_tone_curve_builds_in_the_renderer() {
         );
         assert!(built.is_ok(), "{backend}: {:?}", built.err());
         tested.push(backend);
+    }
+    if tested.is_empty() {
+        super::test_gpu::skip_or_fail("no adapter with look pack tone curve support");
     }
     eprintln!("the look pack's tone curve built on {tested:?}");
 }

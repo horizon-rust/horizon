@@ -1403,6 +1403,7 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     // `PRIME_FUSE` already went out when the fuse lit (`prime_with_fuse`).
     if m.extra.scratch[1] & 2 != 0
         && let Some(a) = archetype(m)
+        && !m.silent
     {
         events.push(MobEvent::Sound(a.hit_sound, m.center(), 1.0, 1.0));
     }
@@ -1473,7 +1474,7 @@ pub fn mob_contacts(m: &Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
 /// `playerTouch` / `playerPush`: a cube holding a block is shoved by a
 /// player walking into it (and burns them when hot).
 fn player_push(m: &mut Mob, p: &super::PlayerView, w: &MobWorld, events: &mut Vec<MobEvent>) {
-    if !p.alive || p.spectator {
+    if !p.alive || p.spectator || p.hidden {
         return;
     }
     let touch = p.bounds.inflate(Vec3::new(1.0, 0.5, 1.0));
@@ -1505,7 +1506,10 @@ fn player_push(m: &mut Mob, p: &super::PlayerView, w: &MobWorld, events: &mut Ve
     });
     if push.length_squared() > f64::from(threshold * threshold) && m.extra.scratch[2] <= 0 {
         m.extra.scratch[2] = (cooldown * 20.0) as i32;
-        events.push(MobEvent::Sound(sound, m.center(), 1.0, 1.0));
+        // `SulfurCube`: `playSound(pushSound)`, with the cooldown set either way.
+        if !m.silent {
+            events.push(MobEvent::Sound(sound, m.center(), 1.0, 1.0));
+        }
     }
     m.velocity = m.velocity.add_vector(push);
     if let Some(amount) = a.and_then(|a| a.contact_damage) {
@@ -1578,15 +1582,13 @@ pub fn inner(m: &Mob) -> Option<(&'static str, &'static str)> {
 /// holding slime balls (babies) or something to swallow (adults) and hop.
 #[derive(Clone, Debug)]
 struct SulfurTempt {
-    player: Option<[f64; 3]>,
+    /// `TemptGoal.player`.
+    player: Option<super::PlayerKey>,
 }
-impl Goal for SulfurTempt {
-    goal_clone!();
-    fn flags(&self) -> u8 {
-        LOOK
-    }
-    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        let Some(p) = cx.w.selected_player() else {
+impl SulfurTempt {
+    /// The tempt conditions for the tick's player.
+    fn tempted_by(m: &Mob, w: &MobWorld) -> bool {
+        let Some(p) = w.selected_player() else {
             return false;
         };
         let wants = |i: &Option<std::sync::Arc<str>>| {
@@ -1600,15 +1602,25 @@ impl Goal for SulfurTempt {
         };
         // Attributes.TEMPT_RANGE 8, scaled by visibility (floor 2).
         let range = (8.0 * p.visibility_percent(m.species())).max(2.0);
-        let ok = p.alive
+        p.alive
             && !p.spectator
             && (wants(&p.main_hand) || wants(&p.off_hand))
-            && m.distance_sqr(p.position) <= range * range;
-        self.player = ok.then_some(p.eye);
-        ok
+            && m.distance_sqr(p.position) <= range * range
+    }
+}
+impl Goal for SulfurTempt {
+    goal_clone!();
+    fn flags(&self) -> u8 {
+        LOOK
+    }
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        // The nearest of every player of the level that tempts it.
+        let at = m.position;
+        self.player = cx.w.nearest_player(m, at, |m, w| Self::tempted_by(m, w));
+        self.player.is_some()
     }
     fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
-        let Some(p) = cx.w.selected_player() else {
+        let Some(p) = self.player.and_then(|key| cx.w.player_view(key)) else {
             return;
         };
         if m.distance_sqr(p.position) < 1.0 {

@@ -12,11 +12,30 @@ impl Game<'_> {
         self.fire_block_entity_tick(reply, pos, entity);
     }
 
+    /// A tick of an existing block entity has run (`Level.tickBlockEntities`):
+    /// `block` is the id of the block it ticked in, `state` its state and `entity`
+    /// its handle. Server-side; nothing is built when no part listens.
+    pub(in crate::game) fn native_block_entity_tick_post(
+        &mut self,
+        block: &str,
+        state: BlockStateId,
+        entity: BlockEntityRef,
+    ) {
+        self.fire_block_entity_tick_post(block, state, entity);
+    }
+
     /// The tick of the mod block entity at `pos`.
     pub(in crate::game) fn tick_mod_block_entity_loaded(&mut self, pos: Pos) {
         let Some(BlockEntity::Mod(m)) = self.world.block_entities.get_mut(&pos) else {
             return;
         };
+        if !mod_api::__private::block_entity_part_hooked(
+            mod_api::HookId::BlockEntityTick,
+            "block_entity_tick",
+            m.id(),
+        ) {
+            return;
+        }
         let mut taken = std::mem::take(&mut **m);
         let placeholder_identity = m.revision().identity();
         let state = self.world.block(pos.0, pos.1, pos.2).0;

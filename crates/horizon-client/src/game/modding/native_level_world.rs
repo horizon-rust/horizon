@@ -37,6 +37,31 @@ fn weather_flags((rain, thunder): (f32, f32)) -> (bool, bool) {
     (rain > 0.2, thunder > 0.9)
 }
 
+/// `Level.isRainingAt(pos)` over a borrowed read-only world and its biomes/behaviours.
+/// Returns false when `pos` is not loaded or it is not raining; never loads a chunk.
+pub(super) fn is_raining_at_world(
+    world: &World,
+    facts: &horizon_client::blocks::BlockFacts,
+    biomes: &horizon_client::biome::Biomes,
+    behaviours: &horizon_world::level::Behaviours,
+    dimension: LevelDimension,
+    raining: bool,
+    pos: [i32; 3],
+) -> bool {
+    if !raining || !world.is_loaded_at(pos[0], pos[1], pos[2]) {
+        return false;
+    }
+    let view = RainView {
+        world,
+        facts,
+        biomes,
+        dimension,
+        raining,
+        random: LegacyRandom::new(0),
+    };
+    behaviours.is_raining_at(&view, BlockPos::new(pos[0], pos[1], pos[2]))
+}
+
 /// A read-only view of one level's column for `Level.isRainingAt`, so a level parked
 /// while the server ticks another answers like the one in place.
 struct RainView<'a> {
@@ -54,6 +79,9 @@ impl horizon_world::level::BlockEntityNeighbors for RainView<'_> {}
 impl LevelAccess for RainView<'_> {
     fn block_state(&self, pos: BlockPos) -> BlockStateId {
         self.world.block(pos.x, pos.y, pos.z)
+    }
+    fn cardinal_blocks(&self, pos: BlockPos) -> [BlockStateId; 6] {
+        self.world.cardinal_blocks(pos.x, pos.y, pos.z)
     }
     fn set_raw(&mut self, _pos: BlockPos, _state: BlockStateId) -> Option<BlockStateId> {
         None
@@ -94,18 +122,18 @@ impl LevelAccess for RainView<'_> {
 impl Game<'_> {
     /// The attribute stack a level reads (`Level.environmentAttributes`): its environment, its
     /// rain and thunder levels and its day clock's time.
-    fn level_environment_in(
+    pub(in crate::game) fn level_environment_in(
         &self,
         world: &World,
         dimension: Dim,
     ) -> (&horizon_client::environment::Environment, (f32, f32), i64) {
-        // A client of a server has the environment its server's type made for a mod's level.
+        // A client of a server has the environment its server's type made for this level.
         let environment = match self
             .remote
             .as_ref()
             .and_then(|r| r.level_environment.as_ref())
         {
-            Some(own) => own,
+            Some(own) => &own.base,
             None => match dimension {
                 Dim::Overworld => self.res.environment(),
                 Dim::Extra(_) => horizon_client::environment::Environment::for_level(
@@ -220,6 +248,9 @@ impl Game<'_> {
                 Skybox::Overworld => "overworld".to_owned(),
                 Skybox::End => "end".to_owned(),
             },
+            hide_sun: facts.hide_sun,
+            hide_moon: facts.hide_moon,
+            hide_sunrise: facts.hide_sunrise,
             cardinal_light: match facts.cardinal_light {
                 CardinalLight::Default => "default".to_owned(),
                 CardinalLight::Nether => "nether".to_owned(),
@@ -256,6 +287,10 @@ impl Game<'_> {
         self.native_level_world(level)?;
         Some(self.level.seed)
     }
+    /// The chunk generator that built this server level (`BuiltInRegistries.CHUNK_GENERATOR`).
+    pub(super) fn level_generator_type(&self, level: LevelRef) -> Option<mod_api::Identifier> {
+        self.native_level_world(level)?.generator_type.clone()
+    }
     /// The difficulty (`Level.getDifficulty`): `peaceful`, `easy`, `normal`
     /// or `hard`, as `/difficulty` names it.
     pub(super) fn level_difficulty(&self, level: LevelRef) -> Option<&'static str> {
@@ -275,7 +310,16 @@ impl Game<'_> {
             horizon_core::LevelKey::parse(level.dimension_id())
                 .unwrap_or(horizon_core::LevelKey::OVERWORLD),
         );
-        Some(super::creatures::local_difficulty_in(world, dimension, at).into())
+        Some(
+            super::creatures::local_difficulty_in(
+                world,
+                dimension,
+                at,
+                self.named_clock_time("minecraft:overworld"),
+                self.moon_brightness_at(world, Dim::from_id(level.dimension_id()), at),
+            )
+            .into(),
+        )
     }
     /// Read a registered boolean game rule.
     pub(super) fn level_game_rule_bool(
@@ -356,6 +400,7 @@ impl Game<'_> {
         }
         self.set_command_clock_time(&clock, time);
         self.command_clock_state(&clock).partial = 0.0;
+        self.note_clock_mutation();
         true
     }
     /// Every game rule the world has (`GameRules`) with its current value, by `minecraft:` id
@@ -474,6 +519,39 @@ mod tests {
             let host: &dyn Host = game;
             assert_eq!(overworld.dimension_shape(host), None);
             assert_eq!(nether.dimension_shape(host), None);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn generator_type_reads_active_parked_and_stale_levels() {
+        use super::super::Dim;
+        use mod_api::{Authority, Host, Identifier};
+
+        with_game(|game| {
+            game.world.generator_type = None;
+            let overworld = game.level("minecraft:overworld").unwrap();
+            let host: &dyn Host = game;
+            assert_eq!(overworld.generator_type(host), None);
+
+            let noise = Identifier::parse("minecraft:noise").unwrap();
+            let custom = Identifier::parse("test:custom").unwrap();
+            game.world.generator_type = Some(noise.clone());
+            let host: &dyn Host = game;
+            assert_eq!(overworld.generator_type(host), Some(noise.clone()));
+
+            game.enter_level(Dim::Nether).unwrap();
+            game.world.generator_type = Some(custom.clone());
+            let nether = game.level("minecraft:the_nether").unwrap();
+            let host: &dyn Host = game;
+            assert_eq!(overworld.generator_type(host), Some(noise));
+            assert_eq!(nether.generator_type(host), Some(custom));
+
+            game.native_lifecycle
+                .begin_open(Authority::IntegratedServer);
+            let host: &dyn Host = game;
+            assert_eq!(overworld.generator_type(host), None);
+            assert_eq!(nether.generator_type(host), None);
         });
     }
 

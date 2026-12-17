@@ -147,6 +147,16 @@ impl CheckedStage {
         })
     }
 
+    /// Whether the entity stage reads the shared atlas's LabPBR maps (`entity_normal_map`,
+    /// `entity_specular_map`): its pack sets `[entity] entity_maps` (`stages::ENTITY_MAPS`), so
+    /// the frame's group binds them.
+    pub fn entity_maps(&self) -> bool {
+        self.module
+            .global_variables
+            .iter()
+            .any(|(_, g)| g.name.as_deref() == Some("horizon_entity_normals"))
+    }
+
     /// Whether `EntityInput` has `entity_material` (`inputs::ENTITY_MATERIAL`): its pack's files
     /// name it (`stages::names_entity_material`), so the renderer's constructor passes it.
     pub fn entity_material(&self) -> bool {
@@ -524,12 +534,17 @@ pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
             Err(p) => problems.extend(p),
         }
     }
-    // The options the shadow map's size, the sun's tilt and the moon's orbit follow need no
-    // `override`: the frame has the size, the directions and the moon.
+    // The options the shadow map's size and entities, the sun's tilt and the moon's orbit follow
+    // need no `override`: the frame has the size, the directions and the moon, and the engine
+    // draws the entities or not.
     let sizes: Vec<&String> = m
         .shadow
         .iter()
-        .flat_map(|s| s.resolution_option.iter().chain(&s.distance_option))
+        .flat_map(|s| {
+            (s.resolution_option.iter())
+                .chain(&s.distance_option)
+                .chain(&s.entities_option)
+        })
         .chain(m.sky.iter().flat_map(|s| &s.moon_period_option))
         .chain(m.sky.iter().flat_map(|s| &s.sun_path_rotation_option))
         .collect();
@@ -759,7 +774,7 @@ fn check_entry(
     problems.extend(translate(&module, &info, joined, options, file, (2, 2)));
     if let (Some((module, info, _)), true) = (&scene, problems.is_empty()) {
         // Metal has ray queries from 2.4.
-        problems.extend(translate(module, info, joined, options, file, (2, 4)));
+        problems.extend(translate(module, info, joined, options, file, MSL_VERSION));
     }
     if !problems.is_empty() {
         return Err(problems);
@@ -1674,6 +1689,13 @@ fn overridden(module: &naga::Module) -> (naga::Module, ModuleInfo) {
     (module, info)
 }
 
+/// SPIR-V target version pinned to the engine's shipped Vulkan shader backend.
+pub const SPIRV_VERSION: (u8, u8) = (1, 3);
+/// Metal Shading Language target version pinned to the engine's shipped Metal shader backend.
+pub const MSL_VERSION: (u8, u8) = (2, 4);
+/// HLSL shader model pinned to the engine's shipped DirectX 12 shader backend.
+pub const HLSL_SHADER_MODEL: naga::back::hlsl::ShaderModel = naga::back::hlsl::ShaderModel::V6_0;
+
 fn translate_entry_backends(
     m: &naga::Module,
     i: &ModuleInfo,
@@ -1684,7 +1706,10 @@ fn translate_entry_backends(
     let spv = naga::back::spv::write_vec(
         m,
         i,
-        &naga::back::spv::Options::default(),
+        &naga::back::spv::Options {
+            lang_version: SPIRV_VERSION,
+            ..Default::default()
+        },
         Some(&naga::back::spv::PipelineOptions {
             shader_stage: stage,
             entry_point: entry_point.to_owned(),
@@ -1709,7 +1734,10 @@ fn translate_entry_backends(
     let mut hlsl_out = String::new();
     let hlsl = naga::back::hlsl::Writer::new(
         &mut hlsl_out,
-        &naga::back::hlsl::Options::default(),
+        &naga::back::hlsl::Options {
+            shader_model: HLSL_SHADER_MODEL,
+            ..Default::default()
+        },
         &naga::back::hlsl::PipelineOptions {
             entry_point: Some((stage, entry_point.to_owned())),
         },
@@ -1724,33 +1752,19 @@ fn translate_entry_backends(
     ]
 }
 
-/// Translates every entry point of a validated `module` for Vulkan (SPIR-V), Metal (MSL 2.2 and
-/// 2.4, matching the shader-pack check), and DirectX 12 (HLSL).
+/// Translates every entry point of a validated `module` for Vulkan (SPIR-V 1.3), Metal (MSL 2.4),
+/// and DirectX 12 (HLSL SM 6.0), matching the engine's shipped backend targets.
 ///
 /// Callers in the game should wrap this in `crash::contain` so any naga backend panic is contained
 /// without triggering the crash hook.
 pub fn translate_backends(module: &naga::Module, info: &ModuleInfo) -> Result<(), String> {
     for e in &module.entry_points {
         let mut errors = Vec::new();
-        for (backend, err) in translate_entry_backends(module, info, e.stage, &e.name, (2, 2)) {
+        for (backend, err) in translate_entry_backends(module, info, e.stage, &e.name, MSL_VERSION)
+        {
             if let Some(err) = err {
                 errors.push(format!("{backend} refuses it: {err}"));
             }
-        }
-        // Also check MSL 2.4 (the higher Metal version the shader-pack path checks).
-        if let Err(err) = naga::back::msl::write_string(
-            module,
-            info,
-            &naga::back::msl::Options {
-                lang_version: (2, 4),
-                ..Default::default()
-            },
-            &naga::back::msl::PipelineOptions {
-                entry_point: Some((e.stage, e.name.clone())),
-                ..Default::default()
-            },
-        ) {
-            errors.push(format!("Metal 2.4 refuses it: {err}"));
         }
         if !errors.is_empty() {
             return Err(errors.join("; "));

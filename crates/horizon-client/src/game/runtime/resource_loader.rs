@@ -188,7 +188,7 @@ pub(super) struct Loaded {
 /// What the background loader publishes: the menu bundle as soon as it is
 /// ready, then the core bundle with a handle to the rest worker.
 pub(super) enum LoaderMsg {
-    Ui(UiResources, PathBuf),
+    Ui(UiResources, PathBuf, horizon_assets::resource_source::ResourceSource),
     Done(std::result::Result<Loaded, String>),
 }
 
@@ -319,7 +319,7 @@ pub(super) fn run_loading(
         App::Ready(mut split) => {
             write_report(split.game())?;
             if let Some(e) = split.game().error.take() {
-                return Err(e);
+                return Err(e.boxed());
             }
         }
         App::Loading(loading) => {
