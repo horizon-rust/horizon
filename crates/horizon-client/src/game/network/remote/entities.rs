@@ -103,6 +103,8 @@ impl Game<'_> {
                     silent: false,
                     spawn_data: 0,
                     vehicle: None,
+                    pose: mod_api::Pose::Standing,
+                    size_answer: None,
                     tick_count: 0,
                 },
             );
@@ -140,6 +142,8 @@ impl Game<'_> {
                     custom_name: None,
                     custom_name_visible: false,
                     mount: None,
+                    vehicle_order: 0,
+                    boarding_cooldown: 0,
                     attachment_lifetime: Default::default(),
                     base: Default::default(),
                 });
@@ -465,6 +469,7 @@ impl Game<'_> {
                 // AbstractInterpolationHandler.interpolateTo: without a
                 // rotation, the one it was heading for.
                 let rotation = rotation.or_else(|| r.lerps.get(&id).and_then(|l| l.rotation));
+                r.general_entities.set_on_ground(id, on_ground);
                 r.lerps.insert(
                     id,
                     Lerp {

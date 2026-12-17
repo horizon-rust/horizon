@@ -454,6 +454,7 @@ struct GameLevel<'w> {
     loot: Option<std::sync::Arc<horizon_world::loot::LootData>>,
     registry: &'static horizon_world::registry::BlockRegistry,
     block_registries: &'w horizon_client::command::args::Registries,
+    block_tables: native_block_states::BlockTables<'w>,
     rules: horizon_world::level::GameRules,
     /// `Difficulty.getId()` (peaceful 0 .. hard 3).
     difficulty: i32,
@@ -665,7 +666,7 @@ horizon_mod_runtime::impl_attachment_lifetime!(FallingBlock);
 
 impl FallingBlock {
     /// Vanilla `[width, height, eye_height]` (`EntityType.FALLING_BLOCK`).
-    fn vanilla_dims(&self) -> [f32; 3] {
+    pub(in crate::game) fn vanilla_dims(&self) -> [f32; 3] {
         [0.98_f32, 0.98_f32, 0.98_f32 * 0.85_f32]
     }
     /// Effective `[width, height, eye_height]`, applying a holding `entity_size` answer.
@@ -1192,7 +1193,6 @@ struct Game<'a> {
     /// `AbstractContainerScreen`'s quick craft and skip-release state.
     inv_clicks: horizon_client::container_screen::Clicks,
     /// The Mouse Tweaks extra's drag and wheel (`tweaks`).
-    tweaks: extras::mouse_tweaks::Tweaks,
     /// The wheel and hovered slot of `BundleMouseActions`.
     bundle_mouse: bundles::BundleMouse,
     /// The last inventory click, for the double click that gathers a stack.
@@ -1321,6 +1321,7 @@ struct Game<'a> {
     safe_start_proof: horizon_client::gfx::safe_start::Proof,
     /// CPU geometry storage retained across frames, including empty/title frames.
     entity_vertices: Vec<Vertex>,
+    entity_draw: entity_draw::Scratch,
     /// Horizon Extras' dynamic lights this frame (`dynamic_lights.rs`), and how brightly each
     /// item glows (built the first time the extra is on).
     dynamic_lights: Vec<[f32; 4]>,
@@ -1933,8 +1934,9 @@ struct Game<'a> {
     contents_changing: Vec<(mod_api::LevelRef, BlockPos)>,
     /// The screen of a mod block's menu open on this client (`native_screen`).
     mod_screen: Option<native_hooks::OpenNativeScreen>,
-    /// The players with each mod container open, by level (`tick_mod_container_viewers`).
-    mod_container_viewers: HashMap<(&'static str, (i32, i32, i32)), u32>,
+    /// Open mod containers and their scheduled `ContainerOpenersCounter.recheckOpeners`
+    /// tick, by level (`mod_container_opener_changed`, `tick_mod_container_viewers`).
+    mod_container_viewers: HashMap<(&'static str, (i32, i32, i32)), (u32, i64)>,
     /// Where item entities are, while the block entities tick (hoppers).
     item_columns: Option<machines::ItemColumns>,
     /// The item columns for one pass of the players' pickups
@@ -3346,6 +3348,7 @@ impl Game<'_> {
             clock_times.push((name, self.named_clock_time(name)));
         }
         let other_entities = entity::entity_lists_of!(self, without_carts);
+        let state_transforms = self.state_transforms();
         let mut level = GameLevel {
             provenance_mint: provenance_mint::MintHost::new(self.lan.as_ref(), self.dim),
             cake_probe: false,
@@ -3405,6 +3408,27 @@ impl Game<'_> {
             },
             registry: self.pack.assets.registry,
             block_registries: &self.pack.block_registries,
+            block_tables: native_block_states::BlockTables {
+                registry: self.pack.assets.registry,
+                block_registries: &self.pack.block_registries,
+                facts: self.res.facts(),
+                behaviours: self.res.behaviours(),
+                items: world_items!(self),
+                motion: self.motion,
+                collision: self.collision,
+                suffocation: match &self.world_tables {
+                    Some(t) => &t.suffocation,
+                    None => self.res.suffocation(),
+                },
+                mob_data: self.res.rest.get().map(|rest| &rest.mob_data),
+                mob_types: self.res.rest.get().map(|rest| &rest.mob_types),
+                stations: match &self.world_tables {
+                    Some(t) => &t.stations,
+                    None => self.res.stations(),
+                },
+                profession_declarations: self.mods.profession_declarations.get().map(Vec::as_slice),
+                state_transforms,
+            },
             rules,
             difficulty: i32::from(self.ui.difficulty),
             fire_players,
@@ -4445,7 +4469,11 @@ impl Game<'_> {
             self.container = Some(key);
             self.open_container_slots = Some((key, self.open_container_size()));
             if self.container_opener_event(key, true) {
-                self.container_edge(key, true, None);
+                if self.mod_menu_at(key).is_none() {
+                    self.container_edge(key, true, None);
+                } else {
+                    self.container_edge_sound(key, true);
+                }
             }
             if let Some(stat) = storage::open_stat(&name) {
                 self.award_custom_stat(stat, 1);
@@ -4460,8 +4488,11 @@ impl Game<'_> {
                 return;
             }
         } else if self.open_mod_menu(key) {
-            // A mod block's container (`native_block_entity_container`).
+            horizon_client::spans::time("open_loot", || self.unpack_opened_loot(key, &name));
             self.container = Some(key);
+            if self.container_opener_event(key, true) {
+                self.container_edge_sound(key, true);
+            }
         } else if self.open_station(pos, &name, true) {
             // Workstation menus: game/blocks/stations.rs.
         } else {
@@ -4473,6 +4504,13 @@ impl Game<'_> {
                 Instant::now(),
             ));
             return;
+        }
+        // Guest hand-offs count only after the menu is installed.
+        if self.container == Some(key) && self.lan_acting.is_none() && !self.spectator() {
+            self.mod_container_opener_changed(key, true, Some(horizon_client::mobs::Who::Player));
+            if self.container != Some(key) {
+                return;
+            }
         }
         self.set_screen(Screen::Inventory);
         self.capture(false);
@@ -5306,10 +5344,15 @@ impl Game<'_> {
         Ok(())
     }
     /// The title remains the no-level sentinel while a screen of the game's own
-    /// covers it: debug options, or a link confirmation asked from the options.
-    /// Only UI dispatch ignores it; world loading and simulation still see it.
+    /// or a mod's own screen covers it: debug options, a link confirmation asked
+    /// from the options, or a mod screen. Only UI dispatch ignores it; world
+    /// loading and simulation still see it.
     fn title_input_active(&self) -> bool {
-        self.title.is_some() && !matches!(self.screen, Screen::DebugOptions | Screen::ConfirmLink)
+        self.title.is_some()
+            && !matches!(
+                self.screen,
+                Screen::DebugOptions | Screen::ConfirmLink | Screen::Mod
+            )
     }
     /// `EditBox.keyPressed` on the title screens' caret fields: Backspace,
     /// Delete, the arrows, Home and End, word-stepping on
@@ -5350,7 +5393,23 @@ impl Game<'_> {
         if let Some(key) = self.container.take() {
             // A cart's or chest boat's items go back to it.
             self.close_cart_container(key);
-            if self.container_opener_event(key, false) {
+            let last = self.container_opener_event(key, false);
+            if self.mod_menu_at(key).is_some()
+                || self
+                    .mod_container_viewers
+                    .contains_key(&(self.dim.id(), key))
+            {
+                if last {
+                    self.container_edge_sound(key, false);
+                }
+                if self.lan_acting.is_none() && !self.spectator() {
+                    self.mod_container_opener_changed(
+                        key,
+                        false,
+                        Some(horizon_client::mobs::Who::Player),
+                    );
+                }
+            } else if last {
                 self.container_edge(key, false, None);
             }
             self.world.mark_dirty((key.0 >> 4, key.2 >> 4));
@@ -5379,7 +5438,7 @@ impl Game<'_> {
     }
     /// `mark_motion` ids of entities that aren't mobs or dropped items (boats, minecarts, armor
     /// stands, item frames, paintings, primed TNT, falling blocks, rockets, tridents, thrown
-    /// potions): their entity id under this tag.
+    /// potions, other projectiles, eyes of ender, crystals and dragons): their entity id under this tag.
     pub(super) const MOTION_OBJECT: u64 = 3 << 32;
     /// An item frame's held item, apart from the frame (one id may mark one run).
     pub(super) const MOTION_FRAME_ITEM: u64 = 4 << 32;
@@ -5419,13 +5478,14 @@ impl Game<'_> {
             })
             .map(|(block, _)| block)
     }
-    /// ItemEntityRenderer: items bob and spin; blocks render as small cubes.
+    /// `LevelRenderer`: entities, then block entities and destruction overlays.
     fn entity_geometry(
         &mut self,
         camera: glam::DVec3,
         alpha: f64,
         billboard_frustum: Option<horizon_client::gfx::JoinedFrusta>,
         mut out: Vec<Vertex>,
+        additive: &mut Vec<Vertex>,
     ) -> (
         Vec<Vertex>,
         Arc<[StaticSectionSnapshot]>,
@@ -5449,11 +5509,7 @@ impl Game<'_> {
         // One scan for both passes that draw them (block entities below and the
         // overlay near the end of this function).
         let cracks = self.cracks(camera);
-        let fire_yaw = if self.camera_type == horizon_client::camera::CameraType::ThirdPersonFront {
-            self.yaw + 180.0
-        } else {
-            self.yaw
-        };
+        let fire_yaw = self.fire_yaw();
         // Packs may move vertices or draw from another camera. The guarded
         // billboard frustum covers TAA's jitter without changing model culling.
         let fire_view = billboard_frustum
@@ -5516,50 +5572,17 @@ impl Game<'_> {
             }
         }
         laps.lap("eg_fire_stands");
-        // `ItemEntityRenderer`.
-        self.mark_entity(out.len(), "minecraft:item");
-        self.dropped_item_geometry(camera, alpha, &mut out);
-        self.mark_motion(out.len(), 0);
-        // `VaultRenderer`.
-        self.mark_entity(out.len(), "");
-        self.vault_geometry(camera, alpha, &mut out);
-        // `CampfireRenderer`.
-        self.mark_entity(out.len(), "");
-        self.campfire_geometry(camera, &mut out);
-        self.brushable_geometry(camera, &mut out);
-        self.shelf_geometry(camera, &mut out);
-        self.mark_entity(out.len(), "minecraft:ominous_item_spawner");
-        self.ominous_item_spawner_geometry(camera, alpha, &mut out);
-        laps.lap("eg_items_misc");
-        // Mobs and their projectiles (a span each).
-        self.mob_geometry(camera, alpha, &mut out);
-        self.mark_motion(out.len(), 0);
+        self.joined_geometry(camera, alpha, fire_view, &mut out, additive);
+        self.mark_entity(out.len(), "minecraft:entity_flame");
         self.mob_flame_geometry(camera, alpha, fire_yaw, fire_view, &mut out);
-        laps.lap("eg_mobs");
-        let player_alpha = self.own_player_alpha();
-        let first_person = self.first_person_body(player_alpha as f32);
-        // Without opt-in, a first-person player only goes into the pack's shadow pass.
-        let shadow_only = first_person.is_none() && !self.own_body_in_view();
-        self.mark_player(out.len(), shadow_only);
-        let player_start = out.len();
-        self.mark_motion(player_start, Self::MOTION_OWN_PLAYER);
-        self.player_model_geometry(camera, player_alpha, first_person.as_ref(), &mut out);
-        self.own_player_flame_geometry(camera, fire_yaw, fire_view, &mut out);
-        // A native pack's shadow pass alone gets the first-person model (no per-entity draws).
-        if self.pack_ids.is_none() && shadow_only {
-            self.shadow_only_vertices
-                .borrow_mut()
-                .extend(out.drain(player_start..));
-        }
-        self.lit_entity(player_start..out.len());
-        self.mark_motion(out.len(), 0);
+        self.mark_entity(out.len(), "minecraft:leash_knot");
+        self.leash_geometry(camera, alpha, &mut out);
+        self.mark_entity(out.len(), "minecraft:player");
         // What crates draw around players: first person, see-through (game/player_hooks.rs).
         self.players_after_geometry(camera, alpha, &mut out);
-        self.mark_entity(out.len(), "minecraft:evoker_fangs");
-        self.lit(&mut out, |g, o| g.fangs_geometry(camera, alpha, o));
         self.block_item_display_geometry(camera, alpha, &mut out);
         self.general_entity_geometry(camera, alpha, &mut out);
-        laps.lap("eg_players");
+        laps.lap("eg_entities");
         let mut see_through = std::mem::take(&mut self.see_through_vertices);
         see_through.clear();
         self.name_tag_geometry(camera, alpha, &mut out, &mut see_through);
@@ -5617,6 +5640,15 @@ impl Game<'_> {
         }
         laps.lap("eg_shadows");
         // Block entities (BlockEntityRenderers): chests, shulker boxes, banners, skulls...
+        // `VaultRenderer`.
+        self.mark_entity(out.len(), "");
+        self.vault_geometry(camera, alpha, &mut out);
+        // `CampfireRenderer`.
+        self.mark_entity(out.len(), "");
+        self.campfire_geometry(camera, &mut out);
+        self.brushable_geometry(camera, &mut out);
+        self.shelf_geometry(camera, &mut out);
+        self.spawner_geometry(camera, alpha, &mut out);
         if let Some(r) = &self.renderer {
             // Block entities outside the view frustum are skipped (with a
             // block of margin for models larger than their block).
@@ -5838,120 +5870,14 @@ impl Game<'_> {
             }
         }
         laps.lap("eg_block_entities");
-        self.mark_entity(out.len(), "minecraft:experience_orb");
-        let orb_view = billboard_frustum
-            .as_ref()
-            .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-        let live = self.orbs.iter().map(|o| {
-            let at = [
-                o.previous.x + (o.position.x - o.previous.x) * alpha,
-                o.previous.y + (o.position.y - o.previous.y) * alpha,
-                o.previous.z + (o.position.z - o.previous.z) * alpha,
-            ];
-            (o, at, alpha as f32)
-        });
-        self.orb_geometry(camera, live, orb_view, &mut out);
-        laps.lap("eg_orbs");
-        // Falling blocks use their baked model, including non-cubic shapes.
-        self.mark_entity(out.len(), "minecraft:falling_block");
-        // Packs can move vertices or draw another view; otherwise only depth
-        // planes are used, which TAA's X/Y projection jitter cannot change.
-        let falling_view = self
-            .view_frustum
-            .as_ref()
-            .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
-        let tables = &self.pack.context.tables;
-        let falling_forward = self.camera_orientation() * -glam::Vec3::Z;
-        for f in &self.falling {
-            let p = f.model_origin(alpha, |state, x, z| tables.offset(state, x, z)) - camera;
-            let o = p.as_vec3();
-            // Only rear-origin models pay for the envelope/depth check. The
-            // full posed-camera test still decides rejection, including models
-            // whose origin is behind but whose geometry reaches into view.
-            if falling_forward.dot(o) < 0.0
-                && falling_view.is_some_and(|view| {
-                    self.pack
-                        .render
-                        .model_catalog
-                        .render_bounds(f.state)
-                        .is_some_and(|[lo, hi]| {
-                            let lo = glam::Vec3::from_array(lo) + o;
-                            let hi = glam::Vec3::from_array(hi) + o;
-                            let magnitude = o
-                                .abs()
-                                .max_element()
-                                .max(lo.abs().max_element())
-                                .max(hi.abs().max_element());
-                            let padding =
-                                glam::Vec3::splat(1.0e-4 + magnitude * f32::EPSILON * 4.0);
-                            !view.intersects_depth(lo - padding, hi + padding)
-                        })
-                })
-            {
-                continue;
-            }
-            // `FallingBlockEntity.blockPosition()`: the cell its feet are in.
-            let (x, y, z) = (
-                f.position.x.floor() as i32,
-                f.position.y.floor() as i32,
-                f.position.z.floor() as i32,
-            );
-            if !falling_block_visible(f.state, self.world.block(x, y, z)) {
-                continue;
-            }
-            let Some((_, tint)) = self.falling_block_face_sprite(f.state) else {
-                continue;
-            };
-            let light = self.world.light(x, y + 1, z);
-            let packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
-            let start = out.len();
-            self.mark_motion(start, Self::MOTION_OBJECT | u64::from(f.id));
-            // Each its own run: the group's mark above reaches only the first.
-            self.mark_entity_material(start, "minecraft:falling_block", false);
-            self.falling_model_vertices(f.state, f.start_pos, o, packed, &mut out);
-            let tint = horizon_client::mobs::render::abgr(tint);
-            for vertex in &mut out[start..] {
-                vertex.color = horizon_client::hud_layout::multiply(vertex.color, tint);
-            }
-        }
-        self.mark_motion(out.len(), 0);
+
         self.mark_entity(out.len(), "");
         self.moving_piston_geometry(camera, alpha, &mut out);
         // LevelRenderer.submitTransientBlocks.
         self.transient_block_geometry(camera, &mut out);
-        self.mark_entity(out.len(), "minecraft:tnt");
-        self.lit(&mut out, |g, o| g.tnt_geometry(camera, alpha, o));
-        self.mark_motion(out.len(), 0);
-        self.mark_entity(out.len(), "minecraft:painting");
-        self.lit(&mut out, |g, o| g.painting_geometry(camera, o));
-        self.mark_motion(out.len(), 0);
-        self.mark_entity(out.len(), "minecraft:item_frame");
-        self.frame_geometry(camera, &mut out);
-        self.mark_motion(out.len(), 0);
-        self.mark_entity(out.len(), "minecraft:armor_stand");
-        self.lit(&mut out, |g, o| g.armor_stand_geometry(camera, alpha, o));
-        self.mark_motion(out.len(), 0);
-        self.lit(&mut out, |g, o| g.cushion_geometry(camera, o));
-        self.mark_entity(out.len(), "minecraft:oak_boat");
-        self.lit(&mut out, |g, o| g.boat_geometry(camera, alpha, o));
-        self.mark_motion(out.len(), 0);
-        self.mark_entity(out.len(), "minecraft:minecart");
-        self.lit(&mut out, |g, o| g.cart_geometry(camera, alpha, o));
-        self.mark_motion(out.len(), 0);
         // Beams: `gbuffers_beaconbeam`, not a block entity's program (5.4 has no stage for them).
         self.mark_stage(out.len(), "NONE");
         self.beacon_geometry(camera, alpha, &mut out);
-        self.mark_entity(out.len(), "minecraft:fishing_bobber");
-        self.lit(&mut out, |g, o| g.fishing_geometry(camera, alpha, o));
-        self.mark_entity(out.len(), "minecraft:leash_knot");
-        self.leash_geometry(camera, alpha, &mut out);
-        self.mark_entity(out.len(), "minecraft:trident");
-        self.trident_geometry(camera, alpha, &mut out);
-        self.mark_entity(out.len(), "minecraft:firework_rocket");
-        self.rocket_geometry(camera, alpha, &mut out);
-        self.mark_entity(out.len(), "minecraft:splash_potion");
-        self.thrown_potion_geometry(camera, alpha, &mut out);
-        laps.lap("eg_objects");
         // Breaking progress overlays (destroy_stage_0..9): ours and the other players'.
         self.mark_stage(out.len(), "DESTROY");
         for &(pos, stage) in &cracks {
@@ -6188,11 +6114,13 @@ impl Game<'_> {
             return false;
         };
         let sword = self.held().is_some_and(|s| {
-            self.res
+            let vanilla = self
+                .res
                 .items()
                 .item_tags
                 .get("minecraft:swords")
-                .is_some_and(|tag| tag.contains(&*s.item))
+                .is_some_and(|tag| tag.contains(&*s.item));
+            self.stack_can_perform(s, item_abilities::ability::SWORD_SWEEP, vanilla)
         });
         let vanilla = p.is_sweep_attack(scale, crit, sword);
         let (mut sweeping, mut canceled) = (vanilla, false);
@@ -6315,11 +6243,11 @@ impl Game<'_> {
         let root = self.options.resources.clone();
         self.invalidate_tagged_shader_ids();
         self.damage_tag_generation = self.damage_tag_generation.wrapping_add(1);
-        self.resolve_parts()?;
         // A code-mod switch can have rebuilt the root since `Game::new`.
         self.structure_spawns = horizon_client::mobs::spawn_selection::StructureSpawns::load(&root);
         // Native tag reads use the lock to tell that the tag tables are ready; refresh loop tags.
         self.session_lock = Some(session_lock);
+        self.bind_parts()?;
         self.refresh_recipe_property_context();
         // Keep the no-pack preload; a world's packs replace it atomically (reloads keep sync).
         lan::sync::open_world_sync_data(
@@ -6343,6 +6271,8 @@ impl Game<'_> {
             self.read_raids();
         }
         self.announce_data_bound(mod_api::TagsUpdateCause::ServerDataLoad { reload: false });
+        self.resolve_enchantment_answers();
+        self.resolve_enchant_particles();
         self.announce_data_maps_updated(mod_api::DataMapsUpdateCause::ServerReload);
         self.sync_recipe_content();
         reset_world_progress(&mut self.adv, &mut self.stats);
@@ -7190,19 +7120,16 @@ impl Game<'_> {
                 return Ok(UseResult::Success { swing: true });
             }
         }
-        if item == "flint_and_steel" || item == "fire_charge" {
+        let fire_starter_item = item == "flint_and_steel" || item == "fire_charge";
+        if fire_starter_item || self.stack_fire_starter(stack) {
             if !self.may_build() && !self.can_place_on_in_adventure(hit.pos) {
                 return Ok(UseResult::Fail);
             }
-            let name = self.res.facts().get(clicked).name.clone();
-            if self.can_light(clicked, &name) {
-                let registry = self.pack.assets.registry;
-                let mut state = registry
-                    .state(clicked)
-                    .cloned()
-                    .ok_or("missing lit block state")?;
-                state.properties.insert("lit".into(), "true".into());
-                self.level_set(hit.pos, registry.resolve(&state)?)?;
+            let player = self.player.is_some().then(|| self.own_entity_id() as u32);
+            if let Some(lit) =
+                self.fire_starter_lit(hit.pos, hit.face, hit.point, player, self.hand, stack)
+            {
+                self.level_set(hit.pos, lit)?;
                 let sound = if item == "fire_charge" {
                     "minecraft:item.firecharge.use"
                 } else {
@@ -7228,6 +7155,11 @@ impl Game<'_> {
                     self.damage_held(1);
                 }
                 return Ok(UseResult::Success { swing: true });
+            }
+            // A stack granted `firestarter_light` lights by hand above; placing
+            // fire on the clicked face stays with flint and steel and fire charges.
+            if !fire_starter_item {
+                return Ok(UseResult::Pass);
             }
             let target = [
                 hit.pos[0] + hit.face[0],
@@ -8063,6 +7995,12 @@ impl Game<'_> {
         }
         inventory
     }
+    /// `MinecraftServer.isAutoSave`: /save-off applies to all of the server's levels.
+    fn automatic_saves_enabled(&self) -> bool {
+        self.server_lists
+            .as_ref()
+            .is_none_or(|lists| lists.lock().unwrap().autosave)
+    }
     /// `ChunkMap.saveChunksEagerly`: snapshot only while the tick and writer
     /// have room. NBT encoding, compression and durable writes stay on workers.
     fn save_chunks_eagerly(&mut self) {
@@ -8073,10 +8011,7 @@ impl Game<'_> {
             || self.world_root.as_os_str().is_empty()
             || self.agent.hold_server
             || self.clock.sprinting()
-            || self
-                .server_lists
-                .as_ref()
-                .is_some_and(|lists| !lists.lock().unwrap().autosave)
+            || !self.automatic_saves_enabled()
         {
             return;
         }
@@ -8679,6 +8614,7 @@ impl Game<'_> {
         if self.pack.environments.is_some()
             || self.pack.polytone_particles.is_some()
             || self.pack.polytone_post.is_some()
+            || self.gui.atlas.text_shaders.needs_frame()
         {
             let light = self.world.light(block[0], block[1], block[2]);
             let frame = horizon_client::environment::Frame {
@@ -8978,8 +8914,9 @@ impl Game<'_> {
         let game_ticks = self.world.game_time as f64 + alpha;
         let delta_ticks = (game_ticks - self.polytone_post_ticks).clamp(0.0, 20.0) as f32;
         self.polytone_post_ticks = game_ticks;
-        let mut polytone_extras = match (&self.pack.polytone_post, &polytone_frame) {
-            (Some(post), Some(frame)) => {
+        let text_shaders = &self.gui.atlas.text_shaders;
+        let mut polytone_extras = match &polytone_frame {
+            Some(frame) if self.pack.polytone_post.is_some() || text_shaders.needs_frame() => {
                 let view = bob * spin * horizon_client::camera::view_matrix(yaw, pitch);
                 let globals = horizon_client::polytone_post::PolyGlobals {
                     // 26.3's reverse-Z projection, as the world's (and its depth) is.
@@ -8997,9 +8934,14 @@ impl Game<'_> {
                         [p.position.x, p.position.y, p.position.z]
                     }),
                 };
-                let (effects, extras) = post.frame(frame, &globals);
-                requested_post_effects.extend(effects);
-                Some(extras)
+                if !title {
+                    text_shaders.prepare_frame(&mut hud, frame, &globals);
+                }
+                self.pack.polytone_post.as_ref().map(|post| {
+                    let (effects, extras) = post.frame(frame, &globals);
+                    requested_post_effects.extend(effects);
+                    extras
+                })
             }
             _ => None,
         };
@@ -9113,10 +9055,11 @@ impl Game<'_> {
                 (hit.pos, Self::block_particle_layer(&self.pack, state))
             });
         }
+        let mut additive = self.particles.take_additive();
         if !title {
             let (built, static_sections, visible_static_sections, static_stats) =
                 spans::time("entity_geometry", || {
-                    self.entity_geometry(camera, alpha, billboard_frustum, entities)
+                    self.entity_geometry(camera, alpha, billboard_frustum, entities, &mut additive)
                 });
             entities = built;
             static_block_entities = static_sections;
@@ -9135,18 +9078,7 @@ impl Game<'_> {
         } else {
             self.bolt_instances(camera)
         };
-        // Particles blended additively (resource packs' Polytone ones, #11486), from the
-        // render that built `entities`.
-        let mut additive = self.particles.take_additive();
-        // The dragon is drawn in every dimension, as any entity: a dragon
-        // summoned outside the End (the server's AddEntity) is shown too.
-        if !title {
-            let dragon = entities.len();
-            self.dragon_geometry(camera, alpha, &mut entities, &mut additive);
-            self.dragon_fireball_geometry(camera, alpha, &mut entities);
-            self.lit_entity(dragon..entities.len());
-        }
-        pr.lap("pr_dragon_bolts");
+        pr.lap("pr_bolts");
         let (celestial, stars) = if title {
             (Vec::new(), None)
         } else if self.overworld_skybox()
@@ -9193,9 +9125,6 @@ impl Game<'_> {
             );
             self.screen_quads(alpha as f32, size, scale, hand_projection)
         };
-        if !title {
-            self.end_geometry(camera, &mut entities);
-        }
         self.outline_fill(&outline, camera, &mut entities);
         pr.lap("pr_screen_end");
         let weather = if title {
@@ -10343,11 +10272,7 @@ impl Game<'_> {
                     if self.screen == Screen::Creative && d != 0.0 && !bundle {
                         self.creative_screen.wheel(f64::from(d), &self.pack.names);
                     }
-                    if self.screen == Screen::Inventory
-                        && d != 0.0
-                        && !bundle
-                        && !self.tweak_scroll(d, self.inventory_target().0)
-                    {
+                    if self.screen == Screen::Inventory && d != 0.0 && !bundle {
                         self.station_scroll(d);
                     }
                     if self.screen == Screen::Stats && d != 0.0 {
@@ -10524,10 +10449,7 @@ impl Game<'_> {
                         return Ok(());
                     }
                     if pressed
-                        && (self.sort_mouse_press(button) || {
-                            let name = horizon_client::keybinds::mouse_name(button);
-                            self.hud_editor_key_press(&name)
-                        })
+                        && self.hud_editor_key_press(&horizon_client::keybinds::mouse_name(button))
                     {
                         return Ok(());
                     }
@@ -11493,7 +11415,6 @@ impl<'a> Game<'a> {
             craft_size: 2,
             craft_table: None,
             inv_drag: None,
-            tweaks: Default::default(),
             bundle_mouse: Default::default(),
             inv_clicks: Default::default(),
             last_inv_click: None,
@@ -11563,6 +11484,7 @@ impl<'a> Game<'a> {
             last_device_recovery: None,
             safe_start_proof: Default::default(),
             entity_vertices: Vec::new(),
+            entity_draw: Default::default(),
             dynamic_lights: Vec::new(),
             luminance: Default::default(),
             see_through_vertices: Vec::new(),
@@ -12276,9 +12198,8 @@ pub(crate) fn run_with(
         early_settings.horizon.watchdog_api = Some(api);
         early_settings.horizon.watchdog_driver = None;
     }
-    options
-        .mods
-        .capture_code_switches(&early_settings.mods.disabled);
+    let disabled = early_settings.mods.effective_disabled(&options.mods.native);
+    options.mods.capture_code_switches(&disabled);
     options
         .mods
         .select(&std::env::current_dir()?, &early_settings.mods.enabled);
