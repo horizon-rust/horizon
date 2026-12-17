@@ -408,8 +408,6 @@ impl Game<'_> {
         // server (ServerboundPlayerCommandPacket START_FALL_FLYING).
         let started_gliding = player.fall_flying && !was_gliding;
         let events = std::mem::take(&mut player.events);
-        let sneaking = player.pose == horizon_client::pose::Pose::Crouching;
-        let swimming = player.swimming;
         self.previous_eye = self.eye;
         self.eye += (player.dimensions.eye_height - self.eye) * 0.5;
         self.play_remote_motion_events(events);
@@ -470,6 +468,12 @@ impl Game<'_> {
     }
 
     fn play_remote_motion_events(&mut self, events: Vec<horizon_client::motion::MotionEvent>) {
+        let (sneaking, swimming) = self.player.as_ref().map_or((false, false), |player| {
+            (
+                player.pose == horizon_client::pose::Pose::Crouching,
+                player.swimming,
+            )
+        });
         for event in events {
             match event {
                 horizon_client::motion::MotionEvent::Emission {
