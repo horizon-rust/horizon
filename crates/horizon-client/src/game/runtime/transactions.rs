@@ -1199,14 +1199,10 @@ impl Game<'_> {
         flags: i32,
     ) -> bool {
         // Kept by the nearest open transaction of the level in place, so its snapshot and
-        // notice are replayed (or rolled back) there, never in a foreign frame above it.
+        // notice are replayed (or rolled back) there, never in a foreign frame. With no
+        // transaction open in this level, write immediately.
         let dim = self.dim;
-        let target = self
-            .transactions
-            .iter()
-            .rposition(|level| level.dimension == Some(dim))
-            .or_else(|| (!self.transactions.is_empty()).then(|| self.transactions.len() - 1));
-        let Some(level) = target.map(|idx| &mut self.transactions[idx]) else {
+        let Some(level) = entities::open_in(&mut self.transactions, dim) else {
             return self.level_set_with_flags(pos, state, flags).is_ok();
         };
         let key = (pos[0], pos[1], pos[2]);
@@ -1237,12 +1233,7 @@ impl Game<'_> {
     /// Keep the original cell without publishing the tentative write.
     pub(in crate::game) fn journal_biome(&mut self, pos: [i32; 3], old: u16) {
         let dim = self.dim;
-        let target = self
-            .transactions
-            .iter()
-            .rposition(|level| level.dimension == Some(dim))
-            .or_else(|| (!self.transactions.is_empty()).then(|| self.transactions.len() - 1));
-        if let Some(level) = target.map(|idx| &mut self.transactions[idx]) {
+        if let Some(level) = entities::open_in(&mut self.transactions, dim) {
             level
                 .biomes
                 .entry((pos[0] >> 2, pos[1] >> 2, pos[2] >> 2))
@@ -1274,12 +1265,12 @@ impl Game<'_> {
     }
     /// `after_commit` for a notice about the level in place: it waits with the nearest
     /// open transaction of that level, so a foreign frame on top of the stack neither
-    /// holds nor discards it.
-    pub(super) fn after_commit_here(&mut self, after: After) {
+    /// holds nor discards it; with no transaction open in this level, it runs at once.
+    pub(in crate::game) fn after_commit_here(&mut self, after: After) {
         let dim = self.dim;
         match entities::open_in(&mut self.transactions, dim) {
             Some(level) => level.after.push(after),
-            None => self.after_commit(after),
+            None => self.run_after(after),
         }
     }
     fn run_after(&mut self, after: After) {
@@ -3246,6 +3237,78 @@ mod tests {
             game.transactions.closing.pop();
             game.transaction_close(&outer, false);
             assert!(!game.world.block_entities.defers_retirement());
+            assert!(game.transactions.is_empty());
+
+            // With only an Overworld transaction open, Nether block/biome writes and
+            // level-bound notices must never fall back into the Overworld frame: they
+            // apply immediately in the Nether, and an Overworld abort leaves the Overworld
+            // block and chest at the same coordinates untouched.
+            game.enter_level(Dim::Nether).unwrap();
+            game.world.set_stored(pos.0, pos.1, pos.2, water);
+            let nether_cap_before = game.world.capability_generations.get(pos);
+            game.enter_level(Dim::Overworld).unwrap();
+            let outer = game.transaction_open();
+            game.enter_level(Dim::Nether).unwrap();
+            assert!(game.journal_set_block([pos.0, pos.1, pos.2], stone));
+            game.journal_biome([pos.0, pos.1, pos.2], 7);
+            game.after_commit_here(After::Capabilities(pos));
+            assert_eq!(game.world.block(pos.0, pos.1, pos.2), stone);
+            assert!(
+                game.world.capability_generations.get(pos) > nether_cap_before,
+                "level-bound notice with no same-dimension transaction runs immediately"
+            );
+            let ow_frame = game.transactions.last().unwrap();
+            assert!(
+                ow_frame.blocks.is_empty()
+                    && ow_frame.biomes.is_empty()
+                    && ow_frame.after.is_empty(),
+                "nether writes and notices must not fall back into a foreign Overworld frame"
+            );
+            game.enter_level(Dim::Overworld).unwrap();
+            game.transaction_close(&outer, false);
+            assert_eq!(game.world.block(pos.0, pos.1, pos.2), chest_state);
+            assert_eq!(first_slot(game), Some(("minecraft:diamond".into(), 3)));
+            assert!(game.transactions.is_empty());
+
+            // With stack [Nether, Overworld], a level-bound notice queued while in the
+            // Nether targets the Nether frame, not the foreign Overworld frame on top,
+            // so aborting Overworld does not drop it and committing Nether publishes it.
+            game.enter_level(Dim::Nether).unwrap();
+            let nether_cap_before = game.world.capability_generations.get(pos);
+            let nether_tx = game.transaction_open();
+            game.enter_level(Dim::Overworld).unwrap();
+            let ow_tx = game.transaction_open();
+            game.enter_level(Dim::Nether).unwrap();
+            game.after_commit_here(After::Biome((0, 0)));
+            game.after_commit_here(After::Capabilities(pos));
+            assert!(
+                game.transactions[1].after.is_empty(),
+                "foreign Overworld frame on top must not capture Nether notices"
+            );
+            assert!(
+                game.transactions[0]
+                    .after
+                    .iter()
+                    .any(|a| matches!(a, After::Biome((0, 0))))
+                    && game.transactions[0]
+                        .after
+                        .iter()
+                        .any(|a| matches!(a, After::Capabilities(p) if *p == pos)),
+                "Nether frame must capture Nether notices beneath a foreign Overworld frame"
+            );
+            game.enter_level(Dim::Overworld).unwrap();
+            game.transaction_close(&ow_tx, false);
+            game.enter_level(Dim::Nether).unwrap();
+            assert_eq!(
+                game.world.capability_generations.get(pos),
+                nether_cap_before,
+                "Nether notice waits for the Nether commit"
+            );
+            game.transaction_close(&nether_tx, true);
+            assert!(
+                game.world.capability_generations.get(pos) > nether_cap_before,
+                "Nether commit publishes the notice kept across the Overworld abort"
+            );
             assert!(game.transactions.is_empty());
         });
     }

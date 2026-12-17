@@ -1624,7 +1624,7 @@ impl Game<'_> {
                 .as_ref()
                 == WATER_CAULDRON
         {
-            self.after_commit(super::super::transactions::After::CauldronData(key));
+            self.after_commit_here(super::super::transactions::After::CauldronData(key));
             return;
         }
         self.mark_block_entity_updated(key);
