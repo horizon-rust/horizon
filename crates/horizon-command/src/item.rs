@@ -432,7 +432,11 @@ fn decode_component_depth(id: &str, t: &Tag, reg: &Registries, depth: usize) -> 
         // MushroomCow.Variant.CODEC uses exact persistent StringRepresentable names.
         "minecraft:mooshroom/variant" => string_enum(t, &["red", "brown"]),
         // Axolotl.Variant.CODEC uses StringRepresentable names under ordinary NbtOps.
-        "minecraft:axolotl/variant" => string_enum(t, &["lucy", "wild", "gold", "cyan", "blue"]),
+        // A mod's variant (engine/axolotl-variants) is `<namespace>:<name>`; the game reads an unknown one as lucy.
+        "minecraft:axolotl/variant" => {
+            let modded = matches!(t, Tag::String(v) if modded_axolotl_variant(&v.to_string_lossy()));
+            if modded { Ok(()) } else { string_enum(t, &["lucy", "wild", "gold", "cyan", "blue"]) }
+        }
         // Salmon.Variant.CODEC uses StringRepresentable names under ordinary NbtOps.
         "minecraft:salmon/size" => string_enum(t, &["small", "medium", "large"]),
         // Parrot.Variant.CODEC uses StringRepresentable names under ordinary NbtOps.
@@ -585,6 +589,11 @@ fn dye_color(t: &Tag) -> Result<&'static str, String> {
 }
 /// `ItemEnchantments.CODEC`: registry keys and boxed-number levels in 1..=255.
 /// `UnboundedMapCodec` reports failed entries; commands do not retain its partial map.
+/// `<namespace>:<name>` of a mod axolotl variant (a lower-case namespace other than `minecraft`, a lower-case path).
+fn modded_axolotl_variant(value: &str) -> bool {
+    let ok = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.' | b'/'));
+    value.split_once(':').is_some_and(|(ns, path)| ns != "minecraft" && ok(ns) && ok(path))
+}
 fn string_enum(t: &Tag, names: &[&str]) -> Result<(), String> {
     let Tag::String(value) = t else {
         return Err("Not a string".into());
