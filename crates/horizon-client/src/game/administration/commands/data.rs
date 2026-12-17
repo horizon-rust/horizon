@@ -683,6 +683,9 @@ impl Game<'_> {
                 if let Some(slot) = self.dropped.iter_mut().find(|e| e.id == id) {
                     new.join = slot.join;
                     new.bob_offset = slot.bob_offset;
+                    if new.on_ground {
+                        new.support = slot.support;
+                    }
                     new.random = slot.random.clone();
                     new.needs_sync = slot.needs_sync || slot.no_gravity != new.no_gravity;
                     // The item keeps its place in its section; a `Pos` into another
@@ -723,6 +726,9 @@ impl Game<'_> {
                     new.join = slot.join;
                     new.vehicle = slot.vehicle;
                     new.fall_fly_ticks = slot.fall_fly_ticks;
+                    // Entity.load on a live stand does not overwrite its current body yaw.
+                    new.body_yaw = slot.body_yaw;
+                    new.previous_body_yaw = slot.previous_body_yaw;
                     horizon_client::join_seq::store_back(slot, new);
                 }
             }
@@ -779,6 +785,9 @@ impl Game<'_> {
                     b.previous_pitch = b.pitch;
                     b.no_gravity = entity_nbt::flag(&tag, "NoGravity");
                     b.on_ground = entity_nbt::flag(&tag, "OnGround");
+                    if !b.on_ground {
+                        b.support = Default::default();
+                    }
                     b.fire_ticks = crate::game::boats::saved_fire(&tag);
                     b.ticks_frozen = crate::game::boats::saved_ticks_frozen(&tag);
                     if b.chest {
@@ -820,6 +829,9 @@ impl Game<'_> {
                     falling.drop_item = drop_item;
                     falling.fall_distance = fall_distance;
                     falling.on_ground = entity_nbt::flag(&tag, "OnGround");
+                    if !falling.on_ground {
+                        falling.support = Default::default();
+                    }
                     falling.damage = damage;
                     // `Entity.load`: the saved `PortalCooldown` is read into
                     // the live counter; the unsaved portal process stays.
@@ -856,6 +868,9 @@ impl Game<'_> {
                 tnt.rotation = entity_nbt::loaded_rotation_over(&tag, tnt.rotation);
                 tnt.fuse = super::super::persist::tnt_fuse(&tag);
                 tnt.on_ground = entity_nbt::flag(&tag, "OnGround");
+                if !tnt.on_ground {
+                    tnt.support = Default::default();
+                }
                 tnt.fall_distance =
                     horizon_client::save::float(tag.get("fall_distance")).unwrap_or(0.0);
                 tnt.no_gravity = entity_nbt::flag(&tag, "NoGravity");
@@ -885,6 +900,9 @@ impl Game<'_> {
                 orb.value = new.value;
                 orb.age = new.age;
                 orb.on_ground = new.on_ground;
+                if !orb.on_ground {
+                    orb.support = Default::default();
+                }
                 orb.count = new.count;
                 orb.health = new.health;
                 orb.no_gravity = new.no_gravity;
@@ -1029,6 +1047,9 @@ impl Game<'_> {
                         p.left_owner = fresh.left_owner;
                         p.no_gravity = fresh.no_gravity;
                         p.on_ground = fresh.on_ground;
+                        if !p.on_ground {
+                            p.support = Default::default();
+                        }
                         p.air_supply = fresh.air_supply;
                         if adopt_owner {
                             p.owner = fresh.owner;
@@ -1078,6 +1099,9 @@ impl Game<'_> {
                         p.pitch = pitch;
                         p.no_gravity = entity_nbt::flag(&tag, "NoGravity");
                         p.on_ground = entity_nbt::flag(&tag, "OnGround");
+                        if !p.on_ground {
+                            p.support = Default::default();
+                        }
                         // `Projectile.readAdditionalSaveData`'s can_break
                         // (`orElse(null)` when absent/invalid): the
                         // predicate lives on the projectile, and the save
