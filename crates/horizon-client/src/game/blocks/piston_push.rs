@@ -129,8 +129,21 @@ impl Game<'_> {
     /// over in `deltas` between the parts; [`Self::end_piston_pushes`] ends
     /// the tick's pushes.
     pub(super) fn push_piston_entities_in(&mut self, pushes: Vec<Push>, deltas: &mut PistonDeltas) {
-        if !pushes.is_empty() {
-            self.push_piston_batch(&pushes, deltas, false);
+        if pushes.is_empty() {
+            return;
+        }
+        let steps = self.push_step_heights();
+        let targets = self.piston_push_targets(&pushes, &steps);
+        let index = self.piston_index();
+        for push in pushes {
+            self.push_for_piston(
+                push,
+                &targets,
+                &steps,
+                &mut deltas.moves,
+                &mut deltas.pricked,
+            );
+            self.advance_piston_collision(push.0, &index);
         }
     }
 
@@ -147,92 +160,57 @@ impl Game<'_> {
         index
     }
 
-    fn push_piston_batch(
-        &mut self,
-        pushes: &[Push],
-        deltas: &mut PistonDeltas,
-        defer_player: bool,
-    ) {
-        let steps = self.push_step_heights();
-        let mut targets = self.piston_push_targets(pushes, &steps);
-        if defer_player {
-            targets.retain(|&target| target != MoveWho::Player);
-            if targets.is_empty() {
-                return;
-            }
-        }
-        let index = self.piston_index();
-        for &push in pushes {
-            self.push_for_piston(
-                push,
-                &targets,
-                &steps,
-                &mut deltas.moves,
-                &mut deltas.pricked,
-            );
-            self.advance_piston_collision(push.0, &index);
-        }
-        if defer_player {
-            // Local travel still sees the previous shapes. Replay their advances in
-            // ticker order for the player's collision scan, not all at once.
-            for &(pos, piston, _) in pushes {
-                if let Some(&i) = index.drawn.get(&[pos.x, pos.y, pos.z]) {
-                    self.world.moving_pistons[i].1 = piston.shape_state();
-                }
-            }
-        }
-    }
-
-    /// Keep the client's other bodies (including vehicles) in their usual pass.
-    /// Keep the sweeps, not precomputed offsets: travel can enter or leave them.
-    pub(super) fn push_remote_piston_entities(&mut self) {
+    /// `Minecraft.tick`: `ClientLevel.tickBlockEntities` pushes every colliding
+    /// entity (local player and other bodies interleaved in per-piston ticker
+    /// order) after `ClientLevel.tickEntities` and before `LocalPlayer.sendChanges`.
+    pub(super) fn push_remote_piston_entities(&mut self) -> horizon_client::Result<()> {
         let pushes = std::mem::take(&mut self.block_ticks.piston_pushes);
-        if pushes.is_empty() || self.player.is_none() {
-            self.push_piston_entities(pushes);
-            self.sync_moving_pistons();
-            return;
-        }
-        let mut deltas = PistonDeltas::default();
-        self.push_piston_batch(&pushes, &mut deltas, true);
-        self.end_piston_pushes(deltas);
-        self.block_ticks.piston_pushes = pushes;
-    }
-
-    /// `Minecraft.tick`: the moving block entities push the local player after
-    /// its own tick, before `LocalPlayer.sendChanges`.
-    pub(super) fn push_remote_player_pistons(&mut self) -> horizon_client::Result<()> {
-        if self.block_ticks.piston_pushes.is_empty() {
+        if pushes.is_empty() {
             return Ok(());
         }
-        let pushes = std::mem::take(&mut self.block_ticks.piston_pushes);
-        if let Some(player) = &self.player
-            && !player.spectator
-            && pushes
-                .iter()
-                .any(|&(pos, ..)| piston_reach(pos).intersects(player.bounds()))
-        {
+        let steps = self.push_step_heights();
+        let targets = self.piston_push_targets(&pushes, &steps);
+        if !targets.is_empty() {
+            let mut deltas = PistonDeltas::default();
             let index = self.piston_index();
-            let steps = self.push_step_heights();
             for push in pushes {
                 self.sweep_piston(
                     push,
-                    &[MoveWho::Player],
+                    &targets,
                     &steps,
-                    |game, _, _, delta, direction| {
-                        with_piston_noclip(direction, || game.piston_move_player(delta))
+                    |game, target, body, delta, direction| {
+                        if target == MoveWho::Player {
+                            with_piston_noclip(direction, || game.piston_move_player(delta))
+                        } else {
+                            game.move_pushed(
+                                target,
+                                body.bounds,
+                                [body.position.x, body.position.z],
+                                body.step_height,
+                                body.on_ground,
+                                delta,
+                                direction,
+                                &mut deltas.moves,
+                                &mut deltas.pricked,
+                            );
+                            Ok(())
+                        }
                     },
                 )?;
                 self.advance_piston_collision(push.0, &index);
             }
+            self.end_piston_pushes(deltas);
         }
         self.sync_moving_pistons();
         Ok(())
     }
 
     fn piston_move_player(&mut self, movement: Vec3) -> horizon_client::Result<()> {
+        let riding = self.riding.is_some();
         let entities = self.player_entity_collisions();
         let player = self.player.as_mut().expect("selected player");
         player.client_side = true;
+        player.is_passenger = riding;
         let before = player.position;
         MotionWorld {
             entities: &entities,

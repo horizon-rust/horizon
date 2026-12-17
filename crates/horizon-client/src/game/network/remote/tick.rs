@@ -130,7 +130,12 @@ impl Game<'_> {
             self.with_level(|b, level, ticks| {
                 b.client_tick_block_entities(level, ticks);
             });
-            self.push_remote_piston_entities();
+            // Defer piston entity sweeps (player and other bodies together in
+            // ticker order) until after local travel, keeping pre-tick piston
+            // collision shapes visible during travel.
+            if self.block_ticks.piston_pushes.is_empty() {
+                self.sync_moving_pistons();
+            }
         }
         self.tick_hand();
         if running {
@@ -167,7 +172,7 @@ impl Game<'_> {
         if self.player.is_none() || !self.remote.as_ref().is_some_and(|r| r.loaded_sent) {
             // Block entities still tick while LocalPlayer.tick and sendChanges wait for loading.
             return horizon_client::block_contact::in_client_level(self.dim.id(), || {
-                self.push_remote_player_pistons()
+                self.push_remote_piston_entities()
             });
         }
         if let Some(remote) = self.remote.as_mut() {
@@ -443,7 +448,7 @@ impl Game<'_> {
         // Minecraft.tick: travel (including a passenger's rideTick) is over. Apply the
         // moving blocks before sampling the position and flags for this tick's one send.
         if !self.block_ticks.piston_pushes.is_empty() {
-            self.push_remote_player_pistons()?;
+            self.push_remote_piston_entities()?;
             if let Some(player) = &mut self.player {
                 let events = std::mem::take(&mut player.events);
                 self.play_remote_motion_events(events);
