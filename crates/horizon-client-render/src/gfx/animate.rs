@@ -475,7 +475,7 @@ impl SpriteAnimator {
                         let job: [u32; 5] = std::array::from_fn(|i| u32::from_le_bytes(words[i]));
                         for level in 0..texture.mip_level_count() {
                             let width = self.size >> level;
-                            mix_level_into(frames, job, width, scratch);
+                            mix_level(frames, job, width, scratch);
                             uploads.texture(
                                 encoder,
                                 wgpu::TexelCopyTextureInfo {
@@ -602,7 +602,7 @@ fn pipeline(device: &wgpu::Device) -> Option<(wgpu::ComputePipeline, wgpu::BindG
 
 /// `animate.wgsl` on the CPU: one `width` wide level of a job
 /// (`[layer, current, next, millis, edge]`) from `frames`' chains, written into `out`.
-fn mix_level_into(
+fn mix_level(
     frames: &[u8],
     [_, current, next, millis, edge]: [u32; 5],
     width: u32,
