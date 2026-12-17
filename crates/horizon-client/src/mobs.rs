@@ -709,6 +709,26 @@ impl NamedDamage {
             tags: 0,
         }
     }
+    /// The guest's synchronized holder and tag IDs belong to this connection,
+    /// not to a server (possibly in the same process) or the prepared catalog.
+    pub fn received(registries: &horizon_protocol::registry::Dynamic, name: &str) -> Option<Self> {
+        const KEY: &str = "minecraft:damage_type";
+        let id = registries.id(KEY, name)?;
+        registries.data(KEY, id)?;
+        let tags = Self::TAG_FLAGS
+            .iter()
+            .filter(|(_, tag)| {
+                registries
+                    .tag(KEY, tag)
+                    .is_some_and(|ids| ids.contains(&id))
+            })
+            .fold(0, |tags, (flag, _)| tags | flag);
+        Some(Self {
+            name: mod_api::wire::intern(name).ok()?,
+            tags,
+        })
+    }
+
     pub const fn has(self, tag: u32) -> bool {
         self.tags & tag != 0
     }
@@ -2202,7 +2222,7 @@ pub enum MobEvent {
         source: Option<u32>,
         state: horizon_world::registry::BlockStateId,
     },
-    AttackPlayer(f32, [f64; 3]),
+    AttackPlayer(f32, [f64; 3], u32),
     /// `Bee.doHurtTarget`: a sting that lands leaves its stinger and poisons.
     Sting {
         target: Who,
@@ -2214,6 +2234,7 @@ pub enum MobEvent {
     /// cave spider poison, wither skeleton wither): a shield-blocked hit gives
     /// nothing.
     AttackPlayerWithEffect {
+        attacker: u32,
         amount: f32,
         from: [f64; 3],
         effect: &'static str,
@@ -2231,6 +2252,9 @@ pub enum MobEvent {
         /// `EnchantmentHelper.doPostAttackEffects`; a bare `hurtServer` (a
         /// laser, a roar, a hot cube) does not.
         attack: bool,
+        /// The mob whose main-hand weapon dealt the hit (`stabAttack`), for
+        /// custom `minecraft:post_attack` enchantment effects when the hit lands.
+        wielder: Option<u32>,
     },
     /// `ElderGuardian`'s curse on players within 50 blocks; a silent elder's
     /// shows the apparition without the curse sound.

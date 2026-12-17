@@ -258,6 +258,9 @@ horizon_client::game::prediction::close  #21543
 horizon_client::game::prediction::entity_near  #21543
 horizon_client::game::prediction::excused  #21543
 horizon_client::game::prediction::player_near  #21543
+# Piston movement now lasts the entire tick; only cactus damage is local to a run of pushes.
+horizon_client::game::piston_push::Game<'_>::end_piston_pushes  #22878
+horizon_client::game::piston_push::PistonDeltas::pricked  #22878
 horizon_client::game::Game<'_>::location_armor  kind=field  #21822
 horizon_client::game::enchant_effects::armor_changes  kind=fn  #21822
 horizon_items::primary_items::PrimaryAnswerTable  #22848
@@ -405,6 +408,14 @@ horizon_client::game::campfire_douse::Game<'_>::modified_campfire  #22649
 horizon_client::game::native_components::ITEM_ENVIRONMENT_DAMAGE  kind=const  #23774
 horizon_client::game::native_feature_types::BIOME_WARNED  #22396
 horizon_client::game::native_merchant_refs::registry_index  #19382
+# Standalone textures replace the HUD atlas page and its slot allocator.
+horizon_client_render::hud::dynamic_textures::Cuts  #19396
+horizon_client_render::hud::dynamic_textures::Image  #19396
+horizon_client_render::hud::dynamic_textures::Limits  #19396
+horizon_client_render::hud::dynamic_textures::Node  #19396
+horizon_client_render::hud::dynamic_textures::Page  #19396
+horizon_client_render::hud::dynamic_textures::Space  #19396
+horizon_client_render::hud::dynamic_textures::State  #19396
 # Closing phases are tracked per dimension now (#22516): the guard truncates the closing stack instead of restoring one outer phase.
 horizon_client::game::transactions::ClosingPhase<'_,'_>::outer  kind=field  #22516
 horizon_client::game::native_hooks::NativeRecipeLayout  #22932

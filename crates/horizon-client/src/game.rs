@@ -389,6 +389,20 @@ struct InteractTarget {
 }
 
 /// The client world as seen by the vanilla block-behaviour library.
+struct LevelViewSnapshots<'a> {
+    player_box: Option<([f64; 3], [f64; 3])>,
+    guest_boxes: Vec<([f64; 3], [f64; 3])>,
+    building_player_boxes: Option<Vec<([f64; 3], [f64; 3])>>,
+    player_collision: Option<PlayerCollision>,
+    cart_boxes: Vec<([f64; 3], [f64; 3])>,
+    arrow_boxes: Vec<([f64; 3], [f64; 3])>,
+    fire_players: Vec<[f64; 3]>,
+    trigger_hooks: Vec<(Aabb, bool)>,
+    trigger_extras: Vec<Aabb>,
+    open_containers: &'a [(i32, i32, i32)],
+    golem_chests: &'a [(i32, i32, i32)],
+}
+
 struct GameLevel<'w> {
     provenance_mint: Option<provenance_mint::MintHost<'w>>,
     cake_probe: bool,
@@ -789,6 +803,7 @@ struct ServerMotionTables {
 /// resource root's own. A matching startup load can provide shared tables
 /// while the world retains its own registry bindings.
 struct WorldTables {
+    bound: Arc<world_entry::BoundWorld>,
     conditions: horizon_world::conditions::LoadConditions,
     movement: horizon_world::movement_properties::BoundMovementProperties,
     climbing: horizon_world::climbing::ClimbingRegistry<'static>,
@@ -1848,9 +1863,12 @@ struct Game<'a> {
     dragon_model: Option<horizon_client::mobs::Part>,
     /// Map textures waiting for the next HUD batch to upload them.
     map_patches: Vec<horizon_client::font::Patch>,
-    /// Client mods' dynamic textures (`native_dynamic_textures`): their places in the GUI atlas's
-    /// page and their last pixels, kept through resource reloads.
+    /// Client mods' dynamic textures (`native_dynamic_textures`): standalone GPU textures keyed
+    /// by id, with pending commands and shared GPU store.
     dynamic_textures: horizon_client::hud::dynamic_textures::DynamicTextures,
+    /// Memoized entity render types bound to dynamic texture ids (`RenderAssets::entity_*`).
+    dynamic_render_types:
+        std::cell::RefCell<horizon_client::hud::dynamic_textures::DynamicRenderTypes>,
     /// Client mods' kept models (`native_kept_models`): `ModelPart` trees drawn by handle. They
     /// hold no texture, so they outlive resource reloads, renderers and worlds.
     kept_models: kept_models::KeptModels,
@@ -2121,11 +2139,11 @@ struct Game<'a> {
     /// by id, a miss included (game/administration/structure_blocks.rs).
     structure_templates: HashMap<String, Option<structure_blocks::TemplateEntry>>,
     structure_spawns: horizon_client::mobs::spawn_selection::StructureSpawns,
-    /// The game tests read so far, by id (the test instance registry).
-    test_defs: std::cell::RefCell<HashMap<String, Option<test_instances::TestDef>>>,
-    /// `test_defs` holds the world's whole test instance registry
-    /// (`snapshot_test_defs`), so a miss is final.
+    /// The resolved batches and test functions of the open world.
+    test_defs: test_instances::Tests,
+    /// An empty registry after world open is authoritative, not a prepared-data lookup.
     test_defs_snapshot: bool,
+    test_timelines: HashMap<Dim, (Vec<String>, Environment)>,
     /// `GameTestBlockHighlightRenderer.markers`: block, text, removal time.
     test_highlights: HashMap<(i32, i32, i32), (String, std::time::Instant)>,
     /// `GameTestTicker.SINGLETON`: the game tests running on this server.
@@ -3197,14 +3215,40 @@ impl Game<'_> {
     ) -> R {
         self.with_level_players(false, f)
     }
+    /// Read-only `GameLevel` view for dry-run queries (such as `LevelRef::state_for_placement`):
+    /// shares `GameLevel` construction with [`with_level`](Self::with_level), but skips entity/trigger/
+    /// container snapshots and `ensure_stateful_entity_table`, passes `&GameLevel` and `&Ticks` shared,
+    /// and never drains queued spills, LAN particles, or native sounds.
+    pub(super) fn with_level_dry<R>(
+        &mut self,
+        f: impl FnOnce(&Behaviours, &GameLevel<'_>, &Ticks) -> R,
+    ) -> R {
+        let open_containers: Vec<(i32, i32, i32)> = Vec::new();
+        let golem_chests: Vec<(i32, i32, i32)> = Vec::new();
+        self.with_level_inner(
+            LevelViewSnapshots {
+                player_box: None,
+                guest_boxes: Default::default(),
+                building_player_boxes: None,
+                player_collision: None,
+                cart_boxes: Vec::new(),
+                arrow_boxes: Vec::new(),
+                fire_players: Vec::new(),
+                trigger_hooks: Vec::new(),
+                trigger_extras: Vec::new(),
+                open_containers: &open_containers,
+                golem_chests: &golem_chests,
+            },
+            |behaviours, level, ticks| f(behaviours, level, ticks),
+        )
+        .0
+    }
     fn with_level_players<R>(
         &mut self,
         players: bool,
         f: impl FnOnce(&Behaviours, &mut GameLevel<'_>, &mut Ticks) -> R,
     ) -> R {
         self.ensure_stateful_entity_table();
-        let darken = self.sky_darken();
-        let (rain, thunder) = self.weather_levels(1.0);
         // Spectators ignore block triggers (Entity.isIgnoringBlockTriggers).
         let spectator = self.spectator();
         let player_box = self.player.as_ref().filter(|_| !spectator).map(|p| {
@@ -3262,8 +3306,6 @@ impl Game<'_> {
         };
         let building_player_boxes =
             (players && self.lan_acting.is_some()).then(|| self.lan_building_boxes.boxes(self.dim));
-        let dimension = self.dim.level();
-        let rules = self.level_rules();
         let fire_players: Vec<[f64; 3]> = self
             .player
             .iter()
@@ -3308,27 +3350,64 @@ impl Game<'_> {
             golem_chests.push(key);
             golem_chests.extend(self.chest_other_half(key));
         }
+        let (result, client_block_changes) = self.with_level_inner(
+            LevelViewSnapshots {
+                player_box,
+                guest_boxes,
+                building_player_boxes,
+                player_collision,
+                cart_boxes,
+                arrow_boxes,
+                fire_players,
+                trigger_hooks,
+                trigger_extras,
+                open_containers: &open_containers,
+                golem_chests: &golem_chests,
+            },
+            f,
+        );
+        for (pos, old, new) in client_block_changes {
+            self.deferred_client_block_changed(pos, old, new);
+        }
+        self.flush_spill();
+        if self.lan.is_some() {
+            self.flush_lan_particles();
+            self.flush_native_sounds();
+        }
+        result
+    }
+    fn with_level_inner<R>(
+        &mut self,
+        snapshots: LevelViewSnapshots<'_>,
+        f: impl FnOnce(&Behaviours, &mut GameLevel<'_>, &mut Ticks) -> R,
+    ) -> (R, Vec<(BlockPos, BlockStateId, BlockStateId)>) {
+        let darken = self.sky_darken();
+        let (rain, thunder) = self.weather_levels(1.0);
+        let dimension = self.dim.level();
+        let rules = self.level_rules();
         let native_authoritative = self.native_authoritative();
         // The selection `level_environment_in` makes, by field so the level
         // below can still borrow the world mutably: a server's own stack for
-        // a mod level, else this dimension's, a datapack or mod dimension's
-        // from its own dimension type.
-        let environment = match self
-            .remote
-            .as_ref()
-            .and_then(|r| r.level_environment.as_ref())
-        {
-            Some(own) => &own.base,
-            None => match self.dim {
-                Dim::Overworld => self.res.environment(),
-                Dim::Extra(_) => horizon_client::environment::Environment::for_level(
-                    self.dim.id(),
-                    self.res.environment(),
-                ),
-                Dim::Nether => self.res.nether_environment(),
-                Dim::End => self.res.end_environment(),
-            },
-        };
+        // a remote level, else any active test timelines or bound world
+        // environment for this dimension's type, else the built-in environment.
+        let type_id = &self.dimension_type_of(self.dim).id;
+        let environment = match &self.remote {
+            Some(remote) => remote.level_environment.as_ref().map(|own| &own.base),
+            None => self
+                .test_timelines
+                .get(&self.dim)
+                .map(|(_, env)| env)
+                .or_else(|| self.world_tables.as_ref()?.bound.environment(type_id)),
+        }
+        .unwrap_or_else(|| match self.dim {
+            Dim::Overworld => self.res.environment(),
+            Dim::Extra(_) => horizon_client::environment::Environment::for_level(
+                self.dim.id(),
+                self.res.environment(),
+            ),
+            Dim::Nether => self.res.nether_environment(),
+            Dim::End => self.res.end_environment(),
+        });
         // The clocks a timeline layer may read: the active and End clocks and
         // every clock this world has met, at this tick's totals.
         let mut clock_times: Vec<(&str, i64)> =
@@ -3367,14 +3446,14 @@ impl Game<'_> {
                 .iter()
                 .any(|feature| feature == "minecraft:redstone_experiments"),
             exploits: self.exploits,
-            cart_boxes,
+            cart_boxes: snapshots.cart_boxes,
             item_frames: &self.item_frames,
             carts: &mut self.carts,
-            arrow_boxes,
+            arrow_boxes: snapshots.arrow_boxes,
             other_entities,
             crystals: &self.crystals,
-            trigger_hooks,
-            trigger_extras,
+            trigger_hooks: snapshots.trigger_hooks,
+            trigger_extras: snapshots.trigger_extras,
             world: &mut self.world,
             client_random: self.particles.level_random(),
             facts: self.res.facts(),
@@ -3390,10 +3469,10 @@ impl Game<'_> {
                 .remote
                 .as_ref()
                 .map_or(&self.level.enabled_features, |remote| &remote.features),
-            player_box,
-            guest_boxes,
-            building_player_boxes,
-            player_collision,
+            player_box: snapshots.player_box,
+            guest_boxes: snapshots.guest_boxes,
+            building_player_boxes: snapshots.building_player_boxes,
+            player_collision: snapshots.player_collision,
             biomes: world_biomes!(self),
             seed: self.level.seed,
             behaviours: self.res.behaviours(),
@@ -3431,7 +3510,7 @@ impl Game<'_> {
             },
             rules,
             difficulty: i32::from(self.ui.difficulty),
-            fire_players,
+            fire_players: snapshots.fire_players,
             rand_sequences: &mut self.rand_sequences,
             pending: &mut self.pending,
             spill: &mut self.spill,
@@ -3439,8 +3518,8 @@ impl Game<'_> {
             command_harness_scheduled_tick_range: self.command_harness_scheduled_tick_range,
             random_tick_sections: &mut self.random_tick_sections,
             lid_openers: &mut self.lid_openers,
-            open_containers: &open_containers,
-            golem_chests: &golem_chests,
+            open_containers: snapshots.open_containers,
+            golem_chests: snapshots.golem_chests,
             client_side: self.remote.is_some(),
             client_block_changes: Vec::new(),
             native_authoritative,
@@ -3457,15 +3536,7 @@ impl Game<'_> {
             drop_into: None,
         };
         let result = f(self.res.behaviours(), &mut level, &mut self.block_ticks);
-        for (pos, old, new) in level.client_block_changes {
-            self.deferred_client_block_changed(pos, old, new);
-        }
-        self.flush_spill();
-        if self.lan.is_some() {
-            self.flush_lan_particles();
-            self.flush_native_sounds();
-        }
-        result
+        (result, level.client_block_changes)
     }
     /// [`with_level`](Self::with_level) for a callback that does something only at a block of `class`
     /// (a bell's, a big dripleaf's or a target block's projectile hit: each answers `false` or `None` at
@@ -6240,6 +6311,20 @@ impl Game<'_> {
         self.share_spawn_conditions();
         self.score = Default::default();
         let stack = self.open_world_datapacks(&level.enabled_features)?;
+        if let Some(tables) = &self.world_tables {
+            for id in [
+                "minecraft:overworld",
+                "minecraft:the_nether",
+                "minecraft:the_end",
+            ]
+            .into_iter()
+            .chain(shapes.extra.iter().map(|level| level.id))
+            {
+                if let Ok(key) = horizon_core::LevelKey::parse(id) {
+                    tables.bound.publish_level(key);
+                }
+            }
+        }
         let root = self.options.resources.clone();
         self.invalidate_tagged_shader_ids();
         self.damage_tag_generation = self.damage_tag_generation.wrapping_add(1);
@@ -6256,6 +6341,9 @@ impl Game<'_> {
             &pack_files(&self.world_tables),
             &self.health_resources.damage,
             self.world_biomes.clone().filter(|b| b.has_packs()),
+            self.world_tables
+                .as_ref()
+                .map(|tables| tables.bound.files.clone()),
         )
         .map_err(|e| format!("world registries: {e}"))?;
         // Warm this world's pack-aware loot data before gameplay can unpack
@@ -6712,12 +6800,20 @@ impl Game<'_> {
                     }
                 })
             }
+
+            fn pos(&self) -> [i32; 3] {
+                self.pos
+            }
+
+            fn height_bounds(&self) -> (i32, i32) {
+                (self.world.shape.min_y, self.world.shape.height)
+            }
         }
         let id = self
-            .res
             .items()
-            .get(&stack.item)
-            .and_then(|i| i.block_transformer.clone())?;
+            .get(&stack.item)?
+            .block_transformer
+            .as_deref()?;
         // playerHasBlockingItemUseIntent: a shield in the off hand is raised
         // instead, unless sneaking.
         if blocking {
@@ -6739,9 +6835,8 @@ impl Game<'_> {
             pos,
         };
         let vanilla = self
-            .res
             .transformers()
-            .apply(self.items(), registry, &id, face_name, &around)
+            .apply(self.items(), registry, id, face_name, &around)
             .and_then(|(_, t, state)| Some((registry.resolve(&state).ok()?, t)));
         let result = |new, t: &horizon_client::block_transform::Transform| {
             (
@@ -6753,7 +6848,7 @@ impl Game<'_> {
                 t.transform_type.clone(),
             )
         };
-        let mapped = self.axe_mapped(&id, block);
+        let mapped = self.axe_mapped(id, block);
         if mod_api::__private::mods().is_empty() {
             if let Some((new, ability)) = mapped {
                 return Some(Self::tool_ability_result(new, ability));
@@ -6762,7 +6857,7 @@ impl Game<'_> {
             return Some(result(new, t));
         }
         use mod_api::ToolAbility::*;
-        let actions: &[_] = match id.as_str() {
+        let actions: &[_] = match id {
             "minecraft:axe" => &[AxeStrip, AxeScrape, AxeWaxOff],
             "minecraft:shovel" => &[ShovelFlatten],
             "minecraft:hoe" => &[HoeTill],
@@ -6773,7 +6868,7 @@ impl Game<'_> {
                 Some((new, from)) => (from == ability).then_some(new),
                 None => vanilla
                     .as_ref()
-                    .and_then(|(state, t)| vanilla_tool_state(&id, &t.particle, ability, *state)),
+                    .and_then(|(state, t)| vanilla_tool_state(id, &t.particle, ability, *state)),
             };
             let matches_vanilla = state.is_some() && mapped.is_none();
             let mut cancel = false;
@@ -7411,6 +7506,8 @@ impl Game<'_> {
             },
         )?;
         (renderer.screenshot, renderer.screenshot_result) = (screenshot, screenshot_result);
+        self.dynamic_textures.on_device_lost();
+        self.gui.atlas.dynamic_sprites.clear();
         self.adopt_renderer(renderer);
         self.safe_start_proof.recovered(Instant::now());
         log::info!("Horizon: graphics device recovered; rebuilding world meshes");
@@ -8482,6 +8579,8 @@ impl Game<'_> {
                 // so this frame's poses are extracted before it, as in the world pass.
                 self.extract_arm_poses();
                 let mut hud = self.prepare_frame_hud(size, reload_frame);
+                hud.dynamic_store = Some(self.dynamic_textures.gpu_store());
+                hud.dynamic_commands = self.dynamic_textures.take_commands();
                 hud.patches.append(&mut self.map_patches);
                 hud.patches.append(self.text_patches.get_mut());
                 pr.lap("pr_hud");
@@ -9186,9 +9285,9 @@ impl Game<'_> {
         // geometry (game/blocks/maps/mod.rs, world text) upload with this batch; draining
         // map_patches any earlier leaves them a frame behind.
         hud.patches.append(&mut self.map_patches);
-        // Client mods' dynamic textures created, updated or lost by a rebuilt atlas texture.
-        self.dynamic_textures
-            .patches(&mut self.gui.atlas, &mut hud.patches);
+        // Client mods' standalone dynamic textures queued this frame.
+        hud.dynamic_commands = self.dynamic_textures.take_commands();
+        hud.dynamic_store = Some(self.dynamic_textures.gpu_store());
         hud.patches.append(self.text_patches.get_mut());
         let entity_spans = std::mem::take(self.entity_spans.get_mut());
         let entity_motion = std::mem::take(self.entity_motion.get_mut());
@@ -11759,6 +11858,7 @@ impl<'a> Game<'a> {
             dragon_model: prepared.dragon_model,
             map_patches: Vec::new(),
             dynamic_textures: Default::default(),
+            dynamic_render_types: Default::default(),
             kept_models: Default::default(),
             name_tag_layouts: Default::default(),
             text_displays: Default::default(),
@@ -11902,8 +12002,9 @@ impl<'a> Game<'a> {
             command_block_screen: None,
             block_editor: None,
             structure_templates: HashMap::new(),
-            test_defs: std::cell::RefCell::new(HashMap::new()),
+            test_defs: Default::default(),
             test_defs_snapshot: false,
+            test_timelines: HashMap::new(),
             test_highlights: HashMap::new(),
             game_tests: game_tests::GameTests::default(),
             #[cfg(feature = "friends")]

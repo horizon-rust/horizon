@@ -3260,41 +3260,9 @@ impl Hub {
         self.teleport_relative(i, Some(position), DELTA_X | DELTA_Y | DELTA_Z);
     }
 
-    /// ServerGamePacketListenerImpl.teleport with `relatives`: the rotation
-    /// and motion they name are sent as zero changes.
+    /// Relative axes stay put on a teleport without an explicit offset.
     fn teleport_relative(&mut self, i: usize, position: Option<[f64; 3]>, relatives: i32) {
-        let ticks = self.ticks;
-        self.guests.update(i, |g| {
-            g.teleport_tick = ticks;
-            g.held_ticket_chunk = Some(g.ticket_chunk()); // teleport has no move
-            g.pending_move = None;
-            g.movement_boundary = None;
-            g.clear_player_displacements();
-            if let Some(p) = position {
-                g.position = p;
-                (g.previous_position, g.first_good) = (p, p); // connection.resetPosition
-            }
-            g.last_reported = (g.position, [g.yaw, g.pitch]);
-            // A launch's path starts where its release found the player: after a teleport the
-            // hub has none to follow (the replay judges what is left of the spin).
-            g.riptide_launch = None;
-            g.teleport_counter = (g.teleport_counter + 1) & 0x7FFF_FFFF;
-            let id = g.teleport_counter;
-            g.awaiting_teleport = Some((id, g.position));
-            use play::relative::{DELTA_X, DELTA_Y, DELTA_Z};
-            g.awaiting_keeps_motion = relatives & (DELTA_X | DELTA_Y | DELTA_Z) != 0;
-            let turn = relatives & (play::relative::Y_ROT | play::relative::X_ROT) != 0;
-            // A relative axis (X, Y, Z: bits 0 to 2) goes as no change (`follow_passage`).
-            let at = std::array::from_fn(|k| [g.position[k], 0.0][(relatives >> k & 1) as usize]);
-            g.send(&C::PlayerPosition(play::PlayerPosition {
-                teleport: id,
-                position: at,
-                delta: [0.0; 3],
-                yaw: if turn { 0.0 } else { g.yaw },
-                pitch: if turn { 0.0 } else { g.pitch },
-                relatives,
-            }));
-        });
+        self.teleport_offset(i, position, relatives, [0.0; 3]);
     }
 
     /// ClientboundSetDefaultSpawnPositionPacket for the level's respawn data:
@@ -4404,7 +4372,7 @@ impl Hub {
         let mut batches = Vec::new();
         let terrain_active = self.terrain_active();
         for i in 0..self.guests.len() {
-            if self.watches(&self.guests[i]) {
+            if self.watches(&self.guests[i]) && !self.guests[i].credits_pending {
                 let moved =
                     terrain_active && self.guests[i].center != Some(self.guests[i].view_chunk());
                 self.update_view(i, watching);
@@ -7769,18 +7737,27 @@ impl Hub {
         self.respawn_with(i, at, rotation, ctx, true);
     }
 
-    /// [`Self::respawn`], with the command tree left out when `send_tree` is false: the game
-    /// then asks the permission nodes with the player in the respawn level and sends the tree
-    /// itself (`send_commands`).
-    pub fn respawn_with(
-        &mut self,
-        i: usize,
-        at: [f64; 3],
-        rotation: Option<[f32; 2]>,
-        ctx: &TickCtx,
-        send_tree: bool,
-    ) {
-        let info = self.spawn_info(i, 0, ctx.sea_level);
+    // A late acceptance from the old level must neither move the player
+    // back nor be mistaken for a second acceptance of the current id.
+    fn begin_landing(g: &mut Guest) {
+        g.landing = true;
+        g.awaiting_teleport = None;
+        g.teleport_counter = g.teleport_counter.wrapping_add(1) & 0x7FFF_FFFF;
+    }
+
+    /// Stage the credits return while the spawn chunks load. Move the tickets
+    /// now, but keep the respawn packets together until the search has a final point.
+    pub fn begin_credits_respawn(&mut self, i: usize, at: [f64; 3]) {
+        self.prepare_respawn(i);
+        self.guests.update(i, |g| {
+            g.level_entered = self.ticks;
+            g.place(at);
+            Self::begin_landing(g);
+            g.credits_pending = true;
+        });
+    }
+
+    fn prepare_respawn(&mut self, i: usize) {
         self.close_container_for(i);
         if self.guests[i].replay.is_some() {
             self.replay_dropped(i);
@@ -7812,8 +7789,6 @@ impl Hub {
             g.client_is_floating = false;
             g.hover_excused = false;
             g.above_ground_ticks = 0;
-            g.loading_exempt_until = self.ticks + super::guest::LOADING_GRACE;
-            g.unsent_exempt_until = self.ticks + super::guest::ARRIVAL_GRACE;
             // The client's new player uses nothing (ClientPacketListener.handleRespawn): a Riptide
             // charge, its launch and the use the hub heard were the dead one's.
             (g.riptide_charge, g.riptide_launch, g.heard_use) = (None, None, None);
@@ -7842,18 +7817,66 @@ impl Hub {
             g.entity_id
         });
         self.respawned(id);
+    }
+
+    /// `PlayerList.respawn`, with the command tree left out when `send_tree`
+    /// is false: the game then asks the permission nodes in the respawn level.
+    /// The credits route keeps the player alive: no respawn_anchor_deplete
+    /// sound for consuming a charge, nor a dimension teleport's portal event.
+    pub fn respawn_with(
+        &mut self,
+        i: usize,
+        at: [f64; 3],
+        rotation: Option<[f32; 2]>,
+        ctx: &TickCtx,
+        send_tree: bool,
+    ) {
+        let info = self.spawn_info(i, 0, ctx.sea_level);
+        let credits = self.guests[i].credits_pending;
+        if !credits {
+            self.prepare_respawn(i);
+        }
         self.guests.update(i, |g| {
+            if credits {
+                if g.dimension != self.config.dimension {
+                    g.dimension = self.config.dimension.as_str().into();
+                    g.weather_override = None;
+                    g.time_override = None;
+                    g.claim_blocks = ghost_blocks::ClaimBlocks::entered(&g.dimension);
+                }
+                g.level_entered = self.ticks;
+                g.credits_pending = false;
+                g.landing = false;
+                g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
+                g.loading = true;
+                g.sent_health = None;
+                g.sent_effects.clear();
+            }
+            // The client's loading and chunk grace start with the Respawn,
+            // not with a possibly long server-side spawn search.
+            g.loading_exempt_until = self.ticks + super::guest::LOADING_GRACE;
+            g.unsent_exempt_until = self.ticks + super::guest::ARRIVAL_GRACE;
+            // ClientPacketListener.handleRespawn: neither KEEP_ATTRIBUTES nor
+            // KEEP_NONE copies entity data. Compare against a fresh player,
+            // not the last values published to the previous one (#17123).
+            g.sent_bed = None;
+            g.sent_air = (300, 0.0);
+            g.sent_frozen = 0;
+            g.sent_shared = 0;
             g.sent_pose = crate::pose::Pose::Standing;
-            // PlayerList.respawn: the new tracker sends the hand again
-            // (ServerEntity.java:311-312); the default is what a fresh one holds.
             g.sent_main_hand = 1;
-            // ClientPacketListener.handleRespawn without KEEP_ENTITY_DATA: the client's new player is
-            // built from zero data, so the skin parts its dead one held are gone too. Pairing this
-            // reset with the pose's keeps the outer layer sent again on the next tick; without it the
-            // mask counted as sent and the layer stayed missing until the skin screen (#17123).
             g.sent_skin = 0;
+            g.sent_shoulders = [None; 2];
+            g.sent_stuck = (0, 0);
+            g.sent_score = 0;
             // ServerPlayer.restoreFrom: the game mode again (onUpdateAbilities).
             g.send(&g.abilities_packet());
+        });
+        if credits {
+            // restoreFrom adds each copied effect to the new player.
+            self.sync_effects(i);
+        }
+        self.guests.update(i, |g| {
             // The new player faces the level's respawn direction (snapTo), or
             // the one its TeleportTransition carries.
             [g.yaw, g.pitch] = rotation.unwrap_or(ctx.spawn_angle);
@@ -7861,16 +7884,17 @@ impl Hub {
             g.place(at);
             g.send(&C::Respawn(play::Respawn {
                 spawn: info,
-                keep: 0,
+                // KEEP_ATTRIBUTES only, not a portal's KEEP_ALL_DATA.
+                keep: i8::from(credits),
             }));
             // ClientPacketListener.handleRespawn without KEEP_ENTITY_DATA: the client's new player
             // starts with wasSprinting false. (A level change keeps it: the new player sprints on, or
             // says STOP.)
             g.client_sprinting = false;
-            // The respawned player is a new one, without effects; so is the
-            // client's (ClientPacketListener.handleRespawn).
-            g.effects = Default::default();
-            g.sent_effects.clear();
+            if !credits {
+                g.effects = Default::default();
+                g.sent_effects.clear();
+            }
             g.center = None;
             g.sent_chunks.clear();
             g.far_sent_chunks.clear();
@@ -7894,7 +7918,12 @@ impl Hub {
                 level: xp.1,
                 total: xp.2,
             }));
-            g.sent_xp = Some(xp);
+            g.sent_xp = (!credits).then_some(xp);
+        });
+        if credits {
+            self.send_active_effects(i);
+        }
+        self.guests.update(i, |g| {
             // ServerPlayer.sendPostEffects.
             let list = g.post_effects.clone();
             g.post_effects_dirty = false;
@@ -8000,6 +8029,11 @@ impl Hub {
         ctx: &TickCtx,
         send_tree: bool,
     ) {
+        if self.guests[i].credits_pending {
+            let rotation = [yaw, pitch.unwrap_or(self.guests[i].pitch)];
+            self.respawn_with(i, at, Some(rotation), ctx, send_tree);
+            return;
+        }
         let info = self.spawn_info(i, portal_cooldown, ctx.sea_level);
         self.close_container_for(i);
         self.before_travel(i);
@@ -8012,6 +8046,7 @@ impl Hub {
             super::chunk_watch::unwatch_all(&mut self.chunk_watches, g);
             g.dimension = self.config.dimension.as_str().into();
             g.level_entered = self.ticks;
+            g.credits_pending = false;
             g.clear_player_displacements();
             // A mod's collision exclusions were the old level's (arismoko/horizon#3717).
             g.collision_exclusions.clear();
@@ -8056,13 +8091,7 @@ impl Hub {
             self.send_level_event(i);
         }
         if portal {
-            // A teleport still pending from the old level is void: its late
-            // acceptance must not move the player back there.
-            self.guests.update(i, |g| {
-                g.landing = true;
-                g.awaiting_teleport = None;
-                g.teleport_counter = (g.teleport_counter + 1) & 0x7FFF_FFFF;
-            });
+            self.guests.update(i, Self::begin_landing);
         } else {
             self.guests.update(i, |g| {
                 g.landing = false;
