@@ -75,9 +75,8 @@ impl Game<'_> {
     }
 
     /// Records that `hud` was just built.
-    pub(super) fn hud_built(&mut self, hud: &HudBatch, size: [u32; 2]) {
-        let key = self
-            .hud_reusable()
+    pub(super) fn hud_built(&mut self, hud: &HudBatch, size: [u32; 2], cacheable: bool) {
+        let key = (cacheable && self.hud_reusable())
             .then(|| BatchKey::new(size, hud, self.gui.atlas.font.epoch()));
         self.hud_throttle.record(key);
     }

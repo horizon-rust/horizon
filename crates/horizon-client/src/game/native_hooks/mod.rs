@@ -12,7 +12,9 @@ pub(in crate::game) use fire::{
     BlockDropsCall, BlockScreenEffectDrawCall, ConnectsToCall, EntityChangeBlockPreCall,
     ItemAfterVerticalCollisionCall, OnPlaceCall, UpdateShapeCall,
 };
-use mod_api::{BlockEntityDataSource, BlockEntityRef, ClockAdjustment};
+use mod_api::{
+    BlockEntityDataSource, BlockEntityRef, BlockSoundCause, BlockSoundType, ClockAdjustment,
+};
 
 use super::native_data_maps::DataMapType;
 use super::{
@@ -149,10 +151,12 @@ include!(concat!(env!("OUT_DIR"), "/native_hook_modules.rs"));
 pub(in crate::game) use add_attribute_tooltips::HookedAttributeTooltips;
 pub(in crate::game) use bounce_restitution::install_block_contact_hooks;
 pub(in crate::game) use client_gui_state::ToastHolds;
+pub(in crate::game) use client_toasts::ModToasts;
 pub(in crate::game) use fishing_medium::NativeFishingMedium;
 pub(in crate::game) use living_change_target::NativeHookHost;
 pub(in crate::game) use living_death::death_listened;
 pub(in crate::game) use resolve_player_skin::ActiveLocalPlayerSkin;
+pub(in crate::game) use sound_type::SoundView;
 include!("shared.rs");
 
 use mod_api::ModBlockEntity;
