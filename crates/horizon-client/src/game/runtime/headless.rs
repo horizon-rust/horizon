@@ -53,6 +53,11 @@ impl Game<'_> {
             exit: Cell::new(false),
             flow: Cell::new(ControlFlow::Poll),
         };
+        // No renderer will ever read the atlas or the sprite array, so their CPU copies (about
+        // 0.5 GB and 0.1 GB with the full pack) stay compressed, as they do in a windowed game
+        // once its renderer has them; a reader (a screenshot's answer) decompresses them.
+        self.gui.atlas.pack_pixels();
+        self.pack.render.pixels.pack();
         self.previous = Instant::now();
         while !ctl.exit.get() {
             let started = Instant::now();

@@ -100,7 +100,7 @@ pub struct BakedFace {
     pub fusion: Option<std::num::NonZeroU16>,
     /// `prepareQuadShape` of the quad, indexed by the block's `full` flag: the
     /// mesher would otherwise recompute it for every face of every block.
-    pub shapes: [QuadShape; 2],
+    pub shape: PackedShape,
     /// The quad's own UVs in `TerrainVertex` fixed point, which the mesh
     /// otherwise recomputes for every face of every block.
     pub uv_fixed: [[u16; 2]; 4],
@@ -113,7 +113,7 @@ impl BakedFace {
         translucent: bool,
         fusion: Option<std::num::NonZeroU16>,
     ) -> Self {
-        let shapes = [false, true].map(|full| QuadShape::new(&quad.positions, quad.facing, full));
+        let shape = PackedShape::new([false, true].map(|full| QuadShape::new(&quad.positions, quad.facing, full)));
         let uv_fixed = crate::mesher::baked_uv(quad.uv);
         Self {
             quad,
@@ -121,8 +121,46 @@ impl BakedFace {
             opaque,
             translucent,
             fusion,
-            shapes,
+            shape,
             uv_fixed,
+        }
+    }
+    /// The quad's [`QuadShape`] for a block that is `full` or not.
+    #[inline]
+    pub fn shape(&self, full: bool) -> QuadShape {
+        self.shape.get(full)
+    }
+}
+/// The two [`QuadShape`]s of a face (non-full and full block), which differ only in `cubic`:
+/// the bounds' six values and the `1.0 - bound` mirrors are rebuilt on read, so a face holds 28
+/// bytes where the pair took 104.
+#[derive(Clone, Copy)]
+pub struct PackedShape {
+    bounds: [f32; 6],
+    partial: bool,
+    cubic: [bool; 2],
+}
+impl PackedShape {
+    fn new(shapes: [QuadShape; 2]) -> Self {
+        debug_assert_eq!(shapes[0].partial, shapes[1].partial);
+        debug_assert_eq!(shapes[0].bounds, shapes[1].bounds);
+        Self {
+            bounds: std::array::from_fn(|i| shapes[0].bounds[i]),
+            partial: shapes[0].partial,
+            cubic: [shapes[0].cubic, shapes[1].cubic],
+        }
+    }
+    #[inline]
+    fn get(&self, full: bool) -> QuadShape {
+        let mut bounds = [0f32; 12];
+        for (i, value) in self.bounds.into_iter().enumerate() {
+            bounds[i] = value;
+            bounds[i + 6] = 1.0 - value;
+        }
+        QuadShape {
+            bounds,
+            partial: self.partial,
+            cubic: self.cubic[usize::from(full)],
         }
     }
 }
@@ -423,6 +461,7 @@ impl StateModels {
         facts: &BTreeMap<String, F>,
         models: &crate::model_library::ParsedModels,
     ) -> Result<Self> {
+        let mut tag = horizon_threads::heap_tag("bake.bind");
         let mut choices = Vec::new();
         let mut states = vec![None; registry.len()];
         let mut variants = BTreeSet::new();
@@ -551,6 +590,8 @@ impl StateModels {
                 choices.push(CompiledChoices::new(&definition)?);
             }
         }
+        drop(tag);
+        tag = horizon_threads::heap_tag("bake.library");
         let names: Vec<String> = variants.iter().map(|(name, _, _)| name.clone()).collect();
         let library = match models.block_library(root, names.clone()) {
             Ok(library) => library,
@@ -572,6 +613,8 @@ impl StateModels {
                 })
             })
             .collect();
+        drop(tag);
+        tag = horizon_threads::heap_tag("bake.resolve");
         // Every texture the models name, decoded side by side before the bake adds them one
         // by one in its own order, as many as the renderer's arrays hold.
         let named: Vec<&str> = resolved
@@ -582,6 +625,8 @@ impl StateModels {
             .collect();
         sprites.plan_within_capacity(named.iter().copied());
         sprites.prefetch(named);
+        drop(tag);
+        tag = horizon_threads::heap_tag("bake.models");
         let mut baked = Vec::with_capacity(variants.len());
         let mut index = BTreeMap::new();
         for ((name, turns, lock), model) in variants.into_iter().zip(resolved) {
@@ -594,15 +639,33 @@ impl StateModels {
             };
             baked.push((variant, model));
         }
+        drop(tag);
+        let _tag = horizon_threads::heap_tag("bake.choices");
         // Every variant of every definition was baked above.
         let choices: Vec<_> = choices.iter().map(|c| c.map(|v| index[&key(v)])).collect();
-        let single_models = states
+        let single_models: Vec<Option<u32>> = states
             .iter()
             .map(|state| {
                 let (choice, selected) = state.as_ref()?;
                 choices[*choice].single_variant(selected).copied()
             })
             .collect();
+        log::info!(
+            "Horizon: bake stats: {} states bound, {} choice sets, {} baked models, {} faces, {} multipart entries, {} single",
+            states.iter().flatten().count(),
+            choices.len(),
+            baked.len(),
+            baked.iter().map(|(_, m)| m.faces.len()).sum::<usize>(),
+            states
+                .iter()
+                .flatten()
+                .map(|(_, s)| match s {
+                    SelectedModels::Multipart(v) => v.len(),
+                    _ => 0,
+                })
+                .sum::<usize>(),
+            single_models.iter().flatten().count(),
+        );
         Ok(Self {
             choices,
             bounds: OnceLock::new(),

@@ -1221,6 +1221,13 @@ impl HudAtlas {
             atlas.dynamic_texture_page =
                 dynamic_textures::Page::take(&mut atlas.sprites, atlas.width, atlas.height);
         }
+        log::info!(
+            "Horizon: HUD atlas {}x{} ({} MB), {} sprites",
+            atlas.width,
+            atlas.height,
+            atlas.pixels.len() >> 20,
+            atlas.sprites.len()
+        );
         pack_text::load_shaders(&mut atlas, root, defaults);
         atlas.model_shaders = crate::gfx::core_models::ModelShaders::load(root, defaults);
         atlas.sprite_modifiers = std::sync::Arc::new(sprite_modifiers::SpriteModifiers::read(

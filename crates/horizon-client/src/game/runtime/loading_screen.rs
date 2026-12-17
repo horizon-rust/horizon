@@ -343,7 +343,7 @@ impl Loading {
         // StartupMenu owns world selection until it can hand it to Game.
         options.world = None;
         options.server = None;
-        let gui = self.gui.take().ok_or("missing menu bundle")?;
+        let mut gui = self.gui.take().ok_or("missing menu bundle")?;
         let window = self.window.clone().ok_or("window closed")?;
         // Keep the loader's device and swap in the real textures in one step. The loading
         // screen draws no frame after this: its atlas texture is freed before the world
@@ -383,6 +383,12 @@ impl Loading {
             "Horizon: world renderer ready after {} ms",
             self.started.elapsed().as_millis()
         );
+        // The world renderer holds the atlas and the sprite array now: keep their CPU copies
+        // compressed from here, not from the first frame (`Game::render_with` does the same,
+        // a no-op once done). They are the two largest buffers of the load (about 0.5 GB and
+        // 0.25 GB with the full pack) and the world opens in between.
+        gui.atlas.pack_pixels();
+        loaded.pack.render.pixels.pack();
         let renderer_ms = renderer_at.elapsed().as_millis();
         // Audio is created on the main thread, after the core is ready.
         let audio = if !options.execution_role.is_client() {
