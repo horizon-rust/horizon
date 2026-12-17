@@ -1785,6 +1785,7 @@ impl Content {
                     ));
                 }
                 file.validate_box(&name)?;
+                file.validate_category(&name)?;
                 self.entity_types.push(EntityType { id: kind, ..file });
                 continue;
             }

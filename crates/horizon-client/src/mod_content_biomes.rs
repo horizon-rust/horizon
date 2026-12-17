@@ -341,8 +341,9 @@ pub(super) fn spawner(v: &Value) -> std::result::Result<Spawner, String> {
     if weight < 0 {
         return Err(format!("spawner: weight ({weight}) < 0"));
     }
-    if min_count <= 0 {
-        return Err(format!("spawner: minCount ({min_count}) must be positive"));
+    // 1.20.x `SpawnerData` takes 0 (Duckling's quackling is 0 to 1): a group of none is a spawn that draws nothing.
+    if min_count < 0 {
+        return Err(format!("spawner: minCount ({min_count}) must not be negative"));
     }
     if min_count > max_count {
         return Err(format!(
@@ -1271,6 +1272,17 @@ pub fn modified(root: &Path) -> BTreeSet<String> {
 
 #[cfg(test)]
 mod removal_cycles {
+    /// `minCount: 0` is a group that may be empty (1.20.x `SpawnerData`); a negative one is refused.
+    #[test]
+    fn a_spawner_may_have_a_minimum_count_of_zero() {
+        let entry = |min: i64| {
+            spawner(&serde_json::json!({"type": "duckling:quackling", "weight": 1, "minCount": min, "maxCount": 1}))
+        };
+        let mut zero = entry(0).unwrap().entry();
+        assert_eq!(zero.at("count/min_inclusive").as_deref().and_then(J::as_u32), Some(0));
+        assert!(entry(-1).unwrap_err().contains("negative"));
+    }
+
     use super::*;
 
     /// Two tags that remove each other resolve without an overflow, and the
