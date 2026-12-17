@@ -863,8 +863,7 @@ pub trait LevelsBackend {
     /// stands: draw with `LevelRef::with_random`, which stores the stream
     /// back, so the draws move the level's own. `None` on a client of a
     /// server, for a stale handle and for a level not open: the Nether and
-    /// the End open when someone first goes there and close after 300 ticks
-    /// with nobody in them (`close_idle_levels`).
+    /// the End open on first use and stay open when their chunks unload.
     #[access(WorldOnly)]
     fn level_random(&self, level: LevelRef) -> Option<LegacyRandom>;
     /// Side: server.
@@ -2395,6 +2394,19 @@ pub trait LevelsBackendMut {
         portal_pos: [i32; 3],
         size: [f64; 2],
     ) -> Result<PortalExit, PortalError>;
+}
+/// The handles' client reads of the `levels` area, implemented by the game and reached through [`Backend`].
+// hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
+#[doc(hidden)]
+#[horizon_mod_api_macros::host_area]
+pub trait LevelsClientBackend {
+    /// Side: client.
+    /// The displayed client level's configured tick rate (`ClientLevel.tickRateManager().tickrate()`),
+    /// including while frozen. Returns `Ok(None)` for stale handles, other/viewed levels, or a
+    /// client without a level, and `Err(LevelReadError::Unavailable)` outside a readable phase.
+    /// Callable from both `render_frame_pre` and `render_frame_post` as well as client ticks.
+    #[access(WorldOnly)]
+    fn level_tick_rate(&self, level: LevelRef) -> Result<Option<f32>, LevelReadError>;
 }
 /// The handles' client writes of the `levels` area, implemented by the game and reached through [`ClientBackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

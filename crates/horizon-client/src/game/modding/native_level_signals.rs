@@ -288,6 +288,13 @@ impl LevelHost for ReadLevel<'_, '_> {
             side,
         )
     }
+    fn collision_shape(&self, pos: [i32; 3]) -> Option<Vec<[f64; 6]>> {
+        super::native_state_shapes::loaded_collision_boxes(
+            &self.game.world,
+            self.game.collision,
+            pos,
+        )
+    }
     fn face_sturdy(
         &self,
         pos: [i32; 3],
