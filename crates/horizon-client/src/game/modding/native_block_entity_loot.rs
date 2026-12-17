@@ -57,7 +57,7 @@ impl Game<'_> {
             self.block_entity_updated(key);
         }
         if block == horizon_client::block_entity_types::WATER_CAULDRON {
-            self.after_commit(crate::game::transactions::After::Changed(key));
+            self.after_commit_here(crate::game::transactions::After::Changed(key));
         } else {
             self.container_changed(key);
         }
