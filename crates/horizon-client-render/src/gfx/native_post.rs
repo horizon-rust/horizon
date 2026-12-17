@@ -10,9 +10,7 @@ use glam::{Mat4, Vec3};
 use horizon_shader_api::{
     Frame as FrameInputs, Primaries, StageKind,
     check::CheckedStage,
-    stages::{
-        GROUP, POST_ALBEDO_BINDING, POST_OPAQUE_COLOR_BINDING, POST_OPAQUE_DEPTH_BINDING,
-    },
+    stages::{GROUP, POST_ALBEDO_BINDING, POST_OPAQUE_COLOR_BINDING, POST_OPAQUE_DEPTH_BINDING},
 };
 
 use super::{Frame, external::OpaqueCopy};
@@ -1420,8 +1418,10 @@ impl NativePost {
             texture_entry(9, wgpu::TextureSampleType::Depth),
             texture_entry(10, float),
             texture_entry(11, wgpu::TextureSampleType::Uint),
-            texture_entry(POST_ALBEDO_BINDING, wgpu::TextureSampleType::Uint),
         ];
+        if manifest.surface_albedo {
+            entries.push(texture_entry(POST_ALBEDO_BINDING, wgpu::TextureSampleType::Uint));
+        }
         if manifest.post_opaque {
             entries.extend([
                 texture_entry(POST_OPAQUE_DEPTH_BINDING, wgpu::TextureSampleType::Depth),
@@ -1757,14 +1757,16 @@ impl NativePost {
                     resource: wgpu::BindingResource::TextureView(world.2),
                 },
                 wgpu::BindGroupEntry {
-                    binding: POST_ALBEDO_BINDING,
-                    resource: wgpu::BindingResource::TextureView(world.3),
-                },
-                wgpu::BindGroupEntry {
                     binding: 10,
                     resource: wgpu::BindingResource::TextureView(&self.shadow.3),
                 },
             ];
+            if self.entries.iter().any(|e| e.binding == POST_ALBEDO_BINDING) {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: POST_ALBEDO_BINDING,
+                    resource: wgpu::BindingResource::TextureView(world.3),
+                });
+            }
             if let Some((depth, color)) = &self.opaque {
                 entries.extend([
                     wgpu::BindGroupEntry {

@@ -679,10 +679,18 @@ pub fn writes_surface(source: &str, targets: SurfaceTargets) -> bool {
 pub(super) fn surface_marks(text: &str, targets: SurfaceTargets) -> String {
     let packed = targets.material;
     let albedo = targets.albedo;
-    let field = if albedo { "\n    @location(2) albedo: vec2<u32>," } else { "" };
+    let field = if albedo {
+        "\n    @location(2) albedo: vec2<u32>,"
+    } else {
+        ""
+    };
     let reset = format!(
         "    horizon_surface = {};{}",
-        if packed { "vec4<u32>(0u)" } else { "vec4<f32>(0.0)" },
+        if packed {
+            "vec4<u32>(0u)"
+        } else {
+            "vec4<f32>(0.0)"
+        },
         if albedo {
             "\n    horizon_albedo = vec2<u32>(\n        pack4x8unorm(vec4<f32>(\n            horizon_line_in(albedo.rgb) * horizon_line_in(tint.rgb),\n            horizon_line_in(vec3<f32>(in.tint.a)).x\n        )),\n        pack4x8unorm(vec4<f32>(in.light, 0.0, 1.0)));"
         } else {
@@ -701,7 +709,11 @@ pub(super) fn surface_marks(text: &str, targets: SurfaceTargets) -> String {
         } else {
             "bitcast<vec4<u32>>(vec4(horizon_surface.xyz, in.clip.z))"
         },
-        if albedo { "\n    out.albedo = horizon_albedo;" } else { "" }
+        if albedo {
+            "\n    out.albedo = horizon_albedo;"
+        } else {
+            ""
+        }
     );
     let depth = if albedo { ", vec2<u32>(0u)" } else { "" };
     let msaa = if albedo { ", solid.albedo" } else { "" };
@@ -801,6 +813,7 @@ const LIGHT_SOURCE: &str = ", horizon_material_light_tier(in.look), \
 /// `shaded` (`CheckedStage::shaded_tint`), their light-source fields where `light`
 /// (`CheckedStage::light_source`) and `lit_tint` with its varying where `lit`
 /// (`CheckedStage::lit_tint`).
+#[cfg(test)]
 fn shader_source(
     source: &str,
     tags: &[(u32, u32)],
@@ -869,6 +882,7 @@ type Inputs = (bool, bool, bool, bool, bool);
 /// The separate direct mesh-shader variant of a material stage's WGSL source: prefixes
 /// `enable wgpu_mesh_shader;` and appends `MESH_ENTRIES` while leaving `shader_source`
 /// byte-identical for the legacy vertex/fragment module.
+#[cfg(test)]
 fn mesh_shader_source(
     source: &str,
     tags: &[(u32, u32)],
@@ -915,6 +929,7 @@ fn mesh_shader_source_with(
 
 /// The material's naga module from the stage's `source` (`CheckedStage::source` or
 /// `scene_source`), its errors in the stage's `file`.
+#[cfg(test)]
 fn module(
     (source, file): (&str, &str),
     tags: &[(u32, u32)],
@@ -1213,12 +1228,12 @@ impl NativeMaterial {
                             entry_point: Some(fragment),
                             compilation_options: options,
                             targets: if fragment != "horizon_material_fs_translucent"
-                            && writes_surface
-                        {
-                            &solid_targets
-                        } else {
-                            &solid_targets[..1]
-                        },
+                                && writes_surface
+                            {
+                                &solid_targets
+                            } else {
+                                &solid_targets[..1]
+                            },
                         }),
                         multiview_mask: None,
                         cache: None,
@@ -1352,7 +1367,13 @@ impl NativeMaterial {
             frame_group,
             (stage, source, inputs, linear_frame),
             &constants,
-            (vertex, displaced.is_some(), writes_surface, depth.is_some(), targets),
+            (
+                vertex,
+                displaced.is_some(),
+                writes_surface,
+                depth.is_some(),
+                targets,
+            ),
         );
         Ok(MaterialPipelines {
             solid,
@@ -1374,8 +1395,13 @@ impl NativeMaterial {
         frame_group: &wgpu::BindGroupLayout,
         (stage, source, inputs, linear): (&CheckedStage, &str, Inputs, bool),
         constants: &[(&str, f64)],
-        (vertex, has_displaced, writes_surface, prepass, targets):
-            (bool, bool, bool, bool, SurfaceTargets),
+        (vertex, has_displaced, writes_surface, prepass, targets): (
+            bool,
+            bool,
+            bool,
+            bool,
+            SurfaceTargets,
+        ),
     ) -> Option<MaterialMeshPipelines> {
         let mesh_shape = shape.mesh?;
         let flat_layout = shape.flat?;

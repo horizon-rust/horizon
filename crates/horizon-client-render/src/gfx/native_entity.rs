@@ -489,19 +489,14 @@ pub(super) const QUADS_GROUP: u32 = 2;
 /// its surfaces itself. `light`: its input has the light-source field
 /// (`CheckedStage::light_source`); `material`, `entity_material`
 /// (`CheckedStage::entity_material`).
+#[cfg(test)]
 pub(super) fn shader_source(source: &str, fog: Fog, light: bool, material: bool) -> String {
     shader_source_with(source, fog, light, material, false)
 }
 
 /// `shader_source` with the albedo target's value where `albedo` (`[material] surface_albedo`
 /// under `[entity] surface`).
-fn shader_source_with(
-    source: &str,
-    fog: Fog,
-    light: bool,
-    material: bool,
-    albedo: bool,
-) -> String {
+fn shader_source_with(source: &str, fog: Fog, light: bool, material: bool, albedo: bool) -> String {
     let (unglinted, fog) = match fog {
         Fog::Engine => ("", FOG),
         Fog::Pack => (UNGLINTED, PACK_FOG),

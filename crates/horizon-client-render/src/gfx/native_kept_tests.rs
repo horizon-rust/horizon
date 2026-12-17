@@ -1707,7 +1707,12 @@ fn a_timed_frame_times_each_compute_pass_under_its_name() {
         post.kept_frame([1, 1], [4, 4]);
         let mut encoder = device.create_command_encoder(&Default::default());
         post.before_world(&device, &mut encoder, None, Some(&mut timing));
-        let world = (&screen.color, &screen.depth, &frame.surface_view, &frame.albedo_view);
+        let world = (
+            &screen.color,
+            &screen.depth,
+            &frame.surface_view,
+            &frame.albedo_view,
+        );
         let view = screen.screen.create_view(&Default::default());
         post.run(
             &device,

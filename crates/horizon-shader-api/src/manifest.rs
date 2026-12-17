@@ -822,7 +822,13 @@ pub(crate) fn taken(
         || (motion && guide.contains(&name))
         || (surface_material && name == "set_surface_material")
         || (surface_albedo
-            && ["set_surface_albedo", "albedo_at", "AlbedoData", "scene_albedo"].contains(&name))
+            && [
+                "set_surface_albedo",
+                "albedo_at",
+                "AlbedoData",
+                "scene_albedo",
+            ]
+            .contains(&name))
         || naga::keywords::wgsl::RESERVED.contains(&name)
 }
 
@@ -876,14 +882,7 @@ fn check_post_targets(
         if kept.iter().any(|r| r.name == *name) {
             continue;
         }
-        if !target_name(name)
-            || taken(
-                name,
-                ray_tracing,
-                motion,
-                surface_material,
-                surface_albedo,
-            )
+        if !target_name(name) || taken(name, ray_tracing, motion, surface_material, surface_albedo)
         {
             return Err(format!(
                 "{}: output {name:?} is not a free WGSL name ([a-z][a-z0-9_]*, at most 32)",
@@ -1086,16 +1085,8 @@ impl Manifest {
                 "`surface_material` and `surface_albedo` are keys of [material] only".into(),
             ));
         }
-        let surface_material = raw
-            .material
-            .as_ref()
-            .and_then(|s| s.surface_material)
-            == Some(true);
-        let surface_albedo = raw
-            .material
-            .as_ref()
-            .and_then(|s| s.surface_albedo)
-            == Some(true);
+        let surface_material = raw.material.as_ref().and_then(|s| s.surface_material) == Some(true);
+        let surface_albedo = raw.material.as_ref().and_then(|s| s.surface_albedo) == Some(true);
         if raw
             .material
             .iter()

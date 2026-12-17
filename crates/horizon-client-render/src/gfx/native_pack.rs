@@ -699,7 +699,15 @@ impl NativePack {
         let tracing = !scenes.is_empty() || post.computes_trace();
         let posted = tracing && !refused && {
             let shape = super::native_post::trace::TraceShape::of(terrain, entities, lights);
-            post.trace_scene_cancellable(device, scenes, constants, &shape, &frame.pbr, cancel)?
+            post.trace_scene_cancellable(
+                device,
+                scenes,
+                constants,
+                &shape,
+                &frame.pbr,
+                report.manifest.surface_albedo,
+                cancel,
+            )?
         };
         if refused || (tracing && !posted) {
             material.iter_mut().for_each(|m| m.scene = None);

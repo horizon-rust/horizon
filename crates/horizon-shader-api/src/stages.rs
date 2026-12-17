@@ -449,13 +449,19 @@ fn set_surface_albedo(albedo: vec3<f32>, light: vec2<f32>, ao: f32) {
 
 /// The entity prelude's `set_surface`, under `[entity] surface = true`.
 fn entity_surface(packed: bool) -> String {
-    let mut out = String::from("\
+    let mut out = String::from(
+        "\
 // What the post stage's `surface_at` reads for this point of an entity: its `normal` (a unit
 // vector in world axes), `smoothness` (0..1, say for reflections) and `data`, a value of the
 // pack's own passed through. Unset, the point keeps the normal its triangle faces and 0 for
 // both; translucent entities store their frontmost point.
-");
-    out += if packed { set_surface_packed!() } else { set_surface!() };
+",
+    );
+    out += if packed {
+        set_surface_packed!()
+    } else {
+        set_surface!()
+    };
     out
 }
 
@@ -484,7 +490,11 @@ fn material_helpers(packed: bool) -> String {
 // the pack's own passed through. Unset, the point keeps the face's own normal and 0 for both;
 // translucent terrain stores none.
 ";
-    out += if packed { set_surface_packed!() } else { set_surface!() };
+    out += if packed {
+        set_surface_packed!()
+    } else {
+        set_surface!()
+    };
     if packed {
         out += MATERIAL_SURFACE_MATERIAL;
     }
@@ -581,19 +591,23 @@ fn horizon_material_tangent(position: vec3<f32>, uv: vec2<f32>, normal: vec3<f32
 
 /// The post prelude's `surface_at`: `packed` selects `[material] surface_material`'s layout.
 fn post_surface(packed: bool) -> String {
-    if packed { POST_SURFACE_PACKED.to_owned() } else { POST_SURFACE.to_owned() }
+    if packed {
+        POST_SURFACE_PACKED.to_owned()
+    } else {
+        POST_SURFACE.to_owned()
+    }
 }
 
 const POST_SURFACE: &str = "\
+// The solid terrain's surface at a pixel, as the material stage's `set_surface` left it.
 struct SurfaceData {
+    // False where the sky, an entity, water, glass or a particle shows instead.
     present: bool,
+    // A unit vector in world axes.
     normal: vec3<f32>,
     smoothness: f32,
+    // The pack's own value, passed through.
     data: f32,
-    reflectance: f32,
-    porosity: f32,
-    emission: f32,
-    id: u32,
 }
 fn surface_at(texel: vec2<i32>) -> SurfaceData {
     let size = vec2<i32>(textureDimensions(scene_surface));
@@ -601,6 +615,9 @@ fn surface_at(texel: vec2<i32>) -> SurfaceData {
     let s = bitcast<vec4<f32>>(textureLoad(scene_surface, t, 0));
     let depth_size = vec2<i32>(textureDimensions(scene_depth));
     let depth = textureLoad(scene_depth, clamp(texel, vec2<i32>(0), depth_size - 1), 0);
+    // The terrain's own depth is stored with it: anything drawn nearer since hides it. The
+    // tolerance holds the entity pipeline's depth bias (128 steps of a 24-bit mantissa, up to
+    // 2^-16 of the depth), which the depth buffer keeps and the stored depth may not.
     let present = s.w > 0.0 && abs(s.w - depth) <= s.w * 2e-5;
     let e = unpack2x16snorm(bitcast<u32>(s.x));
     var n = vec3<f32>(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
@@ -608,11 +625,12 @@ fn surface_at(texel: vec2<i32>) -> SurfaceData {
         n = vec3<f32>((1.0 - abs(n.z)) * sign(n.x), n.y, (1.0 - abs(n.x)) * sign(n.z));
     }
     return SurfaceData(present, select(vec3<f32>(0.0), normalize(n), present),
-        select(0.0, s.y, present), select(0.0, s.z, present), 0.0, 0.0, 0.0, 0u);
+        select(0.0, s.y, present), select(0.0, s.z, present));
 }
 ";
 
 const POST_SURFACE_PACKED: &str = "\
+// The solid terrain's surface at a pixel, as the material stage's `set_surface` left it.
 struct SurfaceData {
     present: bool,
     normal: vec3<f32>,
@@ -841,8 +859,12 @@ macro_rules! pbr_maps {
         concat!(
             "\
 // The resource packs' LabPBR maps, one array each, a blank 1x1 without them.
-@group(3) @binding(", stringify!($normal), ") var horizon_pbr_normals: texture_2d_array<f32>;
-@group(3) @binding(", stringify!($specular), ") var horizon_pbr_specular: texture_2d_array<f32>;
+@group(3) @binding(",
+            stringify!($normal),
+            ") var horizon_pbr_normals: texture_2d_array<f32>;
+@group(3) @binding(",
+            stringify!($specular),
+            ") var horizon_pbr_specular: texture_2d_array<f32>;
 fn horizon_block_pbr_present() -> bool {
     return textureDimensions(horizon_pbr_normals).x > 1u;
 }
@@ -894,13 +916,18 @@ pub const POST_PBR_NORMALS_BINDING: u32 = 82;
 pub const POST_PBR_SPECULAR_BINDING: u32 = 83;
 
 /// The terrain's (`native_material.rs`), with its sprite sampler.
-pub const PBR_MAPS_TERRAIN: &str =
-    pbr_maps!(12, 13, "horizon_terrain_sprite_sampler", "horizon_terrain_sprites");
+pub const PBR_MAPS_TERRAIN: &str = pbr_maps!(
+    12,
+    13,
+    "horizon_terrain_sprite_sampler",
+    "horizon_terrain_sprites"
+);
 
 /// A traced post, compute or before-world pass's, against the scene: its `nearest_sampler` (at
 /// full size, the one mip level a hit reads, as the terrain's sampler there) and the scene's
-/// first sprite array.
-const PBR_MAPS_POST: &str = pbr_maps!(82, 83, "nearest_sampler", "horizon_ray_sprites_0");
+/// first sprite array. It keeps bindings 12 and 13 unless `surface_albedo` reserves binding 12.
+const PBR_MAPS_POST: &str = pbr_maps!(12, 13, "nearest_sampler", "horizon_ray_sprites_0");
+const PBR_MAPS_POST_ALBEDO: &str = pbr_maps!(82, 83, "nearest_sampler", "horizon_ray_sprites_0");
 
 /// A traced entity stage's, against the scene: the frame's bilinear `block_light_sampler`, which
 /// reads a hit's texel at its centre (`horizon_hit_pbr`) as it is.
@@ -2069,6 +2096,7 @@ impl StageKind {
             if self != StageKind::Material {
                 out += match (tracing, self) {
                     (Tracing::Scene, StageKind::Entity) => PBR_MAPS_ENTITY,
+                    (Tracing::Scene, _) if surface_albedo => PBR_MAPS_POST_ALBEDO,
                     (Tracing::Scene, _) => PBR_MAPS_POST,
                     _ => PBR_STUB,
                 };

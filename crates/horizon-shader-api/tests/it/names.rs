@@ -500,10 +500,12 @@ fn surface_material_brings_the_material_stage_only_set_surface_material() {
     check(&packed).unwrap();
     let calls = (
         "material.wgsl",
-        "fn material(input: MaterialInput) -> Surface {\n    \\
-         set_surface(input.normal, 0.5, 1.0);\n    \\
-         set_surface_material(0.5, 0.0, 1.0, 7u);\n    \\
-         return Surface(input.albedo);\n}\n",
+        r#"fn material(input: MaterialInput) -> Surface {
+    set_surface(input.normal, 0.5, 1.0);
+    set_surface_material(0.5, 0.0, 1.0, 7u);
+    return Surface(input.albedo);
+}
+"#,
     );
     check(&pack_with_material_keys(
         "surface_material = true\n",
@@ -540,12 +542,16 @@ fn surface_albedo_brings_the_material_its_setter_and_post_its_reader() {
     want.extend(listed("post_albedo"));
     assert_eq!(prelude_names(&composed, kind), want, "{kind:?}");
     check(&packed).unwrap();
-    let material = "fn material(input: MaterialInput) -> Surface {\n    \\
-                    set_surface_albedo(input.albedo.rgb, input.light, input.ao);\n    \\
-                    return Surface(input.albedo);\n}\n";
-    let post = "fn post(input: PostInput) -> vec4<f32> {\n    \\
-                let a = albedo_at(vec2<i32>(input.pixel));\n    \\
-                return select(input.color, vec4<f32>(a.albedo, 1.0), a.present);\n}\n";
+    let material = r#"fn material(input: MaterialInput) -> Surface {
+    set_surface_albedo(input.albedo.rgb, input.light, input.ao);
+    return Surface(input.albedo);
+}
+"#;
+    let post = r#"fn post(input: PostInput) -> vec4<f32> {
+    let a = albedo_at(vec2<i32>(input.pixel));
+    return select(input.color, vec4<f32>(a.albedo, 1.0), a.present);
+}
+"#;
     for (file, text) in [("material.wgsl", material), ("post.wgsl", post)] {
         check(&pack_with_material_keys(
             "surface_albedo = true\n",

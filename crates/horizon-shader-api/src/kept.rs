@@ -267,13 +267,8 @@ fn resource(
     // WGSL's own functions and types too: a global by such a name hides them from the prelude.
     let builtin = |n: &str| naga::keywords::wgsl::BUILTIN_IDENTIFIERS.contains(&n);
     let free = |n: &str| {
-        !crate::manifest::taken(
-            n,
-            ray_tracing,
-            motion,
-            surface_material,
-            surface_albedo,
-        ) && !builtin(n)
+        !crate::manifest::taken(n, ray_tracing, motion, surface_material, surface_albedo)
+            && !builtin(n)
     };
     if !crate::manifest::target_name(name) || !free(name) || !free(&previous) {
         return Err(format!(
@@ -520,13 +515,7 @@ pub(crate) fn check(
     }
     let mut resources: Vec<Resource> = Vec::new();
     for r in raw {
-        let r = resource(
-            r,
-            ray_tracing,
-            motion,
-            surface_material,
-            surface_albedo,
-        )?;
+        let r = resource(r, ray_tracing, motion, surface_material, surface_albedo)?;
         let clash = |o: &Resource| {
             [&o.name, &format!("{}_previous", o.name)].contains(&&r.name)
                 || format!("{}_previous", r.name) == o.name
