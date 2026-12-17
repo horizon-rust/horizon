@@ -1947,3 +1947,46 @@ fn a_registered_provider_moves_its_particle_from_the_packed_atlas() {
         "uv {uv:?} outside the provider-chosen spark_b frame {b:?}"
     );
 }
+
+/// A provider registered under a vanilla particle name (`minecraft:heart`) sees that type's particles after
+/// their own tick and may light, tint, resize or remove them; other types are not offered.
+#[test]
+fn a_provider_under_a_vanilla_name_adjusts_that_types_particles_after_their_tick() {
+    struct Glow;
+    impl mod_api::ParticleProvider for Glow {
+        fn tick(&self, particle: &mut mod_api::ModParticle) {
+            particle.light = Some(15);
+            particle.rgba[3] = 0.25;
+            particle.state[0] += 1.0;
+            if particle.age > 3 {
+                particle.removed = true;
+            }
+        }
+    }
+    with_empty_particle_level(|level| {
+        let mut engine = ParticleEngine::new(
+            &ResourceSource::indexed(Default::default()),
+            &HashMap::new(),
+            &HashSet::new(),
+        );
+        engine
+            .post_providers
+            .insert(ParticleType::Heart, std::sync::Arc::new(Glow));
+        engine.add(&ParticleOptions::simple(ParticleType::Heart), [0.0; 3], [0.0; 3]);
+        engine.add(&ParticleOptions::simple(ParticleType::Smoke), [0.0; 3], [0.0; 3]);
+        // a particle added now joins the live ones after this tick and is first ticked by the next
+        engine.tick(level);
+        engine.tick(level);
+        let hearts: Vec<_> = engine.particles.iter().filter(|p| p.ty == ParticleType::Heart).collect();
+        assert_eq!(hearts.len(), 1, "the heart exists");
+        assert!(matches!(hearts[0].light, Light::FullBright));
+        assert_eq!(hearts[0].rgba[3], 0.25);
+        assert!(hearts[0].post_state[0] >= 1.0, "state is kept for the next tick");
+        let smoke: Vec<_> = engine.particles.iter().filter(|p| p.ty == ParticleType::Smoke).collect();
+        assert!(smoke.iter().all(|p| !matches!(p.light, Light::FullBright)), "other types are untouched");
+        for _ in 0..4 {
+            engine.tick(level);
+        }
+        assert!(engine.particles.iter().all(|p| p.ty != ParticleType::Heart), "the provider removed it");
+    });
+}

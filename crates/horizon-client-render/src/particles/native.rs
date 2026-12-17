@@ -50,6 +50,64 @@ pub fn register_particle_providers(providers: BTreeMap<String, Arc<dyn ParticleP
     REGISTERED.set(providers).is_ok()
 }
 
+/// The providers registered under a vanilla particle's name (`minecraft:<name>`), by type: the
+/// engine runs them after the type's own tick (see [`post_tick`]).
+pub(super) fn registered_vanilla() -> crate::fast_hash::FxHashMap<super::ParticleType, Arc<dyn ParticleProvider>> {
+    registered()
+        .iter()
+        .filter(|(name, _)| name.starts_with("minecraft:"))
+        .filter_map(|(name, provider)| Some((super::ParticleType::from_name(name)?, provider.clone())))
+        .collect()
+}
+
+/// A mod provider's turn on a vanilla particle, after the particle's own tick: the provider sees
+/// the particle as a `ModParticle` and may change its light, facing, roll, size, colour, velocity
+/// and lifetime, or remove it. Position stays the vanilla tick's (the provider moves nothing),
+/// physics is the vanilla type's own. `frame` and `on_ground` are as the particle has them.
+pub(super) fn post_tick(provider: &dyn ParticleProvider, particle: &mut Particle, _level: &ParticleLevel<'_>) {
+    let mut view = ModParticle {
+        position: particle.position,
+        previous: particle.previous,
+        velocity: particle.velocity,
+        age: particle.age,
+        lifetime: particle.lifetime,
+        size: particle.size,
+        rgba: particle.rgba,
+        frame: 0,
+        removed: false,
+        state: particle.post_state,
+        light: light_of(particle.light),
+        facing: facing_of(particle.orientation),
+        roll: particle.roll,
+        physics: particle.has_physics,
+        on_ground: particle.on_ground,
+    };
+    let (light, facing, position, physics) = (view.light, view.facing, view.position, view.physics);
+    provider.tick(&mut view);
+    let finite = |v: &[f64; 3]| v.iter().all(|c| c.abs() <= LIMIT);
+    if view.removed || !finite(&view.velocity) || !view.size.is_finite() || !view.rgba.iter().all(|c| c.is_finite()) || !view.roll.is_finite() {
+        particle.remove();
+        return;
+    }
+    let _ = (position, physics);
+    particle.velocity = view.velocity;
+    particle.lifetime = view.lifetime;
+    particle.size = view.size.clamp(0.0, 16.0);
+    particle.rgba = view.rgba.map(|c| c.clamp(0.0, 1.0));
+    particle.roll = view.roll;
+    particle.post_state = view.state;
+    if view.light != light {
+        particle.light = match view.light {
+            None => Light::World,
+            Some(n) if n >= 15 => Light::FullBright,
+            Some(n) => Light::MinBlock(n),
+        };
+    }
+    if view.facing != facing {
+        particle.orientation = orientation_of(view.facing);
+    }
+}
+
 /// What [`register_particle_providers`] set; none before.
 pub(super) fn registered() -> &'static BTreeMap<String, Arc<dyn ParticleProvider>> {
     static NONE: BTreeMap<String, Arc<dyn ParticleProvider>> = BTreeMap::new();
