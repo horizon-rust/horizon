@@ -1138,14 +1138,8 @@ impl Manifest {
                 crate::kept::drawn(s, &kept, draws).map_err(err)?;
             }
         }
-        check_post_targets(
-            &raw.post,
-            traced,
-            moving,
-            dynamic_lights,
-            &kept.resources,
-        )
-        .map_err(err)?;
+        check_post_targets(&raw.post, traced, moving, dynamic_lights, &kept.resources)
+            .map_err(err)?;
         let tracer = !raw.post.is_empty()
             || raw.material.is_some()
             || raw.entity.is_some()
@@ -1365,7 +1359,12 @@ impl Manifest {
             // The id is declared in every stage's prelude: a word WGSL reserves would be refused
             // there, at a line of the prelude rather than of the pack.
             let reserved = naga::keywords::wgsl::RESERVED.contains(&t.id.as_str())
-                || taken(&t.id, raw.ray_tracing.as_ref(), raw.motion.is_some(), dynamic_lights);
+                || taken(
+                    &t.id,
+                    raw.ray_tracing.as_ref(),
+                    raw.motion.is_some(),
+                    dynamic_lights,
+                );
             if !pack_identifier(&t.id) || reserved || textures.iter().any(|o| o.id == t.id) {
                 return Err(err(format!(
                     "texture id {:?} is not a WGSL identifier, or is declared twice",

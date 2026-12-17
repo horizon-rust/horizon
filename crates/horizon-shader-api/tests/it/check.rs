@@ -294,7 +294,7 @@ fn the_dynamic_light_grid_needs_the_manifest_opt_in() {
              [material]\nfile = \"material.wgsl\"\n"
         );
         let files: std::collections::BTreeMap<String, Vec<u8>> = [
-            (MANIFEST, manifest.into_bytes()),
+            (MANIFEST.to_owned(), manifest.into_bytes()),
             ("material.wgsl".into(), grid.as_bytes().to_vec()),
         ]
         .into();

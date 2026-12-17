@@ -256,7 +256,11 @@ impl LightTables {
     /// propagate through a read-only resident world.
     #[inline]
     pub fn blocks_light(&self, from: u32, to: u32, direction: usize) -> bool {
-        self.packed_blocked(self.packed[from as usize], self.packed[to as usize], direction)
+        self.packed_blocked(
+            self.packed_of(from as usize),
+            self.packed_of(to as usize),
+            direction,
+        )
     }
     /// `blocked` for two packed cells (`type << 4 | dampening`).
     #[inline]

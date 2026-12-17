@@ -7,12 +7,7 @@
 //! The grid is rebuilt on the CPU when the camera moves on to another 16-block step or the
 //! light sources change, from the sources the section meshes list (`SectionMesh::lights`).
 
-use crate::{
-    chunk::ColumnLayout,
-    chunk_map::ChunkMap,
-    fast_hash::FxHashMap,
-    light::LightTables,
-};
+use crate::{chunk::ColumnLayout, chunk_map::ChunkMap, fast_hash::FxHashMap, light::LightTables};
 use glam::{DVec3, Vec3};
 
 use super::SectionKey;
@@ -231,7 +226,10 @@ pub struct DynamicLight {
 }
 
 impl DynamicLight {
-    pub fn new(device: &wgpu::Device, lights: Vec<horizon_shader_api::manifest::LightColor>) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        lights: Vec<horizon_shader_api::manifest::LightColor>,
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Native shader pack dynamic light colours"),
             size: wgpu::Extent3d {
@@ -245,6 +243,7 @@ impl DynamicLight {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let grid = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Native shader pack dynamic light grid"),
@@ -294,12 +293,14 @@ impl DynamicLight {
             .map(|i| (entries[i], items.get(i).cloned().flatten()))
             .collect();
         let revision = world.map_or((0, 0, 0, 0, 0), |world| world.revision);
-        let unchanged = self
-            .built
-            .as_ref()
-            .is_some_and(|(built_origin, built_revision, built_sources)| {
-                *built_origin == origin && *built_revision == revision && built_sources == &current
-            });
+        let unchanged =
+            self.built
+                .as_ref()
+                .is_some_and(|(built_origin, built_revision, built_sources)| {
+                    *built_origin == origin
+                        && *built_revision == revision
+                        && built_sources == &current
+                });
         if world.is_some() && unchanged {
             return;
         }
@@ -359,9 +360,8 @@ fn build_dynamic(
     let pn = PROP_SIZE;
     let propagation_origin = origin.map(|v| v - PROP_MARGIN);
     let propagation_hi = propagation_origin.map(|v| v + PROP_SIZE as i32 - 1);
-    let bounds = |p: [i32; 3]| {
-        (0..3).all(|i| p[i] >= propagation_origin[i] && p[i] <= propagation_hi[i])
-    };
+    let bounds =
+        |p: [i32; 3]| (0..3).all(|i| p[i] >= propagation_origin[i] && p[i] <= propagation_hi[i]);
     let index = |p: [i32; 3]| {
         let x = (p[0] - propagation_origin[0]) as usize;
         let y = (p[1] - propagation_origin[1]) as usize;
@@ -378,7 +378,11 @@ fn build_dynamic(
         world
             .layout
             .section_index(p[1])
-            .and_then(|_| world.chunks.get_chunk(p[0].div_euclid(16), p[2].div_euclid(16)))
+            .and_then(|_| {
+                world
+                    .chunks
+                    .get_chunk(p[0].div_euclid(16), p[2].div_euclid(16))
+            })
             .filter(|chunk| chunk.section_index(p[1]).is_some())
     };
     let state = |p: [i32; 3]| resident(p).map_or(0, |chunk| chunk.get(p[0], p[1], p[2]));
@@ -427,7 +431,10 @@ fn build_dynamic(
             // dynamic light still propagates through the block: static light is not a wall.
             if static_level(position) < level {
                 if position.iter().zip(origin).all(|(p, o)| *p >= o)
-                    && position.iter().zip(origin).all(|(p, o)| *p < o + SIZE as i32 * CELL as i32)
+                    && position
+                        .iter()
+                        .zip(origin)
+                        .all(|(p, o)| *p < o + SIZE as i32 * CELL as i32)
                 {
                     let output_index = output_index(position);
                     let contribution = &mut sum[output_index];

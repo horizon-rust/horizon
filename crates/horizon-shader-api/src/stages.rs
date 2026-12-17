@@ -2753,7 +2753,11 @@ pub(crate) fn compose_traced(
     // emitted with the same resource selection used by the ordinary prelude and reference table.
     if m.dynamic_lights && matches!(kind, StageKind::Material | StageKind::Entity) {
         let base = kind.resources().len();
-        for r in kind.resources_with_dynamic_lights(true).into_iter().skip(base) {
+        for r in kind
+            .resources_with_dynamic_lights(true)
+            .into_iter()
+            .skip(base)
+        {
             prelude += &format!("@group({GROUP}) @binding({}) {};\n", r.binding, r.ty);
         }
         prelude += match kind {
