@@ -12,7 +12,7 @@
 //! `[ray_tracing] lights = true`, also has them and their grid (gfx/ray_lights.rs) at binding 80.
 
 use horizon_shader_api::stages::{
-    GROUP, PBR_NORMALS_BINDING, PBR_SPECULAR_BINDING, RAY_ENTITY_ATLAS_BINDING,
+    GROUP, POST_PBR_NORMALS_BINDING, POST_PBR_SPECULAR_BINDING, RAY_ENTITY_ATLAS_BINDING,
     RAY_ENTITY_RETAINED_BINDING, RAY_ENTITY_SAMPLER_BINDING, RAY_ENTITY_STORE_BINDING,
     RAY_LAYERS_BINDING, RAY_LIGHTS_BINDING, RAY_LOOKS_BINDING, RAY_SCENE_BINDING,
     RAY_SPACE_BINDING, RAY_SPRITE_ARRAYS, RAY_SPRITES_BINDING, RAY_STORE_BINDING,
@@ -217,10 +217,10 @@ fn scene_entries(
 }
 
 /// The LabPBR maps of a post or compute pass built against the scene, for the shader stage
-/// `visibility`, at the bindings the material stage has them (`NativeFrame`'s 12 and 13): the
-/// post group has none of its own there.
+/// `visibility`, at bindings 82 and 83. Binding 12 is reserved for the optional `scene_albedo`
+/// texture in these stages.
 fn post_pbr_entries(visibility: wgpu::ShaderStages) -> [wgpu::BindGroupLayoutEntry; 2] {
-    [PBR_NORMALS_BINDING, PBR_SPECULAR_BINDING].map(|binding| wgpu::BindGroupLayoutEntry {
+    [POST_PBR_NORMALS_BINDING, POST_PBR_SPECULAR_BINDING].map(|binding| wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
         ty: wgpu::BindingType::Texture {
@@ -690,7 +690,7 @@ impl NativeTrace {
         scene: &Traced<'a>,
     ) -> Vec<wgpu::BindGroupEntry<'a>> {
         let mut entries = self.rays.entries(scene, self.binds[pass]);
-        let maps = [PBR_NORMALS_BINDING, PBR_SPECULAR_BINDING].into_iter();
+        let maps = [POST_PBR_NORMALS_BINDING, POST_PBR_SPECULAR_BINDING].into_iter();
         entries.extend(
             maps.zip(&self.pbr)
                 .map(|(binding, view)| wgpu::BindGroupEntry {

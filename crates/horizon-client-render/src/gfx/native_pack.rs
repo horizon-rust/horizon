@@ -628,6 +628,10 @@ impl NativePack {
                 });
                 let listed = report.manifest.material.as_ref();
                 let kept = StageReads::new(device, &report.manifest, listed, &frame);
+                let targets = super::native_material::SurfaceTargets {
+                    material: report.manifest.surface_material,
+                    albedo: report.manifest.surface_albedo,
+                };
                 NativeMaterial::new(
                     device,
                     terrain,
@@ -639,6 +643,7 @@ impl NativePack {
                     has_vertex,
                     displaced.as_ref(),
                     kept,
+                    targets,
                 )
             })
             .transpose()?;
@@ -826,6 +831,14 @@ impl NativePack {
             [1, 1]
         };
         self.frame.fit_surface(device, size);
+        let albedo = self.material.as_ref().is_some_and(|m| m.writes_albedo)
+            || self.entity.as_ref().is_some_and(|e| e.writes_albedo);
+        let size = if albedo {
+            [depth.width(), depth.height()]
+        } else {
+            [1, 1]
+        };
+        self.frame.fit_albedo(device, size);
     }
 
     /// The rain and snow through the pack's weather stage, in the world pass after translucent
@@ -862,7 +875,12 @@ impl NativePack {
         self.post.run_chain(
             device,
             encoder,
-            (color, depth, &self.frame.surface_view),
+            (
+                color,
+                depth,
+                &self.frame.surface_view,
+                &self.frame.albedo_view,
+            ),
             size,
             display,
             window,
