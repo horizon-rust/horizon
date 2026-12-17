@@ -1084,6 +1084,7 @@ fn texture(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     queue.write_texture(
         tex.as_image_copy(),
@@ -3775,6 +3776,7 @@ impl PackPost {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default()),
             dummy_1d: device
@@ -3791,6 +3793,7 @@ impl PackPost {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default()),
             textures,
@@ -6546,8 +6549,7 @@ mod tests {
     #[test]
     fn a_composite_program_blends_onto_its_buffer() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         // A pass's pipeline layout has six bind group slots.
@@ -6555,7 +6557,7 @@ mod tests {
             required_limits: adapter.limits(),
             ..Default::default()
         };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&desc)) else {
+        let Some((device, queue)) = crate::gfx::test_gpu::request_device(&adapter, &desc) else {
             return;
         };
         let dir = std::env::temp_dir().join(format!("hz-composite-blend-{}", std::process::id()));
@@ -6639,6 +6641,7 @@ mod tests {
             format: T::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         let head = [64.0f32, 1.0, 1.0 / 64.0, 1.0];
@@ -6934,6 +6937,7 @@ mod tests {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let depth = device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -6948,6 +6952,7 @@ mod tests {
                 format: wgpu::TextureFormat::Depth32Float,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let readback = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,

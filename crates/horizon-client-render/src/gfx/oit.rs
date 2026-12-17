@@ -202,6 +202,7 @@ impl Depth {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         Self {
             view: texture.create_view(&Default::default()),
@@ -748,6 +749,7 @@ impl Oit {
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let attachment =

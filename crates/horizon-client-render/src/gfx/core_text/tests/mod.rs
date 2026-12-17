@@ -1,14 +1,15 @@
 use super::*;
 
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = crate::gfx::test_gpu::instance();
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: crate::gfx::oit::features(&adapter)
-            | (adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
-        ..Default::default()
-    }))
-    .ok()
+    let adapter = crate::gfx::test_gpu::adapter()?;
+    crate::gfx::test_gpu::request_device(
+        &adapter,
+        &wgpu::DeviceDescriptor {
+            required_features: crate::gfx::oit::features(&adapter)
+                | (adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
+            ..Default::default()
+        },
+    )
 }
 
 #[test]
@@ -43,6 +44,7 @@ fn a_pack_text_shader_reads_the_light_as_vanilla_does() {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let binding = wgpu::TextureUsages::TEXTURE_BINDING;
@@ -355,6 +357,7 @@ fn render_pages(
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let light = texture(

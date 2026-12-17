@@ -119,7 +119,7 @@ pub(super) enum Mode {
 pub(super) struct PackBlocks {
     pub(super) globals: [u8; 48],
     pub(super) fog: [f32; 6],
-    text_frame: [f32; 3],
+    pub(super) text_frame: [f32; 3],
 }
 
 impl super::Renderer {
