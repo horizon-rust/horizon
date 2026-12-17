@@ -110,6 +110,7 @@ pub mod spawning;
 pub mod spear_use;
 pub mod species;
 pub mod species_slots;
+pub mod stock_layer_mask;
 pub mod strider;
 pub mod stuck;
 pub mod suffocation;
@@ -708,6 +709,26 @@ impl NamedDamage {
             tags: 0,
         }
     }
+    /// The guest's synchronized holder and tag IDs belong to this connection,
+    /// not to a server (possibly in the same process) or the prepared catalog.
+    pub fn received(registries: &horizon_protocol::registry::Dynamic, name: &str) -> Option<Self> {
+        const KEY: &str = "minecraft:damage_type";
+        let id = registries.id(KEY, name)?;
+        registries.data(KEY, id)?;
+        let tags = Self::TAG_FLAGS
+            .iter()
+            .filter(|(_, tag)| {
+                registries
+                    .tag(KEY, tag)
+                    .is_some_and(|ids| ids.contains(&id))
+            })
+            .fold(0, |tags, (flag, _)| tags | flag);
+        Some(Self {
+            name: mod_api::wire::intern(name).ok()?,
+            tags,
+        })
+    }
+
     pub const fn has(self, tag: u32) -> bool {
         self.tags & tag != 0
     }
@@ -1891,6 +1912,9 @@ pub struct Mob {
     /// What `entity_size` answered for its pose and vanilla size (`EntityEvent.Size`):
     /// `dims` uses it while it holds.
     pub size_answer: Option<crate::pose::SizeAnswer>,
+    /// True for a client's tracked copy of a server entity (`Mob::new_remote`): its pose
+    /// is its synched `DATA_POSE`, not server-side bed/camel state.
+    pub client_copy: bool,
 }
 /// A mannequin's `description` and `hide_description` (`Mannequin.updateDescription`):
 /// the default `entity.minecraft.mannequin.label`, none at all, or a component.
@@ -2198,7 +2222,7 @@ pub enum MobEvent {
         source: Option<u32>,
         state: horizon_world::registry::BlockStateId,
     },
-    AttackPlayer(f32, [f64; 3]),
+    AttackPlayer(f32, [f64; 3], u32),
     /// `Bee.doHurtTarget`: a sting that lands leaves its stinger and poisons.
     Sting {
         target: Who,
@@ -2210,6 +2234,7 @@ pub enum MobEvent {
     /// cave spider poison, wither skeleton wither): a shield-blocked hit gives
     /// nothing.
     AttackPlayerWithEffect {
+        attacker: u32,
         amount: f32,
         from: [f64; 3],
         effect: &'static str,
@@ -2227,6 +2252,9 @@ pub enum MobEvent {
         /// `EnchantmentHelper.doPostAttackEffects`; a bare `hurtServer` (a
         /// laser, a roar, a hot cube) does not.
         attack: bool,
+        /// The mob whose main-hand weapon dealt the hit (`stabAttack`), for
+        /// custom `minecraft:post_attack` enchantment effects when the hit lands.
+        wielder: Option<u32>,
     },
     /// `ElderGuardian`'s curse on players within 50 blocks; a silent elder's
     /// shows the apparition without the curse sound.
@@ -3380,6 +3408,31 @@ impl PendingPushes {
     pub fn is_empty(&self) -> bool {
         self.list.is_empty() && self.by_mob.is_empty()
     }
+    /// At a full-host boundary, expose queued velocities without walking
+    /// every mob in the level. Retain pushes whose target isn't in this pass.
+    pub fn apply_indexed(
+        &mut self,
+        mobs: &mut crate::join_seq::JoinList<Mob>,
+        mut locate: impl FnMut(u32) -> Option<usize>,
+        mut updated: impl FnMut(&Mob),
+    ) {
+        self.list.retain(|&(id, velocity)| {
+            let Some(i) = locate(id) else { return true };
+            let mob = &mut mobs[i];
+            apply_push(mob, velocity);
+            updated(mob);
+            false
+        });
+        self.by_mob.retain(|&id, velocities| {
+            let Some(i) = locate(id) else { return true };
+            let mob = &mut mobs[i];
+            for &velocity in velocities.iter() {
+                apply_push(mob, velocity);
+            }
+            updated(mob);
+            false
+        });
+    }
     /// Whether any queued push targets mob `id`.
     pub fn has_for(&self, id: u32) -> bool {
         self.list.iter().any(|(target, _)| *target == id) || self.by_mob.contains_key(&id)
@@ -4208,7 +4261,10 @@ impl Mob {
     /// it for the mob itself, and a copy's would only allocate goal state no
     /// tick runs (arismoko/horizon#1077).
     pub fn new_remote(id: u32, kind: Arc<MobType>, position: Vec3, yaw: f32) -> Self {
-        Self::remote_with_random(id, kind, position, yaw, entity_random(id, position))
+        let mut mob =
+            Self::remote_with_random(id, kind, position, yaw, entity_random(id, position));
+        mob.client_copy = true;
+        mob
     }
     pub(crate) fn remote_with_random(
         id: u32,
@@ -4317,6 +4373,7 @@ impl Mob {
             profile: None,
             random_textures: Default::default(),
             size_answer: None,
+            client_copy: false,
             attrs: Attrs {
                 speed: kind.speed,
                 attack_damage: kind.attack_damage,
@@ -4404,8 +4461,14 @@ impl Mob {
     }
     /// `Entity.makeBoundingBox(position)`.
     pub fn bounds_at(&self, position: Vec3) -> Aabb {
-        // Shulker.makeBoundingBox: the lid's lift, not the dimensions.
-        if self.kind.species == Species::Shulker {
+        // Shulker.makeBoundingBox: the lid's lift, not the dimensions, unless an
+        // `entity_size` answer currently holds for its pose and vanilla size.
+        if self.kind.species == Species::Shulker
+            && self
+                .size_answer
+                .and_then(|a| a.holds(self.pose(), self.vanilla_dims()))
+                .is_none()
+        {
             return shulker::bounds_at(self, position);
         }
         // `width()` and `height()` in one `dims()`: every box asked for (each
@@ -4477,6 +4540,12 @@ impl Mob {
     /// `mainHand` option for a player mob.
     pub fn main_arm_left(&self) -> bool {
         self.extra.main_hand_left || self.extra.left_handed
+    }
+    /// `LivingEntity.isSwinging`: whether the entity is currently swinging an arm.
+    /// The local player model mirrors its swing through `swing_right_arm`, other
+    /// humanoids through `ai.swinging`.
+    pub fn is_swinging(&self) -> bool {
+        self.ai.swinging || self.extra.swing_right_arm.is_some()
     }
     /// The player hit this mob (melee): LivingEntity.hurt with knockback.
     pub fn hurt(
@@ -5775,7 +5844,7 @@ pub fn render_model(
                     color: 0xFFFF_FFFF,
                     light,
                     // The armour glint scrolls the model UV in the shader.
-                    glint_uv: if overlay == render::ARMOR_GLINT {
+                    glint_uv: if matches!(overlay, render::ARMOR_GLINT | render::ARMOR_GLINT_ONLY) {
                         [v[3], v[4]]
                     } else {
                         [0.0, 0.0]
@@ -8272,25 +8341,28 @@ mod hidden_speed_mob_tick_tests {
 mod projectile_damage;
 
 pub fn apply_mob_pushes(m: &mut Mob, pending: &mut PendingPushes) {
-    // Entity.push(x, y, z) sets needsSync.
-    let mut add = |v: Vec3| {
-        m.velocity = Vec3::new(m.velocity.x + v.x, m.velocity.y + v.y, m.velocity.z + v.z);
-        m.needs_sync = true;
-    };
     if !pending.list.is_empty() {
         pending.list.retain(|(id, v)| {
             if *id != m.id {
                 return true;
             }
-            add(*v);
+            apply_push(m, *v);
             false
         });
     }
     if !pending.by_mob.is_empty()
         && let Some(pushes) = pending.by_mob.remove(&m.id)
     {
-        pushes.into_iter().for_each(add);
+        for v in pushes {
+            apply_push(m, v);
+        }
     }
+}
+
+fn apply_push(m: &mut Mob, v: Vec3) {
+    // Entity.push(x, y, z) sets needsSync.
+    m.velocity = Vec3::new(m.velocity.x + v.x, m.velocity.y + v.y, m.velocity.z + v.z);
+    m.needs_sync = true;
 }
 #[cfg(test)]
 mod guardian_tests;

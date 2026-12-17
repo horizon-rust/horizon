@@ -112,6 +112,27 @@ impl horizon_world::level::LevelAccess for FireOddsView<'_, '_> {
 }
 
 impl mod_api::LevelHost for FireOddsView<'_, '_> {
+    fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
+        use mod_api::__private::game::Fields;
+        let fields = entity.fields();
+        if fields.level != self.level {
+            return None;
+        }
+        let [x, y, z] = fields.position;
+        let key = (x, y, z);
+        if self.world.block_entities.generation(&key) != Some(fields.generation) {
+            return None;
+        }
+        let block_entity = self.world.block_entities.get(&key)?;
+        let block = &self
+            .game
+            .pack
+            .assets
+            .registry
+            .state(self.world.block(x, y, z))?
+            .name;
+        super::native_block_entity_refs::save_without_metadata(self.world, key, block_entity, block)
+    }
     fn block_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::BlockState> {
         use super::api_values::TryIntoApi;
         self.world.block(x, y, z).try_into_api().ok()
@@ -157,6 +178,9 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
     }
     fn tags(&self) -> &dyn mod_api::Tags {
         self
+    }
+    fn block_states(&self) -> mod_api::BlockStates<'_> {
+        mod_api::BlockStates::of(self.game)
     }
     fn fluid_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::FluidState> {
         self.world
@@ -209,6 +233,16 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
     }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.game.enabled_feature_ids().clone())
+    }
+    fn has_item_capability(&self, pos: [i32; 3], side: Option<mod_api::Direction>) -> Option<bool> {
+        crate::game::machines::native_items::world_has_item_capability(
+            self.world,
+            self.game.pack.assets.registry,
+            Some(self.level),
+            self,
+            pos,
+            side,
+        )
     }
 }
 
@@ -1215,6 +1249,18 @@ impl Game<'_> {
         self.native_level_read_world(level)
             .is_some_and(|w| w.is_loaded_at(pos[0], pos[1], pos[2]))
     }
+    pub(super) fn level_has_item_capability(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        side: Option<mod_api::Direction>,
+    ) -> Option<bool> {
+        use mod_api::LevelHost;
+        if !self.level_in_place(level) {
+            return None;
+        }
+        super::native_level_signals::ReadLevel { game: self, level }.has_item_capability(pos, side)
+    }
     /// Whether `pos` is inside a village (`ServerLevel.isVillage`: within one section of an
     /// occupied village POI section, using the same occupied POI sections as raid logic).
     /// Reads already-loaded chunks only, without loading chunks or adding tickets.
@@ -1252,10 +1298,10 @@ impl Game<'_> {
             .is_loaded_at(pos[0], pos[1], pos[2])
             .then(|| world_brightness(world, layer, pos))
     }
-    /// `BlockAndTintGetter.canSeeSky`: the sky light at `pos` is full. None as for
-    /// `level_brightness`.
+    /// `BlockAndLightGetter.canSeeSky`: sky light is 15 (false without a sky layer).
     pub(super) fn level_can_see_sky(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
-        Some(self.level_brightness(level, LightLayer::Sky, pos)? >= 15)
+        let world = self.native_level_view_world(level)?;
+        Some(super::native_viewed_levels::world_can_see_sky(world, pos))
     }
     /// `LevelReader.canSeeSkyFromBelowWater`: at and above the level's sea level `canSeeSky`;
     /// below it, the sky seen at sea level and nothing on the way down that dampens light but
@@ -1628,6 +1674,17 @@ impl Game<'_> {
         let dim = super::Dim::from_id(level.dimension_id());
         self.dimension_type_of(dim).default_clock.as_ref()?;
         Some(self.command_clock_time(&self.level_clock_name(dim)))
+    }
+    /// The displayed client level's configured tick rate
+    /// (`ClientLevel.tickRateManager().tickrate()`), including while frozen.
+    pub(super) fn level_tick_rate(
+        &self,
+        level: LevelRef,
+    ) -> Result<Option<f32>, mod_api::LevelReadError> {
+        if self.native_client_level() != Some(level) {
+            return Ok(None);
+        }
+        Ok(Some(self.clock.rate()))
     }
 }
 

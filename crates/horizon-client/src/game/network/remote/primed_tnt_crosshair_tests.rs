@@ -508,6 +508,7 @@ fn spawn_test_falling_block(
 ) {
     game.falling.push(crate::game::FallingBlock {
         on_ground: false,
+        support: Default::default(),
         attachment_lifetime: Default::default(),
         rotation: [0.0; 2],
         join: Default::default(),
@@ -548,6 +549,8 @@ fn track_test_entity(game: &mut Game<'_>, id: u32, kind: &str, position: [f64; 3
                 silent: false,
                 spawn_data: 0,
                 vehicle: None,
+                pose: mod_api::Pose::Standing,
+                size_answer: None,
                 tick_count: 0,
             },
         );

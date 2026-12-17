@@ -157,6 +157,14 @@ impl Game<'_> {
             Slots::Block(k) => [Some(*k), None],
             _ => [None, None],
         };
+        let has_pending = |world: &horizon_client::world::World, k: (i32, i32, i32)| {
+            let stored = world.block_entities.stored(k);
+            world
+                .chunks
+                .get(&(stored.0 >> 4, stored.2 >> 4))
+                .and_then(|c| c.saved.as_ref())
+                .is_some_and(|s| s.pending_loot.contains_key(&stored))
+        };
         let mut locked = false;
         for key in halves.iter().flatten().copied() {
             let mut check = self.container_locked_for(key, spectator, hand.as_ref());
@@ -215,6 +223,60 @@ impl Game<'_> {
         self.native_inventory_block_start(uuid, &name, [pos.0, pos.1, pos.2], &mut cancel);
         if cancel {
             return MenuOpen::Refused;
+        }
+        // Unpack any waiting loot table now that the open is admitted, inside the guest's
+        // turn so they are THIS_ENTITY, their luck counts, and their advancement fires.
+        let mut items = items;
+        if halves
+            .iter()
+            .flatten()
+            .any(|&k| has_pending(&self.world, k))
+        {
+            if spectator {
+                let Some(host) = self.lan.as_mut() else {
+                    return MenuOpen::Refused;
+                };
+                let message =
+                    horizon_client::text::Text::translate("container.spectatorCantOpen", &[])
+                        .with_color(horizon_client::text::RED);
+                host.hub.send_to(
+                    conn,
+                    &C::SystemChat(play::SystemChat {
+                        content: horizon_client::lan::data::component_nbt(&message.component()),
+                        overlay: true,
+                    }),
+                );
+                return MenuOpen::Refused;
+            }
+            let roll = |game: &mut Self| {
+                let player = game.native_acting_player();
+                for key in halves.iter().flatten().copied() {
+                    game.unpack_loot(crate::game::container_loot::LootTarget::Block(key), player);
+                }
+            };
+            if self.lan_acting_uuid == Some(uuid) {
+                roll(self);
+            } else if self.as_guest(conn, roll).is_none() {
+                return MenuOpen::Refused;
+            }
+            if halves
+                .iter()
+                .flatten()
+                .any(|&k| has_pending(&self.world, k))
+            {
+                return MenuOpen::Refused;
+            }
+            let Some(host) = self.lan.as_ref() else {
+                return MenuOpen::Refused;
+            };
+            let Some(refreshed) = host
+                .hub
+                .guest(conn)
+                .and_then(|g| slots.read(&self.world, g))
+            else {
+                return MenuOpen::Refused;
+            };
+            items = refreshed;
         }
         // ServerPlayer.openMenu closes the menu that was open.
         let previous_window = self.lan.as_ref().and_then(|host| {
@@ -289,8 +351,16 @@ impl Game<'_> {
         }
         if !spectator {
             host.menus.entry(conn).or_default().opener = Some((instance, generation));
+            let is_mod_block = matches!(slots, Slots::Block(_)) && self.mod_menu_at(pos).is_some();
             if self.container_openers_changed(pos, true) {
-                self.container_edge(pos, true, Some(conn));
+                if is_mod_block {
+                    self.container_edge_sound(pos, true);
+                } else {
+                    self.container_edge(pos, true, Some(conn));
+                }
+            }
+            if is_mod_block {
+                self.mod_container_guest_opener_changed(conn, pos, true);
             }
         }
 
@@ -432,16 +502,34 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
-        if let Some((instance, generation)) =
+        let closed = if let Some((instance, generation)) =
             host.menus.get_mut(&conn).and_then(|m| m.opener.take())
             && let Some(guest) = host.hub.guest(conn)
             && guest.menu_generation == instance
             && !guest.spectator()
-            && let Some(pos) = guest.menu.as_ref().and_then(|m| m.pos)
+            && let Some(menu) = guest.menu.as_ref()
+            && let Some(pos) = menu.pos
             && self.world.block_entities.generation(&pos) == generation
-            && self.container_openers_changed(pos, false)
         {
-            self.container_edge(pos, false, Some(conn));
+            Some((pos, matches!(menu.slots, Slots::Block(_))))
+        } else {
+            None
+        };
+        if let Some((pos, is_block_slot)) = closed {
+            let last = self.container_openers_changed(pos, false);
+            if is_block_slot
+                && (self.mod_menu_at(pos).is_some()
+                    || self
+                        .mod_container_viewers
+                        .contains_key(&(self.dim.id(), pos)))
+            {
+                if last {
+                    self.container_edge_sound(pos, false);
+                }
+                self.mod_container_guest_opener_changed(conn, pos, false);
+            } else if last {
+                self.container_edge(pos, false, Some(conn));
+            }
         }
     }
 
