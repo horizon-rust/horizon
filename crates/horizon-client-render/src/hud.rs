@@ -4002,6 +4002,10 @@ const GUI_ADDITIVE: wgpu::BlendState = wgpu::BlendState {
 pub struct HudRenderer {
     pictures: HashMap<u64, (Arc<pictures::Picture>, wgpu::BindGroup)>,
     pub sprite_animations: Vec<(Rect, crate::sprites::SpriteAnimation, (usize, usize, u32))>,
+    sprite_animations_has_modes: bool,
+    sprite_animations_initialized: bool,
+    gpu_animator: Option<animate::HudGpuAnimator>,
+    animate_scratch: animate::AnimateScratch,
     /// The shared atlas texture, for run-time glyph uploads.
     pub atlas_texture: Option<wgpu::Texture>,
     pipeline: Pipeline,
@@ -4318,6 +4322,10 @@ impl HudRenderer {
             pictures: HashMap::new(),
             atlas_texture: None,
             sprite_animations: Vec::new(),
+            sprite_animations_has_modes: false,
+            sprite_animations_initialized: false,
+            gpu_animator: None,
+            animate_scratch: animate::AnimateScratch::default(),
             pipeline,
             picture_pipeline,
             invert_pipeline,

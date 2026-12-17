@@ -4204,6 +4204,14 @@ impl Renderer {
             )
             .into());
         }
+        let mut atlas_usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            // COPY_SRC: a shader pack's weather copies the rain and snow sprites out.
+            | wgpu::TextureUsages::COPY_SRC;
+        if animate::SpriteAnimator::compute(&adapter, &device) {
+            // STORAGE_BINDING: animated HUD/item/entity sprites update on the GPU (hud/animate.wgsl).
+            atlas_usage |= wgpu::TextureUsages::STORAGE_BINDING;
+        }
         let atlas = upload::create_texture_with_data(
             &device,
             &queue,
@@ -4218,10 +4226,7 @@ impl Renderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                // COPY_SRC: a shader pack's weather copies the rain and snow sprites out.
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::COPY_SRC,
+                usage: atlas_usage,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             },
@@ -6087,6 +6092,7 @@ impl Renderer {
         self.material_animations.forget();
         self.animated_tick.forget();
         self.last_hud_animated_tick = None;
+        self.hud.forget_animations();
         self.hud.forget_pictures();
         // The given-up frame's commands never reached the GPU, so TAA history from it is
         // stale (including an external-upscaler handoff recorded into its encoder): the
@@ -9539,11 +9545,7 @@ impl Renderer {
         if let Some(arrays) = &self.pbr_maps
             && let Some(pair) = arrays.first()
         {
-            let selected = self.animations.changed().iter().filter_map(|&layer| {
-                self.animations
-                    .current_frame(layer)
-                    .map(|frame| (layer, frame))
-            });
+            let selected = self.animations.changed_frames().iter().copied();
             let size = pair[0].width();
             let levels = pair[0].mip_level_count();
             let changed = self.material_animations.animate(
@@ -10131,25 +10133,24 @@ impl Renderer {
             t.set_detail(self.pass_detail);
             t.begin(&self.device, &self.queue);
         }
-        if self.animated_textures && !self.hud.sprite_animations.is_empty() {
-            let same_tick = self.last_hud_animated_tick == Some(frame.ticks)
-                && self
-                    .hud
-                    .sprite_animations
-                    .iter()
-                    .all(|(_, a, prev)| a.mode().is_none() && prev.0 != usize::MAX);
-            if !same_tick {
-                self.hud.animate(
-                    &mut self.uploads,
-                    &mut encoder,
-                    frame.ticks,
-                    &self.animations,
-                );
-                if let (Some(item), Some(source)) = (&self.hud.pack_item, &self.hud.atlas_texture) {
-                    item.animate(&mut encoder, source);
-                }
-                self.last_hud_animated_tick = Some(frame.ticks);
+        if self.animated_textures
+            && self.hud.has_sprite_animations()
+            && !self
+                .hud
+                .same_tick_animations(self.last_hud_animated_tick, frame.ticks)
+        {
+            let changed = self.hud.animate(
+                &mut self.uploads,
+                &mut encoder,
+                frame.ticks,
+                &self.animations,
+            );
+            if changed
+                && let (Some(item), Some(source)) = (&self.hud.pack_item, &self.hud.atlas_texture)
+            {
+                item.animate(&mut encoder, source);
             }
+            self.last_hud_animated_tick = Some(frame.ticks);
         }
         if frame.gui_only {
             self.frame_serial += 1;

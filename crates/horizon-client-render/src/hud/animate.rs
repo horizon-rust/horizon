@@ -1,61 +1,758 @@
-//! The GUI atlas's animated sprites, frame by frame (vanilla's or a Polytone `mode`'s).
+//! The GUI/items/entities shared atlas's animated sprites, frame by frame
+//! (vanilla's or a Polytone `mode`'s).
+//!
+//! When the shared atlas has `STORAGE_BINDING` and the device supports compute
+//! shaders, every animated sprite's frames (at its atlas rectangle's size) are
+//! uploaded once into GPU storage buffers. Each tick that changes sprites
+//! writes a 28-byte job per changed sprite and dispatches `hud/animate.wgsl`
+//! grouped by sprite size bucket, avoiding per-tick CPU resampling, blending,
+//! heap allocations, and per-sprite texture staging copies.
+//!
+//! Without compute shaders (or for any sprite that exceeds the storage buffer
+//! limit), the same integer mix runs on the CPU using reused scratch buffers
+//! and zero-copy frame borrows.
+
+use crate::sprites::SpriteAnimation;
+use wgpu::util::DeviceExt;
+
+/// Bytes of `hud/animate.wgsl`'s `Job` (`[x, y, width, height, current, next, millis]`).
+const JOB_BYTES: usize = 28;
+/// `hud/animate.wgsl`'s workgroup edge.
+const WORKGROUP: u32 = 8;
+
+/// Reused CPU scratch buffers for `HudRenderer::animate` fallback uploads.
+#[derive(Default)]
+pub(crate) struct AnimateScratch {
+    current: Vec<u8>,
+    next: Vec<u8>,
+    blended: Vec<u8>,
+}
+
+struct GpuSprite {
+    /// Index into `HudRenderer::sprite_animations`.
+    sprite_index: usize,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    /// Word offset of each frame in this sprite's group's frame buffer.
+    frames: Vec<u32>,
+    group: usize,
+}
+
+struct GpuGroup {
+    offset: u64,
+    bind_group: wgpu::BindGroup,
+    jobs: Vec<u8>,
+    max_w: u32,
+    max_h: u32,
+}
+
+pub(crate) struct HudGpuAnimator {
+    sprites: Vec<GpuSprite>,
+    /// Indices into `HudRenderer::sprite_animations` that could not fit on GPU
+    /// and therefore animate via the CPU fallback.
+    cpu_fallback: Vec<usize>,
+    groups: Vec<GpuGroup>,
+    jobs: wgpu::Buffer,
+    pipeline: wgpu::ComputePipeline,
+}
+
+/// Bucket sprites by their longer side so a single large animated texture does
+/// not force tiny 16x16 sprites to dispatch on a huge workgroup grid.
+fn size_bucket(width: u32, height: u32) -> u8 {
+    match width.max(height) {
+        0..=16 => 0,
+        17..=32 => 1,
+        33..=64 => 2,
+        65..=128 => 3,
+        129..=256 => 4,
+        _ => 5,
+    }
+}
+
+fn pipeline(device: &wgpu::Device) -> Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)> {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Animated HUD sprites"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("animate.wgsl").into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("Animated HUD sprites"),
+        layout: None,
+        module: &module,
+        entry_point: Some("animate"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let layout = pipeline.get_bind_group_layout(0);
+    let internal = pollster::block_on(internal.pop());
+    match internal.or(pollster::block_on(validation.pop())) {
+        None => Some((pipeline, layout)),
+        Some(e) => {
+            log::warn!("Horizon renderer: animated HUD sprites drawn on the CPU ({e})");
+            None
+        }
+    }
+}
+
+impl HudGpuAnimator {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        atlas: &wgpu::Texture,
+        sprite_animations: &[(super::Rect, SpriteAnimation, (usize, usize, u32))],
+    ) -> Option<Self> {
+        if sprite_animations.is_empty()
+            || !atlas.usage().contains(wgpu::TextureUsages::STORAGE_BINDING)
+            || atlas.format() != wgpu::TextureFormat::Rgba8Unorm
+        {
+            return None;
+        }
+        let limits = device.limits();
+        if limits.max_storage_textures_per_shader_stage < 1
+            || limits.max_storage_buffers_per_shader_stage < 2
+        {
+            return None;
+        }
+        let (pipeline, layout) = pipeline(device)?;
+        let limit = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size)
+            .min(u64::from(u32::MAX) * 4);
+
+        let atlas_w = atlas.width();
+        let atlas_h = atlas.height();
+        let mut frame_buffers: Vec<Vec<u8>> = Vec::new();
+        // Each group key is `(frame_buffer_index, size_bucket)`.
+        let mut keys: Vec<(usize, u8)> = Vec::new();
+        let mut counts: Vec<usize> = Vec::new();
+        let mut sprites = Vec::with_capacity(sprite_animations.len());
+        let mut cpu_fallback = Vec::new();
+        let mut scratch = Vec::new();
+
+        for (sprite_index, (rect, animation, _)) in sprite_animations.iter().enumerate() {
+            let (w, h) = rect.texels((atlas_w, atlas_h));
+            let x = (rect.u0 * atlas_w as f32).round() as u32;
+            let y = (rect.v0 * atlas_h as f32).round() as u32;
+            let frame_count = animation.frame_count();
+            let Some(frame_bytes) = u64::from(w)
+                .checked_mul(u64::from(h))
+                .and_then(|texels| texels.checked_mul(4))
+            else {
+                cpu_fallback.push(sprite_index);
+                continue;
+            };
+            let Some(total_bytes) = frame_bytes.checked_mul(frame_count as u64) else {
+                cpu_fallback.push(sprite_index);
+                continue;
+            };
+            if w == 0
+                || h == 0
+                || x.saturating_add(w) > atlas_w
+                || y.saturating_add(h) > atlas_h
+                || total_bytes == 0
+                || total_bytes > limit
+            {
+                cpu_fallback.push(sprite_index);
+                continue;
+            }
+            if frame_buffers
+                .last()
+                .is_none_or(|data| data.len() as u64 + total_bytes > limit)
+            {
+                frame_buffers.push(Vec::new());
+            }
+            let buffer = frame_buffers.len() - 1;
+            let data = &mut frame_buffers[buffer];
+            let mut offsets = Vec::with_capacity(frame_count);
+            for frame in 0..frame_count {
+                let offset = (data.len() / 4) as u32;
+                let pixels = animation.frame_pixels(frame, w, h, &mut scratch);
+                debug_assert_eq!(pixels.len() as u64, frame_bytes);
+                data.extend_from_slice(pixels);
+                offsets.push(offset);
+            }
+            let key = (buffer, size_bucket(w, h));
+            let group = keys.iter().position(|&k| k == key).unwrap_or_else(|| {
+                keys.push(key);
+                counts.push(0);
+                keys.len() - 1
+            });
+            counts[group] += 1;
+            sprites.push(GpuSprite {
+                sprite_index,
+                x,
+                y,
+                width: w,
+                height: h,
+                frames: offsets,
+                group,
+            });
+        }
+
+        if sprites.is_empty() {
+            return None;
+        }
+
+        let gpu_frames: Vec<_> = frame_buffers
+            .iter()
+            .map(|data| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Animated HUD sprite frames"),
+                    contents: data,
+                    usage: wgpu::BufferUsages::STORAGE,
+                })
+            })
+            .collect();
+
+        let align = u64::from(limits.min_storage_buffer_offset_alignment);
+        let mut offsets = Vec::with_capacity(counts.len());
+        let mut total = 0u64;
+        for &count in &counts {
+            offsets.push(total);
+            total = (total + (count * JOB_BYTES) as u64).next_multiple_of(align);
+        }
+        let jobs = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Animated HUD sprite jobs"),
+            size: total.max(align),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let atlas_view = atlas.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("Animated HUD atlas"),
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let groups = keys
+            .iter()
+            .zip(&counts)
+            .zip(offsets)
+            .map(|((&(buffer, _), &count), offset)| {
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Animated HUD sprites"),
+                    layout: &layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: gpu_frames[buffer].as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &jobs,
+                                offset,
+                                size: wgpu::BufferSize::new((count * JOB_BYTES) as u64),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&atlas_view),
+                        },
+                    ],
+                });
+                GpuGroup {
+                    offset,
+                    bind_group,
+                    jobs: Vec::with_capacity(count * JOB_BYTES),
+                    max_w: 0,
+                    max_h: 0,
+                }
+            })
+            .collect();
+
+        Some(Self {
+            sprites,
+            cpu_fallback,
+            groups,
+            jobs,
+            pipeline,
+        })
+    }
+}
+
+/// Blends `current` toward `next` by `millis` thousandths into `out`, reusing `out`'s allocation.
+fn blend_into(current: &[u8], next: &[u8], millis: u32, out: &mut Vec<u8>) {
+    out.clear();
+    out.reserve(current.len());
+    let inv = 1000 - millis;
+    out.extend(
+        current
+            .iter()
+            .zip(next)
+            .map(|(&a, &b)| ((u32::from(a) * inv + u32::from(b) * millis + 500) / 1000) as u8),
+    );
+}
+
+/// Uploads one changed sprite to `texture` using reused `scratch` buffers (zero steady-state
+/// heap allocations).
+fn upload_cpu_sprite(
+    uploads: &mut crate::gfx::upload::Uploads,
+    encoder: &mut wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    rect: super::Rect,
+    animation: &SpriteAnimation,
+    blend: crate::sprites::FrameBlend,
+    scratch: &mut AnimateScratch,
+) {
+    let (w, h) = rect.texels((texture.width(), texture.height()));
+    let pixels: &[u8] = if blend.millis == 0 {
+        animation.frame_pixels(blend.frame, w, h, &mut scratch.current)
+    } else {
+        let current = animation.frame_pixels(blend.frame, w, h, &mut scratch.current);
+        let next = animation.frame_pixels(blend.next, w, h, &mut scratch.next);
+        blend_into(current, next, blend.millis, &mut scratch.blended);
+        &scratch.blended
+    };
+    uploads.texture(
+        encoder,
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: (rect.u0 * texture.width() as f32).round() as u32,
+                y: (rect.v0 * texture.height() as f32).round() as u32,
+                z: 0,
+            },
+            aspect: wgpu::TextureAspect::All,
+        },
+        w,
+        h,
+        pixels,
+    );
+}
 
 impl super::HudRenderer {
+    /// Whether this HUD atlas has any animated sprites.
+    pub(crate) fn has_sprite_animations(&self) -> bool {
+        !self.sprite_animations.is_empty()
+    }
+
+    /// O(1) check whether repeated renders of the same game tick can skip HUD
+    /// animation work (every sprite has been initialized and none uses a Polytone `mode`).
+    pub(crate) fn same_tick_animations(&self, last_tick: Option<u64>, tick: u64) -> bool {
+        last_tick == Some(tick)
+            && self.sprite_animations_initialized
+            && !self.sprite_animations_has_modes
+    }
+
+    /// Marks every animated HUD sprite stale so the next `animate` rewrites it
+    /// (used when an abandoned frame dropped its recorded commands, #13624).
+    pub(crate) fn forget_animations(&mut self) {
+        for (_, _, previous) in &mut self.sprite_animations {
+            *previous = (usize::MAX, 0, 0);
+        }
+        self.sprite_animations_initialized = false;
+    }
+
     /// Shows each animated sprite's frame: its mcmeta's, or what its Polytone `mode` picks.
+    /// Returns `true` if at least one sprite changed on this call.
     pub(crate) fn animate(
         &mut self,
         uploads: &mut crate::gfx::upload::Uploads,
         encoder: &mut wgpu::CommandEncoder,
         tick: u64,
         animator: &crate::gfx::animate::SpriteAnimator,
-    ) {
+    ) -> bool {
         let inputs = animator.mode_inputs();
         let inputs = Some(&inputs);
         let Some(texture) = &self.atlas_texture else {
+            return false;
+        };
+
+        let mut any_changed = false;
+        if let Some(gpu) = &mut self.gpu_animator {
+            let mut gpu_jobs = 0usize;
+            for sprite in &gpu.sprites {
+                let (_, animation, previous) = &mut self.sprite_animations[sprite.sprite_index];
+                let blend = animation.blend_with(tick, inputs);
+                let state = (blend.frame, blend.next, blend.millis);
+                if state == *previous {
+                    continue;
+                }
+                *previous = state;
+                any_changed = true;
+                let job = [
+                    sprite.x,
+                    sprite.y,
+                    sprite.width,
+                    sprite.height,
+                    sprite.frames[blend.frame],
+                    sprite.frames[blend.next],
+                    blend.millis,
+                ];
+                let group = &mut gpu.groups[sprite.group];
+                group.max_w = group.max_w.max(sprite.width);
+                group.max_h = group.max_h.max(sprite.height);
+                for word in job {
+                    group.jobs.extend_from_slice(&word.to_le_bytes());
+                }
+                gpu_jobs += 1;
+            }
+            if gpu_jobs > 0 {
+                for group in &gpu.groups {
+                    uploads.buffer(encoder, &gpu.jobs, group.offset, &group.jobs);
+                }
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Animated HUD sprites"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&gpu.pipeline);
+                for group in &mut gpu.groups {
+                    let count = (group.jobs.len() / JOB_BYTES) as u32;
+                    if count == 0 {
+                        continue;
+                    }
+                    pass.set_bind_group(0, &group.bind_group, &[]);
+                    pass.dispatch_workgroups(
+                        group.max_w.div_ceil(WORKGROUP),
+                        group.max_h.div_ceil(WORKGROUP),
+                        count,
+                    );
+                    group.jobs.clear();
+                    group.max_w = 0;
+                    group.max_h = 0;
+                }
+            }
+            for &sprite_index in &gpu.cpu_fallback {
+                let (rect, animation, previous) = &mut self.sprite_animations[sprite_index];
+                let blend = animation.blend_with(tick, inputs);
+                let state = (blend.frame, blend.next, blend.millis);
+                if state == *previous {
+                    continue;
+                }
+                upload_cpu_sprite(
+                    uploads,
+                    encoder,
+                    texture,
+                    *rect,
+                    animation,
+                    blend,
+                    &mut self.animate_scratch,
+                );
+                *previous = state;
+                any_changed = true;
+            }
+        } else {
+            for (rect, animation, previous) in &mut self.sprite_animations {
+                // `SpriteContents.AnimationState`: the frame from the mcmeta's
+                // list, blended into the next one by the sub-frame's thousandths
+                // when the sprite interpolates; or what a Polytone `mode` picks.
+                let blend = animation.blend_with(tick, inputs);
+                let state = (blend.frame, blend.next, blend.millis);
+                if state == *previous {
+                    continue;
+                }
+                upload_cpu_sprite(
+                    uploads,
+                    encoder,
+                    texture,
+                    *rect,
+                    animation,
+                    blend,
+                    &mut self.animate_scratch,
+                );
+                *previous = state;
+                any_changed = true;
+            }
+        }
+        self.sprite_animations_initialized = true;
+        any_changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_bucket_groups_by_longest_edge() {
+        assert_eq!(size_bucket(16, 16), 0);
+        assert_eq!(size_bucket(8, 16), 0);
+        assert_eq!(size_bucket(16, 32), 1);
+        assert_eq!(size_bucket(64, 16), 2);
+        assert_eq!(size_bucket(128, 128), 3);
+        assert_eq!(size_bucket(256, 64), 4);
+        assert_eq!(size_bucket(512, 512), 5);
+    }
+
+    #[test]
+    fn blend_into_matches_vanilla_integer_mix_and_reuses_buffer() {
+        let a = vec![0, 100, 200, 255, 17, 250, 1, 128];
+        let b = vec![255, 200, 50, 0, 200, 10, 254, 128];
+        let mut out = Vec::new();
+        blend_into(&a, &b, 333, &mut out);
+        let expected: Vec<u8> = a
+            .iter()
+            .zip(&b)
+            .map(|(&a, &b)| ((u32::from(a) * 667 + u32::from(b) * 333 + 500) / 1000) as u8)
+            .collect();
+        assert_eq!(out, expected);
+
+        let ptr = out.as_ptr();
+        let cap = out.capacity();
+        blend_into(&a, &b, 500, &mut out);
+        assert_eq!(out.as_ptr(), ptr, "scratch buffer must not reallocate");
+        assert_eq!(out.capacity(), cap);
+    }
+
+    #[test]
+    fn frame_pixels_borrows_native_square_without_allocating_and_matches_resized_pixels() {
+        let frame0: Vec<u8> = (0..16 * 16 * 4).map(|i| (i % 251) as u8).collect();
+        let frame1: Vec<u8> = (0..16 * 16 * 4)
+            .map(|i| ((i * 7 + 3) % 251) as u8)
+            .collect();
+        let anim = crate::sprites::test_frames(
+            0,
+            vec![frame0.clone(), frame1.clone()],
+            r#"{"frametime":2,"interpolate":true}"#,
+        );
+        let mut scratch = Vec::new();
+        let borrowed = anim.frame_pixels(1, 16, 16, &mut scratch);
+        assert_eq!(borrowed, frame1.as_slice());
+        assert_eq!(
+            scratch.capacity(),
+            0,
+            "native-size square frame must borrow directly without allocating scratch"
+        );
+
+        // Resized case must match `resized_pixels` bit-for-bit and reuse scratch.
+        let resized = anim.frame_pixels(0, 32, 32, &mut scratch).to_vec();
+        assert_eq!(resized, anim.resized_pixels(0, 32, 32));
+        let ptr = scratch.as_ptr();
+        let cap = scratch.capacity();
+        let resized2 = anim.frame_pixels(1, 32, 32, &mut scratch).to_vec();
+        assert_eq!(resized2, anim.resized_pixels(1, 32, 32));
+        assert_eq!(scratch.as_ptr(), ptr, "resized scratch must be reused");
+        assert_eq!(scratch.capacity(), cap);
+    }
+
+    fn make_frame(size: u32, seed: u32) -> Vec<u8> {
+        (0..size * size)
+            .flat_map(|i| {
+                let v = i
+                    .wrapping_mul(2654435761)
+                    .wrapping_add(seed.wrapping_mul(40503));
+                [(v >> 3) as u8, (v >> 11) as u8, (v >> 19) as u8, 255]
+            })
+            .collect()
+    }
+
+    fn read_texture(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+    ) -> Vec<u8> {
+        let (w, h) = (texture.width(), texture.height());
+        let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(padded * h),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = buffer.slice(..).get_mapped_range().unwrap();
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for row in data.chunks(padded as usize) {
+            out.extend_from_slice(&row[..w as usize * 4]);
+        }
+        out
+    }
+
+    #[test]
+    fn gpu_and_cpu_hud_animators_match_pixel_for_pixel_every_tick() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((adapter, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
-        for (rect, animation, previous) in &mut self.sprite_animations {
-            // `SpriteContents.AnimationState`: the frame from the mcmeta's
-            // list, blended into the next one by the sub-frame's thousandths
-            // when the sprite interpolates; or what a Polytone `mode` picks.
-            let blend = animation.blend_with(tick, inputs);
-            let state = (blend.frame, blend.next, blend.millis);
-            if state == *previous {
-                continue;
-            }
-            let (w, h) = rect.texels((texture.width(), texture.height()));
-            let pixels = if blend.millis == 0 {
-                animation.resized_pixels(blend.frame, w, h)
-            } else {
-                let current = animation.resized_pixels(blend.frame, w, h);
-                let next = animation.resized_pixels(blend.next, w, h);
-                let millis = blend.millis;
-                current
-                    .iter()
-                    .zip(next)
-                    .map(|(&a, b)| {
-                        ((u32::from(a) * (1000 - millis) + u32::from(b) * millis + 500) / 1000)
-                            as u8
-                    })
-                    .collect()
-            };
-            uploads.texture(
-                encoder,
-                wgpu::TexelCopyTextureInfo {
-                    texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: (rect.u0 * texture.width() as f32).round() as u32,
-                        y: (rect.v0 * texture.height() as f32).round() as u32,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                w,
-                h,
-                &pixels,
-            );
-            *previous = state;
+        if !crate::gfx::animate::SpriteAnimator::compute(&adapter, &device) {
+            return;
         }
+        let (atlas_w, atlas_h) = (64u32, 64u32);
+        let make_atlas = |usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Test HUD atlas"),
+                size: wgpu::Extent3d {
+                    width: atlas_w,
+                    height: atlas_h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let gpu_atlas = make_atlas(
+            wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let cpu_atlas = make_atlas(wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC);
+
+        // Two sprites in different size buckets: 16x16 interpolated + 32x32 stepped.
+        let rect_a = super::super::Rect {
+            u0: 0.0,
+            v0: 0.0,
+            u1: 16.0 / atlas_w as f32,
+            v1: 16.0 / atlas_h as f32,
+            w: 16,
+            h: 16,
+        };
+        let anim_a = crate::sprites::test_frames(
+            0,
+            vec![make_frame(16, 1), make_frame(16, 2), make_frame(16, 3)],
+            r#"{"frametime":3,"interpolate":true,"frames":[0,2,1]}"#,
+        );
+        let rect_b = super::super::Rect {
+            u0: 16.0 / atlas_w as f32,
+            v0: 0.0,
+            u1: 48.0 / atlas_w as f32,
+            v1: 32.0 / atlas_h as f32,
+            w: 32,
+            h: 32,
+        };
+        let anim_b = crate::sprites::test_frames(
+            1,
+            vec![make_frame(32, 10), make_frame(32, 11)],
+            r#"{"frametime":2}"#,
+        );
+        let entries = vec![
+            (rect_a, anim_a, (usize::MAX, 0, 0)),
+            (rect_b, anim_b, (usize::MAX, 0, 0)),
+        ];
+        let mut gpu_entries = entries.clone();
+        let mut cpu_entries = entries;
+        let mut gpu = HudGpuAnimator::new(&device, &gpu_atlas, &gpu_entries)
+            .expect("compute-capable device should create HudGpuAnimator");
+        assert_eq!(
+            gpu.groups.len(),
+            2,
+            "16x16 and 32x32 belong to distinct size buckets"
+        );
+
+        let mut uploads = crate::gfx::upload::Uploads::new(&device);
+        let mut scratch = AnimateScratch::default();
+        let mut writes = Vec::new();
+
+        for tick in [0u64, 0, 1, 2, 3, 4, 7, 7] {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut gpu_jobs = 0usize;
+            for sprite in &gpu.sprites {
+                let (_, anim, prev) = &mut gpu_entries[sprite.sprite_index];
+                let blend = anim.blend(tick);
+                let state = (blend.frame, blend.next, blend.millis);
+                if state == *prev {
+                    continue;
+                }
+                *prev = state;
+                let job = [
+                    sprite.x,
+                    sprite.y,
+                    sprite.width,
+                    sprite.height,
+                    sprite.frames[blend.frame],
+                    sprite.frames[blend.next],
+                    blend.millis,
+                ];
+                let group = &mut gpu.groups[sprite.group];
+                group.max_w = group.max_w.max(sprite.width);
+                group.max_h = group.max_h.max(sprite.height);
+                for word in job {
+                    group.jobs.extend_from_slice(&word.to_le_bytes());
+                }
+                gpu_jobs += 1;
+            }
+            if gpu_jobs > 0 {
+                for group in &gpu.groups {
+                    uploads.buffer(&mut encoder, &gpu.jobs, group.offset, &group.jobs);
+                }
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Test HUD animate"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&gpu.pipeline);
+                for group in &mut gpu.groups {
+                    let count = (group.jobs.len() / JOB_BYTES) as u32;
+                    if count == 0 {
+                        continue;
+                    }
+                    pass.set_bind_group(0, &group.bind_group, &[]);
+                    pass.dispatch_workgroups(
+                        group.max_w.div_ceil(WORKGROUP),
+                        group.max_h.div_ceil(WORKGROUP),
+                        count,
+                    );
+                    group.jobs.clear();
+                    group.max_w = 0;
+                    group.max_h = 0;
+                }
+            }
+
+            let mut cpu_updates = 0usize;
+            for (rect, anim, prev) in &mut cpu_entries {
+                let blend = anim.blend(tick);
+                let state = (blend.frame, blend.next, blend.millis);
+                if state == *prev {
+                    continue;
+                }
+                upload_cpu_sprite(
+                    &mut uploads,
+                    &mut encoder,
+                    &cpu_atlas,
+                    *rect,
+                    anim,
+                    blend,
+                    &mut scratch,
+                );
+                *prev = state;
+                cpu_updates += 1;
+            }
+            assert_eq!(gpu_jobs, cpu_updates, "tick {tick}");
+            writes.push(cpu_updates);
+
+            uploads.finish(&encoder);
+            queue.submit([encoder.finish()]);
+            assert_eq!(
+                read_texture(&device, &queue, &gpu_atlas),
+                read_texture(&device, &queue, &cpu_atlas),
+                "GPU and CPU HUD atlases must match bit-for-bit at tick {tick}"
+            );
+        }
+        // Tick 0: both; duplicate 0: 0; 1: interpolated a only; 2: a + b; 3: a only; 4: a + b;
+        // 7: a + b (from 4 -> 7, b changes from frame 0 to frame 1); duplicate 7: 0.
+        assert_eq!(writes, [2, 0, 1, 2, 1, 2, 2, 0]);
     }
 }
