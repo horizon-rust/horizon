@@ -100,6 +100,25 @@ fn valid_open_uri(uri: &str) -> bool {
     !uri.chars().any(|c| c.is_control() || c == ' ')
 }
 
+/// A web URL accepted from a client mod (`ClientHost::open_url`): `http://` or `https://`
+/// (case-insensitive) with a non-empty host and no whitespace or control characters.
+pub fn valid_web_url(uri: &str) -> bool {
+    if !valid_open_uri(uri) {
+        return false;
+    }
+    let Some((_, rest)) = uri.split_once(':') else {
+        return false;
+    };
+    let Some(after_slashes) = rest.strip_prefix("//") else {
+        return false;
+    };
+    let authority = after_slashes
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    !authority.is_empty()
+}
+
 /// Starts the desktop opener on `arg` and reaps it without blocking the UI thread.
 #[cfg(not(windows))]
 fn spawn(program: &str, arg: &std::ffi::OsStr) -> io::Result<()> {
@@ -263,6 +282,34 @@ mod tests {
             "",
         ] {
             assert!(!valid_open_uri(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn valid_web_url_requires_http_or_https_with_a_host() {
+        for ok in [
+            "https://example.com",
+            "http://example.com/wiki?page=1#top",
+            "HTTPS://LOCALHOST:8080/docs",
+        ] {
+            assert!(valid_web_url(ok), "{ok}");
+        }
+        for bad in [
+            "http:",
+            "https:",
+            "http://",
+            "https:///path",
+            "https://?query=1",
+            "https://#frag",
+            "http:example.com",
+            "file:///C:/Windows",
+            "ftp://example.com",
+            "javascript:alert(1)",
+            "https://exa mple.com",
+            "https://example.com/\n",
+            "",
+        ] {
+            assert!(!valid_web_url(bad), "{bad}");
         }
     }
 
