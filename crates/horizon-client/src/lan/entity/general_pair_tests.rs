@@ -121,13 +121,26 @@ fn horizon_client_gets_spawn_and_vanilla_client_gets_nothing() {
             .flat_map(|x| (-8..=8).map(move |z| (x, z)))
             .collect();
         let mut level = Entities::default();
-        let (mut t_horizon, mut t_vanilla) = (Tracker::default(), Tracker::default());
-        let (mut out_horizon, mut out_vanilla) = (Vec::new(), Vec::new());
+        let (mut t_horizon, mut t_horizon_no_channel, mut t_vanilla) =
+            (Tracker::default(), Tracker::default(), Tracker::default());
+        let (mut out_horizon, mut out_horizon_no_channel, mut out_vanilla) =
+            (Vec::new(), Vec::new(), Vec::new());
 
         let mut row = general_state(10, "testmod:widget", [8.0, 64.0, 8.0]);
         row.yaw = 45.0;
         row.pitch = -10.0;
         row.velocity = [0.25, 0.0, -0.5];
+
+        let mut horizon_no_channel = viewer(
+            3,
+            [0.0, 64.0, 0.0],
+            false,
+            &chunks,
+            &mut t_horizon_no_channel,
+            &mut out_horizon_no_channel,
+        );
+        // Horizon client that did not negotiate `horizon:general_entity`.
+        horizon_no_channel.horizon = true;
 
         let mut viewers = [
             viewer(
@@ -138,6 +151,7 @@ fn horizon_client_gets_spawn_and_vanilla_client_gets_nothing() {
                 &mut t_horizon,
                 &mut out_horizon,
             ),
+            horizon_no_channel,
             viewer(
                 2,
                 [0.0, 64.0, 0.0],
@@ -150,6 +164,8 @@ fn horizon_client_gets_spawn_and_vanilla_client_gets_nothing() {
         level.tick(&[&row], &Riding::default(), &mut viewers, |_| None);
 
         assert!(t_horizon.is_tracking(10));
+        assert!(!t_horizon_no_channel.is_tracking(10));
+        assert!(out_horizon_no_channel.is_empty());
         assert!(!t_vanilla.is_tracking(10));
         assert!(out_vanilla.is_empty());
 
