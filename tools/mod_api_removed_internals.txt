@@ -220,6 +220,9 @@ horizon_client::game::prediction::close  #21543
 horizon_client::game::prediction::entity_near  #21543
 horizon_client::game::prediction::excused  #21543
 horizon_client::game::prediction::player_near  #21543
+# Piston movement now lasts the entire tick; only cactus damage is local to a run of pushes.
+horizon_client::game::piston_push::Game<'_>::end_piston_pushes  #22878
+horizon_client::game::piston_push::PistonDeltas::pricked  #22878
 horizon_client::game::Game<'_>::location_armor  kind=field  #21822
 horizon_client::game::enchant_effects::armor_changes  kind=fn  #21822
 horizon_client_render::gfx::Frame<'_>::pvp  kind=field  #15379
@@ -466,6 +469,7 @@ horizon_client::game::pad_menu::Game<'_>::pad_synthetic_input  kind=method  #153
 horizon_client::game::pad_menu::Game<'_>::pad_take_pointer  kind=method  #15394
 horizon_client::game::pad_menu::Game<'_>::pad_wheel  kind=method  #15394
 horizon_client::game::pad_menu::Game<'_>::pad_with_modifier  kind=method  #15394
+
 # ReloadOverlay now owns the one-second minimum as part of the fade timing.
 horizon_client::game::packs::OVERLAY_HOLD  kind=const  #23982
 # A worker no longer carries an independent wait duration.
@@ -485,6 +489,6 @@ horizon_client::game::cosmetics::emote_wheel::Game<'_>::emote_wheel_event  kind=
 horizon_client::game::cosmetics::emote_wheel::Game<'_>::emote_wheel_released  kind=method  #15376
 horizon_client::game::cosmetics::emote_wheel::Game<'_>::open_emote_wheel  kind=method  #15376
 
-# Piston movement now lasts the entire tick; only cactus damage is local to a run of pushes.
-horizon_client::game::piston_push::Game<'_>::end_piston_pushes  #22878
-horizon_client::game::piston_push::PistonDeltas::pricked  #22878
+# Renamed to extract_remote_arm_poses / extract_remote_arm_poses_body (#22725).
+horizon_client::game::remote::Game<'_>::tick_remote_arm_poses  kind=method  #22725
+horizon_client::game::remote::tick_entities::Game<'_>::tick_remote_arm_poses_body  kind=method  #22725
