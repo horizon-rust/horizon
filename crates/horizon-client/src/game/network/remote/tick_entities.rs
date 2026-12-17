@@ -152,7 +152,7 @@ impl Game<'_> {
         self.guardian_look_scratch = looks;
     }
     /// Humanoid held arm poses, once the tick has set equipment and use state.
-    pub(super) fn tick_remote_arm_poses_body(&mut self) {
+    pub(super) fn extract_remote_arm_poses_body(&mut self) {
         let items = world_items!(self);
         for i in 0..self.mobs.len() {
             let m = &self.mobs[i];
@@ -936,6 +936,9 @@ impl Game<'_> {
                 },
             );
             self.tick_remote_projectiles(&mut step);
+            if let Some(r) = self.remote.as_mut() {
+                r.general_entities.tick(&mut lerps);
+            }
             // LightningBolt.tick on a client.
             self.tick_bolts();
         }

@@ -158,6 +158,9 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
     fn tags(&self) -> &dyn mod_api::Tags {
         self
     }
+    fn block_states(&self) -> mod_api::BlockStates<'_> {
+        mod_api::BlockStates::of(self.game)
+    }
     fn fluid_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::FluidState> {
         self.world
             .is_loaded_at(x, y, z)
@@ -1252,10 +1255,10 @@ impl Game<'_> {
             .is_loaded_at(pos[0], pos[1], pos[2])
             .then(|| world_brightness(world, layer, pos))
     }
-    /// `BlockAndTintGetter.canSeeSky`: the sky light at `pos` is full. None as for
-    /// `level_brightness`.
+    /// `BlockAndLightGetter.canSeeSky`: sky light is 15 (false without a sky layer).
     pub(super) fn level_can_see_sky(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
-        Some(self.level_brightness(level, LightLayer::Sky, pos)? >= 15)
+        let world = self.native_level_view_world(level)?;
+        Some(super::native_viewed_levels::world_can_see_sky(world, pos))
     }
     /// `LevelReader.canSeeSkyFromBelowWater`: at and above the level's sea level `canSeeSky`;
     /// below it, the sky seen at sea level and nothing on the way down that dampens light but
@@ -1628,6 +1631,17 @@ impl Game<'_> {
         let dim = super::Dim::from_id(level.dimension_id());
         self.dimension_type_of(dim).default_clock.as_ref()?;
         Some(self.command_clock_time(&self.level_clock_name(dim)))
+    }
+    /// The displayed client level's configured tick rate
+    /// (`ClientLevel.tickRateManager().tickrate()`), including while frozen.
+    pub(super) fn level_tick_rate(
+        &self,
+        level: LevelRef,
+    ) -> Result<Option<f32>, mod_api::LevelReadError> {
+        if self.native_client_level() != Some(level) {
+            return Ok(None);
+        }
+        Ok(Some(self.clock.rate()))
     }
 }
 
