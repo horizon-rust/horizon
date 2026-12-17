@@ -391,8 +391,6 @@ pub enum SceneError {
     BadView,
     /// More than [`SCENE_MAX_BLOCKS`] blocks.
     TooManyBlocks,
-    /// Two or more scene blocks have the same position.
-    DuplicateBlockPosition,
     /// More than [`SCENE_MAX_ENTITIES`] entities.
     TooManyEntities,
     /// More than [`SCENE_MAX_PARTICLES`] particles to add at once.
@@ -436,6 +434,8 @@ pub enum SceneError {
     BadClock,
     /// Entities or particles without a clock.
     NoClock,
+    /// Two or more scene blocks have the same position.
+    DuplicateBlockPosition,
 }
 
 /// Why `draw_scene_with_overlays` refused a scene or its overlays.

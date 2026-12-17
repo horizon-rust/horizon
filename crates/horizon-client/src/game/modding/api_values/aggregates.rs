@@ -135,6 +135,11 @@ mod tests {
             scene[1].entity.as_ref().unwrap()
         ));
         assert_eq!(scene, original);
+        let duplicate = [scene[0].clone(), scene[1].clone(), scene[0].clone()];
+        assert!(matches!(
+            scene_blocks(&duplicate),
+            Err(mod_api::SceneError::DuplicateBlockPosition)
+        ));
         scene[1].state = BlockState::from(BlockStateRecord::new(east.block(), u16::MAX));
         assert!(matches!(
             scene_blocks(&scene),
