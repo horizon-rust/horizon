@@ -370,6 +370,44 @@ public final class VanillaCommandExecOracle {
                 }
             }
             Files.writeString(output.resolveSibling("mount-body-reference.json"), fits.toString());
+
+            JsonObject yaw = new JsonObject();
+            for (String kind : new String[] {"horse", "camel", "chicken", "pig"}) {
+                var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getValue(
+                    net.minecraft.resources.Identifier.parse("minecraft:" + kind));
+                var mount = (net.minecraft.world.entity.Mob) type.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                mount.setPos(oldPosition);
+                mount.setYBodyRot(405.0F);
+                if (!player.startRiding(mount, true, true)) throw new IllegalStateException(kind);
+                player.setYBodyRot(15.0F);
+                mount.positionRider(player);
+                yaw.addProperty(kind, player.yBodyRot);
+                player.stopRiding();
+                mount.discard();
+            }
+            player.setPos(oldPosition);
+            for (String kind : new String[] {"zombie", "silverfish", "endermite", "armor_stand"}) {
+                var type = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getValue(
+                    net.minecraft.resources.Identifier.parse("minecraft:" + kind));
+                var living = (net.minecraft.world.entity.LivingEntity) type.create(level, net.minecraft.world.entity.EntitySpawnReason.COMMAND);
+                living.setYRot(kind.equals("armor_stand") ? 20.0F : 0.0F);
+                living.yBodyRot = 0.0F;
+                living.yBodyRotO = 10.0F;
+                living.setYBodyRot(405.0F);
+                JsonArray samples = new JsonArray();
+                samples.add(living.getYRot());
+                samples.add(living.yBodyRot);
+                samples.add(living.yBodyRotO);
+                if (kind.equals("armor_stand")) {
+                    samples.add(living.yHeadRot);
+                    samples.add(living.yHeadRotO);
+                    living.tick();
+                    samples.add(living.yBodyRot);
+                }
+                yaw.add(kind, samples);
+                living.discard();
+            }
+            Files.writeString(output.resolveSibling("body-yaw-reference.json"), yaw.toString());
         }
 
         // Direct reference for FishingHook.retrieve on a real server player and level.
