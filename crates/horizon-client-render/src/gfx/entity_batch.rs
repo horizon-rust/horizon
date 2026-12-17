@@ -39,10 +39,10 @@ pub const TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY: u32 = 44;
 pub const ADDITIVE_PARTICLE_OVERLAY: u32 = 45;
 /// Opaque or alpha-cutout entity/block-entity quad sampling a standalone dynamic GPU texture
 /// whose non-zero handle is bit-packed in `Vertex::glint_uv[0]`.
-pub const DYNAMIC_OPAQUE_OVERLAY: u32 = 46;
+pub const DYNAMIC_OPAQUE_OVERLAY: u32 = 47;
 /// Alpha-blended entity/block-entity quad sampling a standalone dynamic GPU texture (sorted
 /// far-to-near), whose non-zero handle is bit-packed in `Vertex::glint_uv[0]`.
-pub const DYNAMIC_TRANSLUCENT_OVERLAY: u32 = 47;
+pub const DYNAMIC_TRANSLUCENT_OVERLAY: u32 = 48;
 
 /// Whether `layer` names a standalone dynamic-texture quad material.
 #[inline]
@@ -361,6 +361,10 @@ pub const TRANSLUCENT_PARTICLE_OVERLAY: u32 = 15;
 pub const TRANSLUCENT_ITEM_OVERLAY: u32 = 32;
 /// A translucent item with an enchantment glint.
 pub const TRANSLUCENT_GLINT_ITEM_OVERLAY: u32 = 33;
+/// A translucent item with an enchantment glint whose caller faded it (`item_tinted`):
+/// the glint still adds its shimmer, but the output alpha is the vertex alpha, with no
+/// glint-strength floor (overlay 33's `glint_over` would stop the fade at that floor).
+pub const FADED_GLINT_ITEM_OVERLAY: u32 = 46;
 /// The overlay of text in `Font.DisplayMode.POLYGON_OFFSET` (text displays):
 /// drawn like an ordinary entity, pulled toward the camera.
 pub const TEXT_POLYGON_OFFSET_OVERLAY: u32 = 35;
@@ -406,8 +410,8 @@ pub(super) fn ordinary_vertices_at_cuts(
     walked
 }
 
-const OVERLAY_MATERIAL: [u8; 48] = {
-    let mut table = [0u8; 48];
+const OVERLAY_MATERIAL: [u8; 49] = {
+    let mut table = [0u8; 49];
     table[11] = 2;
     table[12] = 3;
     table[WATER_MASK_OVERLAY as usize] = 4;
@@ -415,6 +419,7 @@ const OVERLAY_MATERIAL: [u8; 48] = {
     table[TRANSLUCENT_PARTICLE_OVERLAY as usize] = 7;
     table[TRANSLUCENT_ITEM_OVERLAY as usize] = 8;
     table[TRANSLUCENT_GLINT_ITEM_OVERLAY as usize] = 8;
+    table[FADED_GLINT_ITEM_OVERLAY as usize] = 8;
     table[ENERGY_SWIRL_OVERLAY as usize] = 5;
     table[TEXT_POLYGON_OFFSET_OVERLAY as usize] = 1;
     table[WORLD_TEXT_OVERLAY as usize] = 11;
@@ -1322,7 +1327,9 @@ mod tests {
                 ENERGY_SWIRL_OVERLAY => 5,
                 SHADOW_OVERLAY => 6,
                 TRANSLUCENT_PARTICLE_OVERLAY => 7,
-                TRANSLUCENT_ITEM_OVERLAY | TRANSLUCENT_GLINT_ITEM_OVERLAY => 8,
+                TRANSLUCENT_ITEM_OVERLAY
+                | TRANSLUCENT_GLINT_ITEM_OVERLAY
+                | FADED_GLINT_ITEM_OVERLAY => 8,
                 _ => 0,
             }
         };

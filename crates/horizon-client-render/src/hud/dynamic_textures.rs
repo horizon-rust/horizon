@@ -232,6 +232,7 @@ impl DynamicTextureGpuStore {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         upload_rgba_bands(uploads, encoder, &texture, [0, 0], size, pixels);
         let view = texture.create_view(&Default::default());
@@ -318,6 +319,7 @@ impl DynamicTextureGpuStore {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             uploads.texture(encoder, texture.as_image_copy(), 16, 16, &pixels);
             let view = texture.create_view(&Default::default());
