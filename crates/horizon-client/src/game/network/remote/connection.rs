@@ -382,17 +382,20 @@ impl Game<'_> {
             lang,
             registries: Arc::new(Dynamic::default()),
             tags: None,
+            has_item_tags: false,
             data_maps: None,
             initial_data_maps: None,
             data_map_transfer: Default::default(),
             enchantments: None,
             banners: None,
+            painting_variants: None,
             joined: false,
             transferred,
             quick_play: false,
             reconfiguring: None,
             logged_in: false,
             entity_id: 0,
+            own_tick_count: 0,
             local_entity_silent: false,
             camera: None,
             use_item: None,
@@ -629,6 +632,9 @@ impl Game<'_> {
         self.replay.connections += 1;
         // The session made here is the replay's (an open's, or a seek's rebuild).
         self.replay.connection = self.replay.connections;
+        // A recording without kept registry data still names biomes by the network registry ids
+        // its server used; assume the game's own registry order rather than mapping every id to 0.
+        let replay_biomes = super::super::remote_chunks::default_biome_map(self.res.biomes());
         self.remote = Some(Remote {
             selector_metadata_supported: true,
             professions: self.client_professions()?,
@@ -653,11 +659,13 @@ impl Game<'_> {
                 &builtin,
             )),
             tags: None,
+            has_item_tags: false,
             data_maps: None,
             initial_data_maps: None,
             data_map_transfer: Default::default(),
             enchantments: None,
             banners: None,
+            painting_variants: None,
             joined: false,
             transferred: false,
             quick_play: false,
@@ -666,6 +674,7 @@ impl Game<'_> {
             logged_out: false,
             local_entity_silent: false,
             entity_id: 0,
+            own_tick_count: 0,
             camera: None,
             use_item: None,
             dimension: DimensionType::vanilla("minecraft:overworld"),
@@ -677,11 +686,7 @@ impl Game<'_> {
             added_levels: Default::default(),
             viewed: Default::default(),
             hashed_seed: 0,
-            chunk_format: Arc::new(ChunkFormat::new(
-                &DimensionType::vanilla("minecraft:overworld"),
-                Vec::new(),
-                7,
-            )),
+            chunk_format: Arc::new(ChunkFormat::for_replay(replay_biomes)),
             decoder: ChunkDecoder::new(),
             chunk_batch: Default::default(),
             view_distance: self.settings.render_distance,
@@ -960,6 +965,7 @@ impl Game<'_> {
         self.score.board = Default::default();
         self.tab_list = Default::default();
         self.border = Default::default();
+        self.native_replaced_screen = None;
         self.set_screen(Screen::Playing);
         self.container = None;
         self.clear_lod();

@@ -314,6 +314,22 @@ pub trait DrawContext {
     fn gui_draw_item_with(&mut self, stack: &ItemStack, at: [f32; 2], text: Option<&str>) {
         unimplemented!("DrawContext::gui_draw_item_with")
     }
+    /// Draw an item stack with custom count/decoration text (or None) at `at` in GUI units,
+    /// multiplying every emitted vertex colour (item, enchantment glint, and decorations) by the
+    /// straight-alpha ARGB `argb`. `0xFFFFFFFF` matches
+    /// [`gui_draw_item_with`](Self::gui_draw_item_with); a zero alpha (`argb >> 24 == 0`) draws
+    /// nothing. Uses the same nonresident stack encoding as `item_stack`, not write validation.
+    fn gui_draw_item_tinted(
+        &mut self,
+        stack: &ItemStack,
+        at: [f32; 2],
+        text: Option<&str>,
+        argb: u32,
+    ) {
+        if argb >> 24 != 0 {
+            self.gui_draw_item_with(stack, at, text);
+        }
+    }
     /// A button as the game's screens draw one (`AbstractButton`): `label` centred on the
     /// `widget/button` sprite (`button_highlighted` when `highlighted`, `button_disabled` and
     /// grey when not `active`), scrolling when it doesn't fit, and recorded for the narrator and
@@ -600,6 +616,25 @@ pub trait BlockEntityDrawContext {
         seed: i32,
     ) -> bool {
         unimplemented!("BlockEntityDrawContext::draw_item")
+    }
+    /// Draws `stack` as [`item`](Self::item) does, multiplying every vertex colour by
+    /// straight-alpha `argb` (`0xAARRGGBB`), tinted layers included.
+    ///
+    /// When the alpha byte is below `255`, plain and foil item quads move to the translucent
+    /// item sheet so they draw alpha-blended (in submission order, like the other translucent
+    /// items); foil quads take a faded-glint sheet whose alpha follows the tint rather than
+    /// stopping at the glint strength. Quads already on the translucent plain sheet or using
+    /// special overlays keep their material and take only the colour.
+    /// `0xFFFFFFFF` draws identically to `item`. A zero alpha draws nothing and returns `false`.
+    fn item_tinted(
+        &mut self,
+        stack: &ItemStack,
+        display: ItemDisplayContext,
+        owner_yaw: Option<f32>,
+        seed: i32,
+        argb: u32,
+    ) -> bool {
+        unimplemented!("BlockEntityDrawContext::draw_item_tinted")
     }
     /// What is drawn next turns by itself: `degrees_per_tick` degrees each tick of the
     /// animation clock (`animation_time`; a shaft at `rpm` turns `rpm * 0.3`), about `axis`
