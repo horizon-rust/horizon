@@ -2216,6 +2216,7 @@ pub fn cape(
     uv: [f32; 4],
     light: u32,
     data: &MobData,
+    posed: Option<&mod_api::PosedParts>,
     out: &mut Vec<Vertex>,
 ) {
     let Some(model) = m.kind.layer("player#cape") else {
@@ -2225,6 +2226,11 @@ pub fn cape(
     let mut poses = Poses::pooled();
     poses.reset(model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    if anim::extracts_humanoid(m)
+        && let Some(posed) = posed
+    {
+        apply_posed_parts(&mut poses, posed);
+    }
     let a = f64::from(alpha);
     let at = [
         m.previous.x + (m.position.x - m.previous.x) * a,
@@ -2259,6 +2265,7 @@ pub fn ears(
     uv: [f32; 4],
     light: u32,
     data: &MobData,
+    posed: Option<&mod_api::PosedParts>,
     out: &mut Vec<Vertex>,
 ) {
     if m.is_invisible() {
@@ -2271,6 +2278,11 @@ pub fn ears(
     let mut poses = Poses::pooled();
     poses.reset(model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    if anim::extracts_humanoid(m)
+        && let Some(posed) = posed
+    {
+        apply_posed_parts(&mut poses, posed);
+    }
     // LivingEntityRenderer.getOverlayCoords(state, 0.0F).
     draw(
         model,
@@ -2933,6 +2945,9 @@ fn posed_parts(poses: &Poses) -> Option<mod_api::PosedParts> {
 /// Applies the API snapshot back to the model's pose buffer after a model hook changed it.
 fn apply_posed_parts(poses: &mut Poses, parts: &mod_api::PosedParts) {
     for part in parts.iter() {
+        if !poses.has(part.part.model_name()) {
+            continue;
+        }
         let pose = part.pose;
         *poses.get(part.part.model_name()) = [
             pose.x,
@@ -3151,6 +3166,7 @@ fn render_visible_with_packs_and_modifier(
         skin.as_deref(),
         &mut poses,
     );
+    let apply_modifier = modifier.is_some();
     if anim::extracts_humanoid(m)
         && let Some(modifier) = modifier
         && let Some(mut posed) = posed_parts(&poses)
@@ -3158,6 +3174,11 @@ fn render_visible_with_packs_and_modifier(
         modifier(&mut posed);
         apply_posed_parts(&mut poses, &posed);
     }
+    // The body snapshot is also the source pose for separately posed layers such as
+    // humanoid armor. Keep it even when callers did not request the public snapshot.
+    let posed_snapshot = (apply_modifier && anim::extracts_humanoid(m))
+        .then(|| posed_parts(&poses))
+        .flatten();
     // Attachment helpers run later in this draw, after other layers have been posed.
     // Preserve the accepted body, not the most recently posed layer.
     MODEL_POSED_SCOPE.with_borrow_mut(|scope| {
@@ -3464,6 +3485,11 @@ fn render_visible_with_packs_and_modifier(
                     skin.as_deref(),
                     lp,
                 );
+                if let Some(posed) = posed_snapshot.as_ref()
+                    && anim::extracts_humanoid(m)
+                {
+                    apply_posed_parts(lp, posed);
+                }
             }
             if !type_hat_shown {
                 lp.visible("head", false);

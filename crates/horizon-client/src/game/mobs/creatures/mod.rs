@@ -9395,10 +9395,26 @@ impl Game<'_> {
                 // `CapeLayer` and `Deadmau5EarsLayer`: `!state.isInvisible`, whoever sees the body;
                 // the cape also not when a mod's `render_player_pre` hid it.
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
-                    self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
+                    self.player_cape_geometry(
+                        mob,
+                        chest,
+                        camera,
+                        alpha as f32,
+                        packed,
+                        posed.as_ref(),
+                        out,
+                    );
                 }
                 if !invisible && let Some(name) = self.remote_player_name(mob.id) {
-                    self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
+                    self.player_ears_geometry(
+                        mob,
+                        name,
+                        camera,
+                        alpha as f32,
+                        packed,
+                        posed.as_ref(),
+                        out,
+                    );
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
                 self.shoulder_parrots_geometry(mob, camera, alpha as f32, packed, out);
