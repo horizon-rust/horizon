@@ -1158,33 +1158,68 @@ impl Game<'_> {
     fn jumps(species: Species) -> bool {
         equine::is_equine(species) || horizon_client::mobs::nautilus::is_nautilus(species)
     }
-    /// `Player.jumpableVehicle`: a saddled mount that jumps (not a pig or a
-    /// strider, which a saddle only steers), and a camel only while it moves
-    /// (`Camel.canJump` adds `!refuseToMove`).
+    /// `Player.jumpableVehicle`'s entity id: a saddled mount that jumps (not a
+    /// pig or a strider, which a saddle only steers), and a camel only while it
+    /// moves (`Camel.canJump` adds `!refuseToMove`), when the player controls
+    /// it (`getControlledVehicle`).
+    pub(super) fn jumpable_mount_id(&self) -> Option<u32> {
+        if !self.remote.as_ref().is_none_or(|r| r.first_passenger) {
+            return None;
+        }
+        let i = self.mount_index()?;
+        let m = &self.mobs[i];
+        (m.extra.saddled()
+            && Self::jumps(m.species())
+            && !(crate::mobs::camel::is_camel(m.species())
+                && crate::mobs::camel::refuse_to_move(m)))
+        .then_some(m.id)
+    }
+    /// `Player.jumpableVehicle`: whether the player controls a jumpable mount now.
     pub(super) fn jumpable_mount(&self) -> bool {
-        self.remote.as_ref().is_none_or(|r| r.first_passenger)
-            && self.mount_index().is_some_and(|i| {
-                let m = &self.mobs[i];
-                m.extra.saddled()
-                    && Self::jumps(m.species())
-                    && !(crate::mobs::camel::is_camel(m.species())
-                        && crate::mobs::camel::refuse_to_move(m))
-            })
+        self.jumpable_mount_id().is_some()
+    }
+    /// `LocalPlayer.jumpableVehicle`: the jumpable vehicle the local player controls, if any.
+    pub(in crate::game) fn jumpable_vehicle(&self) -> Option<mod_api::EntityRef> {
+        let id = self.jumpable_mount_id()?;
+        self.entity(id)
     }
     /// `willPrioritizeJumpInfo`: charging a jump or recharging.
     pub(super) fn mount_jumping(&self) -> bool {
         self.mount.jump_scale > 0.0 || self.mount.jump_ticks < 0
     }
+    /// `Player.getJumpRidingScale() > 0`: the mount is actively charging a jump.
+    pub(super) fn mount_jump_charging(&self) -> bool {
+        self.mount.jump_scale > 0.0
+    }
+    /// `Hud.getVehicleMaxHearts` for the ridden living vehicle, or zero when
+    /// the current vehicle has no health row.
+    pub(super) fn vehicle_health_hearts(&self) -> i32 {
+        self.mount_index().map_or(0, |i| {
+            horizon_client::hud_layout::vehicle_max_hearts(self.mobs[i].attrs.max_health)
+        })
+    }
     /// `Hud.extractVehicleHealth` (a native mod's `minecraft:vehicle_health`
     /// layer, only while riding a mount). Returns the mount's heart count
     /// (`getVehicleMaxHearts`).
-    pub(super) fn draw_mount_hud(&mut self, batch: &mut HudBatch, w: i32, h: i32) -> i32 {
+    pub(super) fn draw_mount_hud(
+        &mut self,
+        batch: &mut HudBatch,
+        w: i32,
+        h: i32,
+        hearts: i32,
+        layout: &horizon_client::hud_layout::HudStatusLayout,
+    ) -> i32 {
         let Some(i) = self.mount_index() else {
             return 0;
         };
         let m = &self.mobs[i];
-        let hearts = horizon_client::hud_layout::vehicle_max_hearts(m.attrs.max_health);
-        let draws = horizon_client::hud_layout::vehicle_health(w, h, hearts, m.health);
+        let draws = horizon_client::hud_layout::vehicle_health_with_offset(
+            w,
+            h,
+            hearts,
+            m.health,
+            layout.vehicle_health_offset,
+        );
         self.keep_status_rows(&draws, w, h);
         self.gui_layer("minecraft:vehicle_health", batch, |g, batch| {
             horizon_client::hud_layout::paint(batch, &g.gui.atlas, &draws);

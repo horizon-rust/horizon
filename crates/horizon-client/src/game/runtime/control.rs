@@ -1818,7 +1818,7 @@ impl Game<'_> {
             Screen::Mod => "mod",
             Screen::HudEditor => "hud-editor",
             Screen::Studio => "studio",
-            Screen::EmoteWheel => "emote-wheel",
+            Screen::Overlay(_) => self.overlay_control_name().unwrap_or("overlay"),
         }
     }
 
@@ -2004,6 +2004,10 @@ impl Game<'_> {
             "frames": self.frames,
             "ticks": self.ticks,
             "day_time": self.world.day_time,
+            "weather": {
+                "raining": self.world.weather.raining,
+                "thundering": self.world.weather.thundering,
+            },
             "music": self.music.current(&self.audio.engine),
             "sounds": self.audio.census(),
             "fishing": self.hook_status(),

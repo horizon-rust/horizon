@@ -10,9 +10,7 @@ use horizon_client::mobs::{
     phantom, raider, sniffer, species::can_be_a_baby, sync, tame, witch, zombie_villager,
 };
 use horizon_client::particles::{ParticleOptions, ParticleType};
-use horizon_protocol::entity_data::{
-    Particle, ParticleData, Value, decode_optional_unsigned_int,
-};
+use horizon_protocol::entity_data::{Particle, ParticleData, Value, decode_optional_unsigned_int};
 use horizon_protocol::registry::{Builtin, Dynamic};
 use horizon_world::registry::BlockStateId;
 
@@ -478,7 +476,7 @@ fn apply_registry_data(
         if let Value::Id(id) = value
             && let Some(name) = registries.name(registry, *id)
         {
-            m.extra.variant = finalize::variant_index(species, name);
+            m.extra.variant = finalize::add_variant(species, name);
         }
     }
 }
@@ -668,6 +666,16 @@ mod tests {
             passenger_attachments: Vec::new(),
         });
         Mob::new(1, kind, horizon_core::geometry::Vec3::ZERO, 0.0)
+    }
+
+    /// `LivingEntity.die` ends in `setPose(DYING)`: a mob at no health syncs
+    /// pose 7, not its species' standing pose.
+    #[test]
+    fn a_dead_mob_syncs_the_dying_pose() {
+        let mut mob = fixture_mob("minecraft:cow");
+        assert_eq!(horizon_client::mobs::sync::pose_id(&mob), 0);
+        mob.health = 0.0;
+        assert_eq!(horizon_client::mobs::sync::pose_id(&mob), 7);
     }
 
     #[test]
@@ -1965,6 +1973,10 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "remote_mob_data/no_gravity_tests.rs"]
+mod no_gravity_tests;
 
 #[cfg(test)]
 #[path = "remote_mob_data/pet_pose_meta_tests.rs"]

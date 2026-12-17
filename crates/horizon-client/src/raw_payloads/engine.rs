@@ -13,6 +13,7 @@
 use horizon_protocol::{
     attachment_sync, general_entity,
     payload_negotiation::{Error, Flow, ManifestBuilder, Phase, RegistrationPhase},
+    player_displacement,
 };
 
 /// One engine declaration: phase, channel, flow and exact version.
@@ -23,7 +24,7 @@ pub(super) struct Declaration {
     pub version: &'static str,
 }
 
-/// Every engine declaration: play, clientbound only.
+/// Every engine declaration.
 pub(super) const DECLARATIONS: &[Declaration] = &[
     Declaration {
         phase: Phase::Play,
@@ -36,6 +37,12 @@ pub(super) const DECLARATIONS: &[Declaration] = &[
         id: general_entity::CHANNEL,
         flow: Flow::ToClient,
         version: general_entity::VERSION,
+    },
+    Declaration {
+        phase: Phase::Play,
+        id: player_displacement::CHANNEL,
+        flow: Flow::Bidirectional,
+        version: player_displacement::VERSION,
     },
 ];
 
