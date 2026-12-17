@@ -340,7 +340,9 @@ horizon_client::game::native_recipes::Game<'_>::mod_give  #22425
 horizon_client::game::native_entity_invulnerable::Game<'_>::saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_invulnerable::Game<'_>::set_saved_invulnerable_flag  #22673
 horizon_client::game::native_entity_state::Body::Other::0  #22673
+horizon_client::game::campfire_douse::Game<'_>::modified_campfire  #22649
 horizon_client::game::native_components::ITEM_ENVIRONMENT_DAMAGE  kind=const  #23774
+horizon_client::game::native_feature_types::BIOME_WARNED  #22396
 horizon_client::game::native_merchant_refs::registry_index  #19382
 # Closing phases are tracked per dimension now (#22516): the guard truncates the closing stack instead of restoring one outer phase.
 horizon_client::game::transactions::ClosingPhase<'_,'_>::outer  kind=field  #22516
@@ -485,3 +487,7 @@ horizon_client::game::cosmetics::emote_wheel::Game<'_>::emote_wheel_click  kind=
 horizon_client::game::cosmetics::emote_wheel::Game<'_>::emote_wheel_event  kind=method  #15376
 horizon_client::game::cosmetics::emote_wheel::Game<'_>::emote_wheel_released  kind=method  #15376
 horizon_client::game::cosmetics::emote_wheel::Game<'_>::open_emote_wheel  kind=method  #15376
+
+# Renamed to extract_remote_arm_poses / extract_remote_arm_poses_body (#22725).
+horizon_client::game::remote::Game<'_>::tick_remote_arm_poses  kind=method  #22725
+horizon_client::game::remote::tick_entities::Game<'_>::tick_remote_arm_poses_body  kind=method  #22725

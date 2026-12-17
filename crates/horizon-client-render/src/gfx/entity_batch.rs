@@ -188,7 +188,14 @@ fn quad_distance_sq(q: &[Vertex; 4]) -> f32 {
 #[inline]
 pub(in crate::gfx) fn material(layer: u32, oit: bool) -> usize {
     let overlay = (layer & 0xffff) as usize;
-    if oit && layer & OIT_ENTITY != 0 && !is_native_terrain(layer) {
+    if oit
+        && layer & OIT_ENTITY != 0
+        && !matches!(
+            layer & 0xffff,
+            WORLD_TEXT_OVERLAY | WORLD_TEXT_POLYGON_OFFSET_OVERLAY | TEXT_POLYGON_OFFSET_OVERLAY
+        )
+        && !is_native_terrain(layer)
+    {
         return 9;
     }
     if overlay < OVERLAY_MATERIAL.len() {
@@ -1067,15 +1074,16 @@ mod tests {
                 TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY => return 15,
                 TERRAIN_MODEL_TRANSLUCENT_OVERLAY => return 16,
                 FLUID_OVERLAY => return 10,
+                // Text has its own OIT stages, not the general entity program.
+                WORLD_TEXT_OVERLAY => return 11,
+                WORLD_TEXT_POLYGON_OFFSET_OVERLAY => return 12,
+                TEXT_POLYGON_OFFSET_OVERLAY => return 1,
                 _ => {}
             }
             if oit && layer & OIT_ENTITY != 0 {
                 return 9;
             }
             match layer & 0xffff {
-                WORLD_TEXT_OVERLAY => 11,
-                WORLD_TEXT_POLYGON_OFFSET_OVERLAY => 12,
-                TEXT_POLYGON_OFFSET_OVERLAY => 1,
                 11 => 2,
                 12 => 3,
                 WATER_MASK_OVERLAY => 4,

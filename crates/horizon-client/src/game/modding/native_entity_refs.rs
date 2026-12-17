@@ -1290,9 +1290,10 @@ impl Game<'_> {
             to,
         )
     }
-    /// Gameplay's face support in the current or a parked server level, including
-    /// live block entities for dynamic shapes. None for stale or closed levels,
-    /// unloaded blocks, unsupported states or a shape query error.
+    /// Gameplay's face support in the current or a parked server level, or on a client
+    /// in the level it shows or a viewed level, including live block entities for dynamic
+    /// shapes. None for stale or closed levels, unloaded blocks, positions outside build
+    /// height, unsupported states or a shape query error.
     pub(super) fn level_block_face_sturdy(
         &self,
         level: LevelRef,
@@ -1301,7 +1302,7 @@ impl Game<'_> {
         support: mod_api::SupportType,
     ) -> Option<bool> {
         let state = self.level_block_state(level, pos)?;
-        let world = self.native_level_world(level)?;
+        let world = self.native_level_view_world(level)?;
         face_sturdy_in(
             world,
             self.res.behaviours(),
@@ -3635,6 +3636,7 @@ pub(super) mod tests {
                 mob.extra.set_body_stack(Some(stack.clone()));
                 let index = game.mobs.len();
                 game.mobs.push(mob);
+                game.inventory[game.selected] = Some(ItemStack::new("minecraft:shears", 1));
                 let used = if item.ends_with("carpet") {
                     game.interact_llama(index, "minecraft:shears")
                 } else {
