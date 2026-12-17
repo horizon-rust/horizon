@@ -110,9 +110,14 @@ impl GamePins {
     }
 
     /// `mods` maps the staged Cargo package names to the ids authors know, even when renamed.
-    pub(crate) fn resolve(&self, mut cargo: Command, mods: &[(&str, &str)]) -> Result<(), String> {
+    pub(crate) fn resolve(
+        &self,
+        mut cargo: Command,
+        target: &str,
+        mods: &[(&str, &str)],
+    ) -> Result<(), String> {
         let result = cargo
-            .args(["--format-version", "1"])
+            .args(["--format-version", "1", "--filter-platform", target])
             .output()
             .map_err(|e| format!("cargo metadata: {e}"))?;
         let ids = || {
@@ -130,7 +135,11 @@ impl GamePins {
         }
         let metadata: Metadata = serde_json::from_slice(&result.stdout)
             .map_err(|e| format!("staged cargo metadata: {e}"))?;
+        let compiled = metadata.compiled();
         for package in &metadata.packages {
+            if !compiled.contains(package.id.as_str()) {
+                continue;
+            }
             if let Some(game) =
                 self.shared(&package.name, &package.version, package.source.as_deref())
                 && game.version != package.version
@@ -151,6 +160,7 @@ impl GamePins {
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
+    workspace_members: Vec<String>,
     resolve: Resolve,
 }
 #[derive(Deserialize)]
@@ -160,7 +170,17 @@ struct Resolve {
 #[derive(Deserialize)]
 struct Node {
     id: String,
-    dependencies: Vec<String>,
+    deps: Vec<NodeDep>,
+}
+#[derive(Deserialize)]
+struct NodeDep {
+    pkg: String,
+    #[serde(default)]
+    dep_kinds: Vec<DepKind>,
+}
+#[derive(Deserialize)]
+struct DepKind {
+    kind: Option<String>,
 }
 #[derive(Deserialize)]
 struct Package {
@@ -178,11 +198,43 @@ struct Dependency {
 }
 
 impl Metadata {
+    /// Only packages reachable from workspace members via normal or build dependencies are
+    /// compiled for the filtered target; dev-only and disabled optional dependencies are skipped.
+    fn compiled(&self) -> BTreeSet<&str> {
+        let nodes: BTreeMap<&str, &Node> = self
+            .resolve
+            .nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node))
+            .collect();
+        let mut visited = BTreeSet::new();
+        let mut queue: std::collections::VecDeque<&str> =
+            self.workspace_members.iter().map(String::as_str).collect();
+        while let Some(id) = queue.pop_front() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if let Some(node) = nodes.get(id) {
+                for dep in &node.deps {
+                    if dep.dep_kinds.is_empty()
+                        || dep
+                            .dep_kinds
+                            .iter()
+                            .any(|kind| kind.kind.as_deref() != Some("dev"))
+                    {
+                        queue.push_back(dep.pkg.as_str());
+                    }
+                }
+            }
+        }
+        visited
+    }
+
     fn parents<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a String> {
         self.resolve.nodes.iter().filter_map(move |node| {
-            node.dependencies
+            node.deps
                 .iter()
-                .any(|dep| dep == id)
+                .any(|dep| dep.pkg == id)
                 .then_some(&node.id)
         })
     }
@@ -284,11 +336,112 @@ mod tests {
             .env("CARGO_HOME", stage.join("cargo-home"))
             .env("CARGO_ENCODED_RUSTFLAGS", "");
         let error = pins
-            .resolve(cargo, &[("first", "innocent"), ("second", "addon")])
+            .resolve(
+                cargo,
+                "wasm32-unknown-unknown",
+                &[("first", "innocent"), ("second", "addon")],
+            )
             .unwrap_err();
         for word in ["addon", "helper", "shared", "=1.1.0", "1.0.0"] {
             assert!(error.contains(word), "{error}");
         }
         assert!(!error.contains("innocent"), "{error}");
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn resolve_ignores_non_target_dev_and_disabled_optional_dependencies() {
+        let temp = tempfile::tempdir().unwrap();
+        let stage = temp.path();
+        let write = |path: &str, body: &str| {
+            let path = stage.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        };
+        write(
+            "Cargo.toml",
+            "[workspace]\nmembers=['member']\nresolver='3'\n",
+        );
+        write(
+            ".cargo/config.toml",
+            "[source.crates-io]\nreplace-with='local'\n[source.local]\ndirectory='vendor'\n",
+        );
+        let checksum = "a".repeat(64);
+        write(
+            "member/Cargo.toml",
+            concat!(
+                "[package]\nname='member'\nversion='1.0.0'\n",
+                "[dependencies]\nhelper={path='../helper'}\nshared={version='=1.1.0',optional=true}\n",
+                "[dev-dependencies]\nshared='=1.1.0'\n",
+            ),
+        );
+        write("member/src/lib.rs", "pub struct Test;");
+        write(
+            "helper/Cargo.toml",
+            concat!(
+                "[package]\nname='helper'\nversion='1.0.0'\n",
+                "[target.'cfg(windows)'.dependencies]\nshared='=1.1.0'\n",
+            ),
+        );
+        write("helper/src/lib.rs", "pub struct Helper;");
+        for (dir, version) in [("vendor/old", "1.0.0"), ("vendor/new", "1.1.0")] {
+            write(
+                &format!("{dir}/Cargo.toml"),
+                &format!("[package]\nname='shared'\nversion='{version}'\n"),
+            );
+            write(&format!("{dir}/src/lib.rs"), "pub struct Shared;");
+            write(
+                &format!("{dir}/.cargo-checksum.json"),
+                &format!(r#"{{"package":"{checksum}","files":{{}}}}"#),
+            );
+        }
+        let pins = GamePins::parse(&format!(
+            "version=4\n[[package]]\nname='shared'\nversion='1.0.0'\nsource='{CRATES_IO}'\nchecksum='{checksum}'\n"
+        ))
+        .unwrap();
+        write(
+            "Cargo.lock",
+            &pins.seed(&stage.join("member/Cargo.lock")).unwrap(),
+        );
+        let cargo_cmd = || {
+            let mut cargo = Command::new(env!("CARGO"));
+            cargo
+                .args(["metadata", "--offline"])
+                .current_dir(stage)
+                .env("CARGO_HOME", stage.join("cargo-home"))
+                .env("CARGO_ENCODED_RUSTFLAGS", "");
+            cargo
+        };
+
+        // None of cfg(windows), dev-dependencies, or disabled optional dependencies are compiled
+        // for wasm32-unknown-unknown, so resolving for wasm must succeed.
+        pins.resolve(
+            cargo_cmd(),
+            "wasm32-unknown-unknown",
+            &[("member", "my_mod")],
+        )
+        .unwrap();
+
+        // Enabling the optional dependency compiles shared 1.1.0 for wasm and must be refused.
+        let mut with_opt = cargo_cmd();
+        with_opt.args(["--features", "member/shared"]);
+        let error = pins
+            .resolve(with_opt, "wasm32-unknown-unknown", &[("member", "my_mod")])
+            .unwrap_err();
+        for word in ["my_mod", "shared", "=1.1.0", "1.0.0"] {
+            assert!(error.contains(word), "{error}");
+        }
+
+        // Targeting Windows compiles helper's cfg(windows) dependency and must be refused.
+        let error = pins
+            .resolve(
+                cargo_cmd(),
+                "x86_64-pc-windows-msvc",
+                &[("member", "my_mod")],
+            )
+            .unwrap_err();
+        for word in ["my_mod", "shared", "=1.1.0", "1.0.0"] {
+            assert!(error.contains(word), "{error}");
+        }
     }
 }

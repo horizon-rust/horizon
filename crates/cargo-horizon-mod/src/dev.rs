@@ -780,7 +780,7 @@ fn compile_registry(
     let package = project.cargo["package"]["name"]
         .as_str()
         .expect("checked package name");
-    pins.resolve(cargo, &[(package, &project.manifest.id)])?;
+    pins.resolve(cargo, &toolchain.host, &[(package, &project.manifest.id)])?;
 
     let whole_deps = whole.join("deps");
     let externs = sdk_externs(&whole_deps, project)?;

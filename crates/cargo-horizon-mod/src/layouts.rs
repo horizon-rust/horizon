@@ -272,6 +272,12 @@ fn build_with(tool: Tool, root: &Path, group_pins: Option<&GamePins>) -> Result<
         pins.seed(&metadata.workspace_root.join("Cargo.lock"))?
             .as_bytes(),
     )?;
+    let rustc = output(tool("rustc").arg("-vV"))?;
+    let rustc = String::from_utf8(rustc).map_err(|e| e.to_string())?;
+    let host = rustc
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .ok_or("rustc did not report its host target")?;
     let mut cargo = tool("cargo");
     cargo
         .arg("metadata")
@@ -281,13 +287,7 @@ fn build_with(tool: Tool, root: &Path, group_pins: Option<&GamePins>) -> Result<
         .iter()
         .map(|(package, id, _)| (package.name.as_str(), id.as_str()))
         .collect::<Vec<_>>();
-    pins.resolve(cargo, &mods)?;
-    let rustc = output(tool("rustc").arg("-vV"))?;
-    let rustc = String::from_utf8(rustc).map_err(|e| e.to_string())?;
-    let host = rustc
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .ok_or("rustc did not report its host target")?;
+    pins.resolve(cargo, host, &mods)?;
     let bytes = output(
         tool("cargo")
             .args([
