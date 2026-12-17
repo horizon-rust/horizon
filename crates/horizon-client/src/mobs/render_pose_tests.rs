@@ -1,4 +1,269 @@
 #[test]
+fn a_model_modifier_is_applied_to_a_separately_posed_layer() {
+    use super::super::anim;
+
+    let (mob, data) = humanoid_zombie();
+    let mut body = anim::Poses::new(&mob.kind.model);
+    anim::setup(&mob, &anim::state(&mob, 0.5), &mut body, &data.animations);
+    let mut accepted = posed_parts(&body).unwrap();
+    let mut arm = accepted.get(mod_api::HumanoidPart::RightArm).unwrap().pose;
+    arm.x += 12.0;
+    assert!(accepted.set_pose(mod_api::HumanoidPart::RightArm, arm));
+
+    // Armor is a separately reset model, but shares the body model's part names.
+    let armor_model = mob.kind.model.clone();
+    let mut armor = anim::Poses::new(&armor_model);
+    anim::setup(&mob, &anim::state(&mob, 0.5), &mut armor, &data.animations);
+    assert_ne!(
+        armor.pose_of("right_arm").unwrap()[0],
+        accepted.get(mod_api::HumanoidPart::RightArm).unwrap().pose.x
+    );
+    apply_posed_parts(&mut armor, &accepted);
+    assert_eq!(
+        armor.pose_of("right_arm").unwrap()[0],
+        accepted.get(mod_api::HumanoidPart::RightArm).unwrap().pose.x
+    );
+}
+
+#[test]
+fn host_pose_application_ignores_non_finite_wire_values() {
+    use super::super::anim;
+
+    let (mob, data) = humanoid_zombie();
+    let mut poses = anim::Poses::new(&mob.kind.model);
+    anim::setup(&mob, &anim::state(&mob, 0.5), &mut poses, &data.animations);
+    let original = poses.pose_of("head").unwrap();
+    let mut parts = posed_parts(&poses).unwrap();
+    let head = parts.parts[mod_api::HumanoidPart::Head as usize]
+        .as_mut()
+        .unwrap();
+    head.pose.x_rot = f32::NAN;
+    apply_posed_parts(&mut poses, &parts);
+    assert_eq!(poses.pose_of("head"), Some(original));
+}
+
+#[test]
+fn a_model_modifier_changes_the_body_layers_and_kept_pose_once() {
+    let (mob, data) = humanoid_zombie();
+    let atlas = |_: &str| Some([0.0, 0.0, 1.0, 1.0]);
+    let mut modifier_calls = 0;
+    let mut modifier = |parts: &mut mod_api::PosedParts| {
+        modifier_calls += 1;
+        let mut head = parts.get(mod_api::HumanoidPart::Head).unwrap().pose;
+        head.x += 4.0;
+        assert!(parts.set_pose(mod_api::HumanoidPart::Head, head));
+        assert!(parts.set_visible(mod_api::HumanoidPart::RightArm, false));
+    };
+    let mut baseline = Vec::new();
+    render_with_hidden(
+        &mob,
+        0.5,
+        glam::DVec3::ZERO,
+        &atlas,
+        0xf0f0,
+        &data,
+        &Default::default(),
+        &[],
+        Default::default(),
+        None,
+        &mut baseline,
+    );
+    let mut parts = None;
+    let mut out = Vec::new();
+    render_with_hidden_and_modifier(
+        &mob,
+        0.5,
+        glam::DVec3::ZERO,
+        &atlas,
+        0xf0f0,
+        &data,
+        &Default::default(),
+        &[],
+        Default::default(),
+        Some(&mut parts),
+        &mut out,
+        Some(&mut modifier),
+    );
+    assert_eq!(modifier_calls, 1);
+    let parts = parts.expect("a humanoid");
+    let head = parts.get(mod_api::HumanoidPart::Head).unwrap();
+    assert_eq!(head.pose.x, 4.0);
+    assert!(!parts.get(mod_api::HumanoidPart::RightArm).unwrap().visible);
+    assert_eq!(out.len(), baseline.len() - 4, "the hidden arm is absent from the body");
+
+    // A layer using the body's model shares the changed pose, while the callback still runs once.
+    let extra = [(
+        &*mob.kind.model,
+        [0.0, 0.0, 1.0, 1.0],
+        0xFFFF_FFFF,
+        0,
+        false,
+    )];
+    let mut layer_calls = 0;
+    let mut modifier = |parts: &mut mod_api::PosedParts| {
+        layer_calls += 1;
+        let mut head = parts.get(mod_api::HumanoidPart::Head).unwrap().pose;
+        head.x += 4.0;
+        parts.set_pose(mod_api::HumanoidPart::Head, head);
+        parts.set_visible(mod_api::HumanoidPart::RightArm, false);
+    };
+    let mut out = Vec::new();
+    render_with_hidden_and_modifier(
+        &mob,
+        0.5,
+        glam::DVec3::ZERO,
+        &atlas,
+        0xf0f0,
+        &data,
+        &Default::default(),
+        &extra,
+        Default::default(),
+        None,
+        &mut out,
+        Some(&mut modifier),
+    );
+    assert_eq!(layer_calls, 1);
+    assert_eq!(out.len(), 2 * (baseline.len() - 4), "the body and layer both omit the arm");
+}
+
+#[test]
+fn bone_attached_layers_follow_the_edited_humanoid_pose() {
+    let (mob, data) = humanoid_zombie();
+    let (m, d) = (&mob, &data);
+    let atlas = |_: &str| Some([0.0, 0.0, 1.0, 1.0]);
+    let camera = glam::DVec3::ZERO;
+    let mut calls = 0;
+    let mut accepted = None;
+    let mut modifier = |parts: &mut mod_api::PosedParts| {
+        calls += 1;
+        let mut arm = parts.get(mod_api::HumanoidPart::RightArm).unwrap().pose;
+        arm.x += 16.0;
+        assert!(parts.set_pose(mod_api::HumanoidPart::RightArm, arm));
+        let mut head = parts.get(mod_api::HumanoidPart::Head).unwrap().pose;
+        head.y -= 8.0;
+        assert!(parts.set_pose(mod_api::HumanoidPart::Head, head));
+        accepted = Some(*parts);
+    };
+    let mut body = Vec::new();
+    render_with_hidden_and_modifier(
+        m,
+        0.5,
+        camera,
+        &atlas,
+        0xf0f0,
+        d,
+        &Default::default(),
+        &[],
+        Default::default(),
+        None,
+        &mut body,
+        Some(&mut modifier),
+    );
+    assert_eq!(calls, 1);
+    let posed = accepted.expect("a humanoid pose");
+    let pose = Some(&posed);
+    let near = |got: glam::Vec3, want: glam::Vec3| (got - want).length() < 1.0e-5;
+
+    let hand = held_item_transform(m, 0.5, camera, d, false).unwrap();
+    let unposed_hand = held_item_transform_with_posed(m, 0.5, camera, d, false, None);
+    assert_eq!(unposed_hand, Some(hand));
+    let moved_hand = held_item_transform_with_posed(m, 0.5, camera, d, false, pose).unwrap();
+    let hand_delta = moved_hand.w_axis.truncate() - hand.w_axis.truncate();
+    assert!(near(hand_delta, glam::Vec3::X));
+    let off_hand = held_item_transform(m, 0.5, camera, d, true).unwrap();
+    let posed_off_hand = held_item_transform_with_posed(m, 0.5, camera, d, true, pose);
+    assert_eq!(posed_off_hand, Some(off_hand));
+
+    let eye = held_to_eye_matrix(m, 0.5, camera, d, false).unwrap();
+    let unposed_eye = held_to_eye_matrix_with_posed(m, 0.5, camera, d, false, None);
+    assert_eq!(unposed_eye, Some(eye));
+    let moved_eye = held_to_eye_matrix_with_posed(m, 0.5, camera, d, false, pose).unwrap();
+    let eye_delta = moved_eye.w_axis.truncate() - eye.w_axis.truncate();
+    assert!(near(eye_delta, glam::Vec3::new(0.0, 0.5, 0.0)));
+
+    let scale = glam::Vec3::new(1.0, 2.0, 1.0);
+    let head = scaled_part_transform(m, 0.5, camera, d, "head", scale).unwrap();
+    let unposed_head = scaled_part_transform_with_posed(m, 0.5, camera, d, "head", scale, None);
+    assert_eq!(unposed_head, Some(head));
+    let moved_head = scaled_part_transform_with_posed(m, 0.5, camera, d, "head", scale, pose);
+    let head_delta = moved_head.unwrap().w_axis.truncate() - head.w_axis.truncate();
+    assert!(near(head_delta, glam::Vec3::Y));
+
+    let arrow = find_part(&mob.kind.model, "body").unwrap();
+    let uv = [0.0, 0.0, 1.0, 1.0];
+    for (id, shift) in [
+        (1, glam::Vec3::X),
+        (0, glam::Vec3::new(0.0, 0.5, 0.0)),
+        (3, glam::Vec3::ZERO),
+    ] {
+        let (mut base_out, mut unedited, mut edited) = (Vec::new(), Vec::new(), Vec::new());
+        stuck_in_body(
+            m,
+            id,
+            0.5,
+            camera,
+            d,
+            1,
+            false,
+            arrow,
+            uv,
+            0xf0f0,
+            &mut base_out,
+        );
+        stuck_in_body_with_posed(
+            m,
+            id,
+            0.5,
+            camera,
+            d,
+            1,
+            false,
+            arrow,
+            uv,
+            0xf0f0,
+            None,
+            &mut unedited,
+        );
+        stuck_in_body_with_posed(
+            m,
+            id,
+            0.5,
+            camera,
+            d,
+            1,
+            false,
+            arrow,
+            uv,
+            0xf0f0,
+            pose,
+            &mut edited,
+        );
+        assert_eq!(base_out.len(), 4);
+        let unedited_bytes = bytemuck::cast_slice::<Vertex, u8>(&unedited);
+        let base_bytes = bytemuck::cast_slice::<Vertex, u8>(&base_out);
+        assert_eq!(unedited_bytes, base_bytes);
+        for (got, before) in edited.iter().zip(&base_out) {
+            let delta = glam::Vec3::from_array(got.pos) - glam::Vec3::from_array(before.pos);
+            assert!(near(delta, shift), "seed {id}: {delta:?} != {shift:?}");
+        }
+    }
+
+    let mut cow_kind = (*mob.kind).clone();
+    cow_kind.species = Species::Cow;
+    cow_kind.anim = super::super::Anim::Quadruped;
+    let cow = Mob::new(
+        2,
+        std::sync::Arc::new(cow_kind),
+        horizon_core::geometry::Vec3::ZERO,
+        0.0,
+    );
+    let cow_head = scaled_part_transform(&cow, 0.5, camera, d, "head", scale);
+    let posed_cow = scaled_part_transform_with_posed(&cow, 0.5, camera, d, "head", scale, pose);
+    assert_eq!(posed_cow, cow_head);
+    assert_eq!(calls, 1);
+}
+
+#[test]
 fn posed_parts_are_the_poses_the_draw_made_and_change_nothing() {
     use super::super::anim;
     let (mob, data) = humanoid_zombie();

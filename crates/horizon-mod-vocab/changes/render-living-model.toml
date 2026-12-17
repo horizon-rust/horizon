@@ -1,0 +1,3 @@
+ids = ["hook:render_living_model"]
+why = "Client mods can change a humanoid model's part poses and visibility after vanilla humanoid animation setup and before the model and its layers draw, enabling emotes, head tracking, and custom body animation without mixins."
+migrate = "Additive. Existing living and player render hooks are unchanged; register render_living_model when a mod needs to edit a humanoid model's posed parts."

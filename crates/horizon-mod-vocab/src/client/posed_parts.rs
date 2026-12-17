@@ -1,8 +1,9 @@
 //! The parts of a humanoid model as vanilla posed them this frame (`HumanoidModel.setupAnim`),
-//! read-only, for a mod drawing on a player or humanoid mob in `render_living_post`,
+//! for a mod drawing on a player or humanoid mob in `render_living_post`,
 //! `render_player_post` or a layer (`register_entity_layers`). The poses are the
 //! [`PartPose`](crate::PartPose)s a baked layer's parts take, so a mod copies them onto its own
-//! tree (`ClientHost::bake_layer`) and draws it where vanilla drew the body.
+//! tree (`ClientHost::bake_layer`) and draws it where vanilla drew the body. The model hook may
+//! also change these poses before the body and its layers are drawn.
 
 /// A part of a humanoid model, by the name vanilla's `PlayerModel` gives it. The outer skin
 /// layer's parts (`Hat`, `Jacket`, the sleeves and the pants) are children of the part they cover.
@@ -273,6 +274,28 @@ pub struct PosedParts {
 }
 
 impl PosedParts {
+    /// Changes `part`'s pose. Returns `false` when the model lacks that part or any pose
+    /// component is non-finite.
+    pub fn set_pose(&mut self, part: HumanoidPart, pose: crate::PartPose) -> bool {
+        if !pose.is_finite() {
+            return false;
+        }
+        let Some(current) = self.parts[part as usize].as_mut() else {
+            return false;
+        };
+        current.pose = pose;
+        true
+    }
+
+    /// Changes whether `part` draws. Returns `false` when the model lacks that part.
+    pub fn set_visible(&mut self, part: HumanoidPart, visible: bool) -> bool {
+        let Some(current) = self.parts[part as usize].as_mut() else {
+            return false;
+        };
+        current.visible = visible;
+        true
+    }
+
     /// The parts `pose` gives `ModelPart`'s nine numbers for (x, y, z, x rot, y rot, z rot, x, y,
     /// z scale) and whether they draw; None when the model lacks a head or a body (not a humanoid
     /// model). A part the model lacks, such as a zombie's sleeves, is left out.
@@ -510,6 +533,20 @@ mod tests {
         let names: Vec<_> = HumanoidPart::ALL.iter().map(|p| p.model_name()).collect();
         assert_eq!(names.len(), 12);
         assert!(names.contains(&"left_pants") && names.contains(&"hat"));
+    }
+
+    #[test]
+    fn posed_parts_reject_non_finite_edits_without_changing_the_pose() {
+        let mut parts = PosedParts::new(|part| {
+            matches!(part, HumanoidPart::Head | HumanoidPart::Body)
+                .then_some(([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0], true))
+        })
+        .unwrap();
+        let before = parts.get(HumanoidPart::Head).unwrap();
+        let mut bad = before.pose;
+        bad.x_rot = f32::NAN;
+        assert!(!parts.set_pose(HumanoidPart::Head, bad));
+        assert_eq!(parts.get(HumanoidPart::Head), Some(before));
     }
 
     #[test]

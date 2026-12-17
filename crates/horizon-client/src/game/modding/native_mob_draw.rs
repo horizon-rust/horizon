@@ -5,9 +5,10 @@
 //! the helpers block entities draw with; then its model and vanilla layers, or in their place the
 //! renderer a mod registered for its type (`register_entity_renderers`); after them, the layers mods added
 //! to its type or player model (`register_entity_layers`, `EntityRenderersEvent.AddLayers`), then
-//! `render_living_post` and `render_player_post`. A canceled pre hook skips the entity's model,
-//! name tag, and leash this frame (they ask [`Game::render_canceled`], which the frame's entity
-//! pass starts afresh), while flames and entity shadows are still submitted.
+//! `render_living_post` and `render_player_post`. A `render_living_model` listener can change the
+//! posed humanoid parts between animation and those model draws. A canceled pre hook skips the
+//! entity's model, name tag, and leash this frame (they ask [`Game::render_canceled`], which the
+//! frame's entity pass starts afresh), while flames and entity shadows are still submitted.
 pub use mod_api::game::{MobRender, PlayerRender};
 
 use super::{Game, native_block_entity_draw::BlockEntityDraw};
@@ -23,16 +24,21 @@ use mod_api::{
 };
 use std::cell::RefCell;
 
-/// Which of the four mob/player render hooks have at least one listener this frame.
+/// Which of the five mob/player render hooks have at least one listener this frame.
 #[derive(Clone, Copy, Default)]
 pub(in crate::game) struct MobRenderHooks {
     living_pre: bool,
+    living_model: bool,
     living_post: bool,
     player_pre: bool,
     player_post: bool,
 }
 
 impl MobRenderHooks {
+    #[inline]
+    pub(in crate::game) fn model_modifier(self) -> bool {
+        self.living_model
+    }
     #[inline]
     pub(in crate::game) fn any_pre(self) -> bool {
         self.living_pre || self.player_pre
@@ -69,6 +75,7 @@ thread_local! {
 pub(in crate::game) fn begin_entity_frame() {
     let hooks = MobRenderHooks {
         living_pre: mod_api::__private::listened(HookId::RenderLivingPre),
+        living_model: mod_api::__private::listened(HookId::RenderLivingModel),
         living_post: mod_api::__private::listened(HookId::RenderLivingPost),
         player_pre: mod_api::__private::listened(HookId::RenderPlayerPre),
         player_post: mod_api::__private::listened(HookId::RenderPlayerPost),
@@ -207,7 +214,7 @@ impl Game<'_> {
         body.show.then_some(body)
     }
 
-    /// Which of the four render hooks have listeners this frame (asked once, when the frame's
+    /// Which of the five render hooks have listeners this frame (asked once, when the frame's
     /// entity pass began): with none for a phase, nothing is posed or built for it per entity.
     pub(super) fn mob_render_listened(&self) -> MobRenderHooks {
         FRAME.with_borrow(|frame| frame.listened)
@@ -356,6 +363,26 @@ impl Game<'_> {
             let parts = parts.as_ref();
             self.registered_layer_geometry(mob, id, &layers, parts, partial, camera, light, out);
         }
+    }
+    /// Whether the model's posed parts are needed by a modifier or later consumer.
+    pub(super) fn mod_parts_wanted(
+        &self,
+        hooks: MobRenderHooks,
+        is_player: bool,
+        has_layers: bool,
+    ) -> bool {
+        hooks.model_modifier() || hooks.any_post_for(is_player) || has_layers
+    }
+    /// Applies the model-pose hook before the model and its layers draw.
+    pub(super) fn mod_render_model(
+        &self,
+        mob: &Mob,
+        local: bool,
+        partial: f32,
+        parts: &mut PosedParts,
+    ) {
+        let entity = mob_render(mob, render_id(mob.id, local, self.own_entity_id()), partial);
+        self.native_render_living_model(&entity, parts);
     }
     /// The mods' post hooks for `mob`, whose pre hooks weren't canceled: `render_living_post`,
     /// then, for a player (`who`), `render_player_post`. Asked whether or not its layers drew (a

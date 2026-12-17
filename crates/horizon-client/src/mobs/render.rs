@@ -15,7 +15,7 @@ use std::f32::consts::PI;
 // The invisible body a viewer still sees (`Entity.isInvisibleTo`), beside this file.
 #[path = "invisible_body.rs"]
 mod invisible_body;
-pub use invisible_body::render_seen_invisible;
+pub use invisible_body::{render_seen_invisible, render_seen_invisible_and_modifier};
 
 /// A texture lookup into the shared atlas (name without namespace -> uv rect).
 pub type Atlas<'a> = &'a dyn Fn(&str) -> Option<[f32; 4]>;
@@ -1939,8 +1939,30 @@ pub fn render_with_hidden(
     worn: &WornArmor,
     extra: &[(&Part, [f32; 4], u32, u32, bool)],
     hidden: mod_api::HiddenParts,
+    parts: Option<&mut Option<mod_api::PosedParts>>,
+    out: &mut Vec<Vertex>,
+) {
+    render_with_hidden_and_modifier(
+        m, alpha, camera, atlas, light, data, worn, extra, hidden, parts, out, None,
+    );
+}
+
+/// [`render_with_hidden`] with a callback that may change a humanoid model's
+/// posed parts before its body and layers are drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn render_with_hidden_and_modifier(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    atlas: Atlas,
+    light: u32,
+    data: &MobData,
+    worn: &WornArmor,
+    extra: &[(&Part, [f32; 4], u32, u32, bool)],
+    hidden: mod_api::HiddenParts,
     mut parts: Option<&mut Option<mod_api::PosedParts>>,
     out: &mut Vec<Vertex>,
+    mut modifier: Option<&mut dyn FnMut(&mut mod_api::PosedParts)>,
 ) {
     let paint = Some(body_color(m, alpha));
     // The invisibility effect hides the model (a drinking wandering trader);
@@ -1948,12 +1970,27 @@ pub fn render_with_hidden(
     if m.is_invisible() {
         if m.species() == Species::Illusioner {
             let age = m.age as f32 + alpha;
+            let mut posed = None;
             for (i, off) in super::illusioner::offsets(m, alpha).iter().enumerate() {
                 let w = super::illusioner::wobble(i, age);
                 let shifted =
                     camera - glam::DVec3::new(off[0] + w[0], off[1] + w[1], off[2] + w[2]);
                 let base = base_transform(m, alpha, shifted);
-                render_visible(
+                let has_modifier = modifier.is_some();
+                let mut apply_modifier_once = |parts: &mut mod_api::PosedParts| {
+                    if let Some(previous) = posed {
+                        *parts = previous;
+                    } else {
+                        if let Some(modifier) = modifier.as_deref_mut() {
+                            modifier(parts);
+                        }
+                        posed = Some(*parts);
+                    }
+                };
+                let modifier = has_modifier.then_some(
+                    &mut apply_modifier_once as &mut dyn FnMut(&mut mod_api::PosedParts),
+                );
+                render_visible_with_modifier(
                     m,
                     alpha,
                     base,
@@ -1967,12 +2004,13 @@ pub fn render_with_hidden(
                     parts.as_deref_mut(),
                     out,
                     None,
+                    modifier,
                 );
             }
         }
         return;
     }
-    render_visible(
+    render_visible_with_modifier(
         m,
         alpha,
         base_transform(m, alpha, camera),
@@ -1986,6 +2024,7 @@ pub fn render_with_hidden(
         parts,
         out,
         None,
+        modifier,
     );
 }
 /// Read guards for the resource-pack tables checked per mob, hoisted once per
@@ -2114,13 +2153,37 @@ pub fn render_skinned_with_packs(
     parts: Option<&mut Option<mod_api::PosedParts>>,
     out: &mut Vec<Vertex>,
     skin: &mut super::skin::Skin,
+    hands: Option<&mut HeldTransforms>,
+) {
+    render_skinned_with_packs_and_modifier(
+        m, alpha, camera, atlas, light, data, packs, worn, hidden, parts, out, skin, None, hands,
+    );
+}
+
+/// [`render_skinned_with_packs`] with a callback that may change a humanoid model's
+/// posed parts before its body and layers are drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn render_skinned_with_packs_and_modifier(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    atlas: Atlas,
+    light: u32,
+    data: &MobData,
+    packs: &RenderPacks<'_>,
+    worn: &WornArmor,
+    hidden: mod_api::HiddenParts,
+    parts: Option<&mut Option<mod_api::PosedParts>>,
+    out: &mut Vec<Vertex>,
+    skin: &mut super::skin::Skin,
+    modifier: Option<&mut dyn FnMut(&mut mod_api::PosedParts)>,
     mut hands: Option<&mut HeldTransforms>,
 ) {
     if let Some(dst) = hands.as_deref_mut() {
         *dst = HeldTransforms::default();
     }
     if m.is_invisible() {
-        render_with_hidden(
+        render_with_hidden_and_modifier(
             m,
             alpha,
             camera,
@@ -2132,10 +2195,11 @@ pub fn render_skinned_with_packs(
             hidden,
             parts,
             out,
+            modifier,
         );
         return;
     }
-    render_visible_with_packs(
+    render_visible_with_packs_and_modifier(
         m,
         alpha,
         base_transform(m, alpha, camera),
@@ -2150,6 +2214,7 @@ pub fn render_skinned_with_packs(
         parts,
         out,
         Some(skin),
+        modifier,
         hands,
     );
 }
@@ -2165,6 +2230,7 @@ pub fn cape(
     uv: [f32; 4],
     light: u32,
     data: &MobData,
+    posed: Option<&mod_api::PosedParts>,
     out: &mut Vec<Vertex>,
 ) {
     let Some(model) = m.kind.layer("player#cape") else {
@@ -2174,6 +2240,11 @@ pub fn cape(
     let mut poses = Poses::pooled();
     poses.reset(model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    if anim::extracts_humanoid(m)
+        && let Some(posed) = posed
+    {
+        apply_posed_parts(&mut poses, posed);
+    }
     let a = f64::from(alpha);
     let at = [
         m.previous.x + (m.position.x - m.previous.x) * a,
@@ -2208,6 +2279,7 @@ pub fn ears(
     uv: [f32; 4],
     light: u32,
     data: &MobData,
+    posed: Option<&mod_api::PosedParts>,
     out: &mut Vec<Vertex>,
 ) {
     if m.is_invisible() {
@@ -2220,6 +2292,11 @@ pub fn ears(
     let mut poses = Poses::pooled();
     poses.reset(model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    if anim::extracts_humanoid(m)
+        && let Some(posed) = posed
+    {
+        apply_posed_parts(&mut poses, posed);
+    }
     // LivingEntityRenderer.getOverlayCoords(state, 0.0F).
     draw(
         model,
@@ -2335,6 +2412,27 @@ pub fn stuck_in_body(
     light: u32,
     out: &mut Vec<Vertex>,
 ) {
+    stuck_in_body_with_posed(
+        m, id, alpha, camera, data, count, on_surface, item, uv, light, None, out,
+    );
+}
+
+/// [`stuck_in_body`] using an accepted humanoid pose snapshot when present.
+#[allow(clippy::too_many_arguments)]
+pub fn stuck_in_body_with_posed(
+    m: &Mob,
+    id: i32,
+    alpha: f32,
+    camera: glam::DVec3,
+    data: &MobData,
+    count: i32,
+    on_surface: bool,
+    item: &Part,
+    uv: [f32; 4],
+    light: u32,
+    posed: Option<&mod_api::PosedParts>,
+    out: &mut Vec<Vertex>,
+) {
     if count <= 0 {
         return;
     }
@@ -2348,6 +2446,11 @@ pub fn stuck_in_body(
         .unwrap_or_else(|| m.kind.model.clone());
     let mut poses = Poses::new(&model);
     anim::setup(m, &s, &mut poses, &data.animations);
+    if let Some(posed) = posed
+        && anim::extracts_humanoid(m)
+    {
+        apply_posed_parts(&mut poses, posed);
+    }
     // A part the model lacks has no cubes, which ends the copies as before.
     let cubes = BODY_PARTS.map(|name| find_part(&model, name).map(cube_bounds).unwrap_or_default());
     for stuck in stuck_placements(id, count, on_surface, |part| cubes[part].len()) {
@@ -2483,9 +2586,31 @@ pub fn render_layers_with_hidden(
     parts: Option<&mut Option<mod_api::PosedParts>>,
     out: &mut Vec<Vertex>,
 ) {
+    render_layers_with_hidden_and_modifier(
+        m, alpha, camera, atlas, light, data, worn, extra, hidden, parts, out, None,
+    );
+}
+
+/// [`render_layers_with_hidden`] with a callback that may change a humanoid model's
+/// posed parts before its layers are drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn render_layers_with_hidden_and_modifier(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    atlas: Atlas,
+    light: u32,
+    data: &MobData,
+    worn: &WornArmor,
+    extra: &[(&Part, [f32; 4], u32, u32, bool)],
+    hidden: mod_api::HiddenParts,
+    parts: Option<&mut Option<mod_api::PosedParts>>,
+    out: &mut Vec<Vertex>,
+    modifier: Option<&mut dyn FnMut(&mut mod_api::PosedParts)>,
+) {
     let base = base_transform(m, alpha, camera);
-    render_visible(
-        m, alpha, base, atlas, light, data, worn, extra, None, hidden, parts, out, None,
+    render_visible_with_modifier(
+        m, alpha, base, atlas, light, data, worn, extra, None, hidden, parts, out, None, modifier,
     );
 }
 /// `LivingEntityRenderer.getRenderType` for a body no one sees (`isBodyVisible` false, invisible
@@ -2502,7 +2627,24 @@ pub fn render_outline_body(
     hidden: mod_api::HiddenParts,
     out: &mut Vec<Vertex>,
 ) {
-    render_visible(
+    render_outline_body_with_modifier(m, alpha, camera, atlas, light, data, hidden, out, None);
+}
+
+/// [`render_outline_body`] with a callback that may change a humanoid model's
+/// posed parts before the silhouette is drawn.
+#[allow(clippy::too_many_arguments)]
+pub fn render_outline_body_with_modifier(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    atlas: Atlas,
+    light: u32,
+    data: &MobData,
+    hidden: mod_api::HiddenParts,
+    out: &mut Vec<Vertex>,
+    modifier: Option<&mut dyn FnMut(&mut mod_api::PosedParts)>,
+) {
+    render_visible_with_modifier(
         m,
         alpha,
         base_transform(m, alpha, camera),
@@ -2516,6 +2658,7 @@ pub fn render_outline_body(
         None,
         out,
         None,
+        modifier,
     );
 }
 /// A mob drawn under `origin` instead of at its position (the spinning mob
@@ -2771,6 +2914,7 @@ fn posed_body(
     m: &Mob,
     alpha: f32,
     data: &MobData,
+    posed: Option<&mod_api::PosedParts>,
 ) -> (
     std::sync::Arc<Part>,
     anim::PooledPoses,
@@ -2807,6 +2951,11 @@ fn posed_body(
             &model_key, &model, custom, m, alpha, &s, data, None, &mut poses,
         );
     }
+    if let Some(posed) = posed
+        && anim::extracts_humanoid(m)
+    {
+        apply_posed_parts(&mut poses, posed);
+    }
     let anchors = custom.map_or(Vec::new(), |c| c.anchors.clone());
     (model, poses, anchors)
 }
@@ -2817,6 +2966,27 @@ fn posed_parts(poses: &Poses) -> Option<mod_api::PosedParts> {
         let name = part.model_name();
         Some((poses.pose_of(name)?, !poses.is_hidden_named(name)))
     })
+}
+/// Applies the API snapshot back to the model's pose buffer after a model hook changed it.
+fn apply_posed_parts(poses: &mut Poses, parts: &mod_api::PosedParts) {
+    for part in parts.iter() {
+        if !part.pose.is_finite() || !poses.has(part.part.model_name()) {
+            continue;
+        }
+        let pose = part.pose;
+        *poses.get(part.part.model_name()) = [
+            pose.x,
+            pose.y,
+            pose.z,
+            pose.x_rot,
+            pose.y_rot,
+            pose.z_rot,
+            pose.x_scale,
+            pose.y_scale,
+            pose.z_scale,
+        ];
+        poses.visible(part.part.model_name(), part.visible);
+    }
 }
 /// The part of a player's cape layer (`PlayerCapeModel`'s `cape`): hidden by a mod's
 /// `render_player_pre`, the player draws no cape this frame (`AvatarRenderState.showCape`).
@@ -2904,15 +3074,37 @@ fn render_visible(
     out: &mut Vec<Vertex>,
     skin: Option<&mut super::skin::Skin>,
 ) {
-    let packs = packs(data);
-    render_visible_with_packs(
-        m, alpha, base, atlas, light, data, &packs, worn, extra, paint, hidden, parts, out, skin,
-        None,
+    render_visible_with_modifier(
+        m, alpha, base, atlas, light, data, worn, extra, paint, hidden, parts, out, skin, None,
     );
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_visible_with_packs(
+fn render_visible_with_modifier(
+    m: &Mob,
+    alpha: f32,
+    base: glam::Mat4,
+    atlas: Atlas,
+    light: u32,
+    data: &MobData,
+    worn: &WornArmor,
+    extra: &[(&Part, [f32; 4], u32, u32, bool)],
+    paint: Option<u32>,
+    hidden: mod_api::HiddenParts,
+    parts: Option<&mut Option<mod_api::PosedParts>>,
+    out: &mut Vec<Vertex>,
+    skin: Option<&mut super::skin::Skin>,
+    modifier: Option<&mut dyn FnMut(&mut mod_api::PosedParts)>,
+) {
+    let packs = packs(data);
+    render_visible_with_packs_and_modifier(
+        m, alpha, base, atlas, light, data, &packs, worn, extra, paint, hidden, parts, out, skin,
+        modifier, None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_visible_with_packs_and_modifier(
     m: &Mob,
     alpha: f32,
     base: glam::Mat4,
@@ -2928,6 +3120,7 @@ fn render_visible_with_packs(
     parts: Option<&mut Option<mod_api::PosedParts>>,
     out: &mut Vec<Vertex>,
     skin: Option<&mut super::skin::Skin>,
+    modifier: Option<&mut dyn FnMut(&mut mod_api::PosedParts)>,
     hands: Option<&mut HeldTransforms>,
 ) {
     // The armour is a layer: none for a spectator.
@@ -2998,6 +3191,19 @@ fn render_visible_with_packs(
         skin.as_deref(),
         &mut poses,
     );
+    let apply_modifier = modifier.is_some();
+    if anim::extracts_humanoid(m)
+        && let Some(modifier) = modifier
+        && let Some(mut posed) = posed_parts(&poses)
+    {
+        modifier(&mut posed);
+        apply_posed_parts(&mut poses, &posed);
+    }
+    // The body snapshot is also the source pose for separately posed layers such as
+    // humanoid armor. Keep it even when callers did not request the public snapshot.
+    let posed_snapshot = (apply_modifier && anim::extracts_humanoid(m))
+        .then(|| posed_parts(&poses))
+        .flatten();
     // Attachment helpers run later in this draw, after other layers have been posed.
     // Preserve the accepted body, not the most recently posed layer.
     MODEL_POSED_SCOPE.with_borrow_mut(|scope| {
@@ -3305,6 +3511,11 @@ fn render_visible_with_packs(
                     skin.as_deref(),
                     lp,
                 );
+                if let Some(posed) = posed_snapshot.as_ref()
+                    && anim::extracts_humanoid(m)
+                {
+                    apply_posed_parts(lp, posed);
+                }
             }
             if !type_hat_shown {
                 lp.visible("head", false);
@@ -3724,8 +3935,20 @@ pub fn scaled_part_transform(
     part: &str,
     scale: glam::Vec3,
 ) -> Option<glam::Mat4> {
+    scaled_part_transform_with_posed(m, alpha, camera, data, part, scale, None)
+}
+/// [`scaled_part_transform`] using an accepted humanoid pose snapshot when present.
+pub fn scaled_part_transform_with_posed(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    data: &MobData,
+    part: &str,
+    scale: glam::Vec3,
+    posed: Option<&mod_api::PosedParts>,
+) -> Option<glam::Mat4> {
     let base = base_transform(m, alpha, camera) * glam::Mat4::from_scale(scale);
-    let (model, poses, _) = posed_body(m, alpha, data);
+    let (model, poses, _) = posed_body(m, alpha, data, posed);
     part_matrix(&model, base, &poses, part, 0.0)
 }
 /// `PlayerItemInHandLayer.renderItemHeldToEye` up to the item: the root and
@@ -3738,9 +3961,20 @@ pub fn held_to_eye_matrix(
     data: &MobData,
     left: bool,
 ) -> Option<glam::Mat4> {
+    held_to_eye_matrix_with_posed(m, alpha, camera, data, left, None)
+}
+/// [`held_to_eye_matrix`] using an accepted humanoid pose snapshot when present.
+pub fn held_to_eye_matrix_with_posed(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    data: &MobData,
+    left: bool,
+    posed: Option<&mod_api::PosedParts>,
+) -> Option<glam::Mat4> {
     use glam::{Mat4, Vec3};
     let base = base_transform(m, alpha, camera);
-    let (model, mut poses, _) = posed_body(m, alpha, data);
+    let (model, mut poses, _) = posed_body(m, alpha, data, posed);
     let pitch =
         poses.get("head")[3].clamp(-std::f32::consts::FRAC_PI_6, std::f32::consts::FRAC_PI_2);
     poses.xrot("head", pitch);
@@ -3759,7 +3993,7 @@ pub fn held_to_eye_matrix(
 fn fox_item_transform(m: &Mob, alpha: f32, camera: glam::DVec3, data: &MobData) -> glam::Mat4 {
     use glam::{Mat4, Vec3};
     let s = anim::state(m, alpha);
-    let (model, mut poses, anchors) = posed_body(m, alpha, data);
+    let (model, mut poses, anchors) = posed_body(m, alpha, data, None);
     let head = *poses.get("head");
     let fox = super::fox::pose(m, alpha);
     let baby = m.is_baby();
@@ -3815,6 +4049,17 @@ pub fn held_item_transform(
     data: &MobData,
     left: bool,
 ) -> Option<glam::Mat4> {
+    held_item_transform_with_posed(m, alpha, camera, data, left, None)
+}
+/// [`held_item_transform`] using an accepted humanoid pose snapshot when present.
+pub fn held_item_transform_with_posed(
+    m: &Mob,
+    alpha: f32,
+    camera: glam::DVec3,
+    data: &MobData,
+    left: bool,
+    posed: Option<&mod_api::PosedParts>,
+) -> Option<glam::Mat4> {
     // PandaHoldsItemLayer: the main hand's item in its mouth.
     if m.species() == Species::Panda {
         return super::panda::item_offset(m, alpha)
@@ -3857,7 +4102,7 @@ pub fn held_item_transform(
     }
     let base = base_transform(m, alpha, camera);
     let s = anim::state(m, alpha);
-    let (model, poses, anchors) = posed_body(m, alpha, data);
+    let (model, poses, anchors) = posed_body(m, alpha, data, posed);
     // WitchItemLayer.applyTranslation: a potion is held at the nose, any other
     // item as CrossedArmsItemLayer holds it; only the main hand's item is drawn.
     if m.species() == Species::Witch {

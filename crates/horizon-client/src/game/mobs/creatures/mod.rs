@@ -9506,7 +9506,7 @@ impl Game<'_> {
                 && !modded
                 && horizon_client::mobs::render::layers_shown(mob);
             if worn_first {
-                self.mob_block_geometry(mob, camera, alpha, packed, None, out);
+                self.mob_block_geometry(mob, camera, alpha, packed, None, None, out);
             }
             // Other players on a server: PlayerRenderer's HumanoidArmorLayer.
             let armor = if is_player {
@@ -9536,14 +9536,24 @@ impl Game<'_> {
                     Species::Blaze | Species::MagmaCube | Species::GlowSquid | Species::SulfurCube
                 );
             let (mut skinned, mut parts, added) = (None, None, self.mod_layers(mob));
-            let want_parts = hooks.any_post_for(is_player) || added.is_some();
+            let want_parts = self.mod_parts_wanted(hooks, is_player, added.is_some());
+            let posed = std::cell::Cell::new(None);
+            let mut modify_pose = |parts: &mut mod_api::PosedParts| {
+                if let Some(previous) = posed.get() {
+                    *parts = previous;
+                } else {
+                    self.mod_render_model(mob, false, alpha as f32, parts);
+                    posed.set(Some(*parts));
+                }
+            };
+            let use_modifier = hooks.model_modifier();
             let mut hands = horizon_client::mobs::render::HeldTransforms::default();
             if posable {
                 let mut models = self.skin_models.borrow_mut();
                 let mut frame = self.skin_frame.borrow_mut();
                 let mark = frame.mark();
                 let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-                horizon_client::mobs::render::render_skinned_with_packs(
+                horizon_client::mobs::render::render_skinned_with_packs_and_modifier(
                     mob,
                     alpha as f32,
                     camera,
@@ -9556,12 +9566,15 @@ impl Game<'_> {
                     want_parts.then_some(&mut parts),
                     out,
                     &mut skin,
+                    use_modifier.then_some(
+                        &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                    ),
                     Some(&mut hands),
                 );
                 skinned = Some((mark, skin.bounds));
             } else if !modded {
                 if seen_invisible {
-                    horizon_client::mobs::render::render_seen_invisible(
+                    horizon_client::mobs::render::render_seen_invisible_and_modifier(
                         mob,
                         alpha as f32,
                         camera,
@@ -9573,12 +9586,15 @@ impl Game<'_> {
                         hidden,
                         want_parts.then_some(&mut parts),
                         out,
+                        use_modifier.then_some(
+                            &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                        ),
                     );
                 } else if layers_only {
                     // `RenderTypes.outline(texture)`: a glowing body's outline, never its picture.
                     if let Some(rgb) = outline {
                         let mut silhouette = Vec::new();
-                        horizon_client::mobs::render::render_outline_body(
+                        horizon_client::mobs::render::render_outline_body_with_modifier(
                             mob,
                             alpha as f32,
                             camera,
@@ -9587,10 +9603,13 @@ impl Game<'_> {
                             self.res.mob_data(),
                             hidden,
                             &mut silhouette,
+                            use_modifier.then_some(
+                                &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                            ),
                         );
                         self.mark_outline(&silhouette, rgb);
                     }
-                    horizon_client::mobs::render::render_layers_with_hidden(
+                    horizon_client::mobs::render::render_layers_with_hidden_and_modifier(
                         mob,
                         alpha as f32,
                         camera,
@@ -9602,9 +9621,12 @@ impl Game<'_> {
                         hidden,
                         want_parts.then_some(&mut parts),
                         out,
+                        use_modifier.then_some(
+                            &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                        ),
                     );
                 } else {
-                    horizon_client::mobs::render::render_with_hidden(
+                    horizon_client::mobs::render::render_with_hidden_and_modifier(
                         mob,
                         alpha as f32,
                         camera,
@@ -9616,6 +9638,9 @@ impl Game<'_> {
                         hidden,
                         want_parts.then_some(&mut parts),
                         out,
+                        use_modifier.then_some(
+                            &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                        ),
                     );
                 }
             }
@@ -9631,8 +9656,10 @@ impl Game<'_> {
                 }
             }
             // AvatarRenderer.shouldRenderLayers: a spectator draws no layers.
+            let posed = posed.get();
             let layers = horizon_client::mobs::render::layers_shown(mob);
             if is_player && layers {
+                let posed = posed.as_ref();
                 // PlayerRenderer's CapeLayer, WingsLayer, ParrotOnShoulderLayer
                 // and SpinAttackEffectLayer. Only the cape hides with the body;
                 // the others have no `isInvisible` check.
@@ -9640,15 +9667,39 @@ impl Game<'_> {
                 // `CapeLayer` and `Deadmau5EarsLayer`: `!state.isInvisible`, whoever sees the body;
                 // the cape also not when a mod's `render_player_pre` hid it.
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
-                    self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
+                    self.player_cape_geometry(
+                        mob,
+                        chest,
+                        camera,
+                        alpha as f32,
+                        packed,
+                        posed,
+                        out,
+                    );
                 }
                 if !invisible && let Some(name) = self.remote_player_name(mob.id) {
-                    self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
+                    self.player_ears_geometry(
+                        mob,
+                        name,
+                        camera,
+                        alpha as f32,
+                        packed,
+                        posed,
+                        out,
+                    );
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
                 self.shoulder_parrots_geometry(mob, camera, alpha as f32, packed, out);
                 self.spin_attack_geometry(mob, camera, alpha as f32, packed, out);
-                self.stuck_in_body_geometry(mob, mob.id as i32, camera, alpha as f32, packed, out);
+                self.stuck_in_body_geometry(
+                    mob,
+                    mob.id as i32,
+                    camera,
+                    alpha as f32,
+                    packed,
+                    posed,
+                    out,
+                );
             } else if layers && !modded {
                 // HumanoidMobRenderer's WingsLayer: no `isInvisible` check either. A mod's
                 // renderer for the type replaces the vanilla layers, wings included.
@@ -9678,7 +9729,7 @@ impl Game<'_> {
                 if !modded && !worn_first {
                     // Held items join the GPU path's draws, their silhouette too.
                     let skin = (skinning && silhouette_on_gpu).then_some((&mut skinned, &hands));
-                    self.mob_block_geometry(mob, camera, alpha, packed, skin, out);
+                    self.mob_block_geometry(mob, camera, alpha, packed, skin, posed.as_ref(), out);
                 }
                 self.mod_layer_geometry(mob, who, parts, added, alpha as f32, camera, packed, out);
             }

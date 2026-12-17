@@ -924,7 +924,17 @@ impl Game<'_> {
         } else {
             None
         };
-        let want_parts = hooks.any_post_for(true) || layers.is_some();
+        let want_parts = self.mod_parts_wanted(hooks, true, layers.is_some());
+        let posed = std::cell::Cell::new(None);
+        let mut modify_pose = |parts: &mut mod_api::PosedParts| {
+            if let Some(previous) = posed.get() {
+                *parts = previous;
+            } else {
+                self.mod_render_model(m, true, alpha as f32, parts);
+                posed.set(Some(*parts));
+            }
+        };
+        let use_modifier = hooks.model_modifier();
         let armor = if shows(Layer::Helmet) {
             self.player_armor_layers()
         } else {
@@ -935,7 +945,7 @@ impl Game<'_> {
         // translucent_body marks the body OIT for the ghostly look. Only first
         // person without opt-in and dead players skip the world draw.
         if body || self.spectator() {
-            horizon_client::mobs::render::render_with_hidden(
+            horizon_client::mobs::render::render_with_hidden_and_modifier(
                 m,
                 alpha as f32,
                 camera,
@@ -947,9 +957,12 @@ impl Game<'_> {
                 hidden,
                 want_parts.then_some(&mut parts),
                 out,
+                use_modifier.then_some(
+                    &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                ),
             );
         } else {
-            horizon_client::mobs::render::render_layers(
+            horizon_client::mobs::render::render_layers_with_hidden_and_modifier(
                 m,
                 alpha as f32,
                 camera,
@@ -958,20 +971,26 @@ impl Game<'_> {
                 self.res.mob_data(),
                 &Default::default(),
                 &armor,
+                Default::default(),
                 want_parts.then_some(&mut parts),
                 out,
+                use_modifier.then_some(
+                    &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                ),
             );
         }
         // AvatarRenderer.shouldRenderLayers: a spectator draws no layers.
         if horizon_client::mobs::render::layers_shown(m) {
+            let posed = posed.get();
+            let posed = posed.as_ref();
             let chest = self.armor[1].as_ref().map(|s| &*s.item);
             // CapeLayer: no cape on an invisible player (`isInvisible`, whoever looks), nor
             // when a mod's `render_player_pre` hid it.
             if !self.own_invisible() && !horizon_client::mobs::render::hides_cape(m, &hidden) {
-                self.player_cape_geometry(m, chest, camera, alpha as f32, packed, out);
+                self.player_cape_geometry(m, chest, camera, alpha as f32, packed, posed, out);
             }
             if shows(Layer::Ears) {
-                self.player_ears_geometry(m, &name, camera, alpha as f32, packed, out);
+                self.player_ears_geometry(m, &name, camera, alpha as f32, packed, posed, out);
             }
             if shows(Layer::Cosmetics) {
                 self.own_layers_geometry(
@@ -996,15 +1015,16 @@ impl Game<'_> {
                     camera,
                     alpha as f32,
                     packed,
+                    posed,
                     out,
                 );
             }
             if shows(Layer::HeldItems) {
-                self.held_item_geometry(m, camera, alpha, packed, true, None, out);
+                self.held_item_geometry(m, camera, alpha, packed, true, None, posed, out);
             }
             // CustomHeadLayer: a pumpkin, skull or other head item.
             if shows(Layer::HeadItem) {
-                self.head_item_geometry(m, camera, alpha, packed, true, out);
+                self.head_item_geometry(m, camera, alpha, packed, true, posed, out);
             }
             // Mods' layers (`register_entity_layers`), over vanilla's.
             self.mod_layer_geometry(
@@ -1030,7 +1050,7 @@ impl Game<'_> {
             // still draws its outline.
             if !body {
                 let mut silhouette = Vec::new();
-                horizon_client::mobs::render::render_with_hidden(
+                horizon_client::mobs::render::render_with_hidden_and_modifier(
                     m,
                     alpha as f32,
                     camera,
@@ -1042,6 +1062,9 @@ impl Game<'_> {
                     first_person.map_or_else(Default::default, |_| hidden),
                     None,
                     &mut silhouette,
+                    use_modifier.then_some(
+                        &mut modify_pose as &mut dyn FnMut(&mut mod_api::PosedParts),
+                    ),
                 );
                 self.mark_outline(&silhouette, color);
             }
@@ -1131,7 +1154,7 @@ impl Game<'_> {
         });
         let chest = self.armor[1].as_ref().map(|s| &*s.item);
         if !self.own_invisible() {
-            self.player_cape_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, &mut verts);
+            self.player_cape_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, None, &mut verts);
         }
         self.player_ears_geometry(
             &m,
@@ -1139,6 +1162,7 @@ impl Game<'_> {
             camera,
             1.0,
             240 | 240 << 8,
+            None,
             &mut verts,
         );
         let picture = horizon_hooks::players::Pass::Picture;
@@ -1158,8 +1182,17 @@ impl Game<'_> {
         self.player_elytra_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, &mut verts);
         let wings = wings_start..verts.len();
         self.shoulder_parrots_geometry(&m, camera, 1.0, 240 | 240 << 8, &mut verts);
-        self.held_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, None, &mut verts);
-        self.head_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, &mut verts);
+        self.held_item_geometry(
+            &m,
+            camera,
+            1.0,
+            240 | 240 << 8,
+            false,
+            None,
+            None,
+            &mut verts,
+        );
+        self.head_item_geometry(&m, camera, 1.0, 240 | 240 << 8, false, None, &mut verts);
         let height = if m.extra.crouching { 1.5 } else { 1.8 };
         // PictureInPictureRenderer: the box centre, (size, size, -size);
         // then the translation and Rz(pi) * Rx(y_angle * 20 degrees).
@@ -1507,6 +1540,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         partial: f32,
         light: u32,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
         let Some(rect) = m
@@ -1547,6 +1581,7 @@ impl Game<'_> {
             [rect.u0, rect.v0, rect.u1, rect.v1],
             light,
             self.res.mob_data(),
+            posed,
             out,
         );
     }
@@ -1559,6 +1594,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         partial: f32,
         light: u32,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
         if name != "deadmau5" {
@@ -1581,6 +1617,7 @@ impl Game<'_> {
             [rect.u0, rect.v0, rect.u1, rect.v1],
             light,
             self.res.mob_data(),
+            posed,
             out,
         );
     }
@@ -1666,6 +1703,7 @@ impl Game<'_> {
     /// `ArrowLayer` and `BeeStingerLayer` (`StuckInBodyLayer`) for a player:
     /// the arrows and bee stingers stuck in the body, placed from the entity
     /// id `id`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn stuck_in_body_geometry(
         &self,
         m: &Mob,
@@ -1673,6 +1711,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         partial: f32,
         light: u32,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
         let sprites = &self.gui.atlas.sprites;
@@ -1694,7 +1733,7 @@ impl Game<'_> {
             let (true, Some(model), Some(rect)) = (count > 0, model, sprites.get(texture)) else {
                 continue;
             };
-            horizon_client::mobs::render::stuck_in_body(
+            horizon_client::mobs::render::stuck_in_body_with_posed(
                 m,
                 id,
                 partial,
@@ -1705,6 +1744,7 @@ impl Game<'_> {
                 model,
                 [rect.u0, rect.v0, rect.u1, rect.v1],
                 light,
+                posed,
                 out,
             );
         }
