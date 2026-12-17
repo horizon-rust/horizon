@@ -38,7 +38,7 @@ pub const ADDITIVE_PARTICLE_OVERLAY: u32 = 45;
 /// Sorted depth-writing translucent terrain-sheet model (`RenderTypes.TRANSLUCENT_MOVING_BLOCK`):
 /// alpha cutout 0.1, alpha blending, back-face culling, depth GreaterEqual with write, min LINEAR
 /// / mag NEAREST mipmapped sampler.
-pub const TERRAIN_MODEL_TRANSLUCENT_OVERLAY: u32 = 46;
+pub const TERRAIN_MODEL_TRANSLUCENT_OVERLAY: u32 = 48;
 /// Native terrain-array UV/payloads must never enter a shared-atlas shader-pack pass.
 pub fn is_native_terrain(layer: u32) -> bool {
     matches!(
@@ -82,6 +82,9 @@ pub const WATER_MASK_OVERLAY: u32 = 13;
 /// powered wither's armour). The light bytes carry the sprite's origin and the colour bytes its
 /// size (`breaking::stage_light`), the UV the scrolled position in the sprite.
 pub const ENERGY_SWIRL_OVERLAY: u32 = 34;
+/// Standalone additive armour enchantment foil: submits only the scrolling armour glint where the
+/// armour texture is opaque, without drawing the hidden armour material or writing depth/outlines.
+pub const ARMOR_GLINT_ONLY_OVERLAY: u32 = 47;
 /// The overlay of entity shadow quads (`RenderTypes.entityShadow`).
 pub const SHADOW_OVERLAY: u32 = 14;
 /// The overlay of translucent-layer particles (`SingleQuadParticle.Layer.translucent`).
@@ -140,8 +143,8 @@ pub(super) fn ordinary_vertices_at_cuts(
     walked
 }
 
-const OVERLAY_MATERIAL: [u8; 47] = {
-    let mut table = [0u8; 47];
+const OVERLAY_MATERIAL: [u8; 49] = {
+    let mut table = [0u8; 49];
     table[11] = 2;
     table[12] = 3;
     table[WATER_MASK_OVERLAY as usize] = 4;
@@ -151,6 +154,7 @@ const OVERLAY_MATERIAL: [u8; 47] = {
     table[TRANSLUCENT_GLINT_ITEM_OVERLAY as usize] = 8;
     table[FADED_GLINT_ITEM_OVERLAY as usize] = 8;
     table[ENERGY_SWIRL_OVERLAY as usize] = 5;
+    table[ARMOR_GLINT_ONLY_OVERLAY as usize] = 5;
     table[TEXT_POLYGON_OFFSET_OVERLAY as usize] = 1;
     table[WORLD_TEXT_OVERLAY as usize] = 11;
     table[WORLD_TEXT_POLYGON_OFFSET_OVERLAY as usize] = 12;
@@ -782,6 +786,7 @@ mod tests {
             TRANSLUCENT_ITEM_OVERLAY,
             TRANSLUCENT_GLINT_ITEM_OVERLAY,
             ENERGY_SWIRL_OVERLAY,
+            ARMOR_GLINT_ONLY_OVERLAY,
             WATER_MASK_OVERLAY,
             TRANSLUCENT_PARTICLE_OVERLAY,
             7,
@@ -1087,7 +1092,7 @@ mod tests {
                 11 => 2,
                 12 => 3,
                 WATER_MASK_OVERLAY => 4,
-                ENERGY_SWIRL_OVERLAY => 5,
+                ENERGY_SWIRL_OVERLAY | ARMOR_GLINT_ONLY_OVERLAY => 5,
                 SHADOW_OVERLAY => 6,
                 TRANSLUCENT_PARTICLE_OVERLAY => 7,
                 TRANSLUCENT_ITEM_OVERLAY
