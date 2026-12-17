@@ -13,7 +13,7 @@
         "UpdateSourcePlatform": "Linux",
         "UpdateSource": "Executable",
         "UpdateSourceData": "/bin/bash",
-        "UpdateSourceArgs": "-c \"HORIZON_INSTALL_DIR='{{$FullBaseDir}}' HORIZON_VERSION='{{HorizonVersion}}' bash '{{$FullBaseDir}}horizon-install.sh'\"",
+        "UpdateSourceArgs": "-c \"HORIZON_INSTALL_DIR='{{$FullBaseDir}}' HORIZON_VERSION=\\\"$1\\\" bash '{{$FullBaseDir}}horizon-install.sh'\" horizon-install \"{{HorizonVersion}}\"",
         "SkipOnFailure": false
     }
 ]
