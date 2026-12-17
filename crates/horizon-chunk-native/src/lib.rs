@@ -419,6 +419,22 @@ impl Backend for NativeBackend {
             },
         )
     }
+
+    fn saved_chunk_positions(&self) -> Result<Vec<Position>> {
+        self.read(
+            || "list all saved chunks".into(),
+            || {
+                let mut out = Vec::new();
+                for (rx, rz) in self.store.region_keys()? {
+                    for key in self.store.keys_in_region(KIND_CHUNK, rx, rz)? {
+                        out.push((key.x, key.z));
+                    }
+                }
+                self.check_failure()?;
+                Ok(out)
+            },
+        )
+    }
 }
 
 fn check_tag_position(tag: &NamedTag, x: i32, z: i32) -> Result<()> {

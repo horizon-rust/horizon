@@ -38,6 +38,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+const STRUCTURE_SEED_SALT_PROPERTY: &str = "horizon-structure-seed-salt";
+
+/// Parse an optional 64-bit salt from `server.properties` (decimal `i64`/`u64` or `0x` hex).
+/// Missing or blank values return `0` (vanilla). Never logs the secret value itself.
+fn parse_structure_seed_salt(raw: Option<&str>) -> std::result::Result<i64, &'static str> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(0);
+    };
+    if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+        return u64::from_str_radix(hex, 16)
+            .map(|v| v as i64)
+            .map_err(|_| "invalid hexadecimal 64-bit integer");
+    }
+    raw.parse::<i64>()
+        .or_else(|_| raw.parse::<u64>().map(|v| v as i64))
+        .map_err(|_| "invalid 64-bit integer")
+}
+
 mod backup_recovery;
 pub(in crate::game) mod ban_screen;
 mod biome_regions;
@@ -2672,6 +2690,21 @@ impl Game<'_> {
                 "Feature decoration seed salting enabled (horizon-feature-seed-salt)",
             );
         }
+        let structure_seed_salt =
+            parse_structure_seed_salt(props.raw.get(STRUCTURE_SEED_SALT_PROPERTY)).map_err(
+                |why| {
+                    format!(
+                        "{STRUCTURE_SEED_SALT_PROPERTY}: {why}; use a decimal or 0x-prefixed hexadecimal 64-bit integer, or remove the line"
+                    )
+                },
+            )?;
+        self.levels.set_structure_seed_salt(structure_seed_salt);
+        if structure_seed_salt != 0 {
+            log(
+                "INFO",
+                "Structure placement seed salting enabled (horizon-structure-seed-salt)",
+            );
+        }
         // The registries the server sends are read on a helper thread while the world prepares, as
         // single player's server thread does (`integrated::serve`): they need only the item data.
         // `adopt` keeps them only for a world without data packs of its own.
@@ -2685,7 +2718,8 @@ impl Game<'_> {
             None,
             Arc::new(crate::game::api_values::game_rule_registry()),
         )?
-        .with_feature_seed_salt(feature_seed_salt);
+        .with_feature_seed_salt(feature_seed_salt)
+        .with_structure_seed_salt(structure_seed_salt);
         request.initial_packs = initial_packs;
         let prepared = self.prepare_world_and_rules(request)?;
         *startup_began = true;
@@ -6108,5 +6142,22 @@ mod force_upgrade_tests {
             Ok(-1)
         );
         assert!(parse_feature_seed_salt(Some("not-a-salt")).is_err());
+    }
+
+    #[test]
+    fn structure_seed_salt_property_parses_decimal_hex_and_rejects_garbage() {
+        use super::parse_structure_seed_salt;
+        assert_eq!(parse_structure_seed_salt(None), Ok(0));
+        assert_eq!(parse_structure_seed_salt(Some("  ")), Ok(0));
+        assert_eq!(parse_structure_seed_salt(Some("-99")), Ok(-99));
+        assert_eq!(
+            parse_structure_seed_salt(Some("0x5A17BEEF12345678")),
+            Ok(0x5A17_BEEF_1234_5678_u64 as i64)
+        );
+        assert_eq!(
+            parse_structure_seed_salt(Some("18446744073709551615")),
+            Ok(-1)
+        );
+        assert!(parse_structure_seed_salt(Some("garbage")).is_err());
     }
 }

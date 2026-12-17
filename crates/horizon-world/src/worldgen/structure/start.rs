@@ -26,6 +26,7 @@ use std::{
 use {
     super::{
         StructureResources,
+        frontier::StructureSalting,
         jigsaw::{
             JigsawConfig, JigsawContext, PlaceFeature, PoolPiece, Pools, Projection,
             lay_out_children, place_start,
@@ -1244,6 +1245,101 @@ pub fn create_starts(
         Some,
     )
 }
+struct SaltedStartContext<'a, C: StartContext> {
+    inner: &'a mut C,
+    seed: i64,
+}
+
+impl<C: StartContext> JigsawContext for SaltedStartContext<'_, C> {
+    fn min_y(&self) -> i32 {
+        self.inner.min_y()
+    }
+    fn max_y(&self) -> i32 {
+        self.inner.max_y()
+    }
+    fn base_height(&mut self, x: i32, z: i32, kind: HeightmapType) -> i32 {
+        self.inner.base_height(x, z, kind)
+    }
+    fn column_has_valid_biome(&mut self, x: i32, z: i32, min_y: i32, max_y: i32) -> bool {
+        self.inner.column_has_valid_biome(x, z, min_y, max_y)
+    }
+}
+
+impl<C: StartContext> StartContext for SaltedStartContext<'_, C> {
+    fn is_old_chunk(&self, chunk: ChunkPos) -> bool {
+        self.inner.is_old_chunk(chunk)
+    }
+    fn saved_starts(&self, chunk: ChunkPos) -> Vec<crate::worldgen::blending::SavedStart> {
+        self.inner.saved_starts(chunk)
+    }
+    fn seed(&self) -> i64 {
+        self.seed
+    }
+    fn sea_level(&self) -> i32 {
+        self.inner.sea_level()
+    }
+    fn generator_min_y(&self) -> i32 {
+        self.inner.generator_min_y()
+    }
+    fn base_column(&mut self, x: i32, z: i32, kind: HeightmapType) -> Vec<bool> {
+        self.inner.base_column(x, z, kind)
+    }
+    fn base_columns(&mut self, x: i32, z: i32, kinds: &[HeightmapType]) -> Vec<Vec<bool>> {
+        self.inner.base_columns(x, z, kinds)
+    }
+    fn base_columns_by(
+        &mut self,
+        x: i32,
+        z: i32,
+        count: usize,
+        kind: &dyn Fn(usize) -> HeightmapType,
+    ) -> Vec<Vec<bool>> {
+        self.inner.base_columns_by(x, z, count, kind)
+    }
+    fn noise_column(&mut self, x: i32, z: i32) -> NoiseColumn {
+        self.inner.noise_column(x, z)
+    }
+    fn noise_column_into(&mut self, x: i32, z: i32, column: &mut dyn NoiseColumnTarget) {
+        self.inner.noise_column_into(x, z, column)
+    }
+    fn cold_enough_to_snow(&mut self, biome: BiomeId, pos: [i32; 3]) -> bool {
+        self.inner.cold_enough_to_snow(biome, pos)
+    }
+    fn generation(&self) -> WorldGenerationContext {
+        self.inner.generation()
+    }
+    fn noise_biome(&mut self, quart: [i32; 3]) -> BiomeId {
+        self.inner.noise_biome(quart)
+    }
+    fn noise_biomes(&mut self, quarts: &[[i32; 3]]) -> Vec<BiomeId> {
+        self.inner.noise_biomes(quarts)
+    }
+    fn set_valid_biomes(&mut self, biomes: Option<&BTreeSet<BiomeId>>) {
+        self.inner.set_valid_biomes(biomes)
+    }
+}
+
+/// Effective structure placement & layout seed for `set` at `chunk`.
+/// Only `RandomSpread` sets outside the frozen frontier are salted;
+/// `ConcentricRings` (Strongholds) and `DimensionOrigin` always stay vanilla.
+pub(crate) fn placement_seed(
+    world_seed: i64,
+    set: &StructureSet,
+    salting: Option<&StructureSalting>,
+    chunk: ChunkPos,
+) -> i64 {
+    match (salting, &set.placement) {
+        (Some(s), Placement::RandomSpread { .. }) => s.seed_for(world_seed, chunk),
+        _ => world_seed,
+    }
+}
+
+pub(crate) struct StartPlacement<'a> {
+    pub possible_sets: &'a [usize],
+    pub rings: &'a Rings,
+    pub salting: Option<&'a StructureSalting>,
+}
+
 /// Saved starts replace generation of their placement set; all other sets retain their
 /// usual placement checks, weighted choices and generation fallback. Each newly generated start
 /// passes through `new_start` (a chunk shaper's trim) before it joins the list; saved starts
@@ -1257,12 +1353,38 @@ pub(crate) fn create_starts_with_saved(
     possible_sets: &[usize],
     rings: &Rings,
     chunk: ChunkPos,
+    saved: Vec<StructureStart>,
+    new_start: impl Fn(StructureStart) -> Option<StructureStart>,
+) -> Vec<StructureStart> {
+    create_starts_salted(
+        (registry, resources, bindings),
+        context,
+        StartPlacement {
+            possible_sets,
+            rings,
+            salting: None,
+        },
+        chunk,
+        saved,
+        new_start,
+    )
+}
+
+pub(crate) fn create_starts_salted(
+    (registry, resources, bindings): (
+        &StructureRegistry,
+        &StructureResources,
+        &FeatureBlockBindings<'_>,
+    ),
+    context: &mut impl StartContext,
+    placement: StartPlacement<'_>,
+    chunk: ChunkPos,
     mut saved: Vec<StructureStart>,
     new_start: impl Fn(StructureStart) -> Option<StructureStart>,
 ) -> Vec<StructureStart> {
-    let seed = context.seed();
+    let world_seed = context.seed();
     let mut starts = Vec::new();
-    for &set_index in possible_sets {
+    for &set_index in placement.possible_sets {
         let set = &registry.sets[set_index];
         let before = starts.len();
         while let Some(i) = saved
@@ -1274,7 +1396,8 @@ pub(crate) fn create_starts_with_saved(
         if starts.len() != before {
             continue;
         }
-        if !registry.is_structure_chunk(set, seed, chunk.x, chunk.z, rings) {
+        let seed = placement_seed(world_seed, set, placement.salting, chunk);
+        if !registry.is_structure_chunk(set, seed, chunk.x, chunk.z, placement.rings) {
             continue;
         }
         // Part of the set's placement in YUNG's mods; checked here, where the
@@ -1287,12 +1410,16 @@ pub(crate) fn create_starts_with_saved(
         {
             continue;
         }
+        let mut salted_ctx = SaltedStartContext {
+            inner: context,
+            seed,
+        };
         if set.structures.len() == 1 {
             if let Some(start) = try_generate(
                 registry,
                 resources,
                 bindings,
-                context,
+                &mut salted_ctx,
                 set.structures[0].0,
                 chunk,
                 false,
@@ -1310,7 +1437,13 @@ pub(crate) fn create_starts_with_saved(
             };
             let selected = options[index];
             if let Some(start) = try_generate(
-                registry, resources, bindings, context, selected.0, chunk, false,
+                registry,
+                resources,
+                bindings,
+                &mut salted_ctx,
+                selected.0,
+                chunk,
+                false,
             ) {
                 starts.extend(new_start(start));
                 break;

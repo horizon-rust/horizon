@@ -2260,6 +2260,8 @@ trait SeededPipeline: Send + Sync {
     fn set_saved_starts(&self, source: Arc<SavedStructureStarts>);
     /// Trims the structure starts built from now on to the pieces `shaper` keeps.
     fn set_piece_filter(&self, shaper: Arc<dyn horizon_core::chunk_shape::ChunkShaper>);
+    /// Install optional frontier-safe structure placement salting before workers run.
+    fn set_structure_salting(&self, salting: super::structure::frontier::StructureSalting);
     fn generate(
         &self,
         worker: &mut WorkerState,
@@ -2502,11 +2504,17 @@ where
                 if salt != 0 {
                     generator.set_feature_seed_salt(salt);
                 }
+                if let Some(salting) = self.structures.as_ref().and_then(|s| s.structure_salting()) {
+                    generator.set_structure_salting(salting.clone());
+                }
                 Ok(generator)
             }
             (Ok(generator), None) => {
                 if salt != 0 {
                     generator.set_feature_seed_salt(salt);
+                }
+                if let Some(salting) = self.structures.as_ref().and_then(|s| s.structure_salting()) {
+                    generator.set_structure_salting(salting.clone());
                 }
                 Ok(generator)
             }
@@ -2604,6 +2612,11 @@ where
     fn set_piece_filter(&self, shaper: Arc<dyn horizon_core::chunk_shape::ChunkShaper>) {
         if let Some(structures) = &self.structures {
             structures.set_piece_filter(shaper);
+        }
+    }
+    fn set_structure_salting(&self, salting: super::structure::frontier::StructureSalting) {
+        if let Some(structures) = &self.structures {
+            structures.set_structure_salting(salting);
         }
     }
     fn forget_structure_starts(&self) {
@@ -3399,6 +3412,10 @@ impl OverworldGenerator {
     /// Install before workers run, so every cache miss can consult the save before generation.
     pub fn set_saved_starts(&self, source: Arc<SavedStructureStarts>) {
         self.pipeline.set_saved_starts(source);
+    }
+    /// Install optional frontier-safe structure placement salting before workers run.
+    pub fn set_structure_salting(&self, salting: super::structure::frontier::StructureSalting) {
+        self.pipeline.set_structure_salting(salting);
     }
     /// What the shared caches hold, for `horizon-ctl memory`.
     pub fn cache_census(&self) -> CacheCensus {

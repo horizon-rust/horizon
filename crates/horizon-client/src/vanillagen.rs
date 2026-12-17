@@ -739,6 +739,13 @@ impl VanillaTerrain {
         let worker = worker.get_or_insert_with(|| self.generator.worker());
         worker.structure_starts(ChunkPos::new(x, z))
     }
+    /// Install optional frontier-safe structure placement salting before workers run.
+    pub fn set_structure_salting(
+        &self,
+        salting: horizon_world::worldgen::structure::frontier::StructureSalting,
+    ) {
+        self.generator.set_structure_salting(salting);
+    }
     /// The structure starts a chunk owns when the generator holds them already, else None:
     /// nothing is read from the save and nothing is built.
     pub fn cached_starts_at(

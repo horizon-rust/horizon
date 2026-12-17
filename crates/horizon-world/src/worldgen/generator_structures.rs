@@ -6,11 +6,12 @@ use super::{
     generator::{ChunkWork, GeneratorData, GeneratorError, shard_of},
     structure::{
         StructureResources,
+        frontier::StructureSalting,
         jigsaw::PoolPiece,
         start::{
-            Piece, Rings, StartContext, StructureDef, StructureKind, StructureRegistry,
-            StructureStart, beardifier, create_starts, create_starts_with_saved, may_start,
-            trim_starts, try_generate,
+            Piece, Rings, StartContext, StartPlacement, StructureDef, StructureKind,
+            StructureRegistry, StructureStart, beardifier, create_starts, create_starts_salted,
+            may_start, trim_starts, try_generate,
         },
         stronghold::RingSearch,
     },
@@ -65,6 +66,8 @@ pub(super) struct StructureState {
     /// The level's chunk shaper, whose `keeps_piece` trims every new start
     /// (`chunk_shaper::chunk_shaper_for`).
     piece_filter: OnceLock<Arc<dyn horizon_core::chunk_shape::ChunkShaper>>,
+    /// Optional frontier-safe structure placement salting (`horizon-structure-seed-salt`).
+    salting: OnceLock<StructureSalting>,
 }
 
 /// Chunk generation resolves just the searches that can affect a start.
@@ -431,6 +434,7 @@ impl StructureState {
             ring_seed: None,
             fixed_biome: false,
             piece_filter: OnceLock::new(),
+            salting: OnceLock::new(),
         }))
     }
     /// `FlatLevelGeneratorSettings.structureOverrides`: only the structure sets named
@@ -783,6 +787,13 @@ impl StructureState {
     pub(super) fn set_piece_filter(&self, shaper: Arc<dyn horizon_core::chunk_shape::ChunkShaper>) {
         let _ = self.piece_filter.set(shaper);
     }
+    /// Install frontier-safe structure seed salting before workers run.
+    pub(super) fn set_structure_salting(&self, salting: StructureSalting) {
+        let _ = self.salting.set(salting);
+    }
+    pub(super) fn structure_salting(&self) -> Option<&StructureSalting> {
+        self.salting.get()
+    }
     /// `starts` trimmed by the level's chunk shaper, when it has one.
     fn trimmed(&self, starts: Vec<StructureStart>) -> Vec<StructureStart> {
         match self.piece_filter.get() {
@@ -907,13 +918,14 @@ impl StructureState {
         // Saved starts stay whole: their blocks are in the saved chunks already, and neighbours
         // still need every piece of them. Only new starts are trimmed to the shaper, each as it
         // is made, so the saved ones are told apart by origin rather than by place in the list.
-        let starts = create_starts_with_saved(
-            &self.registry,
-            &self.resources,
-            &self.bindings,
+        let starts = create_starts_salted(
+            (&self.registry, &self.resources, &self.bindings),
             context,
-            possible,
-            &rings,
+            StartPlacement {
+                possible_sets: possible,
+                rings: &rings,
+                salting: self.salting.get(),
+            },
             chunk,
             saved,
             |start| self.trimmed(vec![start]).pop(),
@@ -1104,27 +1116,49 @@ impl StructureState {
                                 continue;
                             }
                             let (sx, sz) = (cx + spacing * dx, cz + spacing * dz);
-                            let Some(c) = self.registry.potential_chunk(set, seed, sx, sz) else {
-                                continue;
-                            };
-                            if !self.registry.candidate_allows_start(
-                                set,
-                                seed,
-                                c.x,
-                                c.z,
-                                spread_rings,
-                                true,
-                            ) {
-                                continue;
-                            }
-                            if let Some(name) = found_at(self, context, c) {
-                                let p = set.locate_pos(c);
-                                let d = dist(p);
-                                if best.as_ref().is_none_or(|(b, ..)| d < *b) {
-                                    best = Some((d, name, p));
+                            let salting = self.salting.get().filter(|s| s.salt != 0);
+                            let mut candidates = [(ChunkPos::new(0, 0), 0i64); 2];
+                            let mut count = 0usize;
+                            if let Some(salting) = salting {
+                                if let Some(c) = self.registry.potential_chunk(set, seed, sx, sz)
+                                    && salting.frontier.contains(c)
+                                {
+                                    candidates[count] = (c, seed);
+                                    count += 1;
                                 }
-                                found_in_ring = true;
-                                break 'ring;
+                                let salted_seed = seed ^ salting.salt;
+                                if let Some(c) =
+                                    self.registry.potential_chunk(set, salted_seed, sx, sz)
+                                    && !salting.frontier.contains(c)
+                                {
+                                    candidates[count] = (c, salted_seed);
+                                    count += 1;
+                                }
+                            } else if let Some(c) = self.registry.potential_chunk(set, seed, sx, sz)
+                            {
+                                candidates[count] = (c, seed);
+                                count += 1;
+                            }
+                            for &(c, eff_seed) in &candidates[..count] {
+                                if !self.registry.candidate_allows_start(
+                                    set,
+                                    eff_seed,
+                                    c.x,
+                                    c.z,
+                                    spread_rings,
+                                    true,
+                                ) {
+                                    continue;
+                                }
+                                if let Some(name) = found_at(self, context, c) {
+                                    let p = set.locate_pos(c);
+                                    let d = dist(p);
+                                    if best.as_ref().is_none_or(|(b, ..)| d < *b) {
+                                        best = Some((d, name, p));
+                                    }
+                                    found_in_ring = true;
+                                    break 'ring;
+                                }
                             }
                         }
                     }
@@ -1612,6 +1646,7 @@ mod tests {
             ring_seed: None,
             fixed_biome: false,
             piece_filter: OnceLock::new(),
+            salting: OnceLock::new(),
             ring_zone_reach: None,
             biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
         };
@@ -1847,6 +1882,7 @@ mod tests {
             ring_seed: None,
             fixed_biome: false,
             piece_filter: OnceLock::new(),
+            salting: OnceLock::new(),
             ring_zone_reach: None,
             biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
         };
@@ -2712,6 +2748,7 @@ mod tests {
                 ring_seed: None,
                 fixed_biome: false,
                 piece_filter: OnceLock::new(),
+                salting: OnceLock::new(),
                 ring_zone_reach: None,
                 biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
             }
@@ -3073,6 +3110,7 @@ mod tests {
                 ring_seed: None,
                 fixed_biome: false,
                 piece_filter: OnceLock::new(),
+                salting: OnceLock::new(),
                 ring_zone_reach: None,
                 biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
             }
