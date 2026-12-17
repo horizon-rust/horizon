@@ -7200,6 +7200,12 @@ mod lava_cauldron_probe_tests {
             ("item inside", entity_box(0.5, 64.5, 0.5, 0.25, 0.25), 1),
         ];
         for (name, bounds, expected) in cases {
+            // Pin the standalone scan still used by swept vehicle checks.
+            assert_eq!(
+                lava_cauldron_contacts(&world, &registry, bounds),
+                expected,
+                "{name}"
+            );
             // The fused item scan's cauldron count for `bounds`: blocks in
             // the deflated range passing the singular shape test.
             let epsilon = f64::from(1e-5_f32);
