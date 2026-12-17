@@ -144,7 +144,9 @@ impl Game<'_> {
                 if general_row_live(self, index, mount)
                     && mount.is_none_or(|v| self.stop_general_riding(id, v))
                 {
-                    // `Entity.commonTick`'s setOldPosAndRot and tickCount.
+                    // `Entity.commonTick`'s setOldPosAndRot and tickCount: the row's
+                    // previous position and rotation are its current ones and its
+                    // tick counter advances.
                     let row = &mut self.resident_entities.general.rows[index];
                     row.previous = row.position;
                     row.previous_rotation = row.rotation;
