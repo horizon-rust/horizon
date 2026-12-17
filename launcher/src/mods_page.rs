@@ -602,7 +602,10 @@ impl Mods {
         // Registry gaps stay visible while being checked and on failure: the player can
         // inspect the target and the other releases even when Install isn't available.
         shown(&self.results, self.everything || show_other_apis, |p| {
-            if p.source == SourceId::Horizon {
+            if p.kind == PackKind::Mod
+                && p.source == SourceId::Horizon
+                && can_install_in(p.kind, p.source, self.java.as_ref())
+            {
                 p.support()
             } else {
                 self.support(p)
@@ -3304,5 +3307,40 @@ mod tests {
         };
         assert_eq!(shown(&results, false, support), [1, 3]);
         assert_eq!(shown(&results, true, support), [0, 1, 2, 3]);
+    }
+
+    #[gpui::test]
+    fn java_instance_hides_horizon_shaders_unless_show_everything_is_on(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut mods = Mods::new(cx);
+            let shader = Project {
+                source: SourceId::Horizon,
+                id: "aurora".into(),
+                slug: "aurora".into(),
+                title: "Aurora".into(),
+                summary: String::new(),
+                author: String::new(),
+                downloads: 0,
+                page: String::new(),
+                icon: None,
+                license: String::new(),
+                kind: PackKind::Shader,
+                game_versions: vec!["26.3".into()],
+                loaders: vec!["horizon".into()],
+                built_for: None,
+                blocked: None,
+            };
+            mods.kind = PackKind::Shader;
+            mods.results = vec![shader];
+            mods.java = Some(Target {
+                minecraft: "1.21.1".into(),
+                loader: Some("fabric".into()),
+            });
+            assert!(mods.shown().is_empty());
+            mods.everything = true;
+            assert_eq!(mods.shown(), [0]);
+        });
     }
 }

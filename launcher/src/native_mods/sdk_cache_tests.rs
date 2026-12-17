@@ -1564,3 +1564,48 @@ fn a_cache_miss_needs_a_current_list() {
     slices(&superseded).unwrap();
     assert_eq!(surfaced(&superseded).unwrap(), "a");
 }
+
+#[test]
+fn stamped_build_data_from_earlier_launcher_backfills_kept_archive() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use horizon_platform::mod_package::build_data;
+
+    let fixture = Fixture::new();
+    // USTAR + xz: the four build-data files with game::tick = "right".
+    let archive = STANDARD.decode("/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/ANpdADMdSf+pYfsTCEx6/NS1x9gg3trWrAmozP+Z0oZ4SABlLQqtlZzW2IaerAbqzAVQJkrrBU6OULx9ySUtpCImUs6qvHZyvbh19TagvZwQHquc8VG9RzqTCVa5cpwuxZ2HZKYUOPXSTZR0JOETgilikKP8UMXqDN632vgBcqQx7XXDYFKdkJe8wAZ26IJ7qjwHIXZ674E65emTi/TBhVDr2Dqi0X9CWmZrC8+x13BcILeSW04KyFDTClmWlX4NmrgNvBm/3BK4FEOy+8uWuDtNqdi/bPALff9kwosAAAAAl+FtlJh38rYAAfYBgFAAAOKfG7yxxGf7AgAAAAAEWVo=").unwrap();
+
+    let sdk = fixture.sdk(&[(build_data::ARCHIVE, &archive)]).unwrap();
+    let folder = fixture.scratch.path().join("base").join(tag(COMMIT));
+    fs::write(folder.join(build_data::ARCHIVE), &archive).unwrap();
+
+    // First fetch unpacks, stamps, and keeps the verified archive.
+    let fps = game_fingerprints(&sdk, &fixture.base()).unwrap();
+    assert_eq!(
+        fps.get("game:fn:game::tick").map(String::as_str),
+        Some("right")
+    );
+    let kept = sdk.dir.join(build_data::ARCHIVE);
+    assert!(kept.is_file());
+
+    // Simulate a build-data slice stamped by an older launcher that did not retain the archive.
+    fs::remove_file(&kept).unwrap();
+    assert!(!kept.exists());
+
+    // A subsequent call backfills the kept archive even though the stamp already holds.
+    let fps = game_fingerprints(&sdk, &fixture.base()).unwrap();
+    assert_eq!(
+        fps.get("game:fn:game::tick").map(String::as_str),
+        Some("right")
+    );
+    assert_eq!(fs::read(&kept).unwrap(), archive);
+
+    // Offline without the archive, the already-stamped slice still succeeds.
+    fs::remove_file(&kept).unwrap();
+    fs::remove_dir_all(fixture.scratch.path().join("base")).unwrap();
+    let fps = game_fingerprints(&sdk, &fixture.base()).unwrap();
+    assert_eq!(
+        fps.get("game:fn:game::tick").map(String::as_str),
+        Some("right")
+    );
+    assert!(!kept.exists());
+}

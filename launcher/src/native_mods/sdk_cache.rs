@@ -1072,6 +1072,11 @@ fn fetch_into(
     // A stamped slice too is used only while today's list and release keys still vouch for it.
     trusted(sdk, base, name)?;
     if stamp_holds(sdk, name, into) {
+        if name == horizon_platform::mod_package::build_data::ARCHIVE
+            && !sdk.dir.join(name).is_file()
+        {
+            keep_missing_build_data(sdk, base, name, into, own_download, stop);
+        }
         return Ok(());
     }
     let stopped = || stop().is_err();
@@ -1220,6 +1225,12 @@ fn in_place(
         return Err(Made::Refused(Refusal::Cancelled));
     };
     if stamp_holds(sdk, name, into) {
+        if name == horizon_platform::mod_package::build_data::ARCHIVE
+            && !sdk.dir.join(name).is_file()
+            && (downloaded || archive_matches_index(sdk, name, archive))
+        {
+            keep_build_data_archive(sdk, name, archive, downloaded);
+        }
         return Ok(());
     }
     match fs::remove_file(stamp) {
@@ -1238,19 +1249,7 @@ fn in_place(
     // writable extraction as evidence of game-code compatibility. A missing copy merely
     // leaves those checks undecided; it must not prevent the player's build.
     if name == horizon_platform::mod_package::build_data::ARCHIVE {
-        let keep = || -> std::io::Result<()> {
-            if downloaded {
-                return fs::rename(archive, sdk.dir.join(name));
-            }
-            // A local SDK mirror owns its files.
-            let mut kept = tempfile::NamedTempFile::new_in(&sdk.dir)?;
-            std::io::copy(&mut fs::File::open(archive)?, &mut kept)?;
-            kept.persist(sdk.dir.join(name))?;
-            Ok(())
-        };
-        if let Err(error) = keep() {
-            eprintln!("Could not keep {name} for mod compatibility checks: {error}");
-        }
+        keep_build_data_archive(sdk, name, archive, downloaded);
     }
     let files = listing(into).ok_or_else(|| {
         Made::Refused(Refusal::Cache(trf(
@@ -1265,6 +1264,92 @@ fn in_place(
     })
     .expect("a stamp serializes");
     write_whole(stamp, &stamp_text).map_err(Made::Refused)
+}
+
+fn archive_matches_index(sdk: &Sdk, name: &str, archive: &Path) -> bool {
+    let Ok(listed) = sdk.index.asset(name) else {
+        return false;
+    };
+    fs::metadata(archive).is_ok_and(|meta| meta.len() == listed.size)
+        && fs::read(archive)
+            .is_ok_and(|bytes| bytes.len() as u64 == listed.size && sha256(&bytes) == listed.sha256)
+}
+
+fn keep_build_data_archive(sdk: &Sdk, name: &str, archive: &Path, downloaded: bool) {
+    let keep = || -> std::io::Result<()> {
+        if downloaded {
+            return fs::rename(archive, sdk.dir.join(name));
+        }
+        // A local SDK mirror owns its files.
+        let mut kept = tempfile::NamedTempFile::new_in(&sdk.dir)?;
+        std::io::copy(&mut fs::File::open(archive)?, &mut kept)?;
+        kept.persist(sdk.dir.join(name))?;
+        Ok(())
+    };
+    if let Err(error) = keep() {
+        eprintln!("Could not keep {name} for mod compatibility checks: {error}");
+    }
+}
+
+/// Best-effort backfill of `build-data.tar.xz` when the unpacked slice was already stamped by an
+/// older launcher that did not retain the archive. Any failure is ignored so an existing stamped
+/// slice keeps working offline.
+fn keep_missing_build_data(
+    sdk: &Sdk,
+    base: &Base,
+    name: &str,
+    into: &Path,
+    own_download: bool,
+    stop: &dyn Fn() -> Result<(), String>,
+) {
+    let Ok(listed) = sdk.index.asset(name) else {
+        return;
+    };
+    if stop().is_err() || downloadable(sdk, base).is_err() {
+        return;
+    }
+    let tag = tag(sdk.commit());
+    if let Some(path) = base.local(&tag, name) {
+        if archive_matches_index(sdk, name, &path) {
+            keep_build_data_archive(sdk, name, &path, false);
+        }
+        return;
+    }
+    let parent = into.parent().expect("a slice folder has a parent");
+    let file = match own_download {
+        true => parent.join(format!("{name}.{}.download", unique())),
+        false => parent.join(format!("{name}.download")),
+    };
+    for one in base.each() {
+        let Ok(Some(body)) = one.open(&tag, name) else {
+            if stop().is_err() {
+                return;
+            }
+            continue;
+        };
+        let saved = crate::backend::save_checked_until(
+            crate::dist::AtMost::exactly(body, listed.size, name),
+            listed.size,
+            name,
+            &listed.sha256,
+            &file,
+            &|_| {},
+            stop,
+        );
+        if saved.is_ok() {
+            if stop().is_ok() && !sdk.dir.join(name).is_file() {
+                keep_build_data_archive(sdk, name, &file, true);
+            }
+            if file.exists() {
+                let _ = fs::remove_file(&file);
+            }
+            return;
+        }
+        let _ = fs::remove_file(&file);
+        if stop().is_err() {
+            return;
+        }
+    }
 }
 
 /// The build id the game release `version` was made from, as its copy of its SDK's index names
