@@ -48,6 +48,16 @@ impl Game<'_> {
     /// `LoomScreen.containerChanged`: the error flag, whether the pattern
     /// buttons show (only when an input changed), and the scroller reset.
     pub(super) fn loom_screen_changed(&mut self) {
+        let dyeable_input = self
+            .station
+            .as_ref()
+            .and_then(|s| s.inputs[0].as_ref())
+            .is_some_and(|b| banner::Banners::is_loom_dyeable(self.items(), b));
+        let has_max = self
+            .station
+            .as_ref()
+            .and_then(|s| s.inputs[0].as_ref())
+            .is_some_and(|b| banner::Banners::has_max_layers(self.items(), b));
         let Some(s) = self.station.as_mut().filter(|s| s.kind == Kind::Loom) else {
             return;
         };
@@ -57,10 +67,13 @@ impl Game<'_> {
             s.inputs[2].clone(),
         ];
         let l = &mut s.loom;
-        l.has_max = inputs[0].as_ref().is_some_and(banner::has_max_layers);
+        l.has_max = has_max;
         if inputs != l.last_inputs {
             l.display =
-                inputs[0].is_some() && inputs[1].is_some() && !l.has_max && !l.patterns.is_empty();
+                inputs[0].is_some()
+                    && (inputs[1].is_some() || dyeable_input)
+                    && !l.has_max
+                    && !l.patterns.is_empty();
         }
         if l.start_row >= l.total_rows() {
             l.start_row = 0;
@@ -335,14 +348,20 @@ impl Game<'_> {
         let result = s
             .result
             .as_ref()
-            .and_then(|r| Some((banner::banner_color(&r.item)?, banner::layers(r))));
+            .and_then(|r| {
+                // A `horizon:loom_dyeable` result is drawn on a white base.
+                let base = banner::banner_color(&r.item).or_else(|| {
+                    banner::Banners::is_loom_dyeable(&self.items(), r).then_some("white")
+                })?;
+                Some((base, banner::layers(r)))
+            });
         let view = LoomView {
             width: 176,
             height: 166,
             left: 0,
             top: 0,
             has_banner: s.inputs[0].is_some(),
-            has_dye: s.inputs[1].is_some(),
+            has_dye: s.inputs[1].is_some() || s.inputs[0].as_ref().is_some_and(|b| banner::Banners::is_loom_dyeable(&self.items(), b)),
             has_pattern: s.inputs[2].is_some(),
             patterns: &l.patterns,
             selected: l.selected.map_or(-1, |i| i as i32),

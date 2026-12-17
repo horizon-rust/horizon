@@ -138,8 +138,11 @@ impl Menu {
             // LoomMenu's result onTake: one banner and one dye are used up.
             self.remove(env, 0, 1);
             self.remove(env, 1, 1);
-            if self.state.containers[MAIN][0].is_none() || self.state.containers[MAIN][1].is_none()
-            {
+            if !crate::banner::Banners::loom_has_inputs(
+                env.items,
+                self.state.containers[MAIN][0].as_ref(),
+                self.state.containers[MAIN][1].as_ref(),
+            ) {
                 self.state.data[0] = -1;
             }
             self.take_sound("minecraft:ui.loom.take_result");

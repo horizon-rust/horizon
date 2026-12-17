@@ -1148,12 +1148,16 @@ impl Menu {
     fn loom_setup_result(&mut self, env: &Env, pattern: &str) {
         self.touch();
         let mut result = None;
-        if let (Some(banner_stack), Some(dye)) = (
-            self.state.containers[MAIN][0].as_ref(),
-            self.state.containers[MAIN][1].as_ref(),
-        ) && let Some(color) = env.banners.loom_dye(env.items, dye)
-        {
-            result = Some(banner::loom_result(banner_stack, &color, pattern));
+        if let Some(banner_stack) = self.state.containers[MAIN][0].as_ref() {
+            // A `horizon:loom_dyeable` item may go without a dye (its dyeless patterns, applied in white).
+            let color = match self.state.containers[MAIN][1].as_ref() {
+                Some(dye) => env.banners.loom_dye(env.items, dye),
+                None if Banners::is_loom_dyeable(env.items, banner_stack) => Some(Arc::from("white")),
+                None => None,
+            };
+            if let Some(color) = color {
+                result = Some(banner::loom_result(banner_stack, &color, pattern));
+            }
         }
         self.state.containers[RESULT][0] = result;
     }
@@ -1161,8 +1165,11 @@ impl Menu {
     /// `LoomMenu.slotsChanged`.
     fn loom_changed(&mut self, env: &Env) {
         self.touch();
-        let has_inputs =
-            self.state.containers[MAIN][0].is_some() && self.state.containers[MAIN][1].is_some();
+        let has_inputs = Banners::loom_has_inputs(
+            env.items,
+            self.state.containers[MAIN][0].as_ref(),
+            self.state.containers[MAIN][1].as_ref(),
+        );
         if !has_inputs {
             self.state.containers[RESULT][0] = None;
             self.state.loom_patterns.clear();
@@ -1172,10 +1179,15 @@ impl Menu {
         let selected = self.state.data[0];
         let valid = selected >= 0 && (selected as usize) < self.state.loom_patterns.len();
         let pattern_item = self.state.containers[MAIN][2].clone();
-        let previous = std::mem::replace(
-            &mut self.state.loom_patterns,
-            env.banners.selectable(pattern_item.as_ref()),
-        );
+        let dye_present = self.state.containers[MAIN][1].is_some();
+        let selectable = match self.state.containers[MAIN][0].as_ref() {
+            Some(banner_stack) => {
+                env.banners
+                    .selectable_for(env.items, banner_stack, dye_present, pattern_item.as_ref())
+            }
+            None => Vec::new(),
+        };
+        let previous = std::mem::replace(&mut self.state.loom_patterns, selectable);
         let shown = if self.state.loom_patterns.len() == 1 {
             self.state.data[0] = 0;
             Some(self.state.loom_patterns[0].clone())
@@ -1199,7 +1211,7 @@ impl Menu {
             Some(pattern) => {
                 let full = self.state.containers[MAIN][0]
                     .as_ref()
-                    .is_some_and(banner::has_max_layers);
+                    .is_some_and(|b| Banners::has_max_layers(env.items, b));
                 if full {
                     self.state.data[0] = -1;
                     self.state.containers[RESULT][0] = None;
@@ -1754,7 +1766,7 @@ impl Menu {
             }
             Role::Ingredient => env.brewing.is_reagent(stack),
             Role::BrewFuel => crate::brewing::brewing_fuel(env.items, stack).is_some(),
-            Role::LoomBanner => Self::is_banner(stack),
+            Role::LoomBanner => Banners::is_loom_banner(env.items, stack),
             Role::LoomDye => env.banners.loom_dye(env.items, stack).is_some(),
             Role::LoomPattern => env.banners.is_pattern_item(env.items, stack),
             Role::GrindInput => {
@@ -1787,11 +1799,6 @@ impl Menu {
             &*stack.item,
             "minecraft:paper" | "minecraft:map" | "minecraft:glass_pane"
         )
-    }
-
-    /// `BannerItem`.
-    fn is_banner(stack: &ItemStack) -> bool {
-        stack.item.ends_with("_banner")
     }
 
     fn may_pickup(&self, env: &Env, s: usize) -> bool {
@@ -2620,7 +2627,7 @@ impl Menu {
                         return None;
                     }
                 } else if index > 3 {
-                    let target = if Self::is_banner(&stack) {
+                    let target = if Banners::is_loom_banner(env.items, &stack) {
                         Some(0)
                     } else if env.banners.loom_dye(env.items, &stack).is_some() {
                         Some(1)
