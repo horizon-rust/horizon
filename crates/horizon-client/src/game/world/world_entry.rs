@@ -443,21 +443,25 @@ impl Game<'_> {
             &self.res.motion().health
         };
         let health = base.with_packs(root, &overlay, reload)?;
-        let shared = self.res.rest.get().filter(|rest| {
+        // The startup tables of the same data. The items read nothing a code mod adds (its
+        // recipe kinds are another matter), so a pack with code mods shares them too: the items
+        // are a quarter of a gigabyte a second copy would hold.
+        let shared_data = self.res.rest.get().filter(|rest| {
             let inputs = &rest.table_inputs;
             !reload
                 && !has_native_files
                 && stack.builtin.is_some()
                 && stack.enabled_packs().next().is_none()
                 && !conditions.has_registered()
-                && mod_api::__private::installed_code_ids().next().is_none()
                 && inputs.root == root
                 && inputs.content.same_generation(stack.content.source())
                 && inputs.conditions == conditions
                 && std::ptr::eq(inputs.registry, self.pack.assets.registry)
         });
+        // Code mods register recipe kinds: the recipes and stations load again with them.
+        let shared = shared_data.filter(|_| mod_api::__private::installed_code_ids().next().is_none());
         let (items, bindings_match) = startup::time("world.items", || -> Result<_> {
-            let mut items = if let Some(rest) = shared {
+            let mut items = if let Some(rest) = shared_data {
                 (*rest.items).clone()
             } else {
                 Items::load(
@@ -471,9 +475,9 @@ impl Game<'_> {
             class_tags::install(&mut items, self.res.facts());
             api_values::resolve_enchantment_registry(&items)?;
             let names_match =
-                shared.is_some() && same_component_damage_registry(&items, &health.damage);
+                shared_data.is_some() && same_component_damage_registry(&items, &health.damage);
             let tags_match =
-                shared.is_some() && same_enchantment_damage_tags(&items, &health.damage);
+                shared_data.is_some() && same_enchantment_damage_tags(&items, &health.damage);
             // Bind the world-specific catalog. Equal bindings can share the
             // startup snapshots.
             if !tags_match {
