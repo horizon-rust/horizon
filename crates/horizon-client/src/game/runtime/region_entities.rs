@@ -42,6 +42,8 @@ const FAR_ANSWER_TICKS: u64 = 100;
 /// region.
 const FAR_TARGET_RETRY_TICKS: u64 = 20;
 
+type PetReplies = FxHashMap<u32, std::sync::mpsc::Receiver<(u128, Vec3)>>;
+
 /// What a game keeps about entities crossing between regions.
 #[derive(Default)]
 pub(super) struct Crossing {
@@ -51,8 +53,9 @@ pub(super) struct Crossing {
     held: Vec<Parcel>,
     /// Mobs whose target is in another region: the target's UUID and the question asked about it.
     targets: FxHashMap<u32, FarRef>,
-    /// Outstanding landing checks in the owner's region, keyed by pet id.
-    pets: FxHashMap<u32, std::sync::mpsc::Receiver<(u128, Vec3)>>,
+    /// A server game shares this crossing across level passes, but only the
+    /// current level's pets can consume or invalidate their landing checks.
+    pets: FxHashMap<Dim, PetReplies>,
     /// Mobs whose lead's holder is in another region: the question asked about the holder.
     leashes: FxHashMap<u32, FarRef>,
     /// Mobs that go where another entity stands at the next hand-off (a lead's holder in another region): the
@@ -145,13 +148,23 @@ struct Memory {
 }
 
 impl Crossing {
+    fn take_pet_replies(&mut self, dim: Dim) -> PetReplies {
+        self.pets.remove(&dim).unwrap_or_default()
+    }
+
+    fn absorb_pet_replies(&mut self, other: &mut Crossing) {
+        for (dim, replies) in other.pets.drain() {
+            self.pets.entry(dim).or_default().extend(replies);
+        }
+    }
+
     /// What a region game that merges into this one, or goes home, kept about crossings.
     pub(super) fn absorb(&mut self, other: &mut Crossing) {
         self.waiting.append(&mut other.waiting);
         self.held.append(&mut other.held);
         self.targets.extend(other.targets.drain());
         self.leashes.extend(other.leashes.drain());
-        self.pets.extend(other.pets.drain());
+        self.absorb_pet_replies(other);
         self.follow.extend(other.follow.drain());
         self.trips.append(&mut other.trips);
         other.arrivals_stuck = 0;
@@ -189,7 +202,10 @@ impl Crossing {
 
     /// Bounded human-readable sample entries for parcels still in `held` / `waiting` for `dim`.
     pub(super) fn parcel_samples_in_dim(&self, dim: Dim, out: &mut Vec<String>, limit: usize) {
-        for (label, list) in [("held-parcel", &self.held), ("waiting-parcel", &self.waiting)] {
+        for (label, list) in [
+            ("held-parcel", &self.held),
+            ("waiting-parcel", &self.waiting),
+        ] {
             for p in list.iter().filter(|p| p.dim.is_none_or(|d| d == dim)) {
                 p.push_samples(label, out, limit);
                 if out.len() >= limit {
@@ -364,7 +380,13 @@ impl Parcel {
             push(&m.kind.id, m.id, m.position.x, m.position.y, m.position.z);
         }
         for d in &self.dropped {
-            push("minecraft:item", d.id, d.position.x, d.position.y, d.position.z);
+            push(
+                "minecraft:item",
+                d.id,
+                d.position.x,
+                d.position.y,
+                d.position.z,
+            );
         }
         for o in &self.orbs {
             push(
@@ -454,7 +476,13 @@ impl Parcel {
             );
         }
         for t in &self.tnts {
-            push("minecraft:tnt", t.id, t.position.x, t.position.y, t.position.z);
+            push(
+                "minecraft:tnt",
+                t.id,
+                t.position.x,
+                t.position.y,
+                t.position.z,
+            );
         }
     }
 }
@@ -671,7 +699,7 @@ impl Game<'_> {
         let dim = self.dim;
         let ticking = self.entity_ticking_area();
         let mut roster = None;
-        let mut pending = std::mem::take(&mut self.regions.crossing.pets);
+        let mut pending = self.regions.crossing.take_pet_replies(dim);
         for i in 0..self.mobs.len() {
             let m = &self.mobs[i];
             if !m.extra.tame {
@@ -720,7 +748,12 @@ impl Game<'_> {
                         });
                     }
                     Err(TryRecvError::Empty) => {
-                        self.regions.crossing.pets.insert(id, rx);
+                        self.regions
+                            .crossing
+                            .pets
+                            .entry(dim)
+                            .or_default()
+                            .insert(id, rx);
                     }
                     _ => {}
                 }
@@ -731,7 +764,12 @@ impl Game<'_> {
                 .mobs
                 .update(i, |m| teleport_offsets(m).collect::<Vec<_>>());
             let (tx, rx) = channel();
-            self.regions.crossing.pets.insert(id, rx);
+            self.regions
+                .crossing
+                .pets
+                .entry(dim)
+                .or_default()
+                .insert(id, rx);
             self.regions.tasks.entity(
                 uuid,
                 move |game| {
@@ -962,7 +1000,9 @@ impl Game<'_> {
                     uuid: horizon_client::lan::playerdata::ints_uuid(uuid),
                 });
             }
-            self.regions.crossing.pets.remove(&mob);
+            if let Some(replies) = self.regions.crossing.pets.get_mut(&self.dim) {
+                replies.remove(&mob);
+            }
             self.regions.crossing.follow.remove(&mob);
             self.regions.crossing.targets.remove(&mob);
             self.regions.crossing.leashes.remove(&mob);
@@ -1832,4 +1872,32 @@ enum FarPoll {
 fn distance_sq(a: horizon_core::geometry::Vec3, b: [f64; 3]) -> f64 {
     let (dx, dy, dz) = (a.x - b[0], a.y - b[1], a.z - b[2]);
     dx * dx + dy * dy + dz * dz
+}
+
+#[test]
+fn pet_replies_survive_another_level_pass_and_region_absorption() {
+    let mut server = Crossing::default();
+    let mut region = Crossing::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (other_tx, other_rx) = std::sync::mpsc::channel();
+    server
+        .pets
+        .entry(Dim::Overworld)
+        .or_default()
+        .insert(611, rx);
+    region
+        .pets
+        .entry(Dim::Overworld)
+        .or_default()
+        .insert(612, other_rx);
+    server.absorb_pet_replies(&mut region);
+
+    // An empty Nether pass must not discard either Overworld receiver.
+    assert!(server.take_pet_replies(Dim::Nether).is_empty());
+    let pos = Vec3::new(4.5, 64.0, 5.5);
+    tx.send((13, pos)).unwrap();
+    other_tx.send((14, pos)).unwrap();
+    let replies = server.take_pet_replies(Dim::Overworld);
+    assert_eq!(replies[&611].try_recv().unwrap().0, 13);
+    assert_eq!(replies[&612].try_recv().unwrap().0, 14);
 }
