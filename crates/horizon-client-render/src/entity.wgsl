@@ -374,6 +374,13 @@ fn entity_color(in: Out, front: bool) -> vec4<f32> {
         // Enchantment glint: item.fsh's GLINT path, sampled from
         // enchanted_glint_item at the `GLINT_TEXTURING` UV.
         color = glint_over(color, textureSample(glint_tex, glint_sampler, in.glint_uv));
+    } else if in.overlay == 46u {
+        // 46: a foil item faded by its caller (`FADED_GLINT_ITEM_OVERLAY`): the glint
+        // adds its shimmer, but `glint_over`'s alpha floor (`max(color.a, GlintAlpha)`)
+        // would stop the fade part-way, so the caller's alpha is kept.
+        let faded_alpha = color.a;
+        color = glint_over(color, textureSample(glint_tex, glint_sampler, in.glint_uv));
+        color.a = faded_alpha;
     } else if in.overlay == 36u {
         // Enchanted armour (mobs::render::ARMOR_GLINT): enchanted_glint_armor at the scrolling model UV.
         color = glint_over(
@@ -508,7 +515,7 @@ fn sun_weight(in: Out, added: vec3<f32>) -> f32 {
 // it to the frame. The light bytes carry the sprite's origin and the colour bytes its size, both
 // as breaking::stage_light packs them.
 fn energy_swirl_base(in: Out) -> vec4<f32> {
-    if in.overlay == 46u {
+    if in.overlay == 47u {
         if textureSample(atlas, atlas_sampler, in.uv).a < 0.1 { discard; }
         let alpha = globals.fog_ends.w;
         let g = alpha * tinted_glint(
@@ -530,7 +537,7 @@ fn energy_swirl_fog(in: Out) -> f32 {
 }
 @fragment fn fs_energy_swirl(in: Out) -> @location(0) vec4<f32> {
     let color = energy_swirl_base(in);
-    if in.overlay == 46u {
+    if in.overlay == 47u {
         return frame_stored(vec4(color.rgb * (1.0 - energy_swirl_fog(in)), 0.0));
     }
     return frame_stored(vec4(mix(color.rgb, globals.fog_color.rgb, energy_swirl_fog(in)), color.a));

@@ -79,7 +79,7 @@ pub const WATER_MASK_OVERLAY: u32 = 13;
 pub const ENERGY_SWIRL_OVERLAY: u32 = 34;
 /// Standalone additive armour enchantment foil: submits only the scrolling armour glint where the
 /// armour texture is opaque, without drawing the hidden armour material or writing depth/outlines.
-pub const ARMOR_GLINT_ONLY_OVERLAY: u32 = 46;
+pub const ARMOR_GLINT_ONLY_OVERLAY: u32 = 47;
 /// The overlay of entity shadow quads (`RenderTypes.entityShadow`).
 pub const SHADOW_OVERLAY: u32 = 14;
 /// The overlay of translucent-layer particles (`SingleQuadParticle.Layer.translucent`).
@@ -89,6 +89,10 @@ pub const TRANSLUCENT_PARTICLE_OVERLAY: u32 = 15;
 pub const TRANSLUCENT_ITEM_OVERLAY: u32 = 32;
 /// A translucent item with an enchantment glint.
 pub const TRANSLUCENT_GLINT_ITEM_OVERLAY: u32 = 33;
+/// A translucent item with an enchantment glint whose caller faded it (`item_tinted`):
+/// the glint still adds its shimmer, but the output alpha is the vertex alpha, with no
+/// glint-strength floor (overlay 33's `glint_over` would stop the fade at that floor).
+pub const FADED_GLINT_ITEM_OVERLAY: u32 = 46;
 /// The overlay of text in `Font.DisplayMode.POLYGON_OFFSET` (text displays):
 /// drawn like an ordinary entity, pulled toward the camera.
 pub const TEXT_POLYGON_OFFSET_OVERLAY: u32 = 35;
@@ -134,8 +138,8 @@ pub(super) fn ordinary_vertices_at_cuts(
     walked
 }
 
-const OVERLAY_MATERIAL: [u8; 47] = {
-    let mut table = [0u8; 47];
+const OVERLAY_MATERIAL: [u8; 48] = {
+    let mut table = [0u8; 48];
     table[11] = 2;
     table[12] = 3;
     table[WATER_MASK_OVERLAY as usize] = 4;
@@ -143,6 +147,7 @@ const OVERLAY_MATERIAL: [u8; 47] = {
     table[TRANSLUCENT_PARTICLE_OVERLAY as usize] = 7;
     table[TRANSLUCENT_ITEM_OVERLAY as usize] = 8;
     table[TRANSLUCENT_GLINT_ITEM_OVERLAY as usize] = 8;
+    table[FADED_GLINT_ITEM_OVERLAY as usize] = 8;
     table[ENERGY_SWIRL_OVERLAY as usize] = 5;
     table[ARMOR_GLINT_ONLY_OVERLAY as usize] = 5;
     table[TEXT_POLYGON_OFFSET_OVERLAY as usize] = 1;
@@ -1023,7 +1028,9 @@ mod tests {
                 ENERGY_SWIRL_OVERLAY | ARMOR_GLINT_ONLY_OVERLAY => 5,
                 SHADOW_OVERLAY => 6,
                 TRANSLUCENT_PARTICLE_OVERLAY => 7,
-                TRANSLUCENT_ITEM_OVERLAY | TRANSLUCENT_GLINT_ITEM_OVERLAY => 8,
+                TRANSLUCENT_ITEM_OVERLAY
+                | TRANSLUCENT_GLINT_ITEM_OVERLAY
+                | FADED_GLINT_ITEM_OVERLAY => 8,
                 _ => 0,
             }
         };
