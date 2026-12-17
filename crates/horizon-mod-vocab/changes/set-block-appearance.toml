@@ -1,0 +1,3 @@
+ids = ["method:prelude::ClientRenderClientHost::set_block_appearance"]
+why = "Adds ClientRenderClientHost::set_block_appearance: a client mod drawing another block's faces (a copycat) tells the connected-texture pickers what a position shows (Forge getAppearance), so copycats of a connected-texture material join each other as well as real blocks. The pickers' neighbour reads in the chunk mesher and in face_sprite_pick answer the set state."
+migrate = "Additive. Call it from client_tick_post (it needs a mutable host) for each copycat's position with the material's state, and with None when the block entity goes."

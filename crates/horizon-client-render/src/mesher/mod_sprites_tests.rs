@@ -193,6 +193,7 @@ fn world() -> World {
         water_colormap: None,
         mod_fluids: vec![],
         mod_tints: Default::default(),
+        appearances: Default::default(),
         section_geometry: std::sync::Arc::new([]),
         face_pickers: Default::default(),
     };
@@ -397,6 +398,44 @@ fn a_mod_can_ask_the_picker_for_a_face_it_draws_itself() {
     assert_eq!(ask(CASING, world.casing, [5, 3, 4]), None, "nothing joins");
     assert_eq!(ask(CASING, SHEET + 1, [2, 3, 4]), None, "not a sprite of the picker");
     assert_eq!(ask(OTHER, world.casing, [8, 3, 5]), None, "no picker names the block");
+}
+
+/// A mod's appearance for a position (a copycat showing the casing) is what the picker's neighbour read
+/// sees there, so a block next to it joins; taking it back ends the join.
+#[test]
+fn a_set_appearance_is_what_the_pickers_neighbour_reads_see() {
+    let mut world = world();
+    world.pick_with(|r| {
+        r.register(
+            std::sync::Arc::new(JoinEast),
+            vec!["fixture:casing".into()],
+            vec![CASING_SPRITE.into(), SHEET_SPRITE.into()],
+        )
+    });
+    let mut chunk = Chunk::with_layout(0, 0, crate::chunk::ColumnLayout::new(0, 16).unwrap());
+    chunk.set(3, 3, 4, OTHER);
+    let region = [[None, None, None], [None, Some(&chunk), None], [None, None, None]];
+    let ask = || {
+        world.tables.pick_face_sprite(
+            BlockStateId(CASING),
+            world.casing,
+            ModelDirection::East,
+            [2, 3, 4],
+            &region,
+            &world.biomes,
+            BiomeZoom::new(0),
+            0,
+            false,
+        )
+    };
+    assert_eq!(ask(), None, "the neighbour is another block");
+    assert!(world.tables.set_appearance([3, 3, 4], Some(BlockStateId(CASING))));
+    assert!(!world.tables.set_appearance([3, 3, 4], Some(BlockStateId(CASING))), "unchanged");
+    let (name, uv) = ask().expect("the neighbour shows the casing");
+    assert_eq!(name, SHEET_SPRITE);
+    assert!(close(uv, [0.5, 0.0, 1.0, 0.5]), "{uv:?}");
+    assert!(world.tables.set_appearance([3, 3, 4], None));
+    assert_eq!(ask(), None, "taken back");
 }
 
 /// Counts the faces it is asked about and keeps them.

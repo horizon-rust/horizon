@@ -75,6 +75,12 @@ impl Game<'_> {
         )?;
         Some(mod_api::SpritePickRect { texture, uv })
     }
+    /// For a client mod drawing another block's faces (a copycat): what the face sprite pickers' neighbour
+    /// reads see at `pos` from now on (`IForgeBlock.getAppearance`): `state`, or the stored block again for
+    /// None. See `MeshTables::set_appearance`. True when it changed anything.
+    pub(super) fn set_block_appearance(&mut self, pos: [i32; 3], state: Option<BlockStateId>) -> bool {
+        self.pack.context.tables.set_appearance(pos, state)
+    }
     /// For a client mod: each texture's sprite by name (`minecraft:block/stone`, `block/stone`), none for one no
     /// model uses. API 380.
     pub(super) fn texture_sprites(&self, textures: &[&str]) -> Vec<Option<SpriteRef>> {

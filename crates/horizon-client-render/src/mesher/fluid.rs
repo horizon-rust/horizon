@@ -639,6 +639,7 @@ mod tests {
             mod_fluids: vec![None; fluid.index() + 1],
             animated_layers: vec![],
             mod_tints: ModTints::default(),
+            appearances: Default::default(),
             section_geometry: std::sync::Arc::new([]),
             face_pickers: Default::default(),
             colormaps: Vec::new(),
