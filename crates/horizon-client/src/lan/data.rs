@@ -695,7 +695,10 @@ impl SyncData {
                 .into_iter()
                 .map(|(p, v)| (("minecraft".to_owned(), p), v, false))
                 .collect();
-            if *key == "minecraft:enchantment" {
+            // A content mod's own enchantments and banner patterns (`data/<mod>/banner_pattern/`): the
+            // loom reads them from the same files, and tags such as `minecraft:no_item_required` that a
+            // mod extends bind against this registry.
+            if matches!(*key, "minecraft:enchantment" | "minecraft:banner_pattern") {
                 mod_entries(resources, path, &mut entries);
             }
             let mut damage_entries = None;
@@ -2149,6 +2152,63 @@ mod tests {
                 "{registry}: world pack entry sends its data"
             );
         }
+    }
+
+    #[test]
+    fn a_content_mods_banner_patterns_sync_and_bind_tags() {
+        use horizon_world::loot::PackOverlay;
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("registries.json"), "{}").unwrap();
+        std::fs::write(root.path().join("items.json"), "{}").unwrap();
+        for (rel, body) in [
+            (
+                "data/minecraft/banner_pattern/base.json",
+                r#"{"asset_id":"minecraft:base","translation_key":"block.minecraft.banner.base"}"#,
+            ),
+            (
+                "data/umbrellas/banner_pattern/flower.json",
+                r#"{"asset_id":"umbrellas:flower","translation_key":"umbrellas.pattern.flower"}"#,
+            ),
+            (
+                "data/minecraft/tags/banner_pattern/no_item_required.json",
+                r#"{"values":["minecraft:base","umbrellas:flower"]}"#,
+            ),
+        ] {
+            let path = root.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        let sync = SyncData::load(
+            root.path(),
+            &PackOverlay::new(&[]),
+            &horizon_world::item_defaults::read(root.path()).unwrap(),
+            &crate::crafting::ResolvedSources::default(),
+        )
+        .unwrap();
+        let base = sync.id("minecraft:banner_pattern", "minecraft:base").unwrap();
+        let flower = sync.id("minecraft:banner_pattern", "umbrellas:flower").unwrap();
+        let packets = sync.registry_packets(true, &LevelShapes::VANILLA);
+        let packet = packets
+            .iter()
+            .find(|p| p.registry == "minecraft:banner_pattern")
+            .expect("banner_pattern registry packet");
+        assert!(packet.entries[base as usize].data.is_none());
+        assert!(
+            packet.entries[flower as usize].data.is_some(),
+            "a mod's pattern sends its data: no client has the file"
+        );
+        let tags = sync
+            .tags
+            .registries
+            .iter()
+            .find(|r| r.registry == "minecraft:banner_pattern")
+            .expect("banner_pattern tags");
+        let tag = tags
+            .tags
+            .iter()
+            .find(|t| t.name == "minecraft:no_item_required")
+            .expect("the tag binds now that the mod's pattern exists");
+        assert!(tag.ids.contains(&flower));
     }
 
     #[test]
