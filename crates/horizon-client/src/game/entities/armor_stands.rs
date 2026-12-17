@@ -781,7 +781,7 @@ impl Game<'_> {
     /// The armor stand under the crosshair, its distance and the hit point.
     pub(super) fn armor_stand_hit(&self) -> Option<(usize, f64, [f64; 3])> {
         let (eye, dir) = self.aim()?;
-        let reach: f64 = self.entity_reach;
+        let reach: f64 = self.entity_interaction_range();
         let mut best: Option<(usize, f64, [f64; 3])> = None;
         for (i, a) in self.armor_stands.iter().enumerate() {
             // Minecraft.pick never hits the camera entity or its vehicle chain.
@@ -1070,6 +1070,9 @@ impl Game<'_> {
                 super::mace::Spared::Stand(id),
                 magic.then_some(id as i32),
             );
+            if admitted {
+                g.set_player_hurt_target(Some(id));
+            }
             g.special_attack_slowdown(knockback);
         });
         // Player.onAttack: the hit starts the attack strength again, hurt or
@@ -1302,6 +1305,7 @@ impl Game<'_> {
         self.build_stand_gravity_maps();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
         let ticking = self.entity_ticking_area();
+        let mut round = self.native_tick_round();
         // `EntityTypeTags.POWDER_SNOW_WALKABLE_MOBS`: a datapack can add the
         // stand's type, and tag reloads apply to stands already placed.
         let powder_snow_walkable = self
@@ -1317,11 +1321,21 @@ impl Game<'_> {
             moved: Vec::new(),
             powder_snow_walkable,
         };
-        for i in 0..self.armor_stands.len() {
+        let ids: Vec<u32> = self.armor_stands.iter().map(|a| a.id).collect();
+        let mut hint = 0;
+        for id in ids {
+            let Some(i) = (if self.armor_stands.get(hint).is_some_and(|a| a.id == id) {
+                Some(hint)
+            } else {
+                self.armor_stands.iter().position(|a| a.id == id)
+            }) else {
+                continue;
+            };
+            hint = i + 1;
             if !take(&self.armor_stands[i]) {
                 continue;
             }
-            self.tick_one_armor_stand(i, &mut pass, &ticking)?;
+            self.tick_one_armor_stand(i, &mut pass, &ticking, &mut round)?;
         }
         // By id: a damage listener run for an earlier death may have removed a stand.
         for (id, damage_type) in pass.dead {
@@ -1399,6 +1413,7 @@ impl Game<'_> {
         i: usize,
         pass: &mut StandTickPass,
         ticking: &impl Fn(i32, i32) -> bool,
+        round: &mut crate::game::native_ticks::TickRound,
     ) -> Result<()> {
         // Written only if it changes: a `&mut` is a touch (sync_dirty), and
         // assigning before the skip paths below would rebuild every resting
@@ -1416,6 +1431,37 @@ impl Game<'_> {
                 self.armor_stands[i].previous = at;
                 self.armor_stands[i].previous_yaw = self.armor_stands[i].yaw;
             }
+            return Ok(());
+        }
+        let id = self.armor_stands[i].id;
+        let ticks = self.native_tick_pre_one(round, id, "minecraft:armor_stand");
+        // The Pre hook had `&mut self` and may have added or moved an
+        // obstacle: the pass's grid and rest answer predate it, so drop
+        // both and let this stand rebuild them. No listener, no callback,
+        // no drop: the pass keeps sharing its grid.
+        if round.listening() {
+            pass.obstacles = None;
+            pass.obstacle_free = None;
+        }
+        if !ticks {
+            return Ok(());
+        }
+        // The hook had `&mut self`: find the stand again by id.
+        let Some(i) = (if self.armor_stands.get(i).is_some_and(|a| a.id == id) {
+            Some(i)
+        } else {
+            self.armor_stands.iter().position(|a| a.id == id)
+        }) else {
+            return Ok(());
+        };
+        // A Pre hook may have discarded this stand: removal is only
+        // queued, so it is still listed. A discard promises no loot,
+        // so skip its tick body and Post and leave it for the sweep.
+        if self
+            .persist
+            .removals
+            .contains(&super::commands::Target::Stand(id))
+        {
             return Ok(());
         }
         if self.armor_stands[i].first_tick {
@@ -1510,6 +1556,13 @@ impl Game<'_> {
             let a = &self.armor_stands[i];
             let (id, at) = (a.id, a.position);
             self.entity_section_step(id, [at.x, at.y, at.z], [at.x, at.y, at.z]);
+            self.native_tick_post_one(round, id, "minecraft:armor_stand");
+            // The Post hook had `&mut self` and may have added or moved an
+            // obstacle: the next stand must not reuse the stale grid.
+            if round.listening() {
+                pass.obstacles = None;
+                pass.obstacle_free = None;
+            }
             return Ok(());
         }
         let dead_before = pass.dead.len();
@@ -1724,6 +1777,18 @@ impl Game<'_> {
         }
         let (id, from, to) = section_step;
         self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
+        if pass.dead.len() == dead_before
+            && (self.armor_stands.get(i).is_some_and(|a| a.id == id)
+                || self.armor_stands.iter().any(|a| a.id == id))
+        {
+            self.native_tick_post_one(round, id, "minecraft:armor_stand");
+            // The Post hook had `&mut self` and may have added or moved an
+            // obstacle: the next stand must not reuse the stale grid.
+            if round.listening() {
+                pass.obstacles = None;
+                pass.obstacle_free = None;
+            }
+        }
         Ok(())
     }
     /// A lid's `Entity.move` for armor stand `i`, one with physics (vanilla's
