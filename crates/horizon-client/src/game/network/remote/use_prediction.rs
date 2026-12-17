@@ -611,6 +611,7 @@ impl Game<'_> {
         // A successful Item.use always drops the hand (LocalPlayer.itemUsed).
         if self.remote_use_item(Hand::Main) {
             self.heights.item_used(Hand::Main);
+            self.suppress_legacy_block();
             return;
         }
         // The off hand's turn: the event again, then the entity or the block.
@@ -621,6 +622,7 @@ impl Game<'_> {
             if swing {
                 self.swing_hand(Hand::Off, SwingAnimation::DEFAULT);
             }
+            self.suppress_legacy_block();
             return;
         }
         let off_target = if self.remote_use_targets_entity() {
@@ -629,6 +631,7 @@ impl Game<'_> {
             self.remote_use_block(Hand::Off)
         };
         if off_target {
+            self.suppress_legacy_block();
             return;
         }
         if miss && self.offhand.is_none() {
@@ -636,6 +639,9 @@ impl Game<'_> {
         }
         if self.remote_use_item(Hand::Off) {
             self.heights.item_used(Hand::Off);
+            if !self.is_using_offhand_shield() {
+                self.suppress_legacy_block();
+            }
         }
     }
     /// `LivingEntity.updatingUsingItem` on a server client: an item held in

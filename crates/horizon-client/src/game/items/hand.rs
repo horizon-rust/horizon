@@ -555,6 +555,9 @@ impl Game<'_> {
             }
             // Use clicks follow the attack clicks within the tick, against
             // the block the attack may just have broken.
+            if !self.right {
+                self.legacy_block_suppressed = None;
+            }
             let mut used = Ok(());
             for _ in 0..use_clicks {
                 if self.using.is_some() {
@@ -840,6 +843,9 @@ impl Game<'_> {
         let Some(hand) = self.use_item()? else {
             return Ok(());
         };
+        if !self.is_using_offhand_shield() {
+            self.suppress_legacy_block();
+        }
         let (before, after) = match hand {
             Hand::Main => (&before[0], self.stack_in(self.selected).cloned()),
             Hand::Off => (&before[1], self.offhand.clone()),
@@ -865,6 +871,12 @@ impl Game<'_> {
             self.sway.tick_wrapped(self.pitch, self.yaw);
         }
         self.swing.tick();
+        if self
+            .legacy_block_suppressed
+            .is_some_and(|slot| slot != self.selected)
+        {
+            self.legacy_block_suppressed = None;
+        }
         let main = self.inventory[self.selected].clone();
         // Player.tick: a different item resets the attack strength; any change
         // of the stack (`!ItemStack.matches`, e.g. another Efficiency level on

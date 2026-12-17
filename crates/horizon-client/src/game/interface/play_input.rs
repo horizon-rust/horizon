@@ -450,6 +450,9 @@ impl Game<'_> {
         self.sync_toggle(1);
         self.left = self.toggles.is_down(2);
         self.right = self.toggles.is_down(3);
+        if !self.right {
+            self.legacy_block_suppressed = None;
+        }
     }
     /// `MouseHandler.onScroll`: the hotbar (or the spectator menu) takes the wheel only when no
     /// screen is open; a book, lectern, sign or prompt drawn over gameplay is one.
@@ -604,7 +607,12 @@ impl Game<'_> {
             ) {
                 Some(slot @ (0 | 1)) => self.sync_toggle(slot),
                 Some(2) => self.left &= self.toggles.is_down(2),
-                Some(3) => self.right &= self.toggles.is_down(3),
+                Some(3) => {
+                    self.right &= self.toggles.is_down(3);
+                    if !self.right {
+                        self.legacy_block_suppressed = None;
+                    }
+                }
                 _ => {}
             }
         }
