@@ -183,7 +183,7 @@ impl Game<'_> {
     /// reach, and how far along the view it is.
     pub(super) fn redirectable_hit(&self) -> Option<(usize, f64)> {
         let (eye, dir) = self.aim()?;
-        let reach: f64 = self.entity_reach;
+        let reach: f64 = self.entity_interaction_range();
         self.creatures
             .projectiles
             .iter()
@@ -260,6 +260,7 @@ impl Game<'_> {
         }
         self.shulker_bullet_destroyed(&p);
         self.vehicle_attack_sounds(p.aabb(), sweep, magic.then_some(p.id as i32));
+        self.set_player_hurt_target(None);
         self.reset_attack_strength();
         self.swing_arm();
     }
@@ -286,10 +287,8 @@ impl Game<'_> {
             [lo.x + r, lo.y + r, lo.z + r],
             [hi.x - r, hi.y - r, hi.z - r],
         );
-        let d2: f64 = (0..3)
-            .map(|a| (eye[a] - eye[a].clamp(lo[a], hi[a])).powi(2))
-            .sum();
-        let range = self.entity_reach + 3.0;
+        let d2 = horizon_client::lan::guest::eye_to_box_distance_squared(eye, lo, hi);
+        let range = self.entity_interaction_range() + 3.0;
         d2 < range * range
     }
 

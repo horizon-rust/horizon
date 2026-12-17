@@ -231,6 +231,20 @@ impl Game<'_> {
     /// The network charts' samples each tick: `PingDebugMonitor.tick` while
     /// they show, `BandwidthDebugMonitor.tick` always.
     pub(super) fn tick_debug_charts(&mut self) {
+        // ClientDebugSubscriber.tick: purge expired values every tick, and
+        // tell a remote server when the requested set changes. In the
+        // integrated server there is no wire to send it on (the values the
+        // renderers read are computed locally), so only the purge runs.
+        let requested = horizon_client::debug_subscriber::DebugSubscriber::requested_subscriptions(
+            self.debug_charts.fps,
+        );
+        if let Some(request) = self
+            .debug_subscriber
+            .tick(self.world.game_time, &requested)
+            && self.remote.is_some()
+        {
+            self.send(Serverbound::DebugSubscriptionRequest(request));
+        }
         let shown = self.debug && self.debug_charts.network;
         let Some(r) = &self.remote else {
             // The integrated server answers within the tick.
@@ -1014,7 +1028,12 @@ impl Game<'_> {
         self.clipboard.set(text);
     }
     /// The debug renderers' gizmos for a frame (`DebugRenderer.emitGizmos`).
-    pub(super) fn debug_gizmos(&self, alpha: f32, camera: [f64; 3]) -> Gizmos {
+    pub(super) fn debug_gizmos(
+        &self,
+        alpha: f32,
+        camera: [f64; 3],
+        show_entity_hitboxes: bool,
+    ) -> Gizmos {
         let mut g = Gizmos::default();
         self.bounding_box_gizmos(camera, &mut g);
         self.debug_renderer_gizmos(&mut g);
@@ -1029,14 +1048,82 @@ impl Game<'_> {
             let min_y = self.world.bottom_y();
             g.chunk_borders(block, min_y, min_y + self.world.layout().height() - 1);
         }
-        if !self.debug_entry("entity_hitboxes") {
-            return g;
+        if show_entity_hitboxes {
+            let singleplayer_server = self.has_singleplayer_server();
+            let show_local_server = show_local_server_entity_hitboxes();
+            self.for_each_debug_hitbox(alpha, |_, _, part_of, shape| {
+                let [min, max] = shape.bounds;
+                if part_of.is_some() {
+                    draw_dragon_part(&mut g, shape.bounds);
+                } else if let Some(delta) = shape.mob_motion {
+                    for view in mob_hitbox_views(
+                        min,
+                        max,
+                        shape.position,
+                        shape.eye,
+                        shape.view,
+                        delta,
+                        shape.vehicle_slab,
+                        singleplayer_server,
+                        show_local_server,
+                    ) {
+                        g.show_hitboxes(&view);
+                    }
+                } else {
+                    g.entity_box(
+                        min,
+                        max,
+                        shape.position,
+                        shape.eye,
+                        shape.living,
+                        shape.view,
+                    );
+                }
+            });
+        }
+        g
+    }
+
+    /// The entity set and interpolation used by the built-in F3+B draw and replacement renderers.
+    pub(in crate::game) fn for_each_debug_hitbox(
+        &self,
+        alpha: f32,
+        mut emit: impl FnMut(u32, bool, Option<u32>, HitboxShape),
+    ) {
+        macro_rules! entity_box {
+            ($id:expr, $min:expr, $max:expr, $pos:expr, $eye:expr, $living:expr, $view:expr $(,)?) => {
+                emit(
+                    $id,
+                    false,
+                    None,
+                    HitboxShape {
+                        bounds: [$min, $max],
+                        position: $pos,
+                        eye: $eye,
+                        living: $living,
+                        view: $view,
+                        mob_motion: None,
+                        vehicle_slab: None,
+                        vehicle_attachment: None,
+                    },
+                )
+            };
+        }
+        macro_rules! hitbox {
+            ($id:expr, $pos:expr, $size:expr, $eye:expr, $living:expr, $view:expr $(,)?) => {
+                hitbox!(@emit false, $id, $pos, $size, $eye, $living, $view)
+            };
+            (@emit $projectile:expr, $id:expr, $pos:expr, $size:expr, $eye:expr, $living:expr, $view:expr) => {
+                emit($id, $projectile, None, HitboxShape::sized($pos, $size, $eye, $living, $view))
+            };
+        }
+        macro_rules! projectile_box {
+            ($id:expr, $pos:expr, $size:expr, $eye:expr, $living:expr, $view:expr $(,)?) => {
+                hitbox!(@emit true, $id, $pos, $size, $eye, $living, $view)
+            };
         }
         let lerp = |a: f64, b: f64| a + f64::from(alpha) * (b - a);
         let lerpf = |a: f32, b: f32| a + alpha * (b - a);
-        // Read once for the whole pass, not once per mob.
-        let singleplayer_server = self.has_singleplayer_server();
-        let show_local_server = show_local_server_entity_hitboxes();
         for m in self.mobs.iter() {
             if m.removed || m.is_invisible() {
                 continue;
@@ -1071,19 +1158,21 @@ impl Game<'_> {
                         ];
                         (riding, (vmax.x - vmin.x) as f32, (max.x - min.x) as f32)
                     });
-            for hitbox_view in mob_hitbox_views(
-                [min.x, min.y, min.z],
-                [max.x, max.y, max.z],
-                pos,
-                m.eye_height() as f32,
-                view,
-                [m.velocity.x, m.velocity.y, m.velocity.z],
-                vehicle_slab,
-                singleplayer_server,
-                show_local_server,
-            ) {
-                g.show_hitboxes(&hitbox_view);
-            }
+            emit(
+                m.id,
+                false,
+                None,
+                HitboxShape {
+                    bounds: [[min.x, min.y, min.z], [max.x, max.y, max.z]],
+                    position: pos,
+                    eye: m.eye_height() as f32,
+                    living: true,
+                    view,
+                    mob_motion: Some([m.velocity.x, m.velocity.y, m.velocity.z]),
+                    vehicle_slab,
+                    vehicle_attachment: m.extra.seat.map(|(vehicle, offset, _)| (vehicle, offset)),
+                },
+            );
         }
         let copy_dims = |id: u32, vanilla: [f32; 3]| -> ((f32, f32), f32) {
             let [w, h, e] = self.client_copy_answer(id, vanilla).unwrap_or(vanilla);
@@ -1097,7 +1186,7 @@ impl Game<'_> {
             ];
             // EntityType.ITEM: 0.25 by 0.25, eyes at 0.2125.
             let (size, eye) = copy_dims(item.id, [0.25, 0.25, 0.2125]);
-            g.hitbox(pos, size, eye, false, (0.0, 0.0));
+            hitbox!(item.id, pos, size, eye, false, (0.0, 0.0));
         }
         // The other entities (EntityTypes sizes; eyes at 0.85 of the height
         // unless the type sets one). `at` is the interpolated position.
@@ -1114,7 +1203,7 @@ impl Game<'_> {
             let eye = self
                 .client_copy_eye_height_for_id(p.id)
                 .map_or(0.425, |e| e as f32);
-            g.entity_box(min, max, centre, eye, false, step_view(p.step()));
+            entity_box!(p.id, min, max, centre, eye, false, step_view(p.step()));
         }
         for f in self.item_frames.iter().filter(|f| !f.invisible) {
             let (min, max) = f.bounds();
@@ -1122,12 +1211,12 @@ impl Game<'_> {
             let eye = self
                 .client_copy_eye_height_for_id(f.id)
                 .map_or(0.0, |e| e as f32);
-            g.entity_box(min, max, centre, eye, false, step_view(f.step()));
+            entity_box!(f.id, min, max, centre, eye, false, step_view(f.step()));
         }
         for c in &self.cushions {
             let (min, max) = c.bounds();
             let p = c.position;
-            g.entity_box(min, max, [p.x, p.y, p.z], 0.2125, false, (0.0, c.yaw));
+            entity_box!(c.id, min, max, [p.x, p.y, p.z], 0.2125, false, (0.0, c.yaw));
         }
         // Interaction: EntityDimensions.scalable(width, height), so its eyes
         // are at 0.85 of the height. Its rotation is not kept here.
@@ -1138,7 +1227,8 @@ impl Game<'_> {
                 .client_copy_answer(id as u32, vanilla)
                 .unwrap_or(vanilla)[2];
             let p = i.position;
-            g.entity_box(
+            entity_box!(
+                id as u32,
                 [b.min(Axis::X), b.min(Axis::Y), b.min(Axis::Z)],
                 [b.max(Axis::X), b.max(Axis::Y), b.max(Axis::Z)],
                 [p.x, p.y, p.z],
@@ -1160,7 +1250,8 @@ impl Game<'_> {
                 super::entity_sizes::armor_stand_vanilla_dims(a, mod_api::Pose::Standing)
             });
             let size = (w, h);
-            g.hitbox(
+            hitbox!(
+                a.id,
                 at(a.previous, a.position),
                 size,
                 eye,
@@ -1171,7 +1262,14 @@ impl Game<'_> {
         for b in &self.boats {
             let h = super::boats::HEIGHT as f32;
             let (size, eye) = copy_dims(b.id, [super::boats::WIDTH as f32, h, h]);
-            g.hitbox(at(b.previous, b.position), size, eye, false, (0.0, b.yaw));
+            hitbox!(
+                b.id,
+                at(b.previous, b.position),
+                size,
+                eye,
+                false,
+                (0.0, b.yaw),
+            );
         }
         for c in &self.carts {
             let (w, h) = (
@@ -1179,24 +1277,52 @@ impl Game<'_> {
                 super::minecarts::HEIGHT as f32,
             );
             let (size, eye) = copy_dims(c.id, [w, h, h * 0.85]);
-            g.hitbox(at(c.previous, c.position), size, eye, false, (0.0, c.yaw));
+            hitbox!(
+                c.id,
+                at(c.previous, c.position),
+                size,
+                eye,
+                false,
+                (0.0, c.yaw),
+            );
         }
         for o in &self.orbs {
             let (size, eye) = copy_dims(o.id, [0.5, 0.5, 0.425]);
-            g.hitbox(at(o.previous, o.position), size, eye, false, (0.0, 0.0));
+            hitbox!(
+                o.id,
+                at(o.previous, o.position),
+                size,
+                eye,
+                false,
+                (0.0, 0.0),
+            );
         }
         for f in &self.falling {
             let (size, eye) = copy_dims(f.id, f.vanilla_dims());
-            g.hitbox(at(f.previous, f.position), size, eye, false, (0.0, 0.0));
+            hitbox!(
+                f.id,
+                at(f.previous, f.position),
+                size,
+                eye,
+                false,
+                (0.0, 0.0),
+            );
         }
         for t in &self.tnts {
             let (size, eye) = copy_dims(t.id, [0.98, 0.98, 0.15]);
-            g.hitbox(at(t.previous, t.position), size, eye, false, (0.0, 0.0));
+            hitbox!(
+                t.id,
+                at(t.previous, t.position),
+                size,
+                eye,
+                false,
+                (0.0, 0.0),
+            );
         }
         for c in &self.crystals {
             let p = c.position;
             let (size, eye) = copy_dims(c.id, [2.0, 2.0, 1.7]);
-            g.hitbox([p.x, p.y, p.z], size, eye, false, (0.0, 0.0));
+            hitbox!(c.id, [p.x, p.y, p.z], size, eye, false, (0.0, 0.0));
         }
         for p in &self.creatures.projectiles {
             let vanilla = super::entity_sizes::projectile_vanilla_dims(&p.kind);
@@ -1210,18 +1336,29 @@ impl Game<'_> {
                     pos[2] + (v.z - p.position.z),
                 ]
             };
-            g.entity_box(
-                offset(bounds.min_position()),
-                offset(bounds.max_position()),
-                pos,
-                eye,
-                false,
-                (p.pitch, p.yaw),
+            emit(
+                p.id,
+                true,
+                None,
+                HitboxShape {
+                    bounds: [
+                        offset(bounds.min_position()),
+                        offset(bounds.max_position()),
+                    ],
+                    position: pos,
+                    eye,
+                    living: false,
+                    view: (p.pitch, p.yaw),
+                    mob_motion: None,
+                    vehicle_slab: None,
+                    vehicle_attachment: None,
+                },
             );
         }
         for t in &self.tridents {
             let (size, eye) = copy_dims(t.id, [0.5, 0.5, 0.13]);
-            g.hitbox(
+            projectile_box!(
+                t.id,
                 at(t.previous, t.position),
                 size,
                 eye,
@@ -1229,10 +1366,21 @@ impl Game<'_> {
                 (t.pitch, t.yaw),
             );
         }
-        // EntityType.EYE_OF_ENDER: 0.25 by 0.25, never turned.
-        for (previous, now) in self.end.eye_motions() {
+        for t in &self.potions.thrown {
+            projectile_box!(
+                t.id,
+                at(t.previous, t.position),
+                (0.25, 0.25),
+                0.2125,
+                false,
+                (0.0, 0.0),
+            );
+        }
+        // EntityType.EYE_OF_ENDER: 0.25 by 0.25, never turned; extends Entity, not Projectile.
+        for (id, previous, now) in self.end.eye_motions() {
             let v = |p: glam::DVec3| Vec3::new(p.x, p.y, p.z);
-            g.hitbox(
+            hitbox!(
+                id,
                 at(v(previous), v(now)),
                 (0.25, 0.25),
                 0.2125,
@@ -1246,74 +1394,83 @@ impl Game<'_> {
             let yaw = v.x.atan2(v.z).to_degrees() as f32;
             let pitch = v.y.atan2(v.x.hypot(v.z)).to_degrees() as f32;
             let (size, eye) = copy_dims(r.id, [0.25, 0.25, 0.2125]);
-            g.hitbox(at(r.previous, r.position), size, eye, false, (pitch, yaw));
+            projectile_box!(
+                r.id,
+                at(r.previous, r.position),
+                size,
+                eye,
+                false,
+                (pitch, yaw),
+            );
         }
         for h in self
             .hook
             .iter()
-            .map(|h| (h.id, h.previous, h.position))
+            .map(|h| (h.id(), h.previous, h.position))
             .chain(
                 self.remote_hooks
                     .iter()
-                    .map(|h| (h.id, h.previous, h.position)),
+                    .map(|h| (h.id(), h.previous, h.position)),
             )
         {
             let (size, eye) = copy_dims(h.0, [0.25, 0.25, 0.2125]);
-            g.hitbox(at(h.1, h.2), size, eye, false, (0.0, 0.0));
+            projectile_box!(h.0, at(h.1, h.2), size, eye, false, (0.0, 0.0));
         }
         for b in &self.bolts {
-            g.hitbox(b.at, (0.0, 0.0), 0.0, false, (0.0, 0.0));
+            hitbox!(b.id, b.at, (0.0, 0.0), 0.0, false, (0.0, 0.0));
         }
         // AreaEffectCloud.getDimensions: diameter follows synced radius,
         // height is 0.5; EntityDimensions.scalable gives eyes at 85% height.
         for c in &self.potions.clouds {
             let (size, eye) = copy_dims(c.id, super::entity_sizes::cloud_vanilla_dims(c.radius));
-            g.hitbox(c.at, size, eye, false, (0.0, 0.0));
+            hitbox!(c.id, c.at, size, eye, false, (0.0, 0.0));
         }
         // The dragon: 16 by 8, a living entity; its parts follow
         // (`EnderDragon.getSubEntities`, in `showHitboxes`' own order).
         if let Some(d) = self.dragon.as_ref() {
-            let pos = at(d.previous, d.position);
-            // Each part's box at the partial tick, as its own entity's; a
-            // dead dragon's parts are left out, as the projectile targets do.
-            let alive = d.alive();
-            let parts: Vec<([f64; 3], [f64; 3])> = d
-                .part_boxes_at(alpha)
-                .into_iter()
-                .filter(|_| alive)
-                .map(|b| {
-                    (
-                        [b.min(Axis::X), b.min(Axis::Y), b.min(Axis::Z)],
-                        [b.max(Axis::X), b.max(Axis::Y), b.max(Axis::Z)],
-                    )
-                })
-                .collect();
-            let ((width, height), eye) = copy_dims(d.id, [16.0, 8.0, 6.8]);
-            let half = f64::from(width) / 2.0;
-            g.show_hitboxes(&horizon_client::gizmos::HitboxView {
-                min: [pos[0] - half, pos[1], pos[2] - half],
-                max: [pos[0] + half, pos[1] + f64::from(height), pos[2] + half],
-                position: pos,
-                eye_height: eye,
-                living: true,
-                view: (0.0, d.yaw),
-                server_entity: false,
-                delta_movement: [0.0; 3],
-                vehicle_slab: None,
-                dragon_parts: &parts,
-            });
+            let (size, eye) = copy_dims(d.id, [16.0, 8.0, 6.8]);
+            hitbox!(
+                d.id,
+                at(d.previous, d.position),
+                size,
+                eye,
+                true,
+                (0.0, d.yaw),
+            );
+        }
+        if let Some(d) = self.dragon.as_ref().filter(|d| d.alive()) {
+            for (index, bounds) in d.part_boxes_at(alpha).into_iter().enumerate() {
+                let (min, max) = (bounds.min_position(), bounds.max_position());
+                emit(
+                    d.id + index as u32 + 1,
+                    false,
+                    Some(d.id),
+                    HitboxShape {
+                        bounds: [[min.x, min.y, min.z], [max.x, max.y, max.z]],
+                        position: [(min.x + max.x) * 0.5, min.y, (min.z + max.z) * 0.5],
+                        eye: 0.0,
+                        living: false,
+                        view: (0.0, 0.0),
+                        mob_motion: None,
+                        vehicle_slab: None,
+                        vehicle_attachment: None,
+                    },
+                );
+            }
         }
         // The player's own, unless the camera is in its head.
         if !self.camera_type.is_first_person()
             && let Some(p) = &self.player
         {
+            let player_id = self.remote.as_ref().map_or(0, |r| r.entity_id as u32);
             let d = p.dimensions;
             let pos = [
                 lerp(self.previous_position.x, p.position.x),
                 lerp(self.previous_position.y, p.position.y),
                 lerp(self.previous_position.z, p.position.z),
             ];
-            g.hitbox(
+            hitbox!(
+                player_id,
                 pos,
                 (d.width, d.height),
                 d.eye_height,
@@ -1321,7 +1478,53 @@ impl Game<'_> {
                 (self.pitch, self.yaw),
             );
         }
-        g
+    }
+}
+
+fn draw_dragon_part(gizmos: &mut Gizmos, [min, max]: [[f64; 3]; 2]) {
+    gizmos.cuboid(
+        min,
+        max,
+        horizon_client::gizmos::DRAGON_PART,
+        horizon_client::gizmos::STROKE_WIDTH,
+    );
+}
+
+/// Geometry shared by the original debug draw and the native frame projection.
+pub(in crate::game) struct HitboxShape {
+    pub(in crate::game) bounds: [[f64; 3]; 2],
+    pub(in crate::game) position: [f64; 3],
+    pub(in crate::game) eye: f32,
+    pub(in crate::game) living: bool,
+    pub(in crate::game) view: (f32, f32),
+    mob_motion: Option<[f64; 3]>,
+    vehicle_slab: Option<([f64; 3], f32, f32)>,
+    pub(in crate::game) vehicle_attachment: Option<(u32, f64)>,
+}
+
+impl HitboxShape {
+    fn sized(
+        position: [f64; 3],
+        size: (f32, f32),
+        eye: f32,
+        living: bool,
+        view: (f32, f32),
+    ) -> Self {
+        let [x, y, z] = position;
+        let half = f64::from(size.0) / 2.0;
+        Self {
+            bounds: [
+                [x - half, y, z - half],
+                [x + half, y + f64::from(size.1), z + half],
+            ],
+            position,
+            eye,
+            living,
+            view,
+            mob_motion: None,
+            vehicle_slab: None,
+            vehicle_attachment: None,
+        }
     }
 }
 
@@ -1351,7 +1554,7 @@ fn mob_hitbox_views(
     vehicle_slab: Option<([f64; 3], f32, f32)>,
     singleplayer_server: bool,
     show_local_server: bool,
-) -> Vec<horizon_client::gizmos::HitboxView<'static>> {
+) -> impl Iterator<Item = horizon_client::gizmos::HitboxView<'static>> {
     use horizon_client::gizmos::HitboxView;
     let client = HitboxView {
         min,
@@ -1365,17 +1568,12 @@ fn mob_hitbox_views(
         vehicle_slab,
         dragon_parts: &[],
     };
-    if singleplayer_server && show_local_server {
-        vec![
-            client,
-            HitboxView {
-                server_entity: true,
-                ..client
-            },
-        ]
-    } else {
-        vec![client]
-    }
+    std::iter::once(client).chain((singleplayer_server && show_local_server).then_some(
+        HitboxView {
+            server_entity: true,
+            ..client
+        },
+    ))
 }
 
 /// The (x, y) rotations whose view vector is the step of a direction.
