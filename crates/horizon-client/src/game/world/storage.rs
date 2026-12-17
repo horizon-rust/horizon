@@ -274,11 +274,15 @@ impl Game<'_> {
     }
     /// Close the host's open container when its backing block entity is removed.
     pub(super) fn container_block_removed(&mut self, key: (i32, i32, i32), entity: BlockEntity) {
-        // `stopOpen` ignores a removed block entity. Retire its counters
-        // rather than sending a decrement to the block now at this position.
+        // `stopOpen` ignores a removed block entity. Retire its counters and
+        // lid animation state rather than sending a decrement to the block now
+        // at this position.
         if matches!(entity, BlockEntity::Chest(_)) {
+            let pos = [key.0, key.1, key.2];
             self.lid_openers.remove(&key);
-            self.be_anims.shulkers.remove(&[key.0, key.1, key.2]);
+            self.be_anims.chests.remove(&pos);
+            self.be_anims.shulkers.remove(&pos);
+            self.world.shulkers.remove(&pos);
         }
         if self.container != Some(key) {
             return;

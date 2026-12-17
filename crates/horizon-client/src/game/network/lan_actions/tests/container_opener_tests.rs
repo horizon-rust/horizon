@@ -219,3 +219,41 @@ fn replacing_the_block_or_menu_during_open_keeps_the_original_shulker_sound() {
         });
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn breaking_an_open_chest_clears_lid_animation_for_replacement() {
+    const CHEST: [i32; 3] = [0, 64, 0];
+    const SHULKER: [i32; 3] = [2, 64, 0];
+    with_guests(|game| {
+        game.options.dedicated = Some(Vec::new());
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+
+        place(game, CHEST, "minecraft:chest");
+        game.open_block_effect_menu(CHEST);
+        assert_eq!(game.lid_openers.get(&(0, 64, 0)), Some(&1));
+        game.tick_chest_lid(CHEST);
+        assert!(game.chest_lid(CHEST, 1.0) > 0.0);
+
+        place(game, CHEST, "minecraft:air");
+        assert!(game.container.is_none());
+        assert_eq!(game.screen, super::Screen::Playing);
+        assert!(!game.lid_openers.contains_key(&(0, 64, 0)));
+        assert!(!game.be_anims.chests.contains_key(&CHEST));
+
+        place(game, CHEST, "minecraft:chest");
+        game.tick_chest_lid(CHEST);
+        assert_eq!(game.chest_lid(CHEST, 1.0), 0.0);
+
+        place(game, SHULKER, "minecraft:shulker_box");
+        game.open_block_effect_menu(SHULKER);
+        assert!(game.be_anims.shulkers.contains_key(&SHULKER));
+        assert!(game.world.shulkers.contains_key(&SHULKER));
+
+        place(game, SHULKER, "minecraft:air");
+        assert!(!game.be_anims.shulkers.contains_key(&SHULKER));
+        assert!(!game.world.shulkers.contains_key(&SHULKER));
+    });
+}
