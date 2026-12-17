@@ -20,6 +20,13 @@ pub enum CustomArgumentKind {
     Greedy,
     /// One token: every character up to the next space or the end of the line, at least one.
     Token,
+    /// One word or one quoted phrase (`"..."` / `'...'`), as Brigadier's `string()`
+    /// (`QUOTABLE_PHRASE`).
+    Quotable,
+    /// One vanilla identifier (`minecraft:resource_location`): lowercase ASCII letters and digits,
+    /// and `_ - . : /`, stopping at the first other character. The parser receives the original
+    /// spelling as written.
+    Id,
 }
 
 /// One completion a registered custom argument offers.
@@ -1885,14 +1892,11 @@ impl ArgType {
                 if reader.can_read() && reader.peek() == '^' {
                     return Ok(Arg::Coords(parse_local_xz(reader)?));
                 }
-                let center = match self {
-                    ArgType::Vec2 { center } => Some(*center),
-                    _ => None,
-                };
-                let one = |reader: &mut Reader| match center {
-                    None => parse_coord_int(reader),
-                    // Vec2Argument.vec2(): integers are centred on the block unless the argument says not.
-                    Some(center) => parse_coord_double(reader, center),
+                let one = |reader: &mut Reader| match self {
+                    ArgType::ColumnPos => parse_coord_int(reader),
+                    // Vec2Argument.vec2() centres integers on the block; vec2(false) does not.
+                    ArgType::Vec2 { center } => parse_coord_double(reader, *center),
+                    _ => unreachable!(),
                 };
                 let x = one(reader)?;
                 if !reader.can_read() || reader.peek() != ' ' {
@@ -2034,6 +2038,11 @@ impl ArgType {
                             ));
                         }
                         token
+                    }
+                    CustomArgumentKind::Quotable => reader.read_string()?,
+                    CustomArgumentKind::Id => {
+                        read_identifier(reader)?;
+                        reader.string[start..reader.cursor].to_owned()
                     }
                 };
                 match (custom.parse)(&text) {

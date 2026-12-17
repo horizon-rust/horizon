@@ -264,7 +264,13 @@ impl Game<'_> {
                 .dragon
                 .as_ref()
                 .map(|d| [d.position.x, d.position.y, d.position.z]);
-            self.post_attack_bursts(&held, "minecraft:ender_dragon", origin);
+            self.post_attack_bursts(
+                &held,
+                "minecraft:ender_dragon",
+                origin,
+                Some("minecraft:player"),
+                "minecraft:player",
+            );
         }
     }
 
@@ -498,12 +504,18 @@ impl Game<'_> {
                     if horizon_client::mobs::wither::armor_refuses(m, &p.kind) {
                         return;
                     }
-                    hurt = m.damage(
+                    // `Mob.damage_by`: the charge itself is the direct
+                    // entity (`windCharge(this, owner)`), which the source
+                    // cannot carry, so a killing blow records it —
+                    // Blowback reads it (#20394).
+                    hurt = m.damage_by(
                         crate::game::entity::damage_level_of!(self, scoped),
                         1.0,
                         source,
+                        p.kind.id(),
                     );
                 }
+                self.settle_creaking_hurt(id);
                 if p.owner == Some(Who::Player) {
                     self.remember_mob_player_credit(id);
                 }
@@ -1048,11 +1060,15 @@ impl Game<'_> {
         };
         if name.ends_with("candle") || name.ends_with("candle_cake") {
             // AbstractCandleBlock.onExplosionHit: extinguish(null, ...), the
-            // candle's own sound and a block-change game event (the smoke is a
-            // client-level particle, which a server level never draws).
-            self.with_level(|b, level, ticks| {
+            // candle's own sound and a block-change game event; on this
+            // client's own turn the wick smoke is drawn too, as the candle
+            // click path draws it.
+            let extinguished = self.with_level(|b, level, ticks| {
                 b.extinguish_candle(level, ticks, BlockPos::new(pos[0], pos[1], pos[2]))
             });
+            if extinguished && self.lan_acting.is_none() {
+                self.candle_smoke(pos, state);
+            }
             self.process_level_events()?;
             return Ok(());
         }
@@ -1235,6 +1251,7 @@ mod tests {
         assert!(!push_waits_for_tick(false, 3, Some(7)), "ticks before it");
         assert!(!push_waits_for_tick(true, 3, None), "not a charge's burst");
         let tnt = crate::game::tnt::PrimedTnt {
+            ticks: 0,
             attachment_lifetime: Default::default(),
             rotation: [0.0, 0.0],
             id: 1,
@@ -1253,6 +1270,7 @@ mod tests {
             used_portal: false,
             block_state: None,
             join: Default::default(),
+            size_answer: None,
         };
         assert!(Entity::ticks_after_projectiles(&tnt));
         let arrow = Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None);
