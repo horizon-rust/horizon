@@ -413,6 +413,7 @@ impl Game<'_> {
                         corners: q.each_ref().map(|v| Vec3::from_array(v.pos)),
                         uv: q.each_ref().map(|v| v.uv),
                         color: q[0].color,
+                        light: None,
                         normal: Vec3::Z,
                         cull: false,
                     });
@@ -617,6 +618,10 @@ fn entity_quads(verts: &[Vertex], quads: &mut Vec<SceneQuad>) {
             corners,
             uv: q.each_ref().map(|v| v.uv),
             color: shaded(q[0].color, face_shade(normal)),
+            light: Some([
+                (q[0].light & 0xFF).min(240) as u8 / 16,
+                (q[0].light >> 8 & 0xFF).min(240) as u8 / 16,
+            ]),
             normal,
             cull: normal != Vec3::ZERO,
         });

@@ -161,6 +161,7 @@ fn scene_pot_sherds(entity: &mod_api::SceneBlockEntity) -> [Option<String>; 4] {
 fn scene_block_entity_context<'a>(
     game: &'a Game<'_>,
     world: &'a World,
+    camera: DVec3,
     partial: f32,
     game_time: i64,
     anim: &'a dyn Fn([i32; 3], horizon_client::block_entity_render::AnimKind) -> BlockAnim,
@@ -171,7 +172,7 @@ fn scene_block_entity_context<'a>(
     glyph: &'a dyn Fn(char) -> horizon_client::font::Glyph,
 ) -> BlockEntityScene<'a> {
     BlockEntityScene {
-        camera: DVec3::ZERO,
+        camera,
         spyglass_outline: false,
         orientation: Quat::IDENTITY,
         anim,
@@ -371,6 +372,8 @@ pub(super) struct SceneQuad {
     pub(super) corners: [Vec3; 4],
     pub(super) uv: [[f32; 2]; 4],
     pub(super) color: u32,
+    /// Per-vertex light for entity geometry; block-model quads use the scene block light.
+    pub(super) light: Option<[u8; 2]>,
     pub(super) normal: Vec3,
     /// Dropped when it faces away: block model faces, and the quads a block
     /// entity marks for culling as `entity.wgsl` does (`CULL_BACK`,
@@ -451,6 +454,10 @@ fn append_entity_quads(
             } else {
                 q[0].color
             },
+            light: Some([
+                (q[0].light & 0xFF).min(240) as u8 / 16,
+                (q[0].light >> 8 & 0xFF).min(240) as u8 / 16,
+            ]),
             normal,
             cull: horizon_client::mesher::culls_back(q[0].normal),
         });
@@ -658,18 +665,7 @@ impl Game<'_> {
             Some(skin.fallback.to_owned())
         };
         let glyph = |c| self.gui.atlas.glyph_cell(c);
-        let vanilla_scene = scene_block_entity_context(
-            self,
-            &scene_world,
-            partial,
-            i64::try_from(tick).unwrap_or(i64::MAX),
-            &anim,
-            &lid,
-            &sign,
-            &banner,
-            &skull,
-            &glyph,
-        );
+        let scene_camera = Vec3::from_array(view.center);
         for (i, (block, group, transform)) in blocks.iter().enumerate() {
             let ticking = if kept.peek().is_some_and(|entry| entry.index == i) {
                 kept.next().and_then(|entry| entry.ticking.as_ref())
@@ -729,6 +725,7 @@ impl Game<'_> {
                         ]
                     }),
                     color,
+                    light: None,
                     normal,
                     cull: true,
                 });
@@ -736,6 +733,28 @@ impl Game<'_> {
             if let Some(seed) = block.entity {
                 let name = &*self.res.facts().get(block.state).name;
                 if seed.id.namespace() == "minecraft" {
+                    // A posed section moves its blocks after block-entity geometry is emitted.
+                    // Give vanilla renderers the camera in that section's local coordinates.
+                    let local_camera = transform.map_or(scene_camera, |pose| {
+                        pose.inverse().transform_point3(scene_camera)
+                    });
+                    let vanilla_scene = scene_block_entity_context(
+                        self,
+                        &scene_world,
+                        DVec3::new(
+                            f64::from(local_camera.x),
+                            f64::from(local_camera.y),
+                            f64::from(local_camera.z),
+                        ),
+                        partial,
+                        i64::try_from(tick).unwrap_or(i64::MAX),
+                        &anim,
+                        &lid,
+                        &sign,
+                        &banner,
+                        &skull,
+                        &glyph,
+                    );
                     let mut vertices = Vec::new();
                     let packed = scene_lights
                         .get(&(block.pos[0], block.pos[1], block.pos[2]))
@@ -799,9 +818,12 @@ impl Game<'_> {
                     append_entity_quads(&mut quads, &placed, Vec3::ZERO, &point, &direction);
                 }
             }
-            if let (Some(light), Some(lightmap)) = (block.light, lightmap) {
+            if let Some(lightmap) = lightmap {
+                let block_light = block.light;
                 for q in &mut quads[first..] {
-                    q.color = lit(q.color, lightmap, light);
+                    if let Some(light) = q.light.or(block_light) {
+                        q.color = lit(q.color, lightmap, light);
+                    }
                 }
             }
         }

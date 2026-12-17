@@ -434,6 +434,8 @@ pub enum SceneError {
     BadClock,
     /// Entities or particles without a clock.
     NoClock,
+    /// Two or more scene blocks have the same position.
+    DuplicateBlockPosition,
 }
 
 /// Why `draw_scene_with_overlays` refused a scene or its overlays.
