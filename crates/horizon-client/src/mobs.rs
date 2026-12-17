@@ -1892,6 +1892,9 @@ pub struct Mob {
     /// What `entity_size` answered for its pose and vanilla size (`EntityEvent.Size`):
     /// `dims` uses it while it holds.
     pub size_answer: Option<crate::pose::SizeAnswer>,
+    /// True for a client's tracked copy of a server entity (`Mob::new_remote`): its pose
+    /// is its synched `DATA_POSE`, not server-side bed/camel state.
+    pub client_copy: bool,
 }
 /// A mannequin's `description` and `hide_description` (`Mannequin.updateDescription`):
 /// the default `entity.minecraft.mannequin.label`, none at all, or a component.
@@ -3381,6 +3384,31 @@ impl PendingPushes {
     pub fn is_empty(&self) -> bool {
         self.list.is_empty() && self.by_mob.is_empty()
     }
+    /// At a full-host boundary, expose queued velocities without walking
+    /// every mob in the level. Retain pushes whose target isn't in this pass.
+    pub fn apply_indexed(
+        &mut self,
+        mobs: &mut crate::join_seq::JoinList<Mob>,
+        mut locate: impl FnMut(u32) -> Option<usize>,
+        mut updated: impl FnMut(&Mob),
+    ) {
+        self.list.retain(|&(id, velocity)| {
+            let Some(i) = locate(id) else { return true };
+            let mob = &mut mobs[i];
+            apply_push(mob, velocity);
+            updated(mob);
+            false
+        });
+        self.by_mob.retain(|&id, velocities| {
+            let Some(i) = locate(id) else { return true };
+            let mob = &mut mobs[i];
+            for &velocity in velocities.iter() {
+                apply_push(mob, velocity);
+            }
+            updated(mob);
+            false
+        });
+    }
     /// Whether any queued push targets mob `id`.
     pub fn has_for(&self, id: u32) -> bool {
         self.list.iter().any(|(target, _)| *target == id) || self.by_mob.contains_key(&id)
@@ -4209,7 +4237,10 @@ impl Mob {
     /// it for the mob itself, and a copy's would only allocate goal state no
     /// tick runs (arismoko/horizon#1077).
     pub fn new_remote(id: u32, kind: Arc<MobType>, position: Vec3, yaw: f32) -> Self {
-        Self::remote_with_random(id, kind, position, yaw, entity_random(id, position))
+        let mut mob =
+            Self::remote_with_random(id, kind, position, yaw, entity_random(id, position));
+        mob.client_copy = true;
+        mob
     }
     pub(crate) fn remote_with_random(
         id: u32,
@@ -4318,6 +4349,7 @@ impl Mob {
             profile: None,
             random_textures: Default::default(),
             size_answer: None,
+            client_copy: false,
             attrs: Attrs {
                 speed: kind.speed,
                 attack_damage: kind.attack_damage,
@@ -4405,8 +4437,14 @@ impl Mob {
     }
     /// `Entity.makeBoundingBox(position)`.
     pub fn bounds_at(&self, position: Vec3) -> Aabb {
-        // Shulker.makeBoundingBox: the lid's lift, not the dimensions.
-        if self.kind.species == Species::Shulker {
+        // Shulker.makeBoundingBox: the lid's lift, not the dimensions, unless an
+        // `entity_size` answer currently holds for its pose and vanilla size.
+        if self.kind.species == Species::Shulker
+            && self
+                .size_answer
+                .and_then(|a| a.holds(self.pose(), self.vanilla_dims()))
+                .is_none()
+        {
             return shulker::bounds_at(self, position);
         }
         // `width()` and `height()` in one `dims()`: every box asked for (each
@@ -8279,25 +8317,28 @@ mod hidden_speed_mob_tick_tests {
 mod projectile_damage;
 
 pub fn apply_mob_pushes(m: &mut Mob, pending: &mut PendingPushes) {
-    // Entity.push(x, y, z) sets needsSync.
-    let mut add = |v: Vec3| {
-        m.velocity = Vec3::new(m.velocity.x + v.x, m.velocity.y + v.y, m.velocity.z + v.z);
-        m.needs_sync = true;
-    };
     if !pending.list.is_empty() {
         pending.list.retain(|(id, v)| {
             if *id != m.id {
                 return true;
             }
-            add(*v);
+            apply_push(m, *v);
             false
         });
     }
     if !pending.by_mob.is_empty()
         && let Some(pushes) = pending.by_mob.remove(&m.id)
     {
-        pushes.into_iter().for_each(add);
+        for v in pushes {
+            apply_push(m, v);
+        }
     }
+}
+
+fn apply_push(m: &mut Mob, v: Vec3) {
+    // Entity.push(x, y, z) sets needsSync.
+    m.velocity = Vec3::new(m.velocity.x + v.x, m.velocity.y + v.y, m.velocity.z + v.z);
+    m.needs_sync = true;
 }
 #[cfg(test)]
 mod guardian_tests;

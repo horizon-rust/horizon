@@ -454,6 +454,7 @@ struct GameLevel<'w> {
     loot: Option<std::sync::Arc<horizon_world::loot::LootData>>,
     registry: &'static horizon_world::registry::BlockRegistry,
     block_registries: &'w horizon_client::command::args::Registries,
+    block_tables: native_block_states::BlockTables<'w>,
     rules: horizon_world::level::GameRules,
     /// `Difficulty.getId()` (peaceful 0 .. hard 3).
     difficulty: i32,
@@ -665,7 +666,7 @@ horizon_mod_runtime::impl_attachment_lifetime!(FallingBlock);
 
 impl FallingBlock {
     /// Vanilla `[width, height, eye_height]` (`EntityType.FALLING_BLOCK`).
-    fn vanilla_dims(&self) -> [f32; 3] {
+    pub(in crate::game) fn vanilla_dims(&self) -> [f32; 3] {
         [0.98_f32, 0.98_f32, 0.98_f32 * 0.85_f32]
     }
     /// Effective `[width, height, eye_height]`, applying a holding `entity_size` answer.
@@ -1192,7 +1193,6 @@ struct Game<'a> {
     /// `AbstractContainerScreen`'s quick craft and skip-release state.
     inv_clicks: horizon_client::container_screen::Clicks,
     /// The Mouse Tweaks extra's drag and wheel (`tweaks`).
-    tweaks: extras::mouse_tweaks::Tweaks,
     /// The wheel and hovered slot of `BundleMouseActions`.
     bundle_mouse: bundles::BundleMouse,
     /// The last inventory click, for the double click that gathers a stack.
@@ -3351,6 +3351,7 @@ impl Game<'_> {
             clock_times.push((name, self.named_clock_time(name)));
         }
         let other_entities = entity::entity_lists_of!(self, without_carts);
+        let state_transforms = self.state_transforms();
         let mut level = GameLevel {
             provenance_mint: provenance_mint::MintHost::new(self.lan.as_ref(), self.dim),
             cake_probe: false,
@@ -3410,6 +3411,27 @@ impl Game<'_> {
             },
             registry: self.pack.assets.registry,
             block_registries: &self.pack.block_registries,
+            block_tables: native_block_states::BlockTables {
+                registry: self.pack.assets.registry,
+                block_registries: &self.pack.block_registries,
+                facts: self.res.facts(),
+                behaviours: self.res.behaviours(),
+                items: world_items!(self),
+                motion: self.motion,
+                collision: self.collision,
+                suffocation: match &self.world_tables {
+                    Some(t) => &t.suffocation,
+                    None => self.res.suffocation(),
+                },
+                mob_data: self.res.rest.get().map(|rest| &rest.mob_data),
+                mob_types: self.res.rest.get().map(|rest| &rest.mob_types),
+                stations: match &self.world_tables {
+                    Some(t) => &t.stations,
+                    None => self.res.stations(),
+                },
+                profession_declarations: self.mods.profession_declarations.get().map(Vec::as_slice),
+                state_transforms,
+            },
             rules,
             difficulty: i32::from(self.ui.difficulty),
             fire_players,
@@ -10255,11 +10277,7 @@ impl Game<'_> {
                     if self.screen == Screen::Creative && d != 0.0 && !bundle {
                         self.creative_screen.wheel(f64::from(d), &self.pack.names);
                     }
-                    if self.screen == Screen::Inventory
-                        && d != 0.0
-                        && !bundle
-                        && !self.tweak_scroll(d, self.inventory_target().0)
-                    {
+                    if self.screen == Screen::Inventory && d != 0.0 && !bundle {
                         self.station_scroll(d);
                     }
                     if self.screen == Screen::Stats && d != 0.0 {
@@ -10436,10 +10454,7 @@ impl Game<'_> {
                         return Ok(());
                     }
                     if pressed
-                        && (self.sort_mouse_press(button) || {
-                            let name = horizon_client::keybinds::mouse_name(button);
-                            self.hud_editor_key_press(&name)
-                        })
+                        && self.hud_editor_key_press(&horizon_client::keybinds::mouse_name(button))
                     {
                         return Ok(());
                     }
@@ -11405,7 +11420,6 @@ impl<'a> Game<'a> {
             craft_size: 2,
             craft_table: None,
             inv_drag: None,
-            tweaks: Default::default(),
             bundle_mouse: Default::default(),
             inv_clicks: Default::default(),
             last_inv_click: None,
@@ -12190,9 +12204,8 @@ pub(crate) fn run_with(
         early_settings.horizon.watchdog_api = Some(api);
         early_settings.horizon.watchdog_driver = None;
     }
-    options
-        .mods
-        .capture_code_switches(&early_settings.mods.disabled);
+    let disabled = early_settings.mods.effective_disabled(&options.mods.native);
+    options.mods.capture_code_switches(&disabled);
     options
         .mods
         .select(&std::env::current_dir()?, &early_settings.mods.enabled);
