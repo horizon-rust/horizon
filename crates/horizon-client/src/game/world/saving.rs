@@ -405,6 +405,7 @@ impl Game<'_> {
                                 self.native_proto_snapshots(&protos);
                                 if self.streaming.submit_protos(protos) {
                                     self.sync_dirty_tick_chunks();
+                                    self.restore_failed_chunks();
                                     save.stage = Stage::Chunks(
                                         self.world.modified.iter().copied().collect(),
                                     );
@@ -467,7 +468,12 @@ impl Game<'_> {
                     let players = self.finish_player_autosaves(false)?;
                     let chunks = self.save.writes_finished()?;
                     let metadata = self.world_writes.writes_finished()?;
-                    Ok(chunks && players && metadata)
+                    if !chunks || !players || !metadata {
+                        return Ok(false);
+                    }
+                    self.restore_failed_chunks();
+                    self.save.ensure_durable()?;
+                    Ok(true)
                 }
             }
         })();
@@ -681,6 +687,19 @@ impl Game<'_> {
 }
 
 impl Game<'_> {
+    /// Eager saves and asynchronous passes take their dirty keys before the
+    /// encoder runs. Retry rejected snapshots that are still resident on the
+    /// next level save, not on every tick.
+    fn restore_failed_chunks(&mut self) -> HashSet<(i32, i32)> {
+        let failed = self.save.failed_chunk_writes();
+        for &key in &failed {
+            if self.world.chunks.contains_key(&key) {
+                self.world.modified.insert(key);
+            }
+        }
+        failed
+    }
+
     /// Save the level in place: its changed chunks, its entities and its raids.
     pub(super) fn save_level(&mut self, wait: bool) -> Result<()> {
         self.save_level_pass(wait, wait, true)
@@ -781,6 +800,7 @@ impl Game<'_> {
             }
         }
         self.sync_dirty_tick_chunks();
+        self.restore_failed_chunks();
         let keys: Vec<_> = self.world.modified.iter().copied().collect();
         let census = self.collect_chunk_provenance(keys.iter().copied());
         // The level's attachments stay with the server's game (`World::lend` leaves them).
@@ -827,13 +847,23 @@ impl Game<'_> {
             if !self.region_write_allowed() {
                 return Err(super::region_saves::RegionAbandoned.into());
             }
-            self.save.flush()?;
-        }
-        if let Some(census) = census {
-            if publish_provenance {
-                self.publish_provenance_census(Pass::Save, &census);
-            } else {
-                self.pending_provenance_saves.extend(census);
+            let result = self.save.flush();
+            let failed = self.restore_failed_chunks();
+            result?;
+            if let Some(mut census) = census {
+                if !failed.is_empty() {
+                    census.retain(|(place, _)| {
+                        !matches!(place, Place::Chunk { cx, cz, .. } if failed.contains(&(*cx, *cz)))
+                    });
+                }
+                if publish_provenance {
+                    self.publish_provenance_census(Pass::Save, &census);
+                } else {
+                    self.pending_provenance_saves.extend(census);
+                }
+            }
+            if durable {
+                self.save.ensure_durable()?;
             }
         }
         if !region && mod_api::__private::listened(mod_api::HookId::LevelSave) {
