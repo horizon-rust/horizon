@@ -2945,7 +2945,7 @@ fn posed_parts(poses: &Poses) -> Option<mod_api::PosedParts> {
 /// Applies the API snapshot back to the model's pose buffer after a model hook changed it.
 fn apply_posed_parts(poses: &mut Poses, parts: &mod_api::PosedParts) {
     for part in parts.iter() {
-        if !poses.has(part.part.model_name()) {
+        if !part.pose.is_finite() || !poses.has(part.part.model_name()) {
             continue;
         }
         let pose = part.pose;
