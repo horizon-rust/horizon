@@ -929,7 +929,7 @@ impl Environment {
         dimension: &str,
         packs: &PackModifiers,
     ) -> Result<Self> {
-        Self::load_dimension_attributes(root, dimension, packs, &Json::Null, None)
+        Self::load_dimension_attributes(root, dimension, packs, &Json::Null, None, None, &[])
     }
 
     /// Builds the data attributes first, then applies the selected resource packs.
@@ -939,6 +939,8 @@ impl Environment {
         packs: &PackModifiers,
         extra: &Json,
         level: Option<&str>,
+        bound: Option<&[&Timeline]>,
+        test_layers: &[&Timeline],
     ) -> Result<Self> {
         let mut json: Json = serde_json::from_slice(
             &root.read(&format!("data/minecraft/dimension_type/{dimension}.json"))?,
@@ -1065,7 +1067,13 @@ impl Environment {
             builder.biome_layer_for(moon_phase);
         }
         let mut ids = Vec::new();
-        timeline_ids(root, &json["timelines"], &mut ids);
+        if let Some(timelines) = bound {
+            for timeline in timelines {
+                builder.timeline_layer(timeline);
+            }
+        } else {
+            timeline_ids(root, &json["timelines"], &mut ids);
+        }
         for id in ids {
             let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", &id));
             let file = format!("data/{namespace}/timeline/{path}.json");
@@ -1089,6 +1097,9 @@ impl Environment {
             && id != "minecraft:the_end";
         if weather {
             builder.weather_layers_with(&rain, &thunder);
+        }
+        for timeline in test_layers {
+            builder.timeline_layer(timeline);
         }
         builder.biome_post_layer(post.values());
         builder.constant_layer(&dimension_post);
@@ -1156,6 +1167,8 @@ impl Environment {
                 &base.packs,
                 attributes,
                 None,
+                None,
+                &[],
             )
             .map_err(|e| log::warn!("dimension {level}: attributes refused: {e}"))
             .ok()
@@ -1187,9 +1200,43 @@ impl Environment {
             &resources.packs,
             extra,
             level,
+            None,
+            &[],
         )
         .map_err(|e| log::warn!("the server's dimension type: attributes refused: {e}"))
         .ok()
+    }
+
+    /// `EnvironmentAttributeSystem.addDefaultLayers` using the open world's
+    /// holders. Test layers follow weather, unlike dimension timelines.
+    pub fn with_timelines(
+        &self,
+        dimension: &Json,
+        timelines: &[&Timeline],
+        test_layers: &[&Timeline],
+    ) -> Result<Self> {
+        self.with_level_timelines(dimension, None, None, timelines, test_layers)
+    }
+
+    /// `with_timelines` with an optional level key and resource-pack overlay.
+    pub fn with_level_timelines(
+        &self,
+        dimension: &Json,
+        level: Option<&str>,
+        packed: Option<&Environment>,
+        timelines: &[&Timeline],
+        test_layers: &[&Timeline],
+    ) -> Result<Self> {
+        let resources = packed.unwrap_or(self);
+        Self::load_dimension_attributes(
+            &resources.source,
+            &self.dimension,
+            &resources.packs,
+            dimension,
+            level,
+            Some(timelines),
+            test_layers,
+        )
     }
 
     /// `EnvironmentAttributeSystem.getValue` of one attribute, or its dimension value without
