@@ -1138,13 +1138,22 @@ impl Game<'_> {
                 self.streaming.replace_remote(&mut self.world, chunk)
             });
         } else {
-            if !self.replay.playing()
-                && let Some(old_pos) = self
-                    .remote
-                    .as_mut()
-                    .and_then(|r| r.chunk_slots.insert(r.view_distance, (x, z)))
-            {
-                let mut gone = [old_pos].into_iter().collect();
+            // The column takes its ring slot. A replay also plays columns the recording client
+            // ignored as outside its view: those are tracked and evict nothing.
+            let evicted = match self.remote.as_mut() {
+                Some(r)
+                    if Self::chunk_inside_remote_range(r.chunk_center, r.view_distance, x, z) =>
+                {
+                    r.chunk_slots.insert(r.view_distance, (x, z))
+                }
+                Some(r) => {
+                    r.chunk_slots.record(r.view_distance, (x, z));
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+            if !evicted.is_empty() {
+                let mut gone = evicted.into_iter().collect();
                 self.forget_remote_columns(&mut gone, true);
             }
             self.streaming.insert_remote(&mut self.world, chunk);

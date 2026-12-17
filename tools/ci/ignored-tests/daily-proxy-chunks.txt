@@ -1,1 +1,4 @@
 horizon-client game::remote::tests::transient_old_cache_center_keeps_the_destination_column lib daily resources
+horizon-client game::remote::tests::replay_playback_keeps_columns_until_their_slot_is_reused lib daily resources
+horizon-client game::remote::tests::client_chunk_storage_parity_fixture lib daily resources
+horizon-client game::replay::tests::world_snapshot_skips_retained_columns_outside_view_window lib daily resources
