@@ -220,6 +220,9 @@ impl LevelHost for ReadLevel<'_, '_> {
     fn tags(&self) -> &dyn mod_api::Tags {
         self
     }
+    fn block_states(&self) -> mod_api::BlockStates<'_> {
+        mod_api::BlockStates::of(self.game)
+    }
     fn fluid_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::FluidState> {
         self.game
             .world
@@ -270,6 +273,13 @@ impl LevelHost for ReadLevel<'_, '_> {
     }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.game.enabled_feature_ids().clone())
+    }
+    fn collision_shape(&self, pos: [i32; 3]) -> Option<Vec<[f64; 6]>> {
+        super::native_state_shapes::loaded_collision_boxes(
+            &self.game.world,
+            self.game.collision,
+            pos,
+        )
     }
     fn face_sturdy(
         &self,
