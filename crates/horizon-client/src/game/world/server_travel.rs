@@ -1352,6 +1352,13 @@ impl Game<'_> {
         if credits_respawn {
             if let Some(host) = self.lan.as_mut() {
                 host.hub.begin_credits_respawn(i, at);
+                host.hub.guests.update(i, |g| {
+                    g.body_yaw = 0.0;
+                    g.carried_ticks = None;
+                    if let Some(m) = g.motion.as_mut() {
+                        m.health.tick_count = 0;
+                    }
+                });
             }
         } else {
             let defer = self.defers_command_tree();
@@ -2316,7 +2323,11 @@ impl Game<'_> {
                 // The mods hear the teleport into another level, with the
                 // player's state swapped in.
                 // Only a pearl's owner leaves a level that is not the one in place.
-                let cause = if t.from.is_some() { "ender_pearl" } else { "command" };
+                let cause = if t.from.is_some() {
+                    "ender_pearl"
+                } else {
+                    "command"
+                };
                 g.teleported_because(uuid, &name, origin, t.at, t.dim.id(), cause);
                 // A pearl hurts its owner after the move, in the level arrived
                 // in (`ThrownEnderpearl.onHit` hurts the returned player).
