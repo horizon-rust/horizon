@@ -173,12 +173,17 @@ impl HudGpuAnimator {
                 data.extend_from_slice(pixels);
                 offsets.push(offset);
             }
+            let max_workgroups = limits.max_compute_workgroups_per_dimension.max(1) as usize;
             let key = (buffer, size_bucket(w, h));
-            let group = keys.iter().position(|&k| k == key).unwrap_or_else(|| {
-                keys.push(key);
-                counts.push(0);
-                keys.len() - 1
-            });
+            let group = keys
+                .iter()
+                .enumerate()
+                .position(|(i, &k)| k == key && counts[i] < max_workgroups)
+                .unwrap_or_else(|| {
+                    keys.push(key);
+                    counts.push(0);
+                    keys.len() - 1
+                });
             counts[group] += 1;
             sprites.push(GpuSprite {
                 sprite_index,
@@ -270,6 +275,68 @@ impl HudGpuAnimator {
             jobs,
             pipeline,
         })
+    }
+
+    fn record(
+        &mut self,
+        uploads: &mut crate::gfx::upload::Uploads,
+        encoder: &mut wgpu::CommandEncoder,
+        entries: &mut [(super::Rect, SpriteAnimation, (usize, usize, u32))],
+        tick: u64,
+        inputs: Option<&horizon_assets::animation::ModeInputs>,
+    ) -> usize {
+        let mut gpu_jobs = 0usize;
+        for sprite in &self.sprites {
+            let (_, animation, previous) = &mut entries[sprite.sprite_index];
+            let blend = animation.blend_with(tick, inputs);
+            let state = (blend.frame, blend.next, blend.millis);
+            if state == *previous {
+                continue;
+            }
+            *previous = state;
+            let job = [
+                sprite.x,
+                sprite.y,
+                sprite.width,
+                sprite.height,
+                sprite.frames[blend.frame],
+                sprite.frames[blend.next],
+                blend.millis,
+            ];
+            let group = &mut self.groups[sprite.group];
+            group.max_w = group.max_w.max(sprite.width);
+            group.max_h = group.max_h.max(sprite.height);
+            for word in job {
+                group.jobs.extend_from_slice(&word.to_le_bytes());
+            }
+            gpu_jobs += 1;
+        }
+        if gpu_jobs > 0 {
+            for group in &self.groups {
+                uploads.buffer(encoder, &self.jobs, group.offset, &group.jobs);
+            }
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Animated HUD sprites"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            for group in &mut self.groups {
+                let count = (group.jobs.len() / JOB_BYTES) as u32;
+                if count == 0 {
+                    continue;
+                }
+                pass.set_bind_group(0, &group.bind_group, &[]);
+                pass.dispatch_workgroups(
+                    group.max_w.div_ceil(WORKGROUP),
+                    group.max_h.div_ceil(WORKGROUP),
+                    count,
+                );
+                group.jobs.clear();
+                group.max_w = 0;
+                group.max_h = 0;
+            }
+        }
+        gpu_jobs
     }
 }
 
@@ -364,57 +431,8 @@ impl super::HudRenderer {
 
         let mut any_changed = false;
         if let Some(gpu) = &mut self.gpu_animator {
-            let mut gpu_jobs = 0usize;
-            for sprite in &gpu.sprites {
-                let (_, animation, previous) = &mut self.sprite_animations[sprite.sprite_index];
-                let blend = animation.blend_with(tick, inputs);
-                let state = (blend.frame, blend.next, blend.millis);
-                if state == *previous {
-                    continue;
-                }
-                *previous = state;
+            if gpu.record(uploads, encoder, &mut self.sprite_animations, tick, inputs) > 0 {
                 any_changed = true;
-                let job = [
-                    sprite.x,
-                    sprite.y,
-                    sprite.width,
-                    sprite.height,
-                    sprite.frames[blend.frame],
-                    sprite.frames[blend.next],
-                    blend.millis,
-                ];
-                let group = &mut gpu.groups[sprite.group];
-                group.max_w = group.max_w.max(sprite.width);
-                group.max_h = group.max_h.max(sprite.height);
-                for word in job {
-                    group.jobs.extend_from_slice(&word.to_le_bytes());
-                }
-                gpu_jobs += 1;
-            }
-            if gpu_jobs > 0 {
-                for group in &gpu.groups {
-                    uploads.buffer(encoder, &gpu.jobs, group.offset, &group.jobs);
-                }
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Animated HUD sprites"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&gpu.pipeline);
-                for group in &mut gpu.groups {
-                    let count = (group.jobs.len() / JOB_BYTES) as u32;
-                    if count == 0 {
-                        continue;
-                    }
-                    pass.set_bind_group(0, &group.bind_group, &[]);
-                    pass.dispatch_workgroups(
-                        group.max_w.div_ceil(WORKGROUP),
-                        group.max_h.div_ceil(WORKGROUP),
-                        count,
-                    );
-                    group.jobs.clear();
-                    group.max_w = 0;
-                    group.max_h = 0;
-                }
             }
             for &sprite_index in &gpu.cpu_fallback {
                 let (rect, animation, previous) = &mut self.sprite_animations[sprite_index];
@@ -594,7 +612,10 @@ mod tests {
         let Some((adapter, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
-        if !crate::gfx::animate::SpriteAnimator::compute(&adapter, &device) {
+        if !crate::gfx::test_gpu::require_support(
+            crate::gfx::animate::SpriteAnimator::compute(&adapter, &device),
+            "HUD GPU animation compute support",
+        ) {
             return;
         }
         let (atlas_w, atlas_h) = (64u32, 64u32);
@@ -669,57 +690,7 @@ mod tests {
 
         for tick in [0u64, 0, 1, 2, 3, 4, 7, 7] {
             let mut encoder = device.create_command_encoder(&Default::default());
-            let mut gpu_jobs = 0usize;
-            for sprite in &gpu.sprites {
-                let (_, anim, prev) = &mut gpu_entries[sprite.sprite_index];
-                let blend = anim.blend(tick);
-                let state = (blend.frame, blend.next, blend.millis);
-                if state == *prev {
-                    continue;
-                }
-                *prev = state;
-                let job = [
-                    sprite.x,
-                    sprite.y,
-                    sprite.width,
-                    sprite.height,
-                    sprite.frames[blend.frame],
-                    sprite.frames[blend.next],
-                    blend.millis,
-                ];
-                let group = &mut gpu.groups[sprite.group];
-                group.max_w = group.max_w.max(sprite.width);
-                group.max_h = group.max_h.max(sprite.height);
-                for word in job {
-                    group.jobs.extend_from_slice(&word.to_le_bytes());
-                }
-                gpu_jobs += 1;
-            }
-            if gpu_jobs > 0 {
-                for group in &gpu.groups {
-                    uploads.buffer(&mut encoder, &gpu.jobs, group.offset, &group.jobs);
-                }
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Test HUD animate"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&gpu.pipeline);
-                for group in &mut gpu.groups {
-                    let count = (group.jobs.len() / JOB_BYTES) as u32;
-                    if count == 0 {
-                        continue;
-                    }
-                    pass.set_bind_group(0, &group.bind_group, &[]);
-                    pass.dispatch_workgroups(
-                        group.max_w.div_ceil(WORKGROUP),
-                        group.max_h.div_ceil(WORKGROUP),
-                        count,
-                    );
-                    group.jobs.clear();
-                    group.max_w = 0;
-                    group.max_h = 0;
-                }
-            }
+            let gpu_jobs = gpu.record(&mut uploads, &mut encoder, &mut gpu_entries, tick, None);
 
             let mut cpu_updates = 0usize;
             for (rect, anim, prev) in &mut cpu_entries {
