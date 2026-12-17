@@ -114,11 +114,11 @@ TAA jitters the world already.
 `dynamic_lights = false` (the default). With `dynamic_lights = true` (the pack needs a `[material]` or an `[entity]`
 stage), those stages get `dynamic_light`, a 3D grid around the camera of the light sources Horizon Extras gathers: a
 torch, lantern or other light-giving item held or dropped, and an entity on fire. Each spreads its `[[lights]]`
-colour through the grid, falling off one level a block as block light does, with walls and partial block faces stopping
-propagation. The grid carries the level that reaches each cell (over 15) and the colour of whatever reaches it. Read it
-through `dynamic_light_color(position)`, below, which returns both; a stored block light that is equal or stronger suppresses
-the dynamic contribution. The key needs Horizon's dynamic lights setting on, and the grid holds its 16 nearest sources, as
-`frame.dynamic_lights` does.
+colour through the grid, falling off one level a block as block light does, and the grid carries the level that
+reaches each cell (over 15) and the colour of whatever reaches it. Walls and partial block faces stop propagation using
+Minecraft's block-light occlusion rules. Read it through `dynamic_light_color(position)`, below, which returns both; a
+stored block light that is equal or stronger suppresses the dynamic contribution. The key needs Horizon's dynamic lights
+setting on, and the grid holds its 16 nearest sources, as `frame.dynamic_lights` does.
 
 A stage is a function your WGSL defines, with the signature below; Horizon puts the prelude (these structs, the
 resources and helpers) before your files and calls the function from its own pass. Your files declare no

@@ -266,7 +266,7 @@ file = "post.wgsl"
 "#;
     for expression in ["frame.dynamic_lights[0].y", "frame.dynamic_light_count"] {
         let post = format!(
-            "fn post(input: PostInput) -> vec4<f32> {{ return input.color * {expression}; }}"
+            "fn post(input: PostInput) -> vec4<f32> {{ return input.color + vec4<f32>(f32({expression})); }}"
         );
         let files = [(MANIFEST, manifest), ("post.wgsl", post.as_str())]
             .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))

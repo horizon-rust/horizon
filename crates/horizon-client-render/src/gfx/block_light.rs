@@ -429,21 +429,20 @@ fn build_dynamic(
             }
             // A placed light wins per source, before this source contributes its colour. The
             // dynamic light still propagates through the block: static light is not a wall.
-            if static_level(position) < level {
-                if position.iter().zip(origin).all(|(p, o)| *p >= o)
-                    && position
-                        .iter()
-                        .zip(origin)
-                        .all(|(p, o)| *p < o + SIZE as i32 * CELL as i32)
-                {
-                    let output_index = output_index(position);
-                    let contribution = &mut sum[output_index];
-                    contribution[0] += color[0] * f32::from(level);
-                    contribution[1] += color[1] * f32::from(level);
-                    contribution[2] += color[2] * f32::from(level);
-                    contribution[3] += f32::from(level);
-                    strongest[output_index] = strongest[output_index].max(level);
-                }
+            if static_level(position) < level
+                && position.iter().zip(origin).all(|(p, o)| *p >= o)
+                && position
+                    .iter()
+                    .zip(origin)
+                    .all(|(p, o)| *p < o + SIZE as i32 * CELL as i32)
+            {
+                let output_index = output_index(position);
+                let contribution = &mut sum[output_index];
+                contribution[0] += color[0] * f32::from(level);
+                contribution[1] += color[1] * f32::from(level);
+                contribution[2] += color[2] * f32::from(level);
+                contribution[3] += f32::from(level);
+                strongest[output_index] = strongest[output_index].max(level);
             }
             let from = state(position);
             for (direction, normal) in horizon_core::geometry::Direction::ALL
