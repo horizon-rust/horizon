@@ -132,10 +132,22 @@ impl Game<'_> {
         if pushes.is_empty() {
             return;
         }
-        let PistonDeltas {
-            moves: accumulators,
-            pricked,
-        } = deltas;
+        let steps = self.push_step_heights();
+        let targets = self.piston_push_targets(&pushes, &steps);
+        let index = self.piston_index();
+        for push in pushes {
+            self.push_for_piston(
+                push,
+                &targets,
+                &steps,
+                &mut deltas.moves,
+                &mut deltas.pricked,
+            );
+            self.advance_piston_collision(push.0, &index);
+        }
+    }
+
+    fn piston_index(&self) -> PistonIndex {
         // Where each moving piston first sits in both lists, so a clock of a
         // thousand pistons doesn't scan them a thousand times a tick.
         let mut index = PistonIndex::default();
@@ -145,13 +157,86 @@ impl Game<'_> {
         for (i, (p, _)) in self.world.moving_pistons.iter().enumerate() {
             index.drawn.entry(*p).or_insert(i);
         }
+        index
+    }
+
+    /// `Minecraft.tick`: `ClientLevel.tickBlockEntities` pushes every colliding
+    /// entity (local player and other bodies interleaved in per-piston ticker
+    /// order) after `ClientLevel.tickEntities` and before `LocalPlayer.sendChanges`.
+    pub(super) fn push_remote_piston_entities(&mut self) -> horizon_client::Result<()> {
+        let pushes = std::mem::take(&mut self.block_ticks.piston_pushes);
+        if pushes.is_empty() {
+            return Ok(());
+        }
         let steps = self.push_step_heights();
         let targets = self.piston_push_targets(&pushes, &steps);
-        for push in pushes {
-            let pos = push.0;
-            self.push_for_piston(push, &targets, &steps, accumulators, pricked);
-            self.advance_piston_collision(pos, &index);
+        if !targets.is_empty() {
+            let mut deltas = PistonDeltas::default();
+            let index = self.piston_index();
+            for push in pushes {
+                self.sweep_piston(
+                    push,
+                    &targets,
+                    &steps,
+                    |game, target, body, delta, direction| {
+                        if target == MoveWho::Player {
+                            with_piston_noclip(direction, || game.piston_move_player(delta))
+                        } else {
+                            game.move_pushed(
+                                target,
+                                body.bounds,
+                                [body.position.x, body.position.z],
+                                body.step_height,
+                                body.on_ground,
+                                delta,
+                                direction,
+                                &mut deltas.moves,
+                                &mut deltas.pricked,
+                            );
+                            Ok(())
+                        }
+                    },
+                )?;
+                self.advance_piston_collision(push.0, &index);
+            }
+            self.end_piston_pushes(deltas);
         }
+        self.sync_moving_pistons();
+        Ok(())
+    }
+
+    fn piston_move_player(&mut self, movement: Vec3) -> horizon_client::Result<()> {
+        let riding = self.riding.is_some();
+        let entities = self.player_entity_collisions();
+        let player = self.player.as_mut().expect("selected player");
+        player.client_side = true;
+        player.is_passenger = riding;
+        let before = player.position;
+        MotionWorld {
+            entities: &entities,
+            player,
+            scene: &mut self.world,
+            assets: &self.pack.assets,
+            collision_binding: self.collision,
+            resources: self.motion,
+            health: &self.health_resources,
+            loop_context: &self.loop_context,
+            damage_hooks: &self.damage_hooks,
+            tag_items: None,
+            block_registries: None,
+        }
+        .piston_push(movement)?;
+        let moved = before.vector_to(player.position);
+        self.avatar.add_walked(moved.x as f32, moved.z as f32);
+        // EntityRenderer.extractRenderState interpolates to the live position.
+        // Shift only the endpoint, keeping the crouch offset and the walk cycle
+        // already computed by LivingEntity.tick. Replay owns its own model.
+        if !self.replay.playing()
+            && let Some(model) = &mut self.player_model
+        {
+            model.position = model.position.add_vector(moved);
+        }
+        Ok(())
     }
 
     /// After the tick's last pushes: the vehicles a cactus pricked on the way
@@ -218,13 +303,7 @@ impl Game<'_> {
     fn piston_push_targets(&self, pushes: &[Push], steps: &StepHeights) -> Vec<MoveWho> {
         let Some(reach) = pushes
             .iter()
-            .map(|(p, ..)| {
-                let low = Vec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z));
-                Aabb::new(
-                    low.add_vector(Vec3::new(-2.0, -2.0, -2.0)),
-                    low.add_vector(Vec3::new(3.0, 3.0, 3.0)),
-                )
-            })
+            .map(|&(pos, ..)| piston_reach(pos))
             .reduce(|a, b| a.union_bounds(b))
         else {
             return Vec::new();
@@ -232,7 +311,7 @@ impl Game<'_> {
         let at = pushes[0].0;
         self.push_targets()
             .filter(|&target| {
-                self.push_body(target, Some(at), steps)
+                self.push_body(target, Some(at), steps, true)
                     .is_some_and(|body| body.bounds.intersects(reach))
             })
             .collect()
@@ -440,7 +519,7 @@ impl Game<'_> {
         // The armor stands' obstacles, built at the first stand the lid meets.
         let mut stand_grid = None;
         self.push_targets().for_each(|target| {
-            let Some(body) = self.push_body(target, None, &steps) else {
+            let Some(body) = self.push_body(target, None, &steps, lid.shulker().is_none()) else {
                 return;
             };
             if !body.bounds.intersects(area) {
@@ -777,10 +856,10 @@ impl Game<'_> {
         ) else {
             return;
         };
-        self.set_pushed_on_ground(target, movement, moved);
         if moved.length_squared() > 0.0 {
             self.apply_push(&mut gate, target, moved);
         }
+        self.set_pushed_on_ground(target, movement, moved);
     }
 
     /// `Entity.move(mover, …)` for the local player pushed by a lid: ordinary move with
@@ -809,21 +888,51 @@ impl Game<'_> {
 
     fn push_for_piston(
         &mut self,
-        (pos, piston, new_progress): Push,
+        push: Push,
         targets: &[MoveWho],
         steps: &StepHeights,
         accumulators: &mut std::collections::HashMap<MoveWho, PistonMovement>,
         pricked: &mut Vec<u32>,
     ) {
+        let Ok(()) = self.sweep_piston(
+            push,
+            targets,
+            steps,
+            |game, target, body, delta, direction| {
+                game.move_pushed(
+                    target,
+                    body.bounds,
+                    [body.position.x, body.position.z],
+                    body.step_height,
+                    body.on_ground,
+                    delta,
+                    direction,
+                    accumulators,
+                    pricked,
+                );
+                Ok::<_, std::convert::Infallible>(())
+            },
+        );
+    }
+
+    /// `PistonMovingBlockEntity.moveCollidedEntities` and `moveStuckEntities`.
+    /// Each move uses its body's own physics, including the reverse correction.
+    fn sweep_piston<E>(
+        &mut self,
+        (pos, piston, new_progress): Push,
+        targets: &[MoveWho],
+        steps: &StepHeights,
+        mut move_by: impl FnMut(&mut Self, MoveWho, Body, Vec3, Direction) -> Result<(), E>,
+    ) -> Result<(), E> {
         let delta_progress = f64::from(new_progress - piston.progress);
         if delta_progress <= 0.0 {
-            return;
+            return Ok(());
         }
         let Some(bindings) = self.collision.pistons() else {
-            return;
+            return Ok(());
         };
         let Ok(state) = bindings.collision_related_state(piston.shape_state()) else {
-            return;
+            return Ok(());
         };
         let mut scene = SceneCollisions {
             world: &self.world,
@@ -834,13 +943,13 @@ impl Game<'_> {
             .collision
             .collision_shape(&mut scene, state, [pos.x, pos.y, pos.z])
         else {
-            return;
+            return Ok(());
         };
         if shape.is_empty() {
-            return;
+            return Ok(());
         }
         let movement = piston.movement_direction();
-        let boxes: Vec<Aabb> = shape.boxes().to_vec();
+        let boxes = shape.boxes();
         let facts = self.res.facts();
         let slime = &*facts.get(piston.moved_state).name == "minecraft:slime_block";
         let honey = &*facts.get(piston.moved_state).name == "minecraft:honey_block";
@@ -867,18 +976,18 @@ impl Game<'_> {
                 delta_progress,
             )
         });
-        targets.iter().copied().for_each(|target| {
-            let Some(body) = self.push_body(target, Some(pos), steps) else {
-                return;
+        for &target in targets {
+            let Some(body) = self.push_body(target, Some(pos), steps, true) else {
+                continue;
             };
             // `level.getEntities(null, area)`: a body outside the search area
             // meets none of the boxes (each sweeps a slab inside it) and is
             // not on a slime block, so it is skipped before the box math.
             if search.is_some_and(|area| !area.intersects(body.bounds)) {
-                return;
+                continue;
             }
             let amount = piston_push::collided_amount(
-                &boxes,
+                boxes,
                 pos,
                 piston.shape_state(),
                 new_progress,
@@ -890,23 +999,12 @@ impl Game<'_> {
             }
             if amount > 0.0 {
                 let step = piston_push::step_vector(movement);
-                let before = body.bounds;
-                self.move_pushed(
-                    target,
-                    before,
-                    [body.position.x, body.position.z],
-                    body.step_height,
-                    body.on_ground,
-                    step.scale(amount),
-                    movement,
-                    accumulators,
-                    pricked,
-                );
+                move_by(self, target, body, step.scale(amount), movement)?;
                 // `fixEntityWithinPistonBase`: a retracting source piston drags
                 // an entity that is still inside its own block.
                 if !piston.extending
                     && piston.source
-                    && let Some(after) = self.push_body(target, Some(pos), steps)
+                    && let Some(after) = self.push_body(target, Some(pos), steps, true)
                     && let Some(fix) = piston_push::fix_within_piston_base(
                         pos,
                         after.bounds,
@@ -915,25 +1013,15 @@ impl Game<'_> {
                     )
                 {
                     let back = piston_push::step_vector(movement.opposite());
-                    self.move_pushed(
-                        target,
-                        after.bounds,
-                        [after.position.x, after.position.z],
-                        after.step_height,
-                        after.on_ground,
-                        back.scale(fix),
-                        movement,
-                        accumulators,
-                        pricked,
-                    );
+                    move_by(self, target, after, back.scale(fix), movement)?;
                 }
             }
-        });
+        }
         // Vanilla selects honey passengers after all collided entities have moved.
         if honey && movement.normal()[1] == 0 {
             let area = piston_push::sticky_area(pos, piston.shape_state(), sticky_top);
             for &target in targets {
-                let Some(body) = self.push_body(target, Some(pos), steps) else {
+                let Some(body) = self.push_body(target, Some(pos), steps, true) else {
                     continue;
                 };
                 if piston_push::sticky_entity_selected(
@@ -944,20 +1032,17 @@ impl Game<'_> {
                     body.supported,
                     body.position,
                 ) {
-                    self.move_pushed(
+                    move_by(
+                        self,
                         target,
-                        body.bounds,
-                        [body.position.x, body.position.z],
-                        body.step_height,
-                        body.on_ground,
+                        body,
                         piston_push::step_vector(movement).scale(delta_progress),
                         movement,
-                        accumulators,
-                        pricked,
-                    );
+                    )?;
                 }
             }
         }
+        Ok(())
     }
 
     /// `Block.pushEntitiesUp(old, new, level, pos)` for the block now at `pos`
@@ -998,7 +1083,7 @@ impl Game<'_> {
         };
         let steps = self.push_step_heights();
         for target in self.push_targets() {
-            let Some(body) = self.push_body(target, Some(pos), &steps) else {
+            let Some(body) = self.push_body(target, Some(pos), &steps, true) else {
                 continue;
             };
             if !body.bounds.intersects(bounds) {
@@ -1055,13 +1140,16 @@ impl Game<'_> {
     }
 
     /// What the push needs from one entity, or `None` when it is not pushed:
-    /// removed, dead, a spectator, or an armor-stand marker. `pos` is the
-    /// pushing block a body can stand on (none for a lid).
+    /// removed, dead, a spectator, or (when `respect_piston_reaction` is true)
+    /// ignores pistons. `pos` is the pushing block a body can stand on (none
+    /// for a lid). Pistons and shulker boxes pass `true`; a shulker mob's lid
+    /// uses its own exclusions (`lid_spares`) and passes `false`.
     fn push_body(
         &self,
         target: MoveWho,
         pos: Option<BlockPos>,
         steps: &StepHeights,
+        respect_piston_reaction: bool,
     ) -> Option<Body> {
         match target {
             MoveWho::Player => {
@@ -1107,7 +1195,10 @@ impl Game<'_> {
                     _ => None,
                 };
                 with_entity!(self, handle, entity => {
-                    if !entity.is_alive() || entity.get_piston_push_reaction() == IgnoreEntity {
+                    if !entity.is_alive()
+                        || (respect_piston_reaction
+                            && entity.get_piston_push_reaction() == IgnoreEntity)
+                    {
                         return None;
                     }
                     Some(Body {
@@ -1217,7 +1308,6 @@ impl Game<'_> {
             )
             .unwrap_or(Vec3::ZERO)
         });
-        self.set_pushed_on_ground(target, limited, resolved);
 
         // shortcut: unoccupied server mobs only, expand when controller/passenger authority is bound.
         let mob = if let MoveWho::Entity(EntityHandle::Mob(i)) = target {
@@ -1246,9 +1336,11 @@ impl Game<'_> {
         {
             self.mobs[i].on_ground = limited.y < 0.0 && limited.y != resolved.y;
         }
-        let tnt_after_move =
-            tnt.is_some() && !self.options.execution_role.is_client() && self.remote.is_none();
-        if mob.is_none() && !tnt_after_move {
+        // Only a locally simulated body uses its new landing surface for
+        // restitution. Leave the client copy and occupied mob paths alone.
+        let after_move =
+            matches!(target, MoveWho::Entity(handle) if self.body_authority(handle) == Some(true));
+        if mob.is_none() && !after_move {
             self.restitute_piston(target, limited, resolved);
         }
         let moved = resolved.length_squared() > 1.0e-7
@@ -1259,10 +1351,13 @@ impl Game<'_> {
             // A move the collisions cut to nothing still ends in the check.
             self.release_after_block_move(target);
         }
+        with_piston_noclip(piston_direction, || {
+            self.set_pushed_on_ground(target, limited, resolved);
+        });
         // Restitution reads the new landing block even when the push was blocked.
         if let Some(i) = mob {
             self.restitute_mob_move(i, limited, resolved);
-        } else if tnt_after_move {
+        } else if after_move {
             self.restitute_piston(target, limited, resolved);
         }
         if let Some((i, from, ..)) = tnt {
@@ -1328,15 +1423,14 @@ impl Game<'_> {
             return;
         }
         let below = vertical && limited.y < 0.0;
+        let blocks = world_movement!(self);
         with_entity_mut!(self, handle, entity => {
-            let pos = entity.position();
-            // `getOnPosLegacy`: the block 0.2 under the feet.
-            let on = self.world.block(
-                pos.x.floor() as i32,
-                (pos.y - 0.2).floor() as i32,
-                pos.z.floor() as i32,
-            );
-            let slime = &*self.res.facts().get(on).name == "minecraft:slime_block";
+            let slime = below && {
+                let p = crate::motion::legacy_block_support_at(
+                    &self.world, blocks, entity.position(), entity.move_support(),
+                );
+                &*self.res.facts().get(self.world.block(p.x, p.y, p.z)).name == "minecraft:slime_block"
+            };
             let velocity = entity.velocity_mut();
             if collided_x {
                 velocity.x = 0.0;
@@ -1352,13 +1446,48 @@ impl Game<'_> {
         });
     }
 
+    /// `Entity.move`: which copy updates support on a horizontal push.
+    /// Boats follow their driver; living entities have separate simulation rules.
+    fn body_authority(&self, handle: EntityHandle) -> Option<bool> {
+        match handle {
+            EntityHandle::Boat(i) => Some(self.boat_can_simulate_movement(self.boats[i].id)),
+            EntityHandle::Item(_)
+            | EntityHandle::Orb(_)
+            | EntityHandle::Cart(_)
+            | EntityHandle::Projectile(_)
+            | EntityHandle::Rocket(_)
+            | EntityHandle::Tnt(_)
+            | EntityHandle::Falling(_)
+            | EntityHandle::Trident(_) => {
+                Some(!self.options.execution_role.is_client() && self.remote.is_none())
+            }
+            _ => None,
+        }
+    }
+
     /// The end of a block's `Entity.move` push: a server entity's ground flag
     /// is set after every push, a sideways one and one the collision turns
     /// away included, on ground only when the push's downward part was blocked.
     fn set_pushed_on_ground(&mut self, target: MoveWho, wanted: Vec3, moved: Vec3) {
         if let MoveWho::Entity(handle) = target {
+            // Entity.move: a non-authoritative copy updates the flag only
+            // on a vertical request, not on a horizontal or zero move.
+            if wanted.y == 0.0 && self.body_authority(handle) == Some(false) {
+                return;
+            }
             let on_ground = wanted.y < 0.0 && wanted.y != moved.y;
-            with_entity_mut!(self, handle, entity => entity.set_piston_on_ground(on_ground));
+            let mut scene = SceneCollisions {
+                world: &self.world,
+                binding: self.collision,
+                subject: match handle {
+                    EntityHandle::Tnt(i) => Some(self.tnts[i].powder_snow_subject()),
+                    _ => None,
+                },
+            };
+            with_entity_mut!(self, handle, entity => {
+                entity.set_piston_on_ground(on_ground);
+                entity.refresh_move_support(&mut scene, Some(moved));
+            });
         }
     }
 
@@ -1472,6 +1601,15 @@ impl Game<'_> {
             }
         }
     }
+}
+
+/// Broad phase for both the moving face and the honey passenger box.
+fn piston_reach(pos: BlockPos) -> Aabb {
+    let low = Vec3::from_block(pos);
+    Aabb::new(
+        low.add_vector(Vec3::new(-2.0, -2.0, -2.0)),
+        low.add_vector(Vec3::new(3.0, 3.0, 3.0)),
+    )
 }
 
 /// The lid's push: the swept box in world space (`Shulker.
@@ -2261,7 +2399,10 @@ mod h255_mob_piston_ground_tests {
             let age = game.mobs[pig].age;
             game.tick_creature_entities().unwrap();
             let pig = mob_index(game, 3);
-            assert_eq!(game.mobs[pig].age, age, "the lazy cart's passenger does not tick");
+            assert_eq!(
+                game.mobs[pig].age, age,
+                "the lazy cart's passenger does not tick"
+            );
             assert_eq!(game.mobs[pig].position, displaced);
             assert_eq!(game.mobs[pig].velocity, velocity);
             assert_eq!(game.mobs[pig].extra.mount, Some(cart));
@@ -2319,7 +2460,10 @@ mod h255_mob_piston_ground_tests {
             let age = game.mobs[rider].age;
             game.tick_creature_entities().unwrap();
             let rider = mob_index(game, 5);
-            assert_eq!(game.mobs[rider].age, age, "a lazy mount's rider does not tick");
+            assert_eq!(
+                game.mobs[rider].age, age,
+                "a lazy mount's rider does not tick"
+            );
             assert_eq!(game.mobs[rider].position, displaced);
             assert_eq!(game.mobs[rider].extra.mount, Some(horse));
 
@@ -2580,6 +2724,24 @@ mod h255_mob_piston_ground_tests {
     }
     #[test]
     #[ignore = "daily"]
+    fn a_client_zero_move_keeps_the_last_vertical_contact() {
+        with_role_game(crate::game::execution_role::ExecutionRole::Client, |game| {
+            assert!(game.run_command("setblock 10 199 4 air"));
+            assert!(game.run_command("setblock 11 199 4 blue_ice"));
+            assert!(game.run_command("summon tnt 10.96 200 4.5 {fuse:80}"));
+            let area = game.tnts[0].bounds();
+            game.lid_push(Lid::Box, area, Vec3::new(0.0, -0.1, 0.0));
+            assert!(game.run_command("setblock 10 199 4 gold_block"));
+            game.lid_push(Lid::Box, area, Vec3::ZERO);
+            let tnt = &game.tnts[0];
+            assert!(tnt.on_ground);
+            let on = game.legacy_on_pos(tnt.position, tnt.support.supporting_block);
+            assert_eq!([on.x, on.y, on.z], [11, 199, 4]);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn h255_added_tnt_authority_and_exhausted_budget() {
         use crate::game::execution_role::ExecutionRole;
         for role in [
@@ -2743,6 +2905,158 @@ mod lid_push_tests {
     use crate::game::Game;
     use horizon_client::mobs::{MobEvent, Species};
     use horizon_core::geometry::{Aabb, Vec3};
+
+    /// The fall is clipped against the blue ice before the horizontal step
+    /// puts the entire box over air. The landing surface still supplies drag.
+    #[test]
+    #[ignore = "daily"]
+    fn item_and_orb_keep_the_landing_surface_for_friction() {
+        with_game(|game| {
+            assert!(game.run_command("fill 9 199 4 10 199 4 air"));
+            assert!(game.run_command("setblock 11 199 4 blue_ice"));
+            assert!(
+                game.run_command(
+                    r#"summon item 10.96 200 4.5 {Item:{id:"minecraft:stone",count:1}}"#
+                )
+            );
+            let motion = Vec3::new(-0.75, 0.0, 0.0);
+            let mut item = game.dropped[0].clone();
+            let mut orb = horizon_client::entities::ExperienceOrb::new(1, item.position, motion, 1);
+            item.velocity = motion;
+            let step = item.tick_move(
+                &game.world,
+                game.res.facts(),
+                game.collision,
+                false,
+                (0.0, 0.0),
+                &[],
+                None,
+                None,
+                &game.loop_context,
+            );
+            item.tick_settle(
+                &game.world,
+                game.res.facts(),
+                false,
+                step,
+                Some(game.world_movement()),
+                &game.loop_context,
+            );
+            orb.tick_among(
+                &game.world,
+                game.res.facts(),
+                game.collision,
+                None,
+                false,
+                &mut || 0.0,
+                None,
+                &game.motion.fluids,
+                &game.loop_context,
+                &mut |_, _| {},
+                &[],
+            );
+            let expected = motion.x * f64::from(0.98_f32 * 0.989_f32);
+            assert_eq!(item.velocity.x, expected);
+            assert_eq!(orb.velocity.x, expected);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn pushed_bodies_keep_the_landing_block_until_the_next_move() {
+        use crate::game::entity::{Entity as _, with_entity};
+        with_game(|game| {
+            assert!(game.run_command("fill 9 199 4 10 199 22 air"));
+            assert!(game.run_command("fill 11 199 4 11 199 22 blue_ice"));
+            let kinds = [
+                "item",
+                "experience_orb",
+                "oak_boat",
+                "minecart",
+                "arrow",
+                "firework_rocket",
+                "tnt",
+                "falling_block",
+                "trident",
+            ];
+            for (i, kind) in kinds.iter().enumerate() {
+                let z = 4.5 + 2.0 * i as f64;
+                let at = [10.96, 200.0, z];
+                match *kind {
+                    "trident" => {
+                        let id = game.take_entity_id();
+                        game.tridents.push(crate::game::trident::ThrownTrident::remote(
+                            id, Vec3::new(at[0], at[1], z), 10.0, 0.0,
+                        ));
+                    }
+                    "falling_block" => assert!(game.run_command(&format!(
+                        r#"summon falling_block 10.96 200 {z} {{BlockState:"minecraft:gravel",Time:1}}"#
+                    ))),
+                    "experience_orb" => assert!(game.run_command(&format!("summon experience_orb 10.96 200 {z}"))),
+                    _ => {
+                        let data = if *kind == "item" {
+                            r#"{Item:{id:"minecraft:stone",count:1}}"#
+                        } else {
+                            "{}"
+                        };
+                        game.summon_with_nbt(&format!("minecraft:{kind}"), at, data).unwrap();
+                    }
+                }
+            }
+            // The body centres are in column 10, but only the edge of the
+            // box in column 11 is supported. Exercise the public ground reads.
+            let mut output = std::env::var_os("HORIZON_BODY_SUPPORT_OUTPUT")
+                .map(|path| std::fs::File::create(path).unwrap());
+            let mut check = |game: &Game<'_>, stage: &str, grounded, x, y| {
+                let mut samples = [None; 9];
+                for handle in game.entity_handles() {
+                    let (id, p) = with_entity!(game, handle, e => (e.id(), e.position()));
+                    let i = ((p.z - 4.5) / 2.0) as usize;
+                    let name = kinds[i];
+                    let e = game.entity(id).unwrap();
+                    let on = [x, y, p.z.floor() as i32];
+                    let ground = game.entity_on_ground(e).unwrap();
+                    let block = game.entity_on_block(e).unwrap();
+                    assert_eq!(ground, grounded, "{stage}: {name}");
+                    assert_eq!(block, on, "{stage}: {name}");
+                    samples[i] = Some((ground, block));
+                }
+                for sample in samples {
+                    let (ground, [x, y, z]) = sample.expect("body present");
+                    if let Some(file) = output.as_mut() {
+                        use std::io::Write;
+                        writeln!(file, "{stage} {ground} {x} {y} {z}").unwrap();
+                    }
+                }
+            };
+            let swept = area(9.0, 4.0, 12.0, 22.0);
+            game.lid_push(Lid::Box, swept, Vec3::new(0.0, -0.1, 0.0));
+            check(game, "land", true, 11, 199);
+            // Three ItemEntity.tick rounds skip move. A fresh lookup would
+            // prefer the new gold immediately; the other bodies stay idle.
+            assert!(game.run_command("fill 10 199 4 10 199 22 gold_block"));
+            game.ticked_entities_through = game.next_entity;
+            let item = game.dropped.iter_mut().next().unwrap();
+            item.ticks = 4 - item.id % 4;
+            item.velocity = Vec3::ZERO;
+            for _ in 0..3 {
+                game.tick_items();
+                check(game, "idle", true, 11, 199);
+            }
+            game.tick_items();
+            let item = game.entity(game.dropped[0].id).unwrap();
+            assert_eq!(game.entity_on_block(item), Some([10, 199, 4]));
+            // An actual zero move on the authoritative side clears support.
+            game.lid_push(Lid::Box, swept, Vec3::ZERO);
+            check(game, "zero", false, 10, 199);
+            assert!(game.run_command("fill 10 199 4 10 199 22 air"));
+            // The end footprint is over air. The fall was still stopped by ice.
+            game.lid_push(Lid::Box, swept, Vec3::new(-0.75, -0.1, 0.0));
+            check(game, "edge", true, 11, 199);
+            game.lid_push(Lid::Box, swept, Vec3::new(0.0, 0.25, 0.0));
+            check(game, "up", false, 10, 200);
+        });
+    }
 
     /// A shulker standing out of the way, whose lid pushes in the tests.
     fn shulker(game: &mut Game<'_>) -> u32 {
@@ -2953,6 +3267,90 @@ mod lid_push_tests {
                 game.armor_stands[0].position.y, 200.25,
                 "a box's lid moves the stand"
             );
+        });
+    }
+
+    /// A general entity row with `PushReaction::IgnoreEntity` is skipped by a
+    /// piston and by a shulker box's lid (`Lid::Box`), while a shulker mob's
+    /// lid (`Lid::Shulker`) uses its own exclusions (`lid_spares`) and still
+    /// moves it.
+    #[test]
+    #[ignore = "daily"]
+    fn general_row_ignore_entity_skips_piston_and_box_but_shulker_lid_moves_it() {
+        use super::super::general::{
+            GeneralEntityRecord, GeneralTypeEnvelope, with_test_general_catalog,
+        };
+        use horizon_core::geometry::Direction;
+        use horizon_core::position::BlockPos;
+        use horizon_world::level::pistons::MovingPiston;
+        let ignored_decl = mod_api::__private::GeneralEntityTypeDeclaration {
+            mod_id: "testmod".into(),
+            id: "testmod:anchored".into(),
+            push_reaction: mod_api::PushReaction::IgnoreEntity,
+            ..Default::default()
+        };
+        with_test_general_catalog(&[ignored_decl], || {
+            with_game(|game| {
+                let shulker = shulker(game);
+                let record = GeneralEntityRecord {
+                    position: [10.5, 200.0, 10.5],
+                    velocity: [0.0; 3],
+                    rotation: [0.0, 0.0],
+                    uuid: [9, 8, 7, 6],
+                    base: Default::default(),
+                    custom_name: None,
+                    custom_name_visible: false,
+                    envelope: GeneralTypeEnvelope {
+                        type_key: "testmod:anchored".into(),
+                        payload_version: 1,
+                        payload_bytes: Vec::new(),
+                    },
+                    passengers: Vec::new(),
+                };
+                game.load_general_tree(record.to_tag(), None).unwrap();
+                let before = game.resident_entities.general.rows[0].position;
+
+                // Moving piston: ignored because push reaction is IgnoreEntity.
+                let piston_pos = BlockPos::new(10, 200, 10);
+                let piston = MovingPiston {
+                    moved_state: game
+                        .pack
+                        .assets
+                        .registry
+                        .default_state("minecraft:stone")
+                        .unwrap(),
+                    direction: Direction::East,
+                    extending: true,
+                    source: false,
+                    progress: 0.0,
+                    progress_o: 0.0,
+                    last_ticked: 0,
+                    death_ticks: 0,
+                    id: 1,
+                };
+                game.push_piston_entities(vec![(piston_pos, piston, 0.5)]);
+                assert_eq!(
+                    game.resident_entities.general.rows[0].position, before,
+                    "a piston ignores a general row with IgnoreEntity"
+                );
+
+                // Shulker box lid: ignored because push reaction is IgnoreEntity.
+                let lid = area(9.0, 9.0, 12.0, 12.0);
+                let lift = Vec3::new(0.0, 0.25, 0.0);
+                game.lid_push(Lid::Box, lid, lift);
+                assert_eq!(
+                    game.resident_entities.general.rows[0].position, before,
+                    "a shulker box ignores a general row with IgnoreEntity"
+                );
+
+                // Shulker mob lid: moves the row because shulker lids do not check piston reaction.
+                game.lid_push(Lid::Shulker(shulker), lid, lift);
+                assert_eq!(
+                    game.resident_entities.general.rows[0].position.y,
+                    before.y + 0.25,
+                    "a shulker mob's lid moves a general row with IgnoreEntity"
+                );
+            });
         });
     }
 }

@@ -530,6 +530,15 @@ pub trait LevelsBackend {
     #[access(WorldOnly)]
     fn level_is_loaded(&self, level: LevelRef, pos: [i32; 3]) -> bool;
     /// Side: server.
+    /// Whether a resident block offers an item handler during provider discovery.
+    #[access(WorldOnly)]
+    fn level_has_item_capability(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        side: Option<Direction>,
+    ) -> Option<bool>;
+    /// Side: server.
     /// Whether `pos` is inside a village (`ServerLevel.isVillage`: within one section of an
     /// occupied village POI section, using the same occupied POI sections as raid logic).
     /// Reads already-loaded chunks only, without loading chunks or adding tickets.
@@ -663,10 +672,10 @@ pub trait LevelsBackend {
         fluids: ClipFluid,
         context: CollisionContext,
     ) -> Result<ClipOutcome, ClipError>;
-    /// Side: server.
-    /// Gameplay's face support in the current or a parked server level, including
-    /// live block entities for dynamic shapes. None for stale or closed levels,
-    /// unloaded blocks, unsupported states or a shape query error.
+    /// Side: both.
+    /// Face support in an open server level or a client own/viewed level, including live block
+    /// entities for dynamic shapes. Loads no chunks; None for stale/closed levels, unloaded or
+    /// out-of-height positions, unsupported states, or shape query errors.
     #[access(WorldOnly)]
     fn level_block_face_sturdy(
         &self,
@@ -854,8 +863,7 @@ pub trait LevelsBackend {
     /// stands: draw with `LevelRef::with_random`, which stores the stream
     /// back, so the draws move the level's own. `None` on a client of a
     /// server, for a stale handle and for a level not open: the Nether and
-    /// the End open when someone first goes there and close after 300 ticks
-    /// with nobody in them (`close_idle_levels`).
+    /// the End open on first use and stay open when their chunks unload.
     #[access(WorldOnly)]
     fn level_random(&self, level: LevelRef) -> Option<LegacyRandom>;
     /// Side: server.
@@ -911,9 +919,9 @@ pub trait LevelsBackend {
     /// map the client holds or sees framed. None for a missing map, missing key, or stale handle.
     #[access(WorldOnly)]
     fn level_map_custom_data(&self, level: LevelRef, id: i32, key: &str) -> Option<Compound>;
-    /// Side: server.
-    /// `BlockAndTintGetter.canSeeSky`: the sky light at `pos` is full (15), so nothing above
-    /// blocks it. None as for `brightness`.
+    /// Side: both.
+    /// `BlockAndLightGetter.canSeeSky`: published sky light is 15 (false without a sky layer).
+    /// Reads open server or client own/viewed levels without loading chunks; None if stale.
     #[access(WorldOnly)]
     fn level_can_see_sky(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: server.
@@ -2386,6 +2394,19 @@ pub trait LevelsBackendMut {
         portal_pos: [i32; 3],
         size: [f64; 2],
     ) -> Result<PortalExit, PortalError>;
+}
+/// The handles' client reads of the `levels` area, implemented by the game and reached through [`Backend`].
+// hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
+#[doc(hidden)]
+#[horizon_mod_api_macros::host_area]
+pub trait LevelsClientBackend {
+    /// Side: client.
+    /// The displayed client level's configured tick rate (`ClientLevel.tickRateManager().tickrate()`),
+    /// including while frozen. Returns `Ok(None)` for stale handles, other/viewed levels, or a
+    /// client without a level, and `Err(LevelReadError::Unavailable)` outside a readable phase.
+    /// Callable from both `render_frame_pre` and `render_frame_post` as well as client ticks.
+    #[access(WorldOnly)]
+    fn level_tick_rate(&self, level: LevelRef) -> Result<Option<f32>, LevelReadError>;
 }
 /// The handles' client writes of the `levels` area, implemented by the game and reached through [`ClientBackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

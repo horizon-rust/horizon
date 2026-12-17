@@ -642,6 +642,19 @@ pub trait RenderAssets {
     }
     /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
+    /// Resolve any block state as one drawable [`ModelRef`]: the parts its blockstate file
+    /// selects, weighted alternatives at seed 42, with default tints baked into the faces.
+    /// Draws through [`WorldDrawContext::draw_model_instances`], instance groups and
+    /// [`BlockEntityDrawContext::terrain_model`].
+    fn block_state_model(&self, state: BlockStateId) -> Result<ModelRef, ModelError> {
+        crate::world::phase::unprovided(
+            "RenderAssets::block_state_model",
+            "block_state_model",
+            crate::world::phase::LoadAccess::PublishedResources,
+        )
+    }
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
     /// Resolve a pipeline registered in `register_render_pipelines` once in `client_setup` and
     /// again in `client_resources_reloaded`, not each frame. `Unknown` for an id no mod
     /// registered, `Invalid` for one whose shader the current resources don't give or that
@@ -664,6 +677,42 @@ pub trait RenderAssets {
         crate::world::phase::unprovided(
             "RenderAssets::animation",
             "animation",
+            crate::world::phase::LoadAccess::PublishedResources,
+        )
+    }
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
+    /// Vanilla's `RenderTypes.entitySolid(Identifier)` for a client mod's dynamic texture id:
+    /// back-face culled, depth-writing, drawn with [`BlockEntityDrawContext::textured_quad`].
+    /// Memoized per kind and texture id. Give it an opaque texture (alpha below 0.1 is discarded).
+    fn entity_solid(&self, texture: &Identifier) -> RenderTypeRef {
+        crate::world::phase::unprovided(
+            "RenderAssets::entity_solid",
+            "entity_solid",
+            crate::world::phase::LoadAccess::PublishedResources,
+        )
+    }
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
+    /// Vanilla's `RenderTypes.entityCutout(Identifier)` for a client mod's dynamic texture id:
+    /// back-face culled, alpha-tested at 0.1, depth-writing, drawn with
+    /// [`BlockEntityDrawContext::textured_quad`]. Memoized per kind and texture id.
+    fn entity_cutout(&self, texture: &Identifier) -> RenderTypeRef {
+        crate::world::phase::unprovided(
+            "RenderAssets::entity_cutout",
+            "entity_cutout",
+            crate::world::phase::LoadAccess::PublishedResources,
+        )
+    }
+    /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
+    /// Vanilla's `RenderTypes.entityTranslucent(Identifier)` for a client mod's dynamic texture
+    /// id: two-sided, alpha-blended and sorted far to near, drawn with
+    /// [`BlockEntityDrawContext::textured_quad`]. Memoized per kind and texture id.
+    fn entity_translucent(&self, texture: &Identifier) -> RenderTypeRef {
+        crate::world::phase::unprovided(
+            "RenderAssets::entity_translucent",
+            "entity_translucent",
             crate::world::phase::LoadAccess::PublishedResources,
         )
     }
