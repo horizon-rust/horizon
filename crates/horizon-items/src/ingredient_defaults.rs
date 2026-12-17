@@ -72,10 +72,26 @@ pub(super) fn load_component_damage_registry(
 }
 
 /// Preserve the exact loaded prototype, including native default-component changes.
+///
+/// A function of the snapshot alone, and about a hundred megabytes with a full pack: the
+/// tables of the startup and of a world opened over it, both alive at once, hold one.
 pub(super) fn component_defaults(
     defaults: &ItemDefaults,
 ) -> Result<Arc<HashMap<String, horizon_core::nbt::Compound>>> {
-    defaults
+    type Table = HashMap<String, horizon_core::nbt::Compound>;
+    static LAST: std::sync::Mutex<Option<(u64, std::sync::Weak<Table>)>> =
+        std::sync::Mutex::new(None);
+    let generation = defaults.generation();
+    let held = || {
+        let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        last.as_ref()
+            .filter(|(held, _)| *held == generation)
+            .and_then(|(_, table)| table.upgrade())
+    };
+    if let Some(table) = held() {
+        return Ok(table);
+    }
+    let table: Arc<Table> = defaults
         .entries()
         .iter()
         .map(|(id, value)| {
@@ -88,7 +104,9 @@ pub(super) fn component_defaults(
             ))
         })
         .collect::<Result<_>>()
-        .map(Arc::new)
+        .map(Arc::new)?;
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, Arc::downgrade(&table)));
+    Ok(table)
 }
 
 /// Catalogs also need Block.getItem for block-tag ingredients, without full block facts.
