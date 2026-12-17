@@ -2143,7 +2143,7 @@ pub struct HudVertex {
 const NATIVE_HUD_TEXT: u32 = 1;
 
 impl HudVertex {
-    fn set_font_page(&mut self, page: u32) {
+    pub(crate) fn set_font_page(&mut self, page: u32) {
         self.text = page + NATIVE_HUD_TEXT;
     }
 
@@ -2286,6 +2286,7 @@ pub struct HudBatch {
     /// A resource pack text shader's `GameTime`: the day's fraction
     /// (`gameTime % 24000` and the partial tick, over 24000).
     pub game_time: f32,
+    pub(crate) text_blocks: Vec<[u8; 256]>,
     /// Screen's first vertex: the preceding HUD is part of its blurred background.
     pub blur_at: u32,
     /// Player object profiles encountered while painting text this frame.
@@ -2554,6 +2555,7 @@ impl HudBatch {
             glint_alpha: 0.75,
             glint_colour: 0,
             game_time: 0.0,
+            text_blocks: Vec::new(),
             blur_at: 0,
             inline_profiles: Vec::new(),
             stock_hotbar_origin: None,
@@ -2582,6 +2584,7 @@ impl HudBatch {
         self.glint_alpha = 0.75;
         self.glint_colour = 0;
         self.game_time = 0.0;
+        self.text_blocks.clear();
         self.blur_at = 0;
         self.inline_profiles.clear();
         self.stock_hotbar_origin = None;
@@ -4474,6 +4477,7 @@ impl HudRenderer {
                 shader?,
                 self.coverage,
                 pack_text::Kind::Text,
+                Some(&shaders.modifiers),
             )
         };
         self.pack_text = build(shaders.gui.as_deref());
@@ -4526,6 +4530,7 @@ impl HudRenderer {
                 shader,
                 self.coverage,
                 pack_text::Kind::Fill,
+                None,
             )
         });
     }
@@ -4547,6 +4552,7 @@ impl HudRenderer {
                 shader,
                 self.coverage,
                 pack_text::Kind::Blit,
+                None,
             )
         });
     }
@@ -8261,6 +8267,7 @@ texture=wide",
                 glint_alpha: 0.75,
                 glint_colour: 0,
                 game_time: 0.0,
+                text_blocks: Vec::new(),
                 blur_at: 0,
                 inline_profiles: Vec::new(),
                 stock_hotbar_origin: None,
@@ -8308,6 +8315,7 @@ texture=wide",
             glint_alpha: 0.75,
             glint_colour: 0,
             game_time: 0.0,
+            text_blocks: Vec::new(),
             blur_at: 0,
             inline_profiles: Vec::new(),
             stock_hotbar_origin: None,
