@@ -9403,7 +9403,7 @@ impl Game<'_> {
                         camera,
                         alpha as f32,
                         packed,
-                        posed.as_ref(),
+                        posed,
                         out,
                     );
                 }
@@ -9414,7 +9414,7 @@ impl Game<'_> {
                         camera,
                         alpha as f32,
                         packed,
-                        posed.as_ref(),
+                        posed,
                         out,
                     );
                 }
@@ -9427,7 +9427,7 @@ impl Game<'_> {
                     camera,
                     alpha as f32,
                     packed,
-                    posed.as_ref(),
+                    posed,
                     out,
                 );
             } else if layers && !modded {
