@@ -11,6 +11,8 @@ mod friction_tests;
 mod lifetime_tests;
 #[cfg(test)]
 mod paddle_sound_tests;
+#[cfg(test)]
+mod rider_fall_tests;
 mod placement;
 pub(super) use placement::OutlineFluidRay;
 
@@ -1563,6 +1565,7 @@ impl Game<'_> {
         if damage > 0.0
             && let Some(destroyed) = hurt
         {
+            self.set_player_hurt_target(None);
             let (knockback, _) =
                 self.extra_knockback(&kind, Some([victim.x, victim.y, victim.z]), scale);
             if knockback > 0.0 {

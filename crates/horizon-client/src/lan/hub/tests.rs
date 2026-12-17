@@ -1479,6 +1479,7 @@ fn a_menu_kept_open_by_its_part_closes_on_level_change_and_respawn() {
             inputs: vec![],
             links: None,
             crafting: None,
+            player_equipment: false,
         }));
     let (mut hub, _rx) = hub_with_a_guest();
     let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
@@ -1534,6 +1535,94 @@ fn a_menu_kept_open_by_its_part_closes_on_level_change_and_respawn() {
     open(&mut hub);
     hub.respawn(0, [0.5, 64.0, 0.5], None, &ctx);
     assert!(hub.guests[0].menu.is_none());
+}
+
+#[test]
+fn a_mod_menus_equipment_slots_show_the_guests_armour_and_off_hand() {
+    let mod_type: &'static crate::containers::ModMenuType =
+        Box::leak(Box::new(crate::containers::ModMenuType {
+            id: "test:charger",
+            slots: 2,
+            data_slots: 0,
+            results: vec![],
+            inputs: vec![],
+            links: None,
+            crafting: None,
+            player_equipment: true,
+        }));
+    let (mut hub, rx) = hub_with_a_guest();
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    let k = (0, 64, 40);
+    world
+        .block_entities
+        .insert(k, crate::containers::BlockEntity::Chest(vec![None; 2]));
+    hub.guests.update(0, |g| {
+        g.armor[0] = Some(ItemStack::new("minecraft:diamond_helmet", 1));
+        g.armor[3] = Some(ItemStack::new("minecraft:diamond_boots", 1));
+        g.offhand = Some(ItemStack::new("minecraft:shield", 1));
+        g.menu = Some(super::super::menu::Menu {
+            window: 1,
+            kind: 2,
+            pos: Some(k),
+            slots: super::super::menu::Slots::Block(k),
+            size: 2,
+            state: 0,
+            sent: Vec::new(),
+            drag: None,
+            sent_data: Vec::new(),
+            hidden: Vec::new(),
+            mod_type: Some(mod_type),
+            registry_id: "test:charger".into(),
+            craft: None,
+            links: Vec::new(),
+            asks_still_valid: false,
+            block_entity_generation: None,
+        });
+    });
+    hub.resend_menu(hub.guests[0].conn, 1, &world);
+    assert_eq!(
+        hub.view_slot(0, &world, 38).as_ref().map(|s| &*s.item),
+        Some("minecraft:diamond_helmet")
+    );
+    assert_eq!(hub.view_slot(0, &world, 39), None);
+    assert_eq!(hub.view_slot(0, &world, 40), None);
+    assert_eq!(
+        hub.view_slot(0, &world, 41).as_ref().map(|s| &*s.item),
+        Some("minecraft:diamond_boots")
+    );
+    assert_eq!(
+        hub.view_slot(0, &world, 42).as_ref().map(|s| &*s.item),
+        Some("minecraft:shield")
+    );
+    // Snapshot sent all 43 slots and marked the inventory menu's armour & offhand as told.
+    assert!(rx.try_recv().is_ok());
+    let sent = &hub.guests[0].menu.as_ref().unwrap().sent;
+    assert_eq!(sent.len(), 43);
+    assert_eq!(hub.guests[0].menu.as_ref().unwrap().slot_count(), 43);
+    assert_eq!(
+        sent[38].as_ref().map(|s| &*s.item),
+        Some("minecraft:diamond_helmet")
+    );
+    assert_eq!(
+        sent[41].as_ref().map(|s| &*s.item),
+        Some("minecraft:diamond_boots")
+    );
+    assert_eq!(
+        sent[42].as_ref().map(|s| &*s.item),
+        Some("minecraft:shield")
+    );
+    assert_eq!(
+        hub.guests[0].menu_sent[5].as_ref().map(|s| &*s.item),
+        Some("minecraft:diamond_helmet")
+    );
+    assert_eq!(
+        hub.guests[0].menu_sent[8].as_ref().map(|s| &*s.item),
+        Some("minecraft:diamond_boots")
+    );
+    assert_eq!(
+        hub.guests[0].menu_sent[45].as_ref().map(|s| &*s.item),
+        Some("minecraft:shield")
+    );
 }
 
 /// `ServerGamePacketListenerImpl.forceSendPlayerSupportBlocks`: a client that says it stands
@@ -4092,6 +4181,75 @@ fn a_moves_turn_still_counts_while_a_teleport_awaits() {
     assert!(hub.guests[0].awaiting_teleport.is_some());
     assert!(hub.guests[0].left_reason.is_empty());
 }
+/// A skin applied to the player's own view: their own list entry goes out removed and added again,
+/// and only for a placed player.
+#[test]
+fn a_player_is_sent_their_own_list_entry_again_to_see_a_new_skin() {
+    use horizon_protocol::ids::play::clientbound as id;
+    let (mut hub, rx) = hub_with_a_guest();
+    let _ = rx.try_iter().count();
+    assert!(hub.resend_own_profile(1));
+    let sent: Vec<i32> = rx
+        .try_iter()
+        .filter_map(|out| match out {
+            crate::lan::Out::Packet(body) => horizon_protocol::buf::Reader::new(&body)
+                .varint()
+                .ok()
+                .filter(|&p| p == id::PLAYER_INFO_REMOVE || p == id::PLAYER_INFO_UPDATE),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [id::PLAYER_INFO_REMOVE, id::PLAYER_INFO_UPDATE]);
+    assert!(!hub.resend_own_profile(2), "no such player");
+    hub.guests.update(0, |g| g.placed = false);
+    assert!(!hub.resend_own_profile(1), "not placed yet");
+    assert_eq!(rx.try_iter().count(), 0);
+}
+
+#[test]
+fn the_own_respawn_for_a_skin_names_the_level_the_player_is_in() {
+    use horizon_protocol::ids::play::clientbound as id;
+    let (mut hub, rx) = hub_with_a_guest();
+    hub.guests.update(0, |g| {
+        g.load_timeout = 0;
+        g.dimension = "minecraft:the_nether".into();
+    });
+    assert_ne!(
+        hub.config.dimension, "minecraft:the_nether",
+        "the hub follows another level"
+    );
+    assert_eq!(hub.guest_level(1).as_deref(), Some("minecraft:the_nether"));
+    let _ = rx.try_iter().count();
+    assert!(hub.resend_own_respawn(1, 32));
+    let mut named = None;
+    for out in rx.try_iter() {
+        let crate::lan::Out::Packet(body) = out else {
+            continue;
+        };
+        let mut r = horizon_protocol::buf::Reader::new(&body);
+        if r.varint().ok() == Some(id::RESPAWN) {
+            let _dimension_type = r.varint().unwrap();
+            named = Some(r.string(64).unwrap());
+        }
+    }
+    assert_eq!(named.as_deref(), Some("minecraft:the_nether"));
+}
+
+/// The permission level before a player has a handle: a connected guest's record, else the ops list.
+#[test]
+fn the_permission_level_is_known_before_the_player_is_placed() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    assert_eq!(hub.permission_of(1), 0);
+    hub.guests.update(0, |g| {
+        g.permission = 3;
+        g.placed = false;
+    });
+    assert_eq!(hub.permission_of(1), 3, "the record of a login under way");
+    hub.ops.insert(77, 4);
+    assert_eq!(hub.permission_of(77), 4, "an operator who is not connected");
+    assert_eq!(hub.permission_of(78), 0);
+}
+
 /// A profile name is what other clients' player list gives the player, and the real name again
 /// once it is taken away.
 #[test]
