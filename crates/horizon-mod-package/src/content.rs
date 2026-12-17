@@ -105,6 +105,9 @@ pub(crate) fn check_namespace(name: &str, manifest: &Manifest) -> Result<(), Str
                         .bytes()
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             });
+    // The blocks a player can lie down on without their being beds (`#horizon:sleepable`, read by the
+    // sleep and wake path): furniture of mods. Only this one tag file, the rest of `horizon` stays the game's.
+    let sleepable = top == "data" && namespace == "horizon" && rest == "tags/block/sleepable.json";
     // `vanilla_data` in the manifest: the kinds a mod may replace under `data/minecraft/`.
     let vanilla_data = top == "data"
         && namespace == "minecraft"
@@ -118,10 +121,11 @@ pub(crate) fn check_namespace(name: &str, manifest: &Manifest) -> Result<(), Str
         || (top == "data" && shared && rest.starts_with("tags/"))
         || atlas
         || item_definition
-        || villager_poi;
+        || villager_poi
+        || sleepable;
     if !allowed {
         return Err(format!(
-            "{name}: a mod adds files in its own namespaces ({top}/{id}/ and those listed in namespaces), to vanilla and convention (c) tags, to the villagers' work-block tags (data/horizon/tags/block/villager_secondary_poi/<job>.json, <job> of [a-z0-9_]), to vanilla's atlases, or to a vanilla item's model definition (assets/minecraft/items/<item>.json)"
+            "{name}: a mod adds files in its own namespaces ({top}/{id}/ and those listed in namespaces), to vanilla and convention (c) tags, to the villagers' work-block tags (data/horizon/tags/block/villager_secondary_poi/<job>.json, <job> of [a-z0-9_]), to the sleepable blocks tag (data/horizon/tags/block/sleepable.json), to vanilla's atlases, or to a vanilla item's model definition (assets/minecraft/items/<item>.json)"
         ));
     }
 
@@ -4698,6 +4702,26 @@ capabilities = ["registries"]
             for e in [package.unwrap_err(), content.unwrap_err()] {
                 assert!(e.contains("invalid package path"), "{bad}: {e}");
             }
+        }
+    }
+
+    #[test]
+    fn adds_sleepable_blocks_but_nothing_else_of_horizon() {
+        let tag = br#"{"values": ["ruby:ruby_block"]}"#;
+        let files: &[(&str, &[u8])] = &[
+            ("data/ruby/horizon/block/ruby_block.json", BLOCK),
+            ("data/horizon/tags/block/sleepable.json", tag),
+        ];
+        let content = hmod("sleepable", MANIFEST_TEXT, files).unwrap();
+        assert_eq!(content.files.len(), 2);
+        for name in [
+            "data/horizon/tags/block/other.json",
+            "data/horizon/tags/item/sleepable.json",
+            "data/horizon/tags/block/sleepable/nested.json",
+            "assets/horizon/tags/block/sleepable.json",
+        ] {
+            let e = hmod("horizon-ns", MANIFEST_TEXT, &[(name, tag)]).unwrap_err();
+            assert!(e.contains("a mod adds files in its own namespaces"), "{name}: {e}");
         }
     }
 
