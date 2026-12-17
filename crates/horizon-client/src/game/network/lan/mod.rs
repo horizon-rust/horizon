@@ -2056,7 +2056,9 @@ impl Game<'_> {
                     };
                     host.hub.guests.update(i, |g| {
                         g.saved_vehicle_waited += 1;
-                        if g.saved_vehicle_waited > crate::game::region_entities::ARRIVAL_STUCK_TICKS {
+                        if g.saved_vehicle_waited
+                            > crate::game::region_entities::ARRIVAL_STUCK_TICKS
+                        {
                             if let Some(horizon_core::nbt::Tag::Compound(p)) = &mut g.saved {
                                 p.remove(&"RootVehicle".into());
                             }
@@ -2987,6 +2989,7 @@ impl Game<'_> {
                         let (uuid, name) = (g.uuid, g.name.clone());
                         self.native_player_client_loaded_world(uuid, &name);
                     }
+                    self.sync_guest_inventory_extra_slots(conn, true);
                 }
                 HostEvent::RecipeBookSettings {
                     conn,
@@ -3588,6 +3591,7 @@ impl Game<'_> {
         self.brake_far_work();
         // Sounds first, so a watched sound packet is ruled on in this tick too.
         self.flush_native_sounds();
+        self.flush_inventory_extra_slots();
         self.rule_outgoing_packets();
         if let Some(host) = self.lan.as_ref() {
             lan::flush_all(host.hub.guests.iter().map(|g| &g.sender));
@@ -7086,7 +7090,8 @@ mod guest_recipe_retain_tests {
                 .unwrap()
                 .hub
                 .update_guest(12, |guest| {
-                    guest.recipe_book.recipes = [known.into(), unknown.into()].into_iter().collect();
+                    guest.recipe_book.recipes =
+                        [known.into(), unknown.into()].into_iter().collect();
                     guest.recipe_book.to_be_displayed =
                         [known.into(), unknown.into()].into_iter().collect();
                     playerdata::save_now_disk(guest, &game.world_root, true).unwrap();
@@ -7351,23 +7356,16 @@ mod connected_statistics_save_exclusion_tests {
         // guests' records with the world, not only on a dedicated server
         // and not only when a guest leaves.
         game.options.dedicated = None;
-        game.options.execution_role =
-            crate::game::execution_role::ExecutionRole::IntegratedServer;
+        game.options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
         game.advancement_tree();
         assert!(game.adv.tree.get("minecraft:story/root").is_some());
-        let granted = game
-            .lan
-            .as_mut()
-            .unwrap()
-            .hub
-            .guests
-            .update(0, |guest| {
-                guest.advancements.grant(
-                    "minecraft:story/root",
-                    "crafting_table",
-                    "2026-11-05 00:00:00 +0000",
-                )
-            });
+        let granted = game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+            guest.advancements.grant(
+                "minecraft:story/root",
+                "crafting_table",
+                "2026-11-05 00:00:00 +0000",
+            )
+        });
         assert!(granted);
         let advancements_path =
             super::super::stats::player_json(&game.world_root, "advancements", [0, 0, 0, 1]);
