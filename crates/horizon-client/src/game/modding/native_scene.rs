@@ -665,19 +665,7 @@ impl Game<'_> {
             Some(skin.fallback.to_owned())
         };
         let glyph = |c| self.gui.atlas.glyph_cell(c);
-        let vanilla_scene = scene_block_entity_context(
-            self,
-            &scene_world,
-            DVec3::from_array(view.center.map(f64::from)),
-            partial,
-            i64::try_from(tick).unwrap_or(i64::MAX),
-            &anim,
-            &lid,
-            &sign,
-            &banner,
-            &skull,
-            &glyph,
-        );
+        let scene_camera = Vec3::from_array(view.center);
         for (i, (block, group, transform)) in blocks.iter().enumerate() {
             let ticking = if kept.peek().is_some_and(|entry| entry.index == i) {
                 kept.next().and_then(|entry| entry.ticking.as_ref())
@@ -745,6 +733,28 @@ impl Game<'_> {
             if let Some(seed) = block.entity {
                 let name = &*self.res.facts().get(block.state).name;
                 if seed.id.namespace() == "minecraft" {
+                    // A posed section moves its blocks after block-entity geometry is emitted.
+                    // Give vanilla renderers the camera in that section's local coordinates.
+                    let local_camera = transform.map_or(scene_camera, |pose| {
+                        pose.inverse().transform_point3(scene_camera)
+                    });
+                    let vanilla_scene = scene_block_entity_context(
+                        self,
+                        &scene_world,
+                        DVec3::new(
+                            f64::from(local_camera.x),
+                            f64::from(local_camera.y),
+                            f64::from(local_camera.z),
+                        ),
+                        partial,
+                        i64::try_from(tick).unwrap_or(i64::MAX),
+                        &anim,
+                        &lid,
+                        &sign,
+                        &banner,
+                        &skull,
+                        &glyph,
+                    );
                     let mut vertices = Vec::new();
                     let packed = scene_lights
                         .get(&(block.pos[0], block.pos[1], block.pos[2]))
