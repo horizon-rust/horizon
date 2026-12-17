@@ -826,8 +826,11 @@ fn client_shows_slots_only_in_survival_inventory_and_sends_menu_extra_pickup() {
         game.draw_inventory(&mut extra_batch);
         assert!(extra_batch.vertices.len() > vanilla_verts);
         assert!(
-            extra_batch.vertices.iter().any(|v| v.uv == [0.25, 0.5]),
-            "the empty slot draws its configured sprite"
+            extra_batch
+                .vertices
+                .iter()
+                .any(|v| v.uv == [0.25, 0.5] && v.pos == [ox + 8.0, oy + 84.0]),
+            "the empty slot draws its configured sprite where the slot is"
         );
 
         // A right press during a left drag must not become what the left release matches.
