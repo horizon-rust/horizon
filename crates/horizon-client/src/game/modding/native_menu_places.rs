@@ -49,6 +49,26 @@ pub(in crate::game) struct MenuSlotPlaces {
     noticed: bool,
 }
 
+#[cfg(test)]
+impl MenuSlotPlaces {
+    /// A backing with no held or mod bindings, for snapshot tests.
+    pub(super) fn for_test(window: i32, places: Vec<MenuSlotPlace>) -> Self {
+        let take_only = places.iter().map(|p| p.is_result()).collect();
+        let last_stacks = vec![None; places.len()];
+        Self {
+            window,
+            places,
+            take_only,
+            last_stacks,
+            initialized: false,
+            locked: None,
+            held: [None, None],
+            mod_bound: Vec::new(),
+            noticed: false,
+        }
+    }
+}
+
 /// A held container's identity: the stack without the contents its `ITEM_ITEMS` handler
 /// writes (`minecraft:container`, `minecraft:bundle_contents`), so writes through the menu
 /// keep it and another stack put in its place does not.
@@ -164,24 +184,17 @@ impl Game<'_> {
         let conn = self
             .native_conn(uuid)
             .ok_or(MenuSlotBackRefusal::NoPlayerOrWindow)?;
-        let (size, slots, hides_none, mod_type) = self
+        let (size, slots, mod_type) = self
             .lan
             .as_ref()
             .and_then(|lan| lan.hub.guest(conn)?.menu.as_ref())
             .filter(|open| open.window == window)
-            .map(|open| (open.size, open.slots, open.hidden.is_empty(), open.mod_type))
+            .map(|open| (open.size, open.slots, open.mod_type))
             .ok_or(MenuSlotBackRefusal::NoPlayerOrWindow)?;
         // Only a blockless mod menu's slots are the game's to show (`Slots::Native`); a block's
         // or an entity's menu reads its own storage, which a backing would not replace.
         if slots != Slots::Native {
             return Err(MenuSlotBackRefusal::UnsupportedMenu);
-        }
-        // Only a block's menu hides slots (`hide_menu_slots`), so this one hides none. Should
-        // one ever hide some, refuse it as `menu` below would, in release builds too, rather
-        // than back a menu mods could not read.
-        debug_assert!(hides_none, "a blockless mod menu hides no slots");
-        if !hides_none {
-            return Err(MenuSlotBackRefusal::NoPlayerOrWindow);
         }
         // The menu as mods read it. During the player's turn `menu` refuses them (their state
         // is swapped out), so the record's open menu above stands for it.
@@ -312,6 +325,129 @@ impl Game<'_> {
             && backed.take_only.get(slot).copied().unwrap_or(false)
     }
 
+    /// Snapshot of `conn`'s backed places and locked hotbar slot for `window`.
+    pub(super) fn menu_places_snapshot(
+        &self,
+        conn: u32,
+        window: i32,
+    ) -> (Vec<MenuSlotPlace>, Option<usize>) {
+        self.lan
+            .as_ref()
+            .and_then(|lan| lan.menus.get(&conn)?.slot_places.as_ref())
+            .filter(|backed| backed.window == window)
+            .map_or_else(
+                || (Vec::new(), None),
+                |backed| (backed.places.clone(), backed.locked),
+            )
+    }
+
+    /// Whether the held items bound to `conn`'s backed menu places are still in place.
+    pub(super) fn menu_places_held_bound(&self, conn: u32, uuid: u128) -> bool {
+        let Some(player) = self.player(uuid) else {
+            return false;
+        };
+        self.held_places_bound(conn, player)
+    }
+
+    /// Recheck and refresh any backed places on `window` before reading or placing.
+    /// Returns false if a backed place stopped resolving or unbound (and closes the menu).
+    pub(super) fn recheck_and_refresh_menu_places(
+        &mut self,
+        conn: u32,
+        uuid: u128,
+        window: i32,
+    ) -> bool {
+        if self.menu_places_of(conn).is_none_or(|(w, ..)| w != window) {
+            return true;
+        }
+        let Some(menu) = self.menu(uuid, window) else {
+            return false;
+        };
+        self.refresh_menu_places(conn, uuid, menu)
+    }
+
+    /// Re-read physical storage after callbacks; the guest mirror can lag a change notice.
+    pub(super) fn menu_places_still_valid(
+        &mut self,
+        before: &super::native_book_scope::MenuSnapshot,
+    ) -> bool {
+        use super::api_values::TryIntoApi;
+        let Some((window, count, _)) = self.menu_places_of(before.conn) else {
+            return true;
+        };
+        if window != before.window {
+            return true;
+        }
+        let Some(menu) = self.menu(before.uuid, window) else {
+            return false;
+        };
+        let player = menu.fields().player;
+        self.places_bound(before.conn, player)
+            && (0..count).all(|slot| {
+                let Some(place) = self.native_menu_place(before.conn, window, slot) else {
+                    return false;
+                };
+                if !place.resolves(self, player) {
+                    return false;
+                }
+                if before.hidden.contains(&slot) {
+                    return true;
+                }
+                let Some(shown) = self
+                    .lan
+                    .as_ref()
+                    .and_then(|host| host.hub.guest(before.conn)?.native_menu.get(slot))
+                else {
+                    return false;
+                };
+                let Ok(expected) = shown.try_into_api() else {
+                    return false;
+                };
+                ItemPlace::MenuSlot { menu, slot }.stack(self) == expected
+            })
+    }
+
+    /// Write `target` through the backed `MenuSlotPlace` for `slot` of `window`, inside
+    /// a nested transaction. Returns false if the slot's backing refuses the write.
+    pub(super) fn write_menu_place_slot(
+        &mut self,
+        uuid: u128,
+        window: i32,
+        slot: usize,
+        target: Option<&ItemStack>,
+    ) -> bool {
+        use super::api_values::TryIntoApi;
+        let Some(menu) = self.menu(uuid, window) else {
+            return false;
+        };
+        let target_api = match target {
+            Some(stack) => match stack.try_into_api() {
+                Ok(api) => Some(api),
+                Err(_) => return false,
+            },
+            None => None,
+        };
+        let place = ItemPlace::MenuSlot { menu, slot };
+        let host: &mut dyn ServerHost = self;
+        host.transaction(|host, tx| {
+            if let Some(here) = place.resource(host) {
+                let have = place.amount(host);
+                if have > 0 && place.extract(host, tx, &here, have) != have {
+                    return Err(());
+                }
+            }
+            if let Some(ref api) = target_api {
+                let want = api.count();
+                let resource = mod_api::ItemResource::of(api);
+                if want > 0 && place.insert(host, tx, &resource, want) != want {
+                    return Err(());
+                }
+            }
+            Ok(())
+        })
+        .is_ok()
+    }
+
     /// The backing of `conn`'s menu: its window, how many slots and the locked hotbar slot.
     fn menu_places_of(&self, conn: u32) -> Option<(i32, usize, Option<usize>)> {
         let backed = self.lan.as_ref()?.menus.get(&conn)?.slot_places.as_ref()?;
@@ -382,6 +518,13 @@ impl Game<'_> {
             .and_then(|lan| lan.menus.get(&conn)?.slot_places.as_ref())
             .is_some_and(|backed| !backed.initialized);
         let mut observed = initialize.then(|| Vec::with_capacity(count));
+        let hidden = self
+            .lan
+            .as_ref()
+            .and_then(|lan| lan.hub.guest(conn)?.menu.as_ref())
+            .filter(|open| open.window == window)
+            .map(|open| open.hidden.clone())
+            .unwrap_or_default();
         for n in 0..count {
             let Some(place) = self.native_menu_place(conn, window, n) else {
                 break;
@@ -392,6 +535,22 @@ impl Game<'_> {
                 break;
             }
             let api_stack = ItemPlace::MenuSlot { menu, slot: n }.stack(host);
+            if hidden.contains(&n) {
+                if let Some(stacks) = &mut observed {
+                    stacks.push(api_stack);
+                }
+                if let Some(lan) = self.lan.as_mut()
+                    && let Some(index) = lan.hub.guests.connection_index(conn)
+                    && let Some(shown) = lan
+                        .hub
+                        .guests
+                        .native_menu_mut(index)
+                        .and_then(|m| m.get_mut(n))
+                {
+                    *shown = None;
+                }
+                continue;
+            }
             let stack = api_stack
                 .as_ref()
                 .and_then(|stack| stack.try_into_engine(self.items()).ok());
@@ -677,16 +836,18 @@ impl Game<'_> {
         let Some(conn) = self.native_conn(uuid) else {
             return false;
         };
-        let Some((backed_window, count, locked)) = self.menu_places_of(conn) else {
-            return false;
-        };
-        let Some(size) = self
+        let Some(open) = self
             .lan
             .as_ref()
             .and_then(|lan| lan.hub.guest(conn)?.menu.as_ref())
-            .map(|open| open.size)
+            .filter(|open| open.window == window)
         else {
             return false;
+        };
+        let size = open.size;
+        let hidden = usize::try_from(slot).is_ok_and(|at| at < size && open.hidden.contains(&at));
+        let Some((backed_window, count, locked)) = self.menu_places_of(conn) else {
+            return hidden;
         };
         if backed_window != window {
             return false;
@@ -713,6 +874,9 @@ impl Game<'_> {
         let Ok(at) = usize::try_from(slot) else {
             return false;
         };
+        if hidden {
+            return true;
+        }
         let pickup = mode == 0 && matches!(button, 0 | 1);
         if !(pickup || mode == 1) || (count..size).contains(&at) || at >= size + 36 {
             return false;

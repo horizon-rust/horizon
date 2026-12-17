@@ -408,6 +408,7 @@ fn content_declared_result_slot_reports_zero_holds() {
                 inputs: Vec::new(),
                 crafting: None,
                 links: None,
+                player_equipment: false,
             },
         ));
         let guests = &mut game.lan.as_mut().unwrap().hub.guests;
