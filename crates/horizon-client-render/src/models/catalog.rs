@@ -237,10 +237,117 @@ pub struct StateModels {
     /// By state id: its definition in `choices` and the models it selects.
     states: Vec<Option<(usize, SelectedModels)>>,
     single_models: Vec<Option<u32>>,
-    /// Every transformed model once, with the variant it was baked from.
-    baked: Vec<(Variant, BakedModel)>,
+    /// Every transformed model once, with the variant it was baked from. A block state's model
+    /// is baked on the first read ([`Self::slot_model`]); the standalone ones are baked at once.
+    baked: Vec<(Variant, OnceLock<Box<BakedModel>>)>,
+    /// What bakes the block states' models on demand, for the first `summaries.len()` slots.
+    lazy: Option<LazyBake>,
     /// Standalone models by id: their index in `baked`.
     standalone: BTreeMap<String, u32>,
+}
+/// Set on a face's entry in [`BakedSummary::faces`] when its texels are all opaque.
+const FACE_OPAQUE: u32 = 1 << 31;
+/// Set on a face's entry in [`BakedSummary::faces`] when it is drawn in the translucent pass.
+const FACE_TRANSLUCENT: u32 = 1 << 30;
+/// What is left of a block state's baked model once its faces are dropped: enough to answer the
+/// questions asked of every model at once (cull flags, render bounds, particle) and to bake the
+/// same faces again on demand. The layers and transparency are the first bake's, which read the
+/// sprites' pixels, long gone by then.
+struct BakedSummary {
+    ambient_occlusion: bool,
+    particle: Option<u32>,
+    cube: Option<[super::cube::CubeStyle; 6]>,
+    cull: CullFlags,
+    /// The envelope of the faces' positions, and whether all of them are finite.
+    bounds: ([f32; 3], [f32; 3], bool),
+    /// Each face's sprite layer, with [`FACE_OPAQUE`] and [`FACE_TRANSLUCENT`].
+    faces: Box<[u32]>,
+}
+impl BakedSummary {
+    fn new(model: &BakedModel) -> Self {
+        let (lo, hi, valid) = face_bounds(&model.faces);
+        Self {
+            ambient_occlusion: model.ambient_occlusion,
+            particle: model.particle,
+            cube: model.cube,
+            cull: CullFlags::from_faces(&model.faces),
+            bounds: (lo.to_array(), hi.to_array(), valid),
+            faces: model
+                .faces
+                .iter()
+                .map(|face| {
+                    face.layer
+                        | if face.opaque { FACE_OPAQUE } else { 0 }
+                        | if face.translucent { FACE_TRANSLUCENT } else { 0 }
+                })
+                .collect(),
+        }
+    }
+}
+/// The envelope of the faces' positions, and whether every position is finite.
+fn face_bounds(faces: &[BakedFace]) -> (glam::Vec3, glam::Vec3, bool) {
+    let mut lo = glam::Vec3::splat(f32::INFINITY);
+    let mut hi = glam::Vec3::splat(f32::NEG_INFINITY);
+    let mut valid = true;
+    for face in faces {
+        for p in face.quad.positions {
+            let p = glam::Vec3::from_array(p);
+            valid &= p.is_finite();
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+    }
+    (lo, hi, valid)
+}
+/// The model files the block states' variants were baked from, kept to bake a variant again
+/// the first time something draws it: a pack's 130 thousand variants bake to a gigabyte of
+/// faces, of which a world shows a few thousand.
+struct LazyBake {
+    library: horizon_assets::resolve::ModelLibrary,
+    /// By slot.
+    summaries: Vec<BakedSummary>,
+}
+impl LazyBake {
+    /// The model of `variant` with the faces its summary recorded: the same quads in the same
+    /// order the first bake made them.
+    fn bake(&self, variant: &Variant, summary: &BakedSummary) -> BakedModel {
+        let model = self
+            .library
+            .resolve(&variant.model)
+            .or_else(|_| self.library.resolve(horizon_assets::resolve::MISSING_MODEL))
+            .expect("a model that resolved once resolves again");
+        let quads = bake_block_model(
+            &model,
+            BlockModelTransform::new(variant.rotations, variant.uv_lock),
+        )
+        .expect("a model that baked once bakes again");
+        assert_eq!(quads.len(), summary.faces.len(), "{} bakes the same", variant.model);
+        let faces = quads
+            .into_iter()
+            .zip(summary.faces.iter())
+            .map(|(quad, packed)| {
+                BakedFace::new(
+                    quad,
+                    packed & !(FACE_OPAQUE | FACE_TRANSLUCENT),
+                    packed & FACE_OPAQUE != 0,
+                    packed & FACE_TRANSLUCENT != 0,
+                    None,
+                )
+            })
+            .collect();
+        BakedModel {
+            ambient_occlusion: summary.ambient_occlusion,
+            particle: summary.particle,
+            faces,
+            cube: summary.cube,
+        }
+    }
+}
+/// A cell holding `model`, for a slot baked at once.
+fn filled(model: BakedModel) -> OnceLock<Box<BakedModel>> {
+    let cell = OnceLock::new();
+    let _ = cell.set(Box::new(model));
+    cell
 }
 fn key(variant: &Variant) -> VariantKey {
     (variant.model.clone(), variant.rotations, variant.uv_lock)
@@ -592,6 +699,7 @@ impl StateModels {
         }
         drop(tag);
         tag = horizon_threads::heap_tag("bake.library");
+        let variants: Vec<VariantKey> = variants.into_iter().collect();
         let names: Vec<String> = variants.iter().map(|(name, _, _)| name.clone()).collect();
         let library = match models.block_library(root, names.clone()) {
             Ok(library) => library,
@@ -600,44 +708,53 @@ impl StateModels {
                 models.block_library_or_missing(root, names)?
             }
         };
-        // A model that reads but does not resolve (a cycle, a composite past its budget) is the
-        // missing model for its variants only, as an item's is; the other blocks still bake.
-        let resolved: Vec<_> = variants
-            .iter()
-            .map(|(name, ..)| {
-                library.resolve(name).or_else(|e| {
-                    log::warn!(
-                        "Horizon: block model {name} not resolved ({e}); using the missing model"
-                    );
-                    library.resolve(horizon_assets::resolve::MISSING_MODEL)
-                })
-            })
-            .collect();
         drop(tag);
         tag = horizon_threads::heap_tag("bake.resolve");
         // Every texture the models name, decoded side by side before the bake adds them one
-        // by one in its own order, as many as the renderer's arrays hold.
-        let named: Vec<&str> = resolved
-            .iter()
-            .flatten()
-            .flat_map(|model| model.textures.values())
-            .map(|material| material.sprite.as_str())
-            .collect();
-        sprites.plan_within_capacity(named.iter().copied());
-        sprites.prefetch(named);
+        // by one in its own order, as many as the renderer's arrays hold. A model that does not
+        // resolve names the missing model's, as its bake will; one model at a time is held.
+        let mut named: BTreeSet<String> = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        for (name, ..) in &variants {
+            if !seen.insert(name.as_str()) {
+                continue;
+            }
+            if let Ok(model) = library
+                .resolve(name)
+                .or_else(|_| library.resolve(horizon_assets::resolve::MISSING_MODEL))
+            {
+                named.extend(model.textures.values().map(|material| material.sprite.clone()));
+            }
+        }
+        drop(seen);
+        sprites.plan_within_capacity(named.iter().map(String::as_str));
+        sprites.prefetch(named.iter().map(String::as_str));
+        drop(named);
         drop(tag);
         tag = horizon_threads::heap_tag("bake.models");
+        // Each variant bakes once to enter its sprites into `sprites` and to leave a summary
+        // behind; its faces are baked again when something first draws it.
         let mut baked = Vec::with_capacity(variants.len());
+        let mut summaries = Vec::with_capacity(variants.len());
         let mut index = BTreeMap::new();
-        for ((name, turns, lock), model) in variants.into_iter().zip(resolved) {
+        for (name, turns, lock) in variants {
+            // A model that reads but does not resolve (a cycle, a composite past its budget) is
+            // the missing model for its variants only, as an item's is; the other blocks still bake.
+            let model = library.resolve(&name).or_else(|e| {
+                log::warn!(
+                    "Horizon: block model {name} not resolved ({e}); using the missing model"
+                );
+                library.resolve(horizon_assets::resolve::MISSING_MODEL)
+            });
             let model = bake_resolved(sprites, &model?, turns, lock)?;
+            summaries.push(BakedSummary::new(&model));
             index.insert((name.clone(), turns, lock), baked.len() as u32);
             let variant = Variant {
                 model: name,
                 rotations: turns,
                 uv_lock: lock,
             };
-            baked.push((variant, model));
+            baked.push((variant, OnceLock::new()));
         }
         drop(tag);
         let _tag = horizon_threads::heap_tag("bake.choices");
@@ -655,7 +772,7 @@ impl StateModels {
             states.iter().flatten().count(),
             choices.len(),
             baked.len(),
-            baked.iter().map(|(_, m)| m.faces.len()).sum::<usize>(),
+            summaries.iter().map(|m| m.faces.len()).sum::<usize>(),
             states
                 .iter()
                 .flatten()
@@ -673,6 +790,7 @@ impl StateModels {
             states,
             single_models,
             baked,
+            lazy: Some(LazyBake { library, summaries }),
             standalone: BTreeMap::new(),
         })
     }
@@ -714,7 +832,7 @@ impl StateModels {
                         uv_lock: false,
                     };
                     self.cull_flags.take();
-                    self.baked.push((variant, model));
+                    self.baked.push((variant, filled(model)));
                 }
                 Err(e) => log::warn!("Horizon: standalone model {name} not loaded: {e}"),
             }
@@ -746,7 +864,7 @@ impl StateModels {
                             rotations: [0; 3],
                             uv_lock: false,
                         },
-                        model,
+                        filled(model),
                     ));
                 }
                 Err(error) => log::warn!(
@@ -758,20 +876,53 @@ impl StateModels {
     }
     /// Every baked model with the variant it was baked from, to change its faces.
     pub fn models_mut(&mut self) -> impl Iterator<Item = (&Variant, &mut BakedModel)> {
+        self.bake_all();
+        self.baked.iter_mut().map(|(variant, cell)| {
+            (
+                &*variant,
+                &mut **cell.get_mut().expect("every model is baked"),
+            )
+        })
+    }
+    /// Bakes every model still to bake, so each can change, and forgets what the rest were
+    /// derived from. The summaries of the cull flags and bounds go with it.
+    pub(crate) fn bake_all(&mut self) {
         self.bounds.take();
         self.cull_flags.take();
-        self.baked
-            .iter_mut()
-            .map(|(variant, model)| (&*variant, model))
+        for slot in 0..self.baked.len() {
+            self.slot_model(slot);
+        }
+        self.lazy = None;
+    }
+    /// The model in `slot`, baked from its summary on the first read.
+    fn slot_model(&self, slot: usize) -> &BakedModel {
+        let (variant, cell) = &self.baked[slot];
+        cell.get_or_init(|| {
+            let lazy = self.lazy.as_ref().expect("a slot not baked at once is lazy");
+            Box::new(lazy.bake(variant, &lazy.summaries[slot]))
+        })
+    }
+    /// The variant and model in `slot`.
+    fn entry(&self, slot: usize) -> (&Variant, &BakedModel) {
+        (&self.baked[slot].0, self.slot_model(slot))
+    }
+    /// The summary of `slot` while its model has not been baked, which no one changed.
+    fn unbaked(&self, slot: usize) -> Option<&BakedSummary> {
+        if self.baked[slot].1.get().is_some() {
+            return None;
+        }
+        self.lazy.as_ref()?.summaries.get(slot)
     }
     /// Precomputed cull flags for every slot in this catalog's baked store,
     /// lazily built and invalidated before mutable access via [`Self::models_mut`].
     pub fn cull_flags(&self) -> &[CullFlags] {
         self.cull_flags
             .get_or_init(|| {
-                self.baked
-                    .iter()
-                    .map(|(_, model)| CullFlags::from_faces(&model.faces))
+                (0..self.baked.len())
+                    .map(|slot| match self.unbaked(slot) {
+                        Some(summary) => summary.cull,
+                        None => CullFlags::from_faces(&self.slot_model(slot).faces),
+                    })
                     .collect()
             })
             .as_slice()
@@ -790,7 +941,7 @@ impl StateModels {
     }
     /// Geometry in this catalog's existing baked store.
     pub fn model_by_slot(&self, slot: u32) -> Option<&BakedModel> {
-        self.baked.get(slot as usize).map(|(_, model)| model)
+        ((slot as usize) < self.baked.len()).then(|| self.slot_model(slot as usize))
     }
     pub fn collect(
         &self,
@@ -805,7 +956,10 @@ impl StateModels {
     pub fn particle(&self, state: BlockStateId) -> Option<u32> {
         let (choice, selected) = self.state(state)?;
         let model = self.choices[*choice].particle_variant(selected)?;
-        self.baked[*model as usize].1.particle
+        match self.unbaked(*model as usize) {
+            Some(summary) => summary.particle,
+            None => self.slot_model(*model as usize).particle,
+        }
     }
     /// Envelope of every weighted/multipart alternative in the state's definition.
     /// Includes transformed resource-pack faces outside the unit cube. Empty or
@@ -821,14 +975,17 @@ impl StateModels {
                     let mut valid = true;
                     // `map` visits every choice, without consuming the render RNG.
                     choices.map(|&index| {
-                        for face in &self.baked[index as usize].1.faces {
-                            for p in face.quad.positions {
-                                let p = glam::Vec3::from_array(p);
-                                valid &= p.is_finite();
-                                lo = lo.min(p);
-                                hi = hi.max(p);
-                            }
-                        }
+                        let (model_lo, model_hi, finite) = match self.unbaked(index as usize) {
+                            Some(summary) => (
+                                glam::Vec3::from_array(summary.bounds.0),
+                                glam::Vec3::from_array(summary.bounds.1),
+                                summary.bounds.2,
+                            ),
+                            None => face_bounds(&self.slot_model(index as usize).faces),
+                        };
+                        valid &= finite;
+                        lo = lo.min(model_lo);
+                        hi = hi.max(model_hi);
                     });
                     (valid && lo.is_finite() && hi.is_finite())
                         .then_some([lo.to_array(), hi.to_array()])
@@ -859,7 +1016,7 @@ impl StateModels {
     ) -> Result<()> {
         out.clear();
         if let Some(Some(model)) = self.single_models.get(state.0 as usize) {
-            out.push(&self.baked[*model as usize].1);
+            out.push(self.slot_model(*model as usize));
             return Ok(());
         }
         self.each_seeded(state, position_seed(position), |(_, model)| out.push(model))
@@ -915,9 +1072,9 @@ impl StateModels {
         &'a self,
         state: BlockStateId,
         seed: i64,
-        mut f: impl FnMut(&'a (Variant, BakedModel)),
+        mut f: impl FnMut((&'a Variant, &'a BakedModel)),
     ) -> Result<()> {
-        self.each_slot_seeded(state, seed, |model| f(&self.baked[model as usize]))
+        self.each_slot_seeded(state, seed, |model| f(self.entry(model as usize)))
     }
     fn state(&self, state: BlockStateId) -> Option<&(usize, SelectedModels)> {
         self.states.get(state.0 as usize)?.as_ref()
@@ -1285,6 +1442,101 @@ mod tests {
         Ok(())
     }
 
+    /// A block state's model is baked from its summary the first time something reads it, and
+    /// is the model that baking it at once makes; what every model answers before that (cull
+    /// flags, render bounds, particle) is what it answers after.
+    #[test]
+    fn a_model_baked_on_demand_is_the_one_baked_at_once() -> Result<()> {
+        use crate::resource_source::ResourceSource;
+        use {horizon_core::nbt::Tag, horizon_world::DATA_VERSION};
+        let fixture =
+            Fixture(std::env::temp_dir().join(format!("horizon-lazy-bake-{}", std::process::id())));
+        fixture.write(
+            "demo:block/panel",
+            r##"{"textures":{"all":"demo:block/panel","side":"demo:block/side","particle":"#side"},"elements":[{"from":[1,2,3],"to":[15,9,12],"faces":{"up":{"texture":"#all","cullface":"up"},"north":{"texture":"#side","uv":[0,0,8,4]},"east":{"texture":"#all","tintindex":0}}},{"from":[0,0,0],"to":[16,1,16],"faces":{"down":{"texture":"#side","cullface":"down"}}}]}"##,
+        );
+        let path = fixture.0.join("assets/demo/blockstates/panel.json");
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(
+            path,
+            r#"{"variants":{"":[{"model":"demo:block/panel","weight":1},{"model":"demo:block/panel","y":90,"uvlock":true,"weight":2},{"model":"demo:block/panel","x":180,"weight":1}]}}"#,
+        )?;
+        let registry = BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            (
+                "states",
+                Tag::List(vec![
+                    BlockState {
+                        name: "demo:panel".to_owned(),
+                        properties: Default::default(),
+                    }
+                    .to_nbt(),
+                ]),
+            ),
+            ("defaults", Tag::compound([("demo:panel", Tag::Int(0))])),
+        ]))?;
+        let facts: BTreeMap<String, Value> =
+            serde_json::from_str(r#"{"demo:panel":{"schema":{},"states":[{}]}}"#)?;
+        let source = ResourceSource::directory(fixture.0.clone());
+        let mut sprites = Sprites::new(source.clone());
+        let mut catalog =
+            StateModels::from_facts(&source, &registry, &["demo:panel"], &mut sprites, &facts)?;
+        let state = BlockStateId(0);
+        assert_eq!(catalog.baked.len(), 3);
+        assert!(catalog.baked.iter().all(|(_, cell)| cell.get().is_none()));
+        let bounds = catalog.render_bounds(state);
+        let flags = catalog.cull_flags().to_vec();
+        let particle = catalog.particle(state);
+        assert!(bounds.is_some() && particle.is_some());
+        assert!(
+            catalog.baked.iter().all(|(_, cell)| cell.get().is_none()),
+            "those answers bake nothing"
+        );
+        let library = ParsedModels::default()
+            .block_library(&source, vec!["demo:block/panel".to_owned()])?;
+        for slot in 0..catalog.baked.len() {
+            let variant = &catalog.baked[slot].0;
+            let (turns, lock) = (variant.rotations, variant.uv_lock);
+            let once = bake_resolved(
+                &mut sprites,
+                &library.resolve("demo:block/panel")?,
+                turns,
+                lock,
+            )?;
+            let lazy = catalog.slot_model(slot);
+            assert_eq!(flags[slot], CullFlags::from_faces(&once.faces));
+            assert_eq!(lazy.ambient_occlusion, once.ambient_occlusion);
+            assert_eq!(lazy.particle, once.particle);
+            assert_eq!(lazy.cube, once.cube);
+            assert_eq!(lazy.faces.len(), once.faces.len());
+            assert!(!once.faces.is_empty());
+            for (a, b) in lazy.faces.iter().zip(&once.faces) {
+                assert_eq!(a.quad.positions, b.quad.positions);
+                assert_eq!(a.quad.uv, b.quad.uv);
+                assert_eq!(a.quad.facing, b.quad.facing);
+                assert_eq!(a.quad.cull, b.quad.cull);
+                assert_eq!(a.quad.tint_index, b.quad.tint_index);
+                assert_eq!(a.quad.material.sprite, b.quad.material.sprite);
+                assert_eq!(
+                    (a.layer, a.opaque, a.translucent, a.fusion),
+                    (b.layer, b.opaque, b.translucent, b.fusion)
+                );
+                assert_eq!(a.uv_fixed, b.uv_fixed);
+                assert_eq!(a.shape(true).bounds, b.shape(true).bounds);
+            }
+        }
+        // Read from the faces, the answers are the same.
+        catalog.bounds.take();
+        catalog.cull_flags.take();
+        assert_eq!(catalog.render_bounds(state), bounds);
+        assert_eq!(catalog.cull_flags(), flags.as_slice());
+        // Every model is baked once something changes them.
+        assert_eq!(catalog.models_mut().count(), 3);
+        assert!(catalog.lazy.is_none());
+        assert_eq!(catalog.render_bounds(state), bounds);
+        Ok(())
+    }
+
     #[test]
     fn a_standalone_model_a_state_bakes_unturned_is_shared() -> Result<()> {
         let mut models = StateModels::default();
@@ -1299,8 +1551,8 @@ mod tests {
             faces: Vec::new(),
             cube: None,
         };
-        models.baked.push((variant([0, 90, 0]), empty()));
-        models.baked.push((variant([0; 3]), empty()));
+        models.baked.push((variant([0, 90, 0]), filled(empty())));
+        models.baked.push((variant([0; 3]), filled(empty())));
         let names = vec!["lanef:block/shared".to_owned()];
         let root = std::env::temp_dir().join("horizon-standalone-none");
         models.bake_standalone(
@@ -1562,7 +1814,11 @@ mod tests {
                 Some((2, SelectedModels::Multipart(vec![0, 1, 2]))),
             ],
             single_models: vec![Some(0), None, None],
-            baked,
+            baked: baked
+                .into_iter()
+                .map(|(variant, model)| (variant, filled(model)))
+                .collect(),
+            lazy: None,
             standalone: BTreeMap::new(),
         };
 
@@ -1653,7 +1909,7 @@ mod tests {
                     rotations: [0; 3],
                     uv_lock: false,
                 },
-                baked,
+                filled(baked),
             )],
             ..StateModels::default()
         };
