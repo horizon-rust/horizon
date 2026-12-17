@@ -434,15 +434,6 @@ impl Game<'_> {
             return true;
         }
         let m = &self.mobs[index];
-        if m.extra.tame
-            && !m.is_baby()
-            && m.extra.body_id().is_none()
-            && let Some(stack) = self.held()
-            && self.body_armor_fits(species, &m.kind.id, stack)
-        {
-            self.equip_mount_body(index, stack.clone());
-            return true;
-        }
         let held = self.held();
         // `AbstractHorse.mobInteract` seats, saddles and arms no baby, but
         // `AbstractChestedHorse.mobInteract` chests one: its branch has no baby
@@ -521,6 +512,15 @@ impl Game<'_> {
         }
         if baby {
             return false;
+        }
+        let m = &self.mobs[index];
+        if tamed
+            && m.extra.body_id().is_none()
+            && let Some(stack) = self.held()
+            && self.body_armor_fits(species, &m.kind.id, stack)
+        {
+            self.equip_mount_body(index, stack.clone());
+            return true;
         }
         // doPlayerRide: `AbstractHorse.doPlayerRide` turns the rider to the
         // horse's yaw before it seats them.
