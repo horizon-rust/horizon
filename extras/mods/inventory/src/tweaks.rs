@@ -92,49 +92,54 @@ impl TweaksState {
             .filter(|s| !drag.visited.contains(s));
         if let Some(slot) = entered {
             drag.visited.push(slot);
-            let stack = menu.slot(host, slot).flatten();
-            if drag.right {
-                place_one(host, menu, &mut drag, slot);
-            } else if let Some(held) = drag.held.clone() {
-                let spread = menu.quick_craft_slot_count(host).is_some_and(|n| n > 1);
-                if let Some(s) = stack.filter(|s| same_stack_kind(s, &held))
-                    && (drag.active || !spread)
-                {
-                    if !drag.active {
-                        drag.active = true;
-                        let _ = menu.cancel_quick_craft(host);
-                    }
-                    if shift {
-                        let _ = menu.click(host, &[MenuClick::QuickMove { slot }]);
-                    } else {
-                        let max = menu.stack_limit(host, &s).unwrap_or(1);
-                        if held.count() + s.count() <= max
-                            && menu.click(
-                                host,
-                                &[
-                                    MenuClick::Pickup {
-                                        slot: Some(slot),
-                                        button: MouseButton::Left,
-                                    },
-                                    MenuClick::Pickup {
-                                        slot: Some(slot),
-                                        button: MouseButton::Left,
-                                    },
-                                ],
-                            )
-                        {
-                            let mut next = held;
-                            let _ = next.grow(s.count());
-                            drag.held = Some(next);
+            if menu
+                .slot_kinds(host)
+                .is_some_and(|kinds| !matches!(kinds.get(slot), Some(MenuSlotKind::Result)))
+            {
+                let stack = menu.slot(host, slot).flatten();
+                if drag.right {
+                    place_one(host, menu, &mut drag, slot);
+                } else if let Some(held) = drag.held.clone() {
+                    let spread = menu.quick_craft_slot_count(host).is_some_and(|n| n > 1);
+                    if let Some(s) = stack.filter(|s| same_stack_kind(s, &held))
+                        && (drag.active || !spread)
+                    {
+                        if !drag.active {
+                            drag.active = true;
+                            let _ = menu.cancel_quick_craft(host);
+                        }
+                        if shift {
+                            let _ = menu.click(host, &[MenuClick::QuickMove { slot }]);
+                        } else {
+                            let max = menu.stack_limit(host, &s).unwrap_or(1);
+                            if held.count() + s.count() <= max
+                                && menu.click(
+                                    host,
+                                    &[
+                                        MenuClick::Pickup {
+                                            slot: Some(slot),
+                                            button: MouseButton::Left,
+                                        },
+                                        MenuClick::Pickup {
+                                            slot: Some(slot),
+                                            button: MouseButton::Left,
+                                        },
+                                    ],
+                                )
+                            {
+                                let mut next = held;
+                                let _ = next.grow(s.count());
+                                drag.held = Some(next);
+                            }
                         }
                     }
+                } else if shift && stack.is_some() {
+                    if !drag.active {
+                        let _ = menu.cancel_quick_craft(host);
+                    }
+                    drag.active = true;
+                    let _ = menu.click(host, &[MenuClick::QuickMove { slot }]);
                 }
-            } else if shift && stack.is_some() {
-                if !drag.active {
-                    let _ = menu.cancel_quick_craft(host);
-                }
-                drag.active = true;
-                let _ = menu.click(host, &[MenuClick::QuickMove { slot }]);
             }
         }
         let owned = drag.active || was_active;
@@ -327,18 +332,18 @@ fn wheel_pull(host: &mut dyn ClientHost, menu: MenuRef, kinds: &[MenuSlotKind], 
 }
 
 fn find_pull_slots(kinds: &[MenuSlotKind], slot: usize) -> Vec<usize> {
-    use MenuSlotKind::{CraftingGrid, Player, Storage};
+    use MenuSlotKind::{CraftingGrid, Input, Player, Storage};
     match kinds.get(slot) {
         Some(Player(p @ 0..=35)) => {
             let table = kinds.iter().filter(|&&k| k == CraftingGrid).count() == 9;
-            let container = kinds.contains(&Storage);
+            let container = kinds.iter().any(|k| matches!(k, Storage | Input));
             let hotbar = *p < 9;
             kinds
                 .iter()
                 .enumerate()
                 .filter_map(|(i, k)| {
                     let eligible = if table || container {
-                        matches!(k, Storage | CraftingGrid)
+                        matches!(k, Storage | Input | CraftingGrid)
                     } else {
                         matches!(k, Player(n @ 0..=35) if (*n < 9) != hotbar)
                     };
@@ -346,7 +351,7 @@ fn find_pull_slots(kinds: &[MenuSlotKind], slot: usize) -> Vec<usize> {
                 })
                 .collect()
         }
-        Some(Storage | CraftingGrid) => kinds
+        Some(Storage | Input | CraftingGrid) => kinds
             .iter()
             .enumerate()
             .rev()
@@ -359,6 +364,83 @@ fn find_pull_slots(kinds: &[MenuSlotKind], slot: usize) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mod_api::{
+        __private::game::{BackendRefOf, ClientBackendMutRefOf},
+        Backend, BackendMut, ClientBackendMut, Host, Identifier,
+        prelude::{ItemsHost, MenusBackend, MenusClientBackend, MenusClientBackendMut},
+        testing::FakeHost,
+    };
+
+    struct DragTestHost {
+        kinds: Vec<MenuSlotKind>,
+        slots: Vec<Option<ItemStack>>,
+        hovered: Option<usize>,
+        clicks: Vec<Vec<MenuClick>>,
+        cancelled: bool,
+    }
+
+    impl Host for DragTestHost {
+        fn backend(&self) -> Option<mod_api::BackendRef<'_>> {
+            Some(mod_api::BackendRef::of(self))
+        }
+    }
+    mod_api::impl_host_areas!(DragTestHost);
+    impl ClientHost for DragTestHost {
+        fn client_backend_mut(&mut self) -> Option<mod_api::ClientBackendMutRef<'_>> {
+            Some(mod_api::ClientBackendMutRef::of(self))
+        }
+    }
+    mod_api::impl_client_host_areas!(DragTestHost);
+    impl Backend for DragTestHost {}
+    mod_api::impl_backend_areas!(DragTestHost, except(menus));
+    impl BackendMut for DragTestHost {}
+    mod_api::impl_backend_mut_areas!(DragTestHost);
+    impl ClientBackendMut for DragTestHost {}
+    mod_api::impl_client_backend_mut_areas!(DragTestHost, except(menus));
+
+    impl MenusBackend for DragTestHost {
+        fn menu_slot(&self, _: MenuRef, slot: usize) -> Option<Option<ItemStack>> {
+            self.slots.get(slot).cloned()
+        }
+    }
+
+    impl MenusClientBackend for DragTestHost {
+        fn menu_slot_kinds(&self, _: MenuRef) -> Option<Vec<MenuSlotKind>> {
+            Some(self.kinds.clone())
+        }
+        fn menu_hovered_slot(&self, _: MenuRef) -> Option<usize> {
+            self.hovered
+        }
+        fn menu_stack_limit(&self, _: MenuRef, _: &ItemStack) -> Option<u32> {
+            Some(64)
+        }
+        fn menu_quick_craft_slot_count(&self, _: MenuRef) -> Option<usize> {
+            Some(1)
+        }
+    }
+
+    impl MenusClientBackendMut for DragTestHost {
+        fn menu_click(&mut self, _: MenuRef, clicks: &[MenuClick]) -> bool {
+            self.clicks.push(clicks.to_vec());
+            true
+        }
+        fn menu_cancel_quick_craft(&mut self, _: MenuRef) -> bool {
+            self.cancelled = true;
+            true
+        }
+    }
+
+    fn test_menu_and_planks() -> (MenuRef, ItemStack) {
+        use mod_api::prelude::PlayersHost;
+        let mut fake = FakeHost::new();
+        fake.join(1, 1);
+        let player = fake.player(1).unwrap();
+        let menu = mod_api::__private::game::menu_ref(player, 0, 1);
+        let id = Identifier::parse("minecraft:oak_planks").unwrap();
+        let _ = fake.registries.resolve_items([id.clone()]);
+        let stack = ItemStack::new(fake.item_key(&id).unwrap(), 4).unwrap();
+        (menu, stack)
+    }
 
     #[test]
     fn auxiliary_release_does_not_finish_right_drag() {
@@ -385,5 +467,61 @@ mod tests {
         assert_eq!(find_pull_slots(&table, 10), (1..10).collect::<Vec<_>>());
         assert_eq!(find_pull_slots(&table, 1), [11, 10]);
         assert_eq!(find_pull_slots(&table[5..], 5), [6]);
+    }
+
+    #[test]
+    fn pull_uses_furnace_input_slots_and_skips_result() {
+        use MenuSlotKind::{Input, Player, Result};
+        let furnace = vec![Input, Input, Result, Player(9), Player(0)];
+        assert_eq!(find_pull_slots(&furnace, 4), [0, 1]);
+        assert_eq!(find_pull_slots(&furnace, 1), [4, 3]);
+        assert!(find_pull_slots(&furnace, 2).is_empty());
+    }
+
+    #[test]
+    fn on_drag_skips_result_slot_for_gather_and_shift_quick_move() {
+        use MenuSlotKind::{Player, Result};
+        let (menu, held) = test_menu_and_planks();
+        let mut host = DragTestHost {
+            kinds: vec![Result, Player(9), Player(10)],
+            slots: vec![Some(held.clone()), Some(held.clone()), Some(held.clone())],
+            hovered: Some(0),
+            clicks: Vec::new(),
+            cancelled: false,
+        };
+
+        // Left-drag gather holding planks crosses Result slot 0: must not cancel or click.
+        let mut gather = TweaksState {
+            drag: Some(Drag {
+                right: false,
+                held: Some(held),
+                active: false,
+                visited: vec![1],
+            }),
+            ..Default::default()
+        };
+        assert!(!gather.on_drag(&mut host, menu, false));
+        assert!(!host.cancelled);
+        assert!(host.clicks.is_empty());
+
+        // Shift+left-drag with empty hand crosses Result slot 0: must not cancel or quick-move.
+        let mut quick = TweaksState {
+            drag: Some(Drag {
+                right: false,
+                held: None,
+                active: false,
+                visited: vec![1],
+            }),
+            ..Default::default()
+        };
+        assert!(!quick.on_drag(&mut host, menu, true));
+        assert!(!host.cancelled);
+        assert!(host.clicks.is_empty());
+
+        // Crossing normal slot 2 still quick-moves it.
+        host.hovered = Some(2);
+        assert!(quick.on_drag(&mut host, menu, true));
+        assert!(host.cancelled);
+        assert_eq!(host.clicks, vec![vec![MenuClick::QuickMove { slot: 2 }]]);
     }
 }
