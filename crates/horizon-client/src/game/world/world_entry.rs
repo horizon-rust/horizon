@@ -430,6 +430,21 @@ impl Game<'_> {
             None => self.res.providers(),
         }
     }
+    /// The active painting variants and `#minecraft:placeable` tag: the
+    /// connected server's synced table when present, otherwise the world's
+    /// tables, falling back to the prepared vanilla table.
+    pub(super) fn painting_variants(&self) -> &paintings::PaintingVariants {
+        if let Some(v) = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.painting_variants.as_ref())
+        {
+            return v;
+        }
+        self.world_tables
+            .as_ref()
+            .map_or(&self.painting_variants, |t| &t.painting_variants)
+    }
 
     /// What the chunk and far-terrain workers mesh with: the pack's context,
     /// over the world's biomes when it has its own.
@@ -693,6 +708,11 @@ impl Game<'_> {
             Providers::load_with_overlay(root, &overlay)
         });
         drop(registries);
+        let painting_variants = if shared.is_some() {
+            self.painting_variants.clone()
+        } else {
+            paintings::PaintingVariants::load_with_overlay(root, &overlay)
+        };
         conditions.check_errors()?;
         // The variant registries are the server's, frozen when it starts: a `/reload` keeps them.
         let spawn_registries = match self.world_tables.as_ref().filter(|_| reload) {
@@ -723,6 +743,7 @@ impl Game<'_> {
                 reload_sources,
                 data_maps,
                 pack_tags,
+                painting_variants,
                 spawn_registries,
             })),
             health,
@@ -843,7 +864,10 @@ impl Game<'_> {
             .iter()
             .filter(|g| g.placed && g.participates_online())
         {
-            horizon_client::data_maps_net::reload_connection(&guest.sender, guest.brand == "horizon");
+            horizon_client::data_maps_net::reload_connection(
+                &guest.sender,
+                guest.brand == "horizon",
+            );
         }
     }
     /// Reload the content tables with the world's packs, as
