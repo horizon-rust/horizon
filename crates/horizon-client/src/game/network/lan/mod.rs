@@ -2056,7 +2056,9 @@ impl Game<'_> {
                     };
                     host.hub.guests.update(i, |g| {
                         g.saved_vehicle_waited += 1;
-                        if g.saved_vehicle_waited > crate::game::region_entities::ARRIVAL_STUCK_TICKS {
+                        if g.saved_vehicle_waited
+                            > crate::game::region_entities::ARRIVAL_STUCK_TICKS
+                        {
                             if let Some(horizon_core::nbt::Tag::Compound(p)) = &mut g.saved {
                                 p.remove(&"RootVehicle".into());
                             }
@@ -2207,6 +2209,10 @@ impl Game<'_> {
                 game.lan_acting_uuid != Some(uuid),
                 "the owner was saved during their own turn"
             );
+            // A live owner also names their file when the world had no saved profile.
+            game.level
+                .player_uuid
+                .get_or_insert_with(|| playerdata::uuid_ints(uuid));
             // The warden spawn tracker is saved with the player (#16696).
             let warden = game.warden_tracker_tag();
             host.hub.guests.update(i, |g| {
@@ -7086,7 +7092,8 @@ mod guest_recipe_retain_tests {
                 .unwrap()
                 .hub
                 .update_guest(12, |guest| {
-                    guest.recipe_book.recipes = [known.into(), unknown.into()].into_iter().collect();
+                    guest.recipe_book.recipes =
+                        [known.into(), unknown.into()].into_iter().collect();
                     guest.recipe_book.to_be_displayed =
                         [known.into(), unknown.into()].into_iter().collect();
                     playerdata::save_now_disk(guest, &game.world_root, true).unwrap();
@@ -7152,6 +7159,73 @@ mod owner_attachment_save_tests {
             )
             .ok()
             .flatten()
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn copied_world_loads_owner_records_before_the_first_autosave() {
+        use crate::game::{stats, world_loading};
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        let _rx = super::world_spawn_sync_tests::host_for(&mut game);
+        let dir = std::env::temp_dir().join(format!("owner-records-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        game.world_root = dir.clone();
+        let host = game.lan.as_mut().unwrap();
+        let guest = &host.hub.guests[0];
+        let (uuid, conn, name) = (guest.uuid, guest.conn, guest.name.clone());
+        host.owner = Some(Owner { uuid, saved: None });
+        let owner = playerdata::uuid_ints(uuid);
+        let adv = stats::player_json(&dir, "advancements", owner);
+        let counters = stats::player_json(&dir, "stats", owner);
+        stats::write_player_json(
+            &adv,
+            &serde_json::json!({
+                "DataVersion": horizon_world::DATA_VERSION,
+                "minecraft:story/root": {
+                    "criteria": {"crafting_table": "2026-01-01 00:00:00 +0000"},
+                    "done": true
+                }
+            }),
+        )
+        .unwrap();
+        let mut previous = stats::Stats::default();
+        previous.add("used", "minecraft:diamond_sword", 4);
+        previous.try_write(&counters).unwrap();
+
+        game.level.player_uuid = None;
+        world_loading::resolve_owner_uuid(
+            &dir,
+            "import",
+            false,
+            Some((name, uuid)),
+            &mut game.level,
+        );
+        game.load_guest_records(conn);
+        let host = game.lan.as_ref().unwrap();
+        assert!(
+            host.hub.guests[0]
+                .advancements
+                .has("minecraft:story/root", "crafting_table")
+        );
+        assert_eq!(
+            host.play[&conn]
+                .stats
+                .get("used", "minecraft:diamond_sword"),
+            4
+        );
+        std::fs::remove_file(&adv).unwrap();
+        std::fs::remove_file(&counters).unwrap();
+        assert!(game.store_owner().is_some());
+        assert_eq!(
+            stats::read_advancements_json(&adv).unwrap()["minecraft:story/root"]["done"],
+            true
+        );
+        assert_eq!(
+            stats::Stats::read(&counters).get("used", "minecraft:diamond_sword"),
+            4
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -7351,28 +7425,24 @@ mod connected_statistics_save_exclusion_tests {
         // guests' records with the world, not only on a dedicated server
         // and not only when a guest leaves.
         game.options.dedicated = None;
-        game.options.execution_role =
-            crate::game::execution_role::ExecutionRole::IntegratedServer;
+        game.options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
         game.advancement_tree();
         assert!(game.adv.tree.get("minecraft:story/root").is_some());
-        let granted = game
-            .lan
-            .as_mut()
-            .unwrap()
-            .hub
-            .guests
-            .update(0, |guest| {
-                guest.advancements.grant(
-                    "minecraft:story/root",
-                    "crafting_table",
-                    "2026-11-05 00:00:00 +0000",
-                )
-            });
+        let granted = game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+            guest.advancements.grant(
+                "minecraft:story/root",
+                "crafting_table",
+                "2026-11-05 00:00:00 +0000",
+            )
+        });
         assert!(granted);
         let advancements_path =
             super::super::stats::player_json(&game.world_root, "advancements", [0, 0, 0, 1]);
         game.save_game_metadata(true).unwrap();
-        assert!(path.exists(), "integrated save writes the guest's statistics");
+        assert!(
+            path.exists(),
+            "integrated save writes the guest's statistics"
+        );
         let saved_advancements: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&advancements_path).unwrap()).unwrap();
         assert_eq!(
