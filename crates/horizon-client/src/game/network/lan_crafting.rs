@@ -346,7 +346,7 @@ impl Game<'_> {
                 }
             });
         }
-        self.drop_guest_items(gi, dropped);
+        self.drop_guest_items_thrown(gi, dropped);
         Some(result)
     }
 
@@ -1322,7 +1322,7 @@ impl Game<'_> {
         pos: [i32; 3],
         grid: Vec<Option<ItemStack>>,
     ) -> Option<i32> {
-        if !self.guest_may_open(conn, "minecraft:crafting", Some(pos)) {
+        if !self.guest_may_open(conn, "minecraft:crafting", Some(pos), false) {
             return None;
         }
         // ServerPlayer.openMenu closes the menu that was open.
@@ -1645,12 +1645,13 @@ impl Game<'_> {
         for gi in 0..count {
             let host = self.lan.as_ref().unwrap();
             let g = &host.hub.guests[gi];
-            let Some((t, pos)) =
-                g.menu.as_ref().filter(|_| host.hub.here(g)).and_then(|m| {
-                    match (m.mod_type, m.slots) {
-                        (Some(t), Slots::Block(pos)) if t.links.is_some() => Some((t, pos)),
-                        _ => None,
-                    }
+            let Some((t, pos)) = g
+                .menu
+                .as_ref()
+                .filter(|_| host.hub.here(g) && !self.player_tick_canceled(g.conn))
+                .and_then(|m| match (m.mod_type, m.slots) {
+                    (Some(t), Slots::Block(pos)) if t.links.is_some() => Some((t, pos)),
+                    _ => None,
                 })
             else {
                 continue;
@@ -1737,12 +1738,13 @@ impl Game<'_> {
                 return;
             };
             let g = &host.hub.guests[gi];
-            let Some((t, pos)) =
-                g.menu.as_ref().filter(|_| host.hub.here(g)).and_then(|m| {
-                    match (m.mod_type, m.slots) {
-                        (Some(t), Slots::Block(pos)) if t.crafting.is_some() => Some((t, pos)),
-                        _ => None,
-                    }
+            let Some((t, pos)) = g
+                .menu
+                .as_ref()
+                .filter(|_| host.hub.here(g) && !self.player_tick_canceled(g.conn))
+                .and_then(|m| match (m.mod_type, m.slots) {
+                    (Some(t), Slots::Block(pos)) if t.crafting.is_some() => Some((t, pos)),
+                    _ => None,
                 })
             else {
                 continue;
@@ -1780,6 +1782,7 @@ impl Game<'_> {
                     .find(|g| g.conn == c)
                     .is_some_and(|g| {
                         host.hub.here(g)
+                            && !self.player_tick_canceled(c)
                             && !self
                                 .portable_station_valid(g, window)
                                 .unwrap_or_else(|| self.lan_table_valid(g, pos))
@@ -2479,6 +2482,7 @@ mod recipe_check_tests {
                     size: 3,
                     result: 0,
                 }),
+                player_equipment: false,
             }));
             let mut items = vec![None; 10];
             items[5] = Some(ItemStack::new("minecraft:cobblestone", 1));
