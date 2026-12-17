@@ -1187,9 +1187,9 @@ impl Game<'_> {
     ) {
         self.fire_consume_effect(kind, data);
     }
-    /// What clients get of the block entity at `pos` when its `id` is
+    /// What clients get of the block entity at `pos` in `level` when its `id` is
     /// yours (`BlockEntity.getUpdateTag`): set `tag` to it, read from
-    /// `entity` alone. Asked on the server whenever a chunk holding it is
+    /// `pos`, `level` and `entity` alone. Asked on the server whenever a chunk holding it is
     /// sent and whenever its block changes, on the server thread or, for a
     /// saved chunk sent past the view distance (`lan::far`), another one; a client's copy of the block
     /// entity (made by `native_block_entity` there) merges it into its `nbt`.
@@ -1197,10 +1197,11 @@ impl Game<'_> {
     /// `ModBlockEntityView::set_client_update_fields` over it, and sends them alone when it is unset.
     pub(in crate::game) fn native_block_entity_update_tag(
         pos: [i32; 3],
+        level: LevelRef,
         entity: &ModBlockEntity,
         tag: &mut Option<Compound>,
     ) {
-        Self::fire_block_entity_update_tag(pos, entity, tag);
+        Self::fire_block_entity_update_tag(pos, level, entity, tag);
     }
     /// Draw the mod block entity at `pos`, of block `block`
     /// (`mymod:machine`), on this client: once a frame while it is in view
@@ -4892,20 +4893,23 @@ impl Game<'_> {
         let [a, r, g, b] = argb.to_be_bytes();
         batch.fill_quad(&self.gui.atlas, points, rgba(r, g, b, a));
     }
-    /// Opens a screen of mod `mod_id`'s own over the world: the screen hooks
+    /// Opens a screen of mod `mod_id`'s own over the world or title: the screen hooks
     /// fire over it as over any other, so the mod draws it in
     /// `native_screen_render_post` and takes its clicks, scroll, keys and
     /// typing there; the mouse is freed, and Escape closes it. Every mod's own
     /// screen has the `ScreenView.id` `mod`, so a mod's screen hooks
     /// check `mod_screen()` is its own before drawing. It doesn't pause
     /// a single-player game (as the inventory doesn't). True when it is open:
-    /// false while another screen is (or another mod's), over the title
-    /// screen, a book, a sign editor, a dialog or a prompt, while the world
+    /// false while another screen is (or another mod's), over a book,
+    /// a sign editor, a dialog or a prompt, while the world
     /// loads, and anywhere but the window's own client (the server thread, a dedicated server). A
     /// gamepad's clicks, wheel and drags reach the mouse hooks as the mouse's do, B and Start ask
     /// the Escape hook first, and the on-screen keyboard types into a focused `widget_text_field`.
     pub(in crate::game) fn mod_screen_open(&mut self, mod_id: &str) -> bool {
-        // What `screen_hooks_open` would refuse over the world: the mod's
+        if Self::another_mods(mod_id) {
+            return false;
+        }
+        // What `screen_hooks_open` would refuse: the mod's
         // screen would be up with no hook to draw or click it.
         let blocked = self.renderer.is_none() || self.mod_screen_blocked();
         let owner = self.mod_screen();
@@ -4985,6 +4989,13 @@ impl Game<'_> {
             match decision {
                 ScreenDecision::Keep => return false,
                 ScreenDecision::ModScreen(answering_mod) => owner = answering_mod,
+                ScreenDecision::Vanilla(target, mod_id) => {
+                    // This call promises to keep the menu open. A vanilla
+                    // screen replaces the menu rather than covering it.
+                    log::warn!(
+                        "Mod `{mod_id}` asked screen_opening for ScreenTarget::{target:?} over a server menu"
+                    );
+                }
                 ScreenDecision::Open => {}
             }
         }
@@ -5001,7 +5012,7 @@ impl Game<'_> {
     }
     /// Closes mod `mod_id`'s own screen, if it is open.
     pub(in crate::game) fn mod_screen_close(&mut self, mod_id: &str) {
-        if self.mod_screen().is_some_and(|id| id == mod_id) {
+        if self.mod_screen() == Some(mod_id) && !Self::another_mods(mod_id) {
             self.close_mod_screen();
         }
     }

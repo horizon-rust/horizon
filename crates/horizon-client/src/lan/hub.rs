@@ -1063,6 +1063,7 @@ impl Hub {
         self.last_clock = from.last_clock;
         self.last_rate = from.last_rate;
         self.mods_loaded = from.mods_loaded;
+        self.encoder.mod_level = from.encoder.mod_level;
         // A proxy's hand-overs: the server's settings and stop, and the same table of expected players, so a
         // region exports and releases the players it holds (`player-export`, `player-release`).
         match (&mut self.transfers, &from.transfers) {
@@ -7855,6 +7856,7 @@ impl Hub {
             // The new player faces the level's respawn direction (snapTo), or
             // the one its TeleportTransition carries.
             [g.yaw, g.pitch] = rotation.unwrap_or(ctx.spawn_angle);
+            g.body_yaw = 0.0;
             g.place(at);
             g.send(&C::Respawn(play::Respawn {
                 spawn: info,
