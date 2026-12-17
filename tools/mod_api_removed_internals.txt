@@ -382,6 +382,11 @@ horizon_client::game::combat::AirMemo::n  kind=field  #23664
 horizon_client::game::combat::AirMemo::sums  kind=field  #23664
 horizon_client::game::explosion::Game<'_>::air_memo_clear  #23664
 horizon_client::game::levels::Game<'_>::wait_for_ticket_chunks  #24140
+horizon_client::game::mod_api_host::LevelTicks<'_,L>::level  kind=field  #22736
+horizon_client::game::mod_api_host::LevelTicks<'_,L>::signals  kind=method  #22736
+horizon_client::game::mod_api_host::LevelTicks<'_,L>::ticks  kind=field  #22736
+horizon_client::game::native_hooks::base::GameLevel<'_>::native_can_survive  kind=method  #22736
+horizon_client::game::native_hooks::base::GameLevel<'_>::native_state_for_placement  kind=method  #22736
 horizon_client::game::ordered_tick::first_join  #23882
 horizon_client::game::Game<'_>::gui_metrics  kind=method  #11857
 horizon_client::game::Game<'_>::hud_into  kind=method  #11857
@@ -466,6 +471,7 @@ horizon_client::game::pad_menu::Game<'_>::pad_synthetic_input  kind=method  #153
 horizon_client::game::pad_menu::Game<'_>::pad_take_pointer  kind=method  #15394
 horizon_client::game::pad_menu::Game<'_>::pad_wheel  kind=method  #15394
 horizon_client::game::pad_menu::Game<'_>::pad_with_modifier  kind=method  #15394
+
 # ReloadOverlay now owns the one-second minimum as part of the fade timing.
 horizon_client::game::packs::OVERLAY_HOLD  kind=const  #23982
 # A worker no longer carries an independent wait duration.
@@ -485,8 +491,6 @@ horizon_client::game::cosmetics::emote_wheel::Game<'_>::emote_wheel_event  kind=
 horizon_client::game::cosmetics::emote_wheel::Game<'_>::emote_wheel_released  kind=method  #15376
 horizon_client::game::cosmetics::emote_wheel::Game<'_>::open_emote_wheel  kind=method  #15376
 
-horizon_client::game::mod_api_host::LevelTicks<'_,L>::level  kind=field  #22736
-horizon_client::game::mod_api_host::LevelTicks<'_,L>::signals  kind=method  #22736
-horizon_client::game::mod_api_host::LevelTicks<'_,L>::ticks  kind=field  #22736
-horizon_client::game::native_hooks::base::GameLevel<'_>::native_can_survive  kind=method  #22736
-horizon_client::game::native_hooks::base::GameLevel<'_>::native_state_for_placement  kind=method  #22736
+# Renamed to extract_remote_arm_poses / extract_remote_arm_poses_body (#22725).
+horizon_client::game::remote::Game<'_>::tick_remote_arm_poses  kind=method  #22725
+horizon_client::game::remote::tick_entities::Game<'_>::tick_remote_arm_poses_body  kind=method  #22725

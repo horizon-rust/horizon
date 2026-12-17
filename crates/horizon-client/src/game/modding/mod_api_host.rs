@@ -666,6 +666,11 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
     fn collision_shape(&self, pos: [i32; 3]) -> Option<Vec<[f64; 6]>> {
         super::native_state_shapes::loaded_collision_boxes(self.world, self.collision, pos)
     }
+    fn can_see_sky(&self, pos: [i32; 3]) -> Option<bool> {
+        Some(super::native_viewed_levels::world_can_see_sky(
+            self.world, pos,
+        ))
+    }
 }
 
 impl mod_api::AttachmentHost for Game<'_> {
@@ -1047,6 +1052,17 @@ where
     }
     fn collision_shape(&self, pos: [i32; 3]) -> Option<Vec<[f64; 6]>> {
         mod_api::LevelHost::collision_shape(&*self.level, pos)
+    }
+    fn face_sturdy(
+        &self,
+        pos: [i32; 3],
+        face: mod_api::BlockFace,
+        support: mod_api::SupportType,
+    ) -> Option<bool> {
+        mod_api::LevelHost::face_sturdy(&*self.level, pos, face, support)
+    }
+    fn can_see_sky(&self, pos: [i32; 3]) -> Option<bool> {
+        mod_api::LevelHost::can_see_sky(&*self.level, pos)
     }
 }
 

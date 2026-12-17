@@ -101,6 +101,9 @@ impl Game<'_> {
         // ClientLevel.tick: the border's size change, while the level runs.
         if running {
             self.border.tick();
+            if let Some(remote) = &mut self.remote {
+                remote.viewed.tick_shulkers(&self.be_anims);
+            }
         }
         // ClientLevel.tick: the End's sky flash, frozen or not.
         self.tick_end_flash();
@@ -111,7 +114,6 @@ impl Game<'_> {
         // reach its next move, this one.
         let pushed_after = self.remote_pushes(false);
         self.tick_remote_entities(running);
-        self.tick_remote_arm_poses();
         self.tick_random_textures();
         // Breeze.tick's block dust: drawn by each client for the breezes it sees.
         if running {
