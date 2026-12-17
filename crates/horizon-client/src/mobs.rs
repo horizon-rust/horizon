@@ -110,6 +110,7 @@ pub mod spawning;
 pub mod spear_use;
 pub mod species;
 pub mod species_slots;
+pub mod stock_layer_mask;
 pub mod strider;
 pub mod stuck;
 pub mod suffocation;
@@ -3400,6 +3401,31 @@ impl PendingPushes {
     pub fn is_empty(&self) -> bool {
         self.list.is_empty() && self.by_mob.is_empty()
     }
+    /// At a full-host boundary, expose queued velocities without walking
+    /// every mob in the level. Retain pushes whose target isn't in this pass.
+    pub fn apply_indexed(
+        &mut self,
+        mobs: &mut crate::join_seq::JoinList<Mob>,
+        mut locate: impl FnMut(u32) -> Option<usize>,
+        mut updated: impl FnMut(&Mob),
+    ) {
+        self.list.retain(|&(id, velocity)| {
+            let Some(i) = locate(id) else { return true };
+            let mob = &mut mobs[i];
+            apply_push(mob, velocity);
+            updated(mob);
+            false
+        });
+        self.by_mob.retain(|&id, velocities| {
+            let Some(i) = locate(id) else { return true };
+            let mob = &mut mobs[i];
+            for &velocity in velocities.iter() {
+                apply_push(mob, velocity);
+            }
+            updated(mob);
+            false
+        });
+    }
     /// Whether any queued push targets mob `id`.
     pub fn has_for(&self, id: u32) -> bool {
         self.list.iter().any(|(target, _)| *target == id) || self.by_mob.contains_key(&id)
@@ -5801,7 +5827,7 @@ pub fn render_model(
                     color: 0xFFFF_FFFF,
                     light,
                     // The armour glint scrolls the model UV in the shader.
-                    glint_uv: if overlay == render::ARMOR_GLINT {
+                    glint_uv: if matches!(overlay, render::ARMOR_GLINT | render::ARMOR_GLINT_ONLY) {
                         [v[3], v[4]]
                     } else {
                         [0.0, 0.0]
@@ -8298,25 +8324,28 @@ mod hidden_speed_mob_tick_tests {
 mod projectile_damage;
 
 pub fn apply_mob_pushes(m: &mut Mob, pending: &mut PendingPushes) {
-    // Entity.push(x, y, z) sets needsSync.
-    let mut add = |v: Vec3| {
-        m.velocity = Vec3::new(m.velocity.x + v.x, m.velocity.y + v.y, m.velocity.z + v.z);
-        m.needs_sync = true;
-    };
     if !pending.list.is_empty() {
         pending.list.retain(|(id, v)| {
             if *id != m.id {
                 return true;
             }
-            add(*v);
+            apply_push(m, *v);
             false
         });
     }
     if !pending.by_mob.is_empty()
         && let Some(pushes) = pending.by_mob.remove(&m.id)
     {
-        pushes.into_iter().for_each(add);
+        for v in pushes {
+            apply_push(m, v);
+        }
     }
+}
+
+fn apply_push(m: &mut Mob, v: Vec3) {
+    // Entity.push(x, y, z) sets needsSync.
+    m.velocity = Vec3::new(m.velocity.x + v.x, m.velocity.y + v.y, m.velocity.z + v.z);
+    m.needs_sync = true;
 }
 #[cfg(test)]
 mod guardian_tests;

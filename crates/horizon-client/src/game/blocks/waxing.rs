@@ -54,7 +54,7 @@ impl Game<'_> {
             AxeWaxOff => ("minecraft:item.axe.wax_off", "wax_off"),
             ShovelFlatten => ("minecraft:item.shovel.flatten", "none"),
             HoeTill => ("minecraft:item.hoe.till", "none"),
-            ShovelDouse => unreachable!(),
+            ShovelDouse | FirestarterLight => unreachable!(),
             _ => unreachable!("ToolAbility: unhandled variant"),
         };
         (

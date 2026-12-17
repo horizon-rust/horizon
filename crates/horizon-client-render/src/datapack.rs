@@ -812,6 +812,7 @@ const CONTENT_KINDS: &[&str] = &[
     "advancement",
     "banner_pattern",
     "block_transformer",
+    "chat_type",
     "context_float_provider",
     "context_int_provider",
     "damage_type",

@@ -27,17 +27,28 @@ impl Game<'_> {
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    /// `Player.attack` reaches TNT, but `PrimedTnt.hurtServer` always declines damage.
+    /// `Player.attack` reaches primed TNT, but `PrimedTnt.hurtServer`
+    /// always declines the damage.
     pub(super) fn attack_primed_tnt(&mut self, id: u32) {
         let ((_, scale, _, _), admitted) =
             self.melee_damage_with_admission("minecraft:tnt", false, Some(id));
+        self.attack_nonliving_without_damage("minecraft:tnt", scale, admitted);
+    }
+
+    /// `Player.attack` after the target declines a nonliving hit.
+    pub(super) fn attack_nonliving_without_damage(
+        &mut self,
+        kind: &str,
+        scale: f32,
+        admitted: bool,
+    ) {
         // `Player.onAttack` resets the server's charge even on a refused hit.
         self.attack_ticks = 0;
         if admitted {
             if scale > 0.9 && self.player.as_ref().is_some_and(|p| p.sprinting) {
                 self.play_at_feet("minecraft:entity.player.attack.knockback");
             }
-            self.sweep_decision(scale, false, "minecraft:tnt");
+            self.sweep_decision(scale, false, kind);
             self.play_at_feet("minecraft:entity.player.attack.nodamage");
         }
     }
@@ -407,10 +418,11 @@ impl Game<'_> {
         }
         self.mob_by_uuid(uuid).map(|m| (Who::Mob(m), None))
     }
-    /// `TntBlock.useItemOn`: flint and steel or a fire charge primes TNT.
+    /// `TntBlock.useItemOn`: flint and steel, a fire charge, or a stack with `firestarter_light`
+    /// primes TNT.
     pub(super) fn ignite_tnt(&mut self, stack: &ItemStack) -> Result<bool> {
         let item = &*stack.item;
-        if item != "minecraft:flint_and_steel" && item != "minecraft:fire_charge" {
+        if !self.stack_fire_starter(stack) {
             return Ok(false);
         }
         let Some(hit) = self.pick() else {
@@ -450,10 +462,10 @@ impl Game<'_> {
         });
         self.process_level_events()?;
         self.swing_arm();
-        if item == "minecraft:flint_and_steel" {
-            self.damage_held(1);
-        } else {
+        if item == "minecraft:fire_charge" {
             self.consume_held();
+        } else {
+            self.damage_held(1);
         }
         self.award_stat("used", item, 1);
         Ok(true)
