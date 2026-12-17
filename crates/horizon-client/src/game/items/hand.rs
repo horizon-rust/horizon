@@ -418,12 +418,18 @@ impl Game<'_> {
             .iter()
             .filter_map(|&slot| self.physical_hotbar_stamps[slot].pop_front())
             .max();
-        if let Some(&(stamp, slot)) = mods.last()
+        let next = if let Some(&(stamp, slot)) = mods.last()
             && Some(stamp) > physical_at
         {
+            Some(slot)
+        } else {
+            physical.last().copied()
+        };
+        if let Some(slot) = next
+            && slot != self.selected
+        {
             self.selected = slot;
-        } else if let Some(&slot) = physical.last() {
-            self.selected = slot;
+            self.legacy_block_suppressed = None;
         }
     }
     /// The tick's clicks are done: later picks follow the crosshair again.

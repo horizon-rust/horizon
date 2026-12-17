@@ -552,7 +552,8 @@ impl Game<'_> {
         self.pvp_legacy_look()
             && self.right
             && !pending_use
-            && self.legacy_block_suppressed != Some(self.selected)
+            && (self.legacy_block_suppressed != Some(self.selected)
+                || self.is_using_offhand_shield())
             && self.screen == Screen::Playing
             && self.sleeping.is_none()
             && !self.spectator()
@@ -1049,13 +1050,32 @@ mod legacy_block_tests {
                 game.offhand.as_ref(),
             ));
 
-            // Switching hotbar slot clears suppression for the new slot.
-            game.selected = 1;
-            game.visible_hands[0] = (1, game.inventory[1].clone());
-            assert!(game.legacy_sword_blocking(
-                game.inventory[game.selected].as_ref(),
-                game.offhand.as_ref(),
-            ));
+            // A raised off-hand shield still transitions into Legacy sword blocking even if an
+            // earlier interaction in the same hold set suppression.
+            game.offhand = Some(ItemStack::new("minecraft:shield", 1));
+            game.using = Some((crate::game::shield::OFFHAND_SLOT, 1));
+            assert!(
+                game.legacy_sword_blocking(
+                    game.inventory[game.selected].as_ref(),
+                    game.offhand.as_ref(),
+                ),
+                "an active off-hand shield must override earlier hold suppression"
+            );
+            game.using = None;
+            game.offhand = None;
+
+            // Scrolling to slot 1 and back to slot 0 before the next hand tick clears suppression.
+            game.hotbar_step(true);
+            assert_eq!(game.selected, 1);
+            game.hotbar_step(false);
+            assert_eq!(game.selected, 0);
+            assert!(
+                game.legacy_sword_blocking(
+                    game.inventory[game.selected].as_ref(),
+                    game.offhand.as_ref(),
+                ),
+                "changing hotbar slots and returning before the next hand tick must clear suppression"
+            );
             assert_eq!(own_main_arm_pose(game), ArmPose::Block);
 
             // Disabling Legacy mode disables legacy blocking in third-person too.
