@@ -1435,6 +1435,7 @@ mod tests {
                     vertical_collision: false,
                     horizontal_collision: false,
                     random: EntityRandom::own(horizon_client::random_source::entity()),
+                    support: Default::default(),
                     size_answer: None,
                 });
                 let item_vanilla = game.dropped.last().unwrap().vanilla_dims();
@@ -1467,6 +1468,7 @@ mod tests {
                     following: None,
                     fire_ticks: 0,
                     fall_distance: 0.0,
+                    support: Default::default(),
                     size_answer: None,
                 });
                 let orb_vanilla = game.orbs.last().unwrap().vanilla_dims();
@@ -1544,6 +1546,7 @@ mod tests {
                     used_portal: false,
                     block_state: None,
                     ticks: 0,
+                    support: Default::default(),
                     size_answer: None,
                 });
                 let tnt_vanilla = game.tnts.last().unwrap().vanilla_dims();
@@ -1577,6 +1580,7 @@ mod tests {
                     stuck: Vec3::ZERO,
                     damage: Default::default(),
                     saved: None,
+                    support: Default::default(),
                     size_answer: None,
                 });
                 let falling_vanilla = game.falling.last().unwrap().vanilla_dims();
