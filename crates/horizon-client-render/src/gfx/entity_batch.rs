@@ -77,6 +77,9 @@ pub const WATER_MASK_OVERLAY: u32 = 13;
 /// powered wither's armour). The light bytes carry the sprite's origin and the colour bytes its
 /// size (`breaking::stage_light`), the UV the scrolled position in the sprite.
 pub const ENERGY_SWIRL_OVERLAY: u32 = 34;
+/// Standalone additive armour enchantment foil: submits only the scrolling armour glint where the
+/// armour texture is opaque, without drawing the hidden armour material or writing depth/outlines.
+pub const ARMOR_GLINT_ONLY_OVERLAY: u32 = 47;
 /// The overlay of entity shadow quads (`RenderTypes.entityShadow`).
 pub const SHADOW_OVERLAY: u32 = 14;
 /// The overlay of translucent-layer particles (`SingleQuadParticle.Layer.translucent`).
@@ -135,8 +138,8 @@ pub(super) fn ordinary_vertices_at_cuts(
     walked
 }
 
-const OVERLAY_MATERIAL: [u8; 47] = {
-    let mut table = [0u8; 47];
+const OVERLAY_MATERIAL: [u8; 48] = {
+    let mut table = [0u8; 48];
     table[11] = 2;
     table[12] = 3;
     table[WATER_MASK_OVERLAY as usize] = 4;
@@ -146,6 +149,7 @@ const OVERLAY_MATERIAL: [u8; 47] = {
     table[TRANSLUCENT_GLINT_ITEM_OVERLAY as usize] = 8;
     table[FADED_GLINT_ITEM_OVERLAY as usize] = 8;
     table[ENERGY_SWIRL_OVERLAY as usize] = 5;
+    table[ARMOR_GLINT_ONLY_OVERLAY as usize] = 5;
     table[TEXT_POLYGON_OFFSET_OVERLAY as usize] = 1;
     table[WORLD_TEXT_OVERLAY as usize] = 11;
     table[WORLD_TEXT_POLYGON_OFFSET_OVERLAY as usize] = 12;
@@ -184,6 +188,10 @@ pub(in crate::gfx) fn material(layer: u32, oit: bool) -> usize {
     let overlay = (layer & 0xffff) as usize;
     if oit
         && layer & OIT_ENTITY != 0
+        && !matches!(
+            layer & 0xffff,
+            WORLD_TEXT_OVERLAY | WORLD_TEXT_POLYGON_OFFSET_OVERLAY | TEXT_POLYGON_OFFSET_OVERLAY
+        )
         && !(FLUID_OVERLAY as usize..=TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY as usize)
             .contains(&overlay)
     {
@@ -753,6 +761,7 @@ mod tests {
             TRANSLUCENT_ITEM_OVERLAY,
             TRANSLUCENT_GLINT_ITEM_OVERLAY,
             ENERGY_SWIRL_OVERLAY,
+            ARMOR_GLINT_ONLY_OVERLAY,
             WATER_MASK_OVERLAY,
             TRANSLUCENT_PARTICLE_OVERLAY,
             7,
@@ -1008,19 +1017,20 @@ mod tests {
                 TERRAIN_MODEL_CUTOUT_OVERLAY => return 14,
                 TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY => return 15,
                 FLUID_OVERLAY => return 10,
+                // Text has its own OIT stages, not the general entity program.
+                WORLD_TEXT_OVERLAY => return 11,
+                WORLD_TEXT_POLYGON_OFFSET_OVERLAY => return 12,
+                TEXT_POLYGON_OFFSET_OVERLAY => return 1,
                 _ => {}
             }
             if oit && layer & OIT_ENTITY != 0 {
                 return 9;
             }
             match layer & 0xffff {
-                WORLD_TEXT_OVERLAY => 11,
-                WORLD_TEXT_POLYGON_OFFSET_OVERLAY => 12,
-                TEXT_POLYGON_OFFSET_OVERLAY => 1,
                 11 => 2,
                 12 => 3,
                 WATER_MASK_OVERLAY => 4,
-                ENERGY_SWIRL_OVERLAY => 5,
+                ENERGY_SWIRL_OVERLAY | ARMOR_GLINT_ONLY_OVERLAY => 5,
                 SHADOW_OVERLAY => 6,
                 TRANSLUCENT_PARTICLE_OVERLAY => 7,
                 TRANSLUCENT_ITEM_OVERLAY
