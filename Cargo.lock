@@ -2988,6 +2988,7 @@ name = "horizon-mod-host"
 version = "0.1.0"
 dependencies = [
  "horizon-antidupe",
+ "horizon-chat-filter",
  "horizon-chunk-native",
  "horizon-client",
  "horizon-engine-slots",
@@ -2998,6 +2999,7 @@ dependencies = [
  "horizon-mod-points",
  "horizon-mod-render",
  "horizon-mod-wasm",
+ "horizon-pack-formats",
  "libloading",
  "log",
  "serde",
@@ -3214,6 +3216,19 @@ dependencies = [
  "log",
  "regex",
  "zip",
+]
+
+[[package]]
+name = "horizon-pack-formats"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "horizon-client-render",
+ "horizon-optifine",
+ "horizon-polytone",
+ "log",
+ "png",
+ "serde_json",
 ]
 
 [[package]]
