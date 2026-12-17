@@ -259,6 +259,85 @@ fn with_game_of(mods: Arc<[ModEntry]>, test: impl FnOnce(&mut Game<'_>)) {
     });
 }
 
+/// Opening mod settings requires the calling mod, a non-empty settings table,
+/// the world or Options, and leaves only the mod's page; closing returns to
+/// the world.
+#[test]
+#[ignore = "daily"]
+fn open_mod_settings_opens_only_the_calling_mods_page_and_returns_to_the_world() {
+    use horizon_client::mod_list::{Installed, NativePage, NativeSetting, NativeSettingValue};
+    use horizon_client::options_ui::{Event, Page};
+    use mod_api::content::crash::{ModCall, enter_native_mod};
+
+    with_game_of(Vec::new().into(), |game| {
+        let row = |id: &str, settings: bool| Installed {
+            id: id.into(),
+            title: id.into(),
+            description: String::new(),
+            problem: None,
+            dev: false,
+            native: Some(NativePage {
+                settings: settings
+                    .then(|| NativeSetting {
+                        key: "enabled".into(),
+                        label: "Enabled".into(),
+                        tooltip: None,
+                        value: NativeSettingValue::Toggle(true),
+                        category: None,
+                        show_when: None,
+                    })
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }),
+        };
+        game.settings.mods.installed.push(row("demo", true));
+        game.settings.mods.installed.push(row("empty", false));
+
+        let other = enter_native_mod(ModCall {
+            id: "other",
+            hook: "client_tick_post",
+            part: None,
+        });
+        assert!(!game.open_mod_settings("demo"));
+        assert_eq!(game.screen, Screen::Playing);
+        drop(other);
+        assert!(!game.open_mod_settings("empty"));
+        assert_eq!(game.screen, Screen::Playing);
+
+        game.set_screen(Screen::Paused);
+        assert!(!game.open_mod_settings("demo"));
+        assert_eq!(game.screen, Screen::Paused);
+        game.set_screen(Screen::Playing);
+
+        let demo = enter_native_mod(ModCall {
+            id: "demo",
+            hook: "client_tick_post",
+            part: None,
+        });
+        assert!(game.open_mod_settings("demo"));
+        assert_eq!(game.screen, Screen::Options);
+        assert_eq!(game.ui.options.page(), Page::NativeMod(0));
+        let events = game.ui.options.back(&mut game.settings);
+        assert!(events.contains(&Event::Close));
+        game.handle_option_events(events).unwrap();
+        assert_eq!(game.screen, Screen::Playing);
+        drop(demo);
+
+        game.set_screen(Screen::Options);
+        game.ui.options.show(Page::Main);
+        game.panel.recipes_settings_return = Some(Screen::Mod);
+        assert!(game.open_mod_settings("demo"));
+        assert_eq!(game.screen, Screen::Options);
+        assert_eq!(game.ui.options.page(), Page::NativeMod(0));
+        assert_eq!(game.panel.recipes_settings_return, Some(Screen::Playing));
+        let events = game.ui.options.back(&mut game.settings);
+        assert!(events.contains(&Event::Close));
+        game.handle_option_events(events).unwrap();
+        assert_eq!(game.screen, Screen::Playing);
+    });
+}
+
 /// Only a mod that listens to `screen_opening` or `screen_closing` makes a screen
 /// change a hook call; a mod with neither leaves it a plain assignment, and a mod
 /// screen's entry still releases the keys.
@@ -637,7 +716,7 @@ fn no_mods_is_a_plain_assignment() {
 #[test]
 #[ignore = "daily"]
 fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
-    use mod_api::{ScreenInitPostEvent, ScreenTarget};
+    use mod_api::{ScreenInitPostEvent, ScreenInitPostV2Event, ScreenTarget};
     struct VanillaProbe {
         log: Arc<Mutex<Vec<String>>>,
         answer: Arc<Mutex<Option<ScreenOpening>>>,
@@ -666,6 +745,19 @@ fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
                 .lock()
                 .unwrap()
                 .push(format!("init {}", event.screen.id));
+        }
+        fn screen_init_post_v2(
+            &self,
+            _host: &dyn ClientHost,
+            event: &mut ScreenInitPostV2Event<'_>,
+        ) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("init_v2 {}", event.screen.id));
+            if event.screen.id == "paused" {
+                event.children.retain(|c| c.id != "options");
+            }
         }
     }
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -696,11 +788,13 @@ fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
             [
                 "opening paused->playing",
                 "closing paused",
-                "init inventory"
+                "init inventory",
+                "init_v2 inventory",
             ]
         );
 
-        // An overlay replaced by Vanilla(Pause) opens Pause and fires Init.Post once.
+        // An overlay replaced by Vanilla(Pause) opens Pause and fires Init.Post (V1 + V2) once,
+        // applying V2 removals for Pause.
         *answer.lock().unwrap() = None;
         game.set_screen(Screen::Playing);
         take(&log);
@@ -708,12 +802,21 @@ fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
         game.open_sign_editor((0, 64, 0), true);
         assert!(game.sign_edit.is_none());
         assert_eq!(game.screen, Screen::Paused);
-        assert_eq!(take(&log), ["opening playing->sign_editor", "init paused"]);
+        assert!(game.screen_state.removed_children.contains("options"));
+        assert_eq!(
+            take(&log),
+            [
+                "opening playing->sign_editor",
+                "init paused",
+                "init_v2 paused",
+            ]
+        );
 
-        // A replacement opened from pause must return there on Escape.
+        // A replacement opened from pause must return there on Escape and clear prior removals.
         *answer.lock().unwrap() = Some(ScreenOpening::Vanilla(ScreenTarget::Advancements));
         game.set_screen(Screen::Options);
         assert_eq!(game.screen, Screen::Advancements);
+        assert!(game.screen_state.removed_children.is_empty());
         *answer.lock().unwrap() = None;
         game.close_advancements();
         assert_eq!(game.screen, Screen::Paused);
@@ -739,7 +842,11 @@ fn vanilla_target_switches_to_another_vanilla_screen_and_keeps_pointer_free() {
         assert_eq!(game.screen, Screen::Playing);
         assert_eq!(
             take(&log),
-            ["opening playing->link_prompt", "init link_prompt"]
+            [
+                "opening playing->link_prompt",
+                "init link_prompt",
+                "init_v2 link_prompt",
+            ]
         );
     });
 }
