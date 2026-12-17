@@ -3085,30 +3085,7 @@ fn burn_undead(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     if !m.alive() || !w.monsters_burn {
         return;
     }
-    // The tag lookup is two string hashes per mob per tick. A data pack's
-    // tags (`entity_tags`) are always consulted exactly. Against the game's
-    // own tag, whose members are the ten vanilla types below, a mob of any
-    // other species cannot be a member, so it skips the lookup; a mob of one
-    // of these species (vanilla or a content type shadowing one) still takes
-    // the exact lookup.
-    let consult_tag = w.entity_tags.is_some()
-        || matches!(
-            m.species(),
-            Species::Skeleton
-                | Species::Stray
-                | Species::WitherSkeleton
-                | Species::Bogged
-                | Species::Zombie
-                | Species::ZombieHorse
-                | Species::ZombieVillager
-                | Species::Drowned
-                | Species::ZombieNautilus
-                | Species::Phantom
-        );
-    if consult_tag
-        && w.entity_type_is("minecraft:burn_in_daylight", &m.kind.id)
-        && sun_burn_tick(m, w)
-    {
+    if w.entity_type_is("minecraft:burn_in_daylight", &m.kind.id) && sun_burn_tick(m, w) {
         if m.item_by_slot(m.sun_protection_slot()).is_some() {
             events.push(MobEvent::SunProtectionWear { mob: m.id });
         } else {
