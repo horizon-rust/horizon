@@ -712,9 +712,12 @@ pub trait EntitiesBackend {
     /// server's authoritative count.
     #[access(WorldOnly)]
     fn entity_ticks_frozen(&self, entity: EntityRef) -> Option<i32>;
-    /// Side: server.
-    /// Ticks the entity has lived (`Entity.tickCount`): players, mobs, item
-    /// entities, experience orbs and minecarts. Wraps as vanilla's `int` does.
+    /// Side: both.
+    /// Ticks the entity has lived (`Entity.tickCount`): on a server, mobs,
+    /// item entities, experience orbs, minecarts and general rows; on a
+    /// client, every entity of the level it shows (tracked entities and the
+    /// local player), from the client copy's own counter. Wraps as vanilla's
+    /// `int` does.
     #[access(WorldOnly)]
     fn entity_tick_count(&self, entity: EntityRef) -> Option<i32>;
     /// Side: server.
@@ -1055,6 +1058,15 @@ pub trait EntitiesBackendMut {
     /// or on a client. API 379.
     #[access(WorldOnly)]
     fn entity_set_velocity(&mut self, entity: EntityRef, velocity: [f64; 3]) -> bool;
+    /// Side: server. Runs one collision-resolved `Entity.move(SELF)` by `delta`
+    /// (blocks, not velocity), without changing rotation or dismounting.
+    /// A blocked move is successful. False for a stale or unsupported body,
+    /// an invalid displacement, or a move the `entity_move` hook cancels.
+    /// Connected players must be loaded, unmounted, and on a Horizon client
+    /// which negotiated player displacement; vanilla and older clients are
+    /// not moved. Their own movement and view remain independent.
+    #[access(WorldOnly)]
+    fn entity_move_self(&mut self, entity: EntityRef, delta: [f64; 3]) -> bool;
     /// Side: server.
     /// Moves the entity to `pos` in its level (`Entity.teleportTo`), as
     /// `/tp` does: a player is placed there and told, a rider gets off. With
@@ -1493,6 +1505,32 @@ pub trait EntitiesBackendMut {
     /// players, guests and other kinds.
     #[access(WorldOnly)]
     fn entity_set_invisible(&mut self, entity: EntityRef, invisible: bool) -> bool;
+    /// Side: server.
+    /// Sets the entity's pose (`Entity.setPose`), refreshing its bounding box and eye height
+    /// (`Entity.getDimensions(Pose)`) at once.
+    ///
+    /// - **Mobs**: stored in the synced `DATA_POSE` field and marked for sync; `hold` has no
+    ///   effect on a mob (it keeps the pose until something sets it again; a frog's, goat's or
+    ///   cat's own AI may replace it). Refused for species whose pose or pose dimensions are
+    ///   derived from their own state (warden, breeze, camel, camel husk, sniffer), a villager
+    ///   asleep in a bed, and avatar-like mobs (mannequins).
+    /// - **Players**: takes only the six avatar poses (`Standing`, `Crouching`, `Swimming`,
+    ///   `FallFlying`, `SpinAttack`, `Sleeping`); other poses are refused. When `hold` is true,
+    ///   `Player.updatePlayerPose` keeps the held pose (fitting or not) and other players see it.
+    ///   Entering a bed changes the held pose to `Sleeping` and waking changes it to `Standing`.
+    ///   Neither clears the hold, but a new player body after respawn starts without one.
+    ///   When `hold` is false, any hold is cleared and the pose is set once; the next
+    ///   `updatePlayerPose` resumes computing `getDesiredPose`. A remote player's own client
+    ///   still predicts its own pose.
+    /// - **Known difference from vanilla**: `Entity.refreshDimensions` also nudges the entity
+    ///   out of overlapping blocks (`fudgePositionAfterSizeChange`); this setter does not move
+    ///   the entity.
+    ///
+    /// Returns `false` (changing nothing) for unsupported entity kinds, refused mob states,
+    /// non-avatar poses on a player, a player body that cannot compute its dimensions (missing
+    /// `minecraft:scale`), a stale handle, or on a client.
+    #[access(WorldOnly)]
+    fn entity_set_pose(&mut self, entity: EntityRef, pose: Pose, hold: bool) -> bool;
     /// Side: server.
     /// `Level.playSound(null, entity, sound, source, volume, pitch)`: plays
     /// sound event `sound` bound to the entity, so that it follows it, for
