@@ -1420,7 +1420,10 @@ impl NativePost {
             texture_entry(11, wgpu::TextureSampleType::Uint),
         ];
         if manifest.surface_albedo {
-            entries.push(texture_entry(POST_ALBEDO_BINDING, wgpu::TextureSampleType::Uint));
+            entries.push(texture_entry(
+                POST_ALBEDO_BINDING,
+                wgpu::TextureSampleType::Uint,
+            ));
         }
         if manifest.post_opaque {
             entries.extend([
@@ -1761,7 +1764,11 @@ impl NativePost {
                     resource: wgpu::BindingResource::TextureView(&self.shadow.3),
                 },
             ];
-            if self.entries.iter().any(|e| e.binding == POST_ALBEDO_BINDING) {
+            if self
+                .entries
+                .iter()
+                .any(|e| e.binding == POST_ALBEDO_BINDING)
+            {
                 entries.push(wgpu::BindGroupEntry {
                     binding: POST_ALBEDO_BINDING,
                     resource: wgpu::BindingResource::TextureView(world.3),
