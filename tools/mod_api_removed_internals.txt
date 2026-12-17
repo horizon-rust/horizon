@@ -428,3 +428,7 @@ horizon_client::game::pad_menu::Game<'_>::pad_synthetic_input  kind=method  #153
 horizon_client::game::pad_menu::Game<'_>::pad_take_pointer  kind=method  #15394
 horizon_client::game::pad_menu::Game<'_>::pad_wheel  kind=method  #15394
 horizon_client::game::pad_menu::Game<'_>::pad_with_modifier  kind=method  #15394
+
+# Departing chunks now collect provenance before unloading from world.chunks (#24001).
+horizon_client::game::saving::Game<'_>::collect_unloaded_chunk_provenance  kind=method  #24001
+horizon_client::game::saving::provenance_pot_in_chunk  kind=fn  #24001
