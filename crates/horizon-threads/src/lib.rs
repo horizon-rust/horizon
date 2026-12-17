@@ -901,6 +901,12 @@ pub use allocation_count::{ALLOCATOR, Allocator};
 /// The global allocator of a build with the `alloc-census` feature: live
 /// heap bytes by startup step and thread, for `horizon-ctl memory`.
 pub use heap_census::CensusAllocator;
+/// Start the census log (`HORIZON_CENSUS_LOG`), in a build that counts the heap; nothing otherwise.
+#[inline]
+pub fn start_heap_census_log() {
+    #[cfg(feature = "alloc-census")]
+    heap_census::start_logger();
+}
 /// Whether this build counts the heap by tag (feature `alloc-census`).
 pub const HEAP_CENSUS: bool = cfg!(feature = "alloc-census");
 /// Tag the calling thread's allocations `name` while the guard lives, in a

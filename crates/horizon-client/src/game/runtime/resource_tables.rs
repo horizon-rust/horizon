@@ -171,8 +171,13 @@ impl UiResources {
             let panorama = panorama
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            // Compressed as soon as it is built: nothing reads the pixels until the world renderer
+            // uploads them (`pixels()` decompresses for it), and at 0.5 GB with the full pack the
+            // raw copy is the largest buffer of the load.
+            let mut atlas = atlas?;
+            atlas.pack_pixels();
             Ok(Self {
-                atlas: atlas?,
+                atlas,
                 panorama: Arc::new(panorama),
                 splashes: Arc::from(""),
             })

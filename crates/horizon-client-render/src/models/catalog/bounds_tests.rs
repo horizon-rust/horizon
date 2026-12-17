@@ -42,7 +42,7 @@ fn catalog(definition: &str) -> StateModels {
                 rotations: turns,
                 uv_lock: false,
             },
-            baked,
+            super::filled(baked),
         )
     })
     .collect();

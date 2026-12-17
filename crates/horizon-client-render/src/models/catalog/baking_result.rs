@@ -26,6 +26,8 @@ pub(in crate::models) fn modify(
     if !mod_api::__private::listened(HookId::ModifyBakingResult) {
         return;
     }
+    // A hook may change any model, so all of them are baked.
+    catalog.bake_all();
     let _phase = PhaseOwner::scope(ModPhase::Registration);
     let mut candidate = Candidate {
         catalog,
@@ -68,7 +70,7 @@ fn variant_key(variant: &Variant) -> BakedModelKey<'_> {
 impl BakedModelsAccess for Candidate<'_> {
     fn model(&self, key: BakedModelKey<'_>) -> Option<BakedModelView<'_>> {
         let slot = self.slot(key)?;
-        Some(BakedModelView::new(&self.catalog.baked[slot].1))
+        Some(BakedModelView::new(self.catalog.slot_model(slot)))
     }
 
     fn visit_block_state<'a>(
@@ -86,7 +88,7 @@ impl BakedModelsAccess for Candidate<'_> {
         };
         let catalog = &*self.catalog;
         catalog.choices[*choice].for_each_alternative(selected, |&slot| {
-            let (variant, model) = &catalog.baked[slot as usize];
+            let (variant, model) = catalog.entry(slot as usize);
             visit(variant_key(variant), BakedModelView::new(model));
         });
         true
@@ -98,7 +100,10 @@ impl BakedModelsAccess for Candidate<'_> {
         edit: &mut dyn FnMut(BakedModelQuad<'_>) -> BakedQuadChange,
     ) -> Result<(), BakedModelEditError> {
         let slot = self.slot(key).ok_or(BakedModelEditError::UnknownModel)?;
-        let model = &mut self.catalog.baked[slot].1;
+        let model = &mut **self.catalog.baked[slot]
+            .1
+            .get_mut()
+            .expect("every model is baked before a hook runs");
         // Validate all changes before mutating the candidate, storing only changed quads.
         let mut changes = Vec::new();
         for (index, face) in model.faces.iter().enumerate() {
@@ -164,7 +169,7 @@ impl BakedModelsAccess for Candidate<'_> {
             if quad.positions != positions {
                 quad.positions = positions;
                 quad.facing = facing;
-                face.shapes = [false, true].map(|full| QuadShape::new(&positions, facing, full));
+                face.shape = super::PackedShape::new([false, true].map(|full| QuadShape::new(&positions, facing, full)));
             }
             if quad.uv != uvs {
                 quad.uv = uvs;

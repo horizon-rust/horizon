@@ -12552,6 +12552,7 @@ pub(crate) fn run_with(
     {
         horizon_threads::catch_stop_signals();
     }
+    horizon_threads::start_heap_census_log();
     let started = Instant::now();
     // A dedicated server times its spans always, so its slow ring holds the steps of a lag spike (microseconds a tick).
     if options.spikes.is_none()

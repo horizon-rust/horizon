@@ -183,6 +183,51 @@ pub fn census() -> Vec<(&'static str, isize)> {
     by_name
 }
 
+/// Log the census to the file named by `HORIZON_CENSUS_LOG` every 250 ms (feature `alloc-census`, for
+/// measuring only): one line per sample, `epoch_ms rss_mb pss_mb` then each tag over 8 MB as `name=MB`,
+/// largest first, so a load's memory can be laid against its log lines.
+pub fn start_logger() {
+    use std::io::Write;
+    let Some(path) = std::env::var_os("HORIZON_CENSUS_LOG") else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("census-log".into())
+        .spawn(move || {
+            let Ok(mut file) = std::fs::File::create(path) else {
+                return;
+            };
+            loop {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis());
+                let rss_pss = || -> (u64, u64) {
+                    let status = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default();
+                    let field = |k: &str| {
+                        status
+                            .lines()
+                            .find(|l| l.starts_with(k))
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .and_then(|v| v.parse::<u64>().ok())
+                            .unwrap_or(0)
+                            / 1024
+                    };
+                    (field("Rss:"), field("Pss:"))
+                };
+                let (rss, pss) = rss_pss();
+                let mut line = format!("{now} {rss} {pss}");
+                for (name, bytes) in census() {
+                    if bytes >= 8 << 20 {
+                        line.push_str(&format!(" {name}={}", bytes >> 20));
+                    }
+                }
+                let _ = writeln!(file, "{line}");
+                let _ = file.flush();
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+        });
+}
+
 #[cfg(not(miri))]
 use mimalloc::MiMalloc as BackingAlloc;
 #[cfg(miri)]

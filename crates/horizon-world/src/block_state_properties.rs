@@ -18,7 +18,8 @@ use std::{
 /// A property name or value: owned, or one string a registry shares.
 #[derive(Clone)]
 enum Text {
-    Owned(String),
+    /// Boxed, so a text is two words and not four: a registry holds millions.
+    Owned(Box<String>),
     Shared(&'static String),
 }
 impl Deref for Text {
@@ -31,15 +32,18 @@ impl Deref for Text {
     }
 }
 impl Text {
+    fn owned(s: String) -> Self {
+        Self::Owned(Box::new(s))
+    }
     fn into_string(self) -> String {
         match self {
-            Self::Owned(s) => s,
+            Self::Owned(s) => *s,
             Self::Shared(s) => s.clone(),
         }
     }
     fn to_mut(&mut self) -> &mut String {
         if let Self::Shared(s) = self {
-            *self = Self::Owned((**s).clone());
+            *self = Self::owned((**s).clone());
         }
         match self {
             Self::Owned(s) => s,
@@ -113,10 +117,10 @@ impl BlockProperties {
     /// Sets `key` to `value`; the value it had, if any.
     pub fn insert(&mut self, key: String, value: String) -> Option<String> {
         match self.position(key.as_str()) {
-            Ok(i) => Some(std::mem::replace(&mut self.0[i].1, Text::Owned(value)).into_string()),
+            Ok(i) => Some(std::mem::replace(&mut self.0[i].1, Text::owned(value)).into_string()),
             Err(i) => {
                 let mut pairs = std::mem::take(&mut self.0).into_vec();
-                pairs.insert(i, (Text::Owned(key), Text::Owned(value)));
+                pairs.insert(i, (Text::owned(key), Text::owned(value)));
                 self.0 = pairs.into_boxed_slice();
                 None
             }
@@ -222,8 +226,8 @@ impl FromIterator<(String, String)> for BlockProperties {
         let mut kept: Vec<(Text, Text)> = Vec::with_capacity(pairs.len());
         for (k, v) in pairs {
             match kept.last_mut() {
-                Some(last) if *last.0 == k => last.1 = Text::Owned(v),
-                _ => kept.push((Text::Owned(k), Text::Owned(v))),
+                Some(last) if *last.0 == k => last.1 = Text::owned(v),
+                _ => kept.push((Text::owned(k), Text::owned(v))),
             }
         }
         Self(kept.into_boxed_slice())
@@ -245,7 +249,7 @@ impl From<BTreeMap<String, String>> for BlockProperties {
     fn from(map: BTreeMap<String, String>) -> Self {
         Self(
             map.into_iter()
-                .map(|(k, v)| (Text::Owned(k), Text::Owned(v)))
+                .map(|(k, v)| (Text::owned(k), Text::owned(v)))
                 .collect(),
         )
     }
