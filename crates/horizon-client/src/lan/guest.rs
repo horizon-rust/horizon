@@ -4075,7 +4075,7 @@ mod tests {
             ["rules_mod"],
         );
 
-        let mut g = guest_at([0.5, 64.0, 0.5]);
+        let g = guest_at([0.5, 64.0, 0.5]);
         // Hook extends reach to [10, 64, 0] and refuses [2, 64, 0], leaving others unchanged.
         assert!(g.may_reach_block(&context, [10, 64, 0]));
         assert!(!g.may_reach_block(&context, [10, 64, 1]));
