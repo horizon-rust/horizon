@@ -155,6 +155,11 @@ pick its ground by tag as vanilla's plants do.
 
 ## Level hosts
 
+`Host` itself has the registry lookups that need no level: `block_state_id(name)`, `block_state_string(state)`,
+`block_state_default(block)`, and `block_state_nbt(state)` with `block_state_from_nbt(&nbt)`, which write and read a
+state's saved NBT (`Name` and `Properties`, or a chunk palette's `id`/`properties`, read tolerantly as vanilla's
+reader is: missing properties default and unknown ones are ignored).
+
 Level hooks use access-specific hosts rather than `Host`. `LevelHost` provides
 `block_state` through `LevelAccess::block_state`, client-side detection and
 `state_with_property`. `state_string(state)` serializes the full name and properties, or returns `None`
@@ -183,6 +188,12 @@ integrated client, whose server already updated the shared static data. Installi
 announces the bound defaults; it does not rebind those defaults.
 
 `LevelHost` has no random access: a draw from a read-only hook inside a level write would shift the level's random sequence away from vanilla's order. A hook that may draw is given a `LevelRandomHost`.
+`LevelRandomHost::with_random` draws from the level on the side running the hook.
+On the server it advances the same stream as `LevelRef::with_random`. On the client
+it advances the stream used by client effects and local sounds, even in single player.
+Client draws never advance the server's stream, so don't assume both sides draw the
+same value when predicting movement.
+
 `LevelRandomHost` provides vanilla's `Level.random` so
 mod draws come in vanilla's order. Damage listeners (`living_incoming_damage`, `living_damage_pre`, `living_damage_post`) can call `level.hit()` on their `LevelRandomHost` to borrow a `HitHost` with read-only live views of the victim (`HitHost::victim`) and causing entity (`HitHost::causing`) as `LivingView`s, plus read-only access to their attachments via `view.holder()` (writes refuse with `AttachmentError::ReadOnlyHolder`). On wasm, `level.hit()` returns `None`: live bodies cannot cross the guest boundary. `LevelTicksHost` adds scheduling through
 `schedule_block_tick` and `schedule_fluid_tick`, while

@@ -1270,14 +1270,25 @@ pub enum ClipBlock {
     Collider,
     /// Outline.
     Outline,
+    /// Visual.
+    Visual,
 }
 
-/// Fluid mode for a level ray. Only the listed modes are supported.
+/// Fluid mode for a level ray (`ClipContext.Fluid`).
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
 pub enum ClipFluid {
-    /// None.
+    /// Ignore all fluids (`ClipContext.Fluid.NONE`).
     None,
+    /// Match only source fluids (`FluidState.isSource`, `ClipContext.Fluid.SOURCE_ONLY`),
+    /// including waterlogged blocks.
+    SourceOnly,
+    /// Match any non-empty fluid (`!FluidState.isEmpty`, `ClipContext.Fluid.ANY`),
+    /// including waterlogged blocks.
+    Any,
+    /// Match fluids in the `minecraft:water` fluid tag (`FluidState.is(FluidTags.WATER)`,
+    /// `ClipContext.Fluid.WATER`), including tagged mod fluids and waterlogged blocks.
+    Water,
 }
 
 /// Result of a block ray, including the vanilla miss result.
@@ -1576,6 +1587,19 @@ impl TriState {
 /// }
 /// ```
 pub trait LevelHost {
+    /// `BlockState.isFaceSturdy(level, pos, face, support)` of the block at `pos`: whether its
+    /// `face` gives `support` (a full face, a centre post as a lantern or torch needs, a rigid
+    /// rim), from its shape in this level (slabs and stairs by state, dynamic shapes with their
+    /// block entity). None when the level cannot answer (unloaded, or a level view without
+    /// shapes): decide as if unsupported, or from the state.
+    fn face_sturdy(
+        &self,
+        _pos: [i32; 3],
+        _face: crate::BlockFace,
+        _support: crate::SupportType,
+    ) -> Option<bool> {
+        None
+    }
     /// Read a block entity's saved data without identity metadata from this level.
     /// Stale generations and handles from another level or world return None.
     fn block_entity_data(&self, _entity: crate::BlockEntityRef) -> Option<crate::Compound> {
@@ -1735,8 +1759,9 @@ pub trait LevelRandomHost: LevelHost {
     fn hit_host(&self) -> Option<&dyn HitHost> {
         None
     }
-    /// Whether this is a client's prediction level. Only a server owns
-    /// attachments and exposes the level random stream.
+    /// Whether this is a client's prediction level. Each side has its own
+    /// random stream; only a server owns attachments and exposes the level
+    /// random stream.
     fn is_client_side(&self) -> bool {
         unimplemented!("LevelRandomHost::is_client_side")
     }
@@ -1750,13 +1775,12 @@ pub trait LevelRandomHost: LevelHost {
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
         unimplemented!("LevelRandomHost::attachments")
     }
-    /// A copy of the level's random stream through `native_level_random`, or None on a
-    /// non-authoritative level. Draw with `with_random`, which stores it back.
+    /// A copy of this side's level random, if available. Draw with `with_random`,
+    /// which stores it back.
     fn random(&mut self) -> Option<LegacyRandom> {
         unimplemented!("LevelRandomHost::random")
     }
-    /// Replace the level's random stream with `random`, one `random` gave and the mod drew from.
-    /// False on a non-authoritative level.
+    /// Replace this side's level random after drawing from it. False if unavailable.
     fn set_random(&mut self, _random: LegacyRandom) -> bool {
         unimplemented!("LevelRandomHost::set_random")
     }

@@ -200,13 +200,17 @@ impl Game<'_> {
     /// drunk, a spyglass lowered, anything else given back) with its use
     /// cooldown, then `LivingEntityUseItemEvent.Finish`.
     pub(super) fn complete_using_item(&mut self, slot: usize, stack: &ItemStack, info: &ItemInfo) {
+        let hand = self.hand;
         // a potion is drunk (no last tick of its own: a mod's tick ran it out).
         if self.finish_drinking(slot, stack) {
+            self.use_start = Default::default();
             self.use_item_finished(stack);
             self.use_vibration(stack, "minecraft:item_interact_finish");
+            self.stopped_using(stack, None, hand, 0);
             return;
         }
         self.using = None;
+        self.use_start = Default::default();
         self.send_use_item_complete();
         self.apply_use_cooldown(stack);
         if let Some(consumable) = self.consumable(stack) {
@@ -217,6 +221,7 @@ impl Game<'_> {
         self.use_item_finished(stack);
         // `LivingEntity.completeUsingItem` ends with `stopUsingItem`.
         self.use_vibration(stack, "minecraft:item_interact_finish");
+        self.stopped_using(stack, None, hand, 0);
     }
     /// `LivingEntityUseItemEvent.Finish` after `finishUsingItem` of `stack`
     /// (no ticks left): the hand holds what a mod made the result.
@@ -250,6 +255,7 @@ impl Game<'_> {
         let before = self.creative_stacks();
         *self.stack_in_mut(slot) = result.filter(|s| s.count > 0);
         self.remote_synced_since(&before);
+        self.stopped_using(stack, None, hand, 0);
     }
     /// What `Item.finishUsingItem` leaves in the hand on a server's client: a
     /// stack that is not a consumable stays as it is (a spyglass); a
@@ -340,7 +346,8 @@ impl Game<'_> {
                 return true;
             };
             if game.quarantine_holds(&stack) {
-                game.stop_using_item(&stack);
+                let time_left = ticks_left(game.use_duration, ticks);
+                game.finish_stop_using_item(&stack, hand, time_left);
                 return false;
             }
             // `releaseUsing` only for the same item; `stopUsingItem` always,
@@ -373,14 +380,19 @@ impl Game<'_> {
         })
     }
     /// The stack in the hand of mob `id`.
-    fn mob_hand_stack(&self, id: u32, off_hand: bool) -> Option<ItemStack> {
+    pub(in crate::game) fn mob_hand_stack(&self, id: u32, off_hand: bool) -> Option<ItemStack> {
         use horizon_items::equipment::{MAINHAND, OFFHAND};
         let slot = if off_hand { OFFHAND } else { MAINHAND };
         let mob = self.mobs.iter().find(|m| m.id == id)?;
         mob.extra.slot_stack(slot).cloned()
     }
     /// `ItemStack.causeUseVibration` for `stack` used by mob `id`.
-    fn mob_use_vibration(&mut self, id: u32, stack: &ItemStack, event: &'static str) {
+    pub(in crate::game) fn mob_use_vibration(
+        &mut self,
+        id: u32,
+        stack: &ItemStack,
+        event: &'static str,
+    ) {
         if !self.use_vibrates(stack) {
             return;
         }
@@ -490,6 +502,7 @@ impl Game<'_> {
             self.native_release_using(&stack, entity, remaining, &mut false);
         }
         self.mob_use_vibration(id, &stack, "minecraft:item_interact_finish");
+        self.stopped_using(&stack, entity, hand, remaining);
         true
     }
     /// The resident player whose eating eligibility `can_eat_with_player` asks about: the
@@ -519,14 +532,22 @@ impl Game<'_> {
                 .as_ref()
                 .is_some_and(|p| p.health.food.food < 20);
         let mut answer = None;
-        self.native_can_eat(stack, vanilla, &mut answer);
+        self.native_can_eat_v2(stack, vanilla, &mut answer);
+        if answer.is_none() {
+            self.native_can_eat(stack.or_else(|| self.held()), vanilla, &mut answer);
+        }
         let current = answer.unwrap_or(vanilla);
         // Without a resident eater the legacy answer still stands.
         if mod_api::__private::listened(mod_api::HookId::CanEatWithPlayer)
             && let Some(player) = self.can_eat_player()
         {
             let mut with_player = None;
-            self.native_can_eat_with_player(player, stack, current, &mut with_player);
+            self.native_can_eat_with_player(
+                player,
+                stack.or_else(|| self.held()),
+                current,
+                &mut with_player,
+            );
             if let Some(answer) = with_player {
                 return answer;
             }
@@ -1419,7 +1440,7 @@ pub(super) mod interact_vibration_tests {
     #[test]
     #[ignore = "daily"]
     fn cake_context_uses_can_eat_instead_of_raw_hunger() {
-        use mod_api::{CanEatEvent, CanEatWithPlayerEvent, Hooks, PlayerRef};
+        use mod_api::{CanEatEvent, CanEatV2Event, CanEatWithPlayerEvent, Hooks, PlayerRef};
         use std::sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
@@ -1427,10 +1448,23 @@ pub(super) mod interact_vibration_tests {
         struct Reverse {
             calls: Arc<AtomicUsize>,
             legacy_calls: Arc<AtomicUsize>,
+            v2_calls: Arc<AtomicUsize>,
             seen: Arc<Mutex<Vec<(PlayerRef, Option<i32>)>>>,
         }
         #[mod_api::__subscriptions]
         impl Hooks for Reverse {
+            fn can_eat_v2(
+                &self,
+                _host: &dyn mod_api::Host,
+                event: &mut CanEatV2Event<'_>,
+            ) -> Option<bool> {
+                self.v2_calls.fetch_add(1, Ordering::Relaxed);
+                assert!(
+                    event.stack.is_none(),
+                    "cake bites ask can_eat_v2 with no stack"
+                );
+                None
+            }
             fn can_eat(
                 &self,
                 _host: &dyn mod_api::Host,
@@ -1457,12 +1491,14 @@ pub(super) mod interact_vibration_tests {
         }
         let calls = Arc::new(AtomicUsize::new(0));
         let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let v2_calls = Arc::new(AtomicUsize::new(0));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
             "cake-refusal",
             Box::new(Reverse {
                 calls: calls.clone(),
                 legacy_calls: legacy_calls.clone(),
+                v2_calls: v2_calls.clone(),
                 seen: seen.clone(),
             }),
         )]
@@ -1477,6 +1513,7 @@ pub(super) mod interact_vibration_tests {
                 assert!(game.can_eat(None, false));
                 game.player.as_mut().unwrap().health.food.food = 20;
                 assert!(!game.can_eat(None, false));
+                assert_eq!(v2_calls.load(Ordering::Relaxed), 2);
                 assert_eq!(legacy_calls.load(Ordering::Relaxed), 2);
                 assert_eq!(calls.load(Ordering::Relaxed), 0);
                 assert!(seen.lock().unwrap().is_empty());
