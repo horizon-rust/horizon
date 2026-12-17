@@ -453,11 +453,11 @@ pub trait LevelsBackend {
     /// window's own player, with the same walk. A display's zero-size physical
     /// box intersects when its position is strictly inside the query.
     /// None there before login and for a level it does not show. The walk
-    /// is in entity-list order, with displays (by entity id on a client)
-    /// before the dragon and the final player entries. Every entity list is walked
+    /// is in entity-list order, with item frames and paintings, then displays (by entity id on a
+    /// client) before the dragon and the final player entries. Every entity list is walked
     /// once per call: O(entities) regardless of the box. Each overlapping mob
     /// resolves through a mob-list scan: O(K*N) for K overlapping mobs and N mobs. Tridents do not
-    /// resolve; frames, paintings and other special entities
+    /// resolve; other special entities (such as cushions and end crystals)
     /// are not on the entity-list walk. The dragon follows ordinary entities;
     /// its eight intersecting parts follow players in vanilla hash-table order (`Level.getEntities`).
     /// During `hears_projectile_impacts`, the projectile list is taken out of
@@ -529,6 +529,15 @@ pub trait LevelsBackend {
     /// (`ClientLevel.hasChunkAt`). API 381.
     #[access(WorldOnly)]
     fn level_is_loaded(&self, level: LevelRef, pos: [i32; 3]) -> bool;
+    /// Side: server.
+    /// Whether a resident block offers an item handler during provider discovery.
+    #[access(WorldOnly)]
+    fn level_has_item_capability(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        side: Option<Direction>,
+    ) -> Option<bool>;
     /// Side: server.
     /// Whether `pos` is inside a village (`ServerLevel.isVillage`: within one section of an
     /// occupied village POI section, using the same occupied POI sections as raid logic).
@@ -854,8 +863,7 @@ pub trait LevelsBackend {
     /// stands: draw with `LevelRef::with_random`, which stores the stream
     /// back, so the draws move the level's own. `None` on a client of a
     /// server, for a stale handle and for a level not open: the Nether and
-    /// the End open when someone first goes there and close after 300 ticks
-    /// with nobody in them (`close_idle_levels`).
+    /// the End open on first use and stay open when their chunks unload.
     #[access(WorldOnly)]
     fn level_random(&self, level: LevelRef) -> Option<LegacyRandom>;
     /// Side: server.

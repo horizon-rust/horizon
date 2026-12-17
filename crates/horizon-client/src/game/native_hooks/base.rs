@@ -370,28 +370,6 @@ impl GameLevel<'_> {
         self.fire_update_shape(ticks, call);
     }
 
-    /// On an authoritative server, `BlockState.canSurvive` for `state` at
-    /// `pos` (`BlockBehaviour.canSurvive`), before the block answers it: as
-    /// it is placed (`BlockItem.canPlace`), from a shape update of a block
-    /// whose template checks it (a plant, a torch, a sign: false breaks the
-    /// block with its drops), and wherever else vanilla asks. `state` may not
-    /// be in the world yet, so decide from `state`. Answer for your own
-    /// blocks; on a vanilla block, answer only `Some(false)` (a stricter
-    /// rule) or `None`, never `Some(true)`. `Some(false)` refuses the spot,
-    /// `Some(true)` allows it, and the block's own rule doesn't run; the
-    /// first part returning `Some` wins. The level is read-only. Asked on
-    /// every shape update of such a block: keep it short.
-    #[inline(always)]
-    pub(in crate::game) fn native_can_survive(
-        &self,
-        dimension: LevelDimension,
-        pos: BlockPos,
-        state: BlockStateId,
-        survives: &mut Option<bool>,
-    ) {
-        self.fire_can_survive(dimension, pos, state, survives);
-    }
-
     /// On an authoritative server, `VegetationBlock.mayPlaceOn` for the
     /// plant `state` on `ground` at `ground_pos`, before the plant answers
     /// it: the blocks a mod plant (one whose template is a vanilla plant,
@@ -427,40 +405,6 @@ impl GameLevel<'_> {
         handled: &mut bool,
     ) {
         self.fire_tick_block(ticks, dimension, pos, state, handled);
-    }
-
-    /// A block is about to take the state it is placed in
-    /// (`Block.getStateForPlacement(BlockPlaceContext)`), `state` the block's
-    /// own default state. Answer only for your blocks: put the state you want
-    /// in `answer` as `Some(Some(state))` — a state of that block, as vanilla
-    /// sets properties on its own `defaultBlockState` (another block's is
-    /// ignored) — or refuse the placement with `Some(None)`: the block goes
-    /// nowhere and the stack is kept, as vanilla's `null`. Left empty, the
-    /// block's own placement runs. `context` is
-    /// vanilla's `BlockPlaceContext` (the clicked face, the placer's rotation,
-    /// the clicked position, whether the clicked block is being replaced, the
-    /// item in hand) and `fluid` the fluid in the position the block would go
-    /// in, which a waterlogged block reads. Build the state from `state` with
-    /// `native_state_with_property`, and know whether `state` is yours with
-    /// `native_state_block`. It is asked for every placer that goes
-    /// through vanilla's placement (a player's `BlockItem.place`, a
-    /// dispenser's `DirectionalPlaceContext`), and the answer still takes its
-    /// survival and entity obstruction checks. A trait mod returns
-    /// `Some(Some(state))` to choose a state, `Some(None)` to refuse, or
-    /// `None` to leave the answer to the next mod or vanilla.
-    /// Asked on both sides: authoritative servers and remote clients during
-    /// dry placement prediction.
-    #[inline(always)]
-    #[allow(clippy::option_option)]
-    pub(in crate::game) fn native_state_for_placement(
-        &self,
-        dimension: LevelDimension,
-        state: BlockStateId,
-        context: &PlacementContext,
-        fluid: mod_api::FluidState,
-        answer: &mut Option<Option<BlockStateId>>,
-    ) {
-        self.fire_state_for_placement(dimension, state, context, fluid, answer);
     }
 
     /// A block nothing in Horizon knows a `BonemealableBlock` for is about to
@@ -3817,8 +3761,8 @@ impl Game<'_> {
     }
     /// `dimension`'s level closed (NeoForge's `LevelEvent.Unload`, posted after
     /// `level.close()` in `MinecraftServer.stopServer`), after its last save:
-    /// drop what the mod kept for it. A level other than the Overworld closes
-    /// once nobody has been in it for 300 ticks, after its chunks' unloads;
+    /// drop what the mod kept for it. Only extra levels close for idleness,
+    /// after 300 idle ticks, their save and their chunks' unloads;
     /// every level still open closes when the server stops, before
     /// `WorldCloseFinal`, and when its open or its loop fails, before
     /// `WorldOpenFailed` or `WorldCloseFailed`. Once for each
@@ -4473,6 +4417,64 @@ impl Game<'_> {
     }
 }
 
+impl LevelView<'_> {
+    /// On an authoritative server, `BlockState.canSurvive` for `state` at
+    /// `pos` (`BlockBehaviour.canSurvive`), before the block answers it: as
+    /// it is placed (`BlockItem.canPlace`), from a shape update of a block
+    /// whose template checks it (a plant, a torch, a sign: false breaks the
+    /// block with its drops), and wherever else vanilla asks. `state` may not
+    /// be in the world yet, so decide from `state`. Answer for your own
+    /// blocks; on a vanilla block, answer only `Some(false)` (a stricter
+    /// rule) or `None`, never `Some(true)`. `Some(false)` refuses the spot,
+    /// `Some(true)` allows it, and the block's own rule doesn't run; the
+    /// first part returning `Some` wins. The level is read-only. Asked on
+    /// every shape update of such a block: keep it short.
+    #[inline(always)]
+    pub(in crate::game) fn native_can_survive(
+        &self,
+        dimension: LevelDimension,
+        pos: BlockPos,
+        state: BlockStateId,
+        survives: &mut Option<bool>,
+    ) {
+        self.fire_can_survive(dimension, pos, state, survives);
+    }
+
+    /// A block is about to take the state it is placed in
+    /// (`Block.getStateForPlacement(BlockPlaceContext)`), `state` the block's
+    /// own default state. Answer only for your blocks: put the state you want
+    /// in `answer` as `Some(Some(state))` — a state of that block, as vanilla
+    /// sets properties on its own `defaultBlockState` (another block's is
+    /// ignored) — or refuse the placement with `Some(None)`: the block goes
+    /// nowhere and the stack is kept, as vanilla's `null`. Left empty, the
+    /// block's own placement runs. `context` is
+    /// vanilla's `BlockPlaceContext` (the clicked face, the placer's rotation,
+    /// the clicked position, whether the clicked block is being replaced, the
+    /// item in hand) and `fluid` the fluid in the position the block would go
+    /// in, which a waterlogged block reads. Build the state from `state` with
+    /// `native_state_with_property`, and know whether `state` is yours with
+    /// `native_state_block`. It is asked for every placer that goes
+    /// through vanilla's placement (a player's `BlockItem.place`, a
+    /// dispenser's `DirectionalPlaceContext`), and the answer still takes its
+    /// survival and entity obstruction checks. A trait mod returns
+    /// `Some(Some(state))` to choose a state, `Some(None)` to refuse, or
+    /// `None` to leave the answer to the next mod or vanilla.
+    /// Asked on both sides: authoritative servers and remote clients during
+    /// dry placement prediction.
+    #[inline(always)]
+    #[allow(clippy::option_option)]
+    pub(in crate::game) fn native_state_for_placement(
+        &self,
+        dimension: LevelDimension,
+        state: BlockStateId,
+        context: &PlacementContext,
+        fluid: mod_api::FluidState,
+        answer: &mut Option<Option<BlockStateId>>,
+    ) {
+        self.fire_state_for_placement(dimension, state, context, fluid, answer);
+    }
+}
+
 impl HitLevel<'_> {
     /// NeoForge's `LivingIncomingDamageEvent`: `LivingEntity.hurtServer`, past its guards (an
     /// invulnerable or dead entity, fire on a fire-resistant one), is about to hurt entity
@@ -4608,7 +4610,7 @@ impl Game<'_> {
     /// turned off does nothing (check this first in each hook) until the
     /// launcher's next build leaves it out.
     pub(in crate::game) fn on(&self, mod_id: &str) -> bool {
-        !self.settings.mods.disabled.contains(mod_id)
+        !self.settings.mods.is_native_disabled(mod_id)
     }
     /// The most of the item `item` one slot holds (`Item.getDefaultMaxStackSize`),
     /// or `None` for an unknown item: for a mod's container that fills or
@@ -4810,6 +4812,23 @@ impl Game<'_> {
         dst: [f32; 4],
         tint: Option<u32>,
     ) -> bool {
+        let [a, red, green, blue] = tint.unwrap_or(u32::MAX).to_be_bytes();
+        let color = rgba(red, green, blue, a);
+        if let Some((handle, [w, h])) = self.dynamic_textures.lookup(name) {
+            let (wf, hf) = (w as f32, h as f32);
+            let r = horizon_client::hud::Rect {
+                u0: src[0] / wf,
+                v0: src[1] / hf,
+                u1: (src[0] + src[2]) / wf,
+                v1: (src[1] + src[3]) / hf,
+                w,
+                h,
+            };
+            let start = batch.vertices.len();
+            batch.rect_uv(dst[0], dst[1], dst[2], dst[3], r, color);
+            batch.blend_since(start, horizon_client::hud::Blend::DynamicTexture(handle));
+            return true;
+        }
         draw_gui_sprite(&self.gui.atlas, batch, name, src, dst, tint)
     }
     /// Item `item`'s icon (`mymod:machine`) with its top left at `at`,

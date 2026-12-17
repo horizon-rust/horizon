@@ -86,9 +86,14 @@ pub trait LevelHost {
         unimplemented!("LevelHost::block_in_tag")
     }
     /// The merged-tag service for this level's owning-thread context.
-    /// Not on wasm: a frame resource; its methods are the imports.
+    /// Views without tag tables answer `None` on every read.
     fn tags(&self) -> &dyn Tags {
-        unimplemented!("LevelHost::tags")
+        &crate::world::tags::NoTags
+    }
+    /// Facts about block states, as the game's tables hold them (`host.block_states()`).
+    /// Views without game tables answer `None` or [`BlockStateError::Unavailable`].
+    fn block_states(&self) -> BlockStates<'_> {
+        BlockStates::unavailable()
     }
     /// `BlockGetter.getFluidState`: the fluid at `pos`, the empty fluid where there is none.
     /// None where the position is not loaded or outside the build height; it never loads a chunk.
@@ -138,6 +143,51 @@ pub trait LevelHost {
     /// `LevelReader.enabledFeatures`: the feature flags the world enables.
     fn enabled_features(&self) -> FeatureFlags {
         unimplemented!("LevelHost::enabled_features")
+    }
+    /// Whether the resident block at `pos` offers the item capability (`ITEMS`) on `side`,
+    /// without constructing a handler, inspecting slots, opening loot, or loading chunks.
+    /// `None` for `side` is an unsided query, not a search through faces.
+    /// Returns `Some(true)` when a provider offers an item handler, `Some(false)` when the
+    /// position is resident with no provider, and `None` when the view cannot resolve the
+    /// position (unloaded chunk, outside world bounds, or unavailable residency context).
+    fn has_item_capability(&self, _pos: [i32; 3], _side: Option<Direction>) -> Option<bool> {
+        None
+    }
+    /// How strongly the block at `pos` powers its neighbour on the `direction` side, power it
+    /// conducts included (`SignalGetter.getSignal(pos, direction)`), 0 to 15: the game's own
+    /// read, mods' `block_signal` and `should_check_weak_power` parts included, as
+    /// `LevelRef::signal` reads it. Returns `None` where the callback's level has no signal view.
+    fn try_signal(&self, _pos: [i32; 3], _direction: Direction) -> Option<i32> {
+        None
+    }
+    /// The strong power alone that the block at `pos` gives that way
+    /// (`SignalGetter.getDirectSignal(pos, direction)`), 0 to 15. Returns `None` where the
+    /// callback's level has no signal view.
+    fn try_direct_signal(&self, _pos: [i32; 3], _direction: Direction) -> Option<i32> {
+        None
+    }
+    /// The strongest strong power reaching the block at `pos` (`SignalGetter.getDirectSignalTo`).
+    /// Returns `None` where the callback's level has no signal view.
+    fn try_direct_signal_to(&self, _pos: [i32; 3]) -> Option<i32> {
+        None
+    }
+    /// The strongest power reaching the block at `pos` (`SignalGetter.getBestNeighborSignal`).
+    /// Returns `None` where the callback's level has no signal view.
+    fn try_best_neighbor_signal(&self, _pos: [i32; 3]) -> Option<i32> {
+        None
+    }
+    /// Whether any neighbour powers the block at `pos` (`SignalGetter.hasNeighborSignal`),
+    /// asking no side past the first that does. Returns `None` where the callback's level has no
+    /// signal view.
+    fn try_has_neighbor_signal(&self, _pos: [i32; 3]) -> Option<bool> {
+        None
+    }
+    /// The block's collision boxes at `pos`, block-local (`[min_x, min_y, min_z, max_x, max_y,
+    /// max_z]`), with an empty collision context. Empty for a block with no collision; `None` for
+    /// an unloaded position, outside the build height, or where the callback's level has no
+    /// collision view. Never loads a chunk.
+    fn collision_shape(&self, _pos: [i32; 3]) -> Option<Vec<[f64; 6]>> {
+        None
     }
     /// Whether `pos` sees the sky (`BlockAndLightGetter.canSeeSky`): the published sky light
     /// is full (15). `Some(false)` in dimensions without a sky layer; in skylit dimensions

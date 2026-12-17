@@ -178,9 +178,26 @@ impl Game<'_> {
     pub(super) fn native_client_display_bounds(&self, entity: EntityRef) -> Option<Aabb> {
         let [x, y, z] = self.native_client_display_position(entity)?;
         let position = Vec3::new(x, y, z);
-        // The dimensions of all three display types are zero. Width and height
-        // metadata enlarge only the renderer's culling box.
-        Some(Aabb::new(position, position))
+        // The dimensions of all three display types are zero unless `entity_size` resized them.
+        // Width and height metadata enlarge only the renderer's culling box.
+        Some(self.client_copy_box(
+            entity.id(),
+            position,
+            [0.0, 0.0, 0.0],
+            Aabb::new(position, position),
+        ))
+    }
+
+    /// The live client box of any tracked non-mob copy, honouring its `entity_size` answer.
+    pub(super) fn native_client_tracked_bounds(&self, entity: EntityRef) -> Option<Aabb> {
+        self.native_client_tracked(entity)?;
+        self.client_copy_bounds_for_id(entity.id())
+    }
+
+    /// The live client eye height of a tracked non-mob copy when its `entity_size` answer holds.
+    pub(super) fn native_client_tracked_eye_height(&self, entity: EntityRef) -> Option<f64> {
+        self.native_client_tracked(entity)?;
+        self.client_copy_eye_height_for_id(entity.id())
     }
 
     /// What a handle names now, or None for a stale or foreign one.
@@ -370,9 +387,8 @@ impl Game<'_> {
     /// `client_entities_in`. The walk
     /// is in entity-list order followed by players; each overlap requires a
     /// handle lookup, so cost grows with the box's contents. Tridents cannot
-    /// yet resolve; frames, paintings and other special entities
-    /// are not on the entity-list walk. The dragon follows ordinary entities;
-    /// its eight intersecting parts follow players (`Level.getEntities`).
+    /// yet resolve; item frames and paintings follow the listed entities, then
+    /// displays, the dragon, players, and the dragon's parts (`Level.getEntities`).
     /// During `hears_projectile_impacts`, the projectile list is taken out of
     /// the game and is not visible; it is restored for `projectile_impact`.
     pub(super) fn level_entities_in(
@@ -395,6 +411,7 @@ impl Game<'_> {
             return None;
         }
         let mut ids = self.listed_entities_in(bounds);
+        self.append_hanging_query_ids(bounds, &mut ids);
         ids.extend(self.others.iter().filter_map(|entity| {
             (entity.id != 0 && bounds.intersects(entity.display_bounds()?)).then_some(entity.id)
         }));
@@ -516,18 +533,32 @@ impl Game<'_> {
         scan!(tail, ids);
         ids
     }
-    /// `ClientLevel.getEntities` for `level_entities_in`: the entities the server
-    /// tracks to this client in entity-list order, other players among them (a
-    /// tracked player has a client copy, so its handle resolves), displays by id,
-    /// the dragon and then the window's own player unless it spectates, then the
-    /// dragon's parts.
-    /// None before login or for a level the client does not show.
+    /// `ClientLevel.getEntities` for `level_entities_in`: tracked entities,
+    /// item frames and paintings, displays by id, the dragon, local player
+    /// (unless spectating), and dragon parts. None before login or wrong level.
     fn client_entities_in(&self, level: LevelRef, bounds: Aabb) -> Option<Vec<EntityRef>> {
         let remote = self.remote.as_ref().filter(|r| r.logged_in)?;
         if level.dimension() != self.native_level_key() {
             return None;
         }
-        let mut ids = self.listed_entities_in(bounds);
+        let mut ids = if remote.entities.values().any(|t| t.size_answer.is_some()) {
+            let all = entity_lists_of!(self);
+            let mut ids = Vec::new();
+            for_each_entity!(all, entity => {
+                if entity.id() != 0 && !entity.is_removed() {
+                    let entity_bounds = self
+                        .client_copy_bounds_for_id(entity.id())
+                        .unwrap_or_else(|| entity.bounds());
+                    if bounds.intersects(entity_bounds) {
+                        ids.push(entity.id());
+                    }
+                }
+            });
+            ids
+        } else {
+            self.listed_entities_in(bounds)
+        };
+        self.append_hanging_query_ids(bounds, &mut ids);
         let first_display = ids.len();
         ids.extend(self.text_displays.keys().filter_map(|&id| {
             if id == 0 {
@@ -3099,6 +3130,58 @@ pub(super) mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn a_placement_view_reads_redstone_and_collision_shapes() {
+        use horizon_core::geometry::Direction::{East, North, West};
+        use mod_api::LevelHost;
+
+        with_game(|game| {
+            lever_on(game, "minecraft:stone");
+            let (stone, lever, beside, far, unloaded) = (
+                [5, 64, 5],
+                [6, 64, 5],
+                [4, 64, 5],
+                [5, 64, 9],
+                [1000, 64, 1000],
+            );
+            game.with_level(|_, level, ticks| {
+                // Plain `GameLevel` answers `collision_shape`, and returns `None` for signals.
+                assert_eq!(level.try_has_neighbor_signal(beside), None);
+                assert_eq!(level.try_best_neighbor_signal(beside), None);
+                assert_eq!(level.try_direct_signal_to(stone), None);
+                assert_eq!(level.try_signal(lever, North), None);
+                assert_eq!(level.try_direct_signal(lever, East), None);
+                assert_eq!(
+                    level.collision_shape(stone),
+                    Some(vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]])
+                );
+                assert_eq!(level.collision_shape(far), Some(vec![]));
+                assert_eq!(level.collision_shape(unloaded), None);
+                assert_eq!(level.collision_shape([5, -100, 5]), None);
+
+                // `LevelView` (what `state_for_placement` and `can_survive` receive) answers both.
+                let view = super::super::mod_api_host::LevelView::new(&*level, &*ticks);
+                assert_eq!(view.try_has_neighbor_signal(beside), Some(true));
+                assert_eq!(view.try_best_neighbor_signal(beside), Some(15));
+                assert_eq!(view.try_direct_signal_to(stone), Some(15));
+                assert_eq!(view.try_direct_signal_to(beside), Some(0));
+                assert_eq!(view.try_signal(lever, North), Some(15));
+                assert_eq!(view.try_direct_signal(lever, East), Some(15));
+                assert_eq!(view.try_direct_signal(lever, North), Some(0));
+                assert_eq!(view.try_signal(stone, West), Some(15));
+                assert_eq!(view.try_has_neighbor_signal(far), Some(false));
+                assert_eq!(view.try_best_neighbor_signal(far), Some(0));
+                assert_eq!(
+                    view.collision_shape(stone),
+                    Some(vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]])
+                );
+                assert_eq!(view.collision_shape(far), Some(vec![]));
+                assert_eq!(view.collision_shape(unloaded), None);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn block_part_answers_is_pathfindable_once_per_state_and_type() {
         use mod_api::entity::mobs::PathComputationType::{self, Air, Land, Water};
 
@@ -3636,6 +3719,7 @@ pub(super) mod tests {
                 mob.extra.set_body_stack(Some(stack.clone()));
                 let index = game.mobs.len();
                 game.mobs.push(mob);
+                game.inventory[game.selected] = Some(ItemStack::new("minecraft:shears", 1));
                 let used = if item.ends_with("carpet") {
                     game.interact_llama(index, "minecraft:shears")
                 } else {
@@ -5632,7 +5716,7 @@ pub(super) mod tests {
             assert_eq!(game.world.block(5, 64, 0), water);
             game.world.set(5, 64, 0, waterlogged).unwrap();
             let removed = game.with_level(|_, level, ticks| {
-                let mut host = super::super::mod_api_host::LevelTicks { level, ticks };
+                let mut host = super::super::mod_api_host::LevelTicks::new(level, ticks);
                 mod_api::LevelWriteHost::remove_block(&mut host, [5, 64, 0], moved)
             });
             assert!(removed);

@@ -6090,6 +6090,8 @@ pub(super) mod tests {
                             custom_name: None,
                             custom_name_visible: false,
                             mount: None,
+                            vehicle_order: 0,
+                            boarding_cooldown: 0,
                             attachment_lifetime: Default::default(),
                             base: Default::default(),
                         });
@@ -6141,7 +6143,7 @@ pub(super) mod tests {
                     spare.streaming.extra.push(((1, 2), 1));
                     spare
                         .mod_container_viewers
-                        .insert(("minecraft:overworld", (1, 2, 3)), 1);
+                        .insert(("minecraft:overworld", (1, 2, 3)), (1, 5));
                     spare
                         .persist
                         .live
@@ -7205,6 +7207,8 @@ pub(super) mod tests {
                             custom_name: None,
                             custom_name_visible: false,
                             mount: None,
+                            vehicle_order: 0,
+                            boarding_cooldown: 0,
                             attachment_lifetime: Default::default(),
                             base: Default::default(),
                         });
