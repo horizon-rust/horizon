@@ -546,6 +546,9 @@ struct Pass {
     groups: HashMap<u64, wgpu::BindGroup>,
     /// The same for End portal draws, with `end_portal.png` bound as the atlas.
     portal_groups: HashMap<u64, wgpu::BindGroup>,
+    /// Separate UBO for End portal draws so `portal_group` writes the cropped portal texture's
+    /// `atlasSize` without overwriting the entity pass's `ubo`.
+    portal_ubo: Option<wgpu::Buffer>,
     /// (binding, target) of each image: for a buffer, the side its sampler reads.
     images: Vec<(u32, Image)>,
     /// Binds the pack's storage buffers in set 4.
@@ -697,6 +700,10 @@ struct ShadowCacheKey {
     ticks: u64,
     day_time: i64,
     shadow_uniforms_hash: u64,
+    /// The far tiles casting into this frame's shadow map (`gfx.rs`'s
+    /// `shadow_lods`, key and fade each): a tile finishing its upload inside
+    /// the shadow box changes the map without touching any input above.
+    shadow_lods_hash: u64,
 }
 
 pub struct PackPost {
@@ -707,6 +714,9 @@ pub struct PackPost {
     shadow_cache: ShadowCache,
     /// Immutable eligibility of the finalized shadow programs for temporal reuse.
     shadow_cache_eligible: bool,
+    /// Hash of this frame's far-tile shadow casters, set by the renderer
+    /// before the frame draws (see `ShadowCacheKey::shadow_lods_hash`).
+    shadow_lods_hash: u64,
     /// What draws terrain (`gbuffers_terrain` or its fallback), between `prepare` and `deferred`;
     /// when the pack draws terrain in two parts, solid terrain only (`gbuffers_terrain_solid` or
     /// its fallback).
@@ -2402,6 +2412,7 @@ fn build_pass(
         ids: geometry.is_some_and(|g| g.ids.is_some()),
         groups: HashMap::new(),
         portal_groups: HashMap::new(),
+        portal_ubo: None,
         copies: (image_buffers(&images)
             | if p.group == Group::Translucent {
                 written
@@ -2554,6 +2565,7 @@ fn build_compute(
         ids: false,
         groups: HashMap::new(),
         portal_groups: HashMap::new(),
+        portal_ubo: None,
         buffers: !interface.buffers.is_empty(),
         images,
         compute: Vec::new(),
@@ -3806,6 +3818,7 @@ impl PackPost {
             },
             shadow_cache: Default::default(),
             shadow_cache_eligible,
+            shadow_lods_hash: 0,
         };
         Ok((built, jobs))
     }
@@ -3930,16 +3943,28 @@ impl PackPost {
         let head: &[u8] = bytemuck::cast_slice(&ours);
         let n = head.len().min(pass.block.len());
         pass.block[..n].copy_from_slice(&head[..n]);
+        // `atlasSize` is the size of the texture bound to `texture`: the pass's own texture when
+        // it overrides the block atlas (the shared HUD atlas for entities, the hand and sky
+        // sprites; a cropped sprite for weather or End portals), else the block atlas.
+        let bound_atlas = pass
+            .atlas
+            .as_ref()
+            .map(|view| [view.texture().width(), view.texture().height()]);
         for (index, ty, offset) in &pass.uniforms {
             let Some((i, v)) = index.and_then(|i| Some((i, self.uniforms.values.get(i)?))) else {
                 continue;
             };
+            let name = pack_uniforms::NAMES.get(i).copied();
+            let atlas;
+            let v = if name == Some("atlasSize") {
+                atlas = self.uniforms.atlas_size(bound_atlas);
+                &atlas
+            } else {
+                v
+            };
             // A built-in of another type keeps its initial value (0); custom uniforms were
             // checked when the pass was built.
-            if pack_uniforms::NAMES
-                .get(i)
-                .is_none_or(|name| v.read_as(name, ty))
-            {
+            if name.is_none_or(|name| v.read_as(name, ty)) {
                 v.write(ty, &mut pass.block, *offset as usize);
             }
         }
@@ -4530,14 +4555,25 @@ impl PackPost {
             self.portal_texture = Some((self.portal_rect, view));
             pass.portal_groups.clear();
         }
-        // `bind` caches groups by a key without the atlas: the portal groups are kept in a cache
-        // of their own, swapped in with the texture.
+        // `bind` caches groups by a key without the atlas and uploads uniforms into `pass.ubo`:
+        // portal groups keep a cache and UBO of their own, swapped in with the texture so entity
+        // draws in the same render pass keep the shared atlas's `atlasSize`.
         let view = self.portal_texture.as_ref().map(|p| p.1.clone());
-        let saved = std::mem::replace(&mut pass.atlas, view);
+        let saved_atlas = std::mem::replace(&mut pass.atlas, view);
+        let portal_ubo = pass.portal_ubo.take().unwrap_or_else(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&pass.name),
+                size: pass.ubo.size(),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let saved_ubo = std::mem::replace(&mut pass.ubo, portal_ubo);
         let groups = std::mem::replace(&mut pass.groups, std::mem::take(&mut pass.portal_groups));
         let group = self.bind(device, queue, encoder, pass, size);
         pass.portal_groups = std::mem::replace(&mut pass.groups, groups);
-        pass.atlas = saved;
+        pass.portal_ubo = Some(std::mem::replace(&mut pass.ubo, saved_ubo));
+        pass.atlas = saved_atlas;
         Some(group)
     }
 
@@ -5057,6 +5093,11 @@ impl PackPost {
         self.weather_draw = weather;
     }
 
+    /// This frame's far-tile shadow casters (`shadow_lods_hash` on the cache key).
+    pub(super) fn set_shadow_lods_hash(&mut self, hash: u64) {
+        self.shadow_lods_hash = hash;
+    }
+
     /// Regenerates the mip chain of buffer `b`'s side that programs read.
     fn mipmap(&mut self, encoder: &mut wgpu::CommandEncoder, b: usize) {
         let (Some(targets), Some((pipeline, _))) = (&self.targets, self.down.get(&self.formats[b]))
@@ -5438,6 +5479,7 @@ impl PackPost {
             ticks: frame.ticks,
             day_time: frame.pack.day_time,
             shadow_uniforms_hash,
+            shadow_lods_hash: self.shadow_lods_hash,
         }
     }
 
@@ -6002,6 +6044,7 @@ mod tests {
             ticks: 4,
             day_time: 5,
             shadow_uniforms_hash: 6,
+            shadow_lods_hash: 7,
         };
 
         assert_ne!(
@@ -6016,6 +6059,13 @@ mod tests {
             key,
             ShadowCacheKey {
                 shadow_uniforms_hash: 10,
+                ..key
+            }
+        );
+        assert_ne!(
+            key,
+            ShadowCacheKey {
+                shadow_lods_hash: 11,
                 ..key
             }
         );
@@ -6463,8 +6513,7 @@ mod tests {
     #[test]
     fn a_composite_program_blends_onto_its_buffer() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
             return;
         };
         // A pass's pipeline layout has six bind group slots.
@@ -6472,7 +6521,7 @@ mod tests {
             required_limits: adapter.limits(),
             ..Default::default()
         };
-        let Ok((device, queue)) = pollster::block_on(adapter.request_device(&desc)) else {
+        let Some((device, queue)) = crate::gfx::test_gpu::request_device(&adapter, &desc) else {
             return;
         };
         let dir = std::env::temp_dir().join(format!("hz-composite-blend-{}", std::process::id()));
@@ -7043,3 +7092,6 @@ mod material_route_tests;
 
 #[cfg(test)]
 mod no_room_tests;
+
+#[cfg(test)]
+mod atlas_size_tests;

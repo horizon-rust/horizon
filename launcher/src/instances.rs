@@ -536,11 +536,9 @@ fn own_folders(game_home: &Path) -> Result<Option<Vec<String>>, String> {
     read().map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Builds the list from `store`. With `take`, each shown instance's meta moves
-/// out of the store into its instance (the store is dropped right after, on the
-/// `list`/`for_launch` paths), so no meta string exists twice at peak; without
-/// it the shown fields are cloned and the store stays whole for a caller that
-/// edits or saves it afterwards.
+/// Builds the list from `store`. With `take`, the last use of each id moves its
+/// meta out of the store into the instance. Otherwise the shown fields are
+/// cloned and the store stays whole for a caller that edits or saves it.
 fn list_with_store(
     game_home: &Path,
     own: Vec<String>,
@@ -579,10 +577,23 @@ fn list_with_packs(
     // One allocation for the result: growing by doubling would retain the
     // overshoot and hold the old and new buffers together at the last realloc.
     let mut out = Vec::with_capacity(1 + own.len() + ports.len() + packs.len());
-    // A manually created `instances/horizon` folder lists as an own instance
-    // with the default's id, so both entries share the one saved meta: the
-    // default clones it here and the own instance below takes it.
-    let shared_default = take && own.iter().any(|slug| slug.as_str() == DEFAULT);
+    // A copied registry pack keeps its id, and a manually named instance
+    // can share an id with a port, a pack or the default. Only the last
+    // occurrence can take the saved meta. Compare borrowed (prefix, id)
+    // pairs so this pass never allocates a second set of names.
+    let mut last = Vec::new();
+    if take {
+        let mut seen = std::collections::HashSet::new();
+        let ids = std::iter::once(("", DEFAULT))
+            .chain(own.iter().map(|id| match id.split_once(':') {
+                Some(pair @ ("port" | "pack", _)) => pair,
+                _ => ("", id.as_str()),
+            }))
+            .chain(ports.iter().map(|p| ("port", p.slug.as_str())))
+            .chain(packs.iter().map(|p| ("pack", p.id.as_str())));
+        last.extend(ids.rev().map(|id| seen.insert(id)));
+    }
+    let mut take_next = || last.pop().unwrap_or(false);
     out.push(instance_at(
         store,
         DEFAULT.into(),
@@ -590,7 +601,7 @@ fn list_with_packs(
         Kind::Default,
         game_home.to_path_buf(),
         game_home.to_path_buf(),
-        take && !shared_default,
+        take_next(),
     ));
     out.extend(own.into_iter().map(|slug| {
         let dir = game_home.join(OWN).join(&slug);
@@ -601,18 +612,18 @@ fn list_with_packs(
             Kind::Own,
             dir.clone(),
             dir,
-            take,
+            take_next(),
         )
     }));
     out.extend(
         ports
             .into_iter()
-            .map(|pack| port_instance(store, take, pack)),
+            .map(|pack| port_instance(store, take_next(), pack)),
     );
     out.extend(
         packs
             .into_iter()
-            .map(|pack| registry_instance(store, take, pack)),
+            .map(|pack| registry_instance(store, take_next(), pack)),
     );
     // The lowercased keys are computed once per instance, not per comparison.
     out[1..].sort_by_cached_key(|i| {
@@ -1616,9 +1627,51 @@ fn copy_home(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         let path = entry.path();
         if entry.file_type()?.is_dir() {
-            copy_dir(&path, &to.join(&name))?;
+            if name == "saves" {
+                copy_saves(&path, &to.join(&name))?;
+            } else {
+                copy_dir(&path, &to.join(&name))?;
+            }
         } else {
             fs::copy(&path, to.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies each world, holding its `session.lock` while it is read: a game
+/// playing this instance writes the world it has open, so the copy would
+/// otherwise catch a half-written `level.dat` or region. The lock file itself
+/// stays out of the copy.
+fn copy_saves(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if !entry.file_type()?.is_dir() {
+            fs::copy(entry.path(), target)?;
+            continue;
+        }
+        let path = entry.path();
+        let _lock = crate::worlds::lock_world(&path)
+            .map_err(|e| std::io::Error::other(format!("{}: {e}", path.display())))?;
+        copy_dir_without_lock(&path, &target)?;
+    }
+    Ok(())
+}
+
+fn copy_dir_without_lock(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_name() == "session.lock" {
+            continue;
+        }
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
         }
     }
     Ok(())

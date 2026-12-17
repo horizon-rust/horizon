@@ -1,6 +1,6 @@
 //! Far meshes share the terrain arenas and passes, with their actual bounds
 //! rather than the 16³ boxes used by the near-section residency walk.
-use super::{Frustum, Renderer, SectionGpu};
+use super::{Cull, Frustum, Renderer, SectionGpu, ShadowCull};
 use crate::{
     fast_hash::{FxHashMap, FxHashSet},
     lod::{MAX_LEVEL, TileKey},
@@ -142,6 +142,21 @@ impl TakenColumns {
 }
 
 impl LodTracker {
+    /// Whether removed or replaced tiles are still fading out before
+    /// `upload_lods` drops them (`dying` or `previous`).
+    pub(super) fn has_fading(&self) -> bool {
+        !self.dying.is_empty() || !self.previous.is_empty()
+    }
+
+    /// Gives back the capacity a larger far view grew the sets to but the
+    /// tiles that left no longer use (`Renderer::release_settled_memory`,
+    /// #19332).
+    pub(super) fn shrink_to_fit(&mut self) {
+        self.dying.shrink_to_fit();
+        self.previous.shrink_to_fit();
+        self.unshown.shrink_to_fit();
+    }
+
     pub(super) fn clear(&mut self) {
         self.dying.clear();
         self.previous.clear();
@@ -373,6 +388,11 @@ impl Bounds {
         Some(Self { min, max })
     }
 
+    /// Whether the tile's box at the camera-relative `origin` meets the shadow camera's `cull`.
+    fn shadow_hits(self, origin: Vec3, cull: &ShadowCull) -> bool {
+        cull.intersects(origin + self.min, origin + self.max)
+    }
+
     /// In view: the plan alone decides which tiles are in range (a circle),
     /// so a tile leaving it fades out (`upload_lods`). Cut here at the range,
     /// tiles popped out as the player moved, before the plan dropped them.
@@ -476,6 +496,38 @@ impl<M> Tile<M> {
         Some(Visible {
             key,
             distance,
+            origin: origin.as_vec3().to_array(),
+            fade,
+            old: self.dying.is_some() || self.previous.is_some(),
+        })
+    }
+
+    /// The tile as a solid shadow caster within the shadow camera's box, with
+    /// the same camera-relative origin and drawable state as `visible`.
+    pub fn shadow_caster(
+        &self,
+        key: TileKey,
+        camera: DVec3,
+        cull: &ShadowCull,
+        now: Instant,
+    ) -> Option<Visible> {
+        let fade = match self.dying {
+            Some(since) if self.alone => fade_out_code(since, key.level, now),
+            _ => fade_code(self.shown, key.level, now)?,
+        };
+        let origin = DVec3::from(key.origin().map(f64::from)) - camera;
+        // Cull the mesh drawn this frame: while a stand-in stands in, that
+        // is its mesh, whose bounds the replacement's may no longer meet.
+        let bounds = self
+            .previous
+            .as_deref()
+            .map_or(self.bounds, |stand_in| stand_in.bounds);
+        if !bounds.shadow_hits(origin.as_vec3(), cull) {
+            return None;
+        }
+        Some(Visible {
+            key,
+            distance: 0,
             origin: origin.as_vec3().to_array(),
             fade,
             old: self.dying.is_some() || self.previous.is_some(),
@@ -612,6 +664,14 @@ impl Renderer {
         self.lod_pending
             .get_or_insert_default()
             .add(meshes, removed, cutout);
+    }
+
+    /// Whether queued tile meshes (and the removals joining them) are still
+    /// waiting for `upload_lods`, or removed/replaced tiles or retiring
+    /// sections are still fading out before they are dropped: a settled
+    /// memory release should wait for them too.
+    pub fn lod_batch_pending(&self) -> bool {
+        self.lod_pending.is_some() || self.lod_tracker.has_fading() || !self.lod_leaving.is_empty()
     }
 
     /// Uploads queued tile meshes for about `budget` (at least one), then,
@@ -804,6 +864,50 @@ mod tests {
         assert!(Bounds::mesh(&SectionMesh::default()).is_none());
     }
 
+    #[test]
+    fn shadow_casters_stay_within_the_shadow_map_box() {
+        use super::super::external::{ShadowView, shadow_box};
+        use super::super::pack_uniforms::shadow_culling_at;
+
+        let shadow = horizon_shaders::Shadow {
+            distance: 128.0,
+            ..horizon_shaders::Shadow::default()
+        };
+        let camera = DVec3::ZERO;
+        let view = ShadowView {
+            cull: shadow_culling_at(Vec3::Y, camera, &shadow),
+            light: Vec3::Y,
+            distance: None,
+            unculled: None,
+            every_face: false,
+            view_casters: false,
+            depth_planes: true,
+        };
+        let cull = ShadowCull {
+            light: shadow_box(&view),
+            casters: None,
+            reach: None,
+        };
+        let bounds = Bounds {
+            min: Vec3::new(0.0, 0.0, 0.0),
+            max: Vec3::new(16.0, 16.0, 16.0),
+        };
+        // A tile inside the ±128 map around the camera casts.
+        assert!(bounds.shadow_hits(Vec3::new(40.0, -8.0, -40.0), &cull));
+        // A tile whose box straddles the map's edge at x = 128 still meets it.
+        assert!(bounds.shadow_hits(Vec3::new(120.0, -8.0, 0.0), &cull));
+        // A tile wholly past the map's edge casts nothing.
+        assert!(!bounds.shadow_hits(Vec3::new(140.0, -8.0, 0.0), &cull));
+        // The pack's shadowDistanceRenderMul reach trims casters further.
+        let near = ShadowCull {
+            light: shadow_box(&view),
+            casters: None,
+            reach: Some(64.0),
+        };
+        assert!(bounds.shadow_hits(Vec3::new(40.0, -8.0, 0.0), &near));
+        assert!(!bounds.shadow_hits(Vec3::new(80.0, -8.0, 0.0), &near));
+    }
+
     type MockTile = Tile<u32>;
 
     fn whole_tile(id: u32, shown: Option<Instant>) -> MockTile {
@@ -819,6 +923,101 @@ mod tests {
             previous: None,
             cull_slot: id,
         }
+    }
+
+    /// The settled release (`Renderer::release_settled_memory`, #19332): tiles
+    /// that left give their maps' room back, tiles that stay stay findable.
+    #[test]
+    fn shrink_gives_back_the_capacity_tiles_that_left_grew() {
+        let start = Instant::now();
+        let mut lods = Tiles::default();
+        for i in 0..2000u32 {
+            lods.insert(
+                TileKey {
+                    x: i as i32,
+                    z: 0,
+                    level: 0,
+                },
+                whole_tile(i, Some(start)),
+            );
+            lods.insert(
+                TileKey {
+                    x: i as i32,
+                    z: 0,
+                    level: 4,
+                },
+                whole_tile(i, Some(start)),
+            );
+        }
+        for i in 1..2000i32 {
+            lods.remove(&TileKey {
+                x: i,
+                z: 0,
+                level: 0,
+            });
+            lods.remove(&TileKey {
+                x: i,
+                z: 0,
+                level: 4,
+            });
+        }
+        let cleared = lods.heap_bytes();
+        lods.shrink_to_fit();
+        let shrunk = lods.heap_bytes();
+        assert!(
+            shrunk * 4 < cleared,
+            "removing tiles keeps the maps' capacity ({cleared}), shrinking gives it back ({shrunk})"
+        );
+        assert!(
+            lods.get(&TileKey {
+                x: 0,
+                z: 0,
+                level: 0
+            })
+            .is_some()
+        );
+        assert!(
+            lods.get(&TileKey {
+                x: 0,
+                z: 0,
+                level: 4
+            })
+            .is_some()
+        );
+        assert!(
+            lods.get(&TileKey {
+                x: 1,
+                z: 0,
+                level: 0
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn tracker_shrink_gives_back_the_capacity_tiles_that_left_grew() {
+        let mut tracker = LodTracker::default();
+        for i in 0..1000i32 {
+            tracker.mark_dying(TileKey {
+                x: i,
+                z: 0,
+                level: 0,
+            });
+        }
+        for i in 1..1000i32 {
+            tracker.remove(&TileKey {
+                x: i,
+                z: 0,
+                level: 0,
+            });
+        }
+        let peak = tracker.dying.capacity();
+        tracker.shrink_to_fit();
+        assert!(
+            tracker.dying.capacity() < peak,
+            "removing tiles keeps the sets' capacity ({peak}), shrinking gives it back"
+        );
+        assert_eq!(tracker.dying.len(), 1, "the tile that stayed stays tracked");
     }
 
     #[test]
@@ -1232,5 +1431,42 @@ mod tests {
             None,
             &current,
         ));
+    }
+
+    #[test]
+    fn tracker_reports_fading_until_dying_and_previous_drain() {
+        let mut lods: Tiles<u32> = Tiles::default();
+        let mut tracker = LodTracker::default();
+        let key = TileKey {
+            x: 1,
+            z: 2,
+            level: 1,
+        };
+        let t0 = Instant::now();
+        let empty = FxHashSet::default();
+        assert!(!tracker.has_fading());
+
+        let mut tile = whole_tile(1, Some(t0));
+        tile.previous = Some(Box::new(StandIn {
+            mesh: 0,
+            bounds: tile.bounds,
+            since: Some(t0),
+        }));
+        lods.insert(key, tile);
+        tracker.record_uploaded(key, true, true);
+        assert!(tracker.has_fading(), "previous mesh is still fading");
+
+        let expired = tracker.expire_previous(&mut lods, t0 + FADE);
+        assert_eq!(expired, [0]);
+        assert!(!tracker.has_fading());
+
+        tracker.finish_batch(&mut lods, [key].into_iter().collect(), None, &empty, t0);
+        assert!(tracker.has_fading(), "removed tile is still dying");
+
+        for faded in tracker.collect_faded(&lods, t0 + FADE) {
+            tracker.remove(&faded);
+            lods.remove(&faded);
+        }
+        assert!(!tracker.has_fading());
     }
 }
