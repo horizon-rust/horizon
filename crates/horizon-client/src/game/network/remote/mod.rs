@@ -599,6 +599,7 @@ pub(super) struct Remote {
     /// The block, item and fluid tags of `registries` by name, as native mods read them
     /// (`install_remote_tags`).
     pub(super) tags: Option<horizon_client::items::Items>,
+    pub(super) has_item_tags: bool,
     /// Synced data maps sent by the server on join or `/reload` (`install_remote_data_maps`).
     pub(in crate::game) data_maps: Option<crate::game::native_data_maps::DataMaps>,
     initial_data_maps: Option<Vec<u8>>,
@@ -608,6 +609,8 @@ pub(super) struct Remote {
     pub(super) enchantments: Option<Arc<horizon_client::enchant::Enchantments>>,
     /// The host's banner patterns and ordered loom tags, when synchronized.
     pub(super) banners: Option<Arc<horizon_client::banner::Banners>>,
+    /// The host's painting variants and `#minecraft:placeable` tag, when synchronized.
+    pub(super) painting_variants: Option<crate::game::paintings::PaintingVariants>,
     pub(super) joined: bool,
     /// The connection follows a `/transfer` (`ConnectScreen.startConnecting` with a
     /// `TransferState`): a failed join is titled `connect.failed.transfer`.
@@ -1739,7 +1742,7 @@ impl Game<'_> {
     fn remote_reject_container(&mut self, container: i32) {
         self.remote_reject_container_body(container)
     }
-    fn remote_close_local(&mut self) {
+    pub(in crate::game) fn remote_close_local(&mut self) {
         self.remote_close_local_body()
     }
     fn remote_open_merchant(

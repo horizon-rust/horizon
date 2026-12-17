@@ -183,7 +183,7 @@ impl Game<'_> {
     fn inventory_menu_hovered_slot(&self, menu: MenuRef, batch: &super::HudBatch) -> Option<usize> {
         self.container_screen_visible().then_some(())?;
         let name = self.native_client_menu_name(menu)?;
-        let slot = self.slot_at(batch, self.cursor.0, self.cursor.1)?;
+        let slot = self.slot_at(batch, self.cursor.input().0, self.cursor.input().1)?;
         Self::menu_slot_index(name, slot)
     }
 
@@ -408,7 +408,7 @@ impl Game<'_> {
             );
         }
         let guest = self.native_menu_guest(menu)?;
-        Some(guest.menu.as_ref().map_or(46, |m| m.size + 36))
+        Some(guest.menu.as_ref().map_or(46, |m| m.slot_count()))
     }
 
     /// The storage menu slot `slot` shows (`Slot.container` and `getContainerSlot`): the
@@ -444,6 +444,8 @@ impl Game<'_> {
             return match slot - open.size {
                 n @ 0..=26 => Some(MenuSlotBacking::Player(n + 9)),
                 n @ 27..=35 => Some(MenuSlotBacking::Player(n - 27)),
+                n @ 36..=39 if open.has_equipment() => Some(MenuSlotBacking::Player(39 - (n - 36))),
+                40 if open.has_equipment() => Some(MenuSlotBacking::Player(40)),
                 _ => None,
             };
         }
@@ -707,7 +709,7 @@ mod tests {
             let batch = super::super::HudBatch::new([800, 600], game.settings.gui_scale_inputs());
             let boxes = game.inventory_menu_slot_boxes("inventory", &batch).unwrap();
             assert_eq!(boxes.len(), 46);
-            for (index, expected_slot) in [(0, 200), (9, 9), (36, 0), (45, 504)] {
+            for (index, expected_slot) in [(0, 200), (9, 9), (36, 0), (45, 564)] {
                 let [x, y, w, h] = boxes[index].unwrap();
                 assert_eq!(
                     game.slot_at(&batch, x + w / 2.0, y + h / 2.0),
@@ -757,7 +759,7 @@ mod tests {
                 assert_eq!(boxes[slot], Some(expected));
                 assert_eq!(
                     game.slot_at(&batch, expected[0] + 8.0, expected[1] + 8.0),
-                    Some(500 + p)
+                    Some(560 + p)
                 );
             }
             for slot in 9..=35 {
@@ -786,7 +788,7 @@ mod tests {
             assert_eq!(boxes[45], Some(offhand));
             assert_eq!(
                 game.slot_at(&batch, offhand[0] + 8.0, offhand[1] + 8.0),
-                Some(504)
+                Some(564)
             );
 
             let item_tab = game
@@ -893,10 +895,10 @@ mod tests {
             game.screen = Screen::Inventory;
             let inv_boxes = game.inventory_menu_slot_boxes("inventory", &batch).unwrap();
             let [x, y, _, _] = inv_boxes[9].unwrap();
-            game.cursor = (x + 8.0, y + 8.0);
+            game.cursor = (x + 8.0, y + 8.0).into();
             assert_eq!(hovered_api(game), Some(expected_sword.clone()));
             let [x, y, _, _] = inv_boxes[10].unwrap();
-            game.cursor = (x + 8.0, y + 8.0);
+            game.cursor = (x + 8.0, y + 8.0).into();
             assert_eq!(hovered_api(game), None);
 
             // Creative screen: inventory tab (main, armor, and trash slot).
@@ -910,13 +912,13 @@ mod tests {
             game.creative_screen.selected = inv_tab;
             let creative_boxes = game.inventory_menu_slot_boxes("inventory", &batch).unwrap();
             let [x, y, _, _] = creative_boxes[9].unwrap();
-            game.cursor = (x + 8.0, y + 8.0);
+            game.cursor = (x + 8.0, y + 8.0).into();
             assert_eq!(hovered_api(game), Some(expected_sword.clone()));
             let [x, y, _, _] = creative_boxes[5].unwrap();
-            game.cursor = (x + 8.0, y + 8.0);
+            game.cursor = (x + 8.0, y + 8.0).into();
             assert_eq!(hovered_api(game), Some(expected_helmet));
             let (tx, ty) = Creative::TRASH_POSITION;
-            game.cursor = (ox + tx + 8.0, oy + ty + 8.0);
+            game.cursor = (ox + tx + 8.0, oy + ty + 8.0).into();
             assert_eq!(hovered_api(game), None);
 
             // Creative screen: item tab catalog picker (unscrolled, scrolled, empty cell, hotbar).
@@ -937,20 +939,20 @@ mod tests {
             game.creative_screen.scroll = 0.0;
             game.creative_screen.forget_items();
 
-            game.cursor = (ox + 9.0 + 8.0, oy + 18.0 + 8.0);
+            game.cursor = (ox + 9.0 + 8.0, oy + 18.0 + 8.0).into();
             assert_eq!(hovered_api(game), Some(expected_sword));
             let hotbar_boxes = game.inventory_menu_slot_boxes("inventory", &batch).unwrap();
             let [hx, hy, _, _] = hotbar_boxes[36].unwrap();
-            game.cursor = (hx + 8.0, hy + 8.0);
+            game.cursor = (hx + 8.0, hy + 8.0).into();
             assert_eq!(hovered_api(game), Some(expected_potion.clone()));
 
             // Scroll down by 1 row (7 rows total -> 2 scrollable rows -> scroll 0.5 selects row 1).
             game.creative_screen.scroll = 0.5;
             assert_eq!(game.creative_screen.first_row(&game.pack.names), 1);
-            game.cursor = (ox + 9.0 + 8.0, oy + 18.0 + 8.0);
+            game.cursor = (ox + 9.0 + 8.0, oy + 18.0 + 8.0).into();
             assert_eq!(hovered_api(game), Some(expected_potion.clone()));
             // Display row 1 col 0 is now index 18 (empty cell).
-            game.cursor = (ox + 9.0 + 8.0, oy + 18.0 + 18.0 + 8.0);
+            game.cursor = (ox + 9.0 + 8.0, oy + 18.0 + 18.0 + 8.0).into();
             assert_eq!(hovered_api(game), None);
 
             // Search tab hotbar still resolves hovered stack.
@@ -961,7 +963,7 @@ mod tests {
                 .position(|tab| tab.search)
                 .unwrap();
             game.creative_screen.selected = search_tab;
-            game.cursor = (hx + 8.0, hy + 8.0);
+            game.cursor = (hx + 8.0, hy + 8.0).into();
             assert_eq!(hovered_api(game), Some(expected_potion));
 
             // Playing screen reports no hovered stack.
@@ -1001,15 +1003,15 @@ mod tests {
             let [x, y, _, _] =
                 game.inventory_menu_slot_boxes("inventory", &wide).unwrap()[0].unwrap();
             // The screen expands its hit box past the visible slot rectangle.
-            game.cursor = (x - 0.5, y + 8.0);
+            game.cursor = (x - 0.5, y + 8.0).into();
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), Some(0));
             game.level.recipe_book.open[0] = true;
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), None);
-            game.cursor.0 += game.recipe_book_shift(wide.width);
+            game.cursor.position.0 += f64::from(game.recipe_book_shift(wide.width));
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), Some(0));
             let (ox, oy) = game.inventory_origin(&narrow);
             let (sx, sy) = game.slot_position(200);
-            game.cursor = (ox + sx + 8.0, oy + sy + 8.0);
+            game.cursor = (ox + sx + 8.0, oy + sy + 8.0).into();
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &narrow), None);
 
             let mut stone = ItemStack::new("minecraft:stone", 1);
@@ -1036,7 +1038,7 @@ mod tests {
                 .inventory_menu_slot_boxes("minecraft:generic_9x3", &wide)
                 .unwrap()[0]
                 .unwrap();
-            game.cursor = (x + 8.0, y + 8.0);
+            game.cursor = (x + 8.0, y + 8.0).into();
             assert_eq!(game.inventory_menu_hovered_slot(chest, &wide), Some(0));
             assert_eq!(game.menu_slot_holds(chest, 0, &stone), Some(16));
             assert_eq!(game.inventory_menu_hovered_slot(inventory, &wide), None);
@@ -1951,10 +1953,10 @@ mod tests {
             }
             // Hover the filtered result and the cell where dirt was before filtering.
             let [x, y, _, _] = search_cells[0].0;
-            game.cursor = (x + 8.0, y + 8.0);
+            game.cursor = (x + 8.0, y + 8.0).into();
             assert_eq!(game.screen_hovered_stack_in_batch(&batch), cells[0].1);
             let [x, y, _, _] = search_cells[1].0;
-            game.cursor = (x + 8.0, y + 8.0);
+            game.cursor = (x + 8.0, y + 8.0).into();
             assert_eq!(game.screen_hovered_stack_in_batch(&batch), None);
         });
     }
