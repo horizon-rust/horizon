@@ -201,6 +201,9 @@ pub fn build_with_conditions(
     tables(base, &plan, &overlay, &jobs)?;
     // Mod files, and every tag addition gathered per tag file.
     let mut tags: BTreeMap<String, TagMerge> = BTreeMap::new();
+    // A mod's own banner patterns (`data/<ns>/banner_pattern/*.json`): the loom and the synced `banner_pattern`
+    // registry read them from the root, so they are written there.
+    let mut banner_patterns: Vec<(String, Vec<u8>)> = Vec::new();
     let mut warnings = plan.warnings.clone();
     let mut worldgen: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
     let mut additions: BTreeMap<&str, Vec<Addition>> = BTreeMap::new();
@@ -236,7 +239,9 @@ pub fn build_with_conditions(
                     namespaces.insert(namespace.to_owned());
                 }
                 let is_tag = file.contains("/tags/") && file.ends_with(".json");
+                let is_banner_pattern = is_mod_banner_pattern(&file);
                 if !is_tag
+                    && !is_banner_pattern
                     && (file.starts_with(&declarations)
                         || (!biomes::is_modifier(&file)
                             && !structures::is_modifier(&file)
@@ -276,6 +281,8 @@ pub fn build_with_conditions(
                     if let Some((_, remove)) = merge.layers.last_mut() {
                         remove.extend(tag_list(&doc, "remove").iter().cloned());
                     }
+                } else if is_banner_pattern {
+                    banner_patterns.push((file.clone(), bytes));
                 } else if !file.starts_with(&declarations) {
                     if structures::is_modifier(&file) {
                         let text = String::from_utf8(bytes).map_err(|e| format!("{file}: {e}"))?;
@@ -334,6 +341,9 @@ pub fn build_with_conditions(
         if base.join(name).exists() {
             bundles.push((name, read_json(&base.join(name))?));
         }
+    }
+    for (file, bytes) in &banner_patterns {
+        overlay.write(file, bytes)?;
     }
     for (file, merge) in &tags {
         let vanilla = fs::read_to_string(base.join(file))
@@ -659,4 +669,27 @@ pub fn resource_root_with_conditions(
         log::warn!("Horizon: old mod content roots are left for the next start");
     }
     Ok(out)
+}
+
+/// `data/<namespace>/banner_pattern/<name>.json` of a namespace that is not vanilla's: a content mod's own pattern.
+fn is_mod_banner_pattern(file: &str) -> bool {
+    let Some((namespace, rest)) = file.strip_prefix("data/").and_then(|r| r.split_once('/')) else {
+        return false;
+    };
+    namespace != "minecraft"
+        && rest.strip_prefix("banner_pattern/").is_some_and(|name| name.ends_with(".json") && !name.contains('/'))
+}
+
+#[cfg(test)]
+mod banner_pattern_file_tests {
+    use super::is_mod_banner_pattern;
+
+    #[test]
+    fn only_a_mods_own_pattern_files_are_written_to_the_root() {
+        assert!(is_mod_banner_pattern("data/umbrellas/banner_pattern/flower.json"));
+        assert!(!is_mod_banner_pattern("data/minecraft/banner_pattern/flower.json"));
+        assert!(!is_mod_banner_pattern("data/umbrellas/banner_pattern/sub/flower.json"));
+        assert!(!is_mod_banner_pattern("data/umbrellas/tags/banner_pattern/flower.json"));
+        assert!(!is_mod_banner_pattern("data/umbrellas/banner_pattern/flower.png"));
+    }
 }
