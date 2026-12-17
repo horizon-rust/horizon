@@ -521,4 +521,118 @@ mod tests {
             });
         });
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn guest_breathing_panic_restores_early_events_and_retries_next_tick() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let target = Arc::new(AtomicUsize::new(0));
+        struct DynamicPanicGuestMod {
+            target: Arc<AtomicUsize>,
+            armed: AtomicBool,
+            calls: Arc<AtomicUsize>,
+        }
+        #[mod_api::__subscriptions]
+        impl Hooks for DynamicPanicGuestMod {
+            fn living_breathe(&self, _: &mut dyn ServerHost, event: &mut LivingBreatheEvent) {
+                let target_id = self.target.load(Ordering::SeqCst) as u32;
+                if target_id == 0 || event.entity.id() != target_id {
+                    return;
+                }
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.armed.swap(false, Ordering::SeqCst) {
+                    std::panic::resume_unwind(Box::new(BreathePanicToken(0xB4EA7F)));
+                }
+                event.can_breathe = true;
+                event.refill = 10;
+            }
+        }
+        let mods: mod_api::Mods = vec![ModEntry::new(
+            "breathe-guest-panic",
+            Box::new(DynamicPanicGuestMod {
+                target: Arc::clone(&target),
+                armed: AtomicBool::new(true),
+                calls: Arc::clone(&calls),
+            }),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                game.world
+                    .chunks
+                    .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+                let (tx, rx) = std::sync::mpsc::channel();
+                let conn = {
+                    let host = game.lan.as_mut().expect("lan host");
+                    let conn = host.hub.guests[0].conn;
+                    host.hub.guests.update(0, |g| {
+                        g.sender = horizon_client::lan::PlayerSender::new(tx, Arc::default());
+                        g.loaded = true;
+                        g.loading = false;
+                        g.load_timeout = 0;
+                    });
+                    conn
+                };
+                let (entity_id, initial_health) = game
+                    .as_guest(conn, |g| {
+                        let p = g.player.as_mut().expect("guest player");
+                        p.invulnerable = false;
+                        p.health.invulnerable_time = 0;
+                        p.air = 120;
+                        p.fire_ticks = 20;
+                        (p.entity_id as u32, p.health.health())
+                    })
+                    .expect("guest setup turn");
+                target.store(entity_id as usize, Ordering::SeqCst);
+                let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    game.tick_guests();
+                }))
+                .expect_err("panicking guest breathing listener must unwind with its payload");
+                let token = payload
+                    .downcast_ref::<BreathePanicToken>()
+                    .expect("typed panic payload must be preserved");
+                assert_eq!(token.0, 0xB4EA7F);
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+                let mut saw_damage_broadcast = false;
+                for sent in rx.try_iter() {
+                    let bodies = match sent {
+                        horizon_client::lan::Out::Packet(body) => vec![body.to_vec()],
+                        horizon_client::lan::Out::Packets(bodies) => {
+                            bodies.iter().map(|b| b.to_vec()).collect()
+                        }
+                        horizon_client::lan::Out::Disconnect(_) => Vec::new(),
+                    };
+                    for body in bodies {
+                        let mut r = horizon_protocol::buf::Reader::new(&body);
+                        if r.varint().ok()
+                            == Some(horizon_protocol::ids::play::clientbound::DAMAGE_EVENT)
+                            && r.varint().ok() == Some(entity_id as i32)
+                        {
+                            saw_damage_broadcast = true;
+                        }
+                    }
+                }
+                assert!(
+                    saw_damage_broadcast,
+                    "pre-hook fire damage broadcast must survive guest breathing panic"
+                );
+                game.as_guest(conn, |g| {
+                    let p = g.player.as_ref().expect("guest player");
+                    assert!(
+                        p.health.health() < initial_health,
+                        "pre-hook fire damage must remain applied"
+                    );
+                    assert_eq!(p.air, 120, "interrupted tick must leave guest air unchanged");
+                })
+                .expect("guest inspection turn after panic");
+                // Next tick asks the listener again and applies its answer.
+                game.tick_guests();
+                assert_eq!(calls.load(Ordering::SeqCst), 2);
+                game.as_guest(conn, |g| {
+                    assert_eq!(g.player.as_ref().unwrap().air, 130);
+                })
+                .expect("guest inspection turn after retry");
+            });
+        });
+    }
 }

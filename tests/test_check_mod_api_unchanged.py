@@ -482,7 +482,8 @@ class CompareTests(unittest.TestCase):
     def held_handler_impl(name):
         return (f'impl crate :: {name} for crate::wire::guest::Held {{\n'
                 'fn process(&self) -> u32 { let mut w = crate::wire::guest::begin(); '
-                'let r = host_import!("held::process#ab", 8u32, w); r.take().expect("wrong type") }\n}\n')
+                f'let r = host_import!("held-{name}::process#ab", 8u32, w); r.take().expect("wrong type") }}'
+                f'fn stop(&self) {{ host_import!("held-{name}::stop#cd", 9u32, w); }}}}\n')
 
     def compare_handler_addition(self, head_view, head_arm, call=True):
         """The gate's status for a head that adds dragon_fight_won with `head_view` and `head_arm` beside it, and with
@@ -536,6 +537,9 @@ class CompareTests(unittest.TestCase):
         }
         status, text = self.run_compare(base, head, allow_added=True)
         self.assertEqual(status, 0, text)
+        head["wire_guest_generated.rs"] = head["wire_guest_generated.rs"].replace(
+            "held-Existing::stop#cd", "held-Existing::stop#ef")
+        self.assertEqual(self.run_compare(base, head, allow_added=True)[0], 1)
 
     def test_an_added_handler_trait_with_the_call_that_takes_it_passes(self):
         # register_skin_processors: SkinProcessors::register takes an `Arc<dyn SkinProcessor>`, which brings the
@@ -605,6 +609,44 @@ class CompareTests(unittest.TestCase):
             for arm in (self.OWNED_ARM, self.BORROWED_ARM):
                 with self.subTest(name, borrowed=arm is self.BORROWED_ARM):
                     self.assertEqual(self.compare_hook_addition(records, arm, edit), 1)
+
+    def compare_bumped_hook(self, edit, with_note=True):
+        """The gate's status for the base's dispatch against one whose first arm changed and whose later
+        records moved up by one, as a version bump's arm would."""
+        snaps = Snapshots(self)
+        base_root = Path(snaps.tmp.name, "base-root")
+        head_root = Path(snaps.tmp.name, "head-root")
+        (base_root / "crates/horizon-mod-vocab/changes").mkdir(parents=True)
+        head_changes = head_root / "crates/horizon-mod-vocab/changes"
+        head_changes.mkdir(parents=True)
+        if with_note:
+            (head_changes / "bumped-hook.toml").write_text(
+                'ids = ["hook:dimension_transition_screen_draw"]\nwhy = "x"\nmigrate = "y"\n', encoding="utf-8")
+        hooks = [{"name": name, "neoforge": "none"} for name in (
+            "dimension_transition_screen_draw", "effect_particle_modification", "enchantment_level_set")]
+        catalog = json.dumps({"hooks": hooks})
+        base = {"catalog.json": catalog,
+                "wire_guest_generated.rs": self.guest_dispatch((857, 858, 862, 861))}
+        head = {"catalog.json": catalog,
+                "wire_guest_generated.rs": edit(self.guest_dispatch((857, 859, 863, 862)))}
+        return snaps.run(base, head, listed={}, allow_added=True, base_root=base_root, head_root=head_root)
+
+    def test_a_version_bumped_hook_named_by_a_new_note_may_change_its_arm(self):
+        status, text = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos"))
+        self.assertEqual(status, 0, text)
+        self.assertIn("version-bumped with a change note (accepted): dimension_transition_screen_draw", text)
+
+    def test_a_version_bump_beside_a_changed_other_arm_fails(self):
+        status, _ = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos")
+            .replace("out.put(&p1.visible);", ""))
+        self.assertEqual(status, 1)
+
+    def test_a_changed_arm_without_a_new_note_fails(self):
+        status, _ = self.compare_bumped_hook(
+            lambda dispatch: dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos"), with_note=False)
+        self.assertEqual(status, 1)
 
     @staticmethod
     def forwarders(calls, records=(40, 41)):
@@ -806,41 +848,6 @@ class CompareTests(unittest.TestCase):
                     head_root=Path(root.tmp.name), allow_added=True,
                 )
                 self.assertEqual(status, allowed, text)
-
-    def test_migration_requires_both_exact_revisions_and_a_new_surface_note(self):
-        root = Snapshots(self)
-        source = Path(root.tmp.name, "source")
-        before = Path(root.tmp.name, "old-source")
-        updated = NOTES.replace("Old.", "Use the owned event.")
-        old, new = (page[page.index("## Existing"):].rstrip("\n") for page in (NOTES, updated))
-
-        def digests(a, b):
-            return f"{sha256(a.encode()).hexdigest()} {sha256(b.encode()).hexdigest()}"
-
-        notes = f"{digests(old, new)} #1 ## Existing\n"
-        pair = digests(gate.records_in_order(self.BORROWED_ARM), self.OWNED_ARM)
-        listing = notes + f"{pair} #1 dispatch:dragon_fight_won dragon.toml\n"
-        note = 'ids = ["hook:dragon_fight_won", "method:Hooks::dragon_fight_won"]\nwhy = "Owned"\nmigrate = "Rebuild"\n'
-        path = "crates/horizon-mod-vocab/changes/dragon.toml"
-        wire = self.guest_dispatch((857, 859, 863, 862), self.BORROWED_ARM, True)
-        upgraded = wire.replace(self.BORROWED_ARM, self.OWNED_ARM)
-        for label, revisions, text, arm, base_note, expected in [
-            ("migration", listing, note, upgraded, False, 0),
-            ("notes only", notes, note, upgraded, False, 1),
-            ("missing method", listing, note.replace("Hooks::", "Other::"), upgraded, False, 1),
-            ("stale note", listing, note, upgraded, True, 1),
-            ("different arm", listing, note, upgraded.replace("out.put(&p1);", ""), False, 1),
-            ("another hook", listing, note, upgraded.replace("out.put(&p1.reason);", ""), False, 1),
-        ]:
-            with self.subTest(label):
-                root.write(source, {gate.NOTE_UPDATES: revisions, path: text})
-                base_root = before / label
-                root.write(base_root, {path: note} if base_note else {})
-                status, report = root.run(
-                    {"hook-notes.md": NOTES, gate.GUEST_WIRE: wire},
-                    {"hook-notes.md": updated, gate.GUEST_WIRE: arm},
-                    base_root=base_root, head_root=source, allow_added=True)
-                self.assertEqual(status, expected, report)
 
     def test_an_added_native_only_unsupported_stub_passes_with_the_flag(self):
         stub = ('#[cfg(not(target_arch = "wasm32"))]\n'
