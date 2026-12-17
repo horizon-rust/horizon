@@ -2,8 +2,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -527,40 +528,45 @@ fn migrate_locked(
             // not be renamed across volumes, and preparation sees its final, tool-safe path.
             staged.build = destination.build.clone();
         }
+        let mut copy_state = CopyState::new(bootstrap);
         progress(progress::LAUNCHER)?;
         // Preparing links other launchers' files into the launcher's data and links them again
         // each time; they are never followed or copied. The server runtime's links are made
         // again below, to the same release.
         let runtime = crate::servers::RuntimeLinks::find(&source.launcher, &written)?;
-        let mut skip = runtime.paths(&source.launcher);
+        let mut skip: HashSet<PathBuf> = runtime.paths(&source.launcher).into_iter().collect();
         skip.extend(crate::sources::linked_layout_links(&source.launcher));
         copy_tree(
             &source.launcher,
             &source.launcher,
             &staged.launcher,
-            bootstrap,
             &skip,
+            &mut copy_state,
             &mut progress,
         )?;
         progress(progress::GAME)?;
         // Every instance's cache holds links the game made, which copy_tree refuses; the
         // game rebuilds the cache on its next start.
+        let game_skip: HashSet<PathBuf> = crate::instances::game_caches(&source.game)
+            .into_iter()
+            .collect();
         copy_tree(
             &source.game,
             &source.game,
             &staged.game,
-            bootstrap,
-            &crate::instances::game_caches(&source.game),
+            &game_skip,
+            &mut copy_state,
             &mut progress,
         )?;
         if separate_build || !within(&source.build, &source.launcher) {
             progress(progress::BUILD)?;
+            let empty_skip = HashSet::new();
             copy_tree(
                 &source.build,
                 &source.build,
                 &staged.build,
-                bootstrap,
-                &[],
+                &empty_skip,
+                &mut copy_state,
                 &mut progress,
             )?;
         } else if !staged.build.exists() {
@@ -587,7 +593,7 @@ fn migrate_locked(
         // Before the commit, so a stage that is left never holds data a location names.
         fs::remove_dir(&stage).map_err(|e| problem(&stage, e))?;
         runtime.make(&destination.launcher)?;
-        sync_dir(&target)?;
+        sync_destination(&target, &destination)?;
         commit(bootstrap, &destination)?;
         Ok(destination.clone())
     })();
@@ -999,14 +1005,55 @@ fn new_file(path: &Path) -> Result<File> {
     options.open(path).map_err(|e| problem(path, e))
 }
 
+fn new_rw_file(path: &Path) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).map_err(|e| problem(path, e))
+}
+
+/// Shared state across a relocation's tree copies: pre-resolved bootstrap control paths (avoiding
+/// repeated canonicalization per entry) and one reusable I/O buffer.
+struct CopyState {
+    controls: Vec<PathBuf>,
+    buf: Vec<u8>,
+}
+
+impl CopyState {
+    fn new(bootstrap: &Path) -> Self {
+        let controls = [
+            bootstrap.to_path_buf(),
+            bootstrap.with_file_name("migration.lock"),
+            bootstrap.with_file_name("location.json.new"),
+        ]
+        .into_iter()
+        .filter_map(|p| pointer_path(&p).ok())
+        .collect();
+        Self {
+            controls,
+            buf: vec![0; 128 * 1024],
+        }
+    }
+
+    fn is_control(&self, path: &Path) -> bool {
+        self.controls
+            .iter()
+            .any(|p| within(path, p) && within(p, path))
+    }
+}
+
 /// Copies `source`, inside `root`, to `dest`, leaving out the paths in `skip`.
 #[cfg_attr(not(unix), allow(clippy::only_used_in_recursion))]
 fn copy_tree(
     root: &Path,
     source: &Path,
     dest: &Path,
-    bootstrap: &Path,
-    skip: &[PathBuf],
+    skip: &HashSet<PathBuf>,
+    state: &mut CopyState,
     progress: &mut impl FnMut(&str) -> Result<()>,
 ) -> Result<()> {
     let meta = match fs::symlink_metadata(source) {
@@ -1025,49 +1072,25 @@ fn copy_tree(
         for entry in fs::read_dir(source).map_err(|e| problem(source, e))? {
             let entry = entry.map_err(|e| problem(source, e))?;
             let path = entry.path();
-            if skip.contains(&path) {
-                continue;
-            }
-            let controls = [
-                bootstrap.to_path_buf(),
-                bootstrap.with_file_name("migration.lock"),
-                bootstrap.with_file_name("location.json.new"),
-            ];
-            if controls
-                .iter()
-                .any(|p| pointer_path(p).is_ok_and(|p| within(&path, &p) && within(&p, &path)))
-            {
+            if skip.contains(&path) || state.is_control(&path) {
                 continue;
             }
             copy_tree(
                 root,
                 &path,
                 &dest.join(entry.file_name()),
-                bootstrap,
                 skip,
+                state,
                 progress,
             )?;
         }
         fs::set_permissions(dest, meta.permissions()).map_err(|e| problem(dest, e))?;
+        // On Linux, `sync_destination` flushes the entire destination filesystem once via `syncfs`
+        // before commit instead of forcing a journal barrier on every directory.
+        #[cfg(not(target_os = "linux"))]
         sync_dir(dest)?;
     } else if meta.is_file() {
-        let mut input = File::open(source).map_err(|e| problem(source, e))?;
-        let mut output = new_file(dest)?;
-        copy_acl(source, dest)?; // Apply the source DACL before writing credentials or other bytes.
-        std::io::copy(&mut input, &mut output).map_err(|e| problem(dest, e))?;
-        output.sync_all().map_err(|e| problem(dest, e))?;
-        if hash(source)? != hash(dest)? {
-            return Err(format!("Copy verification failed for {}", source.display()));
-        }
-        let after = fs::symlink_metadata(source).map_err(|e| problem(source, e))?;
-        reject_link(source, &after)?;
-        if meta.len() != after.len() || meta.modified().ok() != after.modified().ok() {
-            return Err(format!(
-                "Source changed during copying: {}; stop all writers and retry",
-                source.display()
-            ));
-        }
-        fs::set_permissions(dest, meta.permissions()).map_err(|e| problem(dest, e))?;
+        copy_and_verify(source, dest, &meta, &mut state.buf)?;
         progress(progress::FILE)?;
     } else {
         return Err(format!("Unsupported special file: {}", source.display()));
@@ -1075,18 +1098,56 @@ fn copy_tree(
     Ok(())
 }
 
-fn hash(path: &Path) -> Result<[u8; 32]> {
-    let mut file = File::open(path).map_err(|e| problem(path, e))?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
+/// Copies `source` to `dest` while hashing the bytes read in one pass, then re-reads `dest`
+/// through the same handle to verify the written bytes match before checking `source` did not
+/// change during the copy.
+fn copy_and_verify(source: &Path, dest: &Path, meta: &fs::Metadata, buf: &mut [u8]) -> Result<()> {
+    let mut input = File::open(source).map_err(|e| problem(source, e))?;
+    let mut output = new_rw_file(dest)?;
+    copy_acl(source, dest)?; // Apply the source DACL before writing credentials or other bytes.
+    let mut source_hash = Sha256::new();
     loop {
-        let n = file.read(&mut buffer).map_err(|e| problem(path, e))?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buffer[..n]);
+        let n = match input.read(buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(problem(source, e)),
+        };
+        source_hash.update(&buf[..n]);
+        output.write_all(&buf[..n]).map_err(|e| problem(dest, e))?;
     }
-    Ok(hash.finalize().into())
+    // On Linux, `sync_destination` flushes all copied files and directories in one `syncfs` barrier
+    // before commit instead of forcing an `fsync` per file.
+    #[cfg(not(target_os = "linux"))]
+    output.sync_all().map_err(|e| problem(dest, e))?;
+    output
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| problem(dest, e))?;
+    let mut dest_hash = Sha256::new();
+    loop {
+        let n = match output.read(buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(problem(dest, e)),
+        };
+        dest_hash.update(&buf[..n]);
+    }
+    if source_hash.finalize() != dest_hash.finalize() {
+        return Err(format!("Copy verification failed for {}", source.display()));
+    }
+    drop(output);
+    drop(input);
+    let after = fs::symlink_metadata(source).map_err(|e| problem(source, e))?;
+    reject_link(source, &after)?;
+    if meta.len() != after.len() || meta.modified().ok() != after.modified().ok() {
+        return Err(format!(
+            "Source changed during copying: {}; stop all writers and retry",
+            source.display()
+        ));
+    }
+    fs::set_permissions(dest, meta.permissions()).map_err(|e| problem(dest, e))?;
+    Ok(())
 }
 
 fn commit(bootstrap: &Path, roots: &Roots) -> Result<()> {
@@ -1118,6 +1179,41 @@ fn commit(bootstrap: &Path, roots: &Roots) -> Result<()> {
             .ok_or("Bootstrap needs a parent folder")?,
     );
     Ok(())
+}
+
+fn sync_destination(target: &Path, destination: &Roots) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        sync_filesystem(target)?;
+        if !within(&destination.build, target) {
+            sync_filesystem(&destination.build)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = destination;
+        sync_dir(target)
+    }
+}
+
+/// Flush all dirty data and metadata on the filesystem containing `path` in one barrier,
+/// instead of `fsync`ing every copied file and directory during `copy_tree`.
+#[cfg(target_os = "linux")]
+fn sync_filesystem(path: &Path) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let dir = File::open(path).map_err(|e| problem(path, e))?;
+    // SAFETY: `dir` is an open file descriptor owned by this scope.
+    if unsafe { libc::syncfs(dir.as_raw_fd()) } == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ENOSYS) {
+        // SAFETY: `sync` takes no arguments and waits for I/O completion on Linux.
+        unsafe { libc::sync() };
+        return Ok(());
+    }
+    Err(problem(path, error))
 }
 
 pub(crate) fn sync_dir(path: &Path) -> Result<()> {
