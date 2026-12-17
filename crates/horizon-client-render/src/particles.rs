@@ -293,6 +293,9 @@ pub struct Particle {
     /// `Particle.random`: the particle's own generator (`RandomSource.create()`).
     random: LegacyRandom,
     controller: Option<Box<dyn native::Controller>>,
+    /// `ModParticle::state` of a mod provider that adjusts this vanilla particle after its tick
+    /// (`register_particle_providers` under a `minecraft:` name), kept from one tick to the next.
+    post_state: [f64; 4],
     /// A resource pack's Polytone custom particle type, for its `limit` and `exclusion_radius`.
     polytone_type: Option<std::sync::Arc<str>>,
     /// A Polytone model particle's faces, drawn instead of its sprite quad.
@@ -657,6 +660,7 @@ impl Particle {
             frame_ticks: 0,
             random: LegacyRandom::new(0),
             controller: None,
+            post_state: [0.0; 4],
             polytone_type: None,
             model: None,
             orientation: polytone_gpu::Orientation::Camera,
@@ -1149,6 +1153,9 @@ pub struct ParticleEngine {
     /// The code providers of mods' particle types, by name: `register_particle_providers`' registrations as
     /// this engine was built, applied to `mod_sets` at every load.
     providers: BTreeMap<String, Arc<dyn ParticleProvider>>,
+    /// The providers registered under a `minecraft:` particle name: they run after that vanilla
+    /// type's own tick (`native::post_tick`) and may change what it draws, not how it moves.
+    post_providers: FxHashMap<ParticleType, Arc<dyn ParticleProvider>>,
     set_sprites: Vec<Vec<u32>>,
     /// How many live particles it takes to tick them on several threads (`tick_all`), and how many threads.
     parallel_min: usize,
@@ -1380,6 +1387,7 @@ impl ParticleEngine {
             sets: FxHashMap::default(),
             mod_sets: FxHashMap::default(),
             providers: native::registered().clone(),
+            post_providers: native::registered_vanilla(),
             set_sprites: Vec::new(),
             parallel_min: PARALLEL_MIN,
             live_limit: None,
@@ -1437,7 +1445,7 @@ impl ParticleEngine {
         self.item_sprites.clear();
         self.load_sprites(root);
         for name in self.providers.keys() {
-            if !self.mod_sets.contains_key(name) {
+            if !name.starts_with("minecraft:") && !self.mod_sets.contains_key(name) {
                 log::warn!("Particle provider {name} has no particles/<path>.json sprite set");
             }
         }

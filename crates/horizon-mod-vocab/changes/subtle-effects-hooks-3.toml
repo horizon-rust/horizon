@@ -1,0 +1,3 @@
+ids = ["hook:client_block_event"]
+why = "Subtle Effects bubbles a chest, barrel or ender chest that is opened under water, and mods that listen to the lid count need the client block event. The client had no way to hear one. The same patch lets a mod provider registered under a minecraft: particle name adjust that vanilla type after its own tick (glowing drips, glowing enchant glyphs, heart and flame brightness), which Java mods do with particle mixins."
+migrate = "Additive. Register client_block_event(pos, id, param); a provider registered under minecraft:<particle> through register_particle_providers now runs after that type tick (before, such a name was ignored). With no listener or provider nothing changes."

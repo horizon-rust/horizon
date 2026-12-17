@@ -119,6 +119,15 @@ impl ParticleEngine {
             self.pending.push(super::PendingParticle::Ordinary(child));
         }
     }
+    /// A mod provider registered under this vanilla particle's name sees it after its own tick.
+    fn post_tick(&self, p: &mut Particle, level: &ParticleLevel) {
+        if self.post_providers.is_empty() || p.removed {
+            return;
+        }
+        if let Some(provider) = self.post_providers.get(&p.ty) {
+            super::native::post_tick(provider.as_ref(), p, level);
+        }
+    }
     /// One tick of every live particle. The ones `tick_simple` covers are independent of each
     /// other and of the engine, so with enough of them they tick on several threads; every other
     /// one then ticks here, in the order it had, so the particles, the engine's random and what
@@ -128,6 +137,7 @@ impl ParticleEngine {
         {
             for p in particles {
                 self.tick_particle(p, level);
+                self.post_tick(p, level);
             }
             return;
         }
@@ -156,6 +166,7 @@ impl ParticleEngine {
                 Simple::No => self.tick_particle(p, level),
                 simple => self.finish_simple(p, simple),
             }
+            self.post_tick(p, level);
         }
     }
 }
