@@ -11,6 +11,15 @@ pub use horizon_items::banner_layer::{BannerLayer, PatternRef, layers_from_nbt, 
 
 /// Layers a loom may stack on a banner (`LoomMenu`'s `hasMaxPatterns`).
 pub const MAX_LAYERS: usize = 6;
+/// Items a loom takes in its banner slot besides banners (a mod item, e.g. an umbrella). Their layers sit in the
+/// `banner_patterns` component like a banner's; they take their own patterns only (`LOOM_DYEABLE_PATTERNS`).
+pub const LOOM_DYEABLE_ITEMS: &str = "horizon:loom_dyeable";
+/// Banner patterns only `LOOM_DYEABLE_ITEMS` offer; a real banner never lists them.
+pub const LOOM_DYEABLE_PATTERNS: &str = "horizon:loom_dyeable_patterns";
+/// Of those, the patterns that take no dye: offered with an empty dye slot (and then only these), applied in white.
+pub const LOOM_DYELESS_PATTERNS: &str = "horizon:loom_dyeless_patterns";
+/// Layers a loom may stack on a `LOOM_DYEABLE_ITEMS` item.
+pub const MAX_LAYERS_DYEABLE: usize = 8;
 
 /// One `banner_pattern` registry entry.
 #[derive(Clone, Debug)]
@@ -60,10 +69,8 @@ fn read_tag_inner(
     if depth > 8 {
         return None;
     }
-    let path = root.join(format!(
-        "data/minecraft/tags/banner_pattern/{}.json",
-        name.trim_start_matches("minecraft:")
-    ));
+    let (ns, path_name) = name.split_once(':').unwrap_or(("minecraft", name));
+    let path = root.join(format!("data/{ns}/tags/banner_pattern/{path_name}.json"));
     let v: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
     let values = v["values"].as_array()?;
     let mut out: Vec<Arc<str>> = Vec::new();
@@ -115,63 +122,76 @@ fn read_tag_inner(
 impl Banners {
     pub fn load(root: &Path, defaults: &horizon_world::item_defaults::ItemDefaults) -> Self {
         let mut banners = Self::default();
-        let mut files: Vec<_> = fs::read_dir(root.join("data/minecraft/banner_pattern"))
+        // `data/<namespace>/banner_pattern`: minecraft's first, then the mods' (id `<namespace>:<stem>`).
+        let mut namespaces: Vec<String> = fs::read_dir(root.join("data"))
             .into_iter()
             .flatten()
             .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n != "minecraft")
             .collect();
-        files.sort();
-        for path in files {
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let Some(v) = fs::read(&path)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            else {
-                continue;
-            };
-            let asset = v["asset_id"]
-                .as_str()
-                .unwrap_or(stem)
-                .trim_start_matches("minecraft:")
-                .to_owned();
-            let id: Arc<str> = Arc::from(format!("minecraft:{stem}").as_str());
-            let banner_texture = format!("entity/banner/{asset}");
-            let index = banners.patterns.len();
-            banners.by_id.insert(id.clone(), index);
-            banners.patterns.push(Pattern {
-                id,
-                asset,
-                banner_texture,
-                translation_key: v["translation_key"].as_str().unwrap_or_default().to_owned(),
-            });
-        }
-        banners.no_item_required = read_tag(root, "no_item_required", 0, &banners.by_id);
-        // Every tag, `pattern_item/globe` included, for a component naming one.
-        let tags = root.join("data/minecraft/tags/banner_pattern");
-        let mut dirs = vec![tags.clone()];
-        while let Some(dir) = dirs.pop() {
-            for path in fs::read_dir(dir)
+        namespaces.sort();
+        namespaces.insert(0, "minecraft".to_owned());
+        for ns in &namespaces {
+            let mut files: Vec<_> = fs::read_dir(root.join(format!("data/{ns}/banner_pattern")))
                 .into_iter()
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-            {
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if path.extension().is_some_and(|e| e == "json")
-                    && let Some(name) = path
-                        .strip_prefix(&tags)
-                        .ok()
-                        .and_then(|p| p.with_extension("").to_str().map(|s| s.replace('\\', "/")))
+                .filter(|p| p.extension().is_some_and(|e| e == "json"))
+                .collect();
+            files.sort();
+            for path in files {
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let Some(v) = fs::read(&path)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                else {
+                    continue;
+                };
+                let asset = v["asset_id"]
+                    .as_str()
+                    .unwrap_or(stem)
+                    .trim_start_matches("minecraft:")
+                    .to_owned();
+                let id: Arc<str> = Arc::from(format!("{ns}:{stem}").as_str());
+                let banner_texture = format!("entity/banner/{asset}");
+                let index = banners.patterns.len();
+                banners.by_id.insert(id.clone(), index);
+                banners.patterns.push(Pattern {
+                    id,
+                    asset,
+                    banner_texture,
+                    translation_key: v["translation_key"].as_str().unwrap_or_default().to_owned(),
+                });
+            }
+        }
+        banners.no_item_required = read_tag(root, "no_item_required", 0, &banners.by_id);
+        // Every tag of every namespace, `pattern_item/globe` included, for a component naming one.
+        for ns in &namespaces {
+            let tags = root.join(format!("data/{ns}/tags/banner_pattern"));
+            let mut dirs = vec![tags.clone()];
+            while let Some(dir) = dirs.pop() {
+                for path in fs::read_dir(dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
                 {
-                    let members = read_tag(root, &name, 0, &banners.by_id);
-                    banners
-                        .pattern_tags
-                        .insert(format!("minecraft:{name}"), members);
+                    if path.is_dir() {
+                        dirs.push(path);
+                    } else if path.extension().is_some_and(|e| e == "json")
+                        && let Some(name) = path
+                            .strip_prefix(&tags)
+                            .ok()
+                            .and_then(|p| p.with_extension("").to_str().map(|s| s.replace('\\', "/")))
+                    {
+                        let id = format!("{ns}:{name}");
+                        let members = read_tag(root, &id, 0, &banners.by_id);
+                        banners.pattern_tags.insert(id, members);
+                    }
                 }
             }
         }
@@ -294,6 +314,62 @@ impl Banners {
         data.is_some_and(|d| d.other("minecraft:provides_banner_patterns").is_some())
             || self.provided.contains_key(&stack.item)
     }
+    /// Whether the loom's banner slot takes this item: a banner or a `LOOM_DYEABLE_ITEMS` item.
+    pub fn is_loom_banner(items: &Items, stack: &ItemStack) -> bool {
+        stack.item.ends_with("_banner") || Self::is_loom_dyeable(items, stack)
+    }
+    /// A `LOOM_DYEABLE_ITEMS` item (not a banner).
+    pub fn is_loom_dyeable(items: &Items, stack: &ItemStack) -> bool {
+        items
+            .item_tags
+            .get(LOOM_DYEABLE_ITEMS)
+            .is_some_and(|t| t.contains(&*stack.item))
+    }
+    /// The layer limit for this loom input.
+    pub fn max_layers(items: &Items, stack: &ItemStack) -> usize {
+        if Self::is_loom_dyeable(items, stack) {
+            MAX_LAYERS_DYEABLE
+        } else {
+            MAX_LAYERS
+        }
+    }
+    /// `has_max_layers` for the loom input `stack` (banner or `LOOM_DYEABLE_ITEMS`).
+    pub fn has_max_layers(items: &Items, stack: &ItemStack) -> bool {
+        layers(stack).len() >= Self::max_layers(items, stack)
+    }
+    /// A loom with a `LOOM_DYEABLE_ITEMS` item in the banner slot works with an empty dye slot (for the dyeless
+    /// patterns); a banner never does.
+    pub fn loom_has_inputs(items: &Items, banner: Option<&ItemStack>, dye: Option<&ItemStack>) -> bool {
+        banner.is_some_and(|b| dye.is_some() || Self::is_loom_dyeable(items, b))
+    }
+    fn in_pattern_tag(&self, tag: &str, id: &str) -> bool {
+        self.pattern_tags.get(tag).is_some_and(|m| m.iter().any(|p| &**p == id))
+    }
+    /// The choices the loom lists for this input: `selectable` filtered by what the banner slot holds. A banner
+    /// never sees `LOOM_DYEABLE_PATTERNS`; a `LOOM_DYEABLE_ITEMS` item sees only those, the dyeless ones with an
+    /// empty dye slot and the dyed ones with a dye.
+    pub fn selectable_for(
+        &self,
+        items: &Items,
+        banner: &ItemStack,
+        dye_present: bool,
+        pattern_item: Option<&ItemStack>,
+    ) -> Vec<Arc<str>> {
+        let list = self.selectable(pattern_item);
+        self.filter_choices(Self::is_loom_dyeable(items, banner), dye_present, list)
+    }
+    /// The filter of `selectable_for`, with the banner slot's kind already decided.
+    fn filter_choices(&self, dyeable: bool, dye_present: bool, mut list: Vec<Arc<str>>) -> Vec<Arc<str>> {
+        if dyeable {
+            list.retain(|p| {
+                self.in_pattern_tag(LOOM_DYEABLE_PATTERNS, p)
+                    && self.in_pattern_tag(LOOM_DYELESS_PATTERNS, p) != dye_present
+            });
+        } else {
+            list.retain(|p| !self.in_pattern_tag(LOOM_DYEABLE_PATTERNS, p));
+        }
+        list
+    }
     /// `LoomMenu.getSelectablePatterns`.
     pub fn selectable(&self, pattern_item: Option<&ItemStack>) -> Vec<Arc<str>> {
         match pattern_item {
@@ -401,6 +477,20 @@ mod tests {
             vec![Arc::from("minecraft:flower")],
         );
         b
+    }
+    #[test]
+    fn dyeable_items_see_only_their_patterns() {
+        let mut b = banners();
+        let ids = |v: &[&str]| v.iter().map(|s| Arc::<str>::from(*s)).collect::<Vec<_>>();
+        b.pattern_tags.insert(LOOM_DYEABLE_PATTERNS.into(), ids(&["umbrellas:flower", "umbrellas:flag_pride"]));
+        b.pattern_tags.insert(LOOM_DYELESS_PATTERNS.into(), ids(&["umbrellas:flag_pride"]));
+        let all = ids(&["minecraft:stripe_top", "umbrellas:flower", "umbrellas:flag_pride"]);
+        // a banner never lists the umbrella patterns
+        assert_eq!(b.filter_choices(false, true, all.clone()), ids(&["minecraft:stripe_top"]));
+        assert_eq!(b.filter_choices(false, false, all.clone()), ids(&["minecraft:stripe_top"]));
+        // a dyeable item: dyed patterns with a dye, dyeless ones without
+        assert_eq!(b.filter_choices(true, true, all.clone()), ids(&["umbrellas:flower"]));
+        assert_eq!(b.filter_choices(true, false, all), ids(&["umbrellas:flag_pride"]));
     }
     #[test]
     fn selectable_follow_the_pattern_item() {
