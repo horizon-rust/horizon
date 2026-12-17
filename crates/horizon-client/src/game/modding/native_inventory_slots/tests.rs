@@ -807,10 +807,10 @@ fn client_shows_slots_only_in_survival_inventory_and_sends_menu_extra_pickup() {
             game.slot_at(&extra_batch, ox - 20.0 + 8.0, oy + 8.0 + 8.0),
             Some(INVENTORY_EXTRA_SLOT_BASE + 1)
         );
-        game.cursor = (ox - 20.0 + 8.0, oy + 8.0 + 8.0);
+        game.cursor = (ox - 20.0 + 8.0, oy + 8.0 + 8.0).into();
         assert!(!game.clicked_outside(&extra_batch));
         let hovered = game
-            .slot_at(&extra_batch, game.cursor.0, game.cursor.1)
+            .slot_at(&extra_batch, game.cursor.input().0, game.cursor.input().1)
             .and_then(|slot| game.slot_view(slot));
         assert_eq!(hovered.as_ref().map(|s| &*s.item), Some("minecraft:stone"));
 
