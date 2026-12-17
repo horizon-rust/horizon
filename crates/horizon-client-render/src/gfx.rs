@@ -310,11 +310,11 @@ mod world_text;
 use cull::occlusion_culling_requested;
 use entity_batch::EntityBatch;
 pub use entity_batch::{
-    ADDITIVE_PARTICLE_OVERLAY, BANNER_PATTERN, DISSOLVE_OVERLAY, DRAGON_RAYS_OVERLAY,
-    ENERGY_SWIRL_OVERLAY, FADED_GLINT_ITEM_OVERLAY, FLUID_OVERLAY, OIT_ENTITY, SHADOW_OVERLAY,
-    TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY, TERRAIN_MODEL_CUTOUT_OVERLAY, TERRAIN_MODEL_SOLID_OVERLAY,
-    TEXT_POLYGON_OFFSET_OVERLAY, TRANSLUCENT_GLINT_ITEM_OVERLAY, TRANSLUCENT_ITEM_OVERLAY,
-    TRANSLUCENT_PARTICLE_OVERLAY, WATER_MASK_OVERLAY, WORLD_TEXT_OVERLAY,
+    ADDITIVE_PARTICLE_OVERLAY, ARMOR_GLINT_ONLY_OVERLAY, BANNER_PATTERN, DISSOLVE_OVERLAY,
+    DRAGON_RAYS_OVERLAY, ENERGY_SWIRL_OVERLAY, FADED_GLINT_ITEM_OVERLAY, FLUID_OVERLAY, OIT_ENTITY,
+    SHADOW_OVERLAY, TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY, TERRAIN_MODEL_CUTOUT_OVERLAY,
+    TERRAIN_MODEL_SOLID_OVERLAY, TEXT_POLYGON_OFFSET_OVERLAY, TRANSLUCENT_GLINT_ITEM_OVERLAY,
+    TRANSLUCENT_ITEM_OVERLAY, TRANSLUCENT_PARTICLE_OVERLAY, WATER_MASK_OVERLAY, WORLD_TEXT_OVERLAY,
     WORLD_TEXT_POLYGON_OFFSET_OVERLAY, is_native_terrain, mark_oit,
 };
 use external::{shadow_box, shadow_runs, sort_shadow_sections};
@@ -3985,6 +3985,7 @@ impl Renderer {
                                             | wgpu::TextureUsages::COPY_SRC
                                             | wgpu::TextureUsages::COPY_DST,
                                         view_formats: &[],
+                                        texture_binding_view_dimension: None,
                                     },
                                     &data,
                                 )
@@ -4024,6 +4025,7 @@ impl Renderer {
                             | wgpu::TextureUsages::COPY_SRC
                             | wgpu::TextureUsages::STORAGE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     },
                     &mips,
                 )
@@ -4070,6 +4072,7 @@ impl Renderer {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -4094,6 +4097,7 @@ impl Renderer {
                 // A pack's core/lightmap draws the texture in place (`Lightmap.render`).
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let lightmap_view = lightmap.create_view(&Default::default());
         let lightmap_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -4219,6 +4223,7 @@ impl Renderer {
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             atlas_pixels,
         );
@@ -4242,6 +4247,7 @@ impl Renderer {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             glint_pixels,
@@ -4273,6 +4279,7 @@ impl Renderer {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             glint_armor_pixels,
@@ -4657,7 +4664,7 @@ impl Renderer {
             blend: alpha_blend,
             clouds: false,
             vertex: "vs_entity",
-            fragment: "fs_entity_unmarked",
+            fragment: "fs_world_text",
             write_mask: wgpu::ColorWrites::ALL,
         });
         let world_text_pipeline = world_text::pipeline(
@@ -4893,6 +4900,7 @@ impl Renderer {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &forcefield_mips,
@@ -5883,6 +5891,7 @@ impl Renderer {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 &map.pixels,
@@ -6145,6 +6154,7 @@ impl Renderer {
             format: config.format,
             usage: config.usage,
             view_formats: &config.view_formats,
+            texture_binding_view_dimension: None,
         })
     }
     /// Hand the window surface over to the renderer that replaces this one on
@@ -6220,6 +6230,7 @@ impl Renderer {
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default())
     }
@@ -9471,6 +9482,7 @@ impl Renderer {
                 format: first[kind].format(),
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             for (array, pair) in arrays.iter().enumerate() {
                 for level in 0..levels {
@@ -11607,7 +11619,7 @@ impl Renderer {
             frame.weather,
             frame.weather_time,
         );
-        let pack = self.pack_blocks(frame, fog, globals.fog_ends);
+        let pack = self.pack_blocks(frame, fog, globals.fog_ends, &globals);
         // Draw native world primitives with the world’s jittered projection and pixel widths.
         let world_primitives = !frame.title && {
             let (uploads, encoder) = (&mut self.uploads, &mut encoder);
@@ -11624,7 +11636,7 @@ impl Renderer {
                 &self.entity_atlas,
             )
         };
-        self.write_core_text(&pack, views.primary(), pose, jitter, fog_color);
+        self.write_core_text(&pack, frame.hud, views.primary(), pose, jitter, fog_color);
         let outline_edges = frame.outline.len().min(MAX_OUTLINE_EDGES as usize);
         if outline_edges > 0 {
             // The same per-line colour and pixel width layout as the gizmo lines. A high
@@ -11893,6 +11905,11 @@ impl Renderer {
             oit_on,
             particle_room,
         );
+        let oit_world_text = oit_on
+            && self
+                .core_text
+                .as_ref()
+                .is_some_and(core_text::CoreText::routes_normal);
         // A Horizon pack's entity stage lights the first-person hand where Horizon draws it, over
         // the finished frame (`draw_overlay`), with the stage's colour-only pipeline built in the
         // overlays' format. Only where that frame holds vanilla's gamma (no linear blend) and is
@@ -11910,10 +11927,6 @@ impl Renderer {
         if stage_hand {
             self.entity_batch.stage_hand(&self.hand_materials);
         }
-        let pack_polygon_text = self
-            .core_text
-            .as_ref()
-            .is_some_and(core_text::CoreText::has_polygon_offset);
         self.entity_batch.append_shadow_only(frame.shadow_only);
         // The posed models' vertices come first: the ordinary entities' draw takes them in.
         let posed = if pack_skin {
@@ -13168,6 +13181,7 @@ impl Renderer {
                             format,
                             usage,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         })
                         .create_view(&Default::default())
                 };
@@ -14532,7 +14546,12 @@ impl Renderer {
                     let has_oit_terrain =
                         flat.map_or(translucent_draws > 0, |f| !f.translucent_calls().is_empty());
                     let has_oit_features = oit::FeatureCounts {
-                        text_quads: if pack_polygon_text { 0 } else { text_quads },
+                        text_quads: text_quads
+                            + if oit_world_text {
+                                world_text_quads + world_text_offset_quads
+                            } else {
+                                0
+                            },
                         crumbling_quads: if hdr_gain {
                             0
                         } else {
@@ -14588,6 +14607,8 @@ impl Renderer {
                                     pass.draw_indexed(range.clone(), 0, 0..1);
                                 }
                             };
+                        // Both draw closures borrow all of `self`.
+                        let mut own_timing = self.own_timing.take();
                         // "Features, World Border, Weather": what follows the opaque
                         // world in the classic pass, one stage at a time.
                         let features = |pass: &mut wgpu::RenderPass<'_>, stage: oit::Stage| {
@@ -14609,9 +14630,40 @@ impl Renderer {
                                     pass.draw_indexed(0..count * 6, (first * 4) as i32, 0..1);
                                 }
                             };
-                            if !pack_polygon_text {
-                                quads(pass, &f.text[s], text_quads, entity_quads);
+                            if text_quads > 0 {
+                                self.draw_world_text(
+                                    pass,
+                                    core_text::Mode::Oit(stage, true),
+                                    &f.text[s],
+                                    entity_quads,
+                                    text_quads,
+                                    posed,
+                                );
                             }
+                            if oit_world_text {
+                                let first = base_quads + oit_entity_quads + fluid_quads;
+                                if world_text_quads > 0 {
+                                    self.draw_world_text(
+                                        pass,
+                                        core_text::Mode::Oit(stage, false),
+                                        &f.normal_text[s],
+                                        first,
+                                        world_text_quads,
+                                        posed,
+                                    );
+                                }
+                                if world_text_offset_quads > 0 {
+                                    self.draw_world_text(
+                                        pass,
+                                        core_text::Mode::Oit(stage, true),
+                                        &f.text[s],
+                                        first + world_text_quads,
+                                        world_text_offset_quads,
+                                        posed,
+                                    );
+                                }
+                            }
+                            pass.set_bind_group(0, &self.entity_group, &[]);
                             if !hdr_gain {
                                 quads(
                                     pass,
@@ -14697,8 +14749,6 @@ impl Renderer {
                             features: has_oit_features.then_some(&features as _),
                             weather: has_oit_weather.then_some(&weather as _),
                         };
-                        // The draw closure below borrows all of `self`, so the timer is taken out.
-                        let mut own_timing = self.own_timing.take();
                         oit.run_stages(
                             &mut encoder,
                             world_view,
@@ -14832,22 +14882,10 @@ impl Renderer {
             // Native world text is an ordinary depth-tested overlay, after
             // particles (also after the OIT composite) and before the hand.
             // Its own geometry is independent of block-entity lifetime.
-            if world_text_quads + world_text_offset_quads > 0
-                || oit_on && pack_polygon_text && text_quads > 0
-            {
+            if !oit_world_text && world_text_quads + world_text_offset_quads > 0 {
                 pass.stage(self.own_timing.as_mut(), "world text");
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
-                if oit_on && pack_polygon_text && text_quads > 0 {
-                    self.draw_world_text(
-                        &mut pass,
-                        core_text::Mode::PolygonOffset,
-                        &self.text_polygon_offset_pipeline,
-                        entity_quads,
-                        text_quads,
-                        posed,
-                    );
-                }
                 let first = base_quads + oit_entity_quads + fluid_quads;
                 for (mode, pipeline, count, offset) in [
                     (
@@ -15813,7 +15851,9 @@ impl Renderer {
         }
         if self.surface.is_none() || self.unpaced() {
             // No swapchain paces these frames: keep two on the GPU at most.
-            self.in_flight.push_back(submission);
+            if let Some(submission) = submission {
+                self.in_flight.push_back(submission);
+            }
             if !self.paced_elsewhere {
                 self.wait_in_flight();
             }
@@ -17526,6 +17566,7 @@ mod tests {
                     &naga::back::hlsl::Options::default(),
                     &naga::back::hlsl::PipelineOptions {
                         entry_point: Some((entry.stage, entry.name.clone())),
+                        multisampled: false,
                     },
                 )
                 .write(&module, &info, None)
@@ -17744,6 +17785,7 @@ mod tests {
                 &Default::default(),
                 &naga::back::hlsl::PipelineOptions {
                     entry_point: Some((stage, entry.to_owned())),
+                    multisampled: false,
                 },
             )
             .write(&module, &info, None)
@@ -19208,6 +19250,7 @@ fn fs(v: Drawn) -> @location(0) vec4<f32> {{
                     format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 let view = target.create_view(&Default::default());
                 let read = device.create_buffer(&wgpu::BufferDescriptor {

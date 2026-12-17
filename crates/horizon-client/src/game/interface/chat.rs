@@ -9,8 +9,7 @@ mod suggestion_completion_tests;
 use super::{Game, Screen};
 use horizon_client::{
     chat::{
-        Chat, ChatAbilities, ChatAction, ChatQol, ChatScreen, ChatSource, ChatVisibility,
-        Commands,
+        Chat, ChatAbilities, ChatAction, ChatQol, ChatScreen, ChatSource, ChatVisibility, Commands,
         QUEUE_EXPAND_ID, SYSTEM_INDICATOR, normalize_chat_message,
     },
     command::{
@@ -954,6 +953,21 @@ impl Game<'_> {
         // After the export: its damage type entry brings vanilla's tags, which the ids join.
         self.sync_damage_type_registry();
         let reg = &mut self.ui.registries;
+        // EntitySelectorParser uses the keyed registry in preference to
+        // the flat list. Keep the export's tags and vanilla ids in both views.
+        let catalog = super::general::general_type_catalog();
+        if catalog.len() != 0 {
+            let keyed = reg
+                .by_registry
+                .entry("minecraft:entity_type".into())
+                .or_default();
+            reg.entity_types.extend(keyed.ids.iter().cloned());
+            reg.entity_types
+                .extend((0..catalog.len()).map(|slot| catalog.key(slot).to_owned()));
+            reg.entity_types.sort_unstable();
+            reg.entity_types.dedup();
+            keyed.ids.clone_from(&reg.entity_types);
+        }
         // Native component names were validated and frozen before resources loaded.
         // The same inventory supplies both wire IDs and command components.
         for (_, name) in horizon_protocol::item::custom::entries() {
@@ -1087,6 +1101,12 @@ impl Game<'_> {
     /// draft (`ChatComponent.createScreen`), which draws grey italic until it
     /// is edited.
     pub(super) fn begin_chat_screen(&mut self, initial: &str, is_draft: bool) {
+        self.begin_chat_screen_inner(initial, is_draft, false);
+    }
+    pub(super) fn begin_chat_screen_direct(&mut self, initial: &str, is_draft: bool) {
+        self.begin_chat_screen_inner(initial, is_draft, true);
+    }
+    fn begin_chat_screen_inner(&mut self, initial: &str, is_draft: bool, direct: bool) {
         if self.player.is_none() {
             return;
         }
@@ -1115,7 +1135,11 @@ impl Game<'_> {
         screen.auto_suggestions = self.settings.auto_suggestions;
         self.ui.chat_screen = Some(screen);
         self.ui.chat_opened = Some(std::time::Instant::now());
-        self.set_screen(Screen::Chat);
+        if direct {
+            self.apply_screen_with_mod_book(Screen::Chat, None);
+        } else {
+            self.set_screen(Screen::Chat);
+        }
         self.keys.clear();
         self.left = false;
         self.right = false;
@@ -1709,7 +1733,10 @@ impl Game<'_> {
             return;
         }
         if self.settings.chat_links_prompt {
-            self.open_screen_overlay("link_prompt", |game| game.link_prompt = Some(url));
+            self.open_screen_overlay("link_prompt", |game| {
+                game.keys.clear();
+                game.link_prompt = Some(url);
+            });
         } else {
             super::packs::open_uri(&url);
         }
@@ -1751,7 +1778,7 @@ impl Game<'_> {
         });
         let atlas = &self.gui.atlas;
         let (w, h) = (batch.width, batch.height);
-        horizon_client::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, true);
+        horizon_client::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, self.player.is_some());
         let labels = [
             Text::translate("gui.yes", &[]),
             Text::translate("chat.copy", &[]),
@@ -1761,12 +1788,15 @@ impl Game<'_> {
         layout.declare_no(2);
         layout.draw(batch, atlas, self.cursor.pixel(), &labels);
     }
-    /// The prompt's answer: the link opens on yes; either way the chat is back.
+    /// The prompt's answer: the link opens on yes; either way the screen underneath is back.
     pub(super) fn answer_link_prompt(&mut self, yes: bool) {
         if let Some(url) = self.link_prompt.take()
             && yes
         {
             super::packs::open_uri(&url);
+        }
+        if self.screen == Screen::Playing && !self.screen_over_playing() && self.player.is_some() {
+            self.capture(true);
         }
     }
     pub(super) fn link_prompt_click(&mut self) {

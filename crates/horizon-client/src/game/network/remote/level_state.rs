@@ -197,6 +197,7 @@ impl Game<'_> {
             self.clear_client_particles();
             if let Some(r) = self.remote.as_mut() {
                 r.entities.clear();
+                r.general_entities.clear();
                 r.entity_mirror.clear();
                 r.passenger_vehicles.clear();
                 r.lerps.clear();
@@ -374,7 +375,7 @@ impl Game<'_> {
     /// the icon the server sends (`ServerList.saveSingleServer`). Single
     /// player has no entry.
     pub(super) fn remote_server_data_body(&mut self, icon: Option<&[u8]>) {
-        let (Some(r), Some(png)) = (self.remote.as_ref(), icon) else {
+        let Some(r) = self.remote.as_ref() else {
             return;
         };
         if self.integrated.is_some() {
@@ -384,7 +385,8 @@ impl Game<'_> {
             horizon_client::multiplayer::save_server_icon(
                 &dir.join("saves"),
                 &r.session.address,
-                png,
+                self.server_packs.server_name.as_deref(),
+                icon,
             );
         }
     }

@@ -118,15 +118,15 @@ pub trait LevelsBackend {
     /// None for a stale or unavailable level. Does not load chunks.
     #[access(WorldOnly)]
     fn level_get_sky_darken(&self, level: LevelRef) -> Option<i32>;
-    /// Side: server.
+    /// Side: both.
     /// `level.environmentAttributes().getValue(attribute, pos)` for a float environment
     /// attribute (`visual/sky_light_factor`, `gameplay/sky_light_level`; the `minecraft:`
     /// namespace may be left out): the level's stack of dimension type, timelines on its clock
     /// and weather, with the one biome at `pos` and no spatial interpolation (the noise biome,
     /// or the block's biome for an attribute with full-resolution biomes). Reads an active or
-    /// parked server level and loads nothing; a biome layer of an unloaded column is skipped.
-    /// None on a client, for a stale or unavailable level, an unknown attribute and one that
-    /// isn't a float.
+    /// parked server level, or the client's current one as `level_environment_value` does, and
+    /// loads nothing; a biome layer of an unloaded column is skipped.
+    /// None for a stale or unavailable level, an unknown attribute and one that isn't a float.
     #[access(WorldOnly)]
     fn level_environment_float(
         &self,
@@ -134,6 +134,24 @@ pub trait LevelsBackend {
         attribute: &str,
         pos: [f64; 3],
     ) -> Option<f32>;
+    /// Side: both.
+    /// `level.environmentAttributes().getValue(attribute, pos)` as `level_environment_float`
+    /// reads it, for every attribute whose value is a boolean, a tri-state, a number, a colour or
+    /// the moon phase (`gameplay/water_evaporates`, `visual/sky_color`, `visual/moon_phase`).
+    /// On a client it is the current level's, with its server's dimension type, clocks and
+    /// weather and the resource packs' changes: the value at `pos`, not the sky's as drawn, which
+    /// mixes the biomes around the camera. A client is not sent every `gameplay/` attribute
+    /// (`EnvironmentAttribute.isSyncable`); it answers None for those, where vanilla's client
+    /// answers the default.
+    /// None too for a stale or unavailable level, an unknown attribute and one of another kind
+    /// (music, ambient sounds and particles, bed rules, villager activities).
+    #[access(WorldOnly)]
+    fn level_environment_value(
+        &self,
+        level: LevelRef,
+        attribute: &str,
+        pos: [f64; 3],
+    ) -> Option<EnvironmentValue>;
     /// Side: both.
     /// `BlockGetter.getBlockFloorHeight` with the normal collision shapes and an empty
     /// entity context. The result is relative to the block: negative infinity means no floor.
@@ -645,10 +663,10 @@ pub trait LevelsBackend {
         fluids: ClipFluid,
         context: CollisionContext,
     ) -> Result<ClipOutcome, ClipError>;
-    /// Side: server.
-    /// Gameplay's face support in the current or a parked server level, including
-    /// live block entities for dynamic shapes. None for stale or closed levels,
-    /// unloaded blocks, unsupported states or a shape query error.
+    /// Side: both.
+    /// Face support in an open server level or a client own/viewed level, including live block
+    /// entities for dynamic shapes. Loads no chunks; None for stale/closed levels, unloaded or
+    /// out-of-height positions, unsupported states, or shape query errors.
     #[access(WorldOnly)]
     fn level_block_face_sturdy(
         &self,
@@ -836,8 +854,7 @@ pub trait LevelsBackend {
     /// stands: draw with `LevelRef::with_random`, which stores the stream
     /// back, so the draws move the level's own. `None` on a client of a
     /// server, for a stale handle and for a level not open: the Nether and
-    /// the End open when someone first goes there and close after 300 ticks
-    /// with nobody in them (`close_idle_levels`).
+    /// the End open on first use and stay open when their chunks unload.
     #[access(WorldOnly)]
     fn level_random(&self, level: LevelRef) -> Option<LegacyRandom>;
     /// Side: server.
@@ -893,9 +910,9 @@ pub trait LevelsBackend {
     /// map the client holds or sees framed. None for a missing map, missing key, or stale handle.
     #[access(WorldOnly)]
     fn level_map_custom_data(&self, level: LevelRef, id: i32, key: &str) -> Option<Compound>;
-    /// Side: server.
-    /// `BlockAndTintGetter.canSeeSky`: the sky light at `pos` is full (15), so nothing above
-    /// blocks it. None as for `brightness`.
+    /// Side: both.
+    /// `BlockAndLightGetter.canSeeSky`: published sky light is 15 (false without a sky layer).
+    /// Reads open server or client own/viewed levels without loading chunks; None if stale.
     #[access(WorldOnly)]
     fn level_can_see_sky(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool>;
     /// Side: server.
@@ -2368,6 +2385,19 @@ pub trait LevelsBackendMut {
         portal_pos: [i32; 3],
         size: [f64; 2],
     ) -> Result<PortalExit, PortalError>;
+}
+/// The handles' client reads of the `levels` area, implemented by the game and reached through [`Backend`].
+// hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait
+#[doc(hidden)]
+#[horizon_mod_api_macros::host_area]
+pub trait LevelsClientBackend {
+    /// Side: client.
+    /// The displayed client level's configured tick rate (`ClientLevel.tickRateManager().tickrate()`),
+    /// including while frozen. Returns `Ok(None)` for stale handles, other/viewed levels, or a
+    /// client without a level, and `Err(LevelReadError::Unavailable)` outside a readable phase.
+    /// Callable from both `render_frame_pre` and `render_frame_post` as well as client ticks.
+    #[access(WorldOnly)]
+    fn level_tick_rate(&self, level: LevelRef) -> Result<Option<f32>, LevelReadError>;
 }
 /// The handles' client writes of the `levels` area, implemented by the game and reached through [`ClientBackendMut`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

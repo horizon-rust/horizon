@@ -24,9 +24,16 @@ impl Game<'_> {
     /// A drag expands to one complete quick-craft gesture.
     /// Refuses stale menus, invalid slots/hotbar indices, spectators, non-client hosts,
     /// the creative inventory screen and empty batches without changing items.
+    /// The live local inventory menu (window 0) also clicks while playing.
     /// True means submitted, not accepted by the server: its corrections win.
     pub(super) fn menu_click(&mut self, menu: MenuRef, clicks: &[MenuClick]) -> bool {
-        if self.is_logical_server() || self.screen == super::Screen::Creative || self.spectator() {
+        let open = self.menu_screen_present()
+            || (self.screen == super::Screen::Playing && menu.fields().window == 0);
+        if self.is_logical_server()
+            || self.screen == super::Screen::Creative
+            || self.spectator()
+            || !open
+        {
             return false;
         }
         let Some(name) = self.native_client_menu_name(menu) else {
@@ -42,17 +49,22 @@ impl Game<'_> {
     /// (`AbstractContainerScreen.onClose`, `LocalPlayer.closeContainer`): the
     /// server is told (`ContainerClose`) and the screen goes. Refuses stale
     /// menus, non-client hosts and a menu whose screen is not open, such as
-    /// the inventory menu while playing.
+    /// the inventory menu while playing. True means the container close was
+    /// committed/sent; the screen transition itself can still be kept by a
+    /// `screen_opening` `Cancel`.
     pub(super) fn menu_close(&mut self, menu: MenuRef) -> bool {
         if self.is_logical_server()
-            || self.screen != super::Screen::Inventory
+            || !self.menu_screen_present()
             || self.native_client_menu_name(menu).is_none()
         {
             return false;
         }
         self.close_container();
+        self.native_replaced_screen = None;
         self.set_screen(super::Screen::Playing);
-        self.capture(true);
+        if self.screen == super::Screen::Playing {
+            self.capture(true);
+        }
         true
     }
 
@@ -156,8 +168,14 @@ impl Game<'_> {
             && self.remote_button_click(button)
     }
 
-    fn container_screen_visible(&self) -> bool {
+    fn menu_screen_present(&self) -> bool {
         self.screen == super::Screen::Inventory
+            || (self.screen == super::Screen::Mod
+                && self.native_replaced_screen == Some(super::Screen::Inventory))
+    }
+
+    fn container_screen_visible(&self) -> bool {
+        self.menu_screen_present()
             && self
                 .remote
                 .as_ref()
@@ -172,6 +190,9 @@ impl Game<'_> {
     }
 
     pub(super) fn menu_hovered_slot(&self, menu: MenuRef) -> Option<usize> {
+        if self.screen != super::Screen::Inventory {
+            return None;
+        }
         let renderer = self.renderer.as_ref()?;
         let batch = super::HudBatch::new(
             [renderer.config.width, renderer.config.height],
@@ -311,7 +332,7 @@ impl Game<'_> {
         (host.hub.holder_guest(guest.uuid, self.dim.id())?.conn == guest.conn).then_some(())?;
         (guest.menu_generation == menu.fields().generation).then_some(())?;
         if let Some(open) = &guest.menu {
-            (open.window == menu.fields().window && open.hidden.is_empty()).then_some(guest)
+            (open.window == menu.fields().window).then_some(guest)
         } else {
             let play = host.play.get(&guest.conn);
             let menus = host.menus.get(&guest.conn);
@@ -449,6 +470,9 @@ impl Game<'_> {
                 _ => None,
             };
         }
+        if open.hidden.contains(&slot) {
+            return None;
+        }
         Some(match open.slots.backing(world, slot)? {
             SlotBacking::Block(pos, n) if pos.1 == VEHICLE_KEY_Y => MenuSlotBacking::Entity {
                 entity: EntityRef::new(level.epoch(), pos.2 as u32),
@@ -510,6 +534,14 @@ impl Game<'_> {
             Self::inventory_screen_slot(name, i32::try_from(slot).ok()?)?;
             self.container_screen_visible().then_some(())?;
             return self.inventory_menu_slot_holds(name, slot, stack);
+        }
+        if let Some(MenuSlotBacking::Place(place)) = self.menu_slot_backing(menu, slot)
+            && place.is_result()
+        {
+            return Some(0);
+        }
+        if self.menu_slot_take_only(menu, slot) {
+            return Some(0);
         }
         let rules = self.native_menu_rules(menu, slot)?;
         Some(rules.slot_holds(&self.menu_env(), slot, stack))
