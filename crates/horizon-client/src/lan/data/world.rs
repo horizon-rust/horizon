@@ -50,12 +50,13 @@ pub(crate) fn read(
                 continue;
             }
             let raw = file.bytes().map_err(|why| format!("{kind} {id}: {why}"))?;
-            let json = serde_json::from_slice::<Value>(raw)
+            let mut json = serde_json::from_slice::<Value>(raw)
                 .map_err(|why| format!("{kind} {id}: {why}"))?;
             if !overlay.conditions.allows_id(&json, kind, &id) {
                 continue;
             }
-            super::validate_pack_entry(kind, &json).map_err(|why| format!("{kind} {id}: {why}"))?;
+            super::validate_pack_entry(kind, &mut json)
+                .map_err(|why| format!("{kind} {id}: {why}"))?;
             entries.push(((ns.clone(), file.name.to_string()), json, ns != "minecraft"));
         }
     }

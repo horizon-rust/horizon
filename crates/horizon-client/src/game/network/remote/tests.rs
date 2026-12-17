@@ -700,6 +700,8 @@ fn update_attributes_answers_the_local_players_living_reads() {
                 silent: false,
                 spawn_data: 0,
                 vehicle: None,
+                pose: mod_api::Pose::Standing,
+                size_answer: None,
                 tick_count: 0,
             },
         );
@@ -5913,6 +5915,8 @@ fn any_tracked_passenger_makes_its_vehicle_a_vehicle() {
         silent: false,
         spawn_data: 0,
         vehicle: None,
+        pose: mod_api::Pose::Standing,
+        size_answer: None,
         tick_count: 0,
     };
     let mut entities = HashMap::from([
@@ -5961,6 +5965,8 @@ fn a_passenger_set_seats_as_the_list_scan_did() {
         silent: false,
         spawn_data: 0,
         vehicle,
+        pose: mod_api::Pose::Standing,
+        size_answer: None,
         tick_count: 0,
     };
     // 1 rides 40 and stays listed, 2 rides 40 and is no longer listed, 3
@@ -6018,6 +6024,8 @@ fn seat_passengers_only_touches_listed_and_previous() {
         silent: false,
         spawn_data: 0,
         vehicle,
+        pose: mod_api::Pose::Standing,
+        size_answer: None,
         tick_count: 0,
     };
     let mut entities = HashMap::from([
@@ -6053,6 +6061,8 @@ fn a_sound_entity_is_heard_where_its_entity_is() {
             silent: false,
             spawn_data: 0,
             vehicle: None,
+            pose: mod_api::Pose::Standing,
+            size_answer: None,
             tick_count: 0,
         },
     );
@@ -6100,6 +6110,8 @@ fn a_sound_entity_retains_silence_for_players_and_non_mob_targets() {
             silent: true,
             spawn_data: 0,
             vehicle: None,
+            pose: mod_api::Pose::Standing,
+            size_answer: None,
             tick_count: 0,
         },
     );
@@ -7455,9 +7467,11 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
                     position: [0.0; 3],
                     codec_base: [0.0; 3],
                     silent: false,
-                    vehicle: None,
-                    tick_count: 0,
                     spawn_data: 0,
+                    vehicle: None,
+                    pose: mod_api::Pose::Standing,
+                    size_answer: None,
+                    tick_count: 0,
                 },
             );
         }
