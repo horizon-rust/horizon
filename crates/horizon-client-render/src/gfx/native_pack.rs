@@ -430,6 +430,11 @@ impl NativePack {
             terrain.pbr,
             terrain.linear,
         );
+        // `[frame] dynamic_lights = true`: bindings 14 and 15 for the material and entity
+        // stages, and the grid they read, built each frame in `start_frame`.
+        if report.manifest.dynamic_lights {
+            frame.enable_dynamic_lights(device, report.manifest.lights.clone());
+        }
         let sun_path_rotation = report.sky.as_ref().map_or(0.0, |s| {
             chosen_sun_path_rotation(s, &report.manifest.options, constants)
         });
@@ -747,6 +752,17 @@ impl NativePack {
         self.frame
             .block_light
             .update(queue, frame.camera, lights, light_revision);
+        // The grid a `[frame] dynamic_lights = true` pack reads: this frame's sources, in their
+        // items' `[[lights]]` colours.
+        if let Some(dynamic) = &mut self.frame.dynamic_light {
+            dynamic.update(
+                queue,
+                frame.camera,
+                frame.dynamic_lights,
+                frame.dynamic_light_items,
+                frame.dynamic_light_world.as_ref(),
+            );
+        }
         // Kept only while the passes trace: in a frame without the scene they miss anyway.
         if let (Some(r), Some(_)) = (&mut self.frame.ray_lights, &scene) {
             r.update(queue, frame.camera, (lights, min_y), light_revision);

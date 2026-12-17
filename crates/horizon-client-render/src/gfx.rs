@@ -1457,6 +1457,12 @@ pub struct Frame<'a> {
     pub weather_time: crate::weather::Time,
     /// Horizon Extras' dynamic lights, nearest first (`dynamic_light::select`); empty when off.
     pub dynamic_lights: &'a [[f32; 4]],
+    /// Each of `dynamic_lights`' item ids, in the same order (`None` for an entity on fire): what
+    /// a `[frame] dynamic_lights = true` pack's grid takes its `[[lights]]` colours from.
+    pub dynamic_light_items: &'a [Option<String>],
+    /// Resident block states and packed block light for `[frame] dynamic_lights = true`. Absent in
+    /// title, capture and renderer-only frames that have no game world to propagate through.
+    pub dynamic_light_world: Option<block_light::DynamicLightWorld<'a>>,
     pub colored_lights: &'a [crate::dynamic_light::Colored],
     pub emissive_layers: &'a [[u32; 4]],
     /// Cloud mesh inputs; geometry and GPU storage are retained by the renderer.

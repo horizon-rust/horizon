@@ -109,15 +109,22 @@ impl Game<'_> {
     pub(super) fn gather_dynamic_lights(&mut self, camera: DVec3, alpha: f64) {
         if !self.settings.extras.dynamic_lights {
             self.dynamic_lights.clear();
+            self.dynamic_light_items.clear();
             return;
         }
         let _span = horizon_client::spans::guard("pr_light_gather");
         let mut out = std::mem::take(&mut self.dynamic_lights);
-        dynamic_light::select_iter(
-            self.dynamic_light_sources(alpha).map(|(s, _)| s),
-            camera,
-            &mut out,
-        );
+        let mut items = std::mem::take(&mut self.dynamic_light_items);
+        // Names borrow the entities this frame, so only the selected MAX become owned.
+        let mut selected = Vec::with_capacity(horizon_client::dynamic_light::MAX);
+        dynamic_light::select_with(self.dynamic_light_sources(alpha), camera, &mut selected);
+        out.clear();
+        items.clear();
+        for (entry, item) in selected {
+            out.push(entry);
+            items.push(item.map(str::to_owned));
+        }
         self.dynamic_lights = out;
+        self.dynamic_light_items = items;
     }
 }

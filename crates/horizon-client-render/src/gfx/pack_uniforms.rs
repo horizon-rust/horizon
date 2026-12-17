@@ -2969,6 +2969,8 @@ pub(super) mod initial_history_tests {
             skin: None,
             glowing: &[],
             dynamic_lights: &[],
+            dynamic_light_items: &[],
+            dynamic_light_world: None,
             clouds: None,
             lightning: Default::default(),
             additive: &[],

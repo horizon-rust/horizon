@@ -378,6 +378,10 @@ pub struct NativeFrame {
     pub textures: Vec<PackTextureGpu>,
     /// The colour of block light around the camera (`[[lights]]`), bindings 9 and 10.
     pub block_light: super::block_light::BlockLight,
+    /// A `[frame] dynamic_lights = true` pack's grid of Horizon Extras' dynamic lights
+    /// (`dynamic_light` and `dynamic_light_grid`, bindings 14 and 15): `None` for a pack that
+    /// didn't opt in, which neither binds nor declares them.
+    pub dynamic_light: Option<super::block_light::DynamicLight>,
     /// The light sources a `[ray_tracing]` pack's rays aim at, where its files name them
     /// (`NativePack::build` adds them).
     pub ray_lights: Option<super::ray_lights::RayLights>,
@@ -657,12 +661,15 @@ impl NativeFrame {
             (&opaque_depth, &opaque_color),
             &textures,
             &block_light,
+            None,
+            false,
             &pbr,
             &[],
         );
         Self {
             textures,
             block_light,
+            dynamic_light: None,
             ray_lights: None,
             pbr,
             buffer,
@@ -747,6 +754,8 @@ impl NativeFrame {
         (opaque_depth, opaque_color): (&wgpu::Texture, &wgpu::Texture),
         textures: &[PackTextureGpu],
         block_light: &super::block_light::BlockLight,
+        dynamic_light: Option<&super::block_light::DynamicLight>,
+        include_dynamic: bool,
         pbr: &[wgpu::TextureView; 2],
         scene: &[wgpu::BindGroupEntry<'_>],
     ) -> wgpu::BindGroup {
@@ -808,6 +817,19 @@ impl NativeFrame {
                 resource: block_light.grid.as_entire_binding(),
             },
         ]);
+        if include_dynamic {
+            let dynamic = dynamic_light.expect("dynamic bindings require a dynamic-light grid");
+            entries.extend([
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: wgpu::BindingResource::TextureView(&dynamic.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: dynamic.grid.as_entire_binding(),
+                },
+            ]);
+        }
         entries.extend(pack_texture_group_entries(textures));
         entries.extend_from_slice(scene);
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -947,6 +969,46 @@ impl NativeFrame {
         &self.entries
     }
 
+    /// Gives a `[frame] dynamic_lights = true` pack bindings 14 and 15 (`dynamic_light`, the
+    /// grid of Horizon Extras' dynamic lights, and `dynamic_light_grid`) and the grid itself,
+    /// which takes its sources' colours from `lights` (`[[lights]]`). Called once when the pack
+    /// is built, before its pipelines; a pack that didn't opt in gets neither.
+    pub fn enable_dynamic_lights(
+        &mut self,
+        device: &wgpu::Device,
+        lights: Vec<horizon_shader_api::manifest::LightColor>,
+    ) {
+        if self.dynamic_light.is_some() {
+            return;
+        }
+        self.entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 14,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        });
+        self.entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 15,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
+        self.layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Native shader pack frame"),
+            entries: &self.entries,
+        });
+        self.dynamic_light = Some(super::block_light::DynamicLight::new(device, lights));
+        self.regroup(device);
+    }
+
     fn regroup(&mut self, device: &wgpu::Device) {
         self.group = Self::group(
             device,
@@ -957,6 +1019,8 @@ impl NativeFrame {
             (&self.opaque_depth, &self.opaque_color),
             &self.textures,
             &self.block_light,
+            self.dynamic_light.as_ref(),
+            self.dynamic_light.is_some(),
             &self.pbr,
             &[],
         );
@@ -1964,6 +2028,14 @@ pub fn frame_inputs(
             [0.0; 3]
         },
         end_flash: pack.end_flash,
+        dynamic_lights: {
+            let mut lights = [[0.0; 4]; 16];
+            for (to, from) in lights.iter_mut().zip(frame.dynamic_lights) {
+                *to = *from;
+            }
+            lights
+        },
+        dynamic_light_count: frame.dynamic_lights.len().min(16) as u32,
     }
 }
 

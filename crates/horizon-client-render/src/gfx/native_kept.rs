@@ -1131,7 +1131,14 @@ impl StageReads {
             *group == frame.group && *made == reads.made()
         };
         if !self.groups.as_ref().is_some_and(made) {
-            let group = |parity| frame.joined(device, &self.layout, &reads.entries(parity));
+            let group = |parity| {
+                frame.joined(
+                    device,
+                    &self.layout,
+                    frame.dynamic_light.is_some(),
+                    &reads.entries(parity),
+                )
+            };
             self.groups = Some((frame.group.clone(), reads.made(), [0, 1].map(group)));
         }
     }

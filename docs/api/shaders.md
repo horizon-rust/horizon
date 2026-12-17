@@ -78,6 +78,7 @@ file = "vertex.wgsl"
 
 [frame]                    # optional
 fog = "pack"               # optional: the pack fogs what its stages draw itself (Horizon does under "engine", the default)
+dynamic_lights = true      # optional: the material and entity stages get dynamic_light, Horizon Extras' held, dropped and burning lights as a 3D grid
 
 [weather]                  # the colour of rain and snow streaks
 file = "weather.wgsl"
@@ -130,9 +131,9 @@ filter = "linear"          # optional: linear (default) or nearest
 wrap = "repeat"            # optional: repeat (default) or clamp
 # depth = 32               # optional: a texture_3d<f32> of 32 slices stacked top to bottom in the PNG
 
-[[lights]]                 # 256 at most: block_light_color's colour, the first entry that matches
+[[lights]]                 # 256 at most: block_light_color's and dynamic_light_color's colour, the first entry that matches
 color = [0.3, 0.7, 1.0]    # each channel 0 to 4
-blocks = ["soul_*"]        # block names, any number of * each
+blocks = ["soul_*"]        # block names and matching light-giving item ids, any number of * each
 
 [[particle_lights]]        # 32 at most: these particles join the frame's coloured lights
 particles = ["firefly"]    # names, `firefly` or `minecraft:firefly`; the first entry naming one wins
@@ -242,6 +243,14 @@ keeps drawing. What a pack works with:
   vanilla's fog at a point, with the frame's two fog distances it reads (`fog_environment`, `fog_render`), so a pack
   can start from vanilla's fog and change it. What Horizon draws itself (items, particles, clouds, the hand) keeps
   vanilla's fog.
+- **`[frame] dynamic_lights`**: `false` (the default) or `true`, which needs a `[material]` or an `[entity]` stage.
+  On, those stages get `dynamic_light`, a 3D grid around the camera of Horizon Extras' dynamic lights: a light-giving
+  item held or dropped, or an entity on fire. Each spreads its `[[lights]]` colour through the grid, falling off one
+  level a block as block light does, with walls and partial block faces stopping propagation and stronger stored block light
+  suppressing the dynamic contribution. `dynamic_light_color(position)` reads the colour and the level that reaches a point.
+  Every pack may also read the sources themselves as `frame.dynamic_lights` and `frame.dynamic_light_count`,
+  where its files name them, with or without the key
+  ([reference](shaders-reference-0.2.md#frame-dynamic_lights)).
 
 ```toml
 [tonemap]                  # optional: the pack's own tone curve
@@ -320,6 +329,11 @@ no shadow into a pack's shadow map yet, and the first-person hand has no stage.
 
 ## Changelog
 
+- 2026-12-15: API 0.2 (addition, experimental): `frame.dynamic_lights` and `frame.dynamic_light_count` are the
+  16 nearest light-giving items held or dropped and burning entities, xyz camera-relative and w the level, declared
+  only for a pack whose files name either one (#21388). `[frame] dynamic_lights = true`, with a `[material]` or an
+  `[entity]` stage, gives those stages `dynamic_light`, a 3D grid around the camera where those sources spread in
+  their `[[lights]]` colours, and `dynamic_light_color(position)`. A pack without the key is unchanged.
 - 2026-12-11: API 0.2 (addition, experimental): `frame.end_flash` is the End sky flash's strength (0 to 1).
   `frame.end_flash_direction` is a unit world-space vector toward the flash, for lighting surfaces that face it.
   Both are zero while no flash is visible. A pack that names either field gets both. Horizon's existing sky and

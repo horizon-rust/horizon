@@ -236,6 +236,25 @@ const BLOCK_LIGHT_GRID: Resource = Resource {
     doc: "Where `block_light_colors` lies: xyz its corner, camera-relative, w the side of one of its cells in blocks.",
 };
 
+/// `[frame] dynamic_lights = true`: the grid of Horizon Extras' dynamic lights, its texture and
+/// where it lies, which the material and entity stages declare at these bindings.
+pub const DYNAMIC_LIGHT_COLORS_BINDING: u32 = 14;
+pub const DYNAMIC_LIGHT_GRID_BINDING: u32 = 15;
+
+const DYNAMIC_LIGHT_COLORS: Resource = Resource {
+    binding: DYNAMIC_LIGHT_COLORS_BINDING,
+    name: "dynamic_light",
+    ty: "var dynamic_light: texture_3d<f32>",
+    doc: "Under `[frame] dynamic_lights = true`, the colour of Horizon Extras' dynamic light around the camera, from the `[[lights]]` of the held, dropped and burning sources nearby: rgb their colours averaged by the level each reaches the cell with, over 4; a the strongest level a source reaches it with, over 15. Read it through `dynamic_light_color`.",
+};
+
+const DYNAMIC_LIGHT_GRID: Resource = Resource {
+    binding: DYNAMIC_LIGHT_GRID_BINDING,
+    name: "dynamic_light_grid",
+    ty: "var<uniform> dynamic_light_grid: vec4<f32>",
+    doc: "Under `[frame] dynamic_lights = true`, where `dynamic_light` lies: xyz its corner, camera-relative, w the side of one of its cells in blocks.",
+};
+
 /// The entity stage's resources: the material stage's shadow maps and coloured-light grid, at
 /// the material stage's bindings, so one bind group serves both.
 const ENTITY_RESOURCES: [Resource; 8] = [
@@ -335,6 +354,32 @@ fn block_light_color(position: vec3<f32>) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
     let c = textureSampleLevel(block_light_colors, ",
+            $sampler,
+            ", uvw, 0.0);
+    return vec4<f32>(horizon_decode(c.rgb * 4.0), c.a);
+}
+"
+        )
+    };
+}
+
+/// `dynamic_light_color` of a material or entity prelude under `[frame] dynamic_lights = true`:
+/// the argument is the sampler the stage has for the grid, as `block_light_color`'s.
+macro_rules! dynamic_light_color {
+    ($sampler:literal) => {
+        concat!(
+            "\
+// The colour of Horizon Extras' wall-occluded dynamic light at the camera-relative `position`
+// (rgb, from the `[[lights]]` of the held, dropped and burning sources nearby) and the level it
+// reaches the point with, over 15 (a, 0 where none does). A stored block light at least as strong
+// suppresses the dynamic contribution.
+fn dynamic_light_color(position: vec3<f32>) -> vec4<f32> {
+    let size = vec3<f32>(textureDimensions(dynamic_light));
+    let uvw = (position - dynamic_light_grid.xyz) / (dynamic_light_grid.w * size);
+    if any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0)) {
+        return vec4<f32>(0.0);
+    }
+    let c = textureSampleLevel(dynamic_light, ",
             $sampler,
             ", uvw, 0.0);
     return vec4<f32>(horizon_decode(c.rgb * 4.0), c.a);
@@ -1735,6 +1780,15 @@ impl StageKind {
         }
     }
 
+    /// The material or entity resources when `[frame] dynamic_lights = true` is enabled.
+    pub fn resources_with_dynamic_lights(self, dynamic_lights: bool) -> Vec<&'static Resource> {
+        let mut resources: Vec<_> = self.resources().iter().collect();
+        if dynamic_lights && matches!(self, StageKind::Material | StageKind::Entity) {
+            resources.extend([&DYNAMIC_LIGHT_COLORS, &DYNAMIC_LIGHT_GRID]);
+        }
+        resources
+    }
+
     /// Everything the pack's files may use, declared before them, for a pack without
     /// `[ray_tracing]`.
     pub fn prelude(self) -> String {
@@ -1757,7 +1811,7 @@ impl StageKind {
         );
         self.prelude_rays(
             tracing, rays, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
     }
 
@@ -1800,6 +1854,7 @@ impl StageKind {
         looks: bool,
         lights: bool,
         step: bool,
+        dynamic: bool,
     ) -> String {
         let rays = rays && tracing != Tracing::None;
         let mut out = match tracing {
@@ -1819,6 +1874,7 @@ impl StageKind {
             jitter,
             world,
             end_flash,
+            dynamic,
         );
         if kept {
             out += &crate::kept::reasons_wgsl();
@@ -1839,7 +1895,7 @@ impl StageKind {
             out += &crate::inputs::shaded(&VERTEX_INPUT, shaded);
             out += &DISPLACEMENT_INPUT.wgsl();
         }
-        for r in self.resources() {
+        for r in self.resources_with_dynamic_lights(false) {
             out += &format!("@group({GROUP}) @binding({}) {};\n", r.binding, r.ty);
         }
         out += COLOR_HELPERS;
@@ -2539,6 +2595,8 @@ pub(crate) fn compose_traced(
     let world = names_world(pack);
     let end_flash = files_name(pack, &["end_flash", "end_flash_direction"]);
     let lit = names_lit_tint(pack);
+    // The frame's dynamic light list, for a pack whose files name one of its fields.
+    let dynamic = files_name(pack, &["dynamic_lights", "dynamic_light_count"]);
     // Only the stages whose own files name them: a pass that doesn't has no binding 80.
     let lights = rays && lights_on(pack) && names_lights(files.iter().map(source));
     let step = rays && step_on(pack) && names_step(files.iter().map(source));
@@ -2564,7 +2622,21 @@ pub(crate) fn compose_traced(
         looks,
         lights,
         step,
+        dynamic,
     ) + &texture_declarations(&pack.manifest.textures);
+    // `[frame] dynamic_lights = true`: the material and entity stages get the grid of Horizon
+    // Extras' dynamic lights, bindings 14 and 15, and its sampler helper. The declarations are
+    // emitted with the same resource selection used by the ordinary prelude and reference table.
+    if m.dynamic_lights && matches!(kind, StageKind::Material | StageKind::Entity) {
+        let base = kind.resources().len();
+        for r in kind.resources_with_dynamic_lights(true).into_iter().skip(base) {
+            prelude += &format!("@group({GROUP}) @binding({}) {};\n", r.binding, r.ty);
+        }
+        prelude += match kind {
+            StageKind::Entity => dynamic_light_color!("block_light_sampler"),
+            _ => dynamic_light_color!("reflection_sampler"),
+        };
+    }
     if matches!(kind, StageKind::Post | StageKind::Compute) {
         prelude += &post_target_declarations(&pack.manifest);
         if m.post_opaque {

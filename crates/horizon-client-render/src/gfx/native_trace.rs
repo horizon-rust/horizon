@@ -780,7 +780,12 @@ impl<P> StageTrace<P> {
                 };
                 let mut entries = self.rays.entries(scene, binds);
                 entries.extend(reads.map(|r| r.entries(parity)).unwrap_or_default());
-                frame.joined(device, &self.layout, &entries)
+                frame.joined(
+                    device,
+                    &self.layout,
+                    frame.dynamic_light.is_some(),
+                    &entries,
+                )
             };
             let groups = match reads {
                 Some(_) => vec![join(0), join(1)],
@@ -825,6 +830,7 @@ impl NativeFrame {
         &self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
+        include_dynamic: bool,
         scene: &[wgpu::BindGroupEntry<'_>],
     ) -> wgpu::BindGroup {
         NativeFrame::group(
@@ -836,6 +842,8 @@ impl NativeFrame {
             (&self.opaque_depth, &self.opaque_color),
             &self.textures,
             &self.block_light,
+            self.dynamic_light.as_ref(),
+            include_dynamic,
             &self.pbr,
             scene,
         )

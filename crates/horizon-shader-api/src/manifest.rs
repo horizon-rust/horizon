@@ -169,6 +169,10 @@ pub struct Manifest {
     pub fog: Fog,
     /// `[frame] jitter`.
     pub jitter: Jitter,
+    /// 0.2, `[frame] dynamic_lights = true`: the material and entity stages get `dynamic_light`,
+    /// a 3D grid around the camera of Horizon Extras' held, dropped and burning light sources,
+    /// which spread as block light does in their `[[lights]]` colours.
+    pub dynamic_lights: bool,
     pub options: Vec<PackOption>,
     /// How the settings page lays the options out; the first page is the one it opens on.
     /// Empty: one page with every option.
@@ -739,6 +743,7 @@ struct RawFrame {
     primaries: Option<String>,
     fog: Option<String>,
     jitter: Option<RawJitter>,
+    dynamic_lights: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -749,9 +754,14 @@ struct RawBudget {
 
 /// Whether `name` is taken from a pack's own WGSL names: by the post prelude's resources or, under
 /// `[ray_tracing]`, by its functions (the light sources' only with `lights = true`, the step's
-/// only with `step = true`), or, under
-/// `[motion]`, by the motion guide's `scene_motion` and `motion_at`, or as a word WGSL reserves.
-pub(crate) fn taken(name: &str, ray_tracing: Option<&RayTracing>, motion: bool) -> bool {
+/// only with `step = true`), under `[motion]` by the motion guide's `scene_motion` and `motion_at`,
+/// or under `[frame] dynamic_lights = true` by its dynamic-light resources and helper.
+pub(crate) fn taken(
+    name: &str,
+    ray_tracing: Option<&RayTracing>,
+    motion: bool,
+    dynamic_lights: bool,
+) -> bool {
     // The post prelude's functions `[ray_tracing]` brings.
     let traced = [
         "trace",
@@ -781,6 +791,8 @@ pub(crate) fn taken(name: &str, ray_tracing: Option<&RayTracing>, motion: bool) 
         "scene_surface",
     ];
     reserved.contains(&name)
+        || (dynamic_lights
+            && ["dynamic_light", "dynamic_light_grid", "dynamic_light_color"].contains(&name))
         || (ray_tracing.is_some() && traced.contains(&name))
         || (ray_tracing.is_some_and(|r| r.lights) && crate::stages::LIGHT_NAMES.contains(&name))
         || (ray_tracing.is_some_and(|r| r.step) && crate::stages::STEP_NAMES.contains(&name))
@@ -809,6 +821,7 @@ fn check_post_targets(
     post: &[Stage],
     ray_tracing: Option<&RayTracing>,
     motion: bool,
+    dynamic_lights: bool,
     kept: &[crate::kept::Resource],
 ) -> Result<(), String> {
     let kept_targets = crate::kept::kept_targets(post, kept)?;
@@ -836,7 +849,7 @@ fn check_post_targets(
         if kept.iter().any(|r| r.name == *name) {
             continue;
         }
-        if !target_name(name) || taken(name, ray_tracing, motion) {
+        if !target_name(name) || taken(name, ray_tracing, motion, dynamic_lights) {
             return Err(format!(
                 "{}: output {name:?} is not a free WGSL name ([a-z][a-z0-9_]*, at most 32)",
                 p.file
@@ -936,6 +949,11 @@ impl Manifest {
             Some(RawJitter::On(true)) => Jitter::On,
             Some(RawJitter::While(id)) => Jitter::While(id.clone()),
         };
+        let dynamic_lights = raw
+            .frame
+            .as_ref()
+            .and_then(|f| f.dynamic_lights)
+            .unwrap_or(false);
         let id_ok = (1..=64).contains(&raw.id.len())
             && raw
                 .id
@@ -1067,6 +1085,7 @@ impl Manifest {
             &raw.post,
             traced,
             moving,
+            dynamic_lights,
             resets,
         )
         .map_err(err)?;
@@ -1075,7 +1094,14 @@ impl Manifest {
                 crate::kept::drawn(s, &kept, draws).map_err(err)?;
             }
         }
-        check_post_targets(&raw.post, traced, moving, &kept.resources).map_err(err)?;
+        check_post_targets(
+            &raw.post,
+            traced,
+            moving,
+            dynamic_lights,
+            &kept.resources,
+        )
+        .map_err(err)?;
         let tracer = !raw.post.is_empty()
             || raw.material.is_some()
             || raw.entity.is_some()
@@ -1090,6 +1116,13 @@ impl Manifest {
         if raw.motion.is_some() && raw.post.is_empty() {
             return Err(err(
                 "[motion] needs a [[post]] pass: the motion guide is the post stage's".into(),
+            ));
+        }
+        if dynamic_lights && raw.material.is_none() && raw.entity.is_none() {
+            return Err(err(
+                "[frame] dynamic_lights needs a [material] or an [entity] stage: `dynamic_light` \
+                 is theirs"
+                    .into(),
             ));
         }
         let passes = raw.post.iter().filter(|p| !p.compute).count();
@@ -1255,7 +1288,8 @@ impl Manifest {
         for t in raw.textures {
             // The id is declared in every stage's prelude: a word WGSL reserves would be refused
             // there, at a line of the prelude rather than of the pack.
-            let reserved = naga::keywords::wgsl::RESERVED.contains(&t.id.as_str());
+            let reserved = naga::keywords::wgsl::RESERVED.contains(&t.id.as_str())
+                || taken(&t.id, raw.ray_tracing.as_ref(), raw.motion.is_some(), dynamic_lights);
             if !pack_identifier(&t.id) || reserved || textures.iter().any(|o| o.id == t.id) {
                 return Err(err(format!(
                     "texture id {:?} is not a WGSL identifier, or is declared twice",
@@ -1547,6 +1581,7 @@ impl Manifest {
             entity_surface,
             fog,
             jitter,
+            dynamic_lights,
             options,
             pages,
             tags: raw.tags,

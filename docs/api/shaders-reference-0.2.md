@@ -18,13 +18,13 @@ the piecewise sRGB curve), replacing negatives and NaN with 0 first, and encodes
 the frame stores gamma (`[frame] blend`, below).
 
 - **Linear:** `MaterialInput` `albedo`, `tint`, `lightmap` and `colored_light`; `VertexInput.tint`; `SkyInput.color`;
-  `WeatherInput.color`; `Frame` `sky_color` and `fog_color`; `block_texture`, `block_texture_level` and
-  `block_light_color`; `RayHit` `albedo` and `tint`; every colour texture a stage samples (`scene_color`, `previous`,
+  `WeatherInput.color`; `Frame` `sky_color` and `fog_color`; `block_texture`, `block_texture_level`,
+  `block_light_color` and `dynamic_light_color`; `RayHit` `albedo` and `tint`; every colour texture a stage samples (`scene_color`, `previous`,
   the pack's targets and kept resources, `opaque_color`, `reflection`, `shadow_color`).
 - **Data:** depth, normals, `light` levels, `emission`, every channel of the LabPBR maps, and the pack's
   `[[textures]]`.
 - **`[[lights]]` and `[[particle_lights]]` colours** are written in vanilla's gamma, and Horizon decodes
-  them: `block_light_color` and `colored_light` are linear. `block_light_colors` holds them as written; read it through
+  them: `block_light_color`, `dynamic_light_color` and `colored_light` are linear. `block_light_colors` holds them as written; read it through
   `block_light_color`.
 - **Alpha is coverage only**, never light: brightness is in rgb alone. A post pass's alpha is ignored, but for one with
   an `output`: its target keeps the alpha, so a pack can keep data there (a target of the pack's own is
@@ -108,6 +108,17 @@ a pixel. Rebuild points from `scene_depth` with `vec4<f32>(ndc.xy - frame.jitter
 `view_position` leaves the offset in, half a pixel at most), and reproject with `frame.previous_jitter`. Motion vectors
 stay unjittered. Under a pack the renderer resolves (no `[[post]]`, gamma light) the key changes nothing: the player's
 TAA jitters the world already.
+
+## `[frame] dynamic_lights`
+
+`dynamic_lights = false` (the default). With `dynamic_lights = true` (the pack needs a `[material]` or an `[entity]`
+stage), those stages get `dynamic_light`, a 3D grid around the camera of the light sources Horizon Extras gathers: a
+torch, lantern or other light-giving item held or dropped, and an entity on fire. Each spreads its `[[lights]]`
+colour through the grid, falling off one level a block as block light does, with walls and partial block faces stopping
+propagation. The grid carries the level that reaches each cell (over 15) and the colour of whatever reaches it. Read it
+through `dynamic_light_color(position)`, below, which returns both; a stored block light that is equal or stronger suppresses
+the dynamic contribution. The key needs Horizon's dynamic lights setting on, and the grid holds its 16 nearest sources, as
+`frame.dynamic_lights` does.
 
 A stage is a function your WGSL defines, with the signature below; Horizon puts the prelude (these structs, the
 resources and helpers) before your files and calls the function from its own pass. Your files declare no
@@ -283,6 +294,8 @@ Resources (bind group 3):
 | 9 | `var block_light_colors: texture_3d<f32>` | The colour of the block light around the camera, from the `[[lights]]` of the light sources nearby: rgb their colours averaged by how near each is, over 4; a how strongly they reach the cell. Read it through `block_light_color`. |
 | 10 | `var<uniform> block_light_grid: vec4<f32>` | Where `block_light_colors` lies: xyz its corner, camera-relative, w the side of one of its cells in blocks. |
 | 11 | `var opaque_color: texture_2d<f32>` | The world's picture before translucent terrain (sky, solid terrain, entities), the size of `opaque_depth`, for the translucent pass: what a surface refracts. Read it with `textureLoad`. Stale while solid terrain draws; black when the world draws straight to the window (a pack without `[[post]]` passes, at full resolution). |
+| 14 | `var dynamic_light: texture_3d<f32>` | Under `[frame] dynamic_lights = true`, the colour of Horizon Extras' dynamic light around the camera, from the `[[lights]]` of the held, dropped and burning sources nearby: rgb their colours averaged by the level each reaches the cell with, over 4; a the strongest level a source reaches it with, over 15. Read it through `dynamic_light_color`. |
+| 15 | `var<uniform> dynamic_light_grid: vec4<f32>` | Under `[frame] dynamic_lights = true`, where `dynamic_light` lies: xyz its corner, camera-relative, w the side of one of its cells in blocks. |
 
 Helpers:
 
@@ -290,6 +303,7 @@ Helpers:
 - `fn block_texture_level(uv: vec2<f32>, lod: f32) -> vec4<f32>`: the same at mip level `lod`.
 - `fn block_texture_size() -> vec2<f32>`: its size in texels.
 - `fn block_texture_lod() -> f32`: the mip level `block_texture` reads at this point.
+- `fn dynamic_light_color(position: vec3<f32>) -> vec4<f32>`, under `[frame] dynamic_lights = true` only: Horizon Extras' wall-occluded dynamic light at the camera-relative `position`, rgb its `[[lights]]` colour and a the level it reaches it with, over 15 (0 where none does), one level a block. A stored block light at least as strong suppresses it. The key also declares `dynamic_light` (binding 14, a `texture_3d<f32>`) and `dynamic_light_grid` (binding 15).
 - `fn block_pbr_maps() -> bool`: whether the resource packs ship LabPBR maps (`_n`, `_s`).
 - `fn block_normal_map(uv: vec2<f32>) -> vec4<f32>`: the surface's LabPBR normal map at `uv` (rg the normal along `input.tangent` and down the texture, b ambient occlusion, a height); (0.5, 0.5, 1, 1) without one.
 - `fn block_specular_map(uv: vec2<f32>) -> vec4<f32>`: its LabPBR specular map (r smoothness, g F0 or a metal, b porosity or subsurface, a emission, 1 none); (0, 0, 0, 0) without one.
@@ -806,10 +820,13 @@ Resources (bind group 3):
 | 8 | `var shadow_color: texture_2d<f32>` | The texture colour times the vertex colour (rgb: the tint, the face's directional shade and ambient occlusion) of the nearest translucent surface the light passes through at each texel of `shadow_map_translucent`, white where there is none; alpha is 1 on a fluid (water) and the texture's alpha, at most 0.99, on anything else. Read it with `textureLoad` at `shadow_position`'s xy times `textureDimensions(shadow_color)`. |
 | 9 | `var block_light_colors: texture_3d<f32>` | The colour of the block light around the camera, from the `[[lights]]` of the light sources nearby: rgb their colours averaged by how near each is, over 4; a how strongly they reach the cell. Read it through `block_light_color`. |
 | 10 | `var<uniform> block_light_grid: vec4<f32>` | Where `block_light_colors` lies: xyz its corner, camera-relative, w the side of one of its cells in blocks. |
+| 14 | `var dynamic_light: texture_3d<f32>` | Under `[frame] dynamic_lights = true`, the colour of Horizon Extras' dynamic light around the camera, from the `[[lights]]` of the held, dropped and burning sources nearby: rgb their colours averaged by the level each reaches the cell with, over 4; a the strongest level a source reaches it with, over 15. Read it through `dynamic_light_color`. |
+| 15 | `var<uniform> dynamic_light_grid: vec4<f32>` | Under `[frame] dynamic_lights = true`, where `dynamic_light` lies: xyz its corner, camera-relative, w the side of one of its cells in blocks. |
 
 Helpers:
 
 - `fn block_light_color(position: vec3<f32>) -> vec4<f32>`: the colour of the block light at the camera-relative `position` (rgb) and how strongly it reaches it (a), as the material stage's.
+- `fn dynamic_light_color(position: vec3<f32>) -> vec4<f32>`, under `[frame] dynamic_lights = true` only: Horizon Extras' wall-occluded dynamic light at the camera-relative `position`, rgb its `[[lights]]` colour and a the level it reaches it with, over 15 (0 where none does), one level a block. A stored block light at least as strong suppresses it. The key also declares `dynamic_light` (binding 14, a `texture_3d<f32>`) and `dynamic_light_grid` (binding 15).
 - `fn set_surface(normal: vec3<f32>, smoothness: f32, data: f32)`, under `[entity] surface = true` only: what the post stage's `surface_at` reads for this point of an entity, as the material stage's (`data` the pack's own; the normal the triangle faces and 0, 0 unset). Its translucent entities store their frontmost point; the quads Horizon draws itself (beacon beams, End portals) store none.
 - `fn shadow_position(position: vec3<f32>) -> vec3<f32>`: where the camera-relative point `position` is
   stored in the shadow map, for `textureSampleCompareLevel`.
@@ -899,6 +916,8 @@ The frame, as `frame` in every stage. Positions and directions are in world axes
 | `logical_height` | `i32` | 904 | How tall the dimension is for portals and chorus fruit (vanilla's `logical_height`). |
 | `end_flash_direction` | `vec3<f32>` | 912 | Unit world-space direction toward the End flash, or zero while there is no flash. |
 | `end_flash` | `f32` | 924 | The End flash's strength, from 0 to 1. Zero while there is no flash. |
+| `dynamic_lights` | `array<vec4<f32>, 16>` | 928 | The 16 nearest dynamic lights, nearest first: xyz camera-relative position in blocks, w light level 1..15; entries past `dynamic_light_count` are zero. Declared only for a pack whose files name `dynamic_lights` or `dynamic_light_count`; all zero while the dynamic lights extra is off. |
+| `dynamic_light_count` | `u32` | 1184 | How many entries of `dynamic_lights` are set, 0..16. |
 
 ## Anti-aliasing
 

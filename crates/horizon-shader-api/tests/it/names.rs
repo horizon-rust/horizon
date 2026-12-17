@@ -397,6 +397,26 @@ fn motion_brings_the_post_stage_only_the_motion_names() {
     check(&pack).unwrap();
 }
 
+/// `[frame] dynamic_lights = true` brings the material and entity stages the grid of Horizon
+/// Extras' dynamic lights, `dynamic_lights.txt`, and no other stage anything.
+#[test]
+fn dynamic_lights_bring_the_grid_to_the_material_and_entity_stages() {
+    let opted_in = pack_with("[frame]\ndynamic_lights = true\n", None);
+    for kind in StageKind::ALL {
+        let composed = compose(&opted_in, kind, &format!("{}.wgsl", kind.name()));
+        let have: BTreeSet<String> = declared(&composed.text[composed.parts[0].1.clone()])
+            .into_iter()
+            .filter(|n| !n.starts_with("horizon_"))
+            .collect();
+        let mut expected = listed(kind.name());
+        if matches!(kind, StageKind::Material | StageKind::Entity) {
+            expected.extend(listed("dynamic_lights"));
+        }
+        assert_eq!(have, expected, "{kind:?}");
+    }
+    check(&opted_in).unwrap();
+}
+
 /// `[entity] surface = true` brings the entity stage `set_surface`, `entity_surface.txt`, and no
 /// other stage anything; without the key an entity stage that calls it doesn't compile.
 #[test]

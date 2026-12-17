@@ -53,6 +53,7 @@ wgsl_types! {
     [f32; 4] => "vec4<f32>",
     [[f32; 4]; 4] => "mat4x4<f32>",
     [[f32; 4]; 8] => "array<vec4<f32>, 8>",
+    [[f32; 4]; 16] => "array<vec4<f32>, 16>",
 }
 
 /// A uniform struct: the Rust type the renderer uploads, and its WGSL. `@pad` after a field
@@ -307,6 +308,14 @@ uniform! {
         end_flash_direction: [f32; 3],
         /// The End flash's strength, from 0 to 1. Zero while there is no flash.
         end_flash: f32,
+        /// The 16 nearest dynamic lights, nearest first: xyz camera-relative position in blocks,
+        /// w light level 1..15; entries past `dynamic_light_count` are zero. Declared only for a
+        /// pack whose files name `dynamic_lights` or `dynamic_light_count`; all zero while the
+        /// dynamic lights extra is off.
+        dynamic_lights: [[f32; 4]; 16],
+        /// How many entries of `dynamic_lights` are set, 0..16.
+        dynamic_light_count: u32,
+        @pad dynamic_lights_padding: [u32; 3],
     }
 }
 
@@ -338,10 +347,15 @@ impl Frame {
     /// End flash direction and strength share one 16-byte slot after the world fields.
     pub const END_FLASH_FIELDS: std::ops::Range<usize> = 74..76;
 
+    /// Where `dynamic_lights` and `dynamic_light_count` are among the fields: on 272 new bytes
+    /// after the End flash, so no earlier field moves.
+    pub const DYNAMIC_FIELDS: std::ops::Range<usize> = 76..78;
+
     /// The fields the prelude declares, by index, for a pack that asks for the scene
     /// (`[ray_tracing]`) or not, keeps resources (`[[resource]]`) or not, and whose files name
     /// `moon_phase` or not, `full_lightmap`/`darkness_factor` or not, the jitter's
-    /// (`JITTER_FIELDS`) or not, the world's (`WORLD_FIELDS`) or not, and the End flash's (`END_FLASH_FIELDS`) or not.
+    /// (`JITTER_FIELDS`) or not, the world's (`WORLD_FIELDS`) or not, the End flash's
+    /// (`END_FLASH_FIELDS`) or not, and the dynamic lights' (`DYNAMIC_FIELDS`) or not.
     fn declared_at(
         ray_tracing: bool,
         kept: bool,
@@ -350,6 +364,7 @@ impl Frame {
         jitter: bool,
         world: bool,
         end_flash: bool,
+        dynamic: bool,
     ) -> Vec<usize> {
         let skipped = |i: usize| {
             (!ray_tracing && Self::RAY_FIELDS.contains(&i))
@@ -359,6 +374,7 @@ impl Frame {
                 || (!jitter && Self::JITTER_FIELDS.contains(&i))
                 || (!world && Self::WORLD_FIELDS.contains(&i))
                 || (!end_flash && Self::END_FLASH_FIELDS.contains(&i))
+                || (!dynamic && Self::DYNAMIC_FIELDS.contains(&i))
         };
         (0..Self::WGSL.fields.len())
             .filter(|&i| !skipped(i))
@@ -373,6 +389,7 @@ impl Frame {
         full_lightmap: bool,
         jitter: bool,
         world: bool,
+        dynamic: bool,
     ) -> Vec<Field> {
         let at = Self::declared_at(
             ray_tracing,
@@ -382,6 +399,7 @@ impl Frame {
             jitter,
             world,
             false,
+            dynamic,
         );
         let at = at.into_iter();
         at.map(|i| Self::WGSL.fields[i]).collect()
@@ -398,6 +416,7 @@ impl Frame {
         full_lightmap: bool,
         jitter: bool,
         world: bool,
+        dynamic: bool,
     ) -> String {
         Self::declared_pack_wgsl(
             ray_tracing,
@@ -407,10 +426,12 @@ impl Frame {
             jitter,
             world,
             false,
+            dynamic,
         )
     }
 
-    /// The frame layout with the optional End flash fields for packs that name them.
+    /// The frame layout with the optional End flash and dynamic light fields for packs that name
+    /// them.
     pub fn declared_pack_wgsl(
         ray_tracing: bool,
         kept: bool,
@@ -419,6 +440,7 @@ impl Frame {
         jitter: bool,
         world: bool,
         end_flash: bool,
+        dynamic: bool,
     ) -> String {
         let mut out = format!("struct {} {{\n", Self::WGSL.name);
         let at = Self::declared_at(
@@ -429,6 +451,7 @@ impl Frame {
             jitter,
             world,
             end_flash,
+            dynamic,
         );
         for (n, &i) in at.iter().enumerate() {
             let f = Self::WGSL.fields[i];
@@ -456,6 +479,7 @@ fn layout(ty: &str) -> (usize, usize) {
         "vec4<f32>" => (16, 16),
         "mat4x4<f32>" => (64, 16),
         "array<vec4<f32>, 8>" => (128, 16),
+        "array<vec4<f32>, 16>" => (256, 16),
         _ => panic!("no layout for {ty}"),
     }
 }
@@ -766,31 +790,37 @@ mod tests {
     #[test]
     fn frame_fields_carry_their_docs() {
         let wgsl = Frame::WGSL;
-        assert_eq!(wgsl.fields.len(), 76);
+        assert_eq!(wgsl.fields.len(), 78);
         assert!(wgsl.fields.iter().all(|f| !f.doc.trim().is_empty()));
         // `luminance` is a `vec3`, on the next 16 bytes, the epochs after it, then the fog's
         // two pairs and the moon's phase and day count, to the end of the next 16; the full
         // light's colour and `darkness_factor` on the 16 after them, the two jitters on the 16
-        // after that, and the world/camera fields on the 48 after that.
+        // after that, and the world/camera fields on the 48 after that; the End flash's two on
+        // the 16 after that, and `dynamic_lights` and `dynamic_light_count` on 272 more bytes.
         let size = std::mem::size_of::<Frame>();
-        assert_eq!(size, 928);
+        assert_eq!(size, 1200);
         assert_eq!(
             Frame::OFFSETS[55..],
             [
                 784, 796, 800, 804, 808, 816, 824, 828, 832, 844, 848, 856, 864, 876, 880, 892,
-                896, 900, 904, 912, 924
+                896, 900, 904, 912, 924, 928, 1184
             ]
+        );
+        // The dynamic fields come last, so their declaration needs no offset filler of their own.
+        let names = |s: Vec<Field>| s.iter().map(|f| f.name).collect::<Vec<_>>();
+        assert_eq!(
+            names(Frame::WGSL.fields.to_vec())[Frame::DYNAMIC_FIELDS],
+            ["dynamic_lights", "dynamic_light_count"]
         );
         // The scene's two fields are only a `[ray_tracing]` pack's, the epochs only a
         // `[[resource]]` pack's; the fog's every pack's; the moon's phase, full light/darkness,
         // jitters and world fields only a pack's that names them.
-        let names = |s: Vec<Field>| s.iter().map(|f| f.name).collect::<Vec<_>>();
-        let traced = names(Frame::declared(true, false, false, false, false, false));
+        let traced = names(Frame::declared(true, false, false, false, false, false, false));
         assert_eq!(
             traced[Frame::RAY_FIELDS],
             ["has_ray_tracing", "ray_distance"]
         );
-        let untraced = names(Frame::declared(false, false, false, false, false, false));
+        let untraced = names(Frame::declared(false, false, false, false, false, false, false));
         assert_eq!(untraced.len(), 56);
         assert!(!untraced.iter().any(|n| n.contains("ray")));
         assert!(
@@ -808,10 +838,12 @@ mod tests {
                 false,
                 false,
                 false,
+                false,
             ));
             assert_eq!(kept[kept.len() - 5..kept.len() - 2], epochs);
             let plain = names(Frame::declared(
                 ray_tracing,
+                false,
                 false,
                 false,
                 false,
@@ -823,6 +855,7 @@ mod tests {
                 ray_tracing,
                 false,
                 true,
+                false,
                 false,
                 false,
                 false,
@@ -838,6 +871,7 @@ mod tests {
                 true,
                 false,
                 false,
+                false,
             ));
             assert_eq!(
                 full[full.len() - 3..],
@@ -849,6 +883,7 @@ mod tests {
                 false,
                 false,
                 true,
+                false,
                 false,
             ));
             assert_eq!(
@@ -862,6 +897,7 @@ mod tests {
                 false,
                 false,
                 true,
+                false,
             ));
             assert_eq!(
                 world[world.len() - 7..],
@@ -876,6 +912,14 @@ mod tests {
                 ]
             );
         }
+        // The dynamic fields are declared only for a pack whose files name one.
+        let dynamic = names(Frame::declared(false, false, false, false, false, false, true));
+        assert_eq!(
+            dynamic[dynamic.len() - 2..],
+            ["dynamic_lights", "dynamic_light_count"]
+        );
+        let plain = names(Frame::declared(false, false, false, false, false, false, false));
+        assert!(!plain.iter().any(|n| n.starts_with("dynamic_light")));
         assert_eq!(
             names(Frame::WGSL.fields.to_vec())[Frame::FULL_LIGHTMAP_FIELDS],
             ["full_lightmap", "darkness_factor"]

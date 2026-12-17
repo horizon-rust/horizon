@@ -139,6 +139,39 @@ pub fn select_iter(
     }));
 }
 
+/// [`select_iter`] keeping each source's payload `T`: the same selection and stable order, out as
+/// the packed entry and the payload that came with it. Overwrites `out`. A pack's
+/// `[frame] dynamic_lights` opt-in needs each source's `[[lights]]` colour alongside the entry.
+pub fn select_with<T>(
+    sources: impl IntoIterator<Item = (Source, T)>,
+    camera: DVec3,
+    out: &mut Vec<([f32; 4], T)>,
+) {
+    out.clear();
+    // Sorted by distance; equal distances keep input order, as `select_iter`.
+    let mut near: Vec<(f64, Source, T)> = Vec::with_capacity(MAX);
+    for (source, payload) in sources {
+        let distance = source.at.distance_squared(camera);
+        // The original <= test also rejects NaN and infinite distances.
+        if source.level == 0 || !(0.0..=REACH * REACH).contains(&distance) {
+            continue;
+        }
+        // Insert after equal distances: the first MAX sources in input order win ties.
+        let at = near.partition_point(|(d, _, _)| d.total_cmp(&distance).is_le());
+        if at == MAX {
+            continue;
+        }
+        if near.len() == MAX {
+            near.pop();
+        }
+        near.insert(at, (distance, source, payload));
+    }
+    out.extend(near.into_iter().map(|(_, s, payload)| {
+        let p = (s.at - camera).as_vec3();
+        ([p.x, p.y, p.z, f32::from(s.level.min(15))], payload)
+    }));
+}
+
 /// The block light a vertex at `pos` (camera-relative) gets from `lights`, 0 to 15: the WGSL
 /// `dynamic_block_light` in Rust, for tests.
 pub fn level_at(pos: [f32; 3], lights: &[[f32; 4]]) -> f32 {

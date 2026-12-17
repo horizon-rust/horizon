@@ -1,0 +1,5 @@
+# `[frame] dynamic_lights = true`'s names: the material and entity preludes of a pack with the
+# key get them, on top of material.txt's or entity.txt's, and a pack without it none (2026-12-15).
+dynamic_light
+dynamic_light_color
+dynamic_light_grid

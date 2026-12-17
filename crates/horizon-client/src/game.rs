@@ -1208,6 +1208,10 @@ struct Game<'a> {
     /// Horizon Extras' dynamic lights this frame (`dynamic_lights.rs`), and how brightly each
     /// item glows (built the first time the extra is on).
     dynamic_lights: Vec<[f32; 4]>,
+    /// Each of `dynamic_lights`' item id, in the same order (`None`: an entity on fire): what a
+    /// `[frame] dynamic_lights = true` pack's grid takes its `[[lights]]` colours from. Empty
+    /// while the extra is off.
+    dynamic_light_items: Vec<Option<String>>,
     luminance: std::cell::OnceCell<horizon_client::dynamic_light::Luminance>,
     /// Name tags drawn over everything (`RenderPipelines.TEXT_SEE_THROUGH`).
     see_through_vertices: Vec<Vertex>,
@@ -9567,6 +9571,7 @@ impl Game<'_> {
         pr.lap("pr_weather_border");
         if title {
             self.dynamic_lights.clear();
+            self.dynamic_light_items.clear();
         } else {
             self.gather_dynamic_lights(camera, alpha);
         }
@@ -9696,6 +9701,19 @@ impl Game<'_> {
             skin: skin.pending().then_some(&skin),
             glowing: &glowing,
             dynamic_lights: &self.dynamic_lights,
+            dynamic_light_items: &self.dynamic_light_items,
+            dynamic_light_world: Some(horizon_client::gfx::block_light::DynamicLightWorld {
+                chunks: &self.world.chunks,
+                layout: self.world.layout(),
+                tables: &self.pack.context.light,
+                revision: (
+                    self.world.revision,
+                    self.world.chunks.membership_revision(),
+                    self.world.chunks.content_revision(),
+                    self.world.chunks.touch_cursor().0,
+                    self.world.chunks.touch_cursor().1,
+                ),
+            }),
             colored_lights: &colored_lights,
             emissive_layers: &emissive_layers,
             lightning: horizon_client::gfx::lightning::Input {
@@ -11796,6 +11814,7 @@ impl<'a> Game<'a> {
             safe_start_proof: Default::default(),
             entity_vertices: Vec::new(),
             dynamic_lights: Vec::new(),
+            dynamic_light_items: Vec::new(),
             luminance: Default::default(),
             see_through_vertices: Vec::new(),
             shadow_only_vertices: Default::default(),

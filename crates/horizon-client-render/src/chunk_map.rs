@@ -102,6 +102,8 @@ pub struct ChunkMap {
     grid_missing: usize,
     columns: Columns,
     revision: u64,
+    /// Changes whenever resident chunk contents are mutably accessed, including stored light.
+    content_revision: u64,
     /// The oldest revision `recent_deltas` still answers for: the revision of
     /// the change it last dropped, or the revision that cleared them. A
     /// consumer holding an older one rebuilds, it does not replay.
@@ -145,6 +147,7 @@ impl Default for ChunkMap {
             grid_missing: 0,
             columns: Columns::default(),
             revision,
+            content_revision: revision,
             min_valid_revision: revision,
             recent_deltas: VecDeque::new(),
             fresh: FxHashSet::default(),
@@ -309,6 +312,7 @@ impl ChunkMap {
         touch: bool,
         f: impl FnOnce(&mut Arc<Chunk>) -> R,
     ) -> Option<R> {
+        self.content_revision = next_revision();
         let chunk = self.columns.get_mut(&key)?;
         if touch {
             touch_fields(&mut self.touched, &mut self.touched_base, key);
@@ -337,6 +341,7 @@ impl ChunkMap {
 
     /// The live map, rebound after extras COW but never merely for lighting COW.
     pub fn attachments_mut(&mut self, key: &Key) -> Result<&mut Attachments, AttachmentError> {
+        self.content_revision = next_revision();
         let chunk = self
             .columns
             .get_mut(key)
@@ -366,6 +371,11 @@ impl ChunkMap {
     /// has read every column now keeps them for `touched_since`.
     pub fn touch_cursor(&self) -> (u64, u64) {
         (self.identity, self.touched_base + self.touched.len() as u64)
+    }
+    /// A content revision for caches that depend on block states or stored light.
+    #[inline]
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
     }
     /// The columns touched (handed out mutably, inserted, removed) since `cursor`, a
     /// `touch_cursor` of this map; `None` when everything may have changed since (another
@@ -436,6 +446,7 @@ impl ChunkMap {
         Some(slice.copied())
     }
     pub fn insert(&mut self, key: Key, mut chunk: Arc<Chunk>) -> Option<Arc<Chunk>> {
+        self.content_revision = next_revision();
         self.touch(key);
         let limits = chunk
             .saved
@@ -521,6 +532,7 @@ impl ChunkMap {
         };
         let previous = self.columns.remove(key);
         if previous.is_some() {
+            self.content_revision = next_revision();
             self.touch(*key);
             self.fresh.remove(key);
             if !removed_from_grid {
@@ -548,6 +560,7 @@ impl ChunkMap {
     pub fn clear(&mut self) {
         self.touch_all();
         if !self.columns.is_empty() {
+            self.content_revision = next_revision();
             self.unload_attachments();
             self.columns.clear();
             self.fresh.clear();
@@ -595,6 +608,7 @@ impl ChunkMap {
         self.fresh.remove(key);
     }
     pub fn get_mut(&mut self, key: &Key) -> Option<&mut Arc<Chunk>> {
+        self.content_revision = next_revision();
         let chunk = self.columns.get_mut(key)?;
         touch_fields(&mut self.touched, &mut self.touched_base, *key);
         evict_grid_slot(
@@ -607,6 +621,7 @@ impl ChunkMap {
         Some(chunk)
     }
     pub fn values_mut(&mut self) -> ValuesMut<'_, Key, Arc<Chunk>> {
+        self.content_revision = next_revision();
         self.touch_all();
         self.invalidate_grid();
         self.columns.values_mut()

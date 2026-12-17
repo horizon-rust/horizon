@@ -250,6 +250,14 @@ impl LightTables {
         let fb = b.faces[direction ^ 1] as usize;
         self.occludes[fa * self.faces + fb]
     }
+    /// Whether the packed cells of two states block light across `direction`.
+    ///
+    /// This is the same face test used by the light engine, exposed for render-only lights that
+    /// propagate through a read-only resident world.
+    #[inline]
+    pub fn blocks_light(&self, from: u32, to: u32, direction: usize) -> bool {
+        self.packed_blocked(self.packed[from as usize], self.packed[to as usize], direction)
+    }
     /// `blocked` for two packed cells (`type << 4 | dampening`).
     #[inline]
     fn packed_blocked(&self, a: u16, b: u16, direction: usize) -> bool {

@@ -214,6 +214,67 @@ file = "post.wgsl"
 }
 
 #[test]
+fn naming_either_dynamic_light_field_exposes_the_pair() {
+    let manifest = r#"
+schema = 1
+id = "dynamic_lights"
+name = "Dynamic lights"
+version = "1"
+api = "0.2"
+[[post]]
+file = "post.wgsl"
+"#;
+    for expression in ["frame.dynamic_lights[0].y", "frame.dynamic_light_count"] {
+        let post = format!(
+            "fn post(input: PostInput) -> vec4<f32> {{ return input.color * {expression}; }}"
+        );
+        let files = [(MANIFEST, manifest), ("post.wgsl", post.as_str())]
+            .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+            .into();
+        let pack = Pack::from_files(files).unwrap();
+        check(&pack).unwrap();
+        let composed =
+            horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+        assert!(composed.contains("dynamic_lights: array<vec4<f32>, 16>"));
+        assert!(composed.contains("dynamic_light_count: u32"));
+    }
+}
+
+/// `[frame] dynamic_lights = true` gives the material and entity stages the grid and its helper,
+/// and the other stages nothing; without the key a pack that names it doesn't compile.
+#[test]
+fn the_dynamic_light_grid_needs_the_manifest_opt_in() {
+    let key = "[frame]\ndynamic_lights = true\n";
+    let grid = "fn material(input: MaterialInput) -> Surface {\n    \
+                let light = dynamic_light_color(input.position);\n    \
+                return Surface(input.albedo * light.a);\n}\n";
+    let files = |key: &str| {
+        let manifest = format!(
+            "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n{key}\
+             [material]\nfile = \"material.wgsl\"\n"
+        );
+        let files: std::collections::BTreeMap<String, Vec<u8>> = [
+            (MANIFEST, manifest.into_bytes()),
+            ("material.wgsl".into(), grid.as_bytes().to_vec()),
+        ]
+        .into();
+        Pack::from_files(files).unwrap()
+    };
+    let opted_in = files(key);
+    check(&opted_in).unwrap();
+    let composed =
+        horizon_shader_api::stages::compose(&opted_in, StageKind::Material, "material.wgsl").text;
+    assert!(composed.contains("dynamic_light: texture_3d<f32>"));
+    assert!(composed.contains("dynamic_light_grid: vec4<f32>"));
+    assert!(composed.contains("fn dynamic_light_color("));
+    let problems = check(&files("")).unwrap_err();
+    assert!(
+        problems.iter().any(|p| p.message.contains("dynamic_light")),
+        "{problems:?}"
+    );
+}
+
+#[test]
 fn overrides_match_the_options() {
     let post = "fn post(input: PostInput) -> vec4<f32> { return input.color; }\n";
     one(

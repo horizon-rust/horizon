@@ -474,6 +474,8 @@ fn fixture_frame(hud: &HudBatch) -> Frame<'_> {
         skin: None,
         glowing: &[],
         dynamic_lights: &[],
+        dynamic_light_items: &[],
+        dynamic_light_world: None,
         colored_lights: &[],
         emissive_layers: &[],
         clouds: None,
