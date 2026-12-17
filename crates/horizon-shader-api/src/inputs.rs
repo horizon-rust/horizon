@@ -190,12 +190,14 @@ uniform! {
         mods: [[f32; 4]; 8],
         /// Unit vector toward the body casting this frame's shadows: the sun by day, the moon
         /// by night, as `sun_direction` and `moon_direction` have them, also without a
-        /// `[shadow]` stage.
+        /// `[shadow]` stage. With the Shadow Cache option on, a pack with `[shadow]` and neither
+        /// `[vertex]` nor `[displacement]` sees it move in steps of 0.25° of the sky's angle.
         light_direction: [f32; 3],
         /// 1 while `shadow_map` holds this frame's shadow map, else 0.
         has_shadow: u32,
         /// Camera-relative world to the shadow camera's clip space, before the distortion
         /// (orthographic, looking along `-light_direction`; z 0 at the light, 1 away from it).
+        /// It steps with `light_direction` under the Shadow Cache.
         shadow_view_proj: [[f32; 4]; 4],
         /// Half the side of the square the shadow map covers, in blocks (the manifest's
         /// `[shadow] distance`); 0 without a shadow map.
@@ -308,15 +310,80 @@ uniform! {
         end_flash_direction: [f32; 3],
         /// The End flash's strength, from 0 to 1. Zero while there is no flash.
         end_flash: f32,
-        /// The 16 nearest dynamic lights, nearest first: xyz camera-relative position in blocks,
-        /// w light level 1..15; entries past `dynamic_light_count` are zero. Declared only for a
-        /// pack whose files name `dynamic_lights` or `dynamic_light_count`; all zero while the
-        /// dynamic lights extra is off.
+        /// The nearest active lightning bolt's foot relative to the camera, in world axes.
+        /// `w` is 1 while a bolt is present. All four components are zero without a bolt.
+        lightning: [f32; 4],
+        /// The light-giving items held or dropped and the burning entities nearest the camera
+        /// while Horizon's dynamic lights are on: xyz the light's camera-relative position in
+        /// blocks, w its level 1..15 (the light falls off one level per block), nearest first.
+        /// Entries from `dynamic_light_count` on are zero; all are zero while dynamic lights are
+        /// off. Only a pack whose files name `dynamic_lights` or `dynamic_light_count` has this
+        /// field.
         dynamic_lights: [[f32; 4]; 16],
-        /// How many entries of `dynamic_lights` are set, 0..16.
+        /// How many entries of `dynamic_lights` are set, 0..16. Only a pack whose files name
+        /// `dynamic_lights` or `dynamic_light_count` has this field.
         dynamic_light_count: u32,
         @pad dynamic_lights_padding: [u32; 3],
+        /// Which boss bar shows: 0 none, 1 the ender dragon, 2 the Wither, 3 a raid, 4 another.
+        /// Mapped from Horizon's boss bar classification (`BossOverlay::boss_battle`: dragon over
+        /// wither over raid over other). Only a pack whose files name `boss_battle` has this field.
+        boss_battle: u32,
+        @pad boss_battle_padding: [u32; 3],
+        /// The player's health over `max_health`, 0..1; -1 in creative and spectator. Only a pack whose files name one of the player state fields (`PLAYER_FIELDS`) has them.
+        health: f32,
+        /// The player's maximum health (vanilla's `minecraft:max_health` attribute); -1 in creative and spectator.
+        max_health: f32,
+        /// The player's food level over 20, 0..1; -1 in creative and spectator.
+        food: f32,
+        /// The player's air supply over 300 ticks, 0..1; -1 in creative and spectator.
+        air: f32,
+        /// The player's armor over 50 points, 0..1; -1 in creative and spectator.
+        armor: f32,
+        /// The player's cave mood, 0..1 (`BiomeAmbientSoundsHandler`'s moodiness).
+        mood: f32,
+        /// 1 while the player's hurt animation is playing, else 0.
+        is_hurt: u32,
+        /// 1 while the player is on fire (and not a spectator), else 0.
+        is_burning: u32,
+        /// 1 while the player is crouching, else 0.
+        is_sneaking: u32,
+        /// 1 while the player is sprinting, else 0.
+        is_sprinting: u32,
+        /// 1 while the player is in the swimming animation, else 0.
+        is_swimming: u32,
+        /// 1 while the player is gliding with elytra, else 0.
+        is_gliding: u32,
+        /// 1 while the player is in spectator mode, else 0.
+        is_spectator: u32,
+        /// 1 while the player is invisible (spectators count as invisible), else 0.
+        is_invisible: u32,
+        /// 1 while the player is riding an entity, else 0.
+        is_riding: u32,
+        /// 1 while the player is on the ground, else 0.
+        is_on_ground: u32,
+        /// 1 when the Main Hand option is right, else 0.
+        right_handed: u32,
+        /// 1 in the first-person camera view, else 0.
+        first_person: u32,
+        @pad player_padding: [u32; 2],
     }
+}
+
+/// Which of the `Frame`'s optional trailing fields a pack's files name, in declaration order:
+/// the End flash's, the nearest lightning bolt, the dynamic lights, `boss_battle`, and the
+/// player's state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OptionalFrameFields {
+    /// The End flash fields (`END_FLASH_FIELDS`), when a file names either one.
+    pub end_flash: bool,
+    /// The lightning vector (`LIGHTNING_FIELDS`), when a file names `lightning`.
+    pub lightning: bool,
+    /// The dynamic light list and count (`DYNAMIC_LIGHT_FIELDS`), when a file names either one.
+    pub dynamic_lights: bool,
+    /// The boss bar field (`BOSS_BATTLE_FIELDS`), when a file names `boss_battle`.
+    pub boss_battle: bool,
+    /// The player state fields (`PLAYER_FIELDS`), when a file names any one of them.
+    pub player: bool,
 }
 
 impl Frame {
@@ -347,15 +414,26 @@ impl Frame {
     /// End flash direction and strength share one 16-byte slot after the world fields.
     pub const END_FLASH_FIELDS: std::ops::Range<usize> = 74..76;
 
-    /// Where `dynamic_lights` and `dynamic_light_count` are among the fields: on 272 new bytes
-    /// after the End flash, so no earlier field moves.
-    pub const DYNAMIC_FIELDS: std::ops::Range<usize> = 76..78;
+    /// The lightning vector occupies the next 16-byte slot, and the dynamic light list and
+    /// count follow on 272 bytes of their own (an array of 16 `vec4`s, then the count).
+    pub const LIGHTNING_FIELDS: std::ops::Range<usize> = 76..77;
+
+    /// The dynamic light list and count sit after the lightning slot, so no earlier field moves.
+    pub const DYNAMIC_LIGHT_FIELDS: std::ops::Range<usize> = 77..79;
+
+    /// `boss_battle` sits in its own 16-byte slot after the dynamic light list and count.
+    pub const BOSS_BATTLE_FIELDS: std::ops::Range<usize> = 79..80;
+
+    /// Where the player state fields (`health`, `max_health`, `food`, `air`, `armor`, `mood` and
+    /// the twelve `u32` flags) sit: on 80 bytes of their own after `boss_battle`, so no earlier
+    /// field moves.
+    pub const PLAYER_FIELDS: std::ops::Range<usize> = 80..98;
 
     /// The fields the prelude declares, by index, for a pack that asks for the scene
     /// (`[ray_tracing]`) or not, keeps resources (`[[resource]]`) or not, and whose files name
     /// `moon_phase` or not, `full_lightmap`/`darkness_factor` or not, the jitter's
-    /// (`JITTER_FIELDS`) or not, the world's (`WORLD_FIELDS`) or not, the End flash's
-    /// (`END_FLASH_FIELDS`) or not, and the dynamic lights' (`DYNAMIC_FIELDS`) or not.
+    /// (`JITTER_FIELDS`) or not, the world's (`WORLD_FIELDS`) or not, and the optional trailing
+    /// fields (`OptionalFrameFields`) or not.
     fn declared_at(
         ray_tracing: bool,
         kept: bool,
@@ -363,9 +441,15 @@ impl Frame {
         full_lightmap: bool,
         jitter: bool,
         world: bool,
-        end_flash: bool,
-        dynamic: bool,
+        optional: OptionalFrameFields,
     ) -> Vec<usize> {
+        let OptionalFrameFields {
+            end_flash,
+            lightning,
+            dynamic_lights,
+            boss_battle,
+            player,
+        } = optional;
         let skipped = |i: usize| {
             (!ray_tracing && Self::RAY_FIELDS.contains(&i))
                 || (!kept && Self::KEPT_FIELDS.contains(&i))
@@ -374,7 +458,10 @@ impl Frame {
                 || (!jitter && Self::JITTER_FIELDS.contains(&i))
                 || (!world && Self::WORLD_FIELDS.contains(&i))
                 || (!end_flash && Self::END_FLASH_FIELDS.contains(&i))
-                || (!dynamic && Self::DYNAMIC_FIELDS.contains(&i))
+                || (!lightning && Self::LIGHTNING_FIELDS.contains(&i))
+                || (!dynamic_lights && Self::DYNAMIC_LIGHT_FIELDS.contains(&i))
+                || (!boss_battle && Self::BOSS_BATTLE_FIELDS.contains(&i))
+                || (!player && Self::PLAYER_FIELDS.contains(&i))
         };
         (0..Self::WGSL.fields.len())
             .filter(|&i| !skipped(i))
@@ -389,7 +476,6 @@ impl Frame {
         full_lightmap: bool,
         jitter: bool,
         world: bool,
-        dynamic: bool,
     ) -> Vec<Field> {
         let at = Self::declared_at(
             ray_tracing,
@@ -398,8 +484,7 @@ impl Frame {
             full_lightmap,
             jitter,
             world,
-            false,
-            dynamic,
+            OptionalFrameFields::default(),
         );
         let at = at.into_iter();
         at.map(|i| Self::WGSL.fields[i]).collect()
@@ -416,7 +501,6 @@ impl Frame {
         full_lightmap: bool,
         jitter: bool,
         world: bool,
-        dynamic: bool,
     ) -> String {
         Self::declared_pack_wgsl(
             ray_tracing,
@@ -425,13 +509,11 @@ impl Frame {
             full_lightmap,
             jitter,
             world,
-            false,
-            dynamic,
+            OptionalFrameFields::default(),
         )
     }
 
-    /// The frame layout with the optional End flash and dynamic light fields for packs that name
-    /// them.
+    /// The frame layout with the optional trailing fields for packs that name them.
     pub fn declared_pack_wgsl(
         ray_tracing: bool,
         kept: bool,
@@ -439,8 +521,7 @@ impl Frame {
         full_lightmap: bool,
         jitter: bool,
         world: bool,
-        end_flash: bool,
-        dynamic: bool,
+        optional: OptionalFrameFields,
     ) -> String {
         let mut out = format!("struct {} {{\n", Self::WGSL.name);
         let at = Self::declared_at(
@@ -450,8 +531,7 @@ impl Frame {
             full_lightmap,
             jitter,
             world,
-            end_flash,
-            dynamic,
+            optional,
         );
         for (n, &i) in at.iter().enumerate() {
             let f = Self::WGSL.fields[i];
@@ -790,37 +870,39 @@ mod tests {
     #[test]
     fn frame_fields_carry_their_docs() {
         let wgsl = Frame::WGSL;
-        assert_eq!(wgsl.fields.len(), 78);
+        assert_eq!(wgsl.fields.len(), 98);
         assert!(wgsl.fields.iter().all(|f| !f.doc.trim().is_empty()));
         // `luminance` is a `vec3`, on the next 16 bytes, the epochs after it, then the fog's
         // two pairs and the moon's phase and day count, to the end of the next 16; the full
         // light's colour and `darkness_factor` on the 16 after them, the two jitters on the 16
-        // after that, and the world/camera fields on the 48 after that; the End flash's two on
-        // the 16 after that, and `dynamic_lights` and `dynamic_light_count` on 272 more bytes.
+        // after that, the world/camera fields on the 48 after that, the End flash and lightning
+        // on the next 32, the dynamic light list and count on 272 more, `boss_battle` on the
+        // 16 after that, and the player state fields on the 80 after that.
         let size = std::mem::size_of::<Frame>();
-        assert_eq!(size, 1200);
+        assert_eq!(size, 1312);
         assert_eq!(
             Frame::OFFSETS[55..],
             [
                 784, 796, 800, 804, 808, 816, 824, 828, 832, 844, 848, 856, 864, 876, 880, 892,
-                896, 900, 904, 912, 924, 928, 1184
+                896, 900, 904, 912, 924, 928, 944, 1200, 1216, 1232, 1236, 1240, 1244, 1248, 1252,
+                1256, 1260, 1264, 1268, 1272, 1276, 1280, 1284, 1288, 1292, 1296, 1300
             ]
         );
         // The dynamic fields come last, so their declaration needs no offset filler of their own.
         let names = |s: Vec<Field>| s.iter().map(|f| f.name).collect::<Vec<_>>();
         assert_eq!(
-            names(Frame::WGSL.fields.to_vec())[Frame::DYNAMIC_FIELDS],
+            names(Frame::WGSL.fields.to_vec())[Frame::DYNAMIC_LIGHT_FIELDS],
             ["dynamic_lights", "dynamic_light_count"]
         );
         // The scene's two fields are only a `[ray_tracing]` pack's, the epochs only a
         // `[[resource]]` pack's; the fog's every pack's; the moon's phase, full light/darkness,
         // jitters and world fields only a pack's that names them.
-        let traced = names(Frame::declared(true, false, false, false, false, false, false));
+        let traced = names(Frame::declared(true, false, false, false, false, false));
         assert_eq!(
             traced[Frame::RAY_FIELDS],
             ["has_ray_tracing", "ray_distance"]
         );
-        let untraced = names(Frame::declared(false, false, false, false, false, false, false));
+        let untraced = names(Frame::declared(false, false, false, false, false, false));
         assert_eq!(untraced.len(), 56);
         assert!(!untraced.iter().any(|n| n.contains("ray")));
         assert!(
@@ -838,12 +920,10 @@ mod tests {
                 false,
                 false,
                 false,
-                false,
             ));
             assert_eq!(kept[kept.len() - 5..kept.len() - 2], epochs);
             let plain = names(Frame::declared(
                 ray_tracing,
-                false,
                 false,
                 false,
                 false,
@@ -855,7 +935,6 @@ mod tests {
                 ray_tracing,
                 false,
                 true,
-                false,
                 false,
                 false,
                 false,
@@ -871,7 +950,6 @@ mod tests {
                 true,
                 false,
                 false,
-                false,
             ));
             assert_eq!(
                 full[full.len() - 3..],
@@ -883,7 +961,6 @@ mod tests {
                 false,
                 false,
                 true,
-                false,
                 false,
             ));
             assert_eq!(
@@ -897,7 +974,6 @@ mod tests {
                 false,
                 false,
                 true,
-                false,
             ));
             assert_eq!(
                 world[world.len() - 7..],
@@ -912,13 +988,20 @@ mod tests {
                 ]
             );
         }
-        // The dynamic fields are declared only for a pack whose files name one.
-        let dynamic = names(Frame::declared(false, false, false, false, false, false, true));
-        assert_eq!(
-            dynamic[dynamic.len() - 2..],
-            ["dynamic_lights", "dynamic_light_count"]
-        );
-        let plain = names(Frame::declared(false, false, false, false, false, false, false));
+        // The optional fields are declared only for a pack whose files name one.
+        let optional = OptionalFrameFields {
+            lightning: true,
+            dynamic_lights: true,
+            ..Default::default()
+        };
+        let dynamic = Frame::declared_at(false, false, false, false, false, false, optional)
+            .into_iter()
+            .map(|i| Frame::WGSL.fields[i].name)
+            .collect::<Vec<_>>();
+        assert!(dynamic.contains(&"lightning"));
+        assert!(dynamic.contains(&"dynamic_lights"));
+        assert!(dynamic.contains(&"dynamic_light_count"));
+        let plain = names(Frame::declared(false, false, false, false, false, false));
         assert!(!plain.iter().any(|n| n.starts_with("dynamic_light")));
         assert_eq!(
             names(Frame::WGSL.fields.to_vec())[Frame::FULL_LIGHTMAP_FIELDS],

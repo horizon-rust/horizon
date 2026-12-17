@@ -816,6 +816,11 @@ impl<P> StageTrace<P> {
         self.rays.lights.is_some()
     }
 
+    /// The pipelines built against the ray scene.
+    pub(in crate::gfx) fn pipelines(&self) -> &P {
+        &self.pipelines
+    }
+
     /// The pipelines and group 3 the stage draws with this frame, if it traces, the kept
     /// resources' version `parity` this frame's.
     pub(in crate::gfx) fn drawn(&self, parity: usize) -> Option<(&P, &wgpu::BindGroup)> {
@@ -845,6 +850,7 @@ impl NativeFrame {
             self.dynamic_light.as_ref(),
             include_dynamic,
             &self.pbr,
+            self.entity_maps(),
             scene,
         )
     }
