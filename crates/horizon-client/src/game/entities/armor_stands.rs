@@ -383,11 +383,11 @@ impl Game<'_> {
     }
     /// `HumanoidArmorLayer` for the player: (model, texture rect, colour,
     /// overlay) of each worn piece, head to feet.
-    pub(super) fn player_armor_layers(&self) -> Vec<(&Part, [f32; 4], u32, u32, bool)> {
+    pub(in crate::game) fn player_armor_layers(&self) -> Vec<(&Part, [f32; 4], u32, u32, bool)> {
         self.stack_armor_layers(&self.armor)
     }
     /// First-person armor with the helmet slot omitted before resolving its textures.
-    pub(super) fn player_armor_layers_without_helmet(
+    pub(in crate::game) fn player_armor_layers_without_helmet(
         &self,
     ) -> Vec<(&Part, [f32; 4], u32, u32, bool)> {
         let [_, chest, legs, feet] = self.armor.each_ref();
@@ -409,7 +409,10 @@ impl Game<'_> {
     }
     /// `HumanoidArmorLayer` for another player's model: the armour it wears
     /// (`extra.equipment`, head to feet).
-    pub(super) fn worn_armor_layers(&self, m: &Mob) -> Vec<(&Part, [f32; 4], u32, u32, bool)> {
+    pub(in crate::game) fn worn_armor_layers(
+        &self,
+        m: &Mob,
+    ) -> Vec<(&Part, [f32; 4], u32, u32, bool)> {
         let e = &m.extra;
         self.armor_layers(
             horizon_items::equipment::ARMOR
@@ -417,7 +420,10 @@ impl Game<'_> {
         )
     }
     /// [`worn_equipment_layers`] on the game's item table and equipment assets.
-    pub(super) fn mob_armor_layers(&self, m: &Mob) -> horizon_client::mobs::render::WornArmor<'_> {
+    pub(in crate::game) fn mob_armor_layers(
+        &self,
+        m: &Mob,
+    ) -> horizon_client::mobs::render::WornArmor<'_> {
         worn_equipment_layers(m, self.res.items(), &self.armor_stand_assets)
     }
     /// The layers of the armour items `worn` (with their stacks when known,
@@ -434,19 +440,25 @@ impl Game<'_> {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = Vec::new();
-        // The entity drawn now, as a mod's `render_worn_equipment` lets its armour be drawn.
+        // The entity drawn now, as a mod's `render_worn_equipment` and hidden stock layers let its
+        // armour be drawn.
         let shown = horizon_client::mobs::render::shown_equipment();
-        use mod_api::{EquipmentRenderPart as Drawn, EquipmentRenderSlot as Worn};
-        for (item, (layer, slot, worn_slot)) in worn.into_iter().zip([
-            ("helmet", "head", Worn::Head),
-            ("chestplate", "chest", Worn::Chest),
-            ("leggings", "legs", Worn::Legs),
-            ("boots", "feet", Worn::Feet),
+        let hidden_stock = horizon_client::mobs::stock_layer_mask::hidden_stock_layers();
+        use mod_api::{ArmorLayerSlot, EquipmentRenderPart as Drawn, EquipmentRenderSlot as Worn};
+        for (item, (layer, slot, worn_slot, armor_slot)) in worn.into_iter().zip([
+            ("helmet", "head", Worn::Head, ArmorLayerSlot::Head),
+            ("chestplate", "chest", Worn::Chest, ArmorLayerSlot::Chest),
+            ("leggings", "legs", Worn::Legs, ArmorLayerSlot::Legs),
+            ("boots", "feet", Worn::Feet, ArmorLayerSlot::Feet),
         ]) {
             let Some((item, stack)) = item else {
                 continue;
             };
             if shown.hides(worn_slot, Drawn::Base) {
+                continue;
+            }
+            let (show_base, show_trim, show_glint) = hidden_stock.armor_visibility(armor_slot);
+            if !show_base && !show_trim && !show_glint {
                 continue;
             }
             // HumanoidArmorLayer.renderArmorPiece: the stack's own
@@ -483,45 +495,52 @@ impl Game<'_> {
                 .get(item)
                 .and_then(|p| p.glint);
             let foil = stack.is_some_and(|s| s.has_foil(item_glint));
-            let has_trim = stack.is_some_and(|s| {
-                s.extra.as_ref().and_then(|e| e.trim.as_ref()).is_some()
-            });
+            let want_glint = foil && show_glint && !shown.hides(worn_slot, Drawn::Glint);
+            let has_trim =
+                stack.is_some_and(|s| s.extra.as_ref().and_then(|e| e.trim.as_ref()).is_some());
             let (overlay, trim_overlay) =
-                horizon_client::mobs::render::armor_glint_overlays(foil, has_trim);
+                horizon_client::mobs::render::armor_glint_overlays(want_glint, has_trim);
             // Every layer of the asset, the leather overlay too, then the
             // trim layer over the armour.
             let cit = stack.and_then(|s| self.cit_worn_rule(Kind::Armor, s));
-            for (i, (texture, undyed)) in layers.iter().enumerate() {
-                let Some(uv) = self.armor_layer_rect(cit, &asset, kind, texture) else {
-                    continue;
-                };
-                let first = if i == 0 { overlay } else { 0 };
-                let color = layer_color(*undyed, stack);
-                if color == 0 {
-                    continue;
-                }
-                let shown_layer = horizon_client::mobs::render::shown_draw(
-                    &shown,
-                    worn_slot,
-                    Drawn::Base,
-                    color,
-                    first,
-                );
-                let Some((color, first)) = shown_layer else {
-                    continue;
-                };
-                out.push((part, uv, color, first, false));
-                // The layer's OptiFine emissive overlay, full bright without the glint.
-                if let Some(g) = emissive
-                    .overlay(texture)
-                    .and_then(|e| self.gui.atlas.sprites.get(e))
-                {
-                    out.push((part, [g.u0, g.v0, g.u1, g.v1], color, 0, true));
+            let mut drew_glint = false;
+            if show_base {
+                for (i, (texture, undyed)) in layers.iter().enumerate() {
+                    let Some(uv) = self.armor_layer_rect(cit, &asset, kind, texture) else {
+                        continue;
+                    };
+                    let first = if i == 0 { overlay } else { 0 };
+                    let color = layer_color(*undyed, stack);
+                    if color == 0 {
+                        continue;
+                    }
+                    let shown_layer = horizon_client::mobs::render::shown_draw(
+                        &shown,
+                        worn_slot,
+                        Drawn::Base,
+                        color,
+                        first,
+                    );
+                    let Some((color, first)) = shown_layer else {
+                        continue;
+                    };
+                    if first == horizon_client::mobs::render::ARMOR_GLINT {
+                        drew_glint = true;
+                    }
+                    out.push((part, uv, color, first, false));
+                    // The layer's OptiFine emissive overlay, full bright without the glint.
+                    if let Some(g) = emissive
+                        .overlay(texture)
+                        .and_then(|e| self.gui.atlas.sprites.get(e))
+                    {
+                        out.push((part, [g.u0, g.v0, g.u1, g.v1], color, 0, true));
+                    }
                 }
             }
-            if let Some(r) = stack
-                .and_then(|s| assets.trim_texture(&asset, kind, s))
-                .and_then(|t| self.gui.atlas.sprites.get(&t.sprite()))
+            if show_trim
+                && let Some(r) = stack
+                    .and_then(|s| assets.trim_texture(&asset, kind, s))
+                    .and_then(|t| self.gui.atlas.sprites.get(&t.sprite()))
                 && let Some((color, trim_overlay)) = horizon_client::mobs::render::shown_draw(
                     &shown,
                     worn_slot,
@@ -530,7 +549,26 @@ impl Game<'_> {
                     trim_overlay,
                 )
             {
+                if trim_overlay == horizon_client::mobs::render::ARMOR_GLINT {
+                    drew_glint = true;
+                }
                 out.push((part, [r.u0, r.v0, r.u1, r.v1], color, trim_overlay, false));
+            }
+            if want_glint
+                && !drew_glint
+                && let Some((uv, color)) = layers.iter().find_map(|(texture, undyed)| {
+                    let uv = self.armor_layer_rect(cit, &asset, kind, texture)?;
+                    let color = layer_color(*undyed, stack);
+                    (color != 0).then_some((uv, color))
+                })
+            {
+                out.push((
+                    part,
+                    uv,
+                    color,
+                    horizon_client::mobs::render::ARMOR_GLINT_ONLY,
+                    false,
+                ));
             }
         }
         out
@@ -1453,8 +1491,18 @@ impl Game<'_> {
         {
             return Ok(());
         }
-        if self.armor_stands[i].first_tick {
-            self.armor_stands[i].first_tick = false;
+        // ArmorStand.tickHeadTurn: yBodyRotO = yRotO; yBodyRot = getYRot().
+        let stand = &self.armor_stands[i];
+        if stand.first_tick
+            || stand.previous_body_yaw != stand.previous_yaw
+            || stand.body_yaw != stand.yaw
+            || stand.previous_head_yaw != stand.head_yaw
+        {
+            let stand = &mut self.armor_stands[i];
+            stand.previous_body_yaw = stand.previous_yaw;
+            stand.body_yaw = stand.yaw;
+            stand.previous_head_yaw = stand.head_yaw;
+            stand.first_tick = false;
         }
         // Entity.baseTick: the saved invulnerability window counts down
         // (arismoko/horizon#916).
@@ -1676,7 +1724,7 @@ impl Game<'_> {
         if landed {
             let stand = &self.armor_stands[i];
             let (position, bounds) = (stand.position, stand.bounds());
-            self.post_landing_event(position, bounds, true);
+            self.post_landing_event(position, Some(self.landing_pos(position, bounds)), true);
         }
         self.armor_stands[i].apply_honey_slide(&self.world, self.res.facts());
         self.armor_stands[i].stick_in_blocks(&self.world, self.res.facts());
@@ -2335,18 +2383,13 @@ impl Game<'_> {
         &self,
         camera: glam::DVec3,
         alpha: f64,
-        out: &mut Vec<Vertex>,
-    ) {
-        if self.armor_stands.is_empty() {
-            return;
-        }
+    ) -> impl FnMut(&ArmorStand, &mut Vec<Vertex>) + '_ {
         // The stands' models posed on the GPU path (`mobs::skin`), when it runs this frame.
         let skinning = self.skinning();
-        for a in self
-            .armor_stands
-            .iter()
-            .filter(|a| !self.hides_as_camera(a.id))
-        {
+        move |a, out| {
+            if self.hides_as_camera(a.id) {
+                return;
+            }
             // ArmorStand.shouldRenderAtSqrDistance: 256 times the box's mean
             // edge (4 for a marker's empty box), whatever the entity distance.
             // LivingEntityRenderer grows the culling box by 0.5 for a dragon head.
@@ -2371,11 +2414,11 @@ impl Game<'_> {
                 range,
                 if dragon { 0.5 } else { 0.0 },
             ) else {
-                continue;
+                return;
             };
             let culling = self.sighted_decision(sight, || self.entity_cull_decision(a, alpha));
             if culling.hides_entity() {
-                continue;
+                return;
             }
             let entity_start = out.len();
             self.mark_motion(entity_start, Self::MOTION_OBJECT | u64::from(a.id));
@@ -2683,7 +2726,7 @@ impl Game<'_> {
                 * glam::Mat4::from_translation(glam::Vec3::new(0.0, 1.0, 0.0))
                 * glam::Mat4::from_rotation_x(0.436_332_32)
                 * glam::Mat4::from_rotation_z(std::f32::consts::PI);
-        let glints = super::perspective::preview_glint_quads(&verts, gui, 0..0, self.glint_frame);
+        let glints = super::perspective::preview_glint_quads(&verts, gui, &[], self.glint_frame);
         let quads =
             super::perspective::player_preview_quads(verts, gui, None, &self.gui.atlas.sprites);
         super::perspective::emit_preview(batch, quads, glints, [x0, y0, x1, y1]);
@@ -3328,17 +3371,17 @@ fn usable_equipment_slot(stand: &ArmorStand, wanted: usize) -> usize {
 #[path = "armor_stands/burn_drop_tests.rs"]
 mod burn_drop_tests;
 #[cfg(test)]
-#[path = "armor_stands/hit_event_tests.rs"]
-mod hit_event_tests;
-#[cfg(test)]
-#[path = "armor_stands/swap_tests.rs"]
-mod swap_tests;
-#[cfg(test)]
 #[path = "armor_stands/death_time_tests.rs"]
 mod death_time_tests;
 #[cfg(test)]
+#[path = "armor_stands/hit_event_tests.rs"]
+mod hit_event_tests;
+#[cfg(test)]
 #[path = "armor_stands/living_counters_tests.rs"]
 mod living_counters_tests;
+#[cfg(test)]
+#[path = "armor_stands/swap_tests.rs"]
+mod swap_tests;
 #[cfg(test)]
 mod push_tests {
     use super::super::minecarts::{CartKind, Minecart};
@@ -4703,9 +4746,7 @@ mod stand_shulker_join_order_tests {
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         game.build_registries();
         game.set_allow_commands(true);
-        game.player = Some(
-            PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap(),
-        );
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
         game.block_ticks
             .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
             .unwrap();
@@ -4713,14 +4754,11 @@ mod stand_shulker_join_order_tests {
         assert!(game.run_command("fill 0 199 0 15 199 15 stone"));
         assert!(game.run_command("setblock 8 203 8 stone"));
         // An unrelated shulker joins first, far from the stand to come.
-        assert!(game
-            .run_command("summon minecraft:shulker 2.5 200.0 2.5 {AttachFace:0b,NoAI:1b}"));
+        assert!(game.run_command("summon minecraft:shulker 2.5 200.0 2.5 {AttachFace:0b,NoAI:1b}"));
         // The stand joins next, resting on the floor under a ceiling block.
-        assert!(game
-            .run_command("summon minecraft:armor_stand 8.5 200.0 8.5 {Health:20f}"));
+        assert!(game.run_command("summon minecraft:armor_stand 8.5 200.0 8.5 {Health:20f}"));
         // Its shulker joins last, hanging lid-down over it.
-        assert!(game
-            .run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
+        assert!(game.run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
         assert_eq!(game.armor_stands.len(), 1);
         let stand_join = game.armor_stands[0].join;
         let paired = game
@@ -4731,7 +4769,9 @@ mod stand_shulker_join_order_tests {
             })
             .expect("the paired ceiling shulker");
         assert!(
-            game.mobs.iter().filter(|m| m.species() == horizon_client::mobs::Species::Shulker)
+            game.mobs
+                .iter()
+                .filter(|m| m.species() == horizon_client::mobs::Species::Shulker)
                 .all(|m| m.extra.variant3 == 1 || m.join < stand_join),
             "an unrelated shulker joined before the stand, its paired one after"
         );
@@ -4771,9 +4811,7 @@ mod stand_shulker_join_order_tests {
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         game.build_registries();
         game.set_allow_commands(true);
-        game.player = Some(
-            PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap(),
-        );
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
         game.block_ticks
             .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
             .unwrap();
@@ -4782,8 +4820,7 @@ mod stand_shulker_join_order_tests {
         assert!(game.run_command("setblock 6 200 8 stone"));
         // A west wall shulker joins first; its lid opens east, over where
         // the stand will stand.
-        assert!(game
-            .run_command("summon minecraft:shulker 7.5 200.0 8.5 {AttachFace:4b,NoAI:1b}"));
+        assert!(game.run_command("summon minecraft:shulker 7.5 200.0 8.5 {AttachFace:4b,NoAI:1b}"));
         assert!(game.run_command(
             "summon minecraft:armor_stand 8.5 200.0 8.5 {Health:20f,Motion:[0.0d,0.6d,0.0d]}"
         ));
@@ -4839,9 +4876,7 @@ mod stand_shulker_join_order_tests {
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         game.build_registries();
         game.set_allow_commands(true);
-        game.player = Some(
-            PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap(),
-        );
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
         game.block_ticks
             .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
             .unwrap();
@@ -4896,9 +4931,7 @@ mod stand_shulker_join_order_tests {
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         game.build_registries();
         game.set_allow_commands(true);
-        game.player = Some(
-            PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap(),
-        );
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(14.5, 200.0, 14.5)).unwrap());
         game.block_ticks
             .add_empty_chunk(BlockPos::new(0, 0, 0).chunk())
             .unwrap();
@@ -4907,8 +4940,7 @@ mod stand_shulker_join_order_tests {
         assert!(game.run_command("setblock 8 203 8 stone"));
         // The shulker joins first, hanging lid-down from the ceiling block,
         // its lid already opening (a peek of 0.45 of its counter's 100).
-        assert!(game
-            .run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
+        assert!(game.run_command("summon minecraft:shulker 8.5 202.0 8.5 {AttachFace:1b,NoAI:1b}"));
         // The stand joins after it, west of the lid's footprint (its box
         // ends at x 7.85, the reach starts at x 8), its head in the slab
         // the lid's next step sweeps, sliding east at 0.6 a tick.

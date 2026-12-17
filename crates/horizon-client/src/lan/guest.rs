@@ -11,7 +11,10 @@ use crate::{
     motion::PlayerMotion,
     pose::{Dimensions, Pose},
 };
-use horizon_core::geometry::{Aabb, Vec3};
+use horizon_core::{
+    geometry::{Aabb, Vec3},
+    position::BlockPos,
+};
 use horizon_protocol::{
     attachment_sync,
     item::Stack,
@@ -21,6 +24,7 @@ use horizon_protocol::{
     },
     passage_sync, player_displacement,
 };
+use horizon_world::native_load_context::LoopContext;
 use std::{
     collections::VecDeque,
     sync::{
@@ -347,6 +351,8 @@ pub struct Guest {
     pub yaw: f32,
     pub pitch: f32,
     pub head_yaw: f32,
+    /// `LivingEntity.yBodyRot`: the server player's stored body yaw.
+    pub body_yaw: f32,
     pub on_ground: bool,
     pub game_mode: i32,
     /// `previousPlayerGameType`: the mode left last, which the game mode
@@ -1001,6 +1007,7 @@ impl Guest {
             yaw: 0.0,
             pitch: 0.0,
             head_yaw: 0.0,
+            body_yaw: 0.0,
             on_ground: false,
             game_mode: SURVIVAL,
             previous_game_mode: None,
@@ -1246,6 +1253,15 @@ impl Guest {
     /// offers it).
     pub fn negotiated_attachment_sync(&self) -> bool {
         crate::raw_payloads::negotiated(self.sender.payload_transport(), attachment_sync::CHANNEL)
+    }
+    /// Whether the guest's play epoch has both `horizon:general_entity` and
+    /// `horizon:attachment_sync` negotiated: only such clients are paired with
+    /// mod-declared general entities.
+    pub fn negotiated_general_entity(&self) -> bool {
+        crate::raw_payloads::negotiated(
+            self.sender.payload_transport(),
+            horizon_protocol::general_entity::CHANNEL,
+        ) && self.negotiated_attachment_sync()
     }
     /// A connected, loaded player we can move without using a teleport.
     pub fn next_player_displacement(&self) -> Option<u64> {
@@ -1604,12 +1620,34 @@ impl Guest {
             None => pose.dimensions(1.0),
         }
     }
+    /// `LivingEntity.tickHeadTurn` for a `ServerPlayer` (`ServerPlayer.doTick`).
+    /// `ServerGamePacketListenerImpl.tickPlayer` sets `xo/yo/zo` to the player's
+    /// current position right before `doTick`, and `ServerPlayer.canSimulateMovement`
+    /// is false, so `xd`/`zd` are zero in `LivingEntity.tick()` and `yBodyRotT`
+    /// stays `body_yaw`. The head-relative clamp still runs every tick: body yaw
+    /// trails `yaw` within 50 degrees (`15` while blocking,
+    /// `Player.getMaxHeadRotationRelativeToBody`).
+    pub fn tick_head_turn(&mut self, blocking: bool) {
+        let mut head_diff = (self.yaw - self.body_yaw) % 360.0;
+        if head_diff >= 180.0 {
+            head_diff -= 360.0;
+        }
+        if head_diff < -180.0 {
+            head_diff += 360.0;
+        }
+        let max_head_rot = if blocking { 15.0 } else { 50.0 };
+        if head_diff.abs() > max_head_rot {
+            self.body_yaw += head_diff - head_diff.signum() * max_head_rot;
+        }
+    }
+
     /// The player's body is replaced (`ServerPlayer.restoreFrom`): the next
     /// one starts from the old one's attributes, all of them when it is the
     /// same player in another level (`restore_all`), only their base values
     /// after a death. The old body, for what else it hands over.
     pub fn new_body(&mut self, restore_all: bool) -> Option<Box<PlayerMotion>> {
         if !restore_all {
+            self.body_yaw = 0.0;
             self.carried_hit = None;
             self.carried_ticks = None;
             self.death_canceled = false;
@@ -1665,6 +1703,24 @@ impl Guest {
     pub fn within_block_range(&self, pos: [i32; 3], buffer: f64) -> bool {
         within_block_range(self.eye(), self.block_interaction_range() + buffer, pos)
     }
+    /// `Player.isWithinBlockInteractionRange(pos, buffer)`, including any mod
+    /// listening to `block_interaction_range`.
+    pub fn within_interaction_range(
+        &self,
+        context: &LoopContext,
+        pos: [i32; 3],
+        buffer: f64,
+    ) -> bool {
+        let mut within = self.within_block_range(pos, buffer);
+        native_block_interaction_range(
+            context,
+            self.uuid,
+            BlockPos::new(pos[0], pos[1], pos[2]),
+            buffer,
+            &mut within,
+        );
+        within
+    }
     /// Where the guest's eyes are: its feet raised by its pose's eye height.
     pub fn eye(&self) -> [f64; 3] {
         [
@@ -1677,17 +1733,26 @@ impl Guest {
     /// checks a block action against (ServerPlayerGameMode.handleBlockBreakAction,
     /// ServerGamePacketListenerImpl.handleUseItemOn): from the eyes of the
     /// guest's body in its pose (crouching, swimming, gliding), with its
-    /// `block_interaction_range` (4.5, 5 in creative, more with `/attribute`).
-    pub fn may_reach_block(&self, pos: [i32; 3]) -> bool {
+    /// `block_interaction_range` (4.5, 5 in creative, more with `/attribute`),
+    /// then any mod listening to `block_interaction_range`.
+    pub fn may_reach_block(&self, context: &LoopContext, pos: [i32; 3]) -> bool {
         let eye = self
             .motion
             .as_ref()
             .map_or_else(|| self.eye_height(), |m| f64::from(m.dimensions.eye_height));
-        within_block_range(
+        let mut within = within_block_range(
             [self.position[0], self.position[1] + eye, self.position[2]],
             self.block_interaction_range() + 1.0,
             pos,
-        )
+        );
+        native_block_interaction_range(
+            context,
+            self.uuid,
+            BlockPos::new(pos[0], pos[1], pos[2]),
+            1.0,
+            &mut within,
+        );
+        within
     }
     /// The inventory menu's 46 slots (ServerPlayer.inventoryMenu): 0 crafting
     /// result, 1..=4 crafting grid, 5..=8 armor, 9..=35 main, 36..=44 hotbar,
@@ -3208,6 +3273,19 @@ fn custom_model_data(t: &horizon_core::nbt::Tag) -> horizon_protocol::item::Comp
     }
 }
 
+/// Dispatch `block_interaction_range`: `within` arrives with the game's answer
+/// and any listener may change it.
+#[inline(always)]
+pub fn native_block_interaction_range(
+    context: &LoopContext,
+    player: u128,
+    pos: BlockPos,
+    buffer: f64,
+    within: &mut bool,
+) {
+    crate::native_client_hooks::block_interaction_range(context, player, pos, buffer, within);
+}
+
 #[path = "reach.rs"]
 mod reach;
 pub use reach::{
@@ -3983,21 +4061,63 @@ mod tests {
 
     #[test]
     fn a_block_action_must_be_within_reach() {
+        let context = horizon_world::native_load_context::LoadContext::new(
+            horizon_world::native_load_context::DataLoadOrigin::ServerDataLoad,
+            Arc::new(horizon_world::native_load_context::LoadInputs::new(
+                Default::default(),
+                std::path::PathBuf::new(),
+            )),
+            [],
+        )
+        .loop_context(horizon_world::native_load_context::LoopSide::Server, []);
         let mut g = guest_at([0.5, 64.0, 0.5]);
         // Survival (4.5 + 1 from the eyes): five blocks off horizontally,
         // not one further.
-        assert!(g.may_reach_block([5, 64, 0]));
-        assert!(!g.may_reach_block([6, 64, 0]));
+        assert!(g.may_reach_block(&context, [5, 64, 0]));
+        assert!(!g.may_reach_block(&context, [6, 64, 0]));
         // Creative's 5.0 reaches one block further.
         g.game_mode = CREATIVE;
-        assert!(g.may_reach_block([6, 64, 0]));
-        assert!(!g.may_reach_block([7, 64, 0]));
+        assert!(g.may_reach_block(&context, [6, 64, 0]));
+        assert!(!g.may_reach_block(&context, [7, 64, 0]));
         // With no body yet the sneak flag gives the eye height: a block at
         // the edge above is gone once crouched.
         g.game_mode = SURVIVAL;
-        assert!(g.may_reach_block([0, 71, 0]));
+        assert!(g.may_reach_block(&context, [0, 71, 0]));
         g.sneaking = true;
-        assert!(!g.may_reach_block([0, 71, 0]));
+        assert!(!g.may_reach_block(&context, [0, 71, 0]));
+    }
+
+    #[test]
+    fn block_interaction_range_hook_extends_and_shortens_per_block() {
+        crate::native_client_hooks::test_hooks::install();
+        let settings =
+            std::env::temp_dir().join(format!("horizon-block-reach-test-{}", std::process::id()));
+        let file = settings.join("rules_mod").join("reach");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "1").unwrap();
+        let inputs = Arc::new(horizon_world::native_load_context::LoadInputs::new(
+            Default::default(),
+            settings,
+        ));
+        let context = horizon_world::native_load_context::LoadContext::new(
+            horizon_world::native_load_context::DataLoadOrigin::ServerDataLoad,
+            inputs,
+            [],
+        )
+        .loop_context(
+            horizon_world::native_load_context::LoopSide::Server,
+            ["rules_mod"],
+        );
+
+        let g = guest_at([0.5, 64.0, 0.5]);
+        // Hook extends reach to [10, 64, 0] and refuses [2, 64, 0], leaving others unchanged.
+        assert!(g.may_reach_block(&context, [10, 64, 0]));
+        assert!(!g.may_reach_block(&context, [10, 64, 1]));
+        assert!(!g.may_reach_block(&context, [2, 64, 0]));
+        assert!(g.may_reach_block(&context, [3, 64, 0]));
+        assert!(g.within_interaction_range(&context, [10, 64, 0], 4.0));
+        assert!(!g.within_interaction_range(&context, [10, 64, 1], 4.0));
+        assert!(!g.within_interaction_range(&context, [2, 64, 0], 4.0));
     }
 
     /// A shulker box's `minecraft:container` crosses to a guest, so its
@@ -4182,5 +4302,40 @@ mod tests {
         assert_eq!(guest.menu_sent[39].as_ref().map(|s| s.count), Some(63));
         guest.inventory[3].as_mut().unwrap().count = 64;
         assert_ne!(guest.menu_sent[39], guest.menu_slot(39));
+    }
+
+    #[test]
+    fn guest_body_yaw_survives_dimension_transfer_and_resets_on_respawn() {
+        let mut guest = guest_at([0.5, 64.0, 0.5]);
+        assert_eq!(guest.body_yaw, 0.0);
+        guest.body_yaw = 412.5;
+        let _ = guest.new_body(true);
+        assert_eq!(guest.body_yaw, 412.5);
+        let _ = guest.new_body(false);
+        assert_eq!(guest.body_yaw, 0.0);
+    }
+
+    #[test]
+    fn guest_tick_head_turn_clamps_body_yaw_within_head_limit() {
+        let mut guest = guest_at([0.5, 64.0, 0.5]);
+        guest.yaw = 180.0;
+        guest.tick_head_turn(false);
+        assert_eq!(guest.body_yaw, -130.0);
+
+        // Within the 50-degree deadband, body_yaw stays unchanged.
+        guest.yaw = 0.0;
+        guest.body_yaw = 30.0;
+        guest.tick_head_turn(false);
+        assert_eq!(guest.body_yaw, 30.0);
+
+        // Blocking tightens Player.getMaxHeadRotationRelativeToBody to 15 degrees.
+        guest.tick_head_turn(true);
+        assert_eq!(guest.body_yaw, 15.0);
+
+        // A mod-assigned body_yaw beyond 50 degrees is pulled back to the limit.
+        guest.yaw = 0.0;
+        guest.body_yaw = 412.5;
+        guest.tick_head_turn(false);
+        assert_eq!(guest.body_yaw, 410.0);
     }
 }
