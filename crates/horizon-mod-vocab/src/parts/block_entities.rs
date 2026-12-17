@@ -168,6 +168,26 @@ impl dyn Registrar + '_ {
     ) -> Result<(), crate::BlockEntityPartError> {
         self.attach_block_entity_part(kind, type_name::<P>(), Arc::new(part))
     }
+    /// Attach a render-only Part to the VANILLA blocks `blocks` (`minecraft:jukebox`, `minecraft:bell`,
+    /// `minecraft:oak_hanging_sign`, `minecraft:skeleton_skull`...), so `block_entity_submit` draws on top
+    /// of the vanilla block entity renderer, as Amendments draws the items under a hanging sign, a jukebox's
+    /// model, a bell's chain and a skull's wax. The Part is asked from the client only, with a
+    /// `ModBlockEntity` made from what the vanilla block entity was loaded with: its saved NBT, the
+    /// `<namespace>:<name>` keys of mods included (`engine/vanilla-block-extensions`, part B). Only
+    /// `block_entity_submit`, `block_entity_render_bounding_box` and `block_entity_view_distance` may be
+    /// answered (`BlockEntityPartError::RenderOnly` otherwise): nothing ticks or stores for a vanilla block
+    /// entity. Blocks of mods are not for this call (refused at registration): attach those by their type.
+    pub fn block_entity_render_part<P: BlockEntityPart>(
+        &mut self,
+        blocks: &[&str],
+        part: P,
+    ) -> Result<(), crate::BlockEntityPartError> {
+        self.attach_block_entity_render_part(
+            blocks.iter().map(|block| (*block).to_owned()).collect(),
+            type_name::<P>(),
+            Arc::new(part),
+        )
+    }
     /// [`Self::block_entity_part`] for a Part with typed state (`BlockEntityPartState`):
     /// each block entity of type `kind` keeps one `P::Data`, under `P::DATA`. Refused, and
     /// reported as the mod's registration refusal, when `P::DATA` syncs, copies on death,
@@ -245,6 +265,15 @@ pub trait BlockEntitiesRegistrar {
     fn attach_block_entity_part(
         &mut self,
         key: &crate::BlockEntityTypeKey,
+        kind: &'static str,
+        part: Arc<dyn BlockEntityPart>,
+    ) -> Result<(), crate::BlockEntityPartError>;
+
+    /// Attach `part`, of kind `kind`, to the vanilla blocks `blocks` for drawing only
+    /// (`block_entity_render_part`).
+    fn attach_block_entity_render_part(
+        &mut self,
+        blocks: Vec<String>,
         kind: &'static str,
         part: Arc<dyn BlockEntityPart>,
     ) -> Result<(), crate::BlockEntityPartError>;

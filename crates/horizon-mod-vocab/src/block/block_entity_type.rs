@@ -90,6 +90,12 @@ pub enum BlockEntityPartError {
         /// The block entity type that was refused.
         kind: BlockEntityTypeKey,
     },
+    /// A Part attached to vanilla blocks (`block_entity_render_part`) answers a hook other than the
+    /// render ones: the game never ticks or stores anything for a vanilla block entity.
+    RenderOnly {
+        /// The Part type that was refused.
+        part: &'static str,
+    },
     /// This Part type is already attached to the entity type.
     Duplicate {
         /// The block entity type that was refused.
@@ -106,6 +112,10 @@ impl fmt::Display for BlockEntityPartError {
                 f,
                 "cannot attach a native block entity Part to vanilla type {}",
                 crate::content::registry_keys::block_entity_type_display_name(*kind)
+            ),
+            Self::RenderOnly { part } => write!(
+                f,
+                "Part {part} on vanilla blocks may only answer block_entity_submit, block_entity_render_bounding_box and block_entity_view_distance"
             ),
             Self::Duplicate { kind, part } => {
                 write!(

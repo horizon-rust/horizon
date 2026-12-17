@@ -6462,6 +6462,7 @@ impl Game<'_> {
                         &mut out,
                     );
             }
+            let untemplated = self.untemplated_mod_block_entities(camera);
             // Mod block entities: their mods draw them (`native_block_entity_submit`),
             // culled by the bounds they give. A world without any (`has_mods`) has none
             // to find among its other unrendered block entities (furnaces, hoppers...).
@@ -6475,9 +6476,23 @@ impl Game<'_> {
                 })
                 .into_iter()
                 .flatten();
-            let untemplated = self.untemplated_mod_block_entities(camera);
+            // Vanilla block entities that a part draws over (`Registrar::block_entity_render_part`):
+            // their vanilla renderer draws them above, the part draws on top of it.
+            let over_vanilla = mod_api::__private::has_part_hook(mod_api::HookId::BlockEntitySubmit)
+                .then(|| {
+                    r.visible_block_entities(self.settings.chunk_fade)
+                        .filter(|(_, state)| {
+                            self.res.block_entity_render().renders(*state)
+                                && mod_api::__private::block_entity_listens(
+                                    mod_api::HookId::BlockEntitySubmit,
+                                    &self.res.facts().get(BlockStateId(*state)).name,
+                                )
+                        })
+                })
+                .into_iter()
+                .flatten();
             self.mod_block_entity_geometry(
-                mods.chain(untemplated.iter()),
+                mods.chain(untemplated.iter()).chain(over_vanilla),
                 camera,
                 alpha as f32,
                 &mut out,
