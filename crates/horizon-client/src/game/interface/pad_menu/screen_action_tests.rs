@@ -197,11 +197,11 @@ fn controller_and_keyboard_act_on_the_same_mod_widgets_without_moving_hidden_con
             // pointer where it was.
             menu.lock().unwrap().no_widgets = true;
             draw(game);
-            let cursor_before = game.cursor;
+            let cursor_before = game.cursor.input();
             game.pad.menu.last_poll = Some(Instant::now() - Duration::from_millis(100));
             pad(game, "pad stick left 1 0");
             assert_eq!(menu.lock().unwrap().stick_navs, [ScreenDirection::Right]);
-            assert_eq!(game.cursor, cursor_before);
+            assert_eq!(game.cursor.input(), cursor_before);
             pad(game, "pad stick left 0 0");
 
             let mut state = menu.lock().unwrap();
