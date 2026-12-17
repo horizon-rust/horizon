@@ -7403,6 +7403,7 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
                     silent: false,
                     vehicle: None,
                     tick_count: 0,
+                    spawn_data: 0,
                 },
             );
         }
