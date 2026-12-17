@@ -81,6 +81,17 @@ impl Game<'_> {
         for (k, v) in ["x", "y", "z"].into_iter().zip(pos) {
             full.insert(k.into(), Tag::Int(v));
         }
+        // A mod's keys on a vanilla block entity (`<mod>:<name>`, `engine/vanilla-block-extensions`) ride in the
+        // update tag; the typed model has no field for them, so they are kept with the tag the entity was
+        // loaded with, where the parts that draw over its renderer read them (`vanilla_block_entity_view`).
+        if fields
+            .keys()
+            .any(|k| horizon_client::world::is_mod_block_entity_key(&k.to_string_lossy()))
+            || !self.world.block_entity_mod_keys(key).is_empty()
+        {
+            self.world
+                .set_block_entity_metadata(key, &Tag::Compound(full.clone()));
+        }
         if let Some((_, mut loaded)) =
             horizon_client::save::decode_block_entity(&Tag::Compound(full))
         {
