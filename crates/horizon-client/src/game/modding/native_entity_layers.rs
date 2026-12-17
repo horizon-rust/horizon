@@ -399,6 +399,32 @@ pub(super) fn model_frame_step(mob: &Mob, partial: f32, camera: DVec3, pose: Mat
     pose.inverse() * horizon_client::mobs::render::base_transform(mob, partial, camera)
 }
 
+/// Runs `draw` with only `layer` unmasked in the thread-local [`StockLayerScope`], unless the
+/// active first-person body filter suppresses `layer`.
+fn with_stock_layer_redraw_scope(
+    layer: StockLayer,
+    first_person: Option<&mod_api::FirstPersonBody>,
+    draw: impl FnOnce(),
+) {
+    use mod_api::FirstPersonBodyLayer as Body;
+    let filter = match layer {
+        StockLayer::Armor(mod_api::ArmorLayerSlot::Head, _) => Some(Body::Helmet),
+        StockLayer::CustomHead => Some(Body::HeadItem),
+        StockLayer::Wings => Some(Body::Elytra),
+        StockLayer::HeldItem(_) => Some(Body::HeldItems),
+        StockLayer::Arrow | StockLayer::BeeStinger => Some(Body::StuckItems),
+        StockLayer::Deadmau5Ears => Some(Body::Ears),
+        _ => None,
+    };
+    if let (Some(body), Some(filter)) = (first_person, filter)
+        && body.layer_hidden(filter)
+    {
+        return;
+    }
+    let _scope = StockLayerScope::enter(StockLayerMask::ALL.without(layer));
+    draw();
+}
+
 impl Game<'_> {
     /// The layers and hidden stock layers the last load resolved for `mob` (a player's model's for
     /// a player), looked up once per mob a frame. With no layer or hide registered at all, returns
@@ -540,132 +566,119 @@ impl Game<'_> {
         (partial, camera, light): (f32, DVec3, u32),
         out: &mut Vec<Vertex>,
     ) {
-        use mod_api::FirstPersonBodyLayer as Body;
-        let filter = match layer {
-            StockLayer::Armor(mod_api::ArmorLayerSlot::Head, _) => Some(Body::Helmet),
-            StockLayer::CustomHead => Some(Body::HeadItem),
-            StockLayer::Wings => Some(Body::Elytra),
-            StockLayer::HeldItem(_) => Some(Body::HeldItems),
-            StockLayer::Arrow | StockLayer::BeeStinger => Some(Body::StuckItems),
-            StockLayer::Deadmau5Ears => Some(Body::Ears),
-            _ => None,
-        };
-        if let (Some(body), Some(filter)) = (context.first_person, filter)
-            && body.layer_hidden(filter)
-        {
-            return;
-        }
-        let _scope = StockLayerScope::enter(StockLayerMask::ALL.without(layer));
-        let is_player = &*mob.kind.id == PLAYER;
-        match layer {
-            StockLayer::Armor(_, _) => {
-                let atlas = &self.gui.atlas;
-                let lookup = |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
-                if is_player {
-                    let armor = if context.local_player {
-                        self.player_armor_layers()
+        with_stock_layer_redraw_scope(layer, context.first_person, || {
+            let is_player = &*mob.kind.id == PLAYER;
+            match layer {
+                StockLayer::Armor(_, _) => {
+                    let atlas = &self.gui.atlas;
+                    let lookup =
+                        |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
+                    if is_player {
+                        let armor = if context.local_player {
+                            self.player_armor_layers()
+                        } else {
+                            self.worn_armor_layers(mob)
+                        };
+                        horizon_client::mobs::render::render_armor_only(
+                            mob,
+                            (partial, camera, light),
+                            &lookup,
+                            self.res.mob_data(),
+                            &Default::default(),
+                            &armor,
+                            out,
+                        );
                     } else {
-                        self.worn_armor_layers(mob)
-                    };
-                    horizon_client::mobs::render::render_armor_only(
+                        let worn = self.mob_armor_layers(mob);
+                        horizon_client::mobs::render::render_armor_only(
+                            mob,
+                            (partial, camera, light),
+                            &lookup,
+                            self.res.mob_data(),
+                            &worn,
+                            &[],
+                            out,
+                        );
+                    }
+                }
+                StockLayer::Wings => {
+                    if is_player {
+                        let chest = if context.local_player {
+                            self.armor[1].as_ref().map(|s| &*s.item)
+                        } else {
+                            mob.extra.slot_id(horizon_items::equipment::CHEST)
+                        };
+                        self.player_elytra_geometry(mob, chest, camera, partial, light, out);
+                    } else {
+                        self.humanoid_mob_wings_geometry(mob, camera, partial, light, out);
+                    }
+                }
+                StockLayer::Cape => {
+                    if is_player
+                        && !context.invisible
+                        && !horizon_client::mobs::render::hides_cape(mob, &context.hidden_parts)
+                    {
+                        let chest = if context.local_player {
+                            self.armor[1].as_ref().map(|s| &*s.item)
+                        } else {
+                            mob.extra.slot_id(horizon_items::equipment::CHEST)
+                        };
+                        self.player_cape_geometry(mob, chest, camera, partial, light, out);
+                    }
+                }
+                StockLayer::Deadmau5Ears => {
+                    if is_player
+                        && !context.invisible
+                        && let Some(name) = context.player_name
+                    {
+                        self.player_ears_geometry(mob, name, camera, partial, light, out);
+                    }
+                }
+                StockLayer::ParrotOnShoulder => {
+                    if is_player {
+                        self.shoulder_parrots_geometry(mob, camera, partial, light, out);
+                    }
+                }
+                StockLayer::SpinAttackEffect => {
+                    if is_player && context.in_world {
+                        self.spin_attack_geometry(mob, camera, partial, light, out);
+                    }
+                }
+                StockLayer::Arrow | StockLayer::BeeStinger => {
+                    if is_player && context.in_world {
+                        self.stuck_in_body_geometry(mob, id as i32, camera, partial, light, out);
+                    }
+                }
+                StockLayer::HeldItem(_) => {
+                    self.held_item_geometry(
                         mob,
-                        (partial, camera, light),
-                        &lookup,
-                        self.res.mob_data(),
-                        &Default::default(),
-                        &armor,
+                        camera,
+                        f64::from(partial),
+                        light,
+                        context.in_world,
+                        None,
                         out,
                     );
-                } else {
-                    let worn = self.mob_armor_layers(mob);
-                    horizon_client::mobs::render::render_armor_only(
+                }
+                StockLayer::CustomHead => {
+                    if horizon_client::mobs::raider::is_captain(mob) {
+                        self.captain_banner_geometry(mob, camera, f64::from(partial), light, out);
+                        return;
+                    }
+                    self.head_item_geometry(
                         mob,
-                        (partial, camera, light),
-                        &lookup,
-                        self.res.mob_data(),
-                        &worn,
-                        &[],
+                        camera,
+                        f64::from(partial),
+                        light,
+                        context.in_world,
                         out,
                     );
                 }
-            }
-            StockLayer::Wings => {
-                if is_player {
-                    let chest = if context.local_player {
-                        self.armor[1].as_ref().map(|s| &*s.item)
-                    } else {
-                        mob.extra.slot_id(horizon_items::equipment::CHEST)
-                    };
-                    self.player_elytra_geometry(mob, chest, camera, partial, light, out);
-                } else {
-                    self.humanoid_mob_wings_geometry(mob, camera, partial, light, out);
+                StockLayer::SnowGolemHead => {
+                    self.worn_block_geometry(mob, camera, f64::from(partial), light, out);
                 }
             }
-            StockLayer::Cape => {
-                if is_player
-                    && !context.invisible
-                    && !horizon_client::mobs::render::hides_cape(mob, &context.hidden_parts)
-                {
-                    let chest = if context.local_player {
-                        self.armor[1].as_ref().map(|s| &*s.item)
-                    } else {
-                        mob.extra.slot_id(horizon_items::equipment::CHEST)
-                    };
-                    self.player_cape_geometry(mob, chest, camera, partial, light, out);
-                }
-            }
-            StockLayer::Deadmau5Ears => {
-                if is_player
-                    && !context.invisible
-                    && let Some(name) = context.player_name
-                {
-                    self.player_ears_geometry(mob, name, camera, partial, light, out);
-                }
-            }
-            StockLayer::ParrotOnShoulder => {
-                if is_player {
-                    self.shoulder_parrots_geometry(mob, camera, partial, light, out);
-                }
-            }
-            StockLayer::SpinAttackEffect => {
-                if is_player && context.in_world {
-                    self.spin_attack_geometry(mob, camera, partial, light, out);
-                }
-            }
-            StockLayer::Arrow | StockLayer::BeeStinger => {
-                if is_player && context.in_world {
-                    self.stuck_in_body_geometry(mob, id as i32, camera, partial, light, out);
-                }
-            }
-            StockLayer::HeldItem(_) => {
-                self.held_item_geometry(
-                    mob,
-                    camera,
-                    f64::from(partial),
-                    light,
-                    context.in_world,
-                    None,
-                    out,
-                );
-            }
-            StockLayer::CustomHead => {
-                if horizon_client::mobs::raider::is_captain(mob) {
-                    self.captain_banner_geometry(mob, camera, f64::from(partial), light, out);
-                    return;
-                }
-                self.head_item_geometry(
-                    mob,
-                    camera,
-                    f64::from(partial),
-                    light,
-                    context.in_world,
-                    out,
-                );
-            }
-            StockLayer::SnowGolemHead => {
-                self.worn_block_geometry(mob, camera, f64::from(partial), light, out);
-            }
-        }
+        });
     }
 }
 
@@ -831,5 +844,129 @@ mod tests {
 
         let slim_player = test_mob(PLAYER, Species::Zombie, true);
         assert!(table.of(&slim_player).is_none());
+    }
+
+    #[test]
+    fn redraw_scope_emits_hidden_armor_geometry_and_respects_first_person_filter() {
+        use horizon_client::mobs::render::{WornArmor, WornPiece, render_armor_only};
+        use horizon_client::mobs::stock_layer_mask::hidden_stock_layers;
+        use horizon_client::mobs::{MobData, Part, Polygon};
+        use mod_api::{FirstPersonBody, FirstPersonBodyLayer};
+
+        let mut kind = (*test_mob_type("minecraft:zombie", Species::Zombie)).clone();
+        let quad_part = Arc::new(Part {
+            name: "root".into(),
+            pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            polygons: vec![Polygon {
+                normal: [0.0, 0.0, 1.0],
+                vertices: [
+                    [0.0, 0.0, 0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0, 1.0, 0.0],
+                    [1.0, 1.0, 0.0, 1.0, 1.0],
+                    [0.0, 1.0, 0.0, 0.0, 1.0],
+                ],
+                cull_back: false,
+            }],
+            children: Vec::new(),
+        });
+        kind.layers.insert("zombie#helmet".into(), quad_part);
+        let zombie = Mob::new(1, Arc::new(kind), horizon_core::geometry::Vec3::ZERO, 0.0);
+
+        let helmet_layers = [(String::from("entity/equipment/humanoid/iron"), None)];
+        let worn = WornArmor {
+            armor: [
+                Some(WornPiece {
+                    layers: &helmet_layers,
+                    trim: None,
+                }),
+                None,
+                None,
+                None,
+            ],
+            body: None,
+        };
+        let data = MobData {
+            states: Vec::new(),
+            placements: Default::default(),
+            heightmaps: Default::default(),
+            animations: Default::default(),
+            biome_tags: Default::default(),
+            entity_tags: Default::default(),
+            villager_hats: Default::default(),
+            cem: Default::default(),
+            random_textures: Default::default(),
+            emissive: Default::default(),
+            blinks: Default::default(),
+            pois: Default::default(),
+            species_placements: Default::default(),
+            mod_spawns: Default::default(),
+            resolved: Default::default(),
+        };
+        let atlas = |_: &str| Some([0.0, 0.0, 1.0, 1.0]);
+
+        let head_base = StockLayer::Armor(ArmorLayerSlot::Head, ArmorLayerPass::Base);
+        let _outer = StockLayerScope::enter(StockLayerMask::EMPTY.with(head_base));
+
+        // Under the entity's hidden scope, humanoid_armor suppresses the hidden helmet pass.
+        let mut suppressed = Vec::new();
+        render_armor_only(
+            &zombie,
+            (1.0, DVec3::ZERO, 0x00F0_00F0),
+            &atlas,
+            &data,
+            &worn,
+            &[],
+            &mut suppressed,
+        );
+        assert!(
+            suppressed.is_empty(),
+            "hidden helmet base should not draw under the entity's hidden scope"
+        );
+
+        // Redrawing through `with_stock_layer_redraw_scope` unmasks only the requested layer
+        // (and hides all other stock layers) so `render_armor_only` emits the helmet quad.
+        let mut redrawn = Vec::new();
+        with_stock_layer_redraw_scope(head_base, None, || {
+            assert!(!hidden_stock_layers().contains(head_base));
+            assert!(hidden_stock_layers().contains(StockLayer::Cape));
+            render_armor_only(
+                &zombie,
+                (1.0, DVec3::ZERO, 0x00F0_00F0),
+                &atlas,
+                &data,
+                &worn,
+                &[],
+                &mut redrawn,
+            );
+        });
+        assert_eq!(
+            redrawn.len(),
+            4,
+            "hidden stock layer redraw must emit geometry"
+        );
+        assert!(
+            hidden_stock_layers().contains(head_base),
+            "outer hidden scope must be restored after redraw"
+        );
+
+        // First-person body filter suppressing Helmet blocks the redraw too.
+        let mut body = FirstPersonBody::default();
+        body.hide_layer(FirstPersonBodyLayer::Helmet);
+        let mut filtered = Vec::new();
+        with_stock_layer_redraw_scope(head_base, Some(&body), || {
+            render_armor_only(
+                &zombie,
+                (1.0, DVec3::ZERO, 0x00F0_00F0),
+                &atlas,
+                &data,
+                &worn,
+                &[],
+                &mut filtered,
+            );
+        });
+        assert!(
+            filtered.is_empty(),
+            "first-person body filter must suppress matching stock layer redraw"
+        );
     }
 }
