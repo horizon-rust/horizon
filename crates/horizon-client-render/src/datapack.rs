@@ -792,35 +792,6 @@ pub struct DataStore {
     /// apply them to the resource root, below every pack.
     pub filters: Vec<PackFilter>,
 }
-/// Directories read by `DataStore`. All but functions and slot sources
-/// also contribute their raw JSON stacks to the world content tables.
-const DATA_KINDS: &[&str] = &[
-    "advancement",
-    "banner_pattern",
-    "chat_type",
-    "damage_type",
-    "data_maps",
-    "dialog",
-    "dimension_type",
-    "enchantment",
-    "enchantment_provider",
-    "function",
-    "instrument",
-    "item_modifier",
-    "jukebox_song",
-    "loot_table",
-    "painting_variant",
-    "predicate",
-    "recipe",
-    "recipe_filter",
-    "slot_source",
-    "tags",
-    "trade_set",
-    "trim_material",
-    "trim_pattern",
-    "villager_trade",
-];
-
 /// The mob variant registries a world's packs add entries to
 /// (`RegistryDataLoader.WORLDGEN_REGISTRIES`), which `SpawnRegistries` reads.
 pub const MOB_VARIANT_KINDS: [&str; 12] = [
@@ -837,25 +808,48 @@ pub const MOB_VARIANT_KINDS: [&str; 12] = [
     "cat_sound_variant",
     "wolf_sound_variant",
 ];
-/// `<kind-dir>/<ns>:<path>` for a file listed under `DATA_KINDS` or `MOB_VARIANT_KINDS`.
-/// Tag paths keep the nested registry directory after the namespace.
+const CONTENT_KINDS: &[&str] = &[
+    "advancement",
+    "banner_pattern",
+    "chat_type",
+    "context_float_provider",
+    "context_int_provider",
+    "damage_type",
+    "data_maps",
+    "dialog",
+    "dimension_type",
+    "enchantment",
+    "enchantment_provider",
+    "instrument",
+    "item_modifier",
+    "jukebox_song",
+    "loot_table",
+    "painting_variant",
+    "predicate",
+    "recipe",
+    "recipe_filter",
+    "trade_set",
+    "trim_material",
+    "trim_pattern",
+    "villager_trade",
+];
+
+/// `<kind-dir>/<ns>:<path>` for a pack file the content tables read (entries in
+/// [`CONTENT_KINDS`], [`MOB_VARIANT_KINDS`], and `tags/<sub>/`, where the id
+/// keeps the sub path so a nested tag kind stays addressable).
 fn content_id(file: &str) -> Option<String> {
     let rest = file.strip_prefix("data/")?;
     let (ns, rest) = rest.split_once('/')?;
     let (kind, rest) = rest.split_once('/')?;
-    if matches!(kind, "function" | "slot_source") {
-        return None;
-    }
+    // A tag id is `{ns}:{path-under-tags}` (`tags/worldgen/biome/
+    // test:sub/mytag`), the whole path after the namespace, so nested
+    // registries keep their directory (`TagLoader`'s id shape).
     if kind == "tags" {
-        // A tag id is `{ns}:{path-under-tags}` (`tags/worldgen/biome/
-        // test:sub/mytag`), the whole path after the namespace, so nested
-        // registries keep their directory (`TagLoader`'s id shape).
         return Some(format!("tags/{ns}:{}", rest.strip_suffix(".json")?));
     }
-    if !DATA_KINDS.contains(&kind) && !MOB_VARIANT_KINDS.contains(&kind) {
-        return None;
-    }
-    Some(format!("{kind}/{ns}:{}", rest.strip_suffix(".json")?))
+    let path = rest.strip_suffix(".json")?;
+    (CONTENT_KINDS.contains(&kind) || MOB_VARIANT_KINDS.contains(&kind))
+        .then(|| format!("{kind}/{ns}:{path}"))
 }
 /// Whether `filter` hides the file a [`DataStore::files`] key names:
 /// `<kind>/<ns>:<path>` is `data/<ns>/<kind>/<path>.json`, tags included
@@ -990,13 +984,14 @@ impl DataStore {
             let mut seen = std::collections::BTreeSet::new();
             let builtin = pack.id == "vanilla";
             // `list_kinds` walks them in name order.
-            let mut kinds: Vec<&str> = DATA_KINDS
+            let mut load_kinds: Vec<&str> = CONTENT_KINDS
                 .iter()
                 .copied()
                 .chain(MOB_VARIANT_KINDS)
+                .chain(["function", "slot_source", "tags"])
                 .collect();
-            kinds.sort_unstable();
-            for f in pack.list_kinds(&kinds) {
+            load_kinds.sort_unstable();
+            for f in pack.list_kinds(&load_kinds) {
                 if !seen.insert(f.clone()) {
                     continue;
                 }
