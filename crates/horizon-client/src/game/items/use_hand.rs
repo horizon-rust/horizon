@@ -157,7 +157,14 @@ impl Game<'_> {
                     self.swing_arm();
                     return Ok(true);
                 }
-                block_answer = self.use_redstone_ore(hit.pos, held.as_ref())?;
+                block_answer = self.use_redstone_ore(
+                    hit.pos,
+                    hit.face,
+                    hit.point,
+                    hit.inside,
+                    self.keys.held(Mapping::Sneak),
+                    held.as_ref(),
+                )?;
                 match self.use_respawn_anchor(hit.pos, held.as_ref())? {
                     respawn_anchor::AnchorUse::Charged => {
                         self.swing_arm();
@@ -460,7 +467,10 @@ impl Game<'_> {
         }
         // A guest's UseItemOn stops at ItemStack.useOn: what Item.use does
         // (throw, drink, eat, raise, equip) waits for its UseItem.
-        let spawn_egg = stack.item.ends_with("_spawn_egg");
+        let spawn_egg = horizon_client::block_entity_item::is_spawn_egg(
+            &stack,
+            world_items!(self).get(&stack.item),
+        );
         use horizon_client::first_person::UseResult;
         let swings = self.swings_started;
         match self.use_tool(&stack, block_hit.is_some())? {
@@ -642,7 +652,7 @@ impl Game<'_> {
             item: stack.item.to_string(),
             can_use_game_master_blocks: self.can_use_game_master_blocks(),
         };
-        let outcome = if self.player_place_canceled(&ctx) {
+        let outcome = if self.player_placement_canceled(&ctx) {
             PlaceOutcome::Failed
         } else {
             self.sculk_prepare();
@@ -887,6 +897,7 @@ impl Game<'_> {
                     1.0,
                     1.0,
                     super::native_level_effects::SoundBinding::default(),
+                    None,
                 ) {
                     return None;
                 }

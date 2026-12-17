@@ -219,6 +219,31 @@ pub(crate) fn fire_contact(
     bounds: Aabb,
 ) -> f32 {
     let b = bounds.deflate(Vec3::new(1e-5, 1e-5, 1e-5));
+    // Most boxes are in sections without fire: their palettes say so without
+    // reading a cell (a missing chunk reads as air there too).
+    let cells = (
+        [
+            b.min_position().x.floor_i32(),
+            b.min_position().y.floor_i32(),
+            b.min_position().z.floor_i32(),
+        ],
+        [
+            b.max_position().x.floor_i32(),
+            b.max_position().y.floor_i32(),
+            b.max_position().z.floor_i32(),
+        ],
+    );
+    if (0..3)
+        .all(|i| cells.0[i] <= cells.1[i] && i64::from(cells.1[i]) - i64::from(cells.0[i]) <= 64)
+        && !world.may_hold(cells.0, cells.1, |s| {
+            matches!(
+                registry.state(s).map(|d| d.name.as_str()),
+                Some("minecraft:fire") | Some("minecraft:soul_fire")
+            )
+        })
+    {
+        return 0.0;
+    }
     let mut damage = 0.0f32;
     for x in b.min_position().x.floor_i32()..=b.max_position().x.floor_i32() {
         for y in b.min_position().y.floor_i32()..=b.max_position().y.floor_i32() {
@@ -237,29 +262,6 @@ pub(crate) fn fire_contact(
         }
     }
     damage
-}
-/// `CactusBlock.entityInside`: the box (deflated by `1.0E-5`, as in
-/// `Entity.checkInsideBlocks`) touches a cactus; its inside shape is the
-/// whole block.
-pub(crate) fn cactus_contact(
-    world: &World,
-    registry: &horizon_world::registry::BlockRegistry,
-    bounds: Aabb,
-) -> bool {
-    let b = bounds.deflate(Vec3::new(1e-5, 1e-5, 1e-5));
-    for x in b.min_position().x.floor_i32()..=b.max_position().x.floor_i32() {
-        for y in b.min_position().y.floor_i32()..=b.max_position().y.floor_i32() {
-            for z in b.min_position().z.floor_i32()..=b.max_position().z.floor_i32() {
-                if registry
-                    .state(world.block(x, y, z))
-                    .is_some_and(|s| s.name == "minecraft:cactus")
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }
 impl LivingFluidWorld for MotionWorld<'_, '_, '_> {
     fn in_water(&mut self) -> Result<bool> {

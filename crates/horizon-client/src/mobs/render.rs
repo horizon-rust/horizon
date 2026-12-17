@@ -264,6 +264,7 @@ pub fn entity_render_state(m: &Mob, id: u32, partial: f32) -> mod_api::EntityRen
         yaw: m.previous_yaw + super::living::wrap(m.yaw - m.previous_yaw) * partial,
         pitch: pose.x_rot,
         living: Some(living.into()),
+        item: None,
         values: Default::default(),
     }
     .into()
@@ -439,9 +440,16 @@ pub fn jeb_wool_rgb(age: f32) -> u32 {
     };
     mix(16) | mix(8) | mix(0)
 }
-pub const VILLAGER_TYPES: [&str; 7] = [
-    "plains", "desert", "jungle", "savanna", "snow", "swamp", "taiga",
-];
+macro_rules! vanilla_villager_types {
+    ($($name:literal),+ $(,)?) => {
+        pub const VILLAGER_TYPES: [&str; 7] = [$($name),+];
+        pub(super) const VILLAGER_TYPE_IDS: [&str; VILLAGER_TYPES.len()] =
+            [$(concat!("minecraft:", $name)),+];
+    };
+}
+vanilla_villager_types!(
+    "plains", "desert", "jungle", "savanna", "snow", "swamp", "taiga"
+);
 fn baby_or<'a>(
     m: &Mob,
     adult: impl Into<Cow<'a, str>>,
@@ -1267,7 +1275,13 @@ fn layers_into(m: &Mob, age: f32, worn: &WornArmor, v: &mut Vec<Layer>) {
                 (true, false) => ZOMBIE_TYPE_ADULT[ti],
                 (true, true) => ZOMBIE_TYPE_BABY[ti],
             };
-            push(v, model, type_tex, white, false);
+            let texture = m
+                .extra
+                .villager_type
+                .as_deref()
+                .and_then(|id| villager_client::type_texture(id, zombie))
+                .unwrap_or(Cow::Borrowed(type_tex));
+            push(v, model, texture, white, false);
             let nitwit = m.extra.profession.index() == Some(11);
             if !baby && let Some(texture) = villager_client::texture(&m.extra.profession, zombie) {
                 push(v, model, texture, white, false);
@@ -2394,11 +2408,22 @@ pub fn shoulder_parrot(
         super::body_anim::ParrotPose::OnShoulder,
         0.0,
     );
-    let y = if avatar.extra.crouching { -1.3 } else { -1.5 };
+    let y = shoulder_parrot_y(avatar.extra.crouching, anim::legacy_crouch_attachment_y());
     let x = if left { 0.4 } else { -0.4 };
     let base = base * glam::Mat4::from_translation(glam::Vec3::new(x, y, 0.0));
     // ParrotModel's cutout render type with OverlayTexture.NO_OVERLAY.
     draw(model, base, &poses, uv, 0xFFFF_FFFF, light, 0, out);
+}
+/// `ParrotOnShoulderLayer.submitOnShoulder`'s shoulder height. 1.8.9's crouch
+/// pose leaves the body where it stands, so the parrot follows the body down
+/// 3.2 model pixels (0.2 blocks) from vanilla's -1.3 to -1.5. `attachment_y`
+/// is in model pixels; the translation is in blocks.
+fn shoulder_parrot_y(crouching: bool, attachment_y: f32) -> f32 {
+    if crouching {
+        -1.3 + attachment_y / 16.0
+    } else {
+        -1.5
+    }
 }
 /// `ParrotRenderer.getVariantTexture` for `Parrot.Variant.byId` (an id out
 /// of range is clamped).
@@ -3244,6 +3269,7 @@ fn render_visible_with_packs(
         // VillagerProfessionLayer: the type layer under a profession's full hat draws on
         // `noHatModel`, a model of its own, the others on the parent model.
         let type_hat_shown = if matches!(m.species(), Species::Villager | Species::ZombieVillager)
+            && m.extra.villager_type.is_none()
             && let Some((folder, _variant)) = layer
                 .texture
                 .split_once("/type/")
@@ -4525,6 +4551,15 @@ mod tests {
         assert_eq!(snap_to_face(0.75), 1.0);
         assert_eq!(snap_to_face(0.5), 0.5);
         assert_eq!(snap_to_face(0.1), 0.5);
+    }
+
+    #[test]
+    fn legacy_crouch_moves_the_shoulder_parrot_to_minus_one_point_five_blocks() {
+        let legacy = anim::legacy_crouch_attachment_y_for(true);
+        assert_eq!(legacy, -3.2);
+        assert_eq!(shoulder_parrot_y(true, legacy), -1.5);
+        assert_eq!(shoulder_parrot_y(true, 0.0), -1.3);
+        assert_eq!(shoulder_parrot_y(false, legacy), -1.5);
     }
 
     #[test]

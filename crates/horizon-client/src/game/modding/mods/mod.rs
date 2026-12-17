@@ -82,6 +82,11 @@ pub(super) struct ModsState {
         Arc<std::sync::OnceLock<Result<crate::game::load_conditions::ConditionTable, String>>>,
     pub(super) profession_declarations:
         Arc<std::sync::OnceLock<Vec<(String, mod_api::ProfessionDefinition)>>>,
+    pub(super) villager_type_declarations:
+        Arc<std::sync::OnceLock<Vec<(String, mod_api::VillagerTypeDefinition)>>>,
+    pub(super) villager_types: Arc<
+        std::sync::OnceLock<Result<Arc<horizon_client::mobs::villager_types::Registry>, String>>,
+    >,
     /// Saved switches gate the first data inventory while registration keeps
     /// its existing startup ordering. Runtime dispatch owns later switches.
     pub(super) code_switches: Option<Arc<CodeSwitches>>,
@@ -1602,15 +1607,16 @@ fn register_menu_types(
             from: l.from.into(),
             count: l.count.into(),
         });
-        (
-            m.id.clone(),
-            m.slots.into(),
-            m.data_slots.into(),
+        containers::ModMenuType {
+            id: Box::leak(m.id.clone().into_boxed_str()),
+            slots: m.slots.into(),
+            data_slots: m.data_slots.into(),
             results,
             inputs,
             crafting,
             links,
-        )
+            player_equipment: m.player_equipment,
+        }
     }));
     if !set
         && containers::mod_menu_types()
