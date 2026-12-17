@@ -90,17 +90,17 @@ pub enum BlockEntityPartError {
         /// The block entity type that was refused.
         kind: BlockEntityTypeKey,
     },
-    /// A Part attached to vanilla blocks (`block_entity_render_part`) answers a hook other than the
-    /// render ones: the game never ticks or stores anything for a vanilla block entity.
-    RenderOnly {
-        /// The Part type that was refused.
-        part: &'static str,
-    },
     /// This Part type is already attached to the entity type.
     Duplicate {
         /// The block entity type that was refused.
         kind: BlockEntityTypeKey,
         /// The Part type that is already attached.
+        part: &'static str,
+    },
+    /// A Part attached to vanilla blocks (`block_entity_render_part`) answers a hook other than the
+    /// render ones: the game never ticks or stores anything for a vanilla block entity.
+    RenderOnly {
+        /// The Part type that was refused.
         part: &'static str,
     },
 }
