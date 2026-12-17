@@ -314,8 +314,8 @@ pub use entity_batch::{
     DRAGON_RAYS_OVERLAY, DYNAMIC_OPAQUE_OVERLAY, DYNAMIC_TRANSLUCENT_OVERLAY, ENERGY_SWIRL_OVERLAY,
     FADED_GLINT_ITEM_OVERLAY, FLUID_OVERLAY, OIT_ENTITY, SHADOW_OVERLAY,
     TERRAIN_MODEL_CUTOUT_MIPPED_OVERLAY, TERRAIN_MODEL_CUTOUT_OVERLAY, TERRAIN_MODEL_SOLID_OVERLAY,
-    TEXT_POLYGON_OFFSET_OVERLAY, TRANSLUCENT_GLINT_ITEM_OVERLAY, TRANSLUCENT_ITEM_OVERLAY,
-    TRANSLUCENT_PARTICLE_OVERLAY, WATER_MASK_OVERLAY, WORLD_TEXT_OVERLAY,
+    TERRAIN_MODEL_TRANSLUCENT_OVERLAY, TEXT_POLYGON_OFFSET_OVERLAY, TRANSLUCENT_GLINT_ITEM_OVERLAY,
+    TRANSLUCENT_ITEM_OVERLAY, TRANSLUCENT_PARTICLE_OVERLAY, WATER_MASK_OVERLAY, WORLD_TEXT_OVERLAY,
     WORLD_TEXT_POLYGON_OFFSET_OVERLAY, collect_dynamic_texture_runs, dynamic_texture_handle,
     encode_dynamic_texture_handle, is_dynamic_overlay, is_native_terrain, mark_oit,
 };
@@ -2064,7 +2064,7 @@ pub struct Renderer {
     text_polygon_offset_pipeline: wgpu::RenderPipeline,
     world_text_pipeline: wgpu::RenderPipeline,
     fluid_pipeline: wgpu::RenderPipeline,
-    terrain_model_pipelines: [wgpu::RenderPipeline; 3],
+    terrain_model_pipelines: [wgpu::RenderPipeline; 4],
     celestial: celestial::Celestial,
     /// Depth-equal (`CompareFunction::Equal` at reversed-Z `z = 0.0`) celestial
     /// pipelines and far-plane-pinned globals for drawing sun, moon and End sky
@@ -11939,6 +11939,7 @@ impl Renderer {
             native_solid_quads,
             native_cutout_quads,
             native_cutout_mipped_quads,
+            native_translucent_quads,
             dynamic_opaque_quads,
             dynamic_translucent_quads,
         ] = self.entity_batch.update_with_particles(
@@ -11996,6 +11997,7 @@ impl Renderer {
             + native_solid_quads
             + native_cutout_quads
             + native_cutout_mipped_quads
+            + native_translucent_quads
             + dynamic_opaque_quads
             + dynamic_translucent_quads;
         laps.lap("r_draw_lists");
@@ -12009,6 +12011,7 @@ impl Renderer {
             - native_solid_quads
             - native_cutout_quads
             - native_cutout_mipped_quads
+            - native_translucent_quads
             - dynamic_opaque_quads
             - dynamic_translucent_quads;
         let pack_draws_clouds = pack_post
@@ -14439,20 +14442,21 @@ impl Renderer {
                     pack_frame(&mut pass);
                 }
             }
-            // Native terrain models use the block sprite arrays with vanilla's
-            // moving-block sampler, their own alpha cutoffs, and ordinary opaque
-            // depth. Storage follows the existing materials without moving their
-            // indices or frame tails.
+            // Native terrain models use the block sprite arrays with their own
+            // alpha/mipmap policies and depth writes. Translucent copies draw after
+            // opaque terrain models and before fluid boxes, sorted far to near.
             let mut first = world_quads
                 - native_solid_quads
                 - native_cutout_quads
                 - native_cutout_mipped_quads
+                - native_translucent_quads
                 - dynamic_opaque_quads
                 - dynamic_translucent_quads;
             for (i, count) in [
                 native_solid_quads,
                 native_cutout_quads,
                 native_cutout_mipped_quads,
+                native_translucent_quads,
             ]
             .into_iter()
             .enumerate()
@@ -17381,7 +17385,7 @@ mod tests {
         let vertices = &batch.combined;
         assert_eq!(
             counts,
-            [4, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            [4, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
         assert_eq!(
             vertices
