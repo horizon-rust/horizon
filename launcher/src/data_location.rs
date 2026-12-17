@@ -520,6 +520,9 @@ fn migrate_locked(
     let mut ours = None;
     let result = (|| {
         fs::create_dir_all(&target).map_err(|e| problem(&target, e))?;
+        // Open the destination filesystem descriptor(s) before the first write so Linux `syncfs`
+        // reports any writeback error that occurs during copying or preparation.
+        let sync_guard = DestinationSync::open(&target, &destination)?;
         let stage = claim_stage(&target)?;
         ours = Some(stage.clone());
         let mut staged = layout(&source, &stage);
@@ -573,6 +576,9 @@ fn migrate_locked(
             fs::create_dir_all(&staged.build).map_err(|e| problem(&staged.build, e))?;
         }
         prepare(&staged, &destination)?;
+        // Flush copied files and directories before the final renames: a writeback failure leaves
+        // only the staging folder in `target`, so the move remains cleanly retryable.
+        sync_guard.sync(&staged)?;
         // The last point at which progress may stop the move. From the first rename on it runs
         // to its commit or fails on its own: a stop between the renames would leave the
         // destination neither moved nor open to a retry.
@@ -593,7 +599,7 @@ fn migrate_locked(
         // Before the commit, so a stage that is left never holds data a location names.
         fs::remove_dir(&stage).map_err(|e| problem(&stage, e))?;
         runtime.make(&destination.launcher)?;
-        sync_destination(&target, &destination)?;
+        sync_dir(&target)?;
         commit(bootstrap, &destination)?;
         Ok(destination.clone())
     })();
@@ -1181,39 +1187,107 @@ fn commit(bootstrap: &Path, roots: &Roots) -> Result<()> {
     Ok(())
 }
 
-fn sync_destination(target: &Path, destination: &Roots) -> Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        sync_filesystem(target)?;
-        if !within(&destination.build, target) {
-            sync_filesystem(&destination.build)?;
+/// Pre-opened destination filesystem descriptor(s) for Linux `syncfs` durability barriers.
+/// Opening before the first destination write ensures `syncfs` samples `s_wb_err` prior to all
+/// copied files and reports any writeback error that occurs during relocation.
+#[cfg(target_os = "linux")]
+struct DestinationSync {
+    target: (File, PathBuf),
+    separate_build: Option<(File, PathBuf)>,
+}
+
+#[cfg(not(target_os = "linux"))]
+struct DestinationSync;
+
+impl DestinationSync {
+    fn open(target: &Path, destination: &Roots) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            let target_dir = File::open(target).map_err(|e| problem(target, e))?;
+            let separate_build = if !within(&destination.build, target) {
+                let anchor = destination
+                    .build
+                    .parent()
+                    .filter(|p| p.is_dir())
+                    .unwrap_or(&destination.build);
+                let dir = File::open(anchor).map_err(|e| problem(anchor, e))?;
+                Some((dir, anchor.to_path_buf()))
+            } else {
+                None
+            };
+            Ok(Self {
+                target: (target_dir, target.to_path_buf()),
+                separate_build,
+            })
         }
-        Ok(())
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (target, destination);
+            Ok(Self)
+        }
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = destination;
-        sync_dir(target)
+
+    fn sync(&self, staged: &Roots) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        {
+            let mut target_roots = vec![staged.launcher.as_path(), staged.game.as_path()];
+            if self.separate_build.is_none() && !within(&staged.build, &staged.launcher) {
+                target_roots.push(staged.build.as_path());
+            }
+            sync_filesystem(&self.target.0, &self.target.1, &target_roots)?;
+            if let Some((ref build_dir, ref build_path)) = self.separate_build {
+                sync_filesystem(build_dir, build_path, &[staged.build.as_path()])?;
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = staged;
+            Ok(())
+        }
     }
 }
 
-/// Flush all dirty data and metadata on the filesystem containing `path` in one barrier,
-/// instead of `fsync`ing every copied file and directory during `copy_tree`.
+/// Flush all dirty data and metadata on the filesystem of `dir` in one barrier, instead of
+/// `fsync`ing every copied file and directory during `copy_tree`. If the kernel returns `ENOSYS`,
+/// fall back to an error-reporting per-file/per-directory `sync_all` walk over `fallback_roots`.
 #[cfg(target_os = "linux")]
-fn sync_filesystem(path: &Path) -> Result<()> {
+fn sync_filesystem(dir: &File, path: &Path, fallback_roots: &[&Path]) -> Result<()> {
     use std::os::fd::AsRawFd;
-    let dir = File::open(path).map_err(|e| problem(path, e))?;
     // SAFETY: `dir` is an open file descriptor owned by this scope.
     if unsafe { libc::syncfs(dir.as_raw_fd()) } == 0 {
         return Ok(());
     }
     let error = std::io::Error::last_os_error();
     if error.raw_os_error() == Some(libc::ENOSYS) {
-        // SAFETY: `sync` takes no arguments and waits for I/O completion on Linux.
-        unsafe { libc::sync() };
-        return Ok(());
+        for root in fallback_roots {
+            if root.exists() {
+                sync_tree(root)?;
+            }
+        }
+        return sync_dir(path);
     }
     Err(problem(path, error))
+}
+
+#[cfg(target_os = "linux")]
+fn sync_tree(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path).map_err(|e| problem(path, e))?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(path).map_err(|e| problem(path, e))? {
+            let entry = entry.map_err(|e| problem(path, e))?;
+            sync_tree(&entry.path())?;
+        }
+        sync_dir(path)?;
+    } else if meta.is_file() {
+        File::open(path)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| problem(path, e))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn sync_dir(path: &Path) -> Result<()> {
