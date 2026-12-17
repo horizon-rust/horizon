@@ -274,8 +274,12 @@ pub struct PosedParts {
 }
 
 impl PosedParts {
-    /// Changes `part`'s pose. Returns `false` when the model lacks that part.
+    /// Changes `part`'s pose. Returns `false` when the model lacks that part or any pose
+    /// component is non-finite.
     pub fn set_pose(&mut self, part: HumanoidPart, pose: crate::PartPose) -> bool {
+        if !pose.is_finite() {
+            return false;
+        }
         let Some(current) = self.parts[part as usize].as_mut() else {
             return false;
         };
@@ -529,6 +533,20 @@ mod tests {
         let names: Vec<_> = HumanoidPart::ALL.iter().map(|p| p.model_name()).collect();
         assert_eq!(names.len(), 12);
         assert!(names.contains(&"left_pants") && names.contains(&"hat"));
+    }
+
+    #[test]
+    fn posed_parts_reject_non_finite_edits_without_changing_the_pose() {
+        let mut parts = PosedParts::new(|part| {
+            matches!(part, HumanoidPart::Head | HumanoidPart::Body)
+                .then_some(([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0], true))
+        })
+        .unwrap();
+        let before = parts.get(HumanoidPart::Head).unwrap();
+        let mut bad = before.pose;
+        bad.x_rot = f32::NAN;
+        assert!(!parts.set_pose(HumanoidPart::Head, bad));
+        assert_eq!(parts.get(HumanoidPart::Head), Some(before));
     }
 
     #[test]

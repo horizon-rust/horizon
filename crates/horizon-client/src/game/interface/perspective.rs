@@ -987,10 +987,10 @@ impl Game<'_> {
             // CapeLayer: no cape on an invisible player (`isInvisible`, whoever looks), nor
             // when a mod's `render_player_pre` hid it.
             if !self.own_invisible() && !horizon_client::mobs::render::hides_cape(m, &hidden) {
-                self.player_cape_geometry(m, chest, camera, alpha as f32, packed, out);
+                self.player_cape_geometry(m, chest, camera, alpha as f32, packed, posed, out);
             }
             if shows(Layer::Ears) {
-                self.player_ears_geometry(m, &name, camera, alpha as f32, packed, out);
+                self.player_ears_geometry(m, &name, camera, alpha as f32, packed, posed, out);
             }
             if shows(Layer::Cosmetics) {
                 self.own_layers_geometry(
@@ -1153,7 +1153,7 @@ impl Game<'_> {
         });
         let chest = self.armor[1].as_ref().map(|s| &*s.item);
         if !self.own_invisible() {
-            self.player_cape_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, &mut verts);
+            self.player_cape_geometry(&m, chest, camera, 1.0, 240 | 240 << 8, None, &mut verts);
         }
         self.player_ears_geometry(
             &m,
@@ -1161,6 +1161,7 @@ impl Game<'_> {
             camera,
             1.0,
             240 | 240 << 8,
+            None,
             &mut verts,
         );
         let picture = horizon_hooks::players::Pass::Picture;
@@ -1534,6 +1535,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         partial: f32,
         light: u32,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
         let Some(rect) = m
@@ -1574,6 +1576,7 @@ impl Game<'_> {
             [rect.u0, rect.v0, rect.u1, rect.v1],
             light,
             self.res.mob_data(),
+            posed,
             out,
         );
     }
@@ -1586,6 +1589,7 @@ impl Game<'_> {
         camera: glam::DVec3,
         partial: f32,
         light: u32,
+        posed: Option<&mod_api::PosedParts>,
         out: &mut Vec<horizon_client_render::render_geometry::Vertex>,
     ) {
         if name != "deadmau5" {
@@ -1608,6 +1612,7 @@ impl Game<'_> {
             [rect.u0, rect.v0, rect.u1, rect.v1],
             light,
             self.res.mob_data(),
+            posed,
             out,
         );
     }

@@ -1,4 +1,48 @@
 #[test]
+fn a_model_modifier_is_applied_to_a_separately_posed_layer() {
+    use super::super::anim;
+
+    let (mob, data) = humanoid_zombie();
+    let mut body = anim::Poses::new(&mob.kind.model);
+    anim::setup(&mob, &anim::state(&mob, 0.5), &mut body, &data.animations);
+    let mut accepted = posed_parts(&body).unwrap();
+    let mut arm = accepted.get(mod_api::HumanoidPart::RightArm).unwrap().pose;
+    arm.x += 12.0;
+    assert!(accepted.set_pose(mod_api::HumanoidPart::RightArm, arm));
+
+    // Armor is a separately reset model, but shares the body model's part names.
+    let armor_model = mob.kind.model.clone();
+    let mut armor = anim::Poses::new(&armor_model);
+    anim::setup(&mob, &anim::state(&mob, 0.5), &mut armor, &data.animations);
+    assert_ne!(
+        armor.pose_of("right_arm").unwrap()[0],
+        accepted.get(mod_api::HumanoidPart::RightArm).unwrap().pose.x
+    );
+    apply_posed_parts(&mut armor, &accepted);
+    assert_eq!(
+        armor.pose_of("right_arm").unwrap()[0],
+        accepted.get(mod_api::HumanoidPart::RightArm).unwrap().pose.x
+    );
+}
+
+#[test]
+fn host_pose_application_ignores_non_finite_wire_values() {
+    use super::super::anim;
+
+    let (mob, data) = humanoid_zombie();
+    let mut poses = anim::Poses::new(&mob.kind.model);
+    anim::setup(&mob, &anim::state(&mob, 0.5), &mut poses, &data.animations);
+    let original = poses.pose_of("head").unwrap();
+    let mut parts = posed_parts(&poses).unwrap();
+    let head = parts.parts[mod_api::HumanoidPart::Head as usize]
+        .as_mut()
+        .unwrap();
+    head.pose.x_rot = f32::NAN;
+    apply_posed_parts(&mut poses, &parts);
+    assert_eq!(poses.pose_of("head"), Some(original));
+}
+
+#[test]
 fn a_model_modifier_changes_the_body_layers_and_kept_pose_once() {
     let (mob, data) = humanoid_zombie();
     let atlas = |_: &str| Some([0.0, 0.0, 1.0, 1.0]);

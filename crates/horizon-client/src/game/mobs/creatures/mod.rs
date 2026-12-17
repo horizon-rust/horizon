@@ -9267,13 +9267,13 @@ impl Game<'_> {
                 );
             let (mut skinned, mut parts, added) = (None, None, self.mod_layers(mob));
             let want_parts = self.mod_parts_wanted(hooks, is_player, added.is_some());
-            let mut posed = None;
+            let posed = std::cell::Cell::new(None);
             let mut modify_pose = |parts: &mut mod_api::PosedParts| {
-                if let Some(previous) = posed {
+                if let Some(previous) = posed.get() {
                     *parts = previous;
                 } else {
                     self.mod_render_model(mob, false, alpha as f32, parts);
-                    posed = Some(*parts);
+                    posed.set(Some(*parts));
                 }
             };
             let use_modifier = hooks.model_modifier();
@@ -9386,8 +9386,10 @@ impl Game<'_> {
                 }
             }
             // AvatarRenderer.shouldRenderLayers: a spectator draws no layers.
+            let posed = posed.get();
             let layers = horizon_client::mobs::render::layers_shown(mob);
             if is_player && layers {
+                let posed = posed.as_ref();
                 // PlayerRenderer's CapeLayer, WingsLayer, ParrotOnShoulderLayer
                 // and SpinAttackEffectLayer. Only the cape hides with the body;
                 // the others have no `isInvisible` check.
@@ -9395,10 +9397,26 @@ impl Game<'_> {
                 // `CapeLayer` and `Deadmau5EarsLayer`: `!state.isInvisible`, whoever sees the body;
                 // the cape also not when a mod's `render_player_pre` hid it.
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
-                    self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
+                    self.player_cape_geometry(
+                        mob,
+                        chest,
+                        camera,
+                        alpha as f32,
+                        packed,
+                        posed.as_ref(),
+                        out,
+                    );
                 }
                 if !invisible && let Some(name) = self.remote_player_name(mob.id) {
-                    self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
+                    self.player_ears_geometry(
+                        mob,
+                        name,
+                        camera,
+                        alpha as f32,
+                        packed,
+                        posed.as_ref(),
+                        out,
+                    );
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
                 self.shoulder_parrots_geometry(mob, camera, alpha as f32, packed, out);
