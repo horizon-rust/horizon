@@ -201,10 +201,11 @@ which runs them on main a batch of merges at a time, on the dedicated z2-mini Li
   its Cargo process group is stopped and the run fails.
 - The verdict report, `verdict-<run id>-<attempt>.json` (the run's `parity-main-verdict` artifact, uploaded best
   effort), holds the head, the base, the run id and attempt, the exit code, each failed harness's tries (the batch's,
-  its retry if `tools/parity.py` gave one, the rerun at HEAD) and `repeat_flakers`: harnesses not on `known_flaky`
-  that passed only when run again in 3 or more of the last 10 runs (kept in
-  `.local/parity-runner/verdict-history.json` on the runner). The run's summary names each; they don't fail it: put
-  one on `known_flaky` with its issue, or fix it. Neither the report nor the history can change the verdict.
+  its retry if `tools/parity.py` gave one, the rerun at HEAD) and `repeat_flakers`: harnesses not on a
+  known-flaky registry entry (`tools/differences/`) that passed only when run again in 3 or more of the last 10
+  runs (kept in `.local/parity-runner/verdict-history.json` on the runner). The run's summary names each; they
+  don't fail it: give one a known-flaky entry with its issue, or fix it. Neither the report nor the history can
+  change the verdict.
 - The `parity-main-prebuild-timings` artifact (7 days, best effort) tells which crates take the probe prebuild's
   minutes: Cargo's `--timings` report of each prebuild run (`cargo-NN.html`, the largest left out above 20 MB in
   all) and `prebuild-calls.txt`, each run's `cargo N/M` line with the change in the machine's sccache hits and
@@ -216,15 +217,15 @@ which runs them on main a batch of merges at a time, on the dedicated z2-mini Li
   a broken or flaky harness holds only what landed after the last green run, never the whole Nightly (before
   2026-11-03, any later failure held every Nightly until a run passed again: 30 h without one). `release.yml`
   also starts when a parity-main run finishes. A forced run (`force=true`) doesn't wait for parity-main.
-- A harness that keeps failing on main while its issue is open goes on `known_failing` in
-  `tools/parity_hosts.json` ([parity-workflow.md](parity-workflow.md)): it still runs and reports, but no longer
+- A harness that keeps failing on main while its issue is open gets a known-failing entry in
+  `tools/differences/` ([parity-workflow.md](parity-workflow.md)): it still runs and reports, but no longer
   fails parity-main, so main's last green commit moves on and later merges are checked and bisected on their own.
   From 2026-11-15 to 11-17 one batch of regressions kept every run red and no Nightly could ship. Harnesses whose
-  difference harms players (crashes, saves, multiplayer) stay off the list: they hold the Nightly until fixed.
+  difference harms players (crashes, saves, multiplayer) stay off the registry: they hold the Nightly until fixed.
 
 A pull request still runs its own parity job when it changes a harness script, an oracle
 (`mods/horizon/src/test/`), a probe (`crates/*/examples/`, `game/*_fixture.rs`, `game/*_harness.rs`), the runner
-(`tools/parity*.py`, `tools/lab.py`, `tools/parity_hosts.json`, `parity*.yml`), or carries the `run-parity` label
+(`tools/parity*.py`, `tools/lab.py`, `tools/parity_hosts.json`, `tools/differences/`, `parity*.yml`), or carries the `run-parity` label
 (`run-parity.yml` runs it when the label is added).
 
 ## Game releases
@@ -776,7 +777,10 @@ release.
 - Windows also publishes `horizon-launcher-setup.exe` (x64) and `horizon-launcher-setup-arm64.exe`, the launcher's
   binary under another name: with no
   arguments it opens the per-user setup (`launcher/src/installer.rs`) instead of Home, and
-  `horizon-launcher.exe uninstall` removes it again. Both files are in the release's signed `SHA256SUMS`.
+  `horizon-launcher.exe uninstall` removes it again. When `SIGNPATH_ORGANIZATION_ID` is configured on a real `main`
+  release, the `sign` job (`release` environment) Authenticode-signs the Windows ZIPs and setup executables via
+  SignPath Foundation before `SHA256SUMS` is generated ([`packaging/windows/README.md`](../packaging/windows/README.md)).
+  Both files are in the release's signed `SHA256SUMS`.
 
 Making a launcher release GitHub's latest instead would break servers: builds of `horizon-server` from before signed
 lists ask for `releases/latest` and expect the game's archives there. A server that

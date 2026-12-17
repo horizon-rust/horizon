@@ -130,10 +130,14 @@ impl StartupMenu {
             );
             title.last_server = settings.file.string("lastServer");
             title.skip_multiplayer_warning = settings.file.bool("skipMultiplayerWarning");
-            // Gui.addInitialScreens: the accessibility onboarding comes first.
-            if settings.file.bool("onboardAccessibility") {
+            // Gui.addInitialScreens: the accessibility onboarding comes first,
+            // and having queued it makes the initial title keep its logo
+            // through the fade-in (`new TitleScreen(true, LogoRenderer(keep))`).
+            let onboarding = settings.file.bool("onboardAccessibility");
+            if onboarding {
                 title.start_onboarding();
             }
+            title.start_title_fade(onboarding);
             self.title = Some(title);
         }
         if let Some(title) = &mut self.title {
@@ -701,7 +705,7 @@ impl Loading {
                         &self.settings.horizon.shader_pack,
                     );
                     if key != self.settings.horizon.shader_pack {
-                        self.settings.horizon.shader_pack = key;
+                        self.settings.set_shader_pick(key);
                         self.save_menu_settings();
                     }
                     self.settings.shader_packs =
@@ -1445,6 +1449,7 @@ impl Loading {
                 Some(Ok(loaded)) => Some(&*loaded.pack.item_renderer),
                 _ => None,
             };
+            title.set_title_banner_parallax(self.settings.extras.title_banner_parallax);
             title.draw_with_items(
                 &gui.atlas,
                 items,
@@ -1952,9 +1957,20 @@ mod tests {
         super::super::native_entity_refs::tests::with_client_game(|game| {
             game.title = Some(game.new_title(PathBuf::from("saves")));
             game.open_options_at(true, Page::Packs);
+            // `MouseHandler.onDrop` logs the input with the framerate tracker,
+            // so the drop stamps last_input like any other input.
+            let stale = [3600, 600, 60, 1]
+                .iter()
+                .find_map(|secs| Instant::now().checked_sub(Duration::from_secs(*secs)))
+                .expect("a checkable past instant");
+            game.last_input = stale;
             game.handle_window_event_inner(
                 &Loop,
                 WindowEvent::DroppedFile(source.join("Game pack")),
+            );
+            assert!(
+                game.last_input > stale,
+                "a file drop stamps the input time the inactivity FPS limit reads"
             );
             assert!(game.ui.options.pack_screen.as_ref().unwrap().confirming());
             assert!(!packs::packs_dir().join("Game pack").exists());
