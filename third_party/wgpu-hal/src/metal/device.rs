@@ -161,7 +161,8 @@ const fn convert_vertex_format_to_naga(format: wgt::VertexFormat) -> nt::VertexF
 /// Rewrites Naga's compute MSL for Haswell-era Intel drivers. Those compilers abort on
 /// `max_total_threads_per_threadgroup` and on references to runtime-sized arrays of structs
 /// or atomics. Element pointers preserve the indexing semantics without either construct.
-fn legacy_intel_compute(source: &str) -> String {
+fn legacy_intel_compute(source: &str) -> alloc::string::String {
+    use alloc::string::String;
     const ATTRIBUTE: &str = "[[max_total_threads_per_threadgroup(";
     let mut source = source.to_owned();
     while let Some(start) = source.find(ATTRIBUTE) {
