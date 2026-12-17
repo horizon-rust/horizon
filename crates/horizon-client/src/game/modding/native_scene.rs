@@ -171,7 +171,7 @@ fn scene_block_entity_context<'a>(
     glyph: &'a dyn Fn(char) -> horizon_client::font::Glyph,
 ) -> BlockEntityScene<'a> {
     BlockEntityScene {
-        camera: DVec3::ZERO,
+        camera,
         spyglass_outline: false,
         orientation: Quat::IDENTITY,
         anim,
@@ -371,6 +371,8 @@ pub(super) struct SceneQuad {
     pub(super) corners: [Vec3; 4],
     pub(super) uv: [[f32; 2]; 4],
     pub(super) color: u32,
+    /// Per-vertex light for entity geometry; block-model quads use the scene block light.
+    pub(super) light: Option<[u8; 2]>,
     pub(super) normal: Vec3,
     /// Dropped when it faces away: block model faces, and the quads a block
     /// entity marks for culling as `entity.wgsl` does (`CULL_BACK`,
@@ -661,6 +663,7 @@ impl Game<'_> {
         let vanilla_scene = scene_block_entity_context(
             self,
             &scene_world,
+            DVec3::from_array(view.center.map(f64::from)),
             partial,
             i64::try_from(tick).unwrap_or(i64::MAX),
             &anim,
