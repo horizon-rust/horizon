@@ -309,6 +309,34 @@ pub mod tests {
     }
 
     #[test]
+    pub(crate) fn a_render_only_part_attaches_to_vanilla_blocks_and_nothing_else() {
+        struct Wax;
+        #[mod_api::horizon_part]
+        impl BlockPart for Wax {}
+        #[mod_api::horizon_part]
+        impl BlockEntityPart for Wax {
+            fn block_entity_submit(&self, _: &dyn ClientHost, _: &mut BlockEntitySubmitEvent<'_>) {}
+        }
+        let mut r = super::PartRegistrar::new("test");
+        (&mut r as &mut dyn Registrar)
+            .block_entity_render_part(&["minecraft:jukebox", "minecraft:bell"], Wax)
+            .unwrap();
+        assert_eq!(r.parts.block_entities["minecraft:jukebox"].len(), 1);
+        assert_eq!(r.parts.block_entities["minecraft:bell"].len(), 1);
+        assert_eq!(r.parts.blocks["minecraft:bell"].len(), 1);
+        assert!(r.refused.is_empty());
+        // a mod block is not for this call, and a part that ticks is refused whole
+        let _ = (&mut r as &mut dyn Registrar).block_entity_render_part(&["test:press"], Wax);
+        assert_eq!(r.refused.len(), 1, "{:?}", r.refused);
+        assert!(!r.parts.block_entities.contains_key("test:press"));
+        assert_eq!(
+            (&mut r as &mut dyn Registrar).block_entity_render_part(&["minecraft:lectern"], Press),
+            Err(BlockEntityPartError::RenderOnly { part: type_name::<Press>() }),
+        );
+        assert!(!r.parts.block_entities.contains_key("minecraft:lectern"));
+    }
+
+    #[test]
     pub(crate) fn a_duplicate_native_part_returns_its_typed_error_and_keeps_the_first() {
         let mut r = super::PartRegistrar::new("test");
         let kind = (&mut r as &mut dyn Registrar)
@@ -577,6 +605,54 @@ impl BlockEntitiesRegistrar for PartRegistrar {
                 part: kind,
             })
         }
+    }
+
+    fn attach_block_entity_render_part(
+        &mut self,
+        blocks: Vec<String>,
+        kind: &'static str,
+        part: Arc<dyn BlockEntityPart>,
+    ) -> Result<(), crate::BlockEntityPartError> {
+        let render = |hook: &Option<HookId>| {
+            matches!(
+                hook,
+                None | Some(
+                    HookId::BlockEntitySubmit
+                        | HookId::BlockEntityRenderBoundingBox
+                        | HookId::BlockEntityViewDistance
+                )
+            )
+        };
+        if !part.block_entity_subscribed().iter().all(render) {
+            return Err(crate::BlockEntityPartError::RenderOnly { part: kind });
+        }
+        for block in &blocks {
+            if !block.starts_with("minecraft:") {
+                self.refused.push(format!(
+                    "mod {} attached {kind} to {block} with block_entity_render_part, which is for vanilla blocks",
+                    self.mod_id
+                ));
+                continue;
+            }
+            let attached = Attached {
+                mod_id: self.mod_id,
+                mod_index: self.mod_index,
+                order: self.registered + 1,
+                type_name: kind,
+                part: part.clone(),
+            };
+            let block_part: Arc<dyn BlockPart> = part.clone();
+            if insert_part(
+                &mut self.parts.blocks,
+                block,
+                attached.with_part(block_part),
+                &mut self.refused,
+            ) {
+                insert_part(&mut self.parts.block_entities, block, attached, &mut self.refused);
+                self.registered += 1;
+            }
+        }
+        Ok(())
     }
 
     fn declare_block_entity_part_state(

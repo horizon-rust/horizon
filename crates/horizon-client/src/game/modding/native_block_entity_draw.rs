@@ -820,6 +820,28 @@ impl Game<'_> {
             })
             .collect()
     }
+    /// The block entity at `pos` as a `ModBlockEntity` for the parts that draw over a vanilla block
+    /// entity's renderer: its type id and the tag it was loaded or set with, minus `id`, `x`, `y`, `z` and
+    /// `Items`. The revision is a hash of that tag, so kept geometry follows its contents.
+    fn vanilla_block_entity_view(&self, pos: [i32; 3]) -> Option<crate::containers::ModBlockEntity> {
+        use std::hash::{Hash, Hasher};
+        let horizon_core::nbt::Tag::Compound(source) =
+            self.world.block_entity_source((pos[0], pos[1], pos[2]))?
+        else {
+            return None;
+        };
+        let id = match source.get(&"id".into()) {
+            Some(horizon_core::nbt::Tag::String(id)) => id.to_string().ok()?,
+            _ => return None,
+        };
+        let mut nbt = source.clone();
+        for key in ["id", "x", "y", "z", "Items"] {
+            nbt.remove(&key.into());
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        format!("{nbt:?}").hash(&mut hasher);
+        Some(crate::containers::ModBlockEntity::view_of_vanilla(id, nbt, hasher.finish()))
+    }
     /// The mod block entities' view distances: the parts are asked once for each mod block
     /// (`native_block_entity_view_distance`) the first time they're needed, and kept.
     fn view_distances(&self) -> &ViewDistances {
@@ -904,10 +926,19 @@ impl Game<'_> {
             if (corner + 0.5).distance_squared(camera) >= distance * distance {
                 continue;
             }
-            let Some(BlockEntity::Mod(entity)) =
-                self.world.block_entities.get(&(pos[0], pos[1], pos[2]))
-            else {
-                continue;
+            let view;
+            let entity = match self.world.block_entities.get(&(pos[0], pos[1], pos[2])) {
+                Some(BlockEntity::Mod(entity)) => entity,
+                // A vanilla block entity a part draws over: a read-only view of what it was
+                // loaded with (the mods' keys of `engine/vanilla-block-extensions` included).
+                Some(_) => match self.vanilla_block_entity_view(pos) {
+                    Some(made) => {
+                        view = made;
+                        &view
+                    }
+                    None => continue,
+                },
+                None => continue,
             };
             let origin = (corner - camera).as_vec3();
             let light = vertex_light(self.world.light(pos[0], pos[1], pos[2]));

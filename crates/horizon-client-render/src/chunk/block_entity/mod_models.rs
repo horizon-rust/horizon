@@ -53,6 +53,24 @@ impl ModRevision {
     }
 }
 impl ModBlockEntity {
+    /// A read-only view of a vanilla block entity for the parts that draw on top of its renderer
+    /// (`Registrar::block_entity_render_part`): `id` is its type, `nbt` what it was loaded with, and
+    /// `stamp` (a hash of that) is its revision, so equal contents keep one revision and a change gets
+    /// another, which is what kept geometry compares.
+    pub fn view_of_vanilla(id: String, nbt: Compound, stamp: u64) -> Self {
+        let mut view = Self::new(
+            id,
+            ModBlockEntityFields {
+                nbt,
+                ..ModBlockEntityFields::default()
+            },
+        );
+        view.revision = ModRevision {
+            born: stamp,
+            changes: 0,
+        };
+        view
+    }
     /// Apply a validated callback snapshot in place, keeping this entity's identity.
     /// The game passes the snapshot's original write count, including no-op writes.
     pub fn apply_snapshot(&mut self, fields: ModBlockEntityFields, changes: u64) {
