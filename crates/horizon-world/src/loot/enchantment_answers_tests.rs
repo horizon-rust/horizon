@@ -111,3 +111,25 @@ fn loot_enchant_reads_short_ids_support_and_primary_answers() {
     assert!(roll_enchanted(&data, "minecraft:levels_stick"));
     assert!(!roll_enchanted(&data, "minecraft:levels_book"));
 }
+
+#[test]
+fn qualify_holder_set_recurses_into_compound_neoforge_sets() {
+    let mut v = serde_json::json!({
+        "type": "neoforge:not",
+        "value": {
+            "type": "neoforge:or",
+            "values": ["diamond_sword", "#enchantable/sword"]
+        }
+    });
+    crate::enchantment_answers::qualify_holder_set(&mut v);
+    assert_eq!(
+        v,
+        serde_json::json!({
+            "type": "neoforge:not",
+            "value": {
+                "type": "neoforge:or",
+                "values": ["minecraft:diamond_sword", "#minecraft:enchantable/sword"]
+            }
+        })
+    );
+}

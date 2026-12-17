@@ -88,9 +88,15 @@ pub(crate) fn qualify_holder_set(v: &mut serde_json::Value) {
         serde_json::Value::String(s) => qualify(s),
         serde_json::Value::Array(a) => {
             for entry in a {
-                if let serde_json::Value::String(s) = entry {
-                    qualify(s);
-                }
+                qualify_holder_set(entry);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(val) = map.get_mut("value") {
+                qualify_holder_set(val);
+            }
+            if let Some(vals) = map.get_mut("values") {
+                qualify_holder_set(vals);
             }
         }
         _ => {}

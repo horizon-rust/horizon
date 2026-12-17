@@ -51,7 +51,7 @@ impl Game<'_> {
     }
 
     /// Ask the `is_primary_item_for` parts of each item once per registered enchantment, with
-    /// the item's default stack, and store the answers that differ from the default on this
+    /// the item's default stack, and store the resolved answers for listening items on this
     /// server's enchantment and loot snapshots for selection to read.
     ///
     /// Version 2: the default checks enchantment support (`supports_enchantment` /
@@ -76,12 +76,13 @@ impl Game<'_> {
                     let default = book || enchantments.is_primary(items, enchantment, item);
                     let mut primary = default;
                     self.native_is_primary_item_for(&stack, &enchantment.id, &mut primary);
-                    if primary != default {
-                        answers
-                            .entry(item.clone())
-                            .or_default()
-                            .insert(enchantment.id.clone(), primary);
-                    }
+                    // Loot and Items may bind different fallback holder sets; store every
+                    // resolved answer for listening items so an unchanged listener still
+                    // overrides a differing loot fallback.
+                    answers
+                        .entry(item.clone())
+                        .or_default()
+                        .insert(enchantment.id.clone(), primary);
                 }
             }
         }

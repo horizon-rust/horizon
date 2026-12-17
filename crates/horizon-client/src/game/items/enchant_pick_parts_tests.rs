@@ -477,6 +477,15 @@ fn supports_enchantment_first_answer_wins_and_governs_anvil_command_and_primary_
             assert!(seen.contains(&("minecraft:book".into(), SHARPNESS.into(), true)));
             assert!(sharpness_at_30(game, "minecraft:diamond_sword").is_empty());
             assert!(sharpness_at_30(game, "minecraft:book").is_empty());
+            // Unchanged listener answers are still stored so they override any differing
+            // loot fallback.
+            assert_eq!(
+                game.stations()
+                    .enchantments
+                    .primary_answers()
+                    .answer("minecraft:diamond_sword", SHARPNESS),
+                Some(false)
+            );
 
             // Client Host::enchantment_supports keeps its stock supported_items contract.
             let key_of = |name: &str| {
