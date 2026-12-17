@@ -4173,7 +4173,7 @@ fn stamp(
         ))
     };
     let mut parts = vec![
-        "horizon mod content 7".to_owned(),
+        "horizon mod content 8".to_owned(),
         serde_json::to_string(inventory)?,
     ];
     parts.push(meta(&std::env::current_exe()?)?);

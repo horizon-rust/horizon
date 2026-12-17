@@ -78,6 +78,8 @@ pub mod command_storage;
 pub mod confirm_screen;
 pub mod container_screen;
 pub mod content_identity;
+#[cfg(test)]
+mod model_states_document_tests;
 pub mod control;
 pub mod crafting;
 pub mod creative;

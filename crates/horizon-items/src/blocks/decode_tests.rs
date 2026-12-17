@@ -157,7 +157,7 @@ fn the_validation_error_still_fails_the_load_first() {
         let error = super::super::BlockFacts::load_with_projection(
             &root,
             &registry,
-            &Value::Null,
+            &horizon_world::json_file::BehaviourDocument::from_value(Value::Null),
             parallel,
         )
         .err()
@@ -188,7 +188,7 @@ fn a_state_past_the_registry_has_airs_facts() {
         ],
     });
     let facts =
-        super::super::BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+        super::super::BlockFacts::load_with_behaviour_json(&root, &registry, &horizon_world::json_file::BehaviourDocument::from_value(behaviours)).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 
     let id = horizon_world::registry::BlockStateId;
@@ -196,4 +196,62 @@ fn a_state_past_the_registry_has_airs_facts() {
     assert!(!facts.is_air(id(1)));
     assert_eq!(&*facts.get(id(2)).name, "minecraft:air");
     assert!(facts.is_air(id(2)));
+}
+
+#[test]
+fn a_like_row_is_the_row_it_repeats() {
+    let registry = horizon_world::registry::BlockRegistry::from_facts_json(
+        &br#"{"states":[["minecraft:air",true,false,"","minecraft:air"],["minecraft:stone",false,false,"","minecraft:stone"],["minecraft:granite",false,false,"","minecraft:granite"],["minecraft:dirt",false,false,"","minecraft:dirt"]],"defaults":{"minecraft:air":0,"minecraft:stone":1,"minecraft:granite":2,"minecraft:dirt":3}}"#[..],
+    )
+    .unwrap();
+    let blocks: Vec<_> = ["air", "stone", "granite", "dirt"]
+        .iter()
+        .map(|name| serde_json::json!({"name": format!("minecraft:{name}"), "class": ["Block"]}))
+        .collect();
+    let behaviours = serde_json::json!({"states": [[0, 0], [0, 0], [0, 0], [0, 0]], "blocks": blocks});
+    let load = |facts: &str| {
+        let root = std::env::temp_dir().join(format!("horizon-facts-like-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("gameplay-facts.json"), facts).unwrap();
+        let loaded = super::super::BlockFacts::load_with_behaviour_json(
+            &root,
+            &registry,
+            &horizon_world::json_file::BehaviourDocument::from_value(behaviours.clone()),
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        loaded
+    };
+    let stone = r#"{"id":1,"hardness":1.5,"can_occlude":true,"item":"minecraft:stone","outline":[[0.0,0.0,0.0,1.0,1.0,1.0]],"sound":{"volume":0.5,"break":{"id":"a:b"}}}"#;
+    let spelled_out = load(&format!(
+        r#"{{"states":[{{"id":0}},{stone},{},{}]}}"#,
+        stone.replace(r#""id":1"#, r#""id":2"#),
+        r#"{"id":3,"hardness":9.0}"#
+    ))
+    .unwrap();
+    let shared = load(&format!(
+        r#"{{"states":[{{"id":0}},{stone},{{"id":2,"like":1}},{}]}}"#,
+        r#"{"id":3,"hardness":9.0}"#
+    ))
+    .unwrap();
+    assert_eq!(shared.states.len(), 4);
+    for (a, b) in spelled_out.states.iter().zip(&shared.states) {
+        assert_eq!(a.hardness, b.hardness);
+        assert_eq!(a.can_occlude, b.can_occlude);
+        assert_eq!(a.item, b.item);
+        assert_eq!(a.sounds.volume, b.sounds.volume);
+        assert_eq!(a.sounds.break_sound, b.sounds.break_sound);
+        assert_eq!(a.outline, b.outline);
+    }
+    assert_eq!(shared.states[2].hardness, 1.5);
+    assert_eq!(&*shared.states[2].item, "minecraft:stone");
+    assert_eq!(shared.states[3].hardness, 9.0);
+    // The row a state is like has to come before it, and to be in the table.
+    for facts in [
+        r#"{"states":[{"id":0},{"id":1,"like":1},{"id":2},{"id":3}]}"#,
+        r#"{"states":[{"id":0},{"id":1,"like":2},{"id":2},{"id":3}]}"#,
+        r#"{"states":[{"id":0},{"id":1},{"id":2},{"id":3,"like":99}]}"#,
+    ] {
+        let error = load(facts).err().unwrap().to_string();
+        assert!(error.contains("which does not come before it"), "{error}");
+    }
 }

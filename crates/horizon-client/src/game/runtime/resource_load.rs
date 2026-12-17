@@ -152,7 +152,7 @@ pub(super) struct CoreTables {
     pub(super) collision: Arc<BlockCollisionRegistry<'static>>,
 }
 pub(super) type BehaviourSources = (
-    serde_json::Value,
+    horizon_world::json_file::BehaviourDocument,
     Vec<horizon_client::blocks::GameplayProjection>,
 );
 /// The block facts and the tables read from them.
@@ -360,8 +360,8 @@ pub(super) fn gameplay_tables(
             // pulls through a `BufReader` and is measurably slower on a file this
             // size than one read plus `from_slice`, which is how `BlockFacts` next
             // door already reads its own. Same value either way.
-            let behaviour_json: serde_json::Value =
-                horizon_world::json_file::read(&root.join("block-behaviours.json"))
+            let behaviour_json =
+                horizon_world::json_file::read_behaviours(&root.join("block-behaviours.json"))
                     .map_err(|e| e.to_string())?;
             let (facts, gameplay_projection) =
                 BlockFacts::load_with_projection(root, assets.registry, &behaviour_json, parallel)

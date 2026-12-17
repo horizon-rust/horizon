@@ -66,9 +66,53 @@ impl Deferred {
     }
 }
 
+/// The rows of a list as they are written, a row after another.
 struct Out<'a, W: Write> {
     out: &'a mut W,
     first: bool,
+    /// Set for the gameplay table: a row that repeats an earlier one (all but
+    /// its `id`) is written as [`LIKE`] that row (`horizon_world::json_file`), see [`Repeats`].
+    repeats: Option<Repeats>,
+}
+
+use horizon_world::json_file::LIKE;
+
+/// What the rows written so far looked like, to find the ones that repeat.
+#[derive(Default)]
+struct Repeats {
+    /// A digest of a written row from its first key after `id` on, and the position of the first row that had it.
+    first: std::collections::HashMap<[u8; 16], u32>,
+    rows: u32,
+    buffer: Vec<u8>,
+}
+
+impl Repeats {
+    /// The next row, of state `id`, as it is written: the row, or its `like` stub.
+    fn encode(&mut self, id: u32, row: &J) -> Result<&[u8]> {
+        use sha2::{Digest, Sha256};
+        self.buffer.clear();
+        serde_json::to_writer(&mut self.buffer, row)?;
+        let head = format!("{{\"id\":{id},");
+        // A row with its id elsewhere is written as it is.
+        let position = self.rows;
+        self.rows += 1;
+        let Some(body) = self.buffer.strip_prefix(head.as_bytes()) else {
+            return Ok(&self.buffer);
+        };
+        let digest: [u8; 32] = Sha256::digest(body).into();
+        let key: [u8; 16] = digest[..16].try_into().unwrap_or_default();
+        match self.first.entry(key) {
+            std::collections::hash_map::Entry::Occupied(first) => {
+                let like = format!("{{\"id\":{id},\"{LIKE}\":{}}}", first.get());
+                self.buffer.clear();
+                self.buffer.extend_from_slice(like.as_bytes());
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(position);
+            }
+        }
+        Ok(&self.buffer)
+    }
 }
 
 impl<W: Write> Out<'_, W> {
@@ -77,6 +121,12 @@ impl<W: Write> Out<'_, W> {
             self.out.write_all(b",")?;
         }
         self.first = false;
+        if let Some(repeats) = &mut self.repeats
+            && let Some(id) = row.get("id").and_then(J::as_u32)
+        {
+            self.out.write_all(repeats.encode(id, row)?)?;
+            return Ok(());
+        }
         serde_json::to_writer(&mut *self.out, row)?;
         Ok(())
     }
@@ -87,6 +137,7 @@ fn write_rows<W: Write>(plan: &Plan, base: &[J], rows: &Rows, out: &mut W) -> Re
     let mut list = Out {
         out: &mut *out,
         first: true,
+        repeats: matches!(rows, Rows::States { gameplay: true, .. }).then(Repeats::default),
     };
     match rows {
         Rows::States {

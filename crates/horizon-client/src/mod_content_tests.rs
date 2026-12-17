@@ -335,7 +335,7 @@ fn state_light_compiles_in_final_order_and_relights_across_a_chunk_boundary() {
         "states": vec![serde_json::json!([0,0]);registry.len()],"blocks":blocks
     });
     let (facts, projection) =
-        BlockFacts::load_with_projection(&base, &registry, &behaviours, false).unwrap();
+        BlockFacts::load_with_projection(&base, &registry, &horizon_world::json_file::BehaviourDocument::from_value(behaviours), false).unwrap();
     assert_eq!(
         facts.get(BlockStateId(1)).emission,
         3,
@@ -1342,6 +1342,7 @@ fn content_root_loads_with_every_table() {
             fs::File::open(root.join("block-behaviours.json")).unwrap(),
         ))
         .unwrap();
+        let shared_json = horizon_world::json_file::BehaviourDocument::from_value(shared_json);
         let (shared_facts, shared_behaviours) =
             BlockFacts::load_with_behaviours(&root, new, &shared_json).unwrap();
         let independent_behaviours = horizon_world::level::Behaviours::load(new, &root).unwrap();
@@ -1812,6 +1813,7 @@ fn shared_behaviour_document_matches_independent_loaders() {
         std::fs::File::open(root.join("block-behaviours.json")).unwrap(),
     ))
     .unwrap();
+    let doc = horizon_world::json_file::BehaviourDocument::from_value(doc);
     let original = BlockFacts::load(&root, assets.registry).unwrap();
     let (shared, b) = BlockFacts::load_with_behaviours(&root, assets.registry, &doc).unwrap();
     let (deferred_facts, projection) =

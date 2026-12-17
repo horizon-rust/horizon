@@ -206,20 +206,92 @@ pub struct MobData {
     /// [`MobData::placements`] and [`MobData::heightmaps`] as vanilla's do.
     pub mod_spawns: HashMap<String, mod_api::SpawnPlacementRule>,
 }
+/// A state's row of `mob-data.json`: `[path type, flags, top]`, each read as `Value::as_str`,
+/// `as_u64` and `as_f64` read it, with the defaults where it is anything else.
+fn state_data(path: &Value, flags: &Value, top: &Value) -> StateData {
+    StateData {
+        path: PathType::from_name(path.as_str().unwrap_or("BLOCKED")),
+        flags: flags.as_u64().unwrap_or(0) as u16,
+        top: top.as_f64().unwrap_or(0.0) as f32,
+    }
+}
+
+/// The rows of `mob-data.json`'s `states`, each read into its [`StateData`] as it is parsed.
+#[derive(Default)]
+struct StateRows(Vec<StateData>);
+
+impl<'de> serde::Deserialize<'de> for StateRows {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Rows;
+        impl<'de> serde::de::Visitor<'de> for Rows {
+            type Value = StateRows;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("the list of mob data rows")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<StateRows, A::Error> {
+                let mut rows = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1 << 21));
+                while let Some(row) = seq.next_element::<Row>()? {
+                    rows.push(row.0);
+                }
+                Ok(StateRows(rows))
+            }
+        }
+        d.deserialize_seq(Rows)
+    }
+}
+
+/// One row; a row that is not a list reads as one of nulls.
+struct Row(StateData);
+
+impl<'de> serde::Deserialize<'de> for Row {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Cells;
+        impl<'de> serde::de::Visitor<'de> for Cells {
+            type Value = Row;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a mob data row")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Row, A::Error> {
+                let cell = |seq: &mut A| -> Result<Value, A::Error> {
+                    Ok(seq.next_element::<Value>()?.unwrap_or(Value::Null))
+                };
+                let path = cell(&mut seq)?;
+                let flags = cell(&mut seq)?;
+                let top = cell(&mut seq)?;
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(Row(state_data(&path, &flags, &top)))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Row, A::Error> {
+                while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+                Ok(Row(state_data(&Value::Null, &Value::Null, &Value::Null)))
+            }
+        }
+        d.deserialize_any(Cells)
+    }
+}
+
+/// `mob-data.json`: the per-state rows typed, the rest as values.
+#[derive(serde::Deserialize)]
+struct MobDocument {
+    #[serde(default)]
+    states: StateRows,
+    #[serde(default)]
+    placements: Value,
+    #[serde(default)]
+    animations: Value,
+}
+
 impl MobData {
     pub fn load(root: &ResourceRoot, facts: &BlockFacts) -> Self {
         let source = root.source();
         let root = root.prepared();
-        let parsed: Option<Value> = fs::read(root.join("mob-data.json"))
+        // The rows of a million states are read straight into `StateData`, not as a tree of values.
+        let parsed: Option<MobDocument> = fs::read(root.join("mob-data.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
         let mut data = match parsed {
-            Some(v)
-                if v["states"]
-                    .as_array()
-                    .is_some_and(|a| a.len() == facts.states.len()) =>
-            {
-                Self::from_json(&v)
+            Some(document) if document.states.0.len() == facts.states.len() => {
+                Self::from_document(document)
             }
             _ => Self::fallback(facts),
         };
@@ -344,13 +416,28 @@ impl MobData {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|s| StateData {
-                path: PathType::from_name(s[0].as_str().unwrap_or("BLOCKED")),
-                flags: s[1].as_u64().unwrap_or(0) as u16,
-                top: s[2].as_f64().unwrap_or(0.0) as f32,
-            })
+            .map(|s| state_data(&s[0], &s[1], &s[2]))
             .collect();
-        let placements = v["placements"]
+        Self::from_parts(states, &v["placements"], &v["animations"])
+    }
+    /// The document of [`MobDocument`]: its rows already read as [`StateData`].
+    fn from_document(document: MobDocument) -> Self {
+        Self::from_parts(document.states.0, &document.placements, &document.animations)
+    }
+    fn from_parts(states: Vec<StateData>, placements: &Value, animations: &Value) -> Self {
+        let heightmaps = placements
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, p)| Some((k.clone(), p["heightmap"].as_str()?.to_owned())))
+            .collect();
+        let animations = animations
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, a)| (k.clone(), Animation::parse(a)))
+            .collect();
+        let placements = placements
             .as_object()
             .into_iter()
             .flatten()
@@ -363,18 +450,6 @@ impl MobData {
                 };
                 (k.clone(), placement)
             })
-            .collect();
-        let heightmaps = v["placements"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(k, p)| Some((k.clone(), p["heightmap"].as_str()?.to_owned())))
-            .collect();
-        let animations = v["animations"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, a)| (k.clone(), Animation::parse(a)))
             .collect();
         Self {
             resolved: Default::default(),

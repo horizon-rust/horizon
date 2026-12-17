@@ -3,6 +3,7 @@
 mod decode;
 mod snapshot;
 use crate::Result;
+use horizon_world::json_file::BehaviourDocument;
 use horizon_world::level::removal::BreakExperience;
 use horizon_world::{
     level::{Behaviours, GameplayStateSource},
@@ -218,7 +219,7 @@ pub struct GameplayProjection {
 }
 
 impl GameplayProjection {
-    fn from_entry(entry: &decode::Entry<'_>, strings: &mut HashMap<String, Arc<str>>) -> Self {
+    fn from_entry(entry: &decode::Row<'_>, strings: &mut HashMap<String, Arc<str>>) -> Self {
         fn intern(strings: &mut HashMap<String, Arc<str>>, value: &str) -> Arc<str> {
             if let Some(existing) = strings.get(value) {
                 return Arc::clone(existing);
@@ -324,8 +325,7 @@ pub struct BlockFacts {
 }
 impl BlockFacts {
     pub fn load(root: &Path, registry: &BlockRegistry) -> Result<Self> {
-        let behaviours: Value =
-            horizon_world::json_file::read(&root.join("block-behaviours.json"))?;
+        let behaviours = horizon_world::json_file::read_behaviours(&root.join("block-behaviours.json"))?;
         Self::load_with_behaviour_json(root, registry, &behaviours)
     }
 
@@ -372,8 +372,7 @@ impl BlockFacts {
     /// Load both tables from one resource root, sharing each JSON decode.
     /// No data is cached across calls: changes to prepared packs or mods are read again.
     pub fn load_pair(root: &Path, registry: &BlockRegistry) -> Result<(Self, Behaviours)> {
-        let behaviours: Value =
-            horizon_world::json_file::read(&root.join("block-behaviours.json"))?;
+        let behaviours = horizon_world::json_file::read_behaviours(&root.join("block-behaviours.json"))?;
         Self::load_with_behaviours(root, registry, &behaviours)
     }
 
@@ -382,7 +381,7 @@ impl BlockFacts {
     pub fn load_with_projection(
         root: &Path,
         registry: &BlockRegistry,
-        behaviours: &Value,
+        behaviours: &BehaviourDocument,
         parallel: bool,
     ) -> Result<(Self, Vec<GameplayProjection>)> {
         Self::load_with_callback(root, registry, behaviours, parallel, |entries| {
@@ -397,7 +396,7 @@ impl BlockFacts {
     pub fn load_with_behaviour_json(
         root: &Path,
         registry: &BlockRegistry,
-        behaviours: &Value,
+        behaviours: &BehaviourDocument,
     ) -> Result<Self> {
         Ok(Self::load_with_callback(root, registry, behaviours, true, |_| Ok(()))?.0)
     }
@@ -406,7 +405,7 @@ impl BlockFacts {
     pub fn load_with_behaviours(
         root: &Path,
         registry: &BlockRegistry,
-        behaviours: &Value,
+        behaviours: &BehaviourDocument,
     ) -> Result<(Self, Behaviours)> {
         Self::load_with_callback(root, registry, behaviours, true, |entries| {
             Ok(Behaviours::load_with_gameplay(
@@ -418,9 +417,9 @@ impl BlockFacts {
     fn load_with_callback<T>(
         root: &Path,
         registry: &BlockRegistry,
-        behaviours: &Value,
+        behaviours: &BehaviourDocument,
         parallel: bool,
-        callback: impl FnOnce(&[decode::Entry<'_>]) -> Result<T>,
+        callback: impl FnOnce(&[decode::Row<'_>]) -> Result<T>,
     ) -> Result<(Self, T)> {
         let path = root.join("gameplay-facts.json");
         let bytes = horizon_world::json_file::read_bytes(&path)?;
@@ -446,8 +445,8 @@ impl BlockFacts {
         path: &Path,
         bytes: &[u8],
         registry: &BlockRegistry,
-        behaviours: &Value,
-        callback: impl FnOnce(&[decode::Entry<'_>]) -> Result<T>,
+        behaviours: &BehaviourDocument,
+        callback: impl FnOnce(&[decode::Row<'_>]) -> Result<T>,
     ) -> Result<(Self, T)> {
         let raw: decode::Gameplay<'_> = horizon_world::json_file::parse(path, bytes)?;
         let entries = raw
@@ -459,8 +458,8 @@ impl BlockFacts {
             return Err("gameplay facts do not match the block registry".into());
         }
         // Class chains and per-state behaviour flags exported from the actual block objects.
-        let behaviour_states = behaviours["states"]
-            .as_array()
+        let behaviour_states = behaviours
+            .states()
             .filter(|s| s.len() == registry.len())
             .ok_or("block behaviour facts do not match the block registry")?;
         let mut class_names: HashMap<String, Arc<str>> = HashMap::new();
@@ -550,6 +549,15 @@ impl BlockFacts {
                 return Err("gameplay facts are not in registry order".into());
             }
             let state = registry.state(id).ok_or("missing registry state")?;
+            // A state row that is not a list reads as a row of zeroes, as it did as a `Value`.
+            let blank;
+            let behaviour_state = match &behaviour_states[index] {
+                Some(row) => row,
+                None => {
+                    blank = horizon_world::json_file::StateRow::blank();
+                    &blank
+                }
+            };
             let sound = &entry.sound;
             let (fluid, fluid_level, fluid_falling) = fluid_of(state);
             let air = matches!(
@@ -622,8 +630,8 @@ impl BlockFacts {
                 waterlogged: is_waterlogged(state),
                 random_offset: entry.offset,
                 outline_offset: entry.outline_offset.unwrap_or(entry.offset),
-                legacy_solid: behaviour_states[index][1].as_u64().unwrap_or(0) & 1 != 0,
-                sturdy_full: (behaviour_states[index][0].as_u64().unwrap_or(0) & 63) as u8,
+                legacy_solid: behaviour_state.unsigned(1) & 1 != 0,
+                sturdy_full: (behaviour_state.unsigned(0) & 63) as u8,
                 classes: classes
                     .get(state.name.as_str())
                     .cloned()
@@ -715,7 +723,7 @@ fn is_waterlogged(state: &horizon_world::chunk::BlockState) -> bool {
     state.properties.get("waterlogged").map(String::as_str) == Some("true")
 }
 
-impl GameplayStateSource for decode::Entry<'_> {
+impl GameplayStateSource for decode::Row<'_> {
     fn flag(&self, name: &str) -> bool {
         match name {
             "replaceable" => self.replaceable,

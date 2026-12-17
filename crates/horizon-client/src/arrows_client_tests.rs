@@ -137,7 +137,7 @@ fn run_in(
     )
     .unwrap();
     let behaviours = serde_json::json!({"states":(0..states.len()).map(|id|if id==1||id==20{[63,0]}else{[0,0]}).collect::<Vec<_>>(),"blocks":(["air","stone","water","bubble_column","tnt","honey_block"].iter().map(|name|serde_json::json!({"name":format!("minecraft:{name}"),"class":["Block"]})).collect::<Vec<_>>())});
-    let facts = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
+    let facts = BlockFacts::load_with_behaviour_json(&root, &registry, &horizon_world::json_file::BehaviourDocument::from_value(behaviours)).unwrap();
     std::fs::remove_dir_all(root).unwrap();
     let table = Tag::compound([
         ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
