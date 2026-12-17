@@ -7597,16 +7597,19 @@ fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
     let mut reader = McprReader::open(&mcpr_path).unwrap();
     let mut recorded_chunks = Vec::new();
     let mut radius = None;
+    let mut center = None;
     while let Some(packet) = reader.next_packet().unwrap() {
         match C::decode(packet.id, &packet.payload) {
             Ok(C::LevelChunkWithLight(chunk)) => recorded_chunks.push((chunk.x, chunk.z)),
             // Playback evicts by the same ring as the live connection.
             Ok(C::Login(login)) => radius = Some(login.chunk_radius),
+            Ok(C::SetChunkCacheCenter(p)) => center = Some((p.x, p.z)),
             _ => {}
         }
     }
-    recorded_chunks.sort_unstable();
-    assert_eq!(recorded_chunks, vec![(0, 0), (20, 0), (40, 0)]);
+    // The column in view goes first, then the retained ones.
+    assert_eq!(recorded_chunks, vec![(20, 0), (0, 0), (40, 0)]);
     assert_eq!(radius, Some(2));
+    assert_eq!(center, Some((20, 0)), "the cache's centre, not the player's");
     let _ = std::fs::remove_dir_all(dir);
 }
