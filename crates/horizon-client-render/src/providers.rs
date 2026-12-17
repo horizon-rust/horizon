@@ -158,40 +158,51 @@ impl Providers {
     }
     /// The chance that a `compostable` layers provider adds a layer: the weight of its non-zero
     /// layers in the default distribution (the composter's empty-level case is left out), or its
-    /// plain number.
+    /// plain number / deterministic provider value clamped to `[0.0, 1.0]`.
     pub fn layer_chance(&self, v: &Value) -> f32 {
-        let def = v.as_str().and_then(|n| self.ints.get(n)).unwrap_or(v);
-        let base = def.get("default").unwrap_or(def);
+        let mut base = v;
+        for _ in 0..16 {
+            if let Some(name) = base.as_str() {
+                if let Some(target) = self.ints.get(name) {
+                    base = target;
+                    continue;
+                }
+                break;
+            }
+            if let Some(default) = base.get("default") {
+                base = default;
+                continue;
+            }
+            break;
+        }
         if let Some(n) = base.as_f64() {
-            return n as f32;
+            return (n as f32).clamp(0.0, 1.0);
         }
-        // A constant provider (the form a datapack override may use) resolves
-        // to its value, as the composter's provider evaluation does, rather
-        // than reading as an empty distribution.
-        if base.get("type").and_then(Value::as_str) == Some("minecraft:constant") {
-            return Self::eval(base, false, &self.ints, 0) as f32;
+        if let Some(dist) = base.get("distribution").and_then(Value::as_array) {
+            let weights: Vec<(f64, f64)> = dist
+                .iter()
+                .map(|e| {
+                    (
+                        e["data"].as_f64().unwrap_or(0.0),
+                        e["weight"].as_f64().unwrap_or(0.0),
+                    )
+                })
+                .collect();
+            let total: f64 = weights.iter().map(|(_, w)| w).sum();
+            if total <= 0.0 {
+                return 0.0;
+            }
+            return (weights
+                .iter()
+                .filter(|(d, _)| *d > 0.0)
+                .map(|(_, w)| w)
+                .sum::<f64>()
+                / total) as f32;
         }
-        let weights: Vec<(f64, f64)> = base["distribution"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|e| {
-                (
-                    e["data"].as_f64().unwrap_or(0.0),
-                    e["weight"].as_f64().unwrap_or(0.0),
-                )
-            })
-            .collect();
-        let total: f64 = weights.iter().map(|(_, w)| w).sum();
-        if total <= 0.0 {
-            return 0.0;
-        }
-        (weights
-            .iter()
-            .filter(|(d, _)| *d > 0.0)
-            .map(|(_, w)| w)
-            .sum::<f64>()
-            / total) as f32
+        // Deterministic providers (`minecraft:constant`, `minecraft:add`, `minecraft:mul`,
+        // etc., as a datapack override may use) evaluate to a layer count, matching the
+        // composter's provider evaluation, clamped to a `[0.0, 1.0]` chance.
+        (Self::eval(base, false, &self.ints, 0) as f32).clamp(0.0, 1.0)
     }
     /// A plain `context_int_provider` value or reference (no context conditions).
     pub fn int_value(&self, v: &Value) -> i32 {
@@ -290,14 +301,33 @@ mod tests {
             {"data": 0, "weight": 1}, {"data": 1, "weight": 3}]}});
         assert_eq!(providers.layer_chance(&layers), 0.75);
         assert_eq!(providers.layer_chance(&json!("minecraft:missing")), 0.0);
-        // A constant provider resolves to its value, inline and by name.
+        // A constant provider resolves to its value clamped to [0.0, 1.0], inline and by name.
         let constant = json!({"type": "minecraft:constant", "value": 1});
         assert_eq!(providers.layer_chance(&constant), 1.0);
+        assert_eq!(
+            providers.layer_chance(&json!({"type": "minecraft:constant", "value": 2})),
+            1.0
+        );
+        assert_eq!(
+            providers.layer_chance(&json!({"type": "minecraft:constant", "value": -1})),
+            0.0
+        );
+        // Deterministic arithmetic providers evaluate and clamp to [0.0, 1.0].
+        let add_one = json!({"type": "minecraft:add", "inputs": [1, 0]});
+        assert_eq!(providers.layer_chance(&add_one), 1.0);
+        assert_eq!(
+            providers.layer_chance(&json!({"type": "minecraft:sub", "left": 1, "right": 1})),
+            0.0
+        );
         let named = Providers {
-            ints: HashMap::from([("test:layers/one".to_owned(), constant)]),
+            ints: HashMap::from([
+                ("test:layers/one".to_owned(), constant),
+                ("test:layers/add_one".to_owned(), add_one),
+            ]),
             floats: HashMap::new(),
         };
         assert_eq!(named.layer_chance(&json!("test:layers/one")), 1.0);
+        assert_eq!(named.layer_chance(&json!("test:layers/add_one")), 1.0);
     }
 
     #[test]
