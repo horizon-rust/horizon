@@ -904,9 +904,20 @@ impl PacketNames<'_> {
             SlotDisplay::Tag(set) => {
                 out.extend(self.holder_set(set).iter().map(|n| ItemStack::new(n, 1)))
             }
-            SlotDisplay::WithAnyPotion(source) | SlotDisplay::OnlyWithComponent(source, _) => {
-                self.stacks(source, out)
+            SlotDisplay::WithAnyPotion(source) => {
+                let mut base = Vec::new();
+                self.stacks(source, &mut base);
+                for stack in base {
+                    for potion in crate::brewing::POTIONS {
+                        out.push(
+                            stack
+                                .clone()
+                                .with_potion(&format!("minecraft:{}", potion.id)),
+                        );
+                    }
+                }
             }
+            SlotDisplay::OnlyWithComponent(source, _) => self.stacks(source, out),
             SlotDisplay::Dyed { dye, target } => {
                 let mut targets = Vec::new();
                 let mut dyes = Vec::new();

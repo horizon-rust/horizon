@@ -1511,3 +1511,106 @@ fn server_recipe_result_preserves_components_in_preview_ghost_and_search() {
     );
     assert_eq!(plain_book.confirmed_ids("minecraft:stick").as_ref(), &[12]);
 }
+
+/// `SlotDisplay::WithAnyPotion` expands into the potion-bearing result stacks
+/// matching local `Imbue` (tipped-arrow) recipes, so a matching server entry
+/// keeps the local entry (including its lingering-potion ingredient stacks) and
+/// confirms its server display id.
+#[test]
+fn server_with_any_potion_display_matches_local_imbue_variants() {
+    use horizon_protocol::item::Stack;
+
+    let potions: Vec<ItemStack> = crate::brewing::POTIONS
+        .iter()
+        .map(|p| {
+            ItemStack::new("minecraft:tipped_arrow", 8).with_potion(&format!("minecraft:{}", p.id))
+        })
+        .collect();
+    let lingering: Vec<ItemStack> = crate::brewing::POTIONS
+        .iter()
+        .map(|p| {
+            ItemStack::new("minecraft:lingering_potion", 1)
+                .with_potion(&format!("minecraft:{}", p.id))
+        })
+        .collect();
+    let cells: Vec<Option<Ingredient>> = (0..9)
+        .map(|i| {
+            Some(ing(&[if i == 4 {
+                "minecraft:lingering_potion"
+            } else {
+                "minecraft:arrow"
+            }]))
+        })
+        .collect();
+    let mut book = Book {
+        entries: vec![Entry {
+            id: "minecraft:tipped_arrow".into(),
+            display_id: 40,
+            category: Category::CraftingEquipment,
+            group: None,
+            display: Display::Shaped {
+                width: 3,
+                height: 3,
+                cells,
+            },
+            result: potions[0].clone(),
+            variants: potions.clone(),
+            stacks: vec![(4, lingering.clone())],
+        }],
+        ..Book::default()
+    };
+
+    let packet = RecipeBookEntry {
+        id: 40,
+        display: RecipeDisplay::Shaped {
+            width: 3,
+            height: 3,
+            ingredients: (0..9)
+                .map(|i| {
+                    if i == 4 {
+                        SlotDisplay::WithAnyPotion(Box::new(SlotDisplay::Item(2)))
+                    } else {
+                        SlotDisplay::Item(1)
+                    }
+                })
+                .collect(),
+            result: SlotDisplay::WithAnyPotion(Box::new(SlotDisplay::ItemStack(Stack::new(3, 8)))),
+            station: SlotDisplay::Item(0),
+        },
+        group: 0,
+        category: 1,
+        requirements: None,
+        flags: 0,
+    };
+    let item = |id: i32| {
+        match id {
+            1 => Some("minecraft:arrow"),
+            2 => Some("minecraft:lingering_potion"),
+            3 => Some("minecraft:tipped_arrow"),
+            _ => None,
+        }
+        .map(str::to_owned)
+    };
+    let category = |id: i32| (id == 1).then(|| "minecraft:crafting_equipment".to_owned());
+    let tag = |_: &str| Vec::new();
+    let decode =
+        |sent: &Stack| item(sent.item).map(|name| ItemStack::new(&name, sent.count.max(1) as u32));
+
+    book.use_server_entries(
+        &[packet],
+        &PacketNames {
+            item: &item,
+            category: &category,
+            tag: &tag,
+            dye: None,
+            stack: Some(&decode),
+        },
+    );
+
+    assert_eq!(book.confirmed_ids("minecraft:tipped_arrow").as_ref(), &[40]);
+    let entry = book
+        .entry("minecraft:tipped_arrow")
+        .expect("local entry kept");
+    assert_eq!(entry.variants, potions);
+    assert_eq!(entry.stacks, vec![(4, lingering)]);
+}
