@@ -427,7 +427,7 @@ pub const COMMANDS: &[Cmd] = &[
         ["horizon-ctl find-block oak_log", "horizon-ctl find-block diamond_ore 48"],
         &[p("block", Ty::Str, "block id such as oak_log"), opt("radius", Ty::Int, "search radius (default 32)")], mcp: true, local: false),
     cmd!("inventory", Observe, "inventory", "hotbar, main inventory, armor, offhand, carried stack and item counts",
-        "Slots carry the ids click-slot takes: 0-8 hotbar, 9-35 inventory, 500-503 armor (head to feet), 504 offhand. Stacks with components list them as SNBT.",
+        "Slots carry the ids click-slot takes: 0-8 hotbar, 9-35 inventory, 560-563 armor (head to feet), 564 offhand. Stacks with components list them as SNBT.",
         ["horizon-ctl inventory"], &[], mcp: true, local: false),
     cmd!("screen", Observe, "screen", "the open screen or title menu, its buttons and its slots",
         "buttons are what click-button takes; slots are what click-slot takes (crafting grid 100-103 in the inventory, 100-108 at a crafting table, result 200, containers from 300, stations from 600). On the title screen, menu has the mode, worlds and the create-world fields.",
@@ -525,7 +525,7 @@ pub const COMMANDS: &[Cmd] = &[
     cmd!("open-inventory", Screens, "open-inventory", "open the inventory screen (crafting grid 100-103, result 200)", "",
         ["horizon-ctl open-inventory"], &[], mcp: true, local: false),
     cmd!("click-slot", Screens, "click-slot SLOT [right] [shift]", "click a slot of the open inventory or menu",
-        "SLOT ids as listed by screen: 0-8 hotbar, 9-35 inventory, 100+ crafting grid, 200 result, 300+ container, 500-503 armor, 504 offhand, 600+ station. A left click picks up or puts down the carried stack; right puts down one item; shift moves the stack across.",
+        "SLOT ids as listed by screen: 0-8 hotbar, 9-35 inventory, 100+ crafting grid, 200 result, 300+ container, 560-563 armor, 564 offhand, 600+ station. A left click picks up or puts down the carried stack; right puts down one item; shift moves the stack across.",
         ["horizon-ctl click-slot 36", "horizon-ctl click-slot 100 right", "horizon-ctl click-slot 200 shift"],
         &[p("slot", Ty::Int, "slot id"), opt("right", Ty::Bool, "right-click"), opt("shift", Ty::Bool, "shift-click")], mcp: true, local: false),
     cmd!("close", Screens, "close", "close the open menu and return to the game", "", ["horizon-ctl close"], &[], mcp: true, local: false),
@@ -658,6 +658,10 @@ pub const COMMANDS: &[Cmd] = &[
           flag("format", Ty::Enum(&["png", "encoder"]), "start: PNG sequence (default) or external encoder"),
           flag("hud", Ty::Bool, "start: keep the HUD"), flag("hold", Ty::Bool, "start: wait for explicit steps"),
           flag("no-settle", Ty::Bool, "start: capture before pending terrain work has finished")], mcp: true, local: false),
+    cmd!("audio", Scripting, "audio status | audio record start PATH | audio record stop | audio record status", "the listener, the live output and an explicit capture of Horizon's own final mix to a float WAV",
+        "status replies with the listener position, yaw and pitch, the live output device and format (null without a stream) and the active or last capture. record start PATH records only Horizon's own finished mix (after spatialization and the limiter) as 32-bit float WAV in the output's format; it never starts by itself, never overwrites an existing file and needs the primary live output. record stop replies after the writer finalizes the WAV, with its final counters and timing (started_stream_frame, ended_stream_frame, started_unix_ms, started_tick, frames_written) for aligning audio with video. record status gives the same for the running or last capture; capture_error is a take failure, not a query failure. A capture that overflows, or whose output device is lost or reopened, ends as failed with the frames it wrote; starting twice is an error; stop reports the last take if it failed before the request.",
+        ["horizon-ctl audio status", "horizon-ctl audio record start take.wav", "horizon-ctl audio record status", "horizon-ctl audio record stop"],
+        &[p("kind", Ty::Enum(&["status", "record"]), "audio status, or record a capture"), opt("action", Ty::Enum(&["start", "stop", "status"]), "record: start, stop or status"), opt("path", Ty::Rest, "record start: the WAV file to write")], mcp: true, local: false),
     cmd!("screenshot-sequence", Scripting, "screenshot-sequence FRAMES STEP_MS PATH|cancel", "draw a shader pack's first FRAMES frames on a set clock and write the last as a PNG",
         "Needs HORIZON_STILL and a frozen world (docs/agent-control.md). The pack starts over, frame n's clock is n frames and (n - 1) × STEP_MS milliseconds, the PNG is written as screenshot PATH writes it, and the reply comes once it is. Relative paths are taken from horizon-ctl's directory. cancel stops a running sequence.",
         ["horizon-ctl screenshot-sequence 64 50 frame64.png", "horizon-ctl screenshot-sequence 64 16.666667 frame64.png", "horizon-ctl screenshot-sequence cancel"],
@@ -1082,6 +1086,35 @@ mod tests {
                 ["export", action]
             );
         }
+    }
+
+    #[test]
+    fn the_audio_tool_uses_the_same_commands_as_the_cli() {
+        let cmd = find("audio").unwrap();
+        assert!(cmd.mcp);
+        assert_eq!(
+            line_for(cmd, &json!({ "kind": "status" })).unwrap(),
+            ["audio", "status"]
+        );
+        assert_eq!(
+            line_for(
+                cmd,
+                &json!({ "kind": "record", "action": "start", "path": "take.wav" })
+            )
+            .unwrap(),
+            ["audio", "record", "start", "take.wav"]
+        );
+        for action in ["stop", "status"] {
+            assert_eq!(
+                line_for(cmd, &json!({ "kind": "record", "action": action })).unwrap(),
+                ["audio", "record", action]
+            );
+        }
+        assert!(
+            line_for(cmd, &json!({}))
+                .unwrap_err()
+                .contains("kind is required")
+        );
     }
 
     #[test]

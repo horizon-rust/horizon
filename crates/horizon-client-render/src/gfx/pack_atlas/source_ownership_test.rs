@@ -58,7 +58,7 @@ fn terrain_source_ownership_gpu() {
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     let atlas = PackAtlas::new(&device, &mut encoder, &[texture], 1, 1, 1).unwrap();
-    let inputs = atlas.terrain_inputs(true);
+    let inputs = atlas.terrain_inputs(super::TerrainInput::Flat);
     // Inset faces of two source states sharing sprite zero, an extended multipart face,
     // and the second state's fluid face. Ownership is authored
     // fixture data, not inferred from normal, sprite, position or diagonal.
@@ -80,15 +80,7 @@ fn terrain_source_ownership_gpu() {
         .filter(|l| !l.starts_with("layout(location"))
         .collect::<Vec<_>>()
         .join("\n");
-    let attribute = |name: &str| {
-        inputs
-            .attributes
-            .iter()
-            .find(|(n, _)| n == name)
-            .unwrap()
-            .1
-            .as_str()
-    };
+    let attribute = |name: &str| inputs.attributes.iter().find(|a| a.0 == name).unwrap().2;
     let source = format!(
         "#version 450\n{declarations}\n\
          layout(local_size_x=1) in;\n\
@@ -429,12 +421,14 @@ fn terrain_source_ownership_gpu() {
 #[test]
 fn packed_and_fallback_sources_reach_shader_gpu() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         eprintln!("no GPU adapter: skipped");
         return;
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let Some((device, queue)) = crate::gfx::test_gpu::request_device(&adapter, &Default::default())
+    else {
+        return;
+    };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -451,7 +445,7 @@ fn packed_and_fallback_sources_reach_shader_gpu() {
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     let atlas = PackAtlas::new(&device, &mut encoder, &[texture], 1, 1, 1).unwrap();
-    let inputs = atlas.terrain_inputs(true);
+    let inputs = atlas.terrain_inputs(super::TerrainInput::Flat);
 
     // Quad 0: unit-grid top face at (2, 3, 4) -> compact record at slot 0.
     // Quad 1: inset face at (6.0, 3.25, 4.0) -> FULL fallback record at slot 1 -> vertices at 4..8.
@@ -501,15 +495,7 @@ fn packed_and_fallback_sources_reach_shader_gpu() {
         .filter(|l| !l.starts_with("layout(location"))
         .collect::<Vec<_>>()
         .join("\n");
-    let attribute = |name: &str| {
-        inputs
-            .attributes
-            .iter()
-            .find(|(n, _)| n == name)
-            .unwrap()
-            .1
-            .as_str()
-    };
+    let attribute = |name: &str| inputs.attributes.iter().find(|a| a.0 == name).unwrap().2;
     let source = format!(
         "#version 450\n{declarations}\n\
          layout(local_size_x=1) in;\n\
@@ -633,12 +619,14 @@ fn packed_and_fallback_sources_reach_shader_gpu() {
 #[test]
 fn far_packed_sources_reach_shader_gpu() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let instance = crate::gfx::test_gpu::instance();
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
         eprintln!("no GPU adapter: skipped");
         return;
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let Some((device, queue)) = crate::gfx::test_gpu::request_device(&adapter, &Default::default())
+    else {
+        return;
+    };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -657,7 +645,7 @@ fn far_packed_sources_reach_shader_gpu() {
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     let atlas = PackAtlas::new(&device, &mut encoder, &[texture], 1, 1, 1).unwrap();
-    let inputs = atlas.terrain_inputs(true);
+    let inputs = atlas.terrain_inputs(super::TerrainInput::Flat);
 
     let tiled_quad = |x0: u32, z0: u32| {
         crate::lod::packed::corners([u32::MAX, 0, 64, x0, z0, (4 << 3) | (4 << 14)]).unwrap()
@@ -691,15 +679,7 @@ fn far_packed_sources_reach_shader_gpu() {
         .filter(|l| !l.starts_with("layout(location"))
         .collect::<Vec<_>>()
         .join("\n");
-    let attribute = |name: &str| {
-        inputs
-            .attributes
-            .iter()
-            .find(|(n, _)| n == name)
-            .unwrap()
-            .1
-            .as_str()
-    };
+    let attribute = |name: &str| inputs.attributes.iter().find(|a| a.0 == name).unwrap().2;
     let source = format!(
         "#version 450\n{declarations}\n\
          layout(local_size_x=1) in;\n\

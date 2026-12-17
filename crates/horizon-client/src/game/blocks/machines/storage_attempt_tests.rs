@@ -251,8 +251,12 @@ impl BlockPart for Probe {
             }
         }
     }
-    fn tick_block(&self, _: &mut dyn LevelWriteHost, _: &mut TickBlockEvent) -> Flow {
-        self.trace.lock().unwrap().push("comparator".into());
+    fn tick_block(&self, level: &mut dyn LevelWriteHost, _: &mut TickBlockEvent) -> Flow {
+        let time = level.game_time().expect("scheduled block tick has a clock");
+        self.trace
+            .lock()
+            .unwrap()
+            .push(format!("comparator:{time}"));
         Flow::Continue
     }
 }
@@ -367,6 +371,7 @@ fn fixture(name: &str, test: impl FnOnce(&mut Game<'_>, LevelRef, Probe)) {
                         outputs: vec![0, 1],
                         faces: std::array::from_fn(|_| vec![0, 1]),
                         menu: None,
+                        facing: None,
                     }),
                 )]
                 .into_iter()
@@ -902,6 +907,7 @@ fn extract_notifications_cross_signal_each_tick_and_comparator_ticks_every_secon
                         outputs: vec![0],
                         faces: std::array::from_fn(|_| vec![0]),
                         menu: None,
+                        facing: None,
                     }),
                 )]
                 .into_iter()
@@ -922,9 +928,13 @@ fn extract_notifications_cross_signal_each_tick_and_comparator_ticks_every_secon
             for time in 1..=6 {
                 game.world.game_time = time;
                 game.with_level(|b, level, ticks| b.tick_scheduled(level, ticks));
-                let before = trace(&probe);
-                if before.iter().any(|event| event == "comparator") {
-                    comparator_ticks.push(time);
+                for reading in trace(&probe)
+                    .iter()
+                    .filter_map(|event| event.strip_prefix("comparator:"))
+                {
+                    let observed = reading.parse::<i64>().unwrap();
+                    assert_eq!(observed, time);
+                    comparator_ticks.push(observed);
                 }
                 game.tick_hopper(HOPPER);
                 assert_eq!(

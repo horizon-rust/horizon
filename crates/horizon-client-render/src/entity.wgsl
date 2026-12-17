@@ -374,6 +374,13 @@ fn entity_color(in: Out, front: bool) -> vec4<f32> {
         // Enchantment glint: item.fsh's GLINT path, sampled from
         // enchanted_glint_item at the `GLINT_TEXTURING` UV.
         color = glint_over(color, textureSample(glint_tex, glint_sampler, in.glint_uv));
+    } else if in.overlay == 46u {
+        // 46: a foil item faded by its caller (`FADED_GLINT_ITEM_OVERLAY`): the glint
+        // adds its shimmer, but `glint_over`'s alpha floor (`max(color.a, GlintAlpha)`)
+        // would stop the fade part-way, so the caller's alpha is kept.
+        let faded_alpha = color.a;
+        color = glint_over(color, textureSample(glint_tex, glint_sampler, in.glint_uv));
+        color.a = faded_alpha;
     } else if in.overlay == 36u {
         // Enchanted armour (mobs::render::ARMOR_GLINT): enchanted_glint_armor at the scrolling model UV.
         color = glint_over(
@@ -432,8 +439,9 @@ fn celestial_color(in: Out) -> vec4<f32> {
     }
     let color = textureSample(atlas, atlas_sampler, in.uv) * in.color * in.light_color;
     if in.overlay == 45u {
-        // A Polytone custom particle drawn additively: the fog over its colour, as vanilla's
-        // particle.fsh, under the additive blend (no alpha cutout: its faint texels add up).
+        // An additive particle (mod `ParticleBlend::Additive` or Polytone `additive_translucent`):
+        // the fog over its colour, as vanilla's particle.fsh, under the additive blend (no alpha
+        // cutout: its faint texels add up).
         let f = max(linear_fog(in.fog_distance.x, globals.fog.x, globals.fog.y),
                     linear_fog(in.fog_distance.y, globals.fog.z, globals.fog.w));
         return vec4(mix(color.rgb, globals.fog_color.rgb, f * globals.fog_color.a), color.a);
