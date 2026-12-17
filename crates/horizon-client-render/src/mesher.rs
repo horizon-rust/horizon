@@ -222,7 +222,7 @@ mod vertex_tests {
         let bounds: [f32; 12] = [
             0.5, 0.5, 0.125, 0.875, -0.25, 0.625, 0.5, 0.5, 0.875, 0.125, 1.25, 0.375,
         ];
-        for shape in face.shapes {
+        for shape in [face.shape(false), face.shape(true)] {
             assert_eq!(shape.bounds.map(f32::to_bits), bounds.map(f32::to_bits));
             assert!(shape.partial);
         }
