@@ -162,6 +162,16 @@ pub trait ClientRenderClientHost {
         sprite: SpriteRef,
     ) -> Option<SpritePickRect>;
     /// Side: client.
+    /// For a client mod drawing another block's faces itself (a copycat), `IForgeBlock.getAppearance`:
+    /// from now on the connected-texture pickers' neighbour reads (`BlockAndTintGetter::block_state`, in the
+    /// chunk mesher and in `face_sprite_pick`) see `state` at `pos` instead of the block stored there, so a
+    /// copycat of sheet metal next to another copycat of it (or next to real sheet metal) joins as the
+    /// material's own blocks do. None takes the appearance back (the block was removed or lost its material).
+    /// Kept per position until changed or the world is left; a section already meshed shows it when it is
+    /// meshed again, `face_sprite_pick` at once. True when this changed what was stored.
+    #[access(WorldOnly)]
+    fn set_block_appearance(&mut self, pos: [i32; 3], state: Option<BlockState>) -> bool;
+    /// Side: client.
     /// Published asset/data read: available in Setup, Reloading and World.
     /// For a client mod: each texture's sprite by name (`minecraft:block/stone`, `block/stone`), none for one no
     /// model uses. API 380.

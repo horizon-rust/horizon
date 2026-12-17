@@ -174,6 +174,7 @@ fn fixture() -> (Scratch, Assets, RenderAssets, MeshTables, Biomes) {
         water_colormap: None,
         mod_fluids: vec![],
         mod_tints: Default::default(),
+        appearances: Default::default(),
         section_geometry: std::sync::Arc::new([]),
         face_pickers: Default::default(),
     };
@@ -632,6 +633,7 @@ fn smooth_lighting_compact_ao_and_precomputed_cull_match_fallback_byte_for_byte(
         water_colormap: None,
         mod_fluids: vec![],
         mod_tints: Default::default(),
+        appearances: Default::default(),
         section_geometry: std::sync::Arc::new([]),
         face_pickers: Default::default(),
     };
@@ -1017,6 +1019,7 @@ fn models_mut_face_cull_direction_edit_refreshes_mesher_culling() {
         water_colormap: None,
         mod_fluids: vec![],
         mod_tints: Default::default(),
+        appearances: Default::default(),
         section_geometry: std::sync::Arc::new([]),
         face_pickers: Default::default(),
     };
@@ -1339,6 +1342,7 @@ fn hidden_row_bypass_preserves_geometry_block_entities_and_lights() {
         water_colormap: None,
         mod_fluids: vec![],
         mod_tints: Default::default(),
+        appearances: Default::default(),
         section_geometry: std::sync::Arc::new([]),
         face_pickers: Default::default(),
     };

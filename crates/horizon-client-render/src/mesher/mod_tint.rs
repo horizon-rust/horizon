@@ -275,9 +275,8 @@ impl Region<'_, '_, '_> {
 impl BlockAndTintGetter for Region<'_, '_, '_> {
     fn block_state(&self, pos: [i32; 3]) -> mod_api::BlockState {
         let states = &self.tables.mod_tints.values().states;
-        *states
-            .get(self.state_id(pos) as usize)
-            .unwrap_or(&states[0])
+        let id = self.tables.appearance(pos).unwrap_or_else(|| self.state_id(pos));
+        *states.get(id as usize).unwrap_or(&states[0])
     }
     fn fluid_state(&self, pos: [i32; 3]) -> Option<mod_api::FluidState> {
         let id = self

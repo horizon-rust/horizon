@@ -1127,6 +1127,8 @@ pub struct MeshTables {
     animated_layers: Vec<bool>,
     /// The layers of the states mods colour (`register_block_tint_sources`).
     mod_tints: mod_tint::ModTints,
+    /// What a mod says a position shows to the face sprite pickers' neighbour reads (`MeshTables::set_appearance`).
+    appearances: std::sync::RwLock<std::collections::HashMap<[i32; 3], u32>>,
     /// The mods' section geometry renderers (`add_section_geometry`), in registration order.
     section_geometry: Arc<[mod_geometry::Renderer]>,
     /// The states mods pick face sprites for (`register_face_sprite_pickers`).
@@ -1261,6 +1263,21 @@ fn world_tint(tint: Tint, tints: &mut Tints, [x, y, z]: [i32; 3]) -> Option<u32>
     })
 }
 impl MeshTables {
+    /// `IForgeBlock.getAppearance` for the face sprite pickers: from now on their neighbour reads
+    /// (`BlockAndTintGetter::block_state`) answer `state` at `pos` instead of the block stored there, as a
+    /// copycat shows its material; `None` takes it back. True when this changed what is stored.
+    pub fn set_appearance(&self, pos: [i32; 3], state: Option<BlockStateId>) -> bool {
+        let mut map = self.appearances.write().unwrap_or_else(|e| e.into_inner());
+        match state {
+            Some(s) => map.insert(pos, s.0) != Some(s.0),
+            None => map.remove(&pos).is_some(),
+        }
+    }
+    /// The appearance a mod set for `pos`.
+    pub(super) fn appearance(&self, pos: [i32; 3]) -> Option<u32> {
+        let map = self.appearances.read().unwrap_or_else(|e| e.into_inner());
+        if map.is_empty() { None } else { map.get(&pos).copied() }
+    }
     pub fn new(
         assets: &Assets,
         render: &RenderAssets,
@@ -1434,6 +1451,7 @@ impl MeshTables {
             colormaps: Vec::new(),
             water_colormap: None,
             mod_tints: mod_tint::ModTints::default(),
+            appearances: std::sync::RwLock::default(),
             section_geometry: mod_geometry::registered(),
             face_pickers: mod_sprites::FacePickers::new(
                 assets.registry,
