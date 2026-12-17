@@ -675,7 +675,7 @@ pub fn can_receive_vibration(m: &Mob, _now: i64, ctx: &Context) -> bool {
 pub fn listen(
     m: &mut Mob,
     now: i64,
-    event: &'static str,
+    vibration: sculk::VibrationEvent,
     pos: [f64; 3],
     ctx: &Context,
     occluded: impl Fn([f64; 3], [f64; 3]) -> bool,
@@ -694,16 +694,11 @@ pub fn listen(
         return false;
     }
     // isValidVibration: the warden can trigger avoid vibration.
-    let listens = sculk::warden_can_listen(event);
-    if listens
-        && ctx.source == Some(Who::Player.into())
-        && !ctx.spectator
-        && ctx.stepping_carefully
-        && sculk::ignored_when_sneaking(event)
-    {
+    let event = vibration.event;
+    if vibration.avoided(ctx) {
         return true;
     }
-    if !sculk::valid_vibration(listens, event, ctx)
+    if !vibration.valid(ctx)
         || !can_receive_vibration(m, i64::from(m.age), ctx)
         || occluded(pos, eye)
     {
@@ -758,15 +753,22 @@ pub fn hear_mob_events(
         };
         for m in mobs.iter_mut().filter(|m| m.extra.warden.is_some()) {
             let ctx = heard_by(ctx, &w.teams, m.id);
-            listen(m, w.game_time, event, at, &ctx, |a, b| {
-                sculk::is_occluded(a, b, |p| {
-                    let block = w.world.block(p.x, p.y, p.z);
-                    w.has_tag(
-                        "minecraft:occludes_vibration_signals",
-                        &w.facts.get(block).name,
-                    )
-                })
-            });
+            listen(
+                m,
+                w.game_time,
+                sculk::Listener::Warden.bind(event, None),
+                at,
+                &ctx,
+                |a, b| {
+                    sculk::is_occluded(a, b, |p| {
+                        let block = w.world.block(p.x, p.y, p.z);
+                        w.has_tag(
+                            "minecraft:occludes_vibration_signals",
+                            &w.facts.get(block).name,
+                        )
+                    })
+                },
+            );
         }
     }
 }
