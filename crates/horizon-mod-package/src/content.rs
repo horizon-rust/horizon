@@ -108,6 +108,16 @@ pub(crate) fn check_namespace(name: &str, manifest: &Manifest) -> Result<(), Str
     // The blocks a player can lie down on without their being beds (`#horizon:sleepable`, read by the
     // sleep and wake path): furniture of mods. Only this one tag file, the rest of `horizon` stays the game's.
     let sleepable = top == "data" && namespace == "horizon" && rest == "tags/block/sleepable.json";
+    // The loom's dyeable items and patterns (`engine/loom-dyeable-items`): an item tag and two banner-pattern tags. Only these
+    // three files, the rest of `horizon` stays the game's.
+    let loom_dyeable = top == "data"
+        && namespace == "horizon"
+        && matches!(
+            rest,
+            "tags/item/loom_dyeable.json"
+                | "tags/banner_pattern/loom_dyeable_patterns.json"
+                | "tags/banner_pattern/loom_dyeless_patterns.json"
+        );
     // `vanilla_data` in the manifest: the kinds a mod may replace under `data/minecraft/`.
     let vanilla_data = top == "data"
         && namespace == "minecraft"
@@ -122,10 +132,11 @@ pub(crate) fn check_namespace(name: &str, manifest: &Manifest) -> Result<(), Str
         || atlas
         || item_definition
         || villager_poi
-        || sleepable;
+        || sleepable
+        || loom_dyeable;
     if !allowed {
         return Err(format!(
-            "{name}: a mod adds files in its own namespaces ({top}/{id}/ and those listed in namespaces), to vanilla and convention (c) tags, to the villagers' work-block tags (data/horizon/tags/block/villager_secondary_poi/<job>.json, <job> of [a-z0-9_]), to the sleepable blocks tag (data/horizon/tags/block/sleepable.json), to vanilla's atlases, or to a vanilla item's model definition (assets/minecraft/items/<item>.json)"
+            "{name}: a mod adds files in its own namespaces ({top}/{id}/ and those listed in namespaces), to vanilla and convention (c) tags, to the villagers' work-block tags (data/horizon/tags/block/villager_secondary_poi/<job>.json, <job> of [a-z0-9_]), to the sleepable blocks tag (data/horizon/tags/block/sleepable.json), to the loom tags (data/horizon/tags/item/loom_dyeable.json, data/horizon/tags/banner_pattern/loom_dyeable_patterns.json and loom_dyeless_patterns.json), to vanilla's atlases, or to a vanilla item's model definition (assets/minecraft/items/<item>.json)"
         ));
     }
 
@@ -4720,6 +4731,29 @@ capabilities = ["registries"]
             "data/horizon/tags/item/sleepable.json",
             "data/horizon/tags/block/sleepable/nested.json",
             "assets/horizon/tags/block/sleepable.json",
+        ] {
+            let e = hmod("horizon-ns", MANIFEST_TEXT, &[(name, tag)]).unwrap_err();
+            assert!(e.contains("a mod adds files in its own namespaces"), "{name}: {e}");
+        }
+    }
+
+    #[test]
+    fn adds_loom_dyeable_tags_but_nothing_else_of_horizon() {
+        let tag = br#"{"values": ["ruby:ruby_block"]}"#;
+        let files: &[(&str, &[u8])] = &[
+            ("data/ruby/horizon/block/ruby_block.json", BLOCK),
+            ("data/horizon/tags/item/loom_dyeable.json", tag),
+            ("data/horizon/tags/banner_pattern/loom_dyeable_patterns.json", tag),
+            ("data/horizon/tags/banner_pattern/loom_dyeless_patterns.json", tag),
+        ];
+        let content = hmod("loom-tags", MANIFEST_TEXT, files).unwrap();
+        assert_eq!(content.files.len(), 4);
+        for name in [
+            "data/horizon/tags/block/loom_dyeable.json",
+            "data/horizon/tags/item/loom_dyeless_patterns.json",
+            "data/horizon/tags/banner_pattern/other.json",
+            "data/horizon/tags/item/loom_dyeable/nested.json",
+            "assets/horizon/tags/item/loom_dyeable.json",
         ] {
             let e = hmod("horizon-ns", MANIFEST_TEXT, &[(name, tag)]).unwrap_err();
             assert!(e.contains("a mod adds files in its own namespaces"), "{name}: {e}");
