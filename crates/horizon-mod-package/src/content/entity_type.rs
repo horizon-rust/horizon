@@ -54,7 +54,25 @@ pub struct EntityType {
     /// then vanilla's default for the box, `0.85 * height`.
     #[serde(default, deserialize_with = "deserialize_height")]
     pub height: Option<f32>,
+    /// a living type's mob category (`EntityType.Builder.category`): one of
+    /// [`MOB_CATEGORIES`]. It decides which spawn list `neoforge:add_spawns`
+    /// puts the type in and which mob cap counts it. Omitted, the type keeps
+    /// its template's category.
+    #[serde(default)]
+    pub category: Option<String>,
 }
+
+/// The mob categories a living type may declare (`MobCategory.getName`).
+pub const MOB_CATEGORIES: [&str; 8] = [
+    "monster",
+    "creature",
+    "ambient",
+    "axolotls",
+    "underground_water_creature",
+    "water_creature",
+    "water_ambient",
+    "misc",
+];
 
 fn deserialize_passenger_attachments<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -136,7 +154,23 @@ impl EntityType {
                 self.template
             ));
         }
+        if self.category.is_some() {
+            return Err(format!(
+                "{name}: only a living type has a category (its template is {})",
+                self.template
+            ));
+        }
         Ok(())
+    }
+
+    /// A living type's category: one of [`MOB_CATEGORIES`], or omitted.
+    pub(super) fn validate_category(&self, name: &str) -> Result<(), String> {
+        match &self.category {
+            Some(c) if !MOB_CATEGORIES.contains(&c.as_str()) => Err(format!(
+                "{name}: category {c:?} is not one of {MOB_CATEGORIES:?}"
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// A living type's declared box: `width` and `height` both or neither,
@@ -234,6 +268,21 @@ capabilities = ["registries"]
         let content = read(r#"{"template": "minecraft:zombie"}"#).unwrap();
         let t = &content.entity_types[0];
         assert_eq!((t.width, t.height, t.eye_height()), (None, None, None));
+    }
+
+    /// A living type may declare its mob category; a thrown type may not, and a name that is
+    /// not a `MobCategory` is refused.
+    #[test]
+    fn a_living_type_reads_its_category() {
+        let t = read(r#"{"template": "minecraft:cat", "category": "water_ambient"}"#).unwrap();
+        assert_eq!(t.entity_types[0].category.as_deref(), Some("water_ambient"));
+        let t = read(r#"{"template": "minecraft:cat"}"#).unwrap();
+        assert_eq!(t.entity_types[0].category, None);
+        let e = read(r#"{"template": "minecraft:cat", "category": "pets"}"#).unwrap_err();
+        assert!(e.contains("category") && e.contains("pets"), "{e}");
+        let e = read(r#"{"template": "minecraft:snowball", "item": "bird:gem", "category": "misc"}"#)
+            .unwrap_err();
+        assert!(e.contains("only a living type has a category"), "{e}");
     }
 
     /// A box that is not one is refused naming the file and the field: a side

@@ -18,6 +18,7 @@ fn a_living_mod_types_row_is_its_templates_with_its_attributes() {
         passenger_attachments: attachments.to_vec(),
         width: None,
         height: None,
+        category: None,
     };
     let modded = ghoul(&[("minecraft:max_health", 40.0)], &[[0.0, 0.7, -0.1]]);
     let written: serde_json::Value =
@@ -57,6 +58,7 @@ fn a_living_mod_types_declared_box_replaces_its_templates() {
         passenger_attachments: Vec::new(),
         width,
         height,
+        category: None,
     };
     let text = |t: &EntityType| String::from_utf8(mod_entity_row(&row, t).unwrap()).unwrap();
     let template_row = zombie.replace(
@@ -85,4 +87,30 @@ fn a_living_mod_types_declared_box_replaces_its_templates() {
         seated["passenger_attachments"],
         serde_json::json!([[0.0, 0.7, -0.1]])
     );
+}
+
+/// A declared category replaces the template's in the row, so the type spawns (and is capped) in that
+/// category; omitted, the template's stays.
+#[test]
+fn a_living_mod_types_category_replaces_its_templates() {
+    let cat = r#"{"width":0.6,"height":0.7,"category":"creature","attributes":{"minecraft:max_health":10.0}}"#;
+    let row = serde_json::value::RawValue::from_string(cat.to_owned()).unwrap();
+    let duck = |category: Option<&str>| EntityType {
+        id: "duckling:duck".into(),
+        template: "minecraft:cat".into(),
+        shadow_radius: None,
+        shadow_strength: None,
+        item: None,
+        damage: 0.0,
+        texture: None,
+        sounds: Default::default(),
+        attributes: Default::default(),
+        passenger_attachments: Vec::new(),
+        width: None,
+        height: None,
+        category: category.map(Into::into),
+    };
+    let read = |t: &EntityType| -> serde_json::Value { serde_json::from_slice(&mod_entity_row(&row, t).unwrap()).unwrap() };
+    assert_eq!(read(&duck(None))["category"], "creature");
+    assert_eq!(read(&duck(Some("water_ambient")))["category"], "water_ambient");
 }

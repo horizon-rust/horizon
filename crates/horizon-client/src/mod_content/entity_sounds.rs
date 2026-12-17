@@ -52,6 +52,10 @@ pub(super) fn mod_entity_row(
             fields.insert(key.into(), to_raw_value(&value).map_err(fail)?);
         }
     }
+    // `EntityType.Builder.category`: where the type spawns and which mob cap counts it.
+    if let Some(category) = &t.category {
+        fields.insert("category".into(), to_raw_value(category).map_err(fail)?);
+    }
     fields.insert("template".into(), to_raw_value(&t.template).map_err(fail)?);
     if t.sounds != Default::default() {
         fields.insert("sounds".into(), to_raw_value(&t.sounds).map_err(fail)?);
