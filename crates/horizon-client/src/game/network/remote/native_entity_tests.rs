@@ -784,7 +784,9 @@ fn client_entity_piston_push_reaction_and_hanging_reads() {
                 position: [3.5, 64.0, 2.5],
                 codec_base: [3.5, 64.0, 2.5],
                 silent: false,
+                spawn_data: 0,
                 vehicle: None,
+                tick_count: 0,
             },
         );
         let general = game.entity(26).expect("tracked general row");

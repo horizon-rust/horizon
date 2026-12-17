@@ -259,6 +259,85 @@ fn with_game_of(mods: Arc<[ModEntry]>, test: impl FnOnce(&mut Game<'_>)) {
     });
 }
 
+/// Opening mod settings requires the calling mod, a non-empty settings table,
+/// the world or Options, and leaves only the mod's page; closing returns to
+/// the world.
+#[test]
+#[ignore = "daily"]
+fn open_mod_settings_opens_only_the_calling_mods_page_and_returns_to_the_world() {
+    use horizon_client::mod_list::{Installed, NativePage, NativeSetting, NativeSettingValue};
+    use horizon_client::options_ui::{Event, Page};
+    use mod_api::content::crash::{ModCall, enter_native_mod};
+
+    with_game_of(Vec::new().into(), |game| {
+        let row = |id: &str, settings: bool| Installed {
+            id: id.into(),
+            title: id.into(),
+            description: String::new(),
+            problem: None,
+            dev: false,
+            native: Some(NativePage {
+                settings: settings
+                    .then(|| NativeSetting {
+                        key: "enabled".into(),
+                        label: "Enabled".into(),
+                        tooltip: None,
+                        value: NativeSettingValue::Toggle(true),
+                        category: None,
+                        show_when: None,
+                    })
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }),
+        };
+        game.settings.mods.installed.push(row("demo", true));
+        game.settings.mods.installed.push(row("empty", false));
+
+        let other = enter_native_mod(ModCall {
+            id: "other",
+            hook: "client_tick_post",
+            part: None,
+        });
+        assert!(!game.open_mod_settings("demo"));
+        assert_eq!(game.screen, Screen::Playing);
+        drop(other);
+        assert!(!game.open_mod_settings("empty"));
+        assert_eq!(game.screen, Screen::Playing);
+
+        game.set_screen(Screen::Paused);
+        assert!(!game.open_mod_settings("demo"));
+        assert_eq!(game.screen, Screen::Paused);
+        game.set_screen(Screen::Playing);
+
+        let demo = enter_native_mod(ModCall {
+            id: "demo",
+            hook: "client_tick_post",
+            part: None,
+        });
+        assert!(game.open_mod_settings("demo"));
+        assert_eq!(game.screen, Screen::Options);
+        assert_eq!(game.ui.options.page(), Page::NativeMod(0));
+        let events = game.ui.options.back(&mut game.settings);
+        assert!(events.contains(&Event::Close));
+        game.handle_option_events(events).unwrap();
+        assert_eq!(game.screen, Screen::Playing);
+        drop(demo);
+
+        game.set_screen(Screen::Options);
+        game.ui.options.show(Page::Main);
+        game.panel.recipes_settings_return = Some(Screen::Mod);
+        assert!(game.open_mod_settings("demo"));
+        assert_eq!(game.screen, Screen::Options);
+        assert_eq!(game.ui.options.page(), Page::NativeMod(0));
+        assert_eq!(game.panel.recipes_settings_return, Some(Screen::Playing));
+        let events = game.ui.options.back(&mut game.settings);
+        assert!(events.contains(&Event::Close));
+        game.handle_option_events(events).unwrap();
+        assert_eq!(game.screen, Screen::Playing);
+    });
+}
+
 /// Only a mod that listens to `screen_opening` or `screen_closing` makes a screen
 /// change a hook call; a mod with neither leaves it a plain assignment, and a mod
 /// screen's entry still releases the keys.
@@ -319,6 +398,13 @@ fn replacing_opening_opens_the_mods_screen_instead() {
         assert_eq!(game.screen, Screen::Mod);
         // The second mod answered: the screen is its own, not the passer's.
         assert_eq!(game.mod_screen(), Some("screens"));
+        assert_eq!(
+            game.replaced_screen(),
+            Some(mod_api::ScreenIdentity {
+                id: "options".into(),
+                menu: None,
+            })
+        );
         // One Opening, for the screen asked for: the replacement does not fire it again.
         assert_eq!(take(log), ["opening paused->options", "closing paused"]);
         *answer.lock().unwrap() = None;
@@ -326,6 +412,77 @@ fn replacing_opening_opens_the_mods_screen_instead() {
         assert_eq!(game.screen, Screen::Playing);
         assert_eq!(game.mod_screen(), None);
         assert_eq!(take(log), ["opening mod->playing", "closing mod"]);
+    });
+}
+
+/// A replacement records the stock screen it covers, inherits that screen's
+/// pause policy, and clears the record when the mod screen closes or a stock
+/// screen replaces it.
+#[test]
+#[ignore = "daily"]
+fn replaced_screen_records_the_stock_screen_and_inherits_its_pause() {
+    use mod_api::ScreenIdentity;
+    run(|game, _log, answer| {
+        game.title = None;
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.set_screen(Screen::Paused);
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(
+            game.replaced_screen(),
+            Some(ScreenIdentity {
+                id: "paused".into(),
+                menu: None,
+            })
+        );
+        assert!(game.pauses_game());
+        *answer.lock().unwrap() = None;
+        game.close_mod_screen();
+        assert_eq!(game.screen, Screen::Playing);
+        assert_eq!(game.replaced_screen(), None);
+
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.set_screen(Screen::Inventory);
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(
+            game.replaced_screen(),
+            Some(ScreenIdentity {
+                id: "inventory".into(),
+                menu: None,
+            })
+        );
+        assert!(!game.pauses_game());
+
+        *answer.lock().unwrap() = None;
+        game.set_screen(Screen::Options);
+        assert_eq!(game.screen, Screen::Options);
+        assert_eq!(game.replaced_screen(), None);
+
+        // A mod screen opened over the world that another mod wins records
+        // no stock identity.
+        game.set_screen(Screen::Playing);
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        assert!(!game.mod_screen_open("other"));
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(game.mod_screen(), Some("screens"));
+        assert_eq!(game.replaced_screen(), None);
+        *answer.lock().unwrap() = None;
+    });
+}
+
+/// Turning the replacement option off keeps the stock screen requested.
+#[test]
+#[ignore = "daily"]
+fn disabling_mod_screen_replacement_falls_back_to_the_stock_screen() {
+    run(|game, _log, answer| {
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.settings.file.set(
+            "horizonAllowModScreenReplacement",
+            horizon_client::options_file::V::Bool(false),
+        );
+        game.set_screen(Screen::Options);
+        assert_eq!(game.screen, Screen::Options);
+        assert_eq!(game.mod_screen(), None);
+        assert_eq!(game.replaced_screen(), None);
     });
 }
 
@@ -762,6 +919,17 @@ fn a_mod_screen_over_a_menu_keeps_it_and_escape_returns_to_its_screen() {
         assert_eq!(game.screen, Screen::Mod);
         assert_eq!(game.mod_screen(), Some("sub"));
         assert_eq!(game.mod_screen_menu(), Some(menu_key));
+        assert_eq!(
+            game.replaced_screen(),
+            Some(mod_api::ScreenIdentity {
+                id: "inventory".into(),
+                menu: Some("minecraft:generic_9x3".into()),
+            })
+        );
+        let covered = game
+            .screen_menu()
+            .expect("covered container menu stays addressable");
+        assert_eq!(covered.kind(game), Some(Some("minecraft:generic_9x3".into())));
         assert_eq!(take(log), ["opening inventory->mod"]);
         assert_eq!(game.screen_change_view(Screen::Mod).slots, 0);
         assert_eq!(game.screen_view_at(Screen::Mod, [0.0; 4]).slots, 0);
@@ -898,7 +1066,7 @@ fn the_menu_closing_or_replacing_ends_a_mod_screen_over_it() {
 #[test]
 #[ignore = "daily"]
 fn screen_opening_answer_decides_what_opens_over_a_menu() {
-    use horizon_protocol::packets::play::Serverbound as S;
+    use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
     run(|game, log, answer| {
         let mut reader = connect_logged_in(game);
         game.title = None;
@@ -922,6 +1090,14 @@ fn screen_opening_answer_decides_what_opens_over_a_menu() {
         assert_eq!(game.screen, Screen::Mod);
         assert_eq!(game.mod_screen(), Some("screens"));
         assert_eq!(game.mod_screen_menu(), Some(menu_key));
+        assert_eq!(
+            game.replaced_screen(),
+            Some(mod_api::ScreenIdentity {
+                id: "inventory".into(),
+                menu: Some("minecraft:generic_9x3".into()),
+            })
+        );
+        assert!(game.screen_menu().is_some());
         assert_eq!(take(log), ["opening inventory->mod"]);
         assert!(
             !drain_sent(&mut reader)
@@ -929,16 +1105,15 @@ fn screen_opening_answer_decides_what_opens_over_a_menu() {
                 .any(|p| matches!(p, S::ContainerClose(_)))
         );
 
-        // Escape still returns to the chest without closing the menu.
+        // A vetoed transition still retires the covered menu's authority when
+        // the server closes the menu.
+        *answer.lock().unwrap() = Some(ScreenOpening::Cancel);
+        game.handle_packet(C::ContainerClose(play::ContainerClose { container: 7 }))
+            .unwrap();
+        assert_eq!(game.screen, Screen::Mod);
+        assert_eq!(game.replaced_screen(), None);
+        assert_eq!(game.screen_menu(), None);
         *answer.lock().unwrap() = None;
-        assert!(game.close_screen());
-        assert_eq!(game.screen, Screen::Inventory);
-        assert_eq!(game.open_menu_key(), Some(menu_key));
-        assert!(
-            !drain_sent(&mut reader)
-                .iter()
-                .any(|p| matches!(p, S::ContainerClose(_)))
-        );
     });
 }
 

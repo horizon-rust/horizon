@@ -1,7 +1,7 @@
 //! A content mod's `assets/` and `data/` (API 0.2, docs/modpacks.md): the
 //! files it adds to the game's resource tree, and the blocks, items, mob
-//! effects, entity types and menu types it declares in
-//! `data/<id>/horizon/{block,item,mob_effect,entity_type,menu}/`.
+//! effects, entity types, menu types and processing machines it declares in
+//! `data/<id>/horizon/{block,item,mob_effect,entity_type,menu,machine}/`.
 //!
 //! Content is data, not code: nothing here executes. What a mod
 //! may add is fenced instead. Its own namespaces (its id and the ones its
@@ -13,7 +13,7 @@
 //! share a namespace ([`clash`]).
 use crate::manifest::Manifest;
 pub use horizon_core::arm_pose::ArmPose;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
@@ -669,6 +669,8 @@ struct BlockFile {
     #[serde(default)]
     scaffolding_collision: bool,
     #[serde(default)]
+    shapes_from_block_entity: bool,
+    #[serde(default)]
     suspicious_stew_effects: Vec<SuspiciousStewEffect>,
     #[serde(default = "yes")]
     item: bool,
@@ -769,6 +771,10 @@ pub struct Block {
     /// Whether this block uses scaffolding-style collision (stand on top, climb up, descend
     /// through like vanilla scaffolding).
     pub scaffolding_collision: bool,
+    /// Whether its block entity publishes its outline and collision (`BlockEntityShapes`, its
+    /// handle's `set_shapes`); the declared shapes stand until it does. Needs a block entity
+    /// type that owns the block. False when unset.
+    pub shapes_from_block_entity: bool,
     /// Suspicious stew effects supplied by this block (`SuspiciousEffectHolder`), in list order.
     pub suspicious_stew_effects: Vec<SuspiciousStewEffect>,
 }
@@ -809,8 +815,25 @@ pub enum GrowingPlantDirection {
 #[serde(deny_unknown_fields)]
 struct CreativeTabFile {
     title: String,
-    icon: String,
+    icon: CreativeTabIconFile,
     items: Vec<String>,
+    before: Option<String>,
+    after: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum CreativeTabIconFile {
+    Item(String),
+    Stack(CreativeTabIconStack),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreativeTabIconStack {
+    id: String,
+    #[serde(default)]
+    components: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize, PartialEq, horizon_mod_api_macros::Wire)]
@@ -939,7 +962,63 @@ pub struct CreativeTab {
     pub id: String,
     pub title: String,
     pub icon: String,
+    /// The icon stack's components compound, absent for an item-id-only icon.
+    pub icon_components: Option<horizon_core::nbt::Tag>,
     pub items: Vec<String>,
+    /// An optional custom tab this one precedes.
+    pub before: Option<String>,
+    /// An optional custom tab this one follows.
+    pub after: Option<String>,
+}
+
+/// Orders custom tabs by their declared constraints. Unavailable anchors in
+/// other packages add no edges. Prefer the original order whenever multiple
+/// tabs are ready to be placed; tab IDs and vanilla positions never change.
+pub fn sort_creative_tabs(tabs: &mut [&CreativeTab]) -> Result<(), String> {
+    if !tabs.iter().any(|t| t.before.is_some() || t.after.is_some()) {
+        return Ok(());
+    }
+    let indices: BTreeMap<_, _> = tabs
+        .iter()
+        .enumerate()
+        .map(|(i, tab)| (tab.id.as_str(), i))
+        .collect();
+    let mut successors = vec![Vec::new(); tabs.len()];
+    let mut incoming = vec![0; tabs.len()];
+    let mut edge = |before: usize, after: usize| {
+        successors[before].push(after);
+        incoming[after] += 1;
+    };
+    for (i, tab) in tabs.iter().enumerate() {
+        if let Some(&j) = tab.before.as_deref().and_then(|id| indices.get(id)) {
+            edge(i, j);
+        }
+        if let Some(&j) = tab.after.as_deref().and_then(|id| indices.get(id)) {
+            edge(j, i);
+        }
+    }
+    let mut ready: BTreeSet<_> = (0..tabs.len()).filter(|&i| incoming[i] == 0).collect();
+    let mut ordered = Vec::with_capacity(tabs.len());
+    while let Some(i) = ready.pop_first() {
+        ordered.push(tabs[i]);
+        for &j in &successors[i] {
+            incoming[j] -= 1;
+            if incoming[j] == 0 {
+                ready.insert(j);
+            }
+        }
+    }
+    if ordered.len() != tabs.len() {
+        let blocked = tabs
+            .iter()
+            .zip(incoming)
+            .filter_map(|(tab, n)| (n > 0).then_some(tab.id.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("creative tab ordering cycle blocks: {blocked}"));
+    }
+    tabs.copy_from_slice(&ordered);
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -1130,6 +1209,11 @@ pub struct MenuType {
     /// mod names the containers (`native_menu_links`).
     #[serde(default)]
     pub links: Option<MenuLinks>,
+    /// whether the menu appends the player's four worn armour slots (head to
+    /// feet, `Inventory` 39..36) and off-hand slot (`Inventory` 40) after the
+    /// 36 player inventory slots.
+    #[serde(default)]
+    pub player_equipment: bool,
 }
 
 /// a mod menu type's linked slots (`links`): `count` slots from `from` on,
@@ -1178,6 +1262,124 @@ impl MenuCrafting {
 /// container (`native_block_entity_container`) may.
 pub const MAX_MENU_SLOTS: u16 = 256;
 
+/// A processing machine a mod adds (`data/<id>/horizon/machine/`): the recipes
+/// its block entity runs, read from a Java mod's own recipe type by the port
+/// pack (`horizon-port-pack`). A block entity no native mod claims ticks from it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Machine {
+    /// `<mod id>:<path>`, from the file's name.
+    #[serde(skip)]
+    pub id: String,
+    /// The recipes it runs, in file order.
+    pub recipes: Vec<MachineRecipe>,
+}
+
+impl Machine {
+    fn check(&self) -> Result<(), String> {
+        if self.recipes.is_empty() {
+            return Err("a machine has no recipes".into());
+        }
+        for (i, recipe) in self.recipes.iter().enumerate() {
+            recipe.check().map_err(|e| format!("recipe {i}: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// One recipe a machine runs: what goes in, what comes out, after `time` ticks
+/// and `energy` FE.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineRecipe {
+    /// Ingredient forms the game matches: an item id, `#tag`, or a list of item ids.
+    pub inputs: Vec<serde_json::Value>,
+    /// What it makes.
+    pub outputs: Vec<MachineOutput>,
+    /// Ticks of work, 1 or more.
+    pub time: u32,
+    /// FE the work takes, 0 for none.
+    #[serde(default)]
+    pub energy: u32,
+}
+
+impl MachineRecipe {
+    fn check(&self) -> Result<(), String> {
+        if self.inputs.is_empty() {
+            return Err("no inputs".into());
+        }
+        for input in &self.inputs {
+            check_machine_ingredient(input)?;
+        }
+        if self.outputs.is_empty() {
+            return Err("no outputs".into());
+        }
+        for output in &self.outputs {
+            if !namespaced_id(&output.id) {
+                return Err(format!(
+                    "output {:?} is not a namespaced item id",
+                    output.id
+                ));
+            }
+            if !(1..=99).contains(&output.count) {
+                return Err(format!("{}: count is 1 to 99", output.id));
+            }
+            if let Some(chance) = output.chance
+                && (!chance.is_finite() || !(0.0..=1.0).contains(&chance))
+            {
+                return Err(format!("{}: chance is 0 to 1", output.id));
+            }
+        }
+        if self.time == 0 {
+            return Err("time is 1 or more".into());
+        }
+        Ok(())
+    }
+}
+
+/// One output of a machine recipe.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineOutput {
+    /// Item id, in a mod's own namespace or vanilla's.
+    pub id: String,
+    /// 1 to 99.
+    #[serde(default = "MachineOutput::one")]
+    pub count: u32,
+    /// 0 to 1: how often it is made; unset, every time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chance: Option<f32>,
+}
+
+impl MachineOutput {
+    fn one() -> u32 {
+        1
+    }
+}
+
+/// An ingredient of a machine recipe: an item id, `#tag`, or a list of item ids.
+fn check_machine_ingredient(v: &serde_json::Value) -> Result<(), String> {
+    let item = |id: &str| !id.starts_with('#') && namespaced_id(id);
+    match v {
+        serde_json::Value::String(s) if s.starts_with('#') => {
+            if namespaced_id(&s[1..]) {
+                Ok(())
+            } else {
+                Err(format!("ingredient {v} is not a #tag of a namespaced item"))
+            }
+        }
+        serde_json::Value::String(s) if namespaced_id(s) => Ok(()),
+        serde_json::Value::Array(list)
+            if !list.is_empty() && list.iter().all(|v| v.as_str().is_some_and(item)) =>
+        {
+            Ok(())
+        }
+        _ => Err(format!(
+            "ingredient {v} is not an item id, a #tag or a list of item ids"
+        )),
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Source {
     Dir(PathBuf),
@@ -1207,6 +1409,8 @@ pub struct Content {
     /// Block entity types declared by native code, not content files.
     pub block_entity_types: Vec<BlockEntityType>,
     pub menu_types: Vec<MenuType>,
+    /// Processing machines its recipes run, by id.
+    pub machines: Vec<Machine>,
     /// Entity-context shapes it gives vanilla blocks, from its files and its code.
     pub vanilla_shapes: Vec<VanillaBlockShapes>,
     /// The namespaces it owns: the mod id, then the manifest's `namespaces`.
@@ -1341,6 +1545,7 @@ impl Content {
             entity_types: Vec::new(),
             block_entity_types: Vec::new(),
             menu_types: Vec::new(),
+            machines: Vec::new(),
             vanilla_shapes: Vec::new(),
             namespaces: manifest.owned_namespaces().map(str::to_owned).collect(),
         };
@@ -1363,6 +1568,7 @@ impl Content {
             entity_types: Vec::new(),
             block_entity_types: Vec::new(),
             menu_types: Vec::new(),
+            machines: Vec::new(),
             vanilla_shapes: Vec::new(),
             namespaces: vec![namespace.to_owned()],
         }
@@ -1519,6 +1725,7 @@ impl Content {
         let mut fluids = Vec::new();
         let mut types = Vec::new();
         let mut menus = Vec::new();
+        let mut machines = Vec::new();
         let mut vanilla_shapes = Vec::new();
         for name in &self.files {
             let mut parts = name.splitn(3, '/');
@@ -1562,11 +1769,13 @@ impl Content {
                 types.push((kind, name.clone()));
             } else if let Some(menu) = parse("menu") {
                 menus.push((menu, name.clone()));
+            } else if let Some(machine) = parse("machine") {
+                machines.push((machine, name.clone()));
             } else if parse("vanilla_block_shapes").is_some() {
                 vanilla_shapes.push(name.clone());
             } else {
                 return Err(format!(
-                    "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, creative_tab/, fluid/, entity_type/, menu/ and vanilla_block_shapes/*.json only"
+                    "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, creative_tab/, fluid/, entity_type/, menu/, machine/ and vanilla_block_shapes/*.json only"
                 ));
             }
         }
@@ -1625,6 +1834,7 @@ impl Content {
                 sign_text_glow: file.sign_text_glow,
                 base_block: file.base_block,
                 scaffolding_collision: file.scaffolding_collision,
+                shapes_from_block_entity: file.shapes_from_block_entity,
                 suspicious_stew_effects: file.suspicious_stew_effects,
             };
             check_block(&block).map_err(|e| format!("{name}: {e}"))?;
@@ -1717,21 +1927,88 @@ impl Content {
         for (tab, name) in tabs {
             let file: CreativeTabFile =
                 serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
+            if !namespaced_id(&tab) {
+                return Err(format!(
+                    "{name}: expected a valid creative tab id (namespace:path)"
+                ));
+            }
             let id_like = |s: &str| {
                 s.split_once(':')
                     .is_some_and(|(n, p)| !n.is_empty() && !p.is_empty())
             };
-            if !id_like(&file.icon) || !file.items.iter().all(|i| id_like(i)) {
-                return Err(format!(
-                    "{name}: icon and items are item ids (namespace:path)"
-                ));
+            let (icon, icon_components) = match file.icon {
+                CreativeTabIconFile::Item(id) if id_like(&id) => (id, None),
+                CreativeTabIconFile::Item(_) => {
+                    return Err(format!(
+                        "{name}: icon and items are item ids (namespace:path)"
+                    ));
+                }
+                CreativeTabIconFile::Stack(stack) => {
+                    if !namespaced_id(&stack.id) {
+                        return Err(format!(
+                            "{name}: icon.id must be a valid item id (namespace:path)"
+                        ));
+                    }
+                    check_components(&stack.components, &[])
+                        .map_err(|e| format!("{name}: icon: {e}"))?;
+                    let components = if stack.components.is_empty() {
+                        None
+                    } else {
+                        let fields = stack
+                            .components
+                            .iter()
+                            .map(|(key, value)| (key.as_str(), value));
+                        let map = horizon_core::json_nbt::json_fields_to_compound(fields, 1)
+                            .map_err(|e| format!("{name}: icon.components: {e}"))?;
+                        Some(horizon_core::nbt::Tag::Compound(map))
+                    };
+                    (stack.id, components)
+                }
+            };
+            if !file.items.iter().all(|i| id_like(i)) {
+                return Err(format!("{name}: items are item ids (namespace:path)"));
+            }
+            for (field, anchor) in [("before", &file.before), ("after", &file.after)] {
+                if let Some(anchor) = anchor
+                    && (!namespaced_id(anchor) || anchor.starts_with("minecraft:"))
+                {
+                    return Err(format!(
+                        "{name}: {field} must name a custom tab (namespace:path)"
+                    ));
+                }
             }
             self.creative_tabs.push(CreativeTab {
                 id: tab,
                 title: file.title,
-                icon: file.icon,
+                icon,
+                icon_components,
                 items: file.items,
+                before: file.before,
+                after: file.after,
             });
+        }
+        if self
+            .creative_tabs
+            .iter()
+            .any(|t| t.before.is_some() || t.after.is_some())
+        {
+            let mut tabs: Vec<_> = self.creative_tabs.iter().collect();
+            let ids: BTreeSet<_> = tabs.iter().map(|t| t.id.as_str()).collect();
+            for tab in &tabs {
+                for (field, anchor) in [("before", &tab.before), ("after", &tab.after)] {
+                    if let Some(anchor) = anchor
+                        && let Some((namespace, _)) = anchor.split_once(':')
+                        && manifest.owned_namespaces().any(|owned| owned == namespace)
+                        && !ids.contains(anchor.as_str())
+                    {
+                        return Err(format!(
+                            "{}: {field} names undeclared creative tab {anchor:?}",
+                            tab.id
+                        ));
+                    }
+                }
+            }
+            sort_creative_tabs(&mut tabs)?;
         }
         let mut fluid_names = BTreeSet::new();
         let mut block_ids: BTreeSet<String> = self.blocks.iter().map(|b| b.id.clone()).collect();
@@ -1937,6 +2214,15 @@ impl Content {
                 }
             }
             self.menu_types.push(MenuType { id: menu, ..file });
+        }
+        for (machine, name) in machines {
+            let file: Machine =
+                serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
+            file.check().map_err(|e| format!("{name}: {e}"))?;
+            self.machines.push(Machine {
+                id: machine,
+                ..file
+            });
         }
         // After every menu, so a block may name one declared in a later file.
         let menu_ids: BTreeSet<&str> = self.menu_types.iter().map(|m| m.id.as_str()).collect();
@@ -2881,6 +3167,7 @@ capabilities = ["registries"]
                 sign_text_glow: None,
                 base_block: None,
                 scaffolding_collision: false,
+                shapes_from_block_entity: false,
                 suspicious_stew_effects: Vec::new(),
             }]
         );
@@ -3196,6 +3483,14 @@ capabilities = ["registries"]
                 })
             ]
         );
+        assert!(content.menu_types.iter().all(|m| !m.player_equipment));
+        let equip_files: &[(&str, &[u8])] = &[(
+            "data/ruby/horizon/menu/charger.json",
+            br#"{"slots": 2, "player_equipment": true}"#,
+        )];
+        let equip_content = hmod("menu-equipment", MANIFEST_TEXT, equip_files).unwrap();
+        assert_eq!(equip_content.menu_types.len(), 1);
+        assert!(equip_content.menu_types[0].player_equipment);
         for (case, file, why) in [
             ("menu-empty", r#"{"slots": 0}"#, "slots is 1 to 256"),
             ("menu-large", r#"{"slots": 257}"#, "slots is 1 to 256"),
@@ -3298,6 +3593,83 @@ capabilities = ["registries"]
             ("menu-missing", r#"{"data_slots": 1}"#, "missing field"),
         ] {
             let files: &[(&str, &[u8])] = &[("data/ruby/horizon/menu/a.json", file.as_bytes())];
+            let e = hmod(case, MANIFEST_TEXT, files).unwrap_err();
+            assert!(e.contains(why), "{case}: {e}");
+        }
+    }
+
+    #[test]
+    fn machine_recipes_are_read_and_checked() {
+        let files: &[(&str, &[u8])] = &[(
+            "data/ruby/horizon/machine/crushing.json",
+            br##"{"recipes": [
+                {"inputs": ["minecraft:iron_ore", "#c:raw_materials"],
+                 "outputs": [{"id": "ruby:gem", "count": 2}, {"id": "minecraft:gravel", "chance": 0.25}],
+                 "time": 200, "energy": 400}
+            ]}"##,
+        )];
+        let content = hmod("machines", MANIFEST_TEXT, files).unwrap();
+        let machine = &content.machines[0];
+        assert_eq!(machine.id, "ruby:crushing");
+        let recipe = &machine.recipes[0];
+        assert_eq!(
+            recipe.inputs,
+            [
+                serde_json::json!("minecraft:iron_ore"),
+                serde_json::json!("#c:raw_materials")
+            ]
+        );
+        assert_eq!(
+            recipe.outputs,
+            [
+                MachineOutput {
+                    id: "ruby:gem".into(),
+                    count: 2,
+                    chance: None
+                },
+                MachineOutput {
+                    id: "minecraft:gravel".into(),
+                    count: 1,
+                    chance: Some(0.25)
+                }
+            ]
+        );
+        assert_eq!((recipe.time, recipe.energy), (200, 400));
+        for (case, text, why) in [
+            ("machine-empty", r#"{"recipes": []}"#, "no recipes"),
+            (
+                "machine-input",
+                r#"{"recipes": [{"inputs": [1], "outputs": [{"id": "ruby:gem"}], "time": 1}]}"#,
+                "ingredient",
+            ),
+            (
+                "machine-output",
+                r#"{"recipes": [{"inputs": ["minecraft:stone"], "outputs": [{"id": "Gem"}], "time": 1}]}"#,
+                "namespaced",
+            ),
+            (
+                "machine-count",
+                r#"{"recipes": [{"inputs": ["minecraft:stone"], "outputs": [{"id": "ruby:gem", "count": 0}], "time": 1}]}"#,
+                "count is 1 to 99",
+            ),
+            (
+                "machine-chance",
+                r#"{"recipes": [{"inputs": ["minecraft:stone"], "outputs": [{"id": "ruby:gem", "chance": 2.0}], "time": 1}]}"#,
+                "chance is 0 to 1",
+            ),
+            (
+                "machine-time",
+                r#"{"recipes": [{"inputs": ["minecraft:stone"], "outputs": [{"id": "ruby:gem"}], "time": 0}]}"#,
+                "time is 1 or more",
+            ),
+            (
+                "machine-field",
+                r#"{"recipes": [{"inputs": ["minecraft:stone"], "outputs": [{"id": "ruby:gem"}], "time": 1, "slots": 2}]}"#,
+                "unknown field",
+            ),
+        ] {
+            let name = format!("data/ruby/horizon/machine/{case}.json");
+            let files: &[(&str, &[u8])] = &[(name.as_str(), text.as_bytes())];
             let e = hmod(case, MANIFEST_TEXT, files).unwrap_err();
             assert!(e.contains(why), "{case}: {e}");
         }
@@ -4440,11 +4812,77 @@ capabilities = ["registries"]
                 id: "ruby:gems".into(),
                 title: "Ruby Gems".into(),
                 icon: "ruby:ruby".into(),
+                icon_components: None,
                 items: vec!["ruby:ruby".into(), "minecraft:diamond".into()],
+                before: None,
+                after: None,
             }]
         );
         let e = tab(r#"{"title": "Gems", "icon": "ruby", "items": []}"#).unwrap_err();
         assert!(e.contains("item ids"), "{e}");
+    }
+
+    #[test]
+    fn creative_tab_icon_stacks_and_ordering_use_namespaced_keys() {
+        let tab = |fields: &str| {
+            let json = format!(r#"{{"title":"Gems","items":[],{fields}}}"#);
+            hmod(
+                "tab-icon",
+                MANIFEST_TEXT,
+                &[("data/ruby/horizon/creative_tab/gems.json", json.as_bytes())],
+            )
+        };
+        let content = tab(
+            r#""icon":{"id":"ruby:ruby","components":{"minecraft:custom_name":{"text":"Gems"}}},"before":"other:first","after":"other:last""#,
+        )
+        .unwrap();
+        let tab_info = &content.creative_tabs[0];
+        assert_eq!(tab_info.icon, "ruby:ruby");
+        assert_eq!(
+            tab_info
+                .icon_components
+                .as_ref()
+                .and_then(|components| components.get("minecraft:custom_name")),
+            Some(&horizon_core::nbt::Tag::Compound(BTreeMap::from([(
+                "text".into(),
+                horizon_core::nbt::Tag::String("Gems".into()),
+            )])))
+        );
+        assert_eq!(tab_info.before.as_deref(), Some("other:first"));
+        assert_eq!(tab_info.after.as_deref(), Some("other:last"));
+
+        for (fields, error) in [
+            (r#""icon":{"id":"not namespaced"}"#, "icon.id"),
+            (
+                r#""icon":{"id":"ruby:ruby","components":{"custom_name":"Gems"}}"#,
+                "component \"custom_name\"",
+            ),
+            (r#""icon":"ruby:ruby","before":"Bad:tab""#, "before"),
+            (r#""icon":"ruby:ruby","after":"minecraft:search""#, "after"),
+            (r#""icon":"ruby:ruby","after":"ruby:missing""#, "undeclared"),
+        ] {
+            assert!(tab(fields).unwrap_err().contains(error), "{fields}");
+        }
+    }
+
+    #[test]
+    fn creative_tab_ordering_rejects_a_cycle_within_a_package() {
+        let files: &[(&str, &[u8])] = &[
+            (
+                "data/ruby/horizon/creative_tab/a.json",
+                br#"{"title":"A","icon":"ruby:ruby","items":[],"before":"ruby:b"}"#,
+            ),
+            (
+                "data/ruby/horizon/creative_tab/b.json",
+                br#"{"title":"B","icon":"ruby:ruby","items":[],"before":"ruby:a"}"#,
+            ),
+        ];
+        let error = hmod("tab-cycle", MANIFEST_TEXT, files).unwrap_err();
+        assert!(error.contains("ordering cycle"), "{error}");
+        assert!(
+            error.contains("ruby:a") && error.contains("ruby:b"),
+            "{error}"
+        );
     }
 
     /// An archive entry is checked under the name every reader sees: one with `\`, a leading

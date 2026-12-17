@@ -1286,6 +1286,11 @@ impl Entity for GeneralRow {
     fn id(&self) -> u32 {
         self.id
     }
+    fn saves_in_chunk(&self) -> bool {
+        !self.is_removed()
+            && crate::game::general::general_type_catalog().save_policy(self.type_slot)
+                == mod_api::GeneralSavePolicy::Save
+    }
     fn position(&self) -> Vec3 {
         self.position
     }
@@ -1300,6 +1305,9 @@ impl Entity for GeneralRow {
     }
     fn velocity_mut(&mut self) -> &mut Vec3 {
         &mut self.velocity
+    }
+    fn current_fall_distance(&self) -> f64 {
+        self.fall_distance
     }
     fn reset_fall_distance(&mut self) {
         self.fall_distance = 0.0;

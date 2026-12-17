@@ -155,8 +155,11 @@ impl Game<'_> {
             valid_fov_modifier(modifier, base)
         });
         let target = self.zoomed_fov_target(target);
-        let snap_eye_height = cfg!(feature = "horizon-extras")
-            && self.settings.extras.pvp.tweaks.sneak_snap;
+        let snap_eye_height =
+            cfg!(feature = "horizon-extras") && self.settings.extras.pvp.tweaks.sneak_snap;
+        horizon_client::mobs::anim::set_legacy_crouch_pose(
+            cfg!(feature = "horizon-extras") && self.settings.extras.pvp.tweaks.legacy_crouch_pose,
+        );
         // A server's spectator camera on another entity: its eye height,
         // and its own field-of-view modifier when it is a player (vanilla's
         // `AbstractClientPlayer` branch), else 1; the zoom extra still
@@ -396,13 +399,20 @@ impl Game<'_> {
     /// towards 1.125 by half the frame's `DeltaTracker.getGameTimeDeltaTicks`
     /// (the clock's tickrate-aware advance, not the frame's raw length) and
     /// reset to 0.5 while not scoping in first person.
-    pub(super) fn draw_spyglass(&mut self, batch: &mut HudBatch) {
+    pub(super) fn advance_spyglass(&mut self) -> bool {
         self.scope_scale += 0.5 * self.clock.game_time_delta_ticks() * (1.125 - self.scope_scale);
         if !self.camera_type.is_first_person() {
-            return;
+            return false;
         }
         if !self.scoping() {
             self.scope_scale = 0.5;
+            return false;
+        }
+        true
+    }
+
+    pub(super) fn draw_spyglass(&mut self, batch: &mut HudBatch) {
+        if !self.advance_spyglass() {
             return;
         }
         let draws =
