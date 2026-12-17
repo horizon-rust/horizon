@@ -680,15 +680,10 @@ A generated registration line for a new `crates/horizon-mod-api/src/parts/<name>
 An additive API change may correct existing generated prose if `tools/mod_api_hook_notes_updates.txt` names the
 exact revision: `OLD_SHA256 NEW_SHA256 #ISSUE ## Heading`. Hash each section's UTF-8 text as returned by the
 checker's `note_sections` (include its heading but not trailing newline characters). The preamble, heading and
-order still have to match; new sections still require a new hook. A prose revision alone never exempts a
-catalog or guest dispatch change.
-
-For a breaking hook migration, also list `OLD_SHA256 NEW_SHA256 #ISSUE dispatch:hook_name note.toml`.
-Hash the complete old and new guest dispatch arms (including the trailing newline) after normalizing each
-arm's private record numbers with `records_in_order`. The catalog and every byte outside that arm must stay
-unchanged. The named file must be new under `crates/horizon-mod-vocab/changes/`, cover `hook:hook_name`
-and `method:Hooks::hook_name`, and explain both why the hook changed and how to migrate. The surface report
-still checks the full list of affected items.
+order still have to match; new sections still require a new hook. The list does not exempt any catalog or guest
+dispatch changes. A hook a new change note names (`hook:<name>` or `method:Hooks::<name>` under
+`crates/horizon-mod-vocab/changes/`) may change its own dispatch arm under that note — the surface gate
+judges whether the change is breaking — but every other hook's arm must still match the base.
 
 The removal list is the only way an internal may go: one line per path, as `internals.json` writes it, then the issue
 (`horizon_mod_package::manifest::inject::Inject  #19576`). To retire some of a path's entries, name their kind, their
