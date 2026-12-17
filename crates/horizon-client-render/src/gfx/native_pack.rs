@@ -602,7 +602,7 @@ impl NativePack {
                     &report.manifest,
                     report.manifest.sky.as_ref(),
                     &frame,
-                );
+                )?;
                 let scale = report.manifest.sky.as_ref().and_then(|s| s.scale);
                 NativeSky::new(
                     device,
@@ -627,7 +627,7 @@ impl NativePack {
                     layout: &d.draw_layout,
                 });
                 let listed = report.manifest.material.as_ref();
-                let kept = StageReads::new(device, &report.manifest, listed, &frame);
+                let kept = StageReads::new(device, &report.manifest, listed, &frame)?;
                 NativeMaterial::new(
                     device,
                     terrain,
@@ -650,7 +650,7 @@ impl NativePack {
                 let groups = [terrain.entities, terrain.retained_entities];
                 let manifest = &report.manifest;
                 let listed = manifest.entity.as_ref();
-                let kept = StageReads::new(device, manifest, listed, &frame);
+                let kept = StageReads::new(device, manifest, listed, &frame)?;
                 let shape = super::native_post::trace::TraceShape::of(terrain, false, None);
                 let stage = (stage, kept, &shape);
                 let formats = [format, terrain.overlay];
@@ -1162,11 +1162,11 @@ file = \"material.wgsl\"
         let Some((device, queue)) = limited_device() else {
             return;
         };
-        // Eight built-in post textures, seven custom textures and one target fit.
-        // A second target must be refused, even when the shader does not sample it.
-        for targets in [1, 2, 1] {
+        // Seven built-in post textures, seven custom textures and two targets fit (16).
+        // A third target must be refused (17 > 16), even when the shader does not sample it.
+        for targets in [2, 3, 2] {
             let built = test_pack(&device, &queue, 0, 7, Some(targets));
-            if targets == 1 {
+            if targets == 2 {
                 assert!(built.is_ok(), "{}", built.err().unwrap());
             } else {
                 let error = built.err().expect("too many post textures must return Err");
@@ -1566,6 +1566,7 @@ file = \"material.wgsl\"
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 &map.pixels,
@@ -1849,6 +1850,7 @@ file = \"material.wgsl\"
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         });
         let entities = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1955,6 +1957,7 @@ file = \"material.wgsl\"
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let sampled = wgpu::TextureUsages::TEXTURE_BINDING;
@@ -2168,6 +2171,7 @@ file = \"material.wgsl\"
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let rgba = wgpu::TextureFormat::Rgba8Unorm;
@@ -2421,6 +2425,7 @@ file = \"material.wgsl\"
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let views: Vec<_> = (0..8)
             .map(|_| {
