@@ -939,6 +939,38 @@ mod tests {
     use super::*;
     use crate::model_library::ParsedModels;
 
+    /// A face keeps one packed shape: it answers the same bounds, partial and cubic flags as the
+    /// pair of shapes it replaced, for a full and a non-full block, whatever the quad.
+    #[test]
+    fn a_packed_shape_answers_what_the_pair_of_shapes_did() {
+        let quads: [[[f32; 3]; 4]; 4] = [
+            [[0., 1., 0.], [1., 1., 0.], [1., 1., 1.], [0., 1., 1.]],
+            [[0.25, 0.5, 0.25], [0.75, 0.5, 0.25], [0.75, 0.5, 0.75], [0.25, 0.5, 0.75]],
+            [[0., 0., 0.4], [1., 0., 0.4], [1., 0.625, 0.4], [0., 0.625, 0.4]],
+            [[0.0625, 0., 0.], [0.0625, 1., 0.], [0.0625, 1., 1.], [0.0625, 0., 1.]],
+        ];
+        for facing in [
+            Direction::Down,
+            Direction::Up,
+            Direction::North,
+            Direction::South,
+            Direction::West,
+            Direction::East,
+        ] {
+            for positions in &quads {
+                let pair = [false, true].map(|full| QuadShape::new(positions, facing, full));
+                let packed = PackedShape::new(pair);
+                for (full, expected) in [(false, pair[0]), (true, pair[1])] {
+                    let got = packed.get(full);
+                    assert_eq!(got.bounds, expected.bounds);
+                    assert_eq!(got.partial, expected.partial);
+                    assert_eq!(got.cubic, expected.cubic);
+                }
+            }
+        }
+        assert!(std::mem::size_of::<PackedShape>() <= 28);
+    }
+
     /// #7013: a pack's blockstate file that defines only some states (here
     /// a fence gate's `powered=true` ones) keeps vanilla's model for the
     /// rest, as vanilla binds each pack's definition and lets a higher one
