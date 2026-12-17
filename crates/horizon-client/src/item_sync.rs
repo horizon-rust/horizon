@@ -741,6 +741,19 @@ fn components_tag(s: &Stack, builtin: &Builtin, synced: &Dynamic) -> Option<Tag>
                 };
                 tag
             }
+            // `Axolotl.Variant.STREAM_CODEC`: the variant by index, read back as the saved name
+            // (vanilla bare, a mod variant `<ns>:<name>`) which an item model `select` on
+            // `minecraft:axolotl/variant` compares.
+            Component::Raw(bytes) if *kind == component::AXOLOTL_VARIANT => {
+                let Some(index) = Reader::new(bytes)
+                    .varint()
+                    .ok()
+                    .and_then(|v| u8::try_from(v).ok())
+                else {
+                    continue;
+                };
+                Tag::String(crate::mobs::axolotl_variants::name(index).as_str().into())
+            }
             // Read past, not decoded: the item keeps its prototype's value.
             Component::Raw(_) => continue,
             // Trim materials and patterns are synced registries, as enchantments are.
@@ -3449,6 +3462,53 @@ mod tests {
             other(&back, "minecraft:custom_model_data"),
             other(&item, "minecraft:custom_model_data")
         );
+    }
+
+    /// An axolotl bucket's variant reaches the drawing peer (and so an item model `select` or
+    /// `has_component` on `minecraft:axolotl/variant`): it used to be dropped on the way.
+    #[test]
+    fn axolotl_variant_survives_sync() {
+        use horizon_protocol::buf::{Reader, Writer};
+        use horizon_protocol::item::Slot;
+        use horizon_protocol::registry::Ids;
+        let mut components = vec![String::new(); component::AXOLOTL_VARIANT as usize + 1];
+        components[component::AXOLOTL_VARIANT as usize] = "minecraft:axolotl/variant".into();
+        let builtin = Builtin {
+            registries: [
+                (
+                    "minecraft:item".into(),
+                    Ids::from_names(vec![
+                        "minecraft:air".into(),
+                        "minecraft:axolotl_bucket".into(),
+                    ]),
+                ),
+                (
+                    "minecraft:data_component_type".into(),
+                    Ids::from_names(components),
+                ),
+            ]
+            .into(),
+        };
+        let dynamic = Dynamic::default();
+        for name in ["lucy", "wild", "gold", "cyan", "blue"] {
+            let mut item = ItemStack::new("minecraft:axolotl_bucket", 1);
+            item.data_mut()
+                .set_other("minecraft:axolotl/variant", Some(Tag::String(name.into())));
+            let wire = crate::lan::guest::stack_to_network(
+                |n| builtin.get("minecraft:item").unwrap().id(n).unwrap(),
+                |_, _| None,
+                &Some(item.clone()),
+            );
+            let mut w = Writer::new();
+            Slot::write(&wire, &mut w);
+            let received = Slot::read(&mut Reader::new(&w.data)).unwrap().unwrap();
+            let back = from_network(&received, &builtin, &dynamic);
+            assert_eq!(
+                back.data().and_then(|d| d.other("minecraft:axolotl/variant")),
+                Some(&Tag::String(name.into())),
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -1684,6 +1684,13 @@ fn builtin_component(
         "minecraft:consumable" => write_consumable(value, ids, &mut w)?,
         "minecraft:bees" => write_bees(value, ids, &mut w)?,
         "minecraft:block_state" => write_block_state(value, &mut w)?,
+        "minecraft:axolotl/variant" => {
+            let Tag::String(name) = value else {
+                return None;
+            };
+            let index = crate::mobs::axolotl_variants::position(&name.to_string().ok()?)?;
+            w.varint(i32::from(index));
+        }
         _ => return None,
     }
     Some(horizon_protocol::item::Component::Raw(w.data))
@@ -2404,6 +2411,11 @@ pub(super) fn network_stack(
             // A hive item's bees: its tooltip, its bundle weight and whether
             // it stacks all read them.
             ("minecraft:bees", horizon_protocol::item::component::BEES),
+            // An axolotl bucket's variant: the bucket's item model selects on it.
+            (
+                "minecraft:axolotl/variant",
+                horizon_protocol::item::component::AXOLOTL_VARIANT,
+            ),
             // A block item's state: a hive's honey level, a statue's pose.
             (
                 "minecraft:block_state",
