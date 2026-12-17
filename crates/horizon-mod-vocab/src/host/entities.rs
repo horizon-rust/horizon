@@ -441,11 +441,10 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_head_yaw(&self, entity: EntityRef) -> Option<f32>;
     /// Side: server.
-    /// The yaw of a mob's body (`LivingEntity.yBodyRot`), which its model
-    /// turns with and its head turns against; `entity_head_yaw` reads the
-    /// head. None for an entity that is gone and for the other kinds, whose
-    /// body yaw Horizon doesn't keep (a player's body trails its head, so its
-    /// facing yaw would be wrong).
+    /// The yaw of a living entity's stored body (`LivingEntity.yBodyRot`), which
+    /// its model turns with and its head turns against; `entity_head_yaw` reads the
+    /// head. Returns `Some` for mobs, server players, armor stands, and the ender
+    /// dragon; `None` for non-living entities or a stale handle.
     #[access(WorldOnly)]
     fn entity_body_yaw(&self, entity: EntityRef) -> Option<f32>;
     /// Side: server.
@@ -750,6 +749,19 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_hanging_direction(&self, entity: EntityRef) -> Option<Direction>;
     /// Side: both.
+    /// How pistons and shulker boxes treat the entity (`Entity.getPistonPushReaction`):
+    /// `PushReaction::IgnoreEntity` for marker armor stands, area effect clouds,
+    /// displays, interactions, markers and ominous item spawners; `PushReaction::PushPull`
+    /// for other vanilla entities; and the registered reaction for general entity types.
+    /// None for a stale or restricted handle.
+    #[access(WorldOnly)]
+    fn entity_piston_push_reaction(&self, entity: EntityRef) -> Option<PushReaction>;
+    /// Side: both.
+    /// Whether the entity belongs to the `HangingEntity` family: paintings, item frames
+    /// and glow item frames (`true`); leash knots, cushions and all other entities (`false`).
+    /// None for a stale or restricted handle.
+    #[access(WorldOnly)]
+    fn entity_is_hanging(&self, entity: EntityRef) -> Option<bool>;
     /// An armor stand's six limb rotations (`ArmorStand.getHeadPose` through
     /// `getRightLegPose`), in degrees. On a client, reads the rotations last synced by
     /// the server (`DATA_HEAD_POSE` through `DATA_RIGHT_LEG_POSE`). None for another
@@ -1220,6 +1232,16 @@ pub trait EntitiesBackendMut {
     /// or an unavailable player.
     #[access(WorldOnly)]
     fn entity_set_head_yaw(&mut self, entity: EntityRef, yaw: f32) -> bool;
+    /// Side: server.
+    /// Sets a living entity's stored body yaw (`LivingEntity.setYBodyRot`).
+    /// Writes raw `body_yaw` without wrapping, leaves `previous_body_yaw`
+    /// untouched, and sets no extra sync on ordinary mobs; preserves the
+    /// vanilla silverfish, endermite, and armor stand overrides. Returns
+    /// `Ok(false)` for a stale handle, a non-living entity, or a non-finite
+    /// `yaw`, and `Err(LevelWriteError::Unavailable)` outside a writable phase.
+    #[access(WorldOnly)]
+    fn entity_set_body_yaw(&mut self, entity: EntityRef, yaw: f32)
+    -> Result<bool, LevelWriteError>;
     /// Side: server.
     /// Adds `delta` to the entity's velocity (`Entity.push`,
     /// `addDeltaMovement`). False for an unavailable player, an entity
