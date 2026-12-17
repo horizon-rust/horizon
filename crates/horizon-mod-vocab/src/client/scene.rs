@@ -391,6 +391,8 @@ pub enum SceneError {
     BadView,
     /// More than [`SCENE_MAX_BLOCKS`] blocks.
     TooManyBlocks,
+    /// Two or more scene blocks have the same position.
+    DuplicateBlockPosition,
     /// More than [`SCENE_MAX_ENTITIES`] entities.
     TooManyEntities,
     /// More than [`SCENE_MAX_PARTICLES`] particles to add at once.
