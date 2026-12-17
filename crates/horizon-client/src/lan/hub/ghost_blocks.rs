@@ -314,7 +314,11 @@ impl Hub {
             let Some(entity) = ctx.world.block_entities.get(&(x, y, z)) else {
                 continue;
             };
-            let Some(tag) = self.encoder.update_tag((x, y, z), state.0, entity) else {
+            let Some(tag) = crate::lan::chunks::ChunkEncoder::with_mod_keys(
+                self.encoder.update_tag((x, y, z), state.0, entity),
+                entity,
+                ctx.world.block_entity_mod_keys((x, y, z)),
+            ) else {
                 continue;
             };
             let Some(kind) = self.encoder.entity_type(state.0) else {

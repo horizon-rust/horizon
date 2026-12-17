@@ -367,7 +367,11 @@ impl Hub {
                 }
                 // A decorated pot is no block entity: its tag is the chunk's saved one.
                 let tag = match entity {
-                    Some(entity) => self.encoder.change_tag(pos, state, entity),
+                    Some(entity) => crate::lan::chunks::ChunkEncoder::with_mod_keys(
+                        self.encoder.change_tag(pos, state, entity),
+                        entity,
+                        world.block_entity_mod_keys(pos),
+                    ),
                     None => world
                         .chunks
                         .get(&(x >> 4, z >> 4))

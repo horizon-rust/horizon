@@ -1674,6 +1674,26 @@ impl ChunkEncoder {
         }
     }
 
+    /// `tag` (an update tag from [`Self::update_tag`] or [`Self::change_tag`]) with a vanilla block entity's
+    /// mod keys (`World::block_entity_mod_keys`, `<mod>:<name>`) added, so a client keeps them beside the
+    /// entity and a part drawing over its vanilla renderer can read them. A mod's own block entity and an
+    /// entity with no such keys are left as they are.
+    pub fn with_mod_keys(
+        tag: Option<Tag>,
+        entity: &BlockEntity,
+        mod_keys: Compound,
+    ) -> Option<Tag> {
+        if matches!(entity, BlockEntity::Mod(_)) || mod_keys.is_empty() {
+            return tag;
+        }
+        let mut merged = match tag {
+            Some(Tag::Compound(tag)) => tag,
+            _ => Compound::new(),
+        };
+        merged.extend(mod_keys);
+        Some(Tag::Compound(merged))
+    }
+
     /// The empty vanilla chest snapshot for a terrain reveal. Chunk records elide
     /// the empty tag, but a standalone block-entity packet requires a compound.
     pub(super) fn chest_snapshot_tag(&self, state: u32, entity: &BlockEntity) -> Option<Tag> {
@@ -1860,7 +1880,13 @@ impl ChunkEncoder {
                 .block_entities
                 .iter()
                 .find(|(pos, _)| *pos == hidden.pos)
-                .and_then(|(pos, entity)| self.update_tag(*pos, hidden.state, entity));
+                .and_then(|(pos, entity)| {
+                    Self::with_mod_keys(
+                        self.update_tag(*pos, hidden.state, entity),
+                        entity,
+                        crate::world::chunk_block_entity_mod_keys(chunk, *pos),
+                    )
+                });
             hidden.tag = entity
                 .or_else(|| pot_tag(chunk, hidden.pos))
                 .map(|tag| (kind, tag));
@@ -2231,7 +2257,13 @@ impl ChunkEncoder {
             y: y as i16,
             kind,
             tag: entity
-                .and_then(|e| self.update_tag(pos, state, e))
+                .and_then(|e| {
+                    Self::with_mod_keys(
+                        self.update_tag(pos, state, e),
+                        e,
+                        crate::world::chunk_block_entity_mod_keys(chunk, pos),
+                    )
+                })
                 .or_else(|| pot_tag(chunk, pos))
                 .filter(|t| !matches!(t, Tag::Compound(c) if c.is_empty()))
                 .unwrap_or(Tag::End),
@@ -3672,6 +3704,28 @@ mod tests {
             Some(Tag::Long(7))
         );
         assert_eq!(encoder.update_tag(at, 1, &spawner(7)), None);
+    }
+
+    /// A vanilla block entity's update tag carries the mods' keys beside what its model encodes; a mod's own
+    /// block entity (its hook builds the tag) and an entity with no such keys are left alone.
+    #[test]
+    fn a_vanilla_update_tag_carries_the_mods_keys() {
+        let sign = BlockEntity::Sign(crate::signs::SignData::default());
+        let plain = entity_tag(&sign, false);
+        let keys = Compound::from_iter([("amendments:front_item".into(), Tag::Int(1))]);
+        assert_eq!(
+            ChunkEncoder::with_mod_keys(plain.clone(), &sign, Compound::new()),
+            plain
+        );
+        let Some(Tag::Compound(tag)) = ChunkEncoder::with_mod_keys(plain.clone(), &sign, keys.clone())
+        else {
+            panic!("a compound");
+        };
+        assert_eq!(tag.get(&"amendments:front_item".into()), Some(&Tag::Int(1)));
+        assert!(tag.len() > 1, "the sign's own fields stay");
+        // An entity with no tag of its own still carries them.
+        let bare = ChunkEncoder::with_mod_keys(None, &sign, keys);
+        assert!(matches!(bare, Some(Tag::Compound(c)) if c.len() == 1));
     }
 
     /// The section map counts the bytes of the wires it holds, and lets go of the wires of

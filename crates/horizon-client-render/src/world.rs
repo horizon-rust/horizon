@@ -1240,7 +1240,7 @@ impl Default for HealthRules {
 
 #[cfg(test)]
 mod tests {
-    use super::{DirtySections, Weather, World};
+    use super::{DirtySections, Weather, World, chunk_block_entity_mod_keys};
     use crate::chunk::{Chunk, MIN_Y, SECTIONS};
     use horizon_world::registry::BlockStateId;
     use std::sync::Arc;
@@ -1334,6 +1334,23 @@ mod tests {
         assert!(!world.set_block_entity_metadata(key, &tag(&[("amendments:ItemBack", 2)])));
         assert!(world.set_block_entity_metadata(key, &tag(&[])));
         assert!(world.block_entity_mod_keys(key).is_empty());
+    }
+
+    /// The mods' keys are read from a chunk that is not in a `World` (the encoder's snapshot).
+    #[test]
+    fn a_chunk_reports_the_mod_keys_it_saved() {
+        use horizon_core::nbt::{Compound, Tag};
+        let key = (3, 70, 4);
+        let mut tag = Compound::new();
+        tag.insert("id".into(), Tag::String("minecraft:hanging_sign".into()));
+        tag.insert("amendments:front_item".into(), Tag::Int(1));
+        tag.insert("minecraft:x".into(), Tag::Int(2));
+        let mut world = World::new(BlockStateId(0), 0);
+        world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        world.set_block_entity_metadata(key, &Tag::Compound(tag));
+        let chunk = world.chunks.get(&(0, 0)).unwrap();
+        assert_eq!(chunk_block_entity_mod_keys(chunk, key).len(), 1);
+        assert!(chunk_block_entity_mod_keys(chunk, (4, 70, 4)).is_empty());
     }
 
     /// `/weather thunder` then `/weather clear` in a frozen world: the levels sit at their
@@ -1540,6 +1557,21 @@ mod region_stamp_tests {
 pub fn is_mod_block_entity_key(key: &str) -> bool {
     key.split_once(':')
         .is_some_and(|(namespace, _)| namespace != "minecraft" && namespace != "horizon")
+}
+
+/// The mods' keys of the vanilla block entity at `key` in `chunk` (see [`World::block_entity_mod_keys`]), for
+/// a chunk that is being encoded and so is not in a `World`.
+pub fn chunk_block_entity_mod_keys(
+    chunk: &crate::chunk::Chunk,
+    key: (i32, i32, i32),
+) -> horizon_core::nbt::Compound {
+    chunk
+        .saved
+        .as_ref()
+        .and_then(|saved| saved.block_entity_sources.iter().find(|(p, _)| *p == key))
+        .map_or_else(horizon_core::nbt::Compound::new, |(_, tag)| {
+            mod_block_entity_keys(tag)
+        })
 }
 
 /// The mods' keys of a block entity tag, in a compound of their own.
