@@ -4556,6 +4556,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn menu_slot_view_set_replaces_slot_without_consuming_crafting_grid() {
         with_menu(Kind::Crafting, |env, menu| {
             menu.creative = false;
