@@ -218,6 +218,10 @@ pub(super) fn mod_container_set_loot_table_and_unpack() {
             Ok(false)
         );
         assert_eq!(crate_ref.set_loot_table(game, "Bad Name!", 42), Ok(false));
+        assert_eq!(crate_ref.set_loot_table(game, "", 0), Ok(false));
+        assert_eq!(crate_ref.set_loot_table(game, ":", 0), Ok(false));
+        assert_eq!(crate_ref.set_loot_table(game, "test:", 0), Ok(false));
+        assert!(game.world.block_entity_extras(pos).pending_loot.is_none());
 
         // Normalized identifier + seed 0 equivalence.
         assert_eq!(
@@ -405,11 +409,24 @@ pub(super) fn mod_container_guest_open_respects_spectator_lock_and_rolls_in_gues
             .unwrap()
             .conn;
 
-        // Spectator is refused while the table waits.
+        // Spectator is refused while the table waits, including via a chunk alias.
+        #[derive(Debug)]
+        struct RepeatX4;
+        impl horizon_core::chunk_alias::ChunkAlias for RepeatX4 {
+            fn stored(&self, cx: i32, cz: i32) -> [i32; 2] {
+                [cx.rem_euclid(4), cz]
+            }
+        }
+        game.world
+            .set_alias(horizon_core::chunk_alias::LevelAlias::new(Some(Arc::new(
+                RepeatX4,
+            ))));
+        let alias_pos = (pos.0 + 64, pos.1, pos.2);
         let _ = game.as_guest(conn, |g| {
             g.change_game_mode(horizon_client::command::args::GameMode::Spectator);
         });
         assert_eq!(game.open_block_menu(conn, pos), MenuOpen::Refused);
+        assert_eq!(game.open_block_menu(conn, alias_pos), MenuOpen::Refused);
         assert!(
             game.world.block_entity_extras(pos).pending_loot.is_some(),
             "spectator open must leave pending loot waiting"

@@ -100,7 +100,9 @@ impl Game<'_> {
         if !is_mod_container {
             return Ok(false);
         }
-        let Some(normalized) = horizon_client_core::identifier::normalize_id(table) else {
+        let Some(normalized) = horizon_client_core::identifier::normalize_id(table)
+            .filter(|id| id.split_once(':').is_some_and(|(_, path)| !path.is_empty()))
+        else {
             return Ok(false);
         };
         let stored = self.world.block_entities.stored(key);
