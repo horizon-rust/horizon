@@ -55,6 +55,11 @@ pub struct Anticheat {
     tick_ms_len: usize,
     tick_ms_cursor: usize,
     tick_rate: f32,
+    /// Per-tick replay budget tracking so anticheat never stalls the main tick.
+    replayed_ticks_this_tick: u32,
+    tick_budget_start: Instant,
+    /// Total replay turns skipped due to per-tick CPU budget exhaustion.
+    pub budget_skips: u64,
     /// `[anticheat.recorder]`, when it is on.
     pub recorder: Option<Box<super::recorder::Recorder>>,
 }
@@ -85,6 +90,9 @@ impl Anticheat {
             tick_ms_len: 0,
             tick_ms_cursor: 0,
             tick_rate: 20.0,
+            replayed_ticks_this_tick: 0,
+            tick_budget_start: Instant::now(),
+            budget_skips: 0,
         }
     }
 
@@ -104,6 +112,9 @@ impl Anticheat {
             tick_ms_samples: [0.0; MSPT_WINDOW],
             tick_ms_len: 0,
             tick_ms_cursor: 0,
+            replayed_ticks_this_tick: 0,
+            tick_budget_start: Instant::now(),
+            budget_skips: 0,
             recorder: None,
         }
     }
@@ -303,6 +314,8 @@ impl Hub {
         };
         ac.ticks = ac.ticks.saturating_add(1);
         let now = Instant::now();
+        ac.replayed_ticks_this_tick = 0;
+        ac.tick_budget_start = now;
         let elapsed = ac.last_tick.replace(now).map(|t| now - t);
         if let Some(e) = elapsed {
             ac.clock_ms += e.as_secs_f64() * 1000.0;
@@ -310,23 +323,64 @@ impl Hub {
                 ac.stalled_until = ac.stalled_until.max(ac.ticks.saturating_add(AFTER_STALL));
             }
         }
-        if !ac.config.runs(Check::Timer) {
-            return;
-        }
+        let runs_timer = ac.config.runs(Check::Timer);
         let restart = ac.tick_rate != tick_rate;
-        ac.tick_rate = tick_rate;
+        if runs_timer {
+            ac.tick_rate = tick_rate;
+        }
         let timer_cfg = &ac.config.timer;
         self.guests.update_all(|g| {
-            let ms = g
-                .anticheat
-                .timer_at
-                .replace(now)
-                .map_or(0.0, |t| (now - t).as_secs_f64() * 1000.0);
-            if restart {
-                g.anticheat.timer.reset();
+            let lat = g.latency.load(Ordering::Relaxed).max(0);
+            let diff = (lat - g.last_latency_ms).unsigned_abs();
+            g.last_latency_ms = lat;
+            let ewma = (u32::from(g.jitter_ms) * 3 + diff) / 4;
+            g.jitter_ms = ewma.min(u32::from(u16::MAX)) as u16;
+
+            if runs_timer {
+                let ms = g
+                    .anticheat
+                    .timer_at
+                    .replace(now)
+                    .map_or(0.0, |t| (now - t).as_secs_f64() * 1000.0);
+                if restart {
+                    g.anticheat.timer.reset();
+                }
+                g.anticheat.timer.elapse(ms, timer_cfg);
             }
-            g.anticheat.timer.elapse(ms, timer_cfg);
         });
+    }
+
+    /// Whether the per-tick anticheat replay budget still has headroom.
+    pub fn anticheat_has_budget(&self) -> bool {
+        let Some(ac) = self.anticheat.as_deref() else {
+            return false;
+        };
+        let b = &ac.config.budget;
+        if b.max_replay_ticks_per_server_tick > 0
+            && ac.replayed_ticks_this_tick >= b.max_replay_ticks_per_server_tick
+        {
+            return false;
+        }
+        if b.max_tick_budget_us > 0
+            && ac.tick_budget_start.elapsed().as_micros() >= u128::from(b.max_tick_budget_us)
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Records replayed client ticks against this tick's budget.
+    pub fn anticheat_record_replay_ticks(&mut self, count: u32) {
+        if let Some(ac) = self.anticheat.as_deref_mut() {
+            ac.replayed_ticks_this_tick = ac.replayed_ticks_this_tick.saturating_add(count);
+        }
+    }
+
+    /// Increments the skipped-replay counter when budget is exhausted.
+    pub fn anticheat_note_budget_skip(&mut self) {
+        if let Some(ac) = self.anticheat.as_deref_mut() {
+            ac.budget_skips = ac.budget_skips.saturating_add(1);
+        }
     }
 
     /// Records how long this hub's server or region tick took to execute, for lag-based
@@ -342,8 +396,11 @@ impl Hub {
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
+        let combat_grace = ac.config.combat.swing_grace_ticks;
         if ac.config.runs(Check::Combat)
-            && let Some(foul) = self.guests.update(i, |g| g.anticheat.attacks.tick_end())
+            && let Some(foul) = self
+                .guests
+                .update(i, |g| g.anticheat.attacks.tick_end_with_grace(combat_grace))
         {
             self.combat_foul(i, foul, events);
         }
@@ -371,11 +428,17 @@ impl Hub {
         if !ac.config.runs(Check::Timer) {
             return;
         }
-        let (rate, config) = (ac.tick_rate, &ac.config.timer);
+        let (rate, config, server_tick_ms) =
+            (ac.tick_rate, &ac.config.timer, f64::from(ac.last_tick_ms));
         let stalled = ac.is_stalled();
-        if let Some(ahead) = self
+        if let Some((ahead, eff_tol)) = self
             .guests
-            .update(i, |g| g.anticheat.timer.tick_end(rate, config))
+            .update(i, |g| {
+                let jitter = f64::from(g.jitter_ms);
+                g.anticheat
+                    .timer
+                    .tick_end_with_context(rate, jitter, server_tick_ms, config)
+            })
             .filter(|_| !stalled)
             && self
                 .guests
@@ -387,7 +450,7 @@ impl Hub {
                 2.0,
                 &format!("{ahead:.0} ms ahead"),
                 ahead,
-                config.tolerance_ms,
+                eff_tol,
                 events,
                 None,
             );
@@ -471,19 +534,30 @@ impl Hub {
         }
         let now_ms = ac.now_ms(self.ticks);
         let allows_restrict = ac.config.actions(Check::Ground).mode.allows_restrictions();
-        let still = self.guests[i].position == to;
+        if stands {
+            self.guests
+                .update(i, |g| g.anticheat.ground = Some((self.ticks, to[1])));
+            return None;
+        }
+        let g = &self.guests[i];
+        if g.creative() || g.spectator() || g.fall_flying {
+            return None;
+        }
+        let still = g.position == to;
         if still && !self.falling(i) {
             return None;
         }
         let ticks = self.ticks;
-        let from = self.guests[i].position;
+        let from = g.position;
+        let ping_ms = g.latency.load(Ordering::Relaxed).max(0) as f64;
+        let ping_grace = ((ping_ms / 50.0) * ac.config.ground.ping_grace_scale).round() as u64;
+        let grace = ac.config.ground.grace_ticks.saturating_add(ping_grace);
         let held_at_start = || self.ground_holds(i, [from[0], to[1], from[2]], ctx) != Some(false);
-        if stands || self.ground_holds(i, to, ctx)? || held_at_start() {
+        if self.ground_holds(i, to, ctx)? || held_at_start() {
             self.guests
                 .update(i, |g| g.anticheat.ground = Some((ticks, to[1])));
             return None;
         }
-        let grace = ac.config.ground.grace_ticks;
         if self.guests[i]
             .anticheat
             .ground
@@ -741,7 +815,7 @@ impl Hub {
             return false;
         }
         let now_ms = ac.now_ms(ticks);
-        let (v, uuid, name, ping_ms) = self.guests.update(i, |g| {
+        let (v, uuid, name, ping_ms, jitter_ms) = self.guests.update(i, |g| {
             let ping = g
                 .latency
                 .load(Ordering::Relaxed)
@@ -751,6 +825,7 @@ impl Hub {
                 g.uuid,
                 g.name.clone(),
                 ping,
+                g.jitter_ms,
             )
         });
         if !v.log {
@@ -770,7 +845,7 @@ impl Hub {
             confidence: v.confidence,
             severity: v.severity,
             ping_ms,
-            jitter_ms: 0,
+            jitter_ms,
             server_tick_ms: ac.last_tick_ms,
             observed,
             expected,

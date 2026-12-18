@@ -841,4 +841,97 @@ mod tests {
         assert!(s.contains("tick_ms=14.2"));
         assert!(s.contains("restricted=true"));
     }
+
+    #[test]
+    fn timer_tolerates_high_jitter_packet_bursts_and_tps_drops() {
+        let mut cfg = Config::default();
+        cfg.timer.mode = CheckMode::FlagOnly;
+
+        // 1. High ping + jitter (e.g. 250ms RTT, 60ms jitter) with occasional burst of 3 ticks
+        let mut b = timer::Balance::default();
+        for tick in 0..400u64 {
+            b.elapse(50.0, &cfg.timer);
+            let jitter = if tick % 7 == 0 { 60.0 } else { 15.0 };
+            if tick % 5 == 0 {
+                // Packet loss / burst: 0 ticks on tick-1, 2 ticks here
+                for _ in 0..2 {
+                    assert!(
+                        b.tick_end_with_context(20.0, jitter, 50.0, &cfg.timer)
+                            .is_none(),
+                        "burst under jitter must not false-flag at tick {tick}"
+                    );
+                }
+            } else if tick % 5 != 4 {
+                assert!(
+                    b.tick_end_with_context(20.0, jitter, 50.0, &cfg.timer)
+                        .is_none(),
+                    "steady jitter must not false-flag at tick {tick}"
+                );
+            }
+        }
+
+        // 2. Severe TPS drop (5 TPS -> 200ms server ticks) with 4 client ticks per server tick
+        let mut b_tps = timer::Balance::default();
+        for _ in 0..100 {
+            b_tps.elapse(200.0, &cfg.timer);
+            for _ in 0..4 {
+                assert!(
+                    b_tps
+                        .tick_end_with_context(20.0, 20.0, 200.0, &cfg.timer)
+                        .is_none(),
+                    "5 TPS server lag must not false-flag timer"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_timer_and_combat_inputs_never_panic() {
+        let cfg = Config::default();
+        let mut b = timer::Balance::default();
+        for bad_rate in [0.0, -5.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let _ = b.tick_end_with_context(bad_rate, f64::NAN, f64::INFINITY, &cfg.timer);
+        }
+        let mut p = Player::default();
+        let v = p.flag_at(&cfg, Check::Combat, f32::NAN, f64::NAN);
+        assert_eq!(v, Verdict::default());
+        assert!(!p.is_restricted(&cfg, Check::Combat, f64::NAN));
+    }
+
+    #[test]
+    fn combat_swing_grace_spares_packet_coalescing_boundary() {
+        let mut attacks = combat::Attacks::default();
+        // Attack arrives right before ClientTickEnd, swing arrives in the next tick.
+        assert_eq!(attacks.attack(10), None);
+        assert_eq!(attacks.tick_end_with_grace(1), None);
+        attacks.swing();
+        assert_eq!(attacks.tick_end_with_grace(1), None);
+
+        // Sustained no-swing still gets caught reliably.
+        assert_eq!(attacks.attack(10), None);
+        assert_eq!(attacks.tick_end_with_grace(1), None);
+        assert_eq!(attacks.attack(10), None);
+        assert!(matches!(
+            attacks.tick_end_with_grace(1),
+            Some(combat::Foul::NoSwing(_))
+        ));
+    }
+
+    #[test]
+    fn disconnect_resets_player_state_and_restriction_expires() {
+        let mut cfg = Config::default();
+        cfg.combat.restrict = 2.0;
+        cfg.combat.min_samples = 1;
+        cfg.combat.restrict_duration_ms = 500;
+        let mut p = Player::default();
+        let v = p.flag_at(&cfg, Check::Combat, 3.0, 1000.0);
+        assert!(v.restrict);
+        assert!(p.is_restricted(&cfg, Check::Combat, 1200.0));
+        assert!(!p.is_restricted(&cfg, Check::Combat, 1500.0));
+
+        // Reconnect creates fresh Player::default() with zero VL / restriction.
+        let p2 = Player::default();
+        assert_eq!(p2.vl_at(&cfg, Check::Combat, 1200.0), 0.0);
+        assert!(!p2.is_restricted(&cfg, Check::Combat, 1200.0));
+    }
 }
