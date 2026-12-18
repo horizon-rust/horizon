@@ -38,6 +38,16 @@ impl Game<'_> {
                 .filter(|a| !a.marker)
                 .map(|a| (Who::Mob(a.id), a.bounds())),
         );
+        // A mod's general entity that opted into picking
+        // (`set_general_entity_pickable`) is struck by its hit box.
+        targets.extend(
+            self.resident_entities
+                .general
+                .rows
+                .iter()
+                .filter(|g| g.pickable())
+                .map(|g| (Who::Mob(g.id), g.pick_bounds())),
+        );
         targets
     }
     /// `AbstractHurtingProjectile.canHitEntity`: `!entity.noPhysics`; a
@@ -118,6 +128,25 @@ impl Game<'_> {
             EntityHit::Refused
         };
         self.finish_arrow_hit(arrow, outcome);
+        true
+    }
+    /// A projectile's hit on a pickable general entity `id` (a mod's own row).
+    /// The mods heard it as `projectile_impact` (their entity and its type key)
+    /// and handle the damage themselves; an arrow is spent on it, as on a frame
+    /// that took the hit (true). Any other projectile goes on to its own hit
+    /// (false), as on a stand. Not a general entity: false.
+    pub(in crate::game) fn projectile_hits_general(&mut self, p: &Projectile, id: u32) -> bool {
+        if p.arrow.is_none()
+            || !self
+                .resident_entities
+                .general
+                .rows
+                .iter()
+                .any(|g| g.id == id && g.pickable())
+        {
+            return false;
+        }
+        self.finish_arrow_hit(p.clone(), EntityHit::Hurt);
         true
     }
     /// AbstractArrow.onHitEntity on item frame `id`: spent when the frame took

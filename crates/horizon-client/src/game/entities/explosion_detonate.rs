@@ -41,7 +41,7 @@ impl Game<'_> {
         entities.retain(|entity| Some(entity.id()) != source);
         self.append_blast_specials(&mut entities, source, min, max);
         let dimension = self.dim.id();
-        self.native_explosion_detonate(dimension, center, blocks, &mut entities);
+        self.native_explosion_detonate(dimension, center, radius, blocks, &mut entities);
         // The walks follow the list: one a listener added is walked as any
         // other, so a handle that names nothing real is refused here, and a
         // repeated id is taken once (`getEntities` lists an entity once).
@@ -182,6 +182,8 @@ mod tests {
             _: &mut dyn ServerHost,
             event: &mut ExplosionDetonateEvent<'_>,
         ) {
+            // The blast's radius reaches the mods.
+            assert!(event.radius > 0.0);
             *self.0.lock().unwrap() = event.entities.iter().map(|e| e.id()).collect();
             event.entities.retain(|e| e.id() != SPARED);
         }

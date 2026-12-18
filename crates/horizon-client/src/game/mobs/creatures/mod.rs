@@ -5964,7 +5964,9 @@ impl Game<'_> {
         if let Hit::Entity {
             who: Who::Mob(id), ..
         } = hit
-            && (self.projectile_hits_stand(p, id) || self.arrow_hits_frame(p, id))
+            && (self.projectile_hits_stand(p, id)
+                || self.arrow_hits_frame(p, id)
+                || self.projectile_hits_general(p, id))
         {
             return Ok(());
         }
