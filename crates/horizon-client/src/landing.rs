@@ -693,6 +693,23 @@ struct FallCall<'a, 'p, 'w, 'r> {
     source: LandingDamage,
     contact: Option<(BlockStateId, BlockPos, f64)>,
 }
+fn block_fall_sound_state(
+    current: BlockStateId,
+    is_air: impl Fn(BlockStateId) -> bool,
+    position: BlockPos,
+    contact: Option<(BlockStateId, BlockPos, f64)>,
+) -> Option<BlockStateId> {
+    if !is_air(current) {
+        return Some(current);
+    }
+    if let Some((contact_state, contact_pos, _)) = contact
+        && contact_pos == position
+        && !is_air(contact_state)
+    {
+        return Some(contact_state);
+    }
+    None
+}
 impl LivingFallWorld for FallCall<'_, '_, '_, '_> {
     type Error = Box<dyn std::error::Error>;
     type Sound = SceneSound;
@@ -740,8 +757,13 @@ impl LivingFallWorld for FallCall<'_, '_, '_, '_> {
     fn play_block_fall_sound(&mut self) -> Result<()> {
         let p = self.world.player.position;
         let position = BlockPos::containing(Vec3::new(p.x, p.y - 0.20000000298023224, p.z));
-        let state = self.world.scene.block(position.x, position.y, position.z);
-        if !self.world.scene.is_air(state) {
+        let current = self.world.scene.block(position.x, position.y, position.z);
+        if let Some(state) = block_fall_sound_state(
+            current,
+            |s| self.world.scene.is_air(s),
+            position,
+            self.contact,
+        ) {
             self.world
                 .fall_event(FallEvent::BlockFallSound { position, state });
         }
@@ -906,6 +928,30 @@ mod tests {
             SceneSound::Block(LandingSound::HoneyFall).player_fall_sound(),
             None
         );
+    }
+
+    #[test]
+    fn block_fall_sound_uses_cleared_landing_contact_state() {
+        let air = BlockStateId(0);
+        let egg = BlockStateId(7);
+        let stone = BlockStateId(1);
+        let pos = BlockPos::new(1, 64, 2);
+        let other = BlockPos::new(1, 63, 2);
+        let is_air = |s: BlockStateId| s == air;
+
+        assert_eq!(
+            block_fall_sound_state(stone, is_air, pos, Some((egg, pos, 5.0))),
+            Some(stone)
+        );
+        assert_eq!(
+            block_fall_sound_state(air, is_air, pos, Some((egg, pos, 5.0))),
+            Some(egg)
+        );
+        assert_eq!(
+            block_fall_sound_state(air, is_air, pos, Some((egg, other, 5.0))),
+            None
+        );
+        assert_eq!(block_fall_sound_state(air, is_air, pos, None), None);
     }
 
     /// The sounds a block plays where it is; the honey block's are the
