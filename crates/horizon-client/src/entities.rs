@@ -1497,6 +1497,7 @@ impl ExperienceOrb {
             return (
                 true,
                 OrbMove {
+                    skipped: true,
                     from: self.position,
                     moved: Vec3::ZERO,
                     in_water: false,
