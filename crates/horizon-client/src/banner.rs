@@ -21,6 +21,16 @@ pub const LOOM_DYELESS_PATTERNS: &str = "horizon:loom_dyeless_patterns";
 /// Layers a loom may stack on a `LOOM_DYEABLE_ITEMS` item.
 pub const MAX_LAYERS_DYEABLE: usize = 8;
 
+/// Sprite name of a pattern texture: vanilla names `entity/<dir>/<path>`, a mod's `asset_id` `<ns>:<path>` is
+/// `<ns>:entity/<dir>/<path>` (file `assets/<ns>/textures/entity/<dir>/<path>.png`), not `entity/<dir>/<ns>:<path>`.
+fn pattern_sprite(dir: &str, asset: &str) -> String {
+    let asset = asset.trim_start_matches("minecraft:");
+    match asset.split_once(':') {
+        Some((ns, path)) => format!("{ns}:entity/{dir}/{path}"),
+        None => format!("entity/{dir}/{asset}"),
+    }
+}
+
 /// One `banner_pattern` registry entry.
 #[derive(Clone, Debug)]
 pub struct Pattern {
@@ -157,7 +167,7 @@ impl Banners {
                     .trim_start_matches("minecraft:")
                     .to_owned();
                 let id: Arc<str> = Arc::from(format!("{ns}:{stem}").as_str());
-                let banner_texture = format!("entity/banner/{asset}");
+                let banner_texture = pattern_sprite("banner", &asset);
                 let index = banners.patterns.len();
                 banners.by_id.insert(id.clone(), index);
                 banners.patterns.push(Pattern {
@@ -226,10 +236,7 @@ impl Banners {
     pub fn banner_texture_cow(&self, id: &str) -> Cow<'_, str> {
         match self.pattern(id) {
             Some(p) => Cow::Borrowed(&p.banner_texture),
-            None => Cow::Owned(format!(
-                "entity/banner/{}",
-                id.trim_start_matches("minecraft:")
-            )),
+            None => Cow::Owned(pattern_sprite("banner", id)),
         }
     }
     /// `Sheets.getBannerSprite` texture name of a pattern.
@@ -239,8 +246,8 @@ impl Banners {
     /// `Sheets.getShieldSprite` texture name of a pattern.
     pub fn shield_texture(&self, id: &str) -> String {
         match self.pattern(id) {
-            Some(p) => format!("entity/shield/{}", p.asset),
-            None => format!("entity/shield/{}", id.trim_start_matches("minecraft:")),
+            Some(p) => pattern_sprite("shield", &p.asset),
+            None => pattern_sprite("shield", id),
         }
     }
     /// `Sheets.getBannerSprite` texture name of a layer: borrows the pre-formatted
@@ -248,10 +255,7 @@ impl Banners {
     pub fn layer_texture_cow(&self, layer: &BannerLayer) -> Cow<'_, str> {
         match &layer.pattern {
             PatternRef::Id(id) => self.banner_texture_cow(id),
-            PatternRef::Inline { asset, .. } => Cow::Owned(format!(
-                "entity/banner/{}",
-                asset.trim_start_matches("minecraft:")
-            )),
+            PatternRef::Inline { asset, .. } => Cow::Owned(pattern_sprite("banner", asset)),
         }
     }
     /// `Sheets.getBannerSprite` texture name of a layer: a direct holder names
@@ -625,6 +629,25 @@ mod tests {
             BannerLayer::new("minecraft:border", "black"),
         ];
         assert_eq!(layers_from_nbt(Some(&layers_to_nbt(&l))), l);
+    }
+
+    #[test]
+    fn a_mods_pattern_sprite_is_named_in_its_own_namespace() {
+        assert_eq!(pattern_sprite("banner", "minecraft:flower"), "entity/banner/flower");
+        assert_eq!(pattern_sprite("banner", "flower"), "entity/banner/flower");
+        assert_eq!(pattern_sprite("banner", "umbrellas:accent"), "umbrellas:entity/banner/accent");
+        assert_eq!(pattern_sprite("shield", "umbrellas:accent"), "umbrellas:entity/shield/accent");
+        let mut b = Banners::default();
+        let id: Arc<str> = Arc::from("umbrellas:accent");
+        b.by_id.insert(id.clone(), 0);
+        b.patterns.push(Pattern {
+            id,
+            asset: "umbrellas:accent".to_owned(),
+            banner_texture: pattern_sprite("banner", "umbrellas:accent"),
+            translation_key: String::new(),
+        });
+        assert_eq!(b.banner_texture("umbrellas:accent"), "umbrellas:entity/banner/accent");
+        assert_eq!(b.banner_texture("umbrellas:other"), "umbrellas:entity/banner/other");
     }
 
     #[test]
