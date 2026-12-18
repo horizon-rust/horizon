@@ -44,7 +44,7 @@ use crate::fast_hash::FxHashSet;
 use crate::lan::{Body, Holding, Joined, PlayerSender, flush_all};
 use std::sync::{Arc, atomic::Ordering};
 
-fn add_broadcast_test_guest(
+pub(crate) fn add_broadcast_test_guest(
     hub: &mut Hub,
     conn: u32,
 ) -> std::sync::mpsc::Receiver<crate::lan::Out> {
