@@ -159,6 +159,8 @@ Native mods (docs/modding/src/how-to/native-mods.md): compile flat Rust mod proj
 - `--trust-native-code`: Allow native code for this install (remembered; revoke in Settings, Storage)
 - `--profile` (optimized): Native mods use the pinned SDK's optimized compilation settings. The game is never rebuilt by a mod build
 - `--back-up-worlds`: When a mod this build can't use was saved into the instance's worlds, back those worlds up (into the game folder's backups/) and build without it. Without this the build stops and names the worlds, leaving the instance as it is
+- `--timings`: Write Cargo's HTML build timing report and print its retained path (registry builds)
+- `--verbose`: Stream filtered compiler and Cargo diagnostics live to stderr
 
 MCP: none: the player's switch.
 
@@ -240,11 +242,11 @@ MCP: `account_select`.
 
 ## `horizon-launcher settings`
 
-Show the launcher's settings, or set one (the Settings page): selected-version TAG (use this version for the selected Horizon instance), game-architecture auto|x64|arm64, minecraft-dir PATH, server-dir PATH ("default" resets a folder), install-new-versions on|off, prune-old-versions on|off (delete old versions after an install, keeping the ones instances use and the newest few), keep-versions N (how many of the newest to keep; "default" is 2), opening-animation on|off, proxy http://host:port|socks5://host:port ("default" removes it), while-playing stay|minimize|hide (what the window does while the game runs), language system|en|fr|ru|de|zh|es|uk|pl (the window's language; system follows the computer's), accent violet|blue|teal|green|amber|red|pink|#rrggbb|DEGREES (a named accent, any colour, or any hue), background PATH (a picture behind Home; "default" shows Horizon's landscape), cache-limit-gib N (managed cache limit in GiB: 10, 25 (default), 50, 100; 0 disables automatic cleanup).
+Show the launcher's settings, or set one (the Settings page): selected-version TAG (use this version for the selected Horizon instance), game-architecture auto|x64|arm64, minecraft-dir PATH, server-dir PATH ("default" resets a folder), install-new-versions on|off, prune-old-versions on|off (delete old versions after an install, keeping the ones instances use and the newest few), keep-versions N (how many of the newest to keep; "default" is 2), proxy http://host:port|socks5://host:port ("default" removes it), while-playing stay|minimize|hide (what the window does while the game runs), language system|en|fr|ru|de|zh|es|uk|pl (the window's language; system follows the computer's), accent violet|blue|teal|green|amber|red|pink|#rrggbb|DEGREES (a named accent, any colour, or any hue), background PATH (a picture behind Home; "default" shows Horizon's landscape), cache-limit-gib N (managed cache limit in GiB: 10, 25 (default), 50, 100; 0 disables automatic cleanup).
 
     horizon-launcher settings [KEY] [VALUE]
 
-- `KEY` (selected-version, minecraft-dir, server-dir, install-new-versions, prune-old-versions, keep-versions, opening-animation, game-architecture, proxy, while-playing, language, accent, background, cache-limit-gib)
+- `KEY` (selected-version, minecraft-dir, server-dir, install-new-versions, prune-old-versions, keep-versions, game-architecture, proxy, while-playing, language, accent, background, cache-limit-gib)
 - `VALUE`: The new value (with KEY)
 
 MCP: `settings`.
@@ -281,12 +283,13 @@ MCP: `unshare_log`, needs `confirm: true`.
 
 ## `horizon-launcher logs`
 
-Print the end of the game's log (logs/latest.log in the game folder), or its newest crash report.
+Print the end of the game's log (logs/latest.log in the game folder), its newest crash report, or the launcher's local log.
 
     horizon-launcher logs
 
-- `--lines`: How many lines of latest.log
+- `--lines`: How many lines of the log
 - `--crash`: The newest crash report instead
+- `--launcher`: The scrubbed launcher log instead
 
 MCP: `logs`.
 
@@ -317,6 +320,16 @@ Linux: put Horizon in the applications menu (an entry and the icon, under $XDG_D
 - `--remove`: Remove the entry and the icon, and stop adding them back
 
 MCP: `desktop_entry`.
+
+## `horizon-launcher cli-path`
+
+macOS: put the launcher's command line tool on your PATH (a link in ~/.local/bin and one line in your shell's startup file), or take it off with --remove.
+
+    horizon-launcher cli-path
+
+- `--remove`: Remove the link and the PATH line, and stop adding them back
+
+MCP: none: it writes the player's shell profile.
 
 ## `horizon-launcher bug-report`
 
@@ -531,7 +544,7 @@ MCP: `instance_version`.
 
 ## `horizon-launcher instance export`
 
-Export an instance (or a port) to share: its settings, packs, Horizon mods and the worlds named, as a .mrpack (resource packs from Modrinth listed by download) or a zip. Never logs, screenshots or account data; worlds go without their per-player files.
+Export an instance (or a port) to share: its settings, packs, Horizon mods and the worlds named, as a .mrpack (resource packs from Modrinth listed by download) or a zip. Never logs, screenshots or account data; worlds go without their per-player files. The saved Multiplayer server list, including its addresses, is also included.
 
     horizon-launcher instance export [INSTANCE]
 
@@ -1058,7 +1071,7 @@ Run a horizon-server command on a server, for example: servers run "My server" -
 - `SERVER`: The server's name or folder
 - `ARGS`
 
-MCP: `servers_run`.
+MCP: `servers_run`, needs `confirm: true` unless it runs `status`, `players`, `backups`, `logs`.
 
 ## `horizon-launcher servers forget`
 

@@ -3,8 +3,6 @@
 use super::*;
 
 impl Game<'_> {
-    /// `TerrainParticle` at `pos`: the model's particle sprite and tint source
-    /// 0's `colorAsTerrainParticle` (white when the block has none).
     /// `HoneyBlock.showSlideParticles` (entity event 53): five honey block
     /// particles at the entity.
     pub(super) fn honey_slide_particles(&mut self, at: [f64; 3]) {
@@ -48,8 +46,13 @@ impl Game<'_> {
         pack: &PackResources,
         state: BlockStateId,
     ) -> Option<String> {
+        let layer = Self::block_particle_layer(pack, state)?;
+        pack.layer_names.get(&layer).cloned()
+    }
+
+    pub(super) fn block_particle_layer(pack: &PackResources, state: BlockStateId) -> Option<u32> {
         let catalog = &pack.render.model_catalog;
-        let layer = catalog.particle(state).or_else(|| {
+        catalog.particle(state).or_else(|| {
             let models = catalog
                 .collect(state, horizon_core::position::BlockPos::new(0, 0, 0))
                 .ok()?;
@@ -58,8 +61,20 @@ impl Game<'_> {
                 .flat_map(|(_, m)| m.faces.iter())
                 .next()
                 .map(|f| f.layer)
-        })?;
-        pack.layer_names.get(&layer).cloned()
+        })
+    }
+
+    /// `Hud.extractPortalOverlay`: the particle sprite of the nether
+    /// portal's default state (`BlockStateModelSet.getParticleMaterial`),
+    /// so a pack's portal particle texture replaces the vanilla one. The
+    /// vanilla sprite when the pack has no portal model.
+    pub(super) fn portal_particle_sprite(&self) -> String {
+        self.pack
+            .assets
+            .registry
+            .default_state("minecraft:nether_portal")
+            .and_then(|state| Self::block_particle_sprite(&self.pack, state))
+            .unwrap_or_else(|| "block/nether_portal".to_owned())
     }
 
     pub(super) fn particle_shape(&self, pos: [i32; 3], state: BlockStateId) -> Vec<[f64; 6]> {
@@ -78,6 +93,7 @@ impl Game<'_> {
             .map(|b| std::array::from_fn(|i| b[i] + offset[i % 3]))
             .collect()
     }
+
     /// ClientLevel.addDestroyBlockEffect: a burst per outline box, unless the
     /// block spawns no terrain particles (`BlockBehaviour.Properties.noTerrainParticles`).
     pub(super) fn destroy_particles(&mut self, pos: [i32; 3], state: BlockStateId) {
@@ -86,7 +102,7 @@ impl Game<'_> {
         {
             return;
         }
-        let Some((sprite, tint)) = self.particle_sprite(state, pos) else {
+        let Some((sprite, tint)) = self.debris_material(state, pos, None) else {
             return;
         };
         let boxes = self.particle_shape(pos, state);
@@ -98,6 +114,36 @@ impl Game<'_> {
 }
 
 impl Game<'_> {
+    /// ClientLevel.addBreakingParticles, behind `addBreakingBlockEffects`'
+    /// guard: one crumb on the face being mined, for a visible render shape
+    /// that spawns terrain particles.
+    pub(super) fn crack_particle(&mut self, pos: [i32; 3], face: [i32; 3], state: BlockStateId) {
+        if self.settings.extras.hide_block_particles {
+            return;
+        }
+        let facts = self.res.facts().get(state);
+        if facts.render_shape == horizon_client::blocks::RenderShape::Invisible
+            || !facts.spawn_terrain_particles
+        {
+            return;
+        }
+        let Some((sprite, tint)) = self.debris_material(state, pos, Some(face)) else {
+            return;
+        };
+        let boxes = self.particle_shape(pos, state);
+        // Keep client effects separate from the authoritative world RNG.
+        let r = self.particles.random();
+        let Some(p) = horizon_client::particles::breaking_position(r, pos, face, &boxes) else {
+            return;
+        };
+        let mut particle = Particle::terrain(r, p, [0.0; 3], sprite, tint);
+        particle.set_power(0.2);
+        particle.scale(0.6);
+        self.particles.push(particle);
+    }
+
+    /// `TerrainParticle` at `pos`: the model's particle sprite and tint source
+    /// 0's `colorAsTerrainParticle` (white when the block has none).
     pub(super) fn particle_sprite(
         &self,
         state: BlockStateId,
@@ -129,35 +175,6 @@ impl Game<'_> {
             .unwrap_or(0xFFFFFF);
         Some((sprite, tint))
     }
-
-    /// ClientLevel.addBreakingParticles, behind `addBreakingBlockEffects`'
-    /// guard: one crumb on the face being mined, for a visible render shape
-    /// that spawns terrain particles.
-    pub(super) fn crack_particle(&mut self, pos: [i32; 3], face: [i32; 3], state: BlockStateId) {
-        if self.settings.extras.hide_block_particles {
-            return;
-        }
-        let facts = self.res.facts().get(state);
-        if facts.render_shape == horizon_client::blocks::RenderShape::Invisible
-            || !facts.spawn_terrain_particles
-        {
-            return;
-        }
-        let Some((sprite, tint)) = self.particle_sprite(state, pos) else {
-            return;
-        };
-        let boxes = self.particle_shape(pos, state);
-        // Keep client effects separate from the authoritative world RNG.
-        let r = self.particles.random();
-        let Some(p) = horizon_client::particles::breaking_position(r, pos, face, &boxes) else {
-            return;
-        };
-        let mut particle = Particle::terrain(r, p, [0.0; 3], sprite, tint);
-        particle.set_power(0.2);
-        particle.scale(0.6);
-        self.particles.push(particle);
-    }
-
     /// `BlockTransformer.TransformParticle.send`: its level event.
     pub(super) fn transform_particle(&mut self, particle: &str, pos: [i32; 3]) {
         let source = self
@@ -203,5 +220,44 @@ impl Game<'_> {
             0xFFFFFF
         };
         Some((name, tint))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// `Hud.extractPortalOverlay`'s sprite is the portal model's particle
+    /// layer: the vanilla pack's `block/nether_portal`, and a pack's
+    /// replacement under the same layer when the pack renames it.
+    #[test]
+    #[ignore = "daily"]
+    fn portal_particle_sprite_follows_the_pack_layer() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            assert_eq!(game.portal_particle_sprite(), "block/nether_portal");
+            let state = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:nether_portal")
+                .unwrap();
+            // The layer the helper resolves through: the model's particle
+            // texture, else its first face's.
+            let catalog = &game.pack.render.model_catalog;
+            let layer = catalog
+                .particle(state)
+                .or_else(|| {
+                    let models = catalog
+                        .collect(state, horizon_core::position::BlockPos::new(0, 0, 0))
+                        .ok()?;
+                    models
+                        .iter()
+                        .flat_map(|(_, m)| m.faces.iter())
+                        .next()
+                        .map(|f| f.layer)
+                })
+                .unwrap();
+            std::sync::Arc::make_mut(&mut game.pack.layer_names)
+                .insert(layer, "block/custom_portal".to_owned());
+            assert_eq!(game.portal_particle_sprite(), "block/custom_portal");
+        });
     }
 }

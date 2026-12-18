@@ -10,7 +10,7 @@ use glam::{Mat4, Vec3};
 use horizon_shader_api::{
     Frame as FrameInputs, Primaries, StageKind,
     check::CheckedStage,
-    stages::{GROUP, POST_OPAQUE_COLOR_BINDING, POST_OPAQUE_DEPTH_BINDING},
+    stages::{GROUP, POST_ALBEDO_BINDING, POST_OPAQUE_COLOR_BINDING, POST_OPAQUE_DEPTH_BINDING},
 };
 
 use super::{Frame, external::OpaqueCopy};
@@ -245,6 +245,7 @@ fn intermediate(device: &wgpu::Device, label: &str, size: [u32; 2]) -> wgpu::Tex
             format: INTERMEDIATE,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
 }
@@ -264,8 +265,13 @@ struct Display {
     picture: Option<([u32; 2], wgpu::TextureView)>,
 }
 
-/// The world's colour and depth views a set of bind groups was made for.
-type WorldViews = (wgpu::TextureView, wgpu::TextureView, wgpu::TextureView);
+/// The world's colour, depth, surface and albedo views a set of bind groups was made for.
+type WorldViews = (
+    wgpu::TextureView,
+    wgpu::TextureView,
+    wgpu::TextureView,
+    wgpu::TextureView,
+);
 
 /// Where a post pass draws.
 #[derive(Clone, Copy, PartialEq)]
@@ -313,7 +319,7 @@ fn plan(outputs: &[Option<Writes>]) -> Vec<PassPlan> {
 }
 
 /// A pack target's size: `scale` of the world's `size`, at least a texel.
-fn scaled(size: [u32; 2], scale: f32) -> [u32; 2] {
+pub(super) fn scaled(size: [u32; 2], scale: f32) -> [u32; 2] {
     size.map(|s| ((s as f32 * scale).ceil() as u32).max(1))
 }
 
@@ -327,7 +333,7 @@ pub struct NativePost {
     trace: Option<trace::NativeTrace>,
     traced: Option<u64>,
     /// The pack's textures.
-    textures: Vec<(wgpu::TextureView, wgpu::Sampler)>,
+    textures: Vec<PackTextureGpu>,
     frame: wgpu::Buffer,
     /// The depth and color before translucent terrain, for a pack with `post_opaque`.
     opaque: Option<(wgpu::TextureView, wgpu::TextureView)>,
@@ -369,13 +375,17 @@ pub struct NativeFrame {
     /// The solid terrain's second target, the post stage's `scene_surface`.
     surface: wgpu::Texture,
     pub surface_view: wgpu::TextureView,
+    /// The solid terrain's albedo target, the post stage's `scene_albedo`: `[material]
+    /// surface_albedo`'s, else a 1×1 blank the binding reads.
+    albedo: wgpu::Texture,
+    pub albedo_view: wgpu::TextureView,
     pub(super) buffer: wgpu::Buffer,
     /// Group 3 of the sky and material stages, and its entries (a material stage that traces
     /// joins them with the scene's).
     pub layout: wgpu::BindGroupLayout,
     entries: Vec<wgpu::BindGroupLayoutEntry>,
     /// The pack's `[[textures]]` and their samplers, bound for every stage.
-    pub textures: Vec<(wgpu::TextureView, wgpu::Sampler)>,
+    pub textures: Vec<PackTextureGpu>,
     /// The colour of block light around the camera (`[[lights]]`), bindings 9 and 10.
     pub block_light: super::block_light::BlockLight,
     /// The light sources a `[ray_tracing]` pack's rays aim at, where its files name them
@@ -391,6 +401,9 @@ pub struct NativeFrame {
     /// The resource packs' LabPBR maps (bindings 12 and 13: normals, specular), a blank 1x1
     /// without them.
     pub(super) pbr: [wgpu::TextureView; 2],
+    /// The shared atlas's LabPBR paged maps (bindings 82 and 83), for an entity stage that reads
+    /// them (`set_entity_maps`); none otherwise, and the layout has no such bindings.
+    entity_maps: Option<[wgpu::TextureView; 2]>,
     /// The material stage's `reflection` (binding 1): this frame's water mirror, else
     /// `blank`; and its sampler (binding 2).
     reflection: wgpu::TextureView,
@@ -401,6 +414,13 @@ pub struct NativeFrame {
     shadow_camera: Option<horizon_shaders::Shadow>,
     /// `[sky] sun_path_rotation`, degrees: the tilt of the sun's and moon's path.
     sun_path_rotation: f32,
+    /// This frame's `shadow_view_proj` (`write`), the Shadow Cache's key.
+    pub(super) shadow_view_proj: [[f32; 4]; 4],
+    /// The pack's terrain shadow can be kept (no `[vertex]` or `[displacement]`): with the
+    /// Shadow Cache on, its light moves in steps (`pack_uniforms::native_light`).
+    pub(super) shadow_keepable: bool,
+    /// `[sky] moon_period`, days, while its option is on: the pack's moon keeps its own orbit.
+    moon_period: Option<f32>,
     /// Whether the pack's material reads `reflection` (`NativePack::new`): else no mirror
     /// is drawn and `has_reflection` stays 0.
     pub reflects: bool,
@@ -418,6 +438,7 @@ pub struct NativeFrame {
     pub(super) ray_distance: Option<f32>,
     /// `frame.full_lightmap`, set before `write` from this frame's lightmap (`full_lightmap`).
     pub(super) full_lightmap: [f32; 3],
+    pub(super) sprite_materials: std::collections::HashMap<u32, u32>,
     /// `frame.jitter`, set before `write` from the world's jitter this frame.
     pub(super) jitter: [f32; 2],
     /// The lens the world is drawn with this frame (`FrameStart::projection`), set before
@@ -481,6 +502,7 @@ fn copy_target(
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -548,11 +570,11 @@ impl NativeFrame {
     pub fn new(
         device: &wgpu::Device,
         shadow: Option<&horizon_shader_api::manifest::Shadow>,
-        textures: Vec<(wgpu::TextureView, wgpu::Sampler)>,
+        textures: Vec<PackTextureGpu>,
         lights: super::block_light::LightTable,
         pbr: Option<&[wgpu::Texture; 2]>,
         linear: bool,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Native shader pack frame"),
             size: size_of::<FrameInputs>() as u64,
@@ -595,13 +617,17 @@ impl NativeFrame {
             },
         ];
         entries.extend(block_light_entries);
-        entries.extend(pack_texture_entries(textures.len()));
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Native shader pack frame"),
-            entries: &entries,
-        });
+        entries.extend(pack_texture_entries(&textures));
+        let layout = super::native_pack::checked(device, || {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Native shader pack frame"),
+                entries: &entries,
+            })
+        })?;
         let surface = surface_target(device, [1, 1]);
         let surface_view = surface.create_view(&Default::default());
+        let albedo = albedo_target(device, [1, 1]);
+        let albedo_view = albedo.create_view(&Default::default());
         let opaque_depth = depth_copy(device, [1, 1]);
         let opaque_color = color_copy(device, [1, 1]);
         let blank = copy_target(
@@ -642,6 +668,7 @@ impl NativeFrame {
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 [array_view(&blank), array_view(&blank)]
             }
@@ -656,19 +683,23 @@ impl NativeFrame {
             &textures,
             &block_light,
             &pbr,
+            None,
             &[],
         );
-        Self {
+        Ok(Self {
             textures,
             block_light,
             ray_lights: None,
             pbr,
+            entity_maps: None,
             buffer,
             layout,
             entries,
             group,
             surface,
             surface_view,
+            albedo,
+            albedo_view,
             opaque_depth,
             opaque_color,
             reflection: blank.clone(),
@@ -677,6 +708,9 @@ impl NativeFrame {
             shadow_map,
             shadow_camera: shadow.map(super::native_shadow::camera),
             sun_path_rotation: 0.0,
+            shadow_view_proj: [[0.0; 4]; 4],
+            shadow_keepable: false,
+            moon_period: None,
             reflects: false,
             reads_opaque: false,
             linear,
@@ -687,13 +721,14 @@ impl NativeFrame {
             eye: [f32::NAN; 4],
             ray_distance: None,
             full_lightmap: [0.0; 3],
+            sprite_materials: Default::default(),
             jitter: [0.0; 2],
             lens: Mat4::IDENTITY,
             epochs: None,
             start: std::time::Instant::now(),
             frames: 0,
             wetness: (0.0, None),
-        }
+        })
     }
 
     /// Tilts the sun's and moon's path by `degrees` (`[sky] sun_path_rotation`): the shadow
@@ -706,12 +741,25 @@ impl NativeFrame {
         }
     }
 
+    /// Moves the moon onto its own orbit of `days` (`[sky] moon_period`; none: Minecraft's
+    /// moon): `moon_direction`, and the shadow camera and light by night.
+    pub fn set_moon_period(&mut self, days: Option<f32>) {
+        self.moon_period = days;
+    }
+
+    /// The pack's moon's sky angle this frame, on its own orbit while it has one.
+    pub fn moon_angle(&self, frame: &Frame) -> f32 {
+        moon_angle(frame, self.moon_period)
+    }
+
     /// What the shadow camera sees this frame, for the renderer's shadow lists.
     pub fn shadow_view(&self, frame: &Frame) -> Option<super::external::ShadowView> {
         let camera = self.shadow_camera.as_ref()?;
+        let moon = moon_angle(frame, self.moon_period);
+        let light = super::pack_uniforms::native_light(frame, camera, moon, self.shadow_keepable);
         Some(super::external::ShadowView {
-            cull: super::pack_uniforms::shadow_culling(frame, camera),
-            light: super::pack_uniforms::shadow_light(frame, camera),
+            cull: super::pack_uniforms::shadow_culling_at(light, frame.camera, camera),
+            light,
             // The light's box culls: on the ground it reaches further than `distance` along
             // the sun's azimuth while the sun is low.
             distance: None,
@@ -729,9 +777,10 @@ impl NativeFrame {
         (reflection, sampler): (&wgpu::TextureView, &wgpu::Sampler),
         shadow: &super::native_shadow::ShadowMap,
         (opaque_depth, opaque_color): (&wgpu::Texture, &wgpu::Texture),
-        textures: &[(wgpu::TextureView, wgpu::Sampler)],
+        textures: &[PackTextureGpu],
         block_light: &super::block_light::BlockLight,
         pbr: &[wgpu::TextureView; 2],
+        entity_maps: Option<&[wgpu::TextureView; 2]>,
         scene: &[wgpu::BindGroupEntry<'_>],
     ) -> wgpu::BindGroup {
         let opaque_depth = opaque_depth.create_view(&Default::default());
@@ -793,6 +842,17 @@ impl NativeFrame {
             },
         ]);
         entries.extend(pack_texture_group_entries(textures));
+        if let Some(maps) = entity_maps {
+            entries.extend(
+                ENTITY_MAP_BINDINGS
+                    .into_iter()
+                    .zip(maps)
+                    .map(|(binding, view)| wgpu::BindGroupEntry {
+                        binding,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    }),
+            );
+        }
         entries.extend_from_slice(scene);
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Native shader pack frame"),
@@ -916,6 +976,19 @@ impl NativeFrame {
         }
     }
 
+    /// Sizes the albedo target to the world's size.
+    pub fn fit_albedo(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        if [self.albedo.width(), self.albedo.height()] != size
+            && let Some(albedo) =
+                super::frame_targets::made(device, super::frame_targets::Kind::Pack, || {
+                    albedo_target(device, size)
+                })
+        {
+            self.albedo_view = albedo.create_view(&Default::default());
+            self.albedo = albedo;
+        }
+    }
+
     /// Binds `view` as this frame's `reflection` (`None`: the blank). The mirror is drawn
     /// before the stages read it.
     pub fn set_reflection(&mut self, device: &wgpu::Device, view: Option<&wgpu::TextureView>) {
@@ -926,9 +999,62 @@ impl NativeFrame {
         }
     }
 
+    /// The entity LabPBR maps the frame's group binds (`set_entity_maps`), if any.
+    pub(in crate::gfx) fn entity_maps(&self) -> Option<&[wgpu::TextureView; 2]> {
+        self.entity_maps.as_ref()
+    }
+
     /// Group 3's layout entries (`layout`), which a material stage's own layouts start with.
     pub(in crate::gfx) fn entries(&self) -> &[wgpu::BindGroupLayoutEntry] {
         &self.entries
+    }
+
+    /// Binds the shared atlas's LabPBR paged maps `maps` (normals, specular) at bindings 82 and
+    /// 83, for a pack that sets `[entity] entity_maps`, before any stage is built against the
+    /// frame's layout. A missing map reads as a 1x1 texture of
+    /// its default (`paged_maps.rs`: a map narrower than a page is its default).
+    pub fn set_entity_maps(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        maps: [Option<&wgpu::Texture>; 2],
+    ) {
+        use wgpu::util::DeviceExt;
+        let defaults = [crate::sprites::FLAT_NORMAL, crate::sprites::NO_SPECULAR];
+        let views = [0, 1].map(|kind| match maps[kind] {
+            Some(map) => map.create_view(&Default::default()),
+            None => device
+                .create_texture_with_data(
+                    queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some("Native shader pack entity LabPBR (none)"),
+                        size: wgpu::Extent3d {
+                            width: 1,
+                            height: 1,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    },
+                    wgpu::util::TextureDataOrder::LayerMajor,
+                    &defaults[kind],
+                )
+                .create_view(&Default::default()),
+        });
+        let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
+        self.entries
+            .extend(ENTITY_MAP_BINDINGS.map(|b| texture_entry(b, unfiltered)));
+        self.layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Native shader pack frame"),
+            entries: &self.entries,
+        });
+        self.entity_maps = Some(views);
+        self.regroup(device);
     }
 
     fn regroup(&mut self, device: &wgpu::Device) {
@@ -942,6 +1068,7 @@ impl NativeFrame {
             &self.textures,
             &self.block_light,
             &self.pbr,
+            self.entity_maps.as_ref(),
             &[],
         );
     }
@@ -990,10 +1117,24 @@ impl NativeFrame {
         let since = step.unwrap_or_else(|| self.wetness.1.map_or(0.0, |t| (now - t).as_secs_f32()));
         self.wetness = (wetness(self.wetness.0, frame.pack.rain, since), Some(now));
         let shadow = self.shadow_camera.as_ref();
-        let tilt = self.sun_path_rotation;
-        let mut inputs = frame_inputs(frame, size, self.lens, seconds, index, shadow, tilt);
+        let sky = (self.sun_path_rotation, self.moon_period);
+        let mut inputs = frame_inputs(frame, size, self.lens, seconds, index, shadow, sky);
+        if let Some(s) = shadow.filter(|_| self.shadow_keepable && frame.shadow_cache) {
+            let moon = moon_angle(frame, self.moon_period);
+            let light = super::pack_uniforms::native_light(frame, s, moon, true);
+            inputs.light_direction = light.to_array();
+            inputs.shadow_view_proj =
+                super::pack_uniforms::shadow_culling_at(light, frame.camera, s).to_cols_array_2d();
+        }
         inputs.wetness = self.wetness.0;
+        self.shadow_view_proj = inputs.shadow_view_proj;
         inputs.full_lightmap = self.full_lightmap;
+        inputs.selected_block_material = frame
+            .pack
+            .selected_block
+            .and_then(|(_, layer)| layer)
+            .and_then(|layer| self.sprite_materials.get(&layer).copied())
+            .unwrap_or(0);
         inputs.jitter = self.jitter;
         if let Some(distance) = self.ray_distance {
             (inputs.has_ray_tracing, inputs.ray_distance) = (1, distance);
@@ -1116,8 +1257,34 @@ fn surface_target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
         format: super::native_material::SURFACE_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
+
+/// The solid terrain's albedo target of `size`, drawn and read (`[material] surface_albedo`).
+fn albedo_target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Native shader pack albedo"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: super::native_material::ALBEDO_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        texture_binding_view_dimension: None,
+        view_formats: &[],
+    })
+}
+
+/// Where the entity stage reads the shared atlas's LabPBR paged maps (`set_entity_maps`).
+const ENTITY_MAP_BINDINGS: [u32; 2] = [
+    horizon_shader_api::stages::ENTITY_NORMALS_BINDING,
+    horizon_shader_api::stages::ENTITY_SPECULAR_BINDING,
+];
 
 fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -1251,7 +1418,7 @@ impl NativePost {
         use super::native_pack::BuildError;
         use std::sync::atomic::Ordering;
         let targets = manifest.post_targets();
-        let plan = plan(&kept::outputs(manifest, &targets));
+        let plan = plan(&kept::outputs(manifest, &targets, constants));
         let float = wgpu::TextureSampleType::Float { filterable: true };
         let mut entries = vec![
             frame_entry(wgpu::ShaderStages::FRAGMENT),
@@ -1266,45 +1433,52 @@ impl NativePost {
             texture_entry(10, float),
             texture_entry(11, wgpu::TextureSampleType::Uint),
         ];
+        if manifest.surface_albedo {
+            entries.push(texture_entry(
+                POST_ALBEDO_BINDING,
+                wgpu::TextureSampleType::Uint,
+            ));
+        }
         if manifest.post_opaque {
             entries.extend([
                 texture_entry(POST_OPAQUE_DEPTH_BINDING, wgpu::TextureSampleType::Depth),
                 texture_entry(POST_OPAQUE_COLOR_BINDING, float),
             ]);
         }
-        entries.extend(pack_texture_entries(frame.textures.len()));
+        entries.extend(pack_texture_entries(&frame.textures));
         entries
             .extend((0..targets.len() as u32).map(|j| {
                 texture_entry(horizon_shader_api::stages::POST_TARGET_BINDING + j, float)
             }));
         let (stages, kept) =
             kept::chain_cancellable(device, manifest, stages, &entries, constants, cancel)?;
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Native shader pack post"),
-            entries: &entries,
-        });
+        let layout = super::native_pack::checked(device, || {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Native shader pack post"),
+                entries: &entries,
+            })
+        })?;
         let mut groups: [Option<&wgpu::BindGroupLayout>; GROUP as usize + 1] = Default::default();
         groups[GROUP as usize] = Some(&layout);
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Native shader pack post"),
-            bind_group_layouts: &groups,
-            ..Default::default()
-        });
+        let pipeline_layout = super::native_pack::checked(device, || {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Native shader pack post"),
+                bind_group_layouts: &groups,
+                ..Default::default()
+            })
+        })?;
         let mut passes = Vec::with_capacity(stages.len());
         for (i, stage) in stages.into_iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return Err(BuildError::Cancelled);
             }
-            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
             let target = kept::target(&kept, plan[i].writes);
             let layout = kept::pass(&kept, Some(i)).map_or(&pipeline_layout, |p| &p.pipeline);
             let label = &stage.label;
-            let pipeline = post_pipeline(device, label, layout, stage.module, constants, target);
-            let internal = pollster::block_on(internal.pop());
-            if let Some(e) = internal.or(pollster::block_on(validation.pop())) {
-                return Err(BuildError::Refused(format!("{}: {e}", stage.file)));
-            }
+            let pipeline = super::native_pack::checked(device, || {
+                post_pipeline(device, label, layout, stage.module, constants, target)
+            })
+            .map_err(|e| BuildError::Refused(format!("{}: {e}", stage.file)))?;
             passes.push((stage.label, pipeline));
         }
         if cancel.load(Ordering::Relaxed) {
@@ -1318,22 +1492,19 @@ impl NativePost {
         let module = naga::front::wgsl::parse_str(&source)
             .map_err(|e| BuildError::Refused(format!("{file}: {}", e.emit_to_string(&source))))?;
         let present = present_constants(&module, constants);
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Tonemap"),
-            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
-        });
-        let stages = (
-            Some(&pipeline_layout),
-            "horizon_vs_tonemap",
-            "horizon_fs_tonemap",
-        );
-        let pipeline = fullscreen_pipeline(device, "Tonemap", &module, stages, format, &present);
-        let internal = pollster::block_on(internal.pop());
-        if let Some(e) = internal.or(pollster::block_on(validation.pop())) {
-            return Err(BuildError::Refused(format!("{file}: {e}")));
-        }
+        let pipeline = super::native_pack::checked(device, || {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Tonemap"),
+                source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+            });
+            let stages = (
+                Some(&pipeline_layout),
+                "horizon_vs_tonemap",
+                "horizon_fs_tonemap",
+            );
+            fullscreen_pipeline(device, "Tonemap", &module, stages, format, &present)
+        })
+        .map_err(|e| BuildError::Refused(format!("{file}: {e}")))?;
         let display = Display {
             decoder: frame.decoder.clone(),
             label: tonemap.map(|s| s.label.clone()),
@@ -1427,7 +1598,12 @@ impl NativePost {
     fn prepare(
         &mut self,
         device: &wgpu::Device,
-        world: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
+        world: (
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+        ),
         size: [u32; 2],
         display: [u32; 2],
         window: [u32; 2],
@@ -1445,7 +1621,12 @@ impl NativePost {
     fn make(
         &mut self,
         device: &wgpu::Device,
-        world: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
+        world: (
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+        ),
         size: [u32; 2],
         display: [u32; 2],
         window: [u32; 2],
@@ -1490,6 +1671,7 @@ impl NativePost {
                             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                                 | wgpu::TextureUsages::TEXTURE_BINDING,
                             view_formats: &[],
+                            texture_binding_view_dimension: None,
                         })
                         .create_view(&Default::default())
                 })
@@ -1518,6 +1700,7 @@ impl NativePost {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                             | wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&Default::default())
             };
@@ -1536,10 +1719,11 @@ impl NativePost {
         if self
             .groups
             .as_ref()
-            .is_some_and(|((color, depth, surface), _)| {
+            .is_some_and(|((color, depth, surface, albedo), _)| {
                 color == world.0
                     && depth == world.1
                     && surface == world.2
+                    && albedo == world.3
                     && self.traced == generation
             })
         {
@@ -1596,6 +1780,16 @@ impl NativePost {
                     resource: wgpu::BindingResource::TextureView(&self.shadow.3),
                 },
             ];
+            if self
+                .entries
+                .iter()
+                .any(|e| e.binding == POST_ALBEDO_BINDING)
+            {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: POST_ALBEDO_BINDING,
+                    resource: wgpu::BindingResource::TextureView(world.3),
+                });
+            }
             if let Some((depth, color)) = &self.opaque {
                 entries.extend([
                     wgpu::BindGroupEntry {
@@ -1657,7 +1851,15 @@ impl NativePost {
             let picture = self.display.picture.as_ref().map_or(scene, |p| &p.1);
             groups.push(group(picture, None, parity));
         }
-        self.groups = Some(((world.0.clone(), world.1.clone(), world.2.clone()), groups));
+        self.groups = Some((
+            (
+                world.0.clone(),
+                world.1.clone(),
+                world.2.clone(),
+                world.3.clone(),
+            ),
+            groups,
+        ));
         self.traced = generation;
     }
 
@@ -1669,7 +1871,12 @@ impl NativePost {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        world: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
+        world: (
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+        ),
         screen: &wgpu::TextureView,
         size: [u32; 2],
         mut timing: Option<&mut super::pack_timing::PassTiming>,
@@ -1691,7 +1898,12 @@ impl NativePost {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        world: (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
+        world: (
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+            &wgpu::TextureView,
+        ),
         size: [u32; 2],
         display: [u32; 2],
         window: [u32; 2],
@@ -1762,7 +1974,7 @@ impl NativePost {
         resolved: Option<&wgpu::TextureView>,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) {
-        let Some(((world, _, _), groups)) = &self.groups else {
+        let Some(((world, _, _, _), groups)) = &self.groups else {
             return;
         };
         let groups = kept::current(&self.kept, groups);
@@ -1794,6 +2006,7 @@ fn blank_target(device: &wgpu::Device) -> wgpu::Texture {
         format: INTERMEDIATE,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -1813,7 +2026,8 @@ fn wetness(wetness: f32, rain: f32, dt: f32) -> f32 {
 /// for a world of `size` drawn through `lens` (`FrameStart::projection`). The lens is the
 /// renderer's own, not one made again from `size`: the world's size is the window's scaled
 /// and rounded, so its aspect can differ from the window's, which the world is drawn with.
-/// `tilt` is the pack's `[sky] sun_path_rotation` in degrees.
+/// `tilt` is the pack's `[sky] sun_path_rotation` in degrees, `moon_period` its `[sky]
+/// moon_period` in days.
 pub fn frame_inputs(
     frame: &Frame,
     size: [u32; 2],
@@ -1821,8 +2035,10 @@ pub fn frame_inputs(
     seconds: f32,
     index: u32,
     shadow: Option<&horizon_shaders::Shadow>,
-    tilt: f32,
+    (tilt, moon_period): (f32, Option<f32>),
 ) -> FrameInputs {
+    let moon = moon_angle(frame, moon_period);
+    let block = frame.camera.floor();
     let view = crate::camera::view_matrix(frame.yaw, frame.pitch);
     let projection = lens * frame.bob * frame.spin;
     // A celestial body's direction at `angle` degrees (SkyRenderer: Y -90°, then X by the
@@ -1850,7 +2066,7 @@ pub fn frame_inputs(
         time: seconds,
         sun_direction: body(frame.sky.sun_angle).to_array(),
         day_time: pack.day_time.rem_euclid(24000) as f32 / 24000.0,
-        moon_direction: body(frame.sky.moon_angle).to_array(),
+        moon_direction: body(moon).to_array(),
         game_time: frame.shader_game_time,
         sky_color: frame.sky.sky_color,
         rain: pack.rain,
@@ -1887,13 +2103,14 @@ pub fn frame_inputs(
         reflection_resolution: reflection_size(size).map(|s| s as f32),
         mods: pack.mod_params,
         light_direction: match shadow {
-            Some(s) => super::pack_uniforms::shadow_light(frame, s),
-            None => body(super::pack_uniforms::light_angle(frame)),
+            Some(s) => super::pack_uniforms::moon_light(frame, s, moon),
+            None => body(super::pack_uniforms::light_angle(frame, moon)),
         }
         .to_array(),
         has_shadow: u32::from(shadow.is_some()),
         shadow_view_proj: m(shadow.map_or(Mat4::IDENTITY, |s| {
-            super::pack_uniforms::shadow_culling(frame, s)
+            let light = super::pack_uniforms::moon_light(frame, s, moon);
+            super::pack_uniforms::shadow_culling_at(light, frame.camera, s)
         })),
         shadow_distance: shadow.map_or(0.0, |s| s.distance),
         shadow_distortion: shadow.map_or(0.0, |s| {
@@ -1923,14 +2140,133 @@ pub fn frame_inputs(
         fog_environment: [fog[0], fog[1]],
         fog_render: [fog[2], fog[3]],
         moon_phase: frame.sky.moon_phase,
-        padding: [0; 1],
+        day_count: day_count(pack.day_time),
         // `NativeFrame::write` sets it from the renderer's lightmap.
         full_lightmap: [0.0; 3],
-        full_lightmap_padding: [0; 1],
+        darkness_factor: frame.darkness.0.clamp(0.0, 1.0),
         // `NativeFrame::next_inputs` sets them from the world's jitter.
         jitter: [0.0; 2],
         previous_jitter: [0.0; 2],
+        camera_block: block.as_ivec3().to_array(),
+        has_skylight: u32::from(pack.has_skylight),
+        camera_fraction: (frame.camera - block).as_vec3().to_array(),
+        has_ceiling: u32::from(pack.has_ceiling),
+        min_y: pack.min_y,
+        world_height: pack.height,
+        logical_height: pack.logical_height,
+        world_padding: [0; 1],
+        end_flash_direction: if pack.end_flash > 0.0 {
+            pack.end_flash_direction.normalize_or_zero().to_array()
+        } else {
+            [0.0; 3]
+        },
+        end_flash: pack.end_flash,
+        lightning: frame
+            .lightning
+            .bolts
+            .iter()
+            .map(|bolt| glam::DVec3::from_array(bolt.at) - frame.camera)
+            .map(|offset| (offset.length_squared(), offset))
+            .min_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map_or([0.0; 4], |(_, offset)| {
+                offset.as_vec3().extend(1.0).to_array()
+            }),
+        dynamic_lights: {
+            let mut lights = [[0.0; 4]; crate::dynamic_light::MAX];
+            for (to, from) in lights.iter_mut().zip(frame.dynamic_lights) {
+                *to = *from;
+            }
+            lights
+        },
+        dynamic_light_count: frame.dynamic_lights.len().min(crate::dynamic_light::MAX) as u32,
+        dynamic_lights_padding: [0; 3],
+        boss_battle: boss_battle(pack.boss_battle),
+        boss_battle_padding: [0; 3],
+        health: if pack.status.survival {
+            if pack.status.max_health > 0.0 {
+                (pack.status.health / pack.status.max_health).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        } else {
+            -1.0
+        },
+        max_health: if pack.status.survival {
+            pack.status.max_health
+        } else {
+            -1.0
+        },
+        food: if pack.status.survival {
+            (pack.status.food / super::pack_uniforms::MAX_HUNGER).clamp(0.0, 1.0)
+        } else {
+            -1.0
+        },
+        air: if pack.status.survival {
+            (pack.status.air / super::pack_uniforms::MAX_AIR).clamp(0.0, 1.0)
+        } else {
+            -1.0
+        },
+        armor: if pack.status.survival {
+            (pack.status.armor / super::pack_uniforms::MAX_ARMOR).clamp(0.0, 1.0)
+        } else {
+            -1.0
+        },
+        mood: pack.mood,
+        is_hurt: u32::from(pack.status.hurt),
+        is_burning: u32::from(pack.status.burning),
+        is_sneaking: u32::from(pack.status.sneaking),
+        is_sprinting: u32::from(pack.status.sprinting),
+        is_swimming: u32::from(pack.status.swimming),
+        is_gliding: u32::from(pack.elytra_flying),
+        is_spectator: u32::from(pack.status.spectator),
+        // Spectators count as invisible.
+        is_invisible: u32::from(pack.status.invisible || pack.status.spectator),
+        is_riding: u32::from(pack.status.riding),
+        is_on_ground: u32::from(pack.on_ground),
+        right_handed: u32::from(pack.right_handed),
+        first_person: u32::from(frame.first_person),
+        player_padding: [0; 2],
+        held_item: pack.held_item,
+        held_item_padding: [0; 2],
+        selected_block: pack.selected_block.map_or([0.0; 4], |(position, _)| {
+            (glam::IVec3::from_array(position).as_dvec3() - frame.camera)
+                .as_vec3()
+                .extend(1.0)
+                .to_array()
+        }),
+        selected_block_material: 0,
+        selected_block_padding: [0; 3],
+        biome_key: pack.biome_key,
+        biome_key_padding: [0; 3],
     }
+}
+
+/// Maps Iris's `bossBattle` code (`0` none, `1` custom, `2` dragon, `3` wither, `4` raid)
+/// to Shader API 0.2's `frame.boss_battle` (`0` none, `1` dragon, `2` wither, `3` raid, `4` other).
+fn boss_battle(iris_kind: i32) -> u32 {
+    match iris_kind {
+        0 => 0,
+        2 => 1,
+        3 => 2,
+        4 => 3,
+        _ => 4,
+    }
+}
+
+/// Whole days since the world began, for `frame.day_count`: 0 before day time 0, and held at
+/// `u32::MAX` past it, since the uniform is a `u32` and a world's day time is an `i64`.
+fn day_count(day_time: i64) -> u32 {
+    day_time.div_euclid(24000).clamp(0, i64::from(u32::MAX)) as u32
+}
+
+/// The moon's sky angle in degrees: Minecraft's, opposite the sun, or with a `[sky]
+/// moon_period` of `days` one that falls a whole turn behind the sun every `days` days, full at
+/// noon of day 0 and new (on the sun) at noon of day `days / 2`.
+fn moon_angle(frame: &Frame, moon_period: Option<f32>) -> f32 {
+    moon_period.map_or(frame.sky.moon_angle, |days| {
+        let turns = (frame.pack.day_time - 6000) as f64 / 24000.0 / f64::from(days);
+        frame.sky.sun_angle + 180.0 - 360.0 * turns.rem_euclid(1.0) as f32
+    })
 }
 
 /// `frame.full_lightmap` from `lightmap`, the renderer's lightmap as it uploads it
@@ -1942,16 +2278,26 @@ pub(super) fn full_lightmap(lightmap: &[u8; 16 * 16 * 4]) -> [f32; 3] {
     decoded([0, 1, 2].map(|i| f32::from(lightmap[at + i]) / 255.0))
 }
 
-/// The pack's `[[textures]]` (`check::Image`s), uploaded with samplers as the manifest says.
+/// A pack texture's view and sampler, and whether the view is 2D or 3D (`[[textures]] depth`).
+pub type PackTextureGpu = (wgpu::TextureView, wgpu::Sampler, wgpu::TextureViewDimension);
+
+/// The pack's `[[textures]]` (`check::Image`s), uploaded with samplers as the manifest says: one
+/// with `depth` slices as a 3D texture, its PNG's rows being slice after slice, as a 3D
+/// texture's data runs.
 pub fn pack_textures(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     report: &horizon_shader_api::Report,
-) -> Vec<(wgpu::TextureView, wgpu::Sampler)> {
+) -> Vec<PackTextureGpu> {
     report
         .textures
         .iter()
         .map(|(t, image)| {
+            let (dimension, view) = if t.depth > 1 {
+                (wgpu::TextureDimension::D3, wgpu::TextureViewDimension::D3)
+            } else {
+                (wgpu::TextureDimension::D2, wgpu::TextureViewDimension::D2)
+            };
             let texture = wgpu::util::DeviceExt::create_texture_with_data(
                 device,
                 queue,
@@ -1959,15 +2305,16 @@ pub fn pack_textures(
                     label: Some(&t.id),
                     size: wgpu::Extent3d {
                         width: image.width,
-                        height: image.height,
-                        depth_or_array_layers: 1,
+                        height: image.height / t.depth,
+                        depth_or_array_layers: t.depth,
                     },
                     mip_level_count: 1,
                     sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
+                    dimension,
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 &image.rgba,
@@ -1986,27 +2333,28 @@ pub fn pack_textures(
                 label: Some(&t.id),
                 address_mode_u: address,
                 address_mode_v: address,
+                address_mode_w: address,
                 mag_filter: filter,
                 min_filter: filter,
                 ..Default::default()
             });
-            (texture.create_view(&Default::default()), sampler)
+            (texture.create_view(&Default::default()), sampler, view)
         })
         .collect()
 }
 
-/// Layout entries of `count` pack textures and their samplers.
-pub(super) fn pack_texture_entries(count: usize) -> Vec<wgpu::BindGroupLayoutEntry> {
+/// Layout entries of the pack's textures and their samplers.
+pub(super) fn pack_texture_entries(textures: &[PackTextureGpu]) -> Vec<wgpu::BindGroupLayoutEntry> {
     use horizon_shader_api::stages::{TEXTURE_BINDING, TEXTURE_SAMPLER_BINDING};
-    (0..count as u32)
-        .flat_map(|i| {
+    (textures.iter().zip(0u32..))
+        .flat_map(|(&(_, _, view_dimension), i)| {
             [
                 wgpu::BindGroupLayoutEntry {
                     binding: TEXTURE_BINDING + i,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension,
                         multisampled: false,
                     },
                     count: None,
@@ -2024,13 +2372,13 @@ pub(super) fn pack_texture_entries(count: usize) -> Vec<wgpu::BindGroupLayoutEnt
 
 /// Group entries of the pack's textures, as `pack_texture_entries` lays them out.
 pub(super) fn pack_texture_group_entries(
-    textures: &[(wgpu::TextureView, wgpu::Sampler)],
+    textures: &[PackTextureGpu],
 ) -> Vec<wgpu::BindGroupEntry<'_>> {
     use horizon_shader_api::stages::{TEXTURE_BINDING, TEXTURE_SAMPLER_BINDING};
     textures
         .iter()
         .enumerate()
-        .flat_map(|(i, (view, sampler))| {
+        .flat_map(|(i, (view, sampler, _))| {
             [
                 wgpu::BindGroupEntry {
                     binding: TEXTURE_BINDING + i as u32,
@@ -2071,14 +2419,21 @@ mod tests {
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
         frame.sky.sun_angle = 20.0;
         frame.sky.moon_angle = 200.0;
-        let flat = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, 0.0);
+        let flat = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
         assert!(flat.sun_direction[2].abs() < 1e-6);
         let shadow = horizon_shaders::Shadow {
             sun_path_rotation: -40.0,
             ..horizon_shaders::Shadow::default()
         };
-        let tilted =
-            super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, Some(&shadow), -40.0);
+        let tilted = super::frame_inputs(
+            &frame,
+            [4, 4],
+            Mat4::IDENTITY,
+            0.0,
+            0,
+            Some(&shadow),
+            (-40.0, None),
+        );
         let sun = Vec3::from(tilted.sun_direction);
         assert!(sun.abs_diff_eq(Vec3::from(tilted.light_direction), 1e-5));
         assert!(
@@ -2087,6 +2442,324 @@ mod tests {
         );
         assert!(Vec3::from(tilted.moon_direction).abs_diff_eq(-sun, 1e-5));
     }
+
+    /// `frame.day_count` is 0 before the world began and stops at `u32::MAX` instead of
+    /// wrapping: 4294967295 days is day time 103079215080000.
+    #[test]
+    fn the_day_count_saturates_at_the_u32_range() {
+        assert_eq!(super::day_count(-1), 0);
+        assert_eq!(super::day_count(i64::MIN), 0);
+        assert_eq!(super::day_count(23_999), 0);
+        assert_eq!(super::day_count(24_000), 1);
+        assert_eq!(super::day_count(103_079_215_080_000), 4_294_967_295);
+        assert_eq!(super::day_count(103_079_215_103_999), 4_294_967_295);
+        // u32::MAX + 1 days
+        assert_eq!(super::day_count(103_079_215_104_000), 4_294_967_295);
+        assert_eq!(super::day_count(i64::MAX), 4_294_967_295);
+    }
+
+    /// `[sky] moon_period` 8: the moon is full (opposite the sun) at noon of day 0 and new (on
+    /// the sun) at noon of day 4, and by night the shadow camera and light follow that moon.
+    #[test]
+    fn a_moon_period_moves_the_moon_and_the_night_light_with_it() {
+        use glam::Vec3;
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        let shadow = crate::gfx::native_shadow::camera(&Default::default());
+        let inputs = |frame: &Frame| {
+            super::frame_inputs(
+                frame,
+                [4, 4],
+                Mat4::IDENTITY,
+                0.0,
+                0,
+                Some(&shadow),
+                (0.0, Some(8.0)),
+            )
+        };
+        // Noon: the sun overhead, Minecraft's moon straight below.
+        (frame.sky.sun_angle, frame.sky.moon_angle) = (0.0, 180.0);
+        frame.pack.day_time = 6000;
+        let full = inputs(&frame);
+        assert!(Vec3::from(full.moon_direction).abs_diff_eq(Vec3::NEG_Y, 1e-5));
+        assert_eq!(full.day_count, 0);
+        frame.pack.day_time = 4 * 24000 + 6000;
+        let new = inputs(&frame);
+        assert!(Vec3::from(new.moon_direction).abs_diff_eq(Vec3::Y, 1e-5));
+        assert_eq!(new.day_count, 4);
+        // Midnight of day 1, Minecraft's moon overhead: 1.5 days of 8 behind full, 67.5° short
+        // of the anti-sun, so 22.5° above the eastern (+x) horizon.
+        (frame.sky.sun_angle, frame.sky.moon_angle) = (180.0, 0.0);
+        frame.pack.day_time = 24000 + 18000;
+        let night = inputs(&frame);
+        let moon = Vec3::from(night.moon_direction);
+        let east = 22.5f32.to_radians();
+        assert!(
+            moon.abs_diff_eq(Vec3::new(east.cos(), east.sin(), 0.0), 1e-5),
+            "{moon}"
+        );
+        assert!(Vec3::from(night.light_direction).abs_diff_eq(moon, 1e-5));
+        // Shadow camera matrix matches shadow_culling_at(moon, ...) rather than vanilla's moon.
+        let expected_shadow =
+            super::super::pack_uniforms::shadow_culling_at(moon.normalize(), frame.camera, &shadow);
+        let vanilla_shadow = super::super::pack_uniforms::shadow_culling(&frame, &shadow);
+        assert!(
+            Mat4::from_cols_array_2d(&night.shadow_view_proj).abs_diff_eq(expected_shadow, 1e-6)
+        );
+        assert!(
+            !Mat4::from_cols_array_2d(&night.shadow_view_proj).abs_diff_eq(vanilla_shadow, 1e-3)
+        );
+    }
+    #[test]
+    fn world_and_darkness_fields_fill_from_frame() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.camera = glam::DVec3::new(-100_000.25, 64.75, 500_000.5);
+        frame.darkness = (0.65, 0.0);
+        frame.pack.min_y = -64;
+        frame.pack.height = 384;
+        frame.pack.logical_height = 256;
+        frame.pack.has_skylight = true;
+        frame.pack.has_ceiling = false;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.camera_block, [-100_001, 64, 500_000]);
+        assert_eq!(inputs.camera_fraction, [0.75, 0.75, 0.5]);
+        assert_eq!(inputs.darkness_factor, 0.65);
+        assert_eq!(inputs.darkness, 0.0);
+        assert_eq!(inputs.min_y, -64);
+        assert_eq!(inputs.world_height, 384);
+        assert_eq!(inputs.logical_height, 256);
+        assert_eq!(inputs.has_skylight, 1);
+        assert_eq!(inputs.has_ceiling, 0);
+    }
+
+    #[test]
+    fn selected_block_is_camera_relative_and_clears_when_the_hit_is_lost() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.camera = glam::DVec3::new(20_000_000.25, 65.5, -10.5);
+        frame.pack.selected_block = Some(([20_000_002, 64, -13], Some(7)));
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.selected_block, [1.75, -1.5, -2.5, 1.0]);
+
+        frame.pack.selected_block = None;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.selected_block, [0.0; 4]);
+        assert_eq!(inputs.selected_block_material, 0);
+    }
+
+    #[test]
+    fn selected_block_material_uses_the_built_packs_sprite_table() {
+        use crate::gfx::native_pack::{
+            NativePack,
+            tests::{terrain_layouts, terrain_shape},
+        };
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device(true) else {
+            return;
+        };
+        let (globals, empty) = terrain_layouts(&device);
+        let mut terrain = terrain_shape(&globals, &empty);
+        terrain.sprite_materials = &[(17, 7), (42, 9)];
+        let manifest = r#"schema = 1
+id = "selection"
+name = "Selection"
+version = "1"
+api = "0.2"
+[[post]]
+file = "selection.wgsl"
+"#;
+        let post = "fn post(input: PostInput) -> vec4<f32> {
+            return vec4<f32>(f32(frame.selected_block_material) / 255.0);
+        }";
+        let files = [(MANIFEST, manifest), ("selection.wgsl", post)]
+            .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+            .into();
+        let report = check(&Pack::from_files(files).unwrap()).unwrap();
+        let (mut pack, _) =
+            NativePack::new(&device, &queue, &terrain, report, &[], Default::default()).unwrap();
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        let pos = [3, 64, 5];
+        for (hit, material) in [
+            (Some((pos, Some(17))), 7),
+            (Some((pos, Some(42))), 9),
+            (Some((pos, Some(9))), 0),
+            (Some((pos, None)), 0),
+            (Some((pos, Some(42))), 9),
+            (None, 0),
+        ] {
+            frame.pack.selected_block = hit;
+            let inputs = pack.frame.next_inputs(&frame, [4, 4], SDR);
+            assert_eq!(inputs.selected_block_material, material, "{hit:?}");
+        }
+    }
+
+    #[test]
+    fn lightning_frame_input_selects_the_nearest_bolt_foot_in_world_axes() {
+        let bolts = [
+            crate::gfx::lightning::Bolt {
+                at: [20_000_001.25, 120.0, -10.0],
+                seed: 0,
+            },
+            crate::gfx::lightning::Bolt {
+                at: [20_000_004.25, 64.0, -13.0],
+                seed: 1,
+            },
+        ];
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.camera = glam::DVec3::new(20_000_000.5, 65.5, -10.5);
+        frame.yaw = 45.0;
+        frame.lightning.bolts = &bolts;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.lightning, [3.75, -1.5, -2.5, 1.0]);
+
+        frame.lightning.bolts = &[];
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.lightning, [0.0; 4]);
+    }
+
+    #[test]
+    fn dynamic_light_frame_inputs_copy_the_selected_lights_and_their_count() {
+        let lights = [
+            [1.5, -2.0, 0.25, 14.0],
+            [-3.0, 0.0, 4.0, 7.0],
+            [10.0, 5.0, -1.0, 15.0],
+        ];
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.dynamic_lights = &lights;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.dynamic_light_count, 3);
+        assert_eq!(&inputs.dynamic_lights[..3], &lights);
+        assert!(inputs.dynamic_lights[3..].iter().all(|l| *l == [0.0; 4]));
+
+        frame.dynamic_lights = &[];
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.dynamic_light_count, 0);
+        assert_eq!(inputs.dynamic_lights, [[0.0; 4]; 16]);
+    }
+
+    #[test]
+    fn end_flash_frame_inputs_are_world_space_and_clear_between_flashes() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.yaw = 45.0;
+        frame.pack.end_flash_direction = Vec3::new(60.0, 80.0, 0.0);
+        frame.pack.end_flash = 0.5;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.end_flash, 0.5);
+        assert!(
+            Vec3::from_array(inputs.end_flash_direction)
+                .abs_diff_eq(Vec3::new(0.6, 0.8, 0.0), 1e-6)
+        );
+
+        frame.pack.end_flash = 0.0;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.end_flash, 0.0);
+        assert_eq!(inputs.end_flash_direction, [0.0; 3]);
+    }
+
+    #[test]
+    fn boss_battle_maps_iris_codes_to_shader_api_codes() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        for (iris, expected) in [(0, 0), (2, 1), (3, 2), (4, 3), (1, 4)] {
+            frame.pack.boss_battle = iris;
+            let inputs =
+                super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+            assert_eq!(inputs.boss_battle, expected, "iris bossBattle={iris}");
+        }
+    }
+
+    #[test]
+    fn held_item_frame_inputs_copy_the_hands_material_ids() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.pack.held_item = [12, 0];
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.held_item, [12, 0]);
+        frame.pack.held_item = [0, 65535];
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.held_item, [0, 65535]);
+        frame.pack.held_item = [0, 0];
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.held_item, [0, 0]);
+    }
+
+    #[test]
+    fn player_state_frame_inputs_match_survival_and_non_survival_modes() {
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.first_person = true;
+        frame.pack.right_handed = true;
+        frame.pack.on_ground = true;
+        frame.pack.elytra_flying = true;
+        frame.pack.mood = 0.42;
+        frame.pack.status = crate::gfx::pack_uniforms::PlayerStatus {
+            survival: true,
+            health: 15.0,
+            max_health: 20.0,
+            food: 10.0,
+            air: 150.0,
+            armor: 25.0,
+            spectator: false,
+            riding: true,
+            feet_in_water: true,
+            swimming: true,
+            burning: true,
+            hurt: true,
+            invisible: false,
+            sneaking: true,
+            sprinting: true,
+        };
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.health, 0.75);
+        assert_eq!(inputs.max_health, 20.0);
+        assert_eq!(inputs.food, 0.5);
+        assert_eq!(inputs.air, 0.5);
+        assert_eq!(inputs.armor, 0.5);
+        assert_eq!(inputs.mood, 0.42);
+        assert_eq!(inputs.is_hurt, 1);
+        assert_eq!(inputs.is_burning, 1);
+        assert_eq!(inputs.is_sneaking, 1);
+        assert_eq!(inputs.is_sprinting, 1);
+        assert_eq!(inputs.is_swimming, 1);
+        assert_eq!(inputs.is_gliding, 1);
+        assert_eq!(inputs.is_spectator, 0);
+        assert_eq!(inputs.is_invisible, 0);
+        assert_eq!(inputs.is_riding, 1);
+        assert_eq!(inputs.is_on_ground, 1);
+        assert_eq!(inputs.right_handed, 1);
+        assert_eq!(inputs.first_person, 1);
+
+        frame.pack.status.survival = false;
+        frame.pack.status.spectator = true;
+        frame.first_person = false;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.health, -1.0);
+        assert_eq!(inputs.max_health, -1.0);
+        assert_eq!(inputs.food, -1.0);
+        assert_eq!(inputs.air, -1.0);
+        assert_eq!(inputs.armor, -1.0);
+        assert_eq!(inputs.mood, 0.42);
+        assert_eq!(inputs.is_spectator, 1);
+        assert_eq!(inputs.is_invisible, 1);
+        assert_eq!(inputs.first_person, 0);
+
+        frame.pack.status.survival = true;
+        frame.pack.status.health = 0.5;
+        frame.pack.status.max_health = 0.5;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.health, 1.0);
+        assert_eq!(inputs.max_health, 0.5);
+
+        frame.pack.status.max_health = 0.0;
+        let inputs = super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+        assert_eq!(inputs.health, 0.0);
+    }
+
     #[test]
     fn eased_values_start_at_the_target_and_halve_the_distance() {
         use super::eased;
@@ -2109,7 +2782,7 @@ mod tests {
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
         let shadow = crate::gfx::native_shadow::camera(&Default::default());
         let light = |frame: &Frame, shadow| {
-            frame_inputs(frame, [4, 4], Mat4::IDENTITY, 0.0, 0, shadow, 0.0)
+            frame_inputs(frame, [4, 4], Mat4::IDENTITY, 0.0, 0, shadow, (0.0, None))
                 .light_direction
                 .map(f32::to_bits)
         };
@@ -2119,7 +2792,7 @@ mod tests {
             (200.0, 20.0, false, [0xbeaf_1d43, 0x3f70_8fb3, 0xb280_6bc8]),
         ] {
             (frame.sky.sun_angle, frame.sky.moon_angle) = (sun, moon);
-            let inputs = frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, 0.0);
+            let inputs = frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
             let body = if by_day {
                 inputs.sun_direction
             } else {
@@ -2150,7 +2823,15 @@ mod tests {
         let redone = drawn[0] as f32 / drawn[1] as f32;
         let at_drawn = crate::gfx::world_projection(frame.fov_degrees, redone, frame.depth_far);
         assert_ne!(at_drawn, renderer.projection, "the sizes' aspects differ");
-        let inputs = frame_inputs(&frame, drawn, renderer.projection, 0.0, 0, None, 0.0);
+        let inputs = frame_inputs(
+            &frame,
+            drawn,
+            renderer.projection,
+            0.0,
+            0,
+            None,
+            (0.0, None),
+        );
         let m = Mat4::from_cols_array_2d;
         let pose = frame.bob * frame.spin;
         let pack = m(&inputs.projection) * m(&inputs.view);
@@ -2178,7 +2859,7 @@ mod tests {
         ] {
             (frame.pack.dimension, frame.end_sky, frame.nether_lighting) =
                 (dimension, end_sky, nether_lighting);
-            let inputs = frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, 0.0);
+            let inputs = frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
             assert_eq!(inputs.dimension, dimension);
         }
     }
@@ -2224,7 +2905,7 @@ mod tests {
         let hud = crate::hud::HudBatch::scratch([4, 4]);
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
         let mut native =
-            NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false);
+            NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false).unwrap();
         frame.pack.still_ticks = Some(47_811);
         frame.pack.eye_light = [0, 15];
         frame.pack.rain = 1.0;
@@ -2272,7 +2953,9 @@ mod tests {
             },
         );
         let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
-        let new = || NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false);
+        let new = || {
+            NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false).unwrap()
+        };
         let (mut used, mut fresh) = (new(), new());
         frame.pack.rain = 1.0;
         frame.pack.eye_light = [12, 3];
@@ -2362,7 +3045,7 @@ api = \"0.2\"
         });
         let red = |post: &mut NativePost| {
             let mut encoder = device.create_command_encoder(&Default::default());
-            let world = (&color, &depth, &frame.surface_view);
+            let world = (&color, &depth, &frame.surface_view, &frame.albedo_view);
             post.run(&device, &mut encoder, world, &view, [4, 4], None, None);
             encoder.copy_texture_to_buffer(
                 screen.as_image_copy(),
@@ -2402,15 +3085,17 @@ api = \"0.2\"
     fn device(needs_depth_load: bool) -> Option<(wgpu::Device, wgpu::Queue)> {
         let adapter = crate::gfx::test_gpu::adapter()?;
         if needs_depth_load && !crate::gfx::test_gpu::supports_depth_load(&adapter) {
+            crate::gfx::test_gpu::skip_or_fail("adapter lacks depth textureLoad");
             return None;
         }
-        Some(crate::gfx::test_gpu::device(&adapter))
+        crate::gfx::test_gpu::request_device(&adapter, &Default::default())
     }
 
     /// A pack's frame with nothing but an SDR display written (`headroom` 1): the tonemap
     /// holds the picture to the headroom, and a zeroed buffer has none.
     fn sdr_frame(device: &wgpu::Device, queue: &wgpu::Queue) -> NativeFrame {
-        let frame = NativeFrame::new(device, None, Vec::new(), Default::default(), None, false);
+        let frame =
+            NativeFrame::new(device, None, Vec::new(), Default::default(), None, false).unwrap();
         let inputs = FrameInputs {
             headroom: 1.0,
             ..Default::default()
@@ -2478,6 +3163,7 @@ api = \"0.2\"
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -2579,7 +3265,7 @@ api = \"0.2\"
         post.run(
             &device,
             &mut encoder,
-            (&color, &depth, &frame.surface_view),
+            (&color, &depth, &frame.surface_view, &frame.albedo_view),
             &view,
             [4, 4],
             None,
@@ -2759,7 +3445,7 @@ api = \"0.2\"
             post.run(
                 &device,
                 &mut encoder,
-                (&color, &depth, &frame.surface_view),
+                (&color, &depth, &frame.surface_view, &frame.albedo_view),
                 &view,
                 [4, 4],
                 None,
@@ -2981,7 +3667,8 @@ api = \"0.2\"
                 .partition(|s| s.kind == StageKind::Post);
             let format = wgpu::TextureFormat::Rgba8Unorm;
             let frame =
-                NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false);
+                NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false)
+                    .unwrap();
             let inputs = FrameInputs {
                 headroom: 1.0,
                 ..Default::default()
@@ -3029,7 +3716,7 @@ api = \"0.2\"
                 ..Default::default()
             }));
             let view = screen.create_view(&Default::default());
-            let world = (&color, &depth, &frame.surface_view);
+            let world = (&color, &depth, &frame.surface_view, &frame.albedo_view);
             post.run(&device, &mut encoder, world, &view, [4, 4], None, None);
             let buffer = crate::gfx::copy_frame(&device, &mut encoder, &screen, [4, 4]);
             queue.submit([encoder.finish()]);
@@ -3137,6 +3824,57 @@ api = \"0.2\"
             .collect()
     }
 
+    #[test]
+    fn end_flash_is_read_by_a_native_pack_on_the_gpu() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device(true) else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let tonemap = "
+fn tonemap(input: TonemapInput) -> vec3<f32> {
+    let normal = select(vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), input.uv.x < 0.5);
+    let facing = max(0.0, dot(normal, frame.end_flash_direction));
+    return vec3<f32>(facing * frame.end_flash);
+}";
+        let (mut post, native) = tonemap_pack(&device, &queue, format, tonemap);
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let world = texture(&device, format, usage).create_view(&Default::default());
+        let depth = texture(&device, wgpu::TextureFormat::Depth32Float, usage)
+            .create_view(&Default::default());
+        let screen = texture(&device, format, usage | wgpu::TextureUsages::COPY_SRC);
+        let view = screen.create_view(&Default::default());
+        let hud = crate::hud::HudBatch::scratch([4, 4]);
+        let mut frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
+        frame.pack.end_flash_direction = Vec3::X * 100.0;
+        for intensity in [0.0, 1.0] {
+            frame.pack.end_flash = intensity;
+            let mut inputs =
+                super::frame_inputs(&frame, [4, 4], Mat4::IDENTITY, 0.0, 0, None, (0.0, None));
+            inputs.headroom = 1.0;
+            queue.write_buffer(&native.buffer, 0, bytemuck::bytes_of(&inputs));
+            let mut encoder = device.create_command_encoder(&Default::default());
+            post.run(
+                &device,
+                &mut encoder,
+                (&world, &depth, &native.surface_view, &native.albedo_view),
+                &view,
+                [4, 4],
+                None,
+                None,
+            );
+            let pixels = read_screen(&device, &queue, encoder, &screen, 4);
+            let lit = if intensity > 0.0 { 255 } else { 0 };
+            let (rows, remainder) = pixels.as_chunks::<16>();
+            assert!(remainder.is_empty());
+            assert_eq!(rows.len(), 4);
+            for row in rows {
+                assert_eq!(&row[..4], &[lit, lit, lit, 255]);
+                assert_eq!(&row[12..], &[0, 0, 0, 255]);
+            }
+        }
+    }
+
     /// A pack without `[[post]]` shows the player's FXAA when the renderer hands it the world
     /// resolved (#16126): a staircase edge comes out blended, and without the resolve the
     /// output is the world exactly.
@@ -3165,6 +3903,7 @@ api = \"0.2\"
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
@@ -3199,7 +3938,7 @@ api = \"0.2\"
                 world_post.finish_with(&mut encoder, &resolved, &group, None);
             }
             let size = [SIZE, SIZE];
-            let inputs = (&world, &depth, &frame.surface_view);
+            let inputs = (&world, &depth, &frame.surface_view, &frame.albedo_view);
             post.run_chain(&device, &mut encoder, inputs, size, size, size, None, None);
             let resolved = fxaa.then_some(&resolved);
             post.run_display(&device, &mut encoder, &screen_view, resolved, None);
@@ -3229,7 +3968,7 @@ api = \"0.2\"
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut world_post = crate::gfx::world_post::Post::new(&device, format);
         if !world_post.supports_taa() {
-            eprintln!("TAA under a pack GPU skipped: TAA unsupported");
+            crate::gfx::test_gpu::skip_or_fail("TAA unsupported");
             return;
         }
         world_post.taa = true;
@@ -3251,6 +3990,7 @@ api = \"0.2\"
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let source = sized(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
@@ -3258,7 +3998,7 @@ api = \"0.2\"
         let screen = sized(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         let screen_view = screen.create_view(&Default::default());
         let mut show = |pixels: &[u8]| {
-            world_post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO);
+            world_post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
             let (color, depth) = world_post.prepare(&device, window, true, false).unwrap();
             queue.write_texture(
                 source.as_image_copy(),
@@ -3276,7 +4016,7 @@ api = \"0.2\"
             world_post.finish_with(&mut encoder, &color, &group, None);
             let resolved = world_post.resolve_taa(&device, &queue, &mut encoder, None);
             let resolved = resolved.expect("TAA resolves the pack's world");
-            let inputs = (&color, &depth, &frame.surface_view);
+            let inputs = (&color, &depth, &frame.surface_view, &frame.albedo_view);
             post.run_chain(
                 &device,
                 &mut encoder,
@@ -3347,6 +4087,7 @@ api = \"0.2\"
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -3366,7 +4107,7 @@ api = \"0.2\"
         const WINDOW: u32 = 8;
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let window = [WINDOW, WINDOW];
-        world_post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO);
+        world_post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
         let (color, depth) = world_post.prepare(device, window, true, false).unwrap();
         let size = world_post.size().unwrap();
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
@@ -3390,7 +4131,7 @@ api = \"0.2\"
         let resolved = world_post.resolve_taa(device, queue, &mut encoder, None);
         let resolved = resolved.expect("TAA resolves the pack's world");
         let display = world_post.resolved_size().unwrap();
-        let inputs = (&color, &depth, &frame.surface_view);
+        let inputs = (&color, &depth, &frame.surface_view, &frame.albedo_view);
         post.run_chain(
             device,
             &mut encoder,
@@ -3424,7 +4165,7 @@ api = \"0.2\"
         };
         let format = wgpu::TextureFormat::Rgba8Unorm;
         if !crate::gfx::world_post::Post::new(&device, format).supports_taa() {
-            eprintln!("TAA upscaling under a pack GPU skipped: TAA unsupported");
+            crate::gfx::test_gpu::skip_or_fail("TAA unsupported");
             return;
         }
         // A 4×4 staircase edge from 64 below the diagonal to 192 on and above it.
@@ -3485,7 +4226,7 @@ api = \"0.2\"
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut world_post = crate::gfx::world_post::Post::new(&device, format);
         if !world_post.supports_taa() {
-            eprintln!("TAA upscale hold under a pack GPU skipped: TAA unsupported");
+            crate::gfx::test_gpu::skip_or_fail("TAA unsupported");
             return;
         }
         world_post.taa = true;
@@ -3520,7 +4261,7 @@ api = \"0.2\"
         let hud = crate::hud::HudBatch::scratch([4, 4]);
         let frame = crate::gfx::pack_uniforms::initial_history_tests::frame(&hud);
         let mut native =
-            NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false);
+            NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false).unwrap();
         let fields = |i: &FrameInputs| (i.hdr, i.headroom, i.paper_white, i.peak, i.black_level);
         assert_eq!(
             fields(&native.next_inputs(&frame, [4, 4], SDR)),
@@ -3585,7 +4326,8 @@ api = \"0.2\"
             let tonemap = report.stages.iter().find(|s| s.kind == StageKind::Tonemap);
             let format = wgpu::TextureFormat::Rgba16Float;
             let frame =
-                NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false);
+                NativeFrame::new(&device, None, Vec::new(), Default::default(), None, false)
+                    .unwrap();
             let inputs = FrameInputs {
                 hdr: u32::from(hdr),
                 headroom: if hdr { headroom } else { 1.0 },
@@ -3644,7 +4386,7 @@ api = \"0.2\"
                 ..Default::default()
             }));
             let view = screen.create_view(&Default::default());
-            let world = (&color, &depth, &frame.surface_view);
+            let world = (&color, &depth, &frame.surface_view, &frame.albedo_view);
             post.run(&device, &mut encoder, world, &view, [4, 4], None, None);
             // The renderer's rule, then its curve, as it runs them after the pack's chain.
             if crate::gfx::horizon_tone_curve(hdr, true, post.tonemaps()) {
@@ -3721,6 +4463,7 @@ api = \"0.2\"
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         // Texel 0: sky (alpha 0); texel 1: terrain (alpha 255).
         queue.write_texture(
@@ -3752,6 +4495,7 @@ api = \"0.2\"
                 format: INTERMEDIATE,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let dst_view = dst.create_view(&Default::default());
             let mut encoder = device.create_command_encoder(&Default::default());
@@ -3860,6 +4604,7 @@ api = \"0.2\"
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = target.create_view(&Default::default());
             let mut encoder = device.create_command_encoder(&Default::default());

@@ -40,6 +40,9 @@ Usage: horizon-server [--dir DIR] <command>
               Put a backup's world in place (the current one is kept in backups/); a running
               server restarts with it. --dimension (like minecraft:the_nether) brings back only
               that dimension and leaves the rest of the world as it is
+  convert [--world PATH] --into native|anvil [--verify] [--keep-staging]
+              Experimental: convert the stopped server's world (or PATH) between Anvil and native
+              chunk storage using the server's configured game binary and resources; keeps backups
   service install|uninstall|print [--system]
               Start the server at boot or login: a systemd unit on Linux (--system: for every user,
               with sudo), a launchd agent on macOS, a task at logon on Windows
@@ -113,7 +116,7 @@ Horizon server settings (docs/server.md). The server writes them into server.pro
 
 ### `[properties]`
 
-Any other server.properties key, spelled as vanilla spells it, for example: spawn-protection = 16
+Any other server.properties key, spelled as vanilla spells it, for example: spawn-protection = 16 RCON (off unless enabled; a password under 16 characters leaves RCON off with a warning, the server still starts): enable-rcon = true "rcon.port" = 25575 "rcon.password" = "a long random string"
 
 ### `[engine]`
 
@@ -123,7 +126,7 @@ Any other server.properties key, spelled as vanilla spells it, for example: spaw
 | `resources` | `""` |  | the prepared game files; empty: resources/ here, else the usual places |
 | `restart_on_crash` | `true` |  | start the game again when it crashes |
 | `low_memory` | `false` |  | true: no transparent huge pages, ~60 MB less idle for ~1 % more tick time |
-| `parallel_tick` | `false` |  | true: the server tick shares its work among helper threads (docs/hosting.md) |
+| `parallel_tick` | `false` |  | true: the tick shares its work among helper threads; "auto": it decides (docs/hosting.md) |
 
 ### `[backups]`
 
@@ -143,7 +146,7 @@ Any other server.properties key, spelled as vanilla spells it, for example: spaw
 | Key | Default | In `server.properties` | What it does |
 | --- | --- | --- | --- |
 | `bind` | `"127.0.0.1:8130"` |  | the web panel: this computer only, or a tailnet address (100.x); "" turns it off |
-| `allow_public` | `false` |  | true lets bind be any address; never put the panel on the open internet |
+| `allow_public` | `false` |  | legacy, ignored: the panel is plain HTTP, so bind stays loopback/tailnet |
 
 ### `[api]`
 
@@ -151,7 +154,7 @@ Any other server.properties key, spelled as vanilla spells it, for example: spaw
 | --- | --- | --- | --- |
 | `bind` | `""` |  | the control API: "" a free port on 127.0.0.1; or a fixed one, like 127.0.0.1:8131 or a tailnet address |
 | `token` | `""` |  | its token (16 characters or more); "" a new random one at every start |
-| `allow_public` | `false` |  | true lets bind be any address; the token is then all that guards the server |
+| `allow_public` | `false` |  | legacy, ignored: the API is plain HTTP, so bind stays loopback/tailnet |
 
 ### `[transfer]`
 

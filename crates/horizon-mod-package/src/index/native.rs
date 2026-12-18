@@ -156,6 +156,11 @@ pub fn has_mod_api_dependency(cargo: &toml::Table) -> bool {
         .is_some_and(|deps| has_dependency(deps, MOD_API_PACKAGE))
 }
 
+/// Whether the native mod declares the `horizon-internals` crate in any dependency table.
+pub fn has_internals_dependency(cargo: &toml::Table) -> bool {
+    dependency_tables(cargo).any(|(_, deps)| has_dependency(deps, INTERNALS_PACKAGE))
+}
+
 /// The game-code dependency that ties a native mod to its pinned build, when declared.
 pub fn changes_game(
     manifest: &crate::Manifest,
@@ -174,7 +179,10 @@ pub fn changes_game(
             r#loop,
             world_control: _,
             level_reset: _,
+            level_unload: _,
             http: _,
+            websocket: _,
+            microphone: _,
         } = native;
         for (empty, table) in [
             (mixin.is_empty(), "[[native.mixin]]"),
@@ -188,10 +196,7 @@ pub fn changes_game(
             }
         }
     }
-    let facade = cargo
-        .into_iter()
-        .flat_map(dependency_tables)
-        .any(|(_, deps)| has_dependency(deps, INTERNALS_PACKAGE));
+    let facade = cargo.is_some_and(has_internals_dependency);
     (!manifest.internals.is_empty() || facade).then_some("internals")
 }
 
@@ -317,6 +322,8 @@ impl Bundle {
             version: Some(self.manifest.version.clone()),
             api: format!("native-1/{}/{}", native.horizon, native.mixins),
             game: Some(native.game.clone()),
+            dependencies: super::manifest_requirements(&self.manifest),
+            jars: self.manifest.jar.clone(),
             ..Facts::default()
         }
     }

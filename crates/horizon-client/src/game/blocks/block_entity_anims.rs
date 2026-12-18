@@ -113,17 +113,17 @@ impl Game<'_> {
             _ => {}
         }
     }
+    /// `ChestBlockEntity.startOpen` / `stopOpen` for a non-spectator. A
+    /// guest's installed menu owns the count, not the use that requested it.
+    pub(super) fn container_opener_event(&mut self, key: (i32, i32, i32), open: bool) -> bool {
+        self.lan_acting.is_none() && !self.spectator() && self.container_openers_changed(key, open)
+    }
     /// A player opened (`open`) or closed the container at `key`: the opener
     /// count block event (`ContainerOpenersCounter` / `ShulkerBoxBlockEntity`
     /// `startOpen`/`stopOpen`) for chests, ender chests and shulker boxes,
     /// on both halves of a double chest (`CompoundContainer`). True when the
     /// count went from 0 to 1 or back to 0: the only moments the container
     /// plays its open or close sound.
-    pub(super) fn container_opener_event(&mut self, key: (i32, i32, i32), open: bool) -> bool {
-        // Spectators never count as openers.
-        !self.spectator() && self.container_openers_changed(key, open)
-    }
-    /// `container_opener_event` for a player who is not a spectator (a guest).
     pub(super) fn container_openers_changed(&mut self, key: (i32, i32, i32), open: bool) -> bool {
         let pos = [key.0, key.1, key.2];
         let state = self.world.block(pos[0], pos[1], pos[2]).0;
@@ -550,30 +550,17 @@ impl Game<'_> {
             self.tick_conduit_server(pos);
         }
     }
-    /// Sets `be_anims.conduit_servers` to the conduits in the
-    /// chunks that tick blocks, keeping the state of those already known.
+    /// Sets `be_anims.conduit_servers` to the conduits in the chunks that
+    /// tick blocks, keeping the state of those already known. A conduit is a
+    /// block entity, and the resident block entities are the set the block
+    /// entity pass ticks: read them directly instead of walking every cell of
+    /// every resident section.
     fn find_conduits(&mut self) {
         let levels = self.tickets.levels();
-        let kinds = &self.be_anims.kinds;
-        let is_conduit = |id: u32| matches!(kinds.get(id as usize), Some(Some(Ticker::Conduit)));
         let mut found = Vec::new();
-        for (&(cx, cz), chunk) in &self.world.chunks {
-            if !levels.block_ticking_at(cx * 16, cz * 16) {
-                continue;
-            }
-            for (si, section) in chunk.sections.iter().enumerate() {
-                if !section.blocks.maybe_has(is_conduit) {
-                    continue;
-                }
-                for i in 0..4096 {
-                    if is_conduit(section.get(i)) {
-                        found.push([
-                            cx * 16 + (i & 15) as i32,
-                            self.world.bottom_y() + si as i32 * 16 + (i >> 8) as i32,
-                            cz * 16 + ((i >> 4) & 15) as i32,
-                        ]);
-                    }
-                }
+        for (&(x, y, z), entity) in self.world.block_entities.iter() {
+            if matches!(entity, BlockEntity::Conduit(_)) && levels.block_ticking_at(x, z) {
+                found.push([x, y, z]);
             }
         }
         let mut old = std::mem::take(&mut self.be_anims.conduit_servers);
@@ -840,7 +827,7 @@ impl Game<'_> {
         if aged {
             // `TheEndGatewayBlockEntity.portalTick` ends with `setChanged`: the
             // age the beam and the chunk save read moved.
-            self.world.modified.insert((pos.0 >> 4, pos.2 >> 4));
+            self.world.mark_dirty((pos.0 >> 4, pos.2 >> 4));
         }
         if triggered {
             self.gateway_cooldown_event(key);
@@ -977,7 +964,7 @@ impl Game<'_> {
             else {
                 return None;
             };
-            let (value, signature) = profile.textures()?;
+            let (value, signature) = profile.textures(skins::profile_property_keys())?;
             let url = skins::unpack(&value, signature, skins::texture_uris()).skin?;
             let location = skins::skin_location(&skins::texture_hash(&url)?);
             Some((url, location))

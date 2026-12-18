@@ -87,8 +87,23 @@ impl CachingDensitySampler {
     }
 }
 impl DensitySampler for CachingDensitySampler {
+    fn cell_range(
+        &self,
+        context: &SamplerContext,
+        cell: DensityVolume,
+        memo: &mut CellRangeMemo,
+    ) -> Option<Interval> {
+        self.input.cell_range_shared(context, cell, memo)
+    }
+
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(vec![&self.input])
+    }
+    fn scalar_matches_volume_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
+        Some(vec![&self.input])
+    }
+    fn caches_scalar_volume_mismatch(&self) -> bool {
+        !scalar_matches_volume(&self.input)
     }
     fn sample_value(
         &self,

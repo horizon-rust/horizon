@@ -16,7 +16,10 @@ use super::{
 };
 use crate::health::DamageLevel;
 use crate::projectiles::{Projectile, ProjectileKind};
-use horizon_core::{geometry::Vec3, random::RandomSource};
+use horizon_core::{
+    geometry::{Aabb, Vec3},
+    random::RandomSource,
+};
 use horizon_world::move_gate::MoveGate;
 
 /// `ZombifiedPiglin.alertOthers` keeps the source's player identity.
@@ -193,27 +196,38 @@ pub fn register(m: &mut Mob) {
         _ => {}
     }
 }
+/// `Level.isBrightOutside`: daylight, and never in a fixed-time dimension
+/// (the End is always dark to it).
+fn bright_outside(w: &super::MobWorld) -> bool {
+    w.daylight && !w.dimension_type.has_fixed_time
+}
+/// The target's `isInWater` (`wasTouchingWater`) via the same fluid
+/// interaction scan its own tick uses: `Entity.getFluidInteractionBox`
+/// deflated by 0.001, scanned `floor(..)..ceil(..)-1` with each fluid's
+/// top gated on the deflated box bottom (`MobWorld::fluids`). A
+/// shore-edge neighbour block's water counts only where the deflated
+/// box truly reaches it.
+fn target_in_water(w: &super::MobWorld, bounds: Aabb) -> bool {
+    w.fluids(bounds, bounds.max_position().y).in_water
+}
 /// Drowned.okTarget: at night, or when the target is in water.
 fn drowned_can_attack(_m: &Mob, w: &super::MobWorld) -> bool {
     let Some(p) = w.selected_player() else {
         return false;
     };
-    !w.daylight || in_water_at(w, p.position)
-}
-/// The target's isInWater, from the water at its feet.
-fn in_water_at(w: &super::MobWorld, p: Vec3) -> bool {
-    let (x, y, z) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
-    w.fluid(x, y, z) == crate::blocks::Fluid::Water
+    !bright_outside(w) || target_in_water(w, p.bounds)
 }
 /// Drowned.okTarget for the current target.
 fn drowned_ok_target(m: &Mob, w: &super::MobWorld) -> bool {
     m.target_info(w)
-        .is_some_and(|t| !w.daylight || in_water_at(w, t.position))
+        .is_some_and(|t| !bright_outside(w) || target_in_water(w, t.bounds))
 }
 // Drowned state: `flag` wantsToSwim (target in water), `flag2` searchingForLand.
 /// Drowned.wantsToSwim
 pub fn drowned_wants_to_swim(m: &Mob, w: &super::MobWorld) -> bool {
-    m.extra.flag2 || m.target_info(w).is_some_and(|t| in_water_at(w, t.position))
+    m.extra.flag2
+        || m.target_info(w)
+            .is_some_and(|t| target_in_water(w, t.bounds))
 }
 /// `Drowned.updateSwimming`: swimming under water while it wants to. `flag`
 /// holds `isSwimming`, which clients take from the entity's shared flags.
@@ -298,18 +312,22 @@ fn drowned_throw(m: &mut Mob, who: Who, _power: f32, cx: &mut Cx) {
     let yd = t.position.y + (t.bounds.max_position().y - t.bounds.min_position().y) / 3.0 - start.y;
     let zd = t.position.z - m.position.z;
     let dist = (xd * xd + zd * zd).sqrt();
-    let mut trident = crate::items::ItemStack::new("minecraft:trident", 1);
-    if m.extra.main_hand_id() == Some("minecraft:trident")
-        && let Some(g) = super::gear::gear(m)
-    {
-        for (e, l) in &g.slots[super::gear::MAIN] {
-            trident.enchant(e, *l);
-        }
-    }
-    let mut p = Projectile::new(ProjectileKind::Trident, start, Some(Who::Mob(m.id)));
+    // `Drowned.performRangedAttack`: the held trident's own stack (damage
+    // and every other component carried), a plain trident when it holds none.
+    let trident = super::finalize::item_stack(m, horizon_items::equipment::MAINHAND)
+        .filter(|stack| stack.item.as_ref() == "minecraft:trident")
+        .unwrap_or_else(|| crate::items::ItemStack::new("minecraft:trident", 1));
+    let mut p = Projectile::new(
+        ProjectileKind::Trident { critical: false },
+        start,
+        Some(Who::Mob(m.id)),
+    );
     if let Some(a) = p.arrow.as_mut() {
         a.set_item(&trident);
     }
+    // ThrownTrident's AbstractArrow constructor: the trident stack's
+    // CAN_BREAK component becomes the break predicate.
+    p.apply_can_break_from_stack(&trident);
     p.shoot_own(
         [xd, yd + dist * f64::from(0.2_f32), zd],
         1.6,
@@ -507,7 +525,9 @@ fn zombified_piglin_step(m: &mut Mob, cx: &mut Cx) {
         if m.extra.anger == 0 && m.ai.target.is_none() {
             m.set_ai_target(cx.w, None);
             m.extra.angry_at = None;
+            m.extra.angry_at_ref = None;
             m.extra.anger_end = -1;
+            m.extra.anger_time = None;
             m.extra.flag2 = false;
         }
     } else if has_speed {
@@ -518,6 +538,7 @@ fn zombified_piglin_step(m: &mut Mob, cx: &mut Cx) {
     if let Some(target) = m.ai.target {
         m.extra.flag2 = true;
         m.extra.angry_at = Some(target);
+        m.extra.angry_at_ref = None;
         m.extra.anger = 400 + m.random.next_int_bound(381).unwrap_or(0);
     } else {
         m.extra.flag2 = false;
@@ -1008,7 +1029,8 @@ impl Goal for DrownedGoToWater {
     }
     /// `Drowned.DrownedGoToWaterGoal.canUse`.
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if !cx.w.daylight || m.fluids.in_water {
+        // `DrownedGoToWaterGoal.canUse`: only in bright daylight, out of water.
+        if !bright_outside(cx.w) || m.fluids.in_water {
             return false;
         }
         let (bx, by, bz) = (
@@ -1088,7 +1110,9 @@ impl Goal for MoveThroughVillage {
         if self.visited.len() > 15 {
             self.visited.remove(0);
         }
-        if self.only_at_night && cx.w.daylight {
+        // `MoveThroughVillageGoal.canUse`: `onlyAtNight && level.isBrightOutside()`
+        // refuses — never bright outside in a fixed-time dimension (the End).
+        if self.only_at_night && cx.w.daylight && !cx.w.dimension_type.has_fixed_time {
             return false;
         }
         let w = cx.w;
@@ -1583,6 +1607,83 @@ mod go_to_water_tests {
 }
 
 #[cfg(test)]
+mod move_through_village_tests {
+    use super::*;
+    use crate::mobs::Seen;
+    use crate::mobs::sensor_scan_tests::kind;
+    use crate::mobs::world::with_built_test_world;
+    use horizon_core::random::RandomSource;
+    use std::sync::Arc;
+
+    /// A village bell at (5, 1, 5), and its villager meeting there.
+    fn village(world: &mut crate::world::World, registry: &horizon_world::registry::BlockRegistry) {
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                world
+                    .chunks
+                    .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+            }
+        }
+        let bell = registry.default_state("minecraft:bell").unwrap();
+        world.set(5, 1, 5, bell).unwrap();
+    }
+
+    fn villager_of_the_bell() -> Seen {
+        let mut kind = (*kind()).clone();
+        kind.species = Species::Villager;
+        let mut seen = Mob::new(2, Arc::new(kind), Vec3::new(5.5, 1.0, 5.5), 0.0)
+            .seen(None, &crate::items::Items::empty());
+        seen.meeting = Some([5, 1, 5]);
+        seen
+    }
+
+    /// `MoveThroughVillageGoal.canUse` refuses at night-only while
+    /// `Level.isBrightOutside`: by overworld day it refuses at once and
+    /// draws nothing, but in a fixed-time dimension it is never bright
+    /// outside, so the goal goes on to its village search — drawing its
+    /// random positions — even under a bright sky.
+    #[test]
+    #[ignore = "daily"]
+    fn a_night_only_village_walk_is_not_refused_by_an_end_day() {
+        let mut outcomes = Vec::new();
+        if !with_built_test_world(&[villager_of_the_bell()], village, |w, types| {
+            for end in [false, true] {
+                let mut world = w.clone();
+                if end {
+                    world.dimension_type =
+                        horizon_world::dimension_type::DimensionFacts::vanilla("minecraft:the_end")
+                            .unwrap();
+                }
+                let kind = Arc::new(types.types["minecraft:zombie"].clone());
+                let mut zombie = Mob::new(1, kind, Vec3::new(0.5, 1.0, 0.5), 0.0);
+                let mut expected = zombie.random.clone();
+                let mut goal = MoveThroughVillage::new(1.0, true, 4, |m| m.extra.can_break_doors);
+                let mut level = crate::health::TestLevel::new(0);
+                let mut events = Vec::new();
+                let mut cx = Cx {
+                    w: &world,
+                    level: &mut level.level(),
+                    events: &mut events,
+                };
+                let used = goal.can_use(&mut zombie, &mut cx);
+                outcomes.push((used, zombie.random.next_long() != expected.next_long()));
+            }
+        }) {
+            return;
+        }
+        assert_eq!(
+            outcomes[0],
+            (false, false),
+            "overworld day refuses before any draw"
+        );
+        assert!(
+            outcomes[1].1,
+            "the End goes on to the village search and draws: {outcomes:?}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod turtle_egg_tests {
     use super::*;
     use crate::mobs::world::with_built_test_world;
@@ -2004,5 +2105,156 @@ mod baby_turtle_target_tests {
             assert!(land, "{species} hunts a baby turtle on land");
             assert!(!water, "{species} leaves a swimming baby turtle alone");
         }
+    }
+}
+
+#[cfg(test)]
+mod drowned_target_tests {
+    use super::*;
+    use crate::mobs::world::{test_player, with_built_test_world, with_test_world};
+    use std::sync::Arc;
+
+    /// `Drowned.okTarget` / `wantsToSwim`: the target's `isInWater` is its
+    /// box touching water, so a player standing on the shore block whose
+    /// box reaches the neighbouring water block counts as in water even in
+    /// daylight; one clear of it does not.
+    #[test]
+    #[ignore = "daily"]
+    fn a_drowned_targets_a_player_whose_box_touches_water() {
+        let build = |world: &mut crate::world::World,
+                     registry: &horizon_world::registry::BlockRegistry| {
+            for cx in -2..2 {
+                for cz in -2..2 {
+                    world
+                        .chunks
+                        .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+                }
+            }
+            let water = registry.default_state("minecraft:water").unwrap();
+            for x in 1..4 {
+                for z in -2..2 {
+                    for y in 58..=66 {
+                        world.set(x, y, z, water).unwrap();
+                    }
+                }
+            }
+        };
+        let ran = with_built_test_world(&[], build, |w, types| {
+            let kind = Arc::new(types.types["minecraft:drowned"].clone());
+            let mut m = Mob::new(1, kind, Vec3::new(-3.5, 64.0, 0.5), 0.0);
+            let mut w = w.clone();
+            w.daylight = true;
+            // Feet block x=0 is dry; the box reaches x=1.2, into the water.
+            w.player = Some(test_player(Vec3::new(0.9, 64.0, 0.5)));
+            assert!(drowned_can_attack(&m, &w), "the shore player is in water");
+            m.ai.target = Some(Who::Player);
+            assert!(drowned_wants_to_swim(&m, &w), "and the drowned swims");
+            // Clear of the water: bright daylight refuses it.
+            w.player = Some(test_player(Vec3::new(-2.5, 64.0, 0.5)));
+            assert!(!drowned_can_attack(&m, &w), "the dry player is refused");
+            assert!(!drowned_wants_to_swim(&m, &w));
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    /// `Level.isBrightOutside` in a fixed-time dimension (the End): never
+    /// bright, so a drowned may attack a dry player in what the overworld
+    /// clock calls daylight.
+    #[test]
+    #[ignore = "daily"]
+    fn a_drowned_is_not_refused_by_daylight_in_a_fixed_time_dimension() {
+        let ran = with_test_world(&[], |w, types| {
+            let kind = Arc::new(types.types["minecraft:drowned"].clone());
+            let m = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+            let mut w = w.clone();
+            w.daylight = true;
+            w.player = Some(test_player(Vec3::new(2.5, 64.0, 0.5)));
+            assert!(
+                !drowned_can_attack(&m, &w),
+                "bright overworld daylight, dry player"
+            );
+            w.dimension_type = horizon_world::dimension_type::DimensionFacts::of_builtin_level(
+                horizon_core::LevelKey::END,
+            );
+            assert!(
+                drowned_can_attack(&m, &w),
+                "the End's daylight is never bright outside"
+            );
+        });
+        assert!(ran, "vanilla data is missing");
+    }
+
+    /// The gates on the target's water test (`isInWater`): the fluid
+    /// interaction box deflated by 0.001 (a penetration of 0.000005 or
+    /// 0.0005 into the neighbouring water block does not count, one of
+    /// 0.002 does, and a box clear of the block does not) and each
+    /// fluid's top reaching the deflated box bottom (the
+    /// `water[level=7]` layer beside a player whose box bottom is at
+    /// 64.5 tops out below it: no touch). Source water fills y 58..=63 at
+    /// x >= 1, the shallow layer sits at y 64.
+    #[test]
+    #[ignore = "daily"]
+    fn the_drowned_water_test_uses_the_fluid_interaction_box() {
+        let build = |world: &mut crate::world::World,
+                     registry: &horizon_world::registry::BlockRegistry| {
+            for cx in -2..2 {
+                for cz in -2..2 {
+                    world
+                        .chunks
+                        .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+                }
+            }
+            let source = registry.default_state("minecraft:water").unwrap();
+            let shallow = registry
+                .resolve(&horizon_world::chunk::BlockState {
+                    name: "minecraft:water".into(),
+                    properties: [("level".into(), "7".into())].into_iter().collect(),
+                })
+                .unwrap();
+            for x in 1..4 {
+                for z in -2..2 {
+                    for y in 58..=63 {
+                        world.set(x, y, z, source).unwrap();
+                    }
+                    world.set(x, 64, z, shallow).unwrap();
+                }
+            }
+        };
+        let ran = with_built_test_world(&[], build, |w, types| {
+            let kind = Arc::new(types.types["minecraft:drowned"].clone());
+            let mut m = Mob::new(1, kind, Vec3::new(-3.5, 64.0, 0.5), 0.0);
+            let mut w = w.clone();
+            w.daylight = true;
+            let (fluid, h) = w.fluid_height(1, 64, 0);
+            assert_eq!(fluid, crate::blocks::Fluid::Water);
+            assert!(h < 0.5, "the shallow layer tops out at {h}");
+            let mut shore = |p: Vec3| {
+                w.player = Some(test_player(p));
+                drowned_can_attack(&m, &w)
+            };
+            // Box clear of the water block (max x 0.99): no touch.
+            assert!(
+                !shore(Vec3::new(0.69, 64.0, 0.5)),
+                "clear of the water block"
+            );
+            // Box reaches at most 0.001 into the water block: the
+            // 0.001-deflated interaction box stays clear of it.
+            assert!(
+                !shore(Vec3::new(0.700005, 64.0, 0.5)),
+                "0.000005 penetration"
+            );
+            assert!(!shore(Vec3::new(0.7005, 64.0, 0.5)), "0.0005 penetration");
+            assert!(shore(Vec3::new(0.702, 64.0, 0.5)), "0.002 penetration");
+            // Box bottom at 64.5: the shallow top (64 + h) never reaches the
+            // box bottom, however far the box penetrates.
+            w.player = Some(test_player(Vec3::new(0.9, 64.5, 0.5)));
+            m.ai.target = Some(Who::Player);
+            assert!(
+                !drowned_wants_to_swim(&m, &w),
+                "a fluid top below the box bottom"
+            );
+            assert!(!drowned_can_attack(&m, &w), "and okTarget agrees");
+        });
+        assert!(ran, "vanilla data is missing");
     }
 }

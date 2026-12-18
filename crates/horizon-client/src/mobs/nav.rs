@@ -7,6 +7,12 @@ use super::{
 };
 use horizon_core::geometry::Vec3;
 
+enum FoundPath {
+    None,
+    ReuseCurrent,
+    New(Path),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum NavKind {
     #[default]
@@ -330,24 +336,24 @@ impl Mob {
         }
         q
     }
-    pub(super) fn create_path_raw(
+    fn create_path_raw_found(
         &mut self,
         w: &MobWorld,
         targets: &[[i32; 3]],
         reach: i32,
         max_len: f32,
-    ) -> Option<Path> {
+    ) -> FoundPath {
         if targets.is_empty()
             || self.navigation_position().y < f64::from(w.world.bottom_y())
             || !self.can_update_path()
         {
-            return None;
+            return FoundPath::None;
         }
         if let (Some(path), Some(tp)) = (&self.ai.nav.path, self.ai.nav.target_pos)
             && !path.is_done()
             && targets.contains(&tp)
         {
-            return Some(path.clone());
+            return FoundPath::ReuseCurrent;
         }
         let pm = self.path_mob(w.attributes, w.difficulty.id);
         let max_visited =
@@ -362,14 +368,29 @@ impl Mob {
             self.ai.nav.reach_range = reach;
             self.ai.nav.reset_stuck_timeout();
         }
-        path
+        match path {
+            Some(p) => FoundPath::New(p),
+            None => FoundPath::None,
+        }
     }
-    /// PathNavigation.createPath(BlockPos, reach) with the ground surface search.
-    pub fn create_path_to(&mut self, w: &MobWorld, mut p: [i32; 3], reach: i32) -> Option<Path> {
+    pub(super) fn create_path_raw(
+        &mut self,
+        w: &MobWorld,
+        targets: &[[i32; 3]],
+        reach: i32,
+        max_len: f32,
+    ) -> Option<Path> {
+        match self.create_path_raw_found(w, targets, reach, max_len) {
+            FoundPath::None => None,
+            FoundPath::ReuseCurrent => self.ai.nav.path.clone(),
+            FoundPath::New(p) => Some(p),
+        }
+    }
+    fn create_path_to_found(&mut self, w: &MobWorld, mut p: [i32; 3], reach: i32) -> FoundPath {
         match self.ai.nav.kind {
             NavKind::Ground | NavKind::WallClimber => {
                 if !w.world.loaded(p[0], p[2]) {
-                    return None;
+                    return FoundPath::None;
                 }
                 if self.ai.nav.kind == NavKind::WallClimber {
                     self.ai.nav.climb_to = Some(p);
@@ -381,7 +402,15 @@ impl Mob {
             _ => {}
         }
         let max = self.max_path_length();
-        self.create_path_raw(w, &[p], reach, max)
+        self.create_path_raw_found(w, &[p], reach, max)
+    }
+    /// PathNavigation.createPath(BlockPos, reach) with the ground surface search.
+    pub fn create_path_to(&mut self, w: &MobWorld, p: [i32; 3], reach: i32) -> Option<Path> {
+        match self.create_path_to_found(w, p, reach) {
+            FoundPath::None => None,
+            FoundPath::ReuseCurrent => self.ai.nav.path.clone(),
+            FoundPath::New(p) => Some(p),
+        }
     }
     /// PathNavigation.createPath(Set<BlockPos>, reach): the nearest of
     /// several targets, without the ground surface search.
@@ -408,15 +437,18 @@ impl Mob {
         ];
         self.create_path_to(w, p, reach)
     }
-    /// `PathNavigation.moveTo(Path, speed)`: `trimPath` runs before the
-    /// node count is checked, so a path the trim empties is refused.
-    pub fn nav_move_to_path(&mut self, w: &MobWorld, path: Option<Path>, speed: f64) -> bool {
-        let Some(path) = path else {
-            self.ai.nav.path = None;
-            return false;
-        };
-        if !path.same_as(self.ai.nav.path.as_ref()) {
-            self.ai.nav.path = Some(path);
+    fn nav_apply_found_path(&mut self, w: &MobWorld, found: FoundPath, speed: f64) -> bool {
+        match found {
+            FoundPath::None => {
+                self.ai.nav.path = None;
+                return false;
+            }
+            FoundPath::ReuseCurrent => {}
+            FoundPath::New(path) => {
+                if !path.same_as(self.ai.nav.path.as_ref()) {
+                    self.ai.nav.path = Some(path);
+                }
+            }
         }
         if self.ai.nav.is_done() {
             return false;
@@ -432,15 +464,29 @@ impl Mob {
         self.ai.nav.last_stuck_pos = self.navigation_position();
         true
     }
+    /// `PathNavigation.moveTo(Path, speed)`: `trimPath` runs before the
+    /// node count is checked, so a path the trim empties is refused.
+    pub fn nav_move_to_path(&mut self, w: &MobWorld, path: Option<Path>, speed: f64) -> bool {
+        self.nav_apply_found_path(
+            w,
+            match path {
+                Some(p) => FoundPath::New(p),
+                None => FoundPath::None,
+            },
+            speed,
+        )
+    }
     /// `PathNavigation.moveTo(Path, speed)` for a path a mod computed
     /// (`MobRef::move_to_path`): each position is floored to its block and
     /// classified here, one cached static lookup per node, then the path is
     /// trimmed and followed exactly as `moveTo(Path)` follows an engine path.
     ///
-    /// A supplied path keeps no recompute target, so a block change on it or
-    /// the stuck check drops it and no search is run in its place (vanilla
-    /// would re-search to the previous target; this is the stricter rule the
-    /// issue asks for). The per-node timeout drops it as it drops any path.
+    /// As in vanilla `moveTo(Path, speed)`, this leaves `target_pos` and
+    /// `reach_range` untouched: they keep whatever the navigation's last search
+    /// left. A block change near the path keeps the supplied path when there
+    /// was no earlier search, and re-searches to that last searched target
+    /// otherwise. The stuck check and the per-node timeout still drop it as
+    /// they drop any path.
     pub fn nav_move_to_supplied(&mut self, w: &MobWorld, nodes: &[[f64; 3]], speed: f64) -> bool {
         let nodes: Vec<PathNode> = nodes
             .iter()
@@ -461,16 +507,6 @@ impl Mob {
             reached: true,
         };
         self.classify_path_nodes(w, &mut path);
-        // Our rule, not vanilla's: a supplied path stores no recompute target,
-        // so a block change on it drops it instead of re-searching.
-        self.ai.nav.target_pos = None;
-        self.ai.nav.reach_range = 0;
-        self.ai.nav.pending_recompute = false;
-        self.ai.nav.delayed_recompute = false;
-        // A supplied path supersedes any half-finished wall climb to an old
-        // entity target.
-        self.ai.nav.climb_to = None;
-        self.ai.nav.reset_stuck_timeout();
         self.nav_move_to_path(w, Some(path), speed)
     }
     /// Classify every node of a supplied path, through this mob's navigation
@@ -493,8 +529,8 @@ impl Mob {
             at[1].floor() as i32,
             at[2].floor() as i32,
         ];
-        let path = self.create_path_to(w, p, 1);
-        self.nav_move_to_path(w, path, speed)
+        let found = self.create_path_to_found(w, p, 1);
+        self.nav_apply_found_path(w, found, speed)
     }
     pub fn nav_move_to_entity(
         &mut self,
@@ -503,33 +539,24 @@ impl Mob {
         reach: i32,
         speed: f64,
     ) -> bool {
-        let path = self.create_path_to_entity(w, at, reach);
-        if self.ai.nav.kind == NavKind::WallClimber && path.is_none() {
+        let p = [
+            at[0].floor() as i32,
+            at[1].floor() as i32,
+            at[2].floor() as i32,
+        ];
+        let found = self.create_path_to_found(w, p, reach);
+        if self.ai.nav.kind == NavKind::WallClimber && matches!(found, FoundPath::None) {
             // WallClimberNavigation.moveTo(Entity): climb straight towards it.
-            self.ai.nav.climb_to = Some([
-                at[0].floor() as i32,
-                at[1].floor() as i32,
-                at[2].floor() as i32,
-            ]);
+            self.ai.nav.climb_to = Some(p);
             self.ai.nav.speed_modifier = speed;
             return true;
         }
-        path.is_some() && self.nav_move_to_path(w, path, speed)
+        !matches!(found, FoundPath::None) && self.nav_apply_found_path(w, found, speed)
     }
     pub fn nav_stop(&mut self) {
         self.ai.nav.path = None;
     }
     fn recompute_path(&mut self, w: &MobWorld) {
-        // Our rule for a path a mod supplied (it keeps no recompute target):
-        // a block change on it, or anything else that asks for a recompute,
-        // drops it. No search is ever run in its place, so a stale target is
-        // never revived.
-        if self.ai.nav.target_pos.is_none() {
-            self.ai.nav.path = None;
-            self.ai.nav.delayed_recompute = false;
-            self.ai.nav.time_last_recompute = w.game_time;
-            return;
-        }
         if w.game_time - self.ai.nav.time_last_recompute <= 20 || !self.can_update_path() {
             self.ai.nav.delayed_recompute = true;
         } else if let Some(t) = self.ai.nav.target_pos {
@@ -544,9 +571,24 @@ impl Mob {
     /// `GroundPathNavigation.trimPath` with `avoidSun`: a mob that is out of the
     /// sun keeps only the nodes before the first one the sky sees.
     fn trim_path(&mut self, w: &MobWorld) {
-        if let Some(path) = &mut self.ai.nav.path {
+        // `PathNavigation.trimPath` asks the cauldrons tag about every node.
+        // The tag lookup is done once here and a state's answer remembered
+        // for the call (the world does not change during it): most nodes
+        // stand in the same state, usually air, so this avoids a string
+        // hash per node. Without the tag nothing is raised.
+        if let Some(cauldrons) = w.block_tags.get("minecraft:cauldrons")
+            && let Some(path) = &mut self.ai.nav.path
+        {
+            let mut seen: [(u32, bool); 4] = [(u32::MAX, false); 4];
             path.raise_cauldron_nodes(|x, y, z| {
-                w.has_tag("minecraft:cauldrons", w.block_name(x, y, z))
+                let state = w.world.block(x, y, z);
+                if let Some(&(_, hit)) = seen.iter().find(|(s, _)| *s == state.0) {
+                    return hit;
+                }
+                let hit = cauldrons.contains(&*w.facts.get(state).name);
+                seen.copy_within(0..3, 1);
+                seen[0] = (state.0, hit);
+                hit
             });
         }
         if !self.ai.nav.avoid_sun
@@ -643,13 +685,16 @@ impl Mob {
         if self.ai.nav.is_done() {
             return;
         }
+        // The box width cannot change during this tick: following and the
+        // wanted-position read below share the one computation.
+        let width = self.width();
         if self.can_update_path() {
-            self.follow_the_path(w);
+            self.follow_the_path(w, width);
         } else if let Some(path) = &self.ai.nav.path
             && !path.is_done()
         {
             let mob = self.temp_mob_pos(w);
-            let pos = path.entity_pos_at(path.next, self.width());
+            let pos = path.entity_pos_at(path.next, width);
             let advance = match self.ai.nav.kind {
                 NavKind::Flying => {
                     self.position.x.floor() == pos.x.floor()
@@ -670,7 +715,7 @@ impl Mob {
         if let Some(path) = &self.ai.nav.path
             && !path.is_done()
         {
-            let target = path.entity_pos_at(path.next, self.width());
+            let target = path.entity_pos_at(path.next, width);
             let y = match self.ai.nav.kind {
                 NavKind::Ground | NavKind::WallClimber => {
                     let (bx, by, bz) = (
@@ -678,10 +723,15 @@ impl Mob {
                         target.y.floor() as i32,
                         target.z.floor() as i32,
                     );
-                    if w.facts.is_air(w.world.block(bx, by.saturating_sub(1), bz)) {
+                    // The block below the node, read once for both the air
+                    // test and its floor height (`WalkNodeEvaluator
+                    // .getFloorLevel` reads the same block).
+                    let below = by.saturating_sub(1);
+                    let state = w.world.block(bx, below, bz);
+                    if w.facts.is_air(state) {
                         target.y
                     } else {
-                        w.floor_level(bx, by, bz)
+                        f64::from(below) + f64::from(w.data.state(state).top)
                     }
                 }
                 _ => target.y,
@@ -690,9 +740,8 @@ impl Mob {
             self.ai.mov.set_wanted(target.x, y, target.z, speed);
         }
     }
-    fn follow_the_path(&mut self, w: &MobWorld) {
+    fn follow_the_path(&mut self, w: &MobWorld, width: f32) {
         let mob_pos = self.temp_mob_pos(w);
-        let width = self.width();
         self.ai.nav.max_distance_to_waypoint = if width > 0.75 {
             width / 2.0
         } else {
@@ -711,7 +760,9 @@ impl Mob {
         let zd = (self.position.z - (f64::from(n.z) + 0.5)).abs();
         let max = f64::from(self.ai.nav.max_distance_to_waypoint);
         let close = xd < max && zd < max && yd < vertical;
-        if (close || Navigation::can_cut_corner(n.kind) && self.should_target_next_node(w, mob_pos))
+        if (close
+            || Navigation::can_cut_corner(n.kind)
+                && self.should_target_next_node(w, mob_pos, width))
             && let Some(p) = &mut self.ai.nav.path
         {
             p.advance();
@@ -720,7 +771,7 @@ impl Mob {
     }
     // Vanilla's NaN-sensitive `!(a < b)` form.
     #[allow(clippy::neg_cmp_op_on_partial_ord)]
-    fn should_target_next_node(&self, w: &MobWorld, mob: Vec3) -> bool {
+    fn should_target_next_node(&self, w: &MobWorld, mob: Vec3, width: f32) -> bool {
         let Some(path) = &self.ai.nav.path else {
             return false;
         };
@@ -733,7 +784,7 @@ impl Mob {
         if d(mob, current) >= 4.0 {
             return false;
         }
-        if self.can_move_directly(w, mob, path.entity_pos_at(path.next, self.width())) {
+        if self.can_move_directly(w, mob, path.entity_pos_at(path.next, width)) {
             return true;
         }
         let m = path.nodes[path.next + 1];
@@ -743,6 +794,22 @@ impl Mob {
         let (cs, ns) = (to_current.length_squared(), to_next.length_squared());
         if !(ns < cs) && !(cs < 0.5) {
             return false;
+        }
+        // The sign of the normalized dot product is the sign of the plain
+        // dot product (both lengths are positive here), and the two forms
+        // can only disagree within a few ulps of the term sum: when the
+        // plain dot is clear of that by a wide margin its sign is the
+        // normalized sign, bit for bit. Near zero, and for the lengths
+        // `normalize` sends to the zero vector, keep the original form.
+        let (px, py, pz) = (
+            to_current.x * to_next.x,
+            to_current.y * to_next.y,
+            to_current.z * to_next.z,
+        );
+        let dot = px + py + pz;
+        let terms = px.abs() + py.abs() + pz.abs();
+        if cs > 4.0e-10 && ns > 4.0e-10 && dot.abs() > 1.0e-12 * terms {
+            return dot < 0.0;
         }
         let a = to_current.normalize();
         let b = to_next.normalize();
@@ -1263,11 +1330,12 @@ mod supplied_path_tests {
         );
     }
 
-    /// The stricter rule: a block change on a supplied path drops it and no
-    /// search runs in its place, leaving `done` true and in progress false.
+    /// With no earlier search (`target_pos` is `None`), vanilla's
+    /// `recomputePath` does nothing: a block change on a supplied path keeps
+    /// it, and the mob continues following it.
     #[test]
     #[ignore = "daily"]
-    fn a_block_change_drops_a_supplied_path_without_re_searching() {
+    fn a_block_change_keeps_a_supplied_path_with_no_searched_target() {
         with_test_world(&[], |w, types| {
             let mut m = Mob::new(1, cow(types), Vec3::new(0.5, 64.0, 0.5), 0.0);
             m.on_ground = true;
@@ -1275,18 +1343,84 @@ mod supplied_path_tests {
             assert!(m.nav_move_to_supplied(w, &nodes, 0.5));
             assert!(
                 m.ai.nav.target_pos.is_none(),
-                "a supplied path stores no recompute target"
+                "no search has run on this navigation"
             );
             // A block on the path changed: the tick asks for a recompute.
             m.queue_path_recompute();
             m.nav_tick(w);
-            assert!(m.ai.nav.path.is_none(), "the path was dropped");
-            assert!(m.ai.nav.is_done());
-            assert!(!m.ai.nav.is_in_progress());
+            let path =
+                m.ai.nav
+                    .path
+                    .as_ref()
+                    .expect("without a searched target, the supplied path is kept");
+            assert_eq!(path.target, [19, 64, 0]);
+            assert_eq!(path.nodes.len(), 20);
+            assert!(!m.ai.nav.is_done());
+            assert!(m.ai.nav.is_in_progress());
             assert!(!m.ai.nav.delayed_recompute);
+            // If the gate fails (e.g. airborne) while target_pos is None,
+            // vanilla sets delayed_recompute and only clears it inside the
+            // target_pos != None branch, so landing leaves it set.
+            m.on_ground = false;
+            m.queue_path_recompute();
             m.nav_tick(w);
-            assert!(m.ai.nav.path.is_none(), "and nothing searched in its place");
+            assert!(m.ai.nav.delayed_recompute);
+            m.on_ground = true;
+            m.nav_tick(w);
+            assert!(m.ai.nav.delayed_recompute);
+            assert!(!m.should_recompute_path([5, 64, 0]));
+            assert_eq!(m.ai.nav.path.as_ref().unwrap().target, [19, 64, 0]);
         });
+    }
+
+    /// After an earlier search, `moveTo(Path)` leaves `target_pos` intact: a
+    /// block change on the supplied path re-searches to that last searched
+    /// target, matching vanilla `PathNavigation.recomputePath`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_block_change_re_searches_to_the_last_searched_target() {
+        with_built_test_world(
+            &[],
+            |world, registry| {
+                world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(crate::chunk::Chunk::empty(0, 0)),
+                );
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                for x in 0..=12 {
+                    for z in 0..=4 {
+                        world.set(x, 63, z, stone).unwrap();
+                    }
+                }
+            },
+            |w, types| {
+                let mut m = Mob::new(1, cow(types), Vec3::new(0.5, 64.0, 0.5), 0.0);
+                m.on_ground = true;
+                assert!(m.nav_move_to(w, [10.5, 64.0, 0.5], 0.5));
+                assert_eq!(m.ai.nav.target_pos, Some([10, 64, 0]));
+                let supplied: Vec<[f64; 3]> =
+                    (0..=5).map(|x| [f64::from(x) + 0.5, 64.0, 2.5]).collect();
+                assert!(m.nav_move_to_supplied(w, &supplied, 0.5));
+                assert_eq!(
+                    m.ai.nav.target_pos,
+                    Some([10, 64, 0]),
+                    "supplying a path keeps the last searched target"
+                );
+                assert_eq!(m.ai.nav.path.as_ref().unwrap().target, [5, 64, 2]);
+                // A block change triggers recompute_path, which re-searches to
+                // the last searched target.
+                m.queue_path_recompute();
+                m.nav_tick(w);
+                let path =
+                    m.ai.nav
+                        .path
+                        .as_ref()
+                        .expect("recompute re-searched to the last searched target");
+                assert_eq!(path.target, [10, 64, 0]);
+                assert!(m.ai.nav.is_in_progress());
+                assert!(!m.ai.nav.delayed_recompute);
+            },
+        );
     }
 
     /// The stuck check stops a supplied path: afterwards `done` is true and

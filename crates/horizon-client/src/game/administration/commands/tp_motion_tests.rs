@@ -1,7 +1,7 @@
 //! `/tp`'s wake-up: `ServerPlayer.teleportTo` wakes a sleeper before the move,
 //! and a relative destination then moves from where the wake left them.
-use crate::game::native_entity_refs::tests::{bind_local_player, with_game};
 use crate::game::Game;
+use crate::game::native_entity_refs::tests::{bind_local_player, with_game};
 use horizon_client::{chunk::Chunk, motion::PlayerMotion};
 use horizon_core::geometry::Vec3;
 use std::sync::Arc;
@@ -108,6 +108,7 @@ fn a_waking_teleport_tells_the_mods_where_it_put_the_player() {
             [BED.x, BED.y, BED.z + 2.0],
             None,
             [true, true, true],
+            false,
             false,
         );
         let note = game.teleport_notes.last().expect("a note for the mods");

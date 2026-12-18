@@ -1,6 +1,6 @@
 //! Shared exception: dispatch infrastructure and cross-area fixture types/tests; no new hooks.
 use horizon_core::game_mode::GameMode;
-use mod_api::mod_api::client::hud_layout::GuiDraw;
+use mod_api::mod_api::client::hud_layout::{GuiDraw, HudStatusFacts, HudStatusLayout};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -53,6 +53,8 @@ use serde_json::{Map, Value};
 use stubs::*;
 struct Text;
 struct ScreenshotImage;
+struct LogicalSide;
+struct CreativeTabEdit;
 #[derive(Debug, PartialEq)]
 struct Zoom(u32);
 enum Flow {
@@ -133,7 +135,9 @@ mod generated {
         include!(concat!(env!("OUT_DIR"), "/dispatch_fixtures_api.rs"));
     }
     include!(concat!(env!("OUT_DIR"), "/mod_api_generated.rs"));
-    pub(super) use self::mod_api::{BlockEntityTickReply, BlockFace, BlockKey, BlockState};
+    pub(super) use self::mod_api::{
+        BlockEntityTickReply, BlockFace, BlockKey, BlockState, ClickInput, LegacyRandom,
+    };
     pub use horizon_mod_api_macros::__subscriptions;
 }
 use generated::*;
@@ -409,6 +413,20 @@ impl BlockEntityPart for Mod {
 impl MenuPart for Mod {
     fn menu_subscribed(&self) -> &'static [Option<HookId>] {
         &[]
+    }
+    fn menu_button_click(&self, _: &mut dyn ServerHost, event: &mut MenuButtonClickEvent<'_>) {
+        assert_eq!(event.context.player, 123);
+        assert_eq!(event.context.player_entity_id, 42);
+        assert_eq!(event.context.id, 9);
+        if let Some(entity) = event.entity.as_mut() {
+            assert_eq!(event.context.pos, Some([1, 2, 3]));
+            assert_eq!(entity.id(), "machine");
+            entity.data.push(9);
+        }
+        *event.carried = Some(ItemStack {
+            item: "bucket".into(),
+            count: 1,
+        });
     }
     fn menu_slot_rules(&self, _: &dyn Host, event: &mut MenuSlotRulesEvent<'_>) {
         // The context arrives as the game passed it: who, where and the other slots.

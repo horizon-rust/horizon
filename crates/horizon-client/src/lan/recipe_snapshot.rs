@@ -122,9 +122,13 @@ pub(super) fn network_recipes(
         if cfg!(test) {
             write();
         } else {
+            let pending = horizon_core::background_writes::begin();
             let _ = std::thread::Builder::new()
                 .name("Recipe snapshot".into())
-                .spawn(write);
+                .spawn(move || {
+                    let _pending = pending;
+                    write()
+                });
         }
     }
     Ok(built)
@@ -140,7 +144,10 @@ fn key(
     sources: &ResolvedSources,
     damage: &horizon_client_core::registries::RegistryIds,
 ) -> Option<[u8; 32]> {
-    if !mod_api::__private::mods().is_empty() || overlay.conditions.has_registered() {
+    if !sources.errors.is_empty()
+        || !mod_api::__private::mods().is_empty()
+        || overlay.conditions.has_registered()
+    {
         return None;
     }
     let mods = mod_api::__private::loaded_mods();

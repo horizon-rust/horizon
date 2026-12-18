@@ -94,7 +94,7 @@ pub struct PendingMove {
     pub since: u64,
     /// The guest's teleport counter and level then: a teleport or a level change since drops it.
     pub teleports: i32,
-    pub dimension: String,
+    pub dimension: horizon_core::LevelName,
     /// The last reported location when it was held: what the hook is told it moves from.
     pub from: ([f64; 3], [f32; 2]),
     /// The hub paused the guest's turn for the ruling already (once: a report nobody rules on does
@@ -144,7 +144,7 @@ impl Hub {
             let (since, conn) = (self.ticks, self.guests[i].conn);
             let (teleports, dimension) = {
                 let g = &self.guests[i];
-                (g.teleport_counter, g.dimension.clone())
+                (g.teleport_counter, g.dimension)
             };
             let held = PendingMove {
                 report: m,
@@ -274,7 +274,7 @@ impl Hub {
             g.moved = true;
             let moved = [0, 1, 2].map(|k| g.position[k] - g.previous_position[k]);
             let on_ground = flags & 1 != 0;
-            if g.on_ground && !on_ground && moved[1] > 0.0 && !g.spectator() {
+            if g.on_ground && !on_ground && moved[1] > 0.0 {
                 events.push(HostEvent::Jump {
                     conn: g.conn,
                     from: g.previous_position,
@@ -285,6 +285,7 @@ impl Hub {
                 from: g.previous_position,
                 to,
                 on_ground,
+                horizontal_collision: flags & 2 != 0,
                 rests_on_ground: stands,
                 boundary,
             });

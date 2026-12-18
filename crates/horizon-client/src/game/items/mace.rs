@@ -34,9 +34,10 @@ const KNOCKBACK_RADIUS: f64 = 3.5;
 /// `MaceItem.SMASH_ATTACK_KNOCKBACK_POWER`.
 const KNOCKBACK_POWER: f32 = 0.7;
 
-/// `Entity.isAlliedTo` between the player (`player` its UUID) and a mob
-/// without teams: `TamableAnimal.considersEntityAsAlly` (a pet it tamed) and
-/// `Allay.considersEntityAsAlly` (an allay that likes it).
+/// `Entity.considersEntityAsAlly` between the player (`player` its UUID)
+/// and a mob, without the default's team form: `TamableAnimal`'s (a pet it
+/// tamed) and `Allay`'s (an allay that likes it). The team form of
+/// `Entity.isAlliedTo` is tested at the smash call site.
 pub(super) fn ally_of_player(m: &Mob, player: Option<[i32; 4]>) -> bool {
     tamed_by(m, player) || m.species() == Species::Allay && m.extra.tame
 }
@@ -209,7 +210,7 @@ impl Game<'_> {
     /// `MaceItem.getAttackDamageBonus` against `victim`: 4 per block for the
     /// first three blocks fallen, 2 for the next five, 1 after that, plus
     /// `smash_damage_per_fallen_block` (Density) for every block.
-    pub(super) fn smash_damage_bonus(&mut self, victim: &str) -> f32 {
+    pub(super) fn smash_damage_bonus(&mut self, victim: &str, origin: Option<[f64; 3]>) -> f32 {
         if !self.smash_attack() {
             return 0.0;
         }
@@ -235,6 +236,8 @@ impl Game<'_> {
                 .as_ref()
                 .map(|p| (p.fall_distance, p.fall_flying)),
             items: Some(world_items!(self)),
+            // `Enchantment.damageContext`: ORIGIN is the victim's position.
+            origin,
             ..Default::default()
         };
         stack_smash_damage(
@@ -289,6 +292,17 @@ impl Game<'_> {
             .or(self.level.player_uuid)?;
         (actual == owner).then_some(actual)
     }
+    /// Verified UUID of whichever player currently occupies `self.player`:
+    /// an acting LAN guest's UUID when `lan_acting` is set, otherwise the
+    /// owner's verified UUID.
+    pub(super) fn acting_damage_uuid(&self) -> Option<[i32; 4]> {
+        if self.lan_acting.is_some() {
+            self.lan_acting_uuid
+                .map(horizon_client::lan::playerdata::uuid_ints)
+        } else {
+            self.owner_damage_uuid()
+        }
+    }
     /// `DamageSource.getWeaponItem` for a hit on the player, when its
     /// `armor_effectiveness` enchantments (Breach) can thin the armour: the
     /// stack the mob that swung holds, and the registry its effects are read
@@ -335,6 +349,12 @@ impl Game<'_> {
                 _ => "minecraft:player_attack",
             }),
             items: Some(world_items!(self)),
+            // `Enchantment.damageContext`: ORIGIN is the victim's position.
+            origin: Some([
+                self.mobs[index].position.x,
+                self.mobs[index].position.y,
+                self.mobs[index].position.z,
+            ]),
             ..Default::default()
         };
         let enchantments = &world_stations!(self).enchantments;
@@ -355,14 +375,18 @@ impl Game<'_> {
         self.mobs[index].attacker_aim = aim;
         self.mobs[index].dealt_absorbed = 0;
         self.mobs[index].dealt_resisted = 0;
+        let id = self.mobs[index].id;
         let hurt = self.mobs[index].damage_with(
             crate::game::entity::damage_level_of!(self, &attack),
             amount,
             source,
             Some(&mut breach),
         );
+        // Captured now: the outbox handed back below can hurt this mob again.
+        let tail_ran = self.mobs[index].hurt_tail_ran;
         self.mobs[index].attacker_aim = None;
         self.mobs[index].creative_attacker = false;
+        self.settle_creaking_hurt(id);
         // `Guardian.hurtServer`'s spikes answer the attacker inside the hurt,
         // before `super.hurtServer` returns: those hits land here, where
         // `Who::Player` is the player whose blow this is. Left in the outbox,
@@ -386,6 +410,19 @@ impl Game<'_> {
         self.award_dealt_stats(resisted, absorbed);
         if hurt && self.mobs[index].health != old_health {
             self.mob_damage_event(self.mobs[index].id);
+        }
+        if hurt && tail_ran {
+            // `LivingEntity.hurtServer`: PLAYER_HURT_ENTITY whenever the
+            // causing entity is a ServerPlayer, here at the tail of the one
+            // entry every player-caused mob hurt comes through (melee, mace
+            // smash and sweep, spear, thorns), so none of them can miss it
+            // and none can fire it twice. A hit the mob shrugged off before
+            // the tail (a sulfur cube with a block, `damage_with` still true)
+            // never reached it and must not fire: the tail ran or it did
+            // not, whatever the health did.
+            let victim = self.mob_entity(&self.mobs[index]);
+            let kind = horizon_client::health::damage_type(source.kind, true);
+            self.player_hit(&victim, kind, None, amount);
         }
         hurt
     }
@@ -418,26 +455,37 @@ impl Game<'_> {
     /// inside `as_guest`, so neither the host nor the guest acting now is credited, and
     /// nobody is once the shooter has left.
     pub(super) fn settle_dealt_stats_of(&mut self, guest: Option<u32>) {
-        let Some(conn) = guest.filter(|c| self.lan_acting != Some(*c)) else {
-            self.settle_dealt_stats(true);
-            return;
-        };
-        if self
-            .as_guest(conn, |g| g.settle_dealt_stats(true))
-            .is_none()
-        {
-            self.settle_dealt_stats(false);
+        match guest {
+            // The host threw it: credited here only when the host itself is
+            // acting; inside a guest's turn the host's own instance settles
+            // its copy, and crediting the acting guest would name the victim.
+            None if self.lan_acting.is_some() => self.settle_dealt_stats(false),
+            None => self.settle_dealt_stats(true),
+            Some(conn) if self.lan_acting == Some(conn) => self.settle_dealt_stats(true),
+            Some(conn) => {
+                if self
+                    .as_guest(conn, |g| g.settle_dealt_stats(true))
+                    .is_none()
+                {
+                    self.settle_dealt_stats(false);
+                }
+            }
         }
     }
     /// `Player.itemAttackInteraction` after the player's hit landed on the mob
     /// at `index`: the item's `hurtEnemy` (the "used" statistic of a weapon),
     /// the post-attack enchantments, then `postHurtEnemy` with the weapon's
     /// wear.
-    pub(super) fn weapon_hit(&mut self, index: usize) {
-        let Some(stack) = self.held().cloned() else {
+    pub(super) fn weapon_hit(
+        &mut self,
+        index: usize,
+        weapon: Option<&ItemStack>,
+        damage_type: &str,
+    ) {
+        let Some(stack) = weapon.cloned().or_else(|| self.held().cloned()) else {
             // An empty hand still meets the victim's own post-attack
             // enchantments (Thorns).
-            self.post_attack(index);
+            self.post_attack(index, None, damage_type);
             return;
         };
         let items = self.res.items();
@@ -452,7 +500,7 @@ impl Game<'_> {
         if weapon.is_some() {
             self.award_stat("used", &stack.item, 1);
         }
-        self.post_attack(index);
+        self.post_attack(index, Some(&stack), damage_type);
         // MaceItem.postHurtEnemy
         if smash && let Some(p) = self.player.as_mut() {
             p.fall_distance = 0.0;
@@ -526,17 +574,29 @@ impl Game<'_> {
         &mut self,
         dealt: &super::lan_pvp::Dealt,
         victim: Option<PlayerTarget>,
-        stops_sprint: bool,
+        strike: &super::lan_pvp::Strike,
     ) -> Option<Vec3> {
         let p = self.player.as_mut()?;
         let marked = std::mem::take(&mut p.health.sync_velocity);
-        self.combat.last_hurt_mob = Some((dealt.id as u32, self.world.game_time));
+        self.set_player_hurt_target(Some(dealt.id as u32));
+        if let Some(weapon) = &strike.weapon {
+            self.dispatch_weapon_post_attack(
+                weapon,
+                self.own_entity_id() as u32,
+                "minecraft:player",
+                dealt.id as u32,
+                "minecraft:player",
+                Some(dealt.feet),
+                &strike.damage_type,
+                None,
+            );
+        }
         self.weapon_hit_player(victim);
         let p = self.player.as_mut()?;
         let sent = std::mem::replace(&mut p.health.sync_velocity, marked).then_some(p.velocity);
         self.damage_stats_and_hearts(dealt.actual, dealt.feet, dealt.height);
         self.pvp_exhaustion();
-        if stops_sprint {
+        if strike.stops_sprint() {
             self.stop_sprint_after_extra_knockback();
         }
         sent
@@ -551,6 +611,7 @@ impl Game<'_> {
             return;
         };
         let smash = self.smash_attack();
+        let victim_origin = victim.map(|v| [v.position.x, v.position.y, v.position.z]);
         let on_ground = victim.is_some_and(|v| v.on_ground);
         if smash
             && let Some(fall) = self.mace_smash_self(on_ground)
@@ -566,7 +627,13 @@ impl Game<'_> {
         if self.res.items().weapon_damage(&stack).is_some() {
             self.award_stat("used", &stack.item, 1);
         }
-        self.post_attack_bursts(&stack, "minecraft:player");
+        self.post_attack_bursts(
+            &stack,
+            "minecraft:player",
+            victim_origin,
+            Some("minecraft:player"),
+            "minecraft:player",
+        );
         // MaceItem.postHurtEnemy
         if smash && let Some(p) = self.player.as_mut() {
             p.fall_distance = 0.0;
@@ -590,7 +657,13 @@ impl Game<'_> {
         if self.res.items().weapon_damage(&stack).is_some() {
             self.award_stat("used", &stack.item, 1);
         }
-        self.post_attack_bursts(&stack, "minecraft:armor_stand");
+        self.post_attack_bursts(
+            &stack,
+            "minecraft:armor_stand",
+            Some([center.x, center.y, center.z]),
+            Some("minecraft:player"),
+            "minecraft:player",
+        );
         // MaceItem.postHurtEnemy
         if self.smash_attack()
             && let Some(p) = self.player.as_mut()
@@ -603,10 +676,10 @@ impl Game<'_> {
     /// target, then every living entity within 3.5 blocks of it but the
     /// player and the target pushed away and up, harder after a fall of more
     /// than five blocks. Spectators, the player's allies (`isAlliedTo`: its
-    /// pets and the allays that like it), marker armor stands and creative
-    /// flyers are spared, and so are the tamed animals the target owns
-    /// (`animal.isOwnedBy(entity)`): only a player target, by `target_uuid`,
-    /// can own one.
+    /// pets, the allays that like it and the mobs on its scoreboard team),
+    /// marker armor stands and creative flyers are spared, and so are the
+    /// tamed animals the target owns (`animal.isOwnedBy(entity)`): only a
+    /// player target, by `target_uuid`, can own one.
     fn smash_knockback(
         &mut self,
         center: Vec3,
@@ -623,11 +696,28 @@ impl Game<'_> {
         self.level_event_at(2013, on_pos, 750);
         let heavy = if fall > HEAVY_THRESHOLD { 2.0 } else { 1.0 };
         let player = Some(self.acting_uuid());
+        // `knockbackPredicate`'s team form of `Entity.isAlliedTo`: the mobs
+        // whose `getTeam` (their own, else their tame owner's) is allied to
+        // the attacker's. Collected before the loop, which borrows the mobs
+        // mutably; a teamless attacker allies with no mob.
+        let team = self.player_team().cloned();
+        let team_allies: Vec<u32> = if team.is_some() {
+            self.mobs
+                .iter()
+                .filter(|m| {
+                    horizon_client::scoreboard::teams_allied(team.as_ref(), self.mob_team_of(m))
+                })
+                .map(|m| m.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
         for m in self.mobs.iter_mut().filter(|m| {
             target != Spared::Mob(m.id)
                 && m.alive()
                 && !m.removed
                 && !ally_of_player(m, player)
+                && !team_allies.contains(&m.id)
                 && !(target_uuid.is_some() && tamed_by(m, target_uuid))
         }) {
             let resistance = m.knockback_resistance();
@@ -647,7 +737,7 @@ impl Game<'_> {
             heavy,
             attacker: self.lan_acting,
             target,
-            team: self.player_team().cloned(),
+            team,
         };
         if self.lan_acting.is_some() {
             self.creatures.smash_pushes.push(push);
@@ -658,6 +748,22 @@ impl Game<'_> {
     /// `MaceItem.knockback` on the players but the attacker and the target:
     /// the host unless it attacked, and every guest but the attacker.
     fn smash_push_players(&mut self, push: &SmashPush) {
+        // Timed as a span of its own, so a capture names it.
+        let _span = horizon_client::spans::guard("smash_push");
+        if push.attacker.is_some() {
+            self.smash_push_player(push);
+        }
+        // `smash_push` moves a player only within `KNOCKBACK_RADIUS` of the centre, by the position of its feet,
+        // which is inside its box, so a player whose box does not meet the cube of that radius around the centre
+        // is not pushed. 2 more on every side covers any difference between a guest row's box and its body's (a
+        // move this tick), as the splash potion's reach does.
+        let reach = KNOCKBACK_RADIUS + 2.0;
+        let area = Aabb::new(push.center, push.center).inflate(Vec3::new(reach, reach, reach));
+        self.each_guest_hit_meeting_except(area, push.attacker, |g| g.smash_push_player(push));
+    }
+    /// [`Self::smash_push_players`] with every guest taking its turn: the reference the area's loop is compared with.
+    #[cfg(test)]
+    fn smash_push_players_full(&mut self, push: &SmashPush) {
         if push.attacker.is_some() {
             self.smash_push_player(push);
         }
@@ -708,6 +814,7 @@ impl Game<'_> {
         };
         let attack = self.attack_of(player.entity_id);
         let from = [player.position.x, player.position.y, player.position.z];
+        let weapon = self.held().cloned();
         let area = target.inflate(Vec3::new(1.0, 0.25, 1.0));
         let near = |at: Vec3| {
             (0..3)
@@ -838,7 +945,11 @@ impl Game<'_> {
                 let level = crate::game::entity::damage_level_of!(self, &attack);
                 self.mobs[i].knockback(level, 0.4, xd, zd, &source, amount);
                 self.remember_mob_player_credit(self.mobs[i].id);
-                self.post_attack(i);
+                self.post_attack(
+                    i,
+                    weapon.as_ref(),
+                    super::creatures::damage_type(source.kind, true),
+                );
             }
         }
         // `getEntitiesOfClass(LivingEntity.class)` takes the other players too.

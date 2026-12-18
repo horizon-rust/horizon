@@ -16,8 +16,12 @@ pub mod attributes;
 mod biome_resend;
 mod body;
 pub mod border;
+pub mod box_memo;
+pub mod brake;
+pub mod chunk_cache;
 pub mod chunk_watch;
 pub mod chunks;
+pub mod clientbound_rewriter;
 pub mod code_of_conduct;
 mod command_order;
 pub mod command_suggestions;
@@ -43,6 +47,7 @@ pub mod import;
 mod io_pool;
 pub mod menu;
 pub mod menu_extra_rev;
+pub mod outgoing_watch;
 pub mod packet_counts;
 #[cfg(test)]
 mod payload_bounds_tests;
@@ -51,6 +56,7 @@ pub mod player_shown;
 pub mod playerdata;
 pub mod prediction;
 pub mod provenance;
+mod pullback;
 pub mod recipe_snapshot;
 pub mod recipes;
 pub mod recorder;
@@ -63,15 +69,15 @@ pub mod tracking;
 pub mod viewed_levels;
 pub mod waypoints;
 
-pub use body::Body;
-pub use conn::{Holding, PlayerSender, flush_all};
+pub use body::{Body, OneOrMany};
+pub use conn::{Holding, PlayerSender, Ruling, flush_all};
 use horizon_protocol::packets::play;
 use horizon_protocol::{
     GAME_VERSION, PROTOCOL_VERSION, crypto::uuid_string, packets::configuration::ClientInformation,
     text::translatable,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io,
     net::{IpAddr, SocketAddr, TcpListener, TcpStream},
     sync::{
@@ -96,6 +102,15 @@ pub enum NetEvent {
     Packet(u32, Box<play::Serverbound>, usize),
     /// The connection ended (reason for the log).
     Left(u32, String),
+    /// A connection-local kick of this player, with its reason: the game
+    /// thread publishes it as the `player_kicked` hook (`HostEvent::Kicked`),
+    /// as a hub kick does, before the `Left` that ends the connection.
+    Kicked {
+        conn: u32,
+        player: u128,
+        name: String,
+        reason: String,
+    },
     /// PlayerList.disconnectAllPlayersWithProfile: a new login of this
     /// profile replaces the player already in the world.
     Duplicate(u128),
@@ -120,8 +135,11 @@ pub(crate) fn event_channel() -> (
     crate::net::ingress::Producer<NetEvent>,
     crate::net::ingress::Consumer<NetEvent>,
 ) {
-    crate::net::ingress::channel(96 << 20, NetEvent::ingress_charge)
-        .expect("positive incoming byte budget")
+    crate::net::ingress::channel(
+        horizon_protocol::buf::MAX_PACKET_HEAP,
+        NetEvent::ingress_charge,
+    )
+    .expect("positive incoming byte budget")
 }
 #[cfg(test)]
 pub(crate) fn event_channel_with_capacity(
@@ -164,6 +182,7 @@ impl NetEvent {
                 size_of::<play::Serverbound>().saturating_add(packet.as_ref().owned_heap_bytes())
             }
             Self::Left(_, reason) => reason.capacity(),
+            Self::Kicked { name, reason, .. } => name.capacity() + reason.capacity(),
             Self::Duplicate(_) => 0,
         };
         // Source snapshot, guest inbox, derived HostEvent batch and credit marker,
@@ -471,6 +490,9 @@ pub struct Shared {
     sync: Mutex<Arc<data::SyncData>>,
     pub events: crate::net::ingress::Producer<NetEvent>,
     pub config: NetConfig,
+    /// Far terrain (`lod_net`): what a Horizon player's connection asks, when the server
+    /// serves it.
+    pub far: Option<crate::lod_net::Front>,
     motd: Mutex<String>,
     max_players: AtomicUsize,
     hide_online_players: AtomicBool,
@@ -481,12 +503,26 @@ pub struct Shared {
     /// PlayerList.players in join order: profile id, name, and `ServerPlayer.allowsListing`
     /// (the client's "Allow Server Listings", true until its client information says otherwise).
     online: Mutex<Vec<(u128, String, bool)>>,
+    /// Every placed player's tab list entry and way to reach them, whichever hub holds them (the server's or a
+    /// resident region's), so a join, a leave or a change reaches the lists of the players in other hubs too.
+    roster: Mutex<Vec<RosterEntry>>,
+    /// The names and hides native mods set, for every hub ([`SharedNames`]), and its revision.
+    names: Mutex<SharedNames>,
+    names_revision: AtomicU64,
+    /// Numbers each hub of the server, for the names' journal.
+    next_hub: AtomicU64,
+    /// Profiles in `online` whose login reached play (`conn::play` queued their `Joined`):
+    /// vanilla's `PlayerList.players`, as against a login that only holds a place so far
+    /// (still configuring). A duplicate login kicks the former; against the latter it is
+    /// refused at once, as `ServerConfigurationPacketListenerImpl.handleConfigurationFinished`
+    /// refuses a profile already in.
+    playing: Mutex<HashSet<u128>>,
     next: AtomicU32,
     stop: AtomicBool,
     random: Mutex<u64>,
     /// Connections accepted from the network whose thread still runs.
     connections: AtomicUsize,
-    /// Those connections by address.
+    /// Those connections by counting key ([`address_key`]: an IPv6 /64 is one address).
     by_address: Mutex<HashMap<IpAddr, usize>>,
     /// Those not admitted yet (handshake, status, login up to `try_admit`), oldest first.
     waiting: Mutex<Vec<Waiting>>,
@@ -497,7 +533,8 @@ pub struct Shared {
     turned_away: Mutex<(usize, Option<Instant>)>,
     /// How long configuration may wait on a client ([`conn::ConfigurationLimits`]).
     configuration_limits: Mutex<conn::ConfigurationLimits>,
-    /// Public addresses by their connections waiting before a verified login or play.
+    /// Public counting keys ([`address_key`]) by their connections waiting before a verified
+    /// login or play.
     reserved: Mutex<HashMap<IpAddr, usize>>,
     /// How connections end before play, since the last report of them.
     tally: Mutex<flood::Tally>,
@@ -512,8 +549,15 @@ pub struct Shared {
     status_hook: AtomicBool,
     /// The status requests waiting for the mods, oldest first.
     status_asks: Mutex<std::collections::VecDeque<StatusAsk>>,
+    /// `MinecraftServer`'s cached status (`STATUS_EXPIRE_TIME_NANOS`): the
+    /// last built parts and when. A ping inside the window is answered from
+    /// them, however the players, motd or limits have since changed.
+    status_cache: Mutex<Option<(Instant, StatusParts)>>,
     /// The mods' say over a login connection's handshake (`player_handshake`).
     pub handshake: handshake_gate::Gate,
+    /// Terrain view definitions and per-player assignments (anti-xray), shared across the server
+    /// hub and every resident region hub.
+    pub(in crate::lan) terrain: terrain_view::SharedViews,
 }
 
 /// What a status answer says: [`Shared::status_parts`] fills it as vanilla's
@@ -550,6 +594,9 @@ pub struct StatusAsk {
 const MAX_STATUS_ASKS: usize = 64;
 /// How long a status request waits for the mods before the plain answer goes out.
 const STATUS_HOOK_WAIT: Duration = Duration::from_millis(500);
+/// `MinecraftServer.STATUS_EXPIRE_TIME_NANOS`: how long a built status is
+/// reused before the next ping rebuilds it.
+const STATUS_EXPIRE: Duration = Duration::from_secs(5);
 /// The longest status answer a client reads (a `String` of 32767 UTF-16 units).
 const STATUS_ANSWER_LIMIT: usize = 32767;
 /// The most names a status answer's sample keeps from a mod.
@@ -624,9 +671,14 @@ impl Shared {
         }
         let bypass = self.config.bypasses_limit.as_ref().is_some_and(|b| b(uuid));
         // The full check, the duplicate check and taking the place happen under one lock, so
-        // two logins as one profile (or two waiting for its old session to go) can't both get
-        // in: the first takes the place, and the other waits for it as for any duplicate.
-        let mut deadline = None;
+        // two logins as one profile can't both get in. What a duplicate login does with the
+        // holder follows vanilla's two stages. At login, `disconnectAllPlayersWithProfile`
+        // kicks a profile already playing and the new login waits for its place; a profile
+        // only holding a place so far (a concurrent login still configuring) is no player to
+        // kick, and `handleConfigurationFinished` refuses the duplicate login at once instead.
+        // Kicking the latter could disconnect the login that just won, once it reached play.
+        let mut deadline: Option<std::time::Instant> = None;
+        let mut kicked = false;
         loop {
             {
                 let mut online = self.online.lock().unwrap();
@@ -640,12 +692,22 @@ impl Shared {
                     online.push((uuid, name.to_owned(), true));
                     return None;
                 }
+                if deadline.is_none() {
+                    if !self.playing.lock().unwrap().contains(&uuid) {
+                        return Some(translatable("multiplayer.disconnect.duplicate_login", &[]));
+                    }
+                    deadline = Some(std::time::Instant::now() + Duration::from_secs(30));
+                }
             }
-            let deadline = *deadline.get_or_insert_with(|| {
-                let _ = self.events.send_over_budget(NetEvent::Duplicate(uuid));
-                Instant::now() + Duration::from_secs(30)
-            });
-            if Instant::now() > deadline {
+            if !kicked {
+                // Only a kick the hub received counts: a dropped one is retried until the
+                // deadline, never assumed sent.
+                kicked = self
+                    .events
+                    .send_over_budget(NetEvent::Duplicate(uuid))
+                    .is_ok();
+            }
+            if std::time::Instant::now() > deadline.unwrap() {
                 return Some(translatable("multiplayer.disconnect.slow_login", &[]));
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -692,6 +754,13 @@ impl Shared {
     }
     pub fn release(&self, uuid: u128) {
         self.online.lock().unwrap().retain(|(u, _, _)| *u != uuid);
+        self.playing.lock().unwrap().remove(&uuid);
+    }
+    /// The login of `uuid` reached play: a duplicate login may now kick it (see `playing`).
+    /// Marked after its `Joined` is queued, so a kick sent from here on is queued behind it
+    /// and the hub finds the guest to kick.
+    fn mark_playing(&self, uuid: u128) {
+        self.playing.lock().unwrap().insert(uuid);
     }
     /// `ServerPlayer.updateOptions`: whether the player's client allows server listings, which
     /// `MinecraftServer.buildPlayerStatus` reads for the status sample.
@@ -722,8 +791,29 @@ impl Shared {
     pub fn status_json_for(&self, protocol: i32) -> String {
         self.render_status(&self.status_parts(), protocol)
     }
-    /// What `MinecraftServer.buildServerStatus` puts in the answer, before the mods change it.
+    /// What `MinecraftServer.buildServerStatus` puts in the answer, before the mods change it:
+    /// rebuilt at most once per [`STATUS_EXPIRE`], as vanilla caches the whole
+    /// status (description, players and sample included), so a ping inside
+    /// the window sees the status as of the build, not of the moment.
     pub fn status_parts(&self) -> StatusParts {
+        // Hold the cache lock across the check, the build and the publish,
+        // reading the clock only once it is held: two concurrent pings that
+        // both miss must not build twice in one window, nor let the slower
+        // build publish over the newer entry. `build_status_parts` never
+        // takes this lock, so holding it across the build cannot deadlock.
+        let mut cache = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let now = self.clock.now();
+        if let Some((built, parts)) = cache.as_ref()
+            && now.duration_since(*built) < STATUS_EXPIRE
+        {
+            return parts.clone();
+        }
+        let parts = self.build_status_parts();
+        *cache = Some((now, parts.clone()));
+        parts
+    }
+    /// One fresh status build: [`Self::status_parts`] without the cache.
+    fn build_status_parts(&self) -> StatusParts {
         use crate::server::json::Json;
         let online: Vec<(u128, String, bool)> = self.online.lock().unwrap().clone();
         let mut sample = Vec::new();
@@ -892,6 +982,299 @@ pub fn base64(data: &[u8]) -> String {
 }
 
 /// A running LAN server.
+/// A placed player as every hub sees them: their connection, tab list entry and latency.
+#[derive(Clone)]
+pub struct RosterEntry {
+    pub conn: u32,
+    pub uuid: u128,
+    /// The player's server username (`Guest::name`), kept separately from `info.name` which may
+    /// carry a mod's tab-list `profile_name` override.
+    pub name: String,
+    /// The player's entity id: ids are the server's, one counter for every hub, so it names the player everywhere.
+    pub entity_id: u32,
+    pub sender: PlayerSender,
+    pub info: play::PlayerInfo,
+    pub latency: Arc<std::sync::atomic::AtomicI32>,
+    pub permission: u8,
+    /// The player's client chat visibility (`0` = full chat, `1` = system only, `2` = hidden).
+    pub chat_visibility: i32,
+    /// The scoreboard as this player's client has it, while the player is in another hub than the one whose tick
+    /// sends the scoreboard (None: the player's own hub keeps it).
+    pub scoreboard: Option<scoreboard::View>,
+    /// Where the player stood at the end of their hub's last tick (None until the hub has ticked with them).
+    /// Another region reads it without asking: a command that names the player as a destination (`/tp`) finds
+    /// them in a function or an `execute` chain too, at most one tick behind.
+    pub place: Option<RosterPlace>,
+}
+
+/// Where a player stood at the end of their hub's last tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RosterPlace {
+    pub dimension: horizon_core::LevelName,
+    pub position: [f64; 3],
+    pub rotation: [f32; 2],
+    /// Their health and game mode then, for the native mods of the other hubs (`FarPlayer`).
+    pub health: f32,
+    pub game_mode: i32,
+}
+
+/// A player another hub holds, as the roster has them: what a native mod running in this hub reads of them
+/// (game/modding/native_far_players.rs), at most one tick old.
+#[derive(Clone)]
+pub struct FarPlayer {
+    pub conn: u32,
+    /// Their connection: what is sent to them through it goes after what their hub sent.
+    pub sender: PlayerSender,
+    pub uuid: u128,
+    pub entity_id: u32,
+    pub name: String,
+    pub permission: u8,
+    pub place: Option<RosterPlace>,
+}
+
+impl FarPlayer {
+    fn of(e: &RosterEntry) -> Self {
+        Self {
+            conn: e.conn,
+            sender: e.sender.clone(),
+            uuid: e.uuid,
+            entity_id: e.entity_id,
+            name: e.name.clone(),
+            permission: e.permission,
+            place: e.place.clone(),
+        }
+    }
+}
+
+/// What a native mod set of a player's names and visibility, for every hub of the server: a nickname, a Tab list
+/// name, a hide level. Each hub keeps its own copy (`Hub::nicknames`, `list_names`, `hidden`) and takes the
+/// changes another hub made at its next tick (`Hub::sync_shared_names`), so a mod in one region renames or hides a
+/// player held in another.
+#[derive(Default)]
+pub struct SharedNames {
+    pub nicknames: std::collections::HashMap<u128, String>,
+    pub list_names: std::collections::HashMap<u128, crate::text::Text>,
+    pub hidden: crate::fast_hash::FxHashMap<u128, u8>,
+    /// Players hidden by a permission node (`player_hide_node`), by UUID, and the node that lets a
+    /// viewer see them. Shared across hubs alongside `hidden` (`Hub::NODE_HIDDEN`) so every region
+    /// evaluates viewer sight and can clear a node hide regardless of where it was set.
+    pub node_hidden: std::collections::HashMap<u128, mod_api::PermissionNode>,
+    /// The latest changes, oldest first: revision, the hub that made it, the player.
+    journal: std::collections::VecDeque<(u64, u64, u128)>,
+}
+
+/// The most changes [`SharedNames`] keeps; a hub further behind copies the whole set.
+const NAMES_JOURNAL: usize = 512;
+
+/// What changed of the shared names since a hub last looked.
+pub enum NamesSince {
+    /// Nothing.
+    Nothing,
+    /// These players' entries, changed by another hub.
+    Players(Vec<u128>),
+    /// More than the journal holds: everything.
+    All,
+}
+
+impl Shared {
+    /// Records where the players of one hub stand (`places`: connection and place): every tick, from
+    /// [`hub::Hub::end_tick`].
+    pub fn roster_set_places(&self, places: &[(u32, RosterPlace)]) {
+        if places.is_empty() {
+            return;
+        }
+        let mut roster = self.roster.lock().unwrap();
+        for e in roster.iter_mut() {
+            if let Some((_, place)) = places.iter().find(|(conn, _)| *conn == e.conn)
+                && e.place.as_ref() != Some(place)
+            {
+                e.place = Some(place.clone());
+            }
+        }
+    }
+    /// The scoreboard a player's client has, kept here while a region holds the player.
+    pub fn roster_lend_scoreboard(&self, conn: u32, view: scoreboard::View) {
+        if let Some(e) = self
+            .roster
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|e| e.conn == conn)
+        {
+            e.scoreboard = Some(view);
+        }
+    }
+    /// The scoreboard a player's client has, kept while another game holds them, unless the entry keeps one
+    /// already (a player handed on from one region to another: the kept view is the one the server updates).
+    pub fn roster_keep_scoreboard(&self, conn: u32, view: &scoreboard::View) {
+        if let Some(e) = self
+            .roster
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|e| e.conn == conn && e.scoreboard.is_none())
+        {
+            e.scoreboard = Some(view.clone());
+        }
+    }
+    /// The scoreboard kept for a player coming home (and the entry stops keeping one).
+    pub fn roster_return_scoreboard(&self, conn: u32) -> Option<scoreboard::View> {
+        self.roster
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|e| e.conn == conn)
+            .and_then(|e| e.scoreboard.take())
+    }
+    /// Sends the scoreboard changes since each kept view to the players whose connection `own` does not hold.
+    pub fn roster_sync_scoreboard(&self, own: impl Fn(u32) -> bool, view: &scoreboard::View) {
+        for e in self
+            .roster
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .filter(|e| !own(e.conn))
+        {
+            let Some(old) = e.scoreboard.as_ref().filter(|old| *old != view) else {
+                continue;
+            };
+            for packet in old.changes(view) {
+                e.sender.send(packet.encode());
+            }
+            e.scoreboard = Some(view.clone());
+        }
+    }
+    /// Adds or replaces a player's roster entry.
+    pub fn roster_set(&self, entry: RosterEntry) {
+        let mut roster = self.roster.lock().unwrap();
+        match roster.iter_mut().find(|e| e.conn == entry.conn) {
+            Some(e) => {
+                let kept = e.scoreboard.take();
+                let place = e.place.take();
+                *e = entry;
+                e.scoreboard = kept;
+                if e.place.is_none() {
+                    e.place = place;
+                }
+            }
+            None => roster.push(entry),
+        }
+    }
+    pub fn roster_has(&self, conn: u32) -> bool {
+        self.roster.lock().unwrap().iter().any(|e| e.conn == conn)
+    }
+    /// Drops a player's roster entry (they left).
+    pub fn roster_remove(&self, conn: u32) {
+        self.roster.lock().unwrap().retain(|e| e.conn != conn);
+    }
+    /// A player of another hub (one `own` does not hold) that `hit` picks.
+    pub fn roster_far(
+        &self,
+        own: impl Fn(u32) -> bool,
+        hit: impl Fn(&RosterEntry) -> bool,
+    ) -> Option<FarPlayer> {
+        self.roster
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| !own(e.conn) && hit(e))
+            .map(FarPlayer::of)
+    }
+    /// Every player of the other hubs, in the roster's order.
+    pub fn roster_far_all(&self, own: impl Fn(u32) -> bool) -> Vec<FarPlayer> {
+        self.roster
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| !own(e.conn))
+            .map(FarPlayer::of)
+            .collect()
+    }
+    /// The far-terrain seat of `conn` if they are in the roster for `dimension` (or have no
+    /// recorded place yet), so a terrain-view change on another hub can unsettle it at once.
+    pub fn roster_far_seat(&self, conn: u32, dimension: &str) -> Option<Arc<crate::lod_net::Seat>> {
+        self.roster
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                e.conn == conn
+                    && e.place
+                        .as_ref()
+                        .is_none_or(|p| p.dimension.as_str() == dimension)
+            })
+            .and_then(|e| e.sender.far_seat())
+    }
+    /// A player's Tab list entry as the roster has it, with their latency now.
+    pub fn roster_info(&self, uuid: u128) -> Option<play::PlayerInfo> {
+        self.roster
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e.uuid == uuid)
+            .map(|e| {
+                let mut info = e.info.clone();
+                info.latency = Some(e.latency.load(Ordering::Relaxed));
+                info
+            })
+    }
+    /// A number of its own for a new hub.
+    pub fn hub_number(&self) -> u64 {
+        self.next_hub.fetch_add(1, Ordering::Relaxed)
+    }
+    /// The revision of the shared names: a hub that has seen it has nothing to take.
+    pub fn names_revision(&self) -> u64 {
+        self.names_revision.load(Ordering::Acquire)
+    }
+    /// Hub `hub` changed `uuid`'s names or hide: `write` changes the shared set. The new revision.
+    pub fn change_names(&self, hub: u64, uuid: u128, write: impl FnOnce(&mut SharedNames)) -> u64 {
+        let mut names = self.names.lock().unwrap();
+        write(&mut names);
+        let revision = self.names_revision.load(Ordering::Relaxed) + 1;
+        names.journal.push_back((revision, hub, uuid));
+        if names.journal.len() > NAMES_JOURNAL {
+            names.journal.pop_front();
+        }
+        self.names_revision.store(revision, Ordering::Release);
+        revision
+    }
+    /// What changed after revision `seen` that hub `hub` did not make, with the set to read it from, and the
+    /// revision now.
+    pub fn names_since<T>(
+        &self,
+        hub: u64,
+        seen: u64,
+        read: impl FnOnce(&SharedNames, NamesSince) -> T,
+    ) -> (T, u64) {
+        let names = self.names.lock().unwrap();
+        let now = self.names_revision.load(Ordering::Relaxed);
+        let since = if now == seen {
+            NamesSince::Nothing
+        } else if names.journal.front().is_none_or(|e| e.0 > seen + 1) {
+            NamesSince::All
+        } else {
+            let mut players: Vec<u128> = Vec::new();
+            for &(_, by, uuid) in names.journal.iter().filter(|e| e.0 > seen) {
+                if by != hub && !players.contains(&uuid) {
+                    players.push(uuid);
+                }
+            }
+            NamesSince::Players(players)
+        };
+        (read(&names, since), now)
+    }
+    /// The roster entries whose connection `own` does not hold: the players of the other hubs.
+    pub fn roster_others(&self, own: impl Fn(u32) -> bool) -> Vec<RosterEntry> {
+        self.roster
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| !own(e.conn))
+            .cloned()
+            .collect()
+    }
+}
+
 pub struct Lan {
     pub shared: Arc<Shared>,
     events: crate::net::ingress::Consumer<NetEvent>,
@@ -901,8 +1284,25 @@ pub struct Lan {
     listener_stop: Arc<AtomicBool>,
     /// The multicast announcement (LanServerPinger); absent when the socket failed.
     _pinger: Option<discovery::Pinger>,
+    /// A handle for a region's hub ([`Lan::detached`]): it closes nothing when dropped.
+    detached: bool,
 }
 impl Lan {
+    /// A handle on this server's connections for a region's hub on another thread: the same players' connections
+    /// and shared state, no listener and no events of its own (the server's hub reads the network); dropping it
+    /// closes nothing.
+    pub fn detached(&self) -> Self {
+        let (_, events) = event_channel();
+        Self {
+            shared: self.shared.clone(),
+            events,
+            port: self.port,
+            listener: None,
+            listener_stop: Arc::new(AtomicBool::new(false)),
+            _pinger: None,
+            detached: true,
+        }
+    }
     /// Listen on `port` (0 picks a free one).
     pub fn start(
         sync: Arc<data::SyncData>,
@@ -914,6 +1314,15 @@ impl Lan {
     }
     /// ServerConnectionListener.startTcpServerListener with a configuration.
     pub fn start_with(sync: Arc<data::SyncData>, config: NetConfig) -> io::Result<Self> {
+        Self::start_far(sync, config, None)
+    }
+    /// [`Self::start_with`] for a server whose Horizon players ask `far` for far terrain
+    /// (`lod_net`): their requests are answered on their connections' threads.
+    pub fn start_far(
+        sync: Arc<data::SyncData>,
+        config: NetConfig,
+        far: Option<crate::lod_net::Front>,
+    ) -> io::Result<Self> {
         let (tx, events) = event_channel();
         let (listen, port, announce) = (config.listen, config.port, config.announce);
         let hide_online_players = config.hide_online_players;
@@ -929,6 +1338,11 @@ impl Lan {
             enable_status: AtomicBool::new(enable_status),
             accepts_transfers: AtomicBool::new(config.accepts_transfers),
             online: Mutex::new(Vec::new()),
+            roster: Mutex::new(Vec::new()),
+            names: Mutex::new(SharedNames::default()),
+            names_revision: AtomicU64::new(0),
+            next_hub: AtomicU64::new(1),
+            playing: Mutex::new(HashSet::new()),
             next: AtomicU32::new(1),
             stop: AtomicBool::new(false),
             connections: AtomicUsize::new(0),
@@ -945,8 +1359,11 @@ impl Lan {
             shutting_down: AtomicBool::new(false),
             status_hook: AtomicBool::new(false),
             status_asks: Mutex::new(std::collections::VecDeque::new()),
+            status_cache: Mutex::new(None),
             handshake: handshake_gate::Gate::default(),
+            terrain: terrain_view::SharedViews::default(),
             random: Mutex::new(horizon_java_properties::now_millis() as u64 | 1),
+            far,
             config,
         });
         let mut lan = Self {
@@ -956,6 +1373,7 @@ impl Lan {
             listener: None,
             listener_stop: Arc::new(AtomicBool::new(false)),
             _pinger: None,
+            detached: false,
         };
         if listen {
             lan.listen(port, announce)?;
@@ -1042,6 +1460,9 @@ impl Lan {
         self.events.take_turn()
     }
     pub fn stop(&mut self) {
+        if self.detached {
+            return;
+        }
         self.shared.stop.store(true, Ordering::Relaxed);
         self.stop_listening();
     }
@@ -1059,13 +1480,30 @@ const SPARE_CONNECTIONS: usize = 64;
 /// under it): past it a new one is closed, so that one machine can't take the places
 /// [`SPARE_CONNECTIONS`] leaves for everyone's logins and server-list pings. Not for a local or
 /// private address: a proxy, a tunnel or a container's port forward hands every player over from
-/// one of those.
+/// one of those. An IPv6 /64 is one address ([`address_key`]), as the proxy and RCON count it.
 const PER_ADDRESS: usize = 10;
 
-/// Of those, the connections one public address may have waiting before a verified login or
-/// play: a client opens one to join and one to ping, a household a few. Past it a new one is
-/// closed at once. Not for a local or private address, as [`PER_ADDRESS`].
+/// Of those, the connections one public address (an IPv6 /64, as [`PER_ADDRESS`]) may have
+/// waiting before a verified login or play: a client opens one to join and one to ping, a
+/// household a few. Past it a new one is closed at once. Not for a local or private address, as
+/// [`PER_ADDRESS`].
 const BEFORE_PLAY_PER_ADDRESS: usize = 3;
+
+/// The address a connection counts under: an IPv4 address (an IPv4-mapped IPv6 address as IPv4
+/// too, as it arrives on the dual-stack listener), or an IPv6 address's /64 prefix, which one
+/// home or host holds whole, so addresses rotated inside it don't get fresh places. As the
+/// proxy's `source` and RCON's `rate_key`.
+///
+/// Judge whether an address may be many ([`shared_address`]) on the address itself, never on
+/// its key: grouping turns `::1` into `::`, which is no longer loopback.
+fn address_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(std::net::Ipv6Addr::from(
+            u128::from(v6) & !(u64::MAX as u128),
+        )),
+        v4 => v4,
+    }
+}
 
 /// Whether connections from `ip` may be many: it is this machine or the local network's.
 fn shared_address(ip: IpAddr) -> bool {
@@ -1134,7 +1572,9 @@ impl Drop for Unrecorded {
     }
 }
 
-/// An accepted connection, uncounted once its thread ends (or couldn't start).
+/// An accepted connection, uncounted once its thread ends (or couldn't start). Its address is
+/// the counting key its place was taken under ([`address_key`]), so giving it back finds the
+/// same entry the count added.
 struct Counted(Arc<Shared>, IpAddr, u64, Arc<Pending>);
 impl Drop for Counted {
     fn drop(&mut self) {
@@ -1156,13 +1596,15 @@ impl Drop for Counted {
 }
 
 impl Shared {
-    /// Counts a connection from `ip`, or None when `ip` holds its own most (in all, or waiting),
-    /// or the server its most and no connection that waits could be closed to make room
+    /// Counts a connection from `ip` under its counting key ([`address_key`]: an IPv6 /64 is
+    /// one address), or None when that key holds its own most (in all, or waiting), or the
+    /// server its most and no connection that waits could be closed to make room
     /// ([`Shared::make_room`]).
     fn count(self: &Arc<Self>, ip: IpAddr) -> Option<Counted> {
         let most = self.max_players().saturating_add(SPARE_CONNECTIONS);
         let public = !shared_address(ip);
-        let here = |by: &HashMap<IpAddr, usize>| by.get(&ip).copied().unwrap_or(0);
+        let key = address_key(ip);
+        let here = |by: &HashMap<IpAddr, usize>| by.get(&key).copied().unwrap_or(0);
         let by = self.by_address.lock().unwrap_or_else(|e| e.into_inner());
         if here(&by) >= PER_ADDRESS && public {
             drop(by);
@@ -1171,7 +1613,7 @@ impl Shared {
         }
         // make_room logs, which reads by_address: never call it holding that lock.
         drop(by);
-        let reserved = |r: &HashMap<IpAddr, usize>| r.get(&ip).copied().unwrap_or(0);
+        let reserved = |r: &HashMap<IpAddr, usize>| r.get(&key).copied().unwrap_or(0);
         if public
             && reserved(&self.reserved.lock().unwrap_or_else(|e| e.into_inner()))
                 >= BEFORE_PLAY_PER_ADDRESS
@@ -1185,12 +1627,12 @@ impl Shared {
         }
         let mut by = self.by_address.lock().unwrap_or_else(|e| e.into_inner());
         let n = here(&by) + 1;
-        by.insert(ip, n);
+        by.insert(key, n);
         drop(by);
         if public {
             let mut r = self.reserved.lock().unwrap_or_else(|e| e.into_inner());
             let n = reserved(&r) + 1;
-            r.insert(ip, n);
+            r.insert(key, n);
         }
         self.tally
             .lock()
@@ -1205,7 +1647,7 @@ impl Shared {
             open: AtomicBool::new(true),
             first_byte: AtomicBool::new(false),
         });
-        Some(Counted(self.clone(), ip, id, pending))
+        Some(Counted(self.clone(), key, id, pending))
     }
 
     /// Notes `stream`, counted as `counted`, as waiting until its login is admitted.
@@ -1228,11 +1670,14 @@ impl Shared {
         if !pending.reserved.swap(false, Ordering::AcqRel) {
             return;
         }
+        // The key the place was taken under in [`Self::count`]. `pending.ip` itself stays the
+        // connection's address, the one [`shared_address`] judges.
+        let key = address_key(pending.ip);
         let mut r = self.reserved.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(n) = r.get_mut(&pending.ip) {
+        if let Some(n) = r.get_mut(&key) {
             *n -= 1;
             if *n == 0 {
-                r.remove(&pending.ip);
+                r.remove(&key);
             }
         }
     }
@@ -1410,7 +1855,11 @@ impl Shared {
             .take(5)
             .map(|(ip, n)| {
                 if log.log_ips {
-                    format!("{ip} ({n})")
+                    // An IPv6 key is a /64 prefix ([`address_key`]), not one host's address.
+                    match ip {
+                        IpAddr::V6(_) => format!("{ip}/64 ({n})"),
+                        _ => format!("{ip} ({n})"),
+                    }
                 } else {
                     format!("<ip address withheld> ({n})")
                 }
@@ -1528,16 +1977,86 @@ fn handle(stream: TcpStream, addr: SocketAddr, counted: Counted) {
     }
 }
 
-/// HttpUtil.getAvailablePort: a free local port.
-pub fn available_port() -> u16 {
-    let bind = if cfg!(test) || test_loopback() {
+/// The address `HttpUtil`'s helpers bind: loopback in tests, every
+/// interface otherwise.
+fn bind_host() -> &'static str {
+    if cfg!(test) || test_loopback() {
         "127.0.0.1"
     } else {
         "0.0.0.0"
-    };
-    TcpListener::bind((bind, 0))
+    }
+}
+
+/// HttpUtil.getAvailablePort: a free local port.
+pub fn available_port() -> u16 {
+    available_port_on(bind_host())
+}
+
+/// HttpUtil.isPortAvailable: whether a listener can bind the port now.
+pub fn port_available(port: u16) -> bool {
+    TcpListener::bind((bind_host(), port)).is_ok()
+}
+
+/// `WorldOptionsScreen.tryParsePort`: a blank box takes a fresh
+/// `HttpUtil.getAvailablePort`, a number in range takes itself when
+/// `HttpUtil.isPortAvailable` (or it is the port the screen opened
+/// sharing), anything else takes nothing.
+pub fn valid_port(
+    value: &str,
+    initial_port: u16,
+    available: impl Fn(u16) -> bool,
+    fresh: impl Fn() -> u16,
+) -> Option<u16> {
+    if value.trim().is_empty() {
+        return Some(fresh());
+    }
+    let port = value.parse::<u16>().ok().filter(|p| *p >= 1024)?;
+    if port == initial_port || available(port) {
+        Some(port)
+    } else {
+        None
+    }
+}
+
+/// `WorldOptionsScreen.tryParsePort`'s error text: an invalid value (not a
+/// number in `PORT_LOWER_BOUND..=PORT_HIGHER_BOUND`, `INVALID_PORT`), or a
+/// number another process holds (`PORT_UNAVAILABLE`).
+pub fn port_error(value: &str, available: impl Fn(u16) -> bool) -> Option<&'static str> {
+    if value.trim().is_empty() {
+        return None;
+    }
+    match value.parse::<u32>() {
+        Ok(port) if (1024..=65535).contains(&port) => {
+            if available(port as u16) {
+                None
+            } else {
+                Some("lanServer.port.unavailable")
+            }
+        }
+        _ => Some("lanServer.port.invalid"),
+    }
+}
+
+/// `WorldOptionsScreen.updatePortControlsState`'s `desired`: the port the
+/// screen opened sharing when it opened sharing and LAN is now wanted,
+/// otherwise empty.
+pub fn desired_port_value(lan_wanted: bool, opened_lan: bool, opened_port: u16) -> String {
+    if lan_wanted && opened_lan {
+        opened_port.to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn available_port_on(bind: &str) -> u16 {
+    available_port_from(TcpListener::bind((bind, 0)))
+}
+
+fn available_port_from(bound: std::io::Result<TcpListener>) -> u16 {
+    bound
         .and_then(|l| l.local_addr())
-        .map_or(25565, |a| a.port())
+        // HttpUtil.getAvailablePort's fallback when binding port 0 fails.
+        .map_or(25564, |a| a.port())
 }
 
 /// Same-machine harnesses opt in; real LAN runs keep the normal network interfaces.
@@ -1566,6 +2085,39 @@ mod tests {
         );
         drop(local);
     }
+
+    /// `HttpUtil.getAvailablePort`: when binding port 0 fails the fallback is
+    /// 25564, not the server's usual 25565; a successful bind returns the
+    /// bound port itself.
+    #[test]
+    #[ignore = "daily"]
+    fn a_failed_port_bind_falls_back_to_25564() {
+        assert_eq!(super::available_port_on("256.256.256.256"), 25564);
+        assert_eq!(
+            super::available_port_from(Err(std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "controlled bind failure",
+            ))),
+            25564,
+        );
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let expected = listener.local_addr().unwrap().port();
+        assert_ne!(expected, 0);
+        assert_eq!(super::available_port_from(Ok(listener)), expected);
+    }
+
+    /// `HttpUtil.isPortAvailable`: a port a listener holds is unavailable,
+    /// and free again once the listener drops.
+    #[test]
+    #[ignore = "daily"]
+    fn a_held_port_is_unavailable_and_a_freed_port_available() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(!super::port_available(port));
+        drop(listener);
+        assert!(super::port_available(port));
+    }
+
     use super::conn::MEMORY_ADDRESS;
     use super::*;
     use std::{io::Read, time::Instant};
@@ -1677,10 +2229,11 @@ mod tests {
         mod_platform::testing::with_mods(mods, || {
             let stop = Arc::new(AtomicBool::new(false));
             let (shared, stopped) = (lan.shared.clone(), stop.clone());
-            let accept = mod_platform::testing::inherit_mods(move |listener: &TcpListener| {
-                accept_loop(listener.try_clone().unwrap(), shared.clone(), &stopped);
+            // Move the bound listener as in listen_on. A clone can block in accept on Windows.
+            let accept = mod_platform::testing::inherit_mods(move |_: &()| {
+                accept_loop(listener, shared, &stopped);
             });
-            let worker = spawn_accept(move || accept(&listener)).unwrap();
+            let worker = spawn_accept(move || accept(&())).unwrap();
             // The legacy ping's one byte, which an accepted connection answers.
             let ping = || {
                 let mut socket = TcpStream::connect(address).unwrap();
@@ -1732,6 +2285,9 @@ mod tests {
         let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
         let shared = lan.shared.clone();
         assert!(shared.try_admit(MEMORY_ADDRESS, 7, "Twin").is_none());
+        // The old session is playing, so a duplicate login kicks it and waits (vanilla's
+        // login stage); a merely configuring holder would refuse them instead.
+        shared.mark_playing(7);
         let (done, finished) = std::sync::mpsc::channel();
         for _ in 0..2 {
             let (shared, done) = (shared.clone(), done.clone());
@@ -1774,7 +2330,7 @@ mod tests {
         for uuid in 1..=PROFILES {
             for _ in 0..EACH {
                 let (shared, start, done) = (lan.shared.clone(), start.clone(), done.clone());
-                // The losers wait for the winner's session to go, for up to 30 s: left running.
+                // The losers are refused as duplicates of the configuring winner at once.
                 std::thread::spawn(move || {
                     start.wait();
                     if shared.try_admit(MEMORY_ADDRESS, uuid, "Burst").is_none() {
@@ -1835,6 +2391,63 @@ mod tests {
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 2, "oWNER").is_none());
     }
 
+    /// Logins run on their own threads, and vanilla lets one profile in once
+    /// (`ServerConfigurationPacketListenerImpl.handleConfigurationFinished` checks
+    /// `getPlayer(profile.id())` just before the player spawns): logins of one profile that
+    /// arrive together admit exactly one of them, never two at a time (or both would load
+    /// the same saved inventory), and the rest are refused as duplicates at once. No kick is
+    /// queued against the admitted login: with no session playing yet there is nobody for a
+    /// `Duplicate` to kick, and the hub would disconnect the winner once it reached play.
+    #[test]
+    fn logins_of_one_profile_take_its_place_one_at_a_time() {
+        const LOGINS: usize = 8;
+        let config = NetConfig {
+            announce: false,
+            listen: false,
+            ..NetConfig::loopback(0, "One profile".into(), 64)
+        };
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let refused = Some(translatable("multiplayer.disconnect.duplicate_login", &[]));
+        for _ in 0..10 {
+            let start = Arc::new(std::sync::Barrier::new(LOGINS));
+            let logins: Vec<_> = (0..LOGINS)
+                .map(|_| {
+                    let (shared, start) = (lan.shared.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        let admitted = shared.try_admit(MEMORY_ADDRESS, 7, "Player");
+                        (admitted, shared.online())
+                    })
+                })
+                .collect();
+            let results: Vec<_> = logins
+                .into_iter()
+                .map(|login| login.join().unwrap())
+                .collect();
+            assert_eq!(
+                results
+                    .iter()
+                    .filter(|(admitted, _)| admitted.is_none())
+                    .count(),
+                1,
+                "two logins of one profile were in at once: {results:?}"
+            );
+            for (admitted, places) in &results {
+                assert_eq!(*places, 1, "one place for the profile");
+                if admitted.is_some() {
+                    assert_eq!(*admitted, refused);
+                }
+            }
+            while let Ok(receipt) = lan.events.try_recv_owned() {
+                assert!(
+                    !matches!(receipt.into_parts().0, NetEvent::Duplicate(7)),
+                    "a concurrent login queued a kick against the admitted one"
+                );
+            }
+            lan.shared.release(7);
+        }
+    }
+
     #[test]
     fn hide_online_players_updates_status_response() {
         let config = NetConfig {
@@ -1846,6 +2459,10 @@ mod tests {
         assert!(lan.shared.try_admit(MEMORY_ADDRESS, 1, "Player").is_none());
         assert!(lan.shared.status_json().contains("\"sample\""));
         lan.shared.set_hide_online_players(true);
+        // Inside the cache window the built status still lists the player;
+        // past it the next ping rebuilds without the sample.
+        assert!(lan.shared.status_json().contains("\"sample\""));
+        lan.shared.clock.advance(STATUS_EXPIRE);
         let hidden = lan.shared.status_json();
         assert!(!hidden.contains("\"sample\""));
         assert!(!hidden.contains("Player"));
@@ -1861,8 +2478,10 @@ mod tests {
         let _v4 = TcpStream::connect(("127.0.0.1", port)).unwrap();
         let (_, peer) = listener.accept().unwrap();
         assert_eq!(super::canonical(peer).ip().to_string(), "127.0.0.1");
-        if TcpListener::bind("[::1]:0").is_err() {
-            eprintln!("skipped: no IPv6 loopback");
+        // The listener is IPv4 only where the test loopback is set (the CI data run) or the dual-stack
+        // socket could not be made, and an IPv6 peer is then refused as it should be.
+        if listener.local_addr().unwrap().is_ipv4() || TcpListener::bind("[::1]:0").is_err() {
+            eprintln!("skipped: no dual-stack listener or IPv6 loopback");
             return;
         }
         let _v6 = TcpStream::connect(("::1", port)).expect("an IPv6 player gets in");
@@ -1903,6 +2522,26 @@ mod tests {
             r#"{"description":"Status","players":{"max":8,"online":0},"version":{"name":"26.3","protocol":775}}"#
         );
         assert!(lan.shared.take_status_asks().is_empty());
+    }
+
+    /// `MinecraftServer` caches the built status for
+    /// `STATUS_EXPIRE_TIME_NANOS`: inside the window a ping repeats the
+    /// answer as built (sample, motd and counts), and the first ping past
+    /// it rebuilds from the world as it now is.
+    #[test]
+    fn a_built_status_is_reused_inside_the_expiry_window() {
+        let lan = status_lan();
+        assert!(lan.shared.try_admit(MEMORY_ADDRESS, 1, "Player").is_none());
+        let built = lan.shared.status_json();
+        assert!(built.contains("Player"), "{built}");
+        assert!(built.contains(r#""online":1"#), "{built}");
+        assert!(lan.shared.try_admit(MEMORY_ADDRESS, 2, "Second").is_none());
+        lan.shared.set_motd("Changed".into());
+        assert_eq!(lan.shared.status_json(), built);
+        lan.shared.clock.advance(STATUS_EXPIRE);
+        let rebuilt = lan.shared.status_json();
+        assert!(rebuilt.contains("Changed"), "{rebuilt}");
+        assert!(rebuilt.contains(r#""online":2"#), "{rebuilt}");
     }
 
     /// The game answers a waiting request: what it writes into the parts is what goes out,
@@ -2023,6 +2662,8 @@ mod tests {
         assert!(!status.contains("12345678-9abc-def0"), "{status}");
         assert!(status.contains(r#""online":1"#), "{status}");
         lan.shared.set_listed(uuid, true);
+        // The listing change reaches the answer only once the cache expires.
+        lan.shared.clock.advance(STATUS_EXPIRE);
         let status = lan.shared.status_json();
         assert!(
             status.contains(
@@ -2062,6 +2703,77 @@ mod tests {
         drop((one, local));
         assert!(lan.shared.by_address.lock().unwrap().is_empty());
         assert_eq!(lan.shared.connections.load(Ordering::Acquire), 0);
+    }
+
+    /// IPv6 addresses rotated inside one /64 share both caps, as the proxy counts them: three
+    /// waiting from one /64 refuse a fourth from another address of it, a verified login frees
+    /// the waiting place, and the /64's tenth connection is its most in all. A mapped IPv4
+    /// address counts as the IPv4 address, a loopback IPv6 address has no share, and every
+    /// place given back leaves both maps empty.
+    #[test]
+    fn ipv6_addresses_of_one_slash_64_share_their_places() {
+        let config = NetConfig {
+            announce: false,
+            listen: false,
+            ..NetConfig::loopback(0, "Share64".into(), 20)
+        };
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let shared = &lan.shared;
+        let host = |n: usize| ip(&format!("2001:db8:1:2::{n:x}"));
+        let mut held: Vec<Counted> = (0..BEFORE_PLAY_PER_ADDRESS)
+            .map(|n| shared.count(host(n)).unwrap())
+            .collect();
+        assert!(
+            shared.count(host(0xffff)).is_none(),
+            "a fourth waiting in the /64"
+        );
+        shared.verified(&held[0]);
+        let retry = shared
+            .count(host(0xfffe))
+            .expect("given back by the verified login");
+        assert!(shared.count(host(0xfffd)).is_none());
+        shared.verified(&retry);
+        // The rest of the /64's places in all, each verified so none waits.
+        let rest: Vec<Counted> = (0..PER_ADDRESS - BEFORE_PLAY_PER_ADDRESS - 1)
+            .map(|n| {
+                let counted = shared.count(host(0x100 + n)).unwrap();
+                shared.verified(&counted);
+                counted
+            })
+            .collect();
+        assert!(
+            shared.count(host(0x200)).is_none(),
+            "the /64's share in all is full, however many addresses it rotates through"
+        );
+        assert!(
+            shared.count(ip("2001:db8:1:3::1")).is_some(),
+            "another /64 has its own"
+        );
+        // A mapped IPv4 address is the IPv4 address, in the dual-stack listener's form too.
+        let mapped: Vec<Counted> = (0..BEFORE_PLAY_PER_ADDRESS)
+            .map(|_| shared.count(ip("::ffff:203.0.113.99")).unwrap())
+            .collect();
+        assert!(
+            shared.count(ip("203.0.113.99")).is_none(),
+            "the same address"
+        );
+        assert!(shared.count(ip("203.0.113.100")).is_some());
+        // Loopback IPv6 has no share, judged on the address itself, not its /64 key.
+        let loopback: Vec<Counted> = (0..PER_ADDRESS + 2)
+            .map(|_| shared.count(ip("::1")).unwrap())
+            .collect();
+        // One place of the /64 coming back lets one more of it in, from any of its addresses.
+        held.pop();
+        let back = shared
+            .count(host(0x201))
+            .expect("given back as its holder ended");
+        drop((held, rest, retry, mapped, loopback, back));
+        assert!(
+            shared.by_address.lock().unwrap().is_empty(),
+            "no leaked keys"
+        );
+        assert!(shared.reserved.lock().unwrap().is_empty(), "no leaked keys");
+        assert_eq!(shared.connections.load(Ordering::Acquire), 0);
     }
 
     fn flood_lan(log_ips: bool) -> (Lan, Arc<Mutex<Vec<String>>>) {

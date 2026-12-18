@@ -16,6 +16,8 @@ impl Game<'_> {
             .set_listened(mod_api::__private::enabled_listened(
                 mod_api::HookId::PlayerHandshake,
             ));
+        hub.packets_listened = mod_api::__private::listened(mod_api::HookId::ServerboundPacket)
+            || mod_api::__private::listened(mod_api::HookId::ServerboundPacketBody);
     }
 
     /// The hub holds guest `conn`'s movement report: the mods hear it with the player's state
@@ -42,6 +44,20 @@ impl Game<'_> {
             );
         });
         if let Some(host) = self.lan.as_mut() {
+            if !cancel
+                && host
+                    .hub
+                    .guest(conn)
+                    .and_then(|g| g.pending_move.as_ref())
+                    .is_some_and(|pending| pending.report.to != report.to)
+            {
+                host.hub.recheck_displaced_report(
+                    conn,
+                    &self.world,
+                    self.collision,
+                    self.border.geometry(),
+                );
+            }
             host.hub.resolve_move(conn, !cancel);
         }
     }

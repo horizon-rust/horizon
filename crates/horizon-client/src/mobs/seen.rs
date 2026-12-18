@@ -22,6 +22,13 @@ pub struct Seen {
     /// valid-target rule the tick's view asks.
     pub invulnerable: bool,
     pub baby: bool,
+    /// `Mob.noAi` (`NoAI`): a lead holder with no AI contributes no movement
+    /// to the leash elastic (`Leashable.getHolderMovement`).
+    pub no_ai: bool,
+    /// `equine::controlled`: a player passenger actually steers this mount
+    /// (saddled/harnessed, stick in hand where vanilla asks), so a lead
+    /// holder's known movement is that player's, not this mob's delta.
+    pub player_controlled: bool,
     pub in_love: bool,
     pub tame: bool,
     /// `AbstractHorse.isBred`: the `Bred` flag (`followMommy` reads it).
@@ -56,6 +63,8 @@ pub struct Seen {
     pub delay: i32,
     /// `getLastHurtByMob` and its timestamp.
     pub hurt_by: Option<(Who, i32)>,
+    /// `getLastHurtMob` target id and attacker tick (`LivingEntity.lastHurtMob`).
+    pub last_hurt_mob: Option<(u32, i32)>,
     /// `Entity.isInvisible`: the flag, or the invisibility effect.
     pub invisible: bool,
     /// Whether other mobs' target selection may pick it: false once a mod switched it off
@@ -101,6 +110,10 @@ pub struct Seen {
     pub stats: [f64; 3],
     /// `Wolf.isInSittingPose`.
     pub sitting: bool,
+    /// `TamableAnimal.isInSittingPose` (`DATA_FLAGS_ID & 1`): the pose a
+    /// cat's chest/bed goal writes without an order to sit, which
+    /// `ChestBlock.isCatSittingOnChest` reads.
+    pub sitting_pose: bool,
     /// `Entity.isSilent`.
     pub silent: bool,
     /// `Cat.isLying` or `isRelaxStateOne`.
@@ -118,6 +131,11 @@ pub struct Seen {
     pub hurt_recently: bool,
     /// `Hoglin.canBeHunted`: an adult hoglin without `CannotBeHunted`.
     pub huntable: bool,
+    /// A piglin's saved `CannotHunt` flag (`AbstractPiglin.canHunt` is its
+    /// inverse); false for the species that cannot hunt at all.
+    pub cannot_hunt: bool,
+    /// The mob's effective `Attributes.FOLLOW_RANGE`.
+    pub follow_range: f64,
     /// A happy ghast's `isOnStillTimeout` (a player on its back holds it).
     pub still: bool,
     /// `Armadillo.isScared`: rolling, rolled up or unrolling (spiders avoid

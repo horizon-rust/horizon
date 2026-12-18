@@ -1,10 +1,21 @@
 """The public-tree check scans HEAD's history, not every branch's."""
+import importlib.util
+import io
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/check_public_tree.py"
+
+
+def load_check_public_tree():
+    spec = importlib.util.spec_from_file_location("check_public_tree_streaming", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def git(repo, *args):
@@ -13,7 +24,7 @@ def git(repo, *args):
 
 
 def check(repo, *args):
-    return subprocess.run(["python3", str(SCRIPT), *args], cwd=repo, capture_output=True, text=True)
+    return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=repo, capture_output=True, text=True)
 
 
 class HistoryScopeTests(unittest.TestCase):
@@ -55,6 +66,51 @@ class HistoryScopeTests(unittest.TestCase):
             git(directory, "add", "-A")
             git(directory, "commit", "-qm", "other")
             self.assertEqual(check(directory, "--history").returncode, 1)
+
+
+class _FakeProcess:
+    """A stubbed `git log` process: a BytesIO stdout pipe and a fixed exit code."""
+
+    def __init__(self, data, returncode=0):
+        self.stdout = io.BytesIO(data)
+        self.returncode = returncode
+
+    def wait(self):
+        return self.returncode
+
+
+class StreamedHistoryPathsTests(unittest.TestCase):
+    """History paths stream in chunks; only a partial path carries across a boundary."""
+
+    def history_paths(self, data, returncode=0, error=b""):
+        module = load_check_public_tree()
+        self.process = _FakeProcess(data, returncode)
+
+        def popen(command, stdout=None, stderr=None):
+            self.assertEqual(command[:3], ["git", "--no-replace-objects", "log"])
+            if error:
+                stderr.write(error)
+            return self.process
+
+        # 8-byte chunks: the stream below is several chunks long and its paths straddle them.
+        with mock.patch.object(module.subprocess, "Popen", side_effect=popen), \
+                mock.patch.object(module, "_HISTORY_CHUNK_SIZE", 8):
+            return module.paths_in_repository(True, ["HEAD"])
+
+    def test_paths_straddling_chunk_boundaries_are_collected_once(self):
+        data = b"first.txt\0\nsecond-long-path.txt\0first.txt\0\0tail.txt"
+        self.assertEqual(self.history_paths(data), {"first.txt", "second-long-path.txt", "tail.txt"})
+        self.assertTrue(self.process.stdout.closed)
+
+    def test_a_nonzero_exit_raises_with_stderr_and_closes_the_pipe(self):
+        with self.assertRaisesRegex(RuntimeError, "git log failed: fatal: bad revision"):
+            self.history_paths(b"partial.txt\0", returncode=128, error=b"fatal: bad revision\n")
+        self.assertTrue(self.process.stdout.closed)
+
+    def test_invalid_utf8_raises_and_closes_the_pipe(self):
+        with self.assertRaises(UnicodeDecodeError):
+            self.history_paths(b"\xffbad.txt\0")
+        self.assertTrue(self.process.stdout.closed)
 
 
 TABLE = "".join(f'"minecraft:stone.{index}": 1,\n' for index in range(60))
@@ -149,7 +205,7 @@ class CleanBlobRecordTests(unittest.TestCase):
     def push(self, directory):
         head = subprocess.run(["git", "-C", directory, "rev-parse", "HEAD"], capture_output=True, text=True,
                               check=True).stdout.strip()
-        return subprocess.run(["python3", str(SCRIPT), "--pre-push"], cwd=directory,
+        return subprocess.run([sys.executable, str(SCRIPT), "--pre-push"], cwd=directory,
                               input=f"refs/heads/feature {head} refs/heads/feature {'0' * 40}\n",
                               capture_output=True, text=True)
 
@@ -158,7 +214,7 @@ class CleanBlobRecordTests(unittest.TestCase):
 
     def rule_key(self):
         # The key holds the Python version: compute it with the interpreter the pushes run under.
-        return subprocess.run(["python3", "-c", "import importlib.util, sys; "
+        return subprocess.run([sys.executable, "-c", "import importlib.util, sys; "
                                "s = importlib.util.spec_from_file_location('c', sys.argv[1]); "
                                "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); "
                                "print(m.table_rule_key())", str(SCRIPT)],
@@ -203,7 +259,7 @@ class CleanBlobRecordTests(unittest.TestCase):
             self.assertEqual(self.push(directory).returncode, 0)
             for args in (["--history"], ["--range", "HEAD~1..HEAD"]):
                 with self.subTest(args=args):
-                    result = subprocess.run(["python3", str(SCRIPT), *args], cwd=directory, capture_output=True,
+                    result = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=directory, capture_output=True,
                                             text=True)
                     self.assertEqual(result.returncode, 1)
                     self.assertIn("data.json", result.stderr)
@@ -214,7 +270,7 @@ class CleanBlobRecordTests(unittest.TestCase):
             self.commit(directory, "readme.md", "public\n")
             self.commit(directory, "notes.md", "notes\n")
             for args in (["--history"], ["--range", "HEAD~1..HEAD"]):
-                self.assertEqual(subprocess.run(["python3", str(SCRIPT), *args], cwd=directory,
+                self.assertEqual(subprocess.run([sys.executable, str(SCRIPT), *args], cwd=directory,
                                                 capture_output=True).returncode, 0)
             self.assertFalse(self.record(directory).exists())
 
