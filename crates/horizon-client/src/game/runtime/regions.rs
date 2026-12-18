@@ -3216,7 +3216,12 @@ impl Game<'_> {
         // exit searches and landings can claim and load the sections they wait on.
         let mut anchors = self.level_anchors();
         anchors.extend(self.portal_ticket_areas());
-        anchors.extend(self.spawn_wait.iter().map(|&c| (c, 1)));
+        anchors.extend(
+            self.spawn_wait
+                .iter()
+                .filter(|&&(dim, _)| dim == self.dim)
+                .map(|&(_, chunk)| (chunk, 1)),
+        );
         anchors.extend(self.server_trip_anchors());
         for &((x, z), r) in &anchors {
             seen = seen.wrapping_add(mix(x, z).rotate_left(23) ^ u64::from(r as u32));
@@ -5931,6 +5936,7 @@ pub(super) mod tests {
                 needs_sync: false,
                 stuck: Vec3::ZERO,
                 was_touching_water: false,
+                support: Default::default(),
                 size_answer: None,
             };
             game.dropped.push(item);
@@ -6089,6 +6095,8 @@ pub(super) mod tests {
                             custom_name: None,
                             custom_name_visible: false,
                             mount: None,
+                            vehicle_order: 0,
+                            boarding_cooldown: 0,
                             attachment_lifetime: Default::default(),
                             base: Default::default(),
                         });
@@ -6140,7 +6148,7 @@ pub(super) mod tests {
                     spare.streaming.extra.push(((1, 2), 1));
                     spare
                         .mod_container_viewers
-                        .insert(("minecraft:overworld", (1, 2, 3)), 1);
+                        .insert(("minecraft:overworld", (1, 2, 3)), (1, 5));
                     spare
                         .persist
                         .live
@@ -6837,6 +6845,7 @@ pub(super) mod tests {
                 needs_sync: false,
                 stuck: Vec3::ZERO,
                 was_touching_water: false,
+                support: Default::default(),
                 size_answer: None,
             }
         }
@@ -7043,6 +7052,7 @@ pub(super) mod tests {
                     needs_sync: false,
                     stuck: Vec3::ZERO,
                     was_touching_water: false,
+                    support: Default::default(),
                     size_answer: None,
                 };
                 a.dropped.push(make_item(higher_item_id, 4.5));
@@ -7202,6 +7212,8 @@ pub(super) mod tests {
                             custom_name: None,
                             custom_name_visible: false,
                             mount: None,
+                            vehicle_order: 0,
+                            boarding_cooldown: 0,
                             attachment_lifetime: Default::default(),
                             base: Default::default(),
                         });
@@ -7324,6 +7336,7 @@ pub(super) mod tests {
                     needs_sync: false,
                     stuck: Vec3::ZERO,
                     was_touching_water: false,
+                    support: Default::default(),
                     size_answer: None,
                 };
 
@@ -7503,6 +7516,7 @@ pub(super) mod tests {
                     needs_sync: false,
                     stuck: Vec3::ZERO,
                     was_touching_water: false,
+                    support: Default::default(),
                     size_answer: None,
                 });
 

@@ -351,6 +351,10 @@ An overlay showing what each pass draws (F3 already shows what each costs).
   only for a pack whose files name either one (#21388). `[frame] dynamic_lights = true`, with a `[material]` or an
   `[entity]` stage, gives those stages `dynamic_light`, a 3D grid around the camera where those sources spread in
   their `[[lights]]` colours, and `dynamic_light_color(position)`. A pack without the key is unchanged.
+- 2026-12-14: API 0.2 (addition, experimental): `[[biomes]]` tables give a pack `frame.biome_key`: the `key`
+  (1..65535) of the first entry naming the camera's biome (names default to the `minecraft` namespace, `*`
+  matches any run of characters), 0 when none matches or the camera's chunk isn't loaded. A pack without
+  `[[biomes]]` doesn't get the field.
 - 2026-12-14: API 0.2 (addition, experimental): `option = "<option>"` on `[[post]]`, `[[before_world]]` and `[[resource]]`
   entries skips the entry at build time while the option is 0: a raster post pass is left out of the chain (its
   `output` stays zeroed), compute and before-world passes create no pipeline, and disabled resources have no GPU

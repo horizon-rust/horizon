@@ -376,7 +376,7 @@ impl Game<'_> {
                 self.apply_item_splash(splash);
             }
             if let Some((fall, at, bounds, _)) = landed {
-                self.non_living_fall_on(item.id, at, bounds, fall);
+                self.non_living_fall_on(item.id, at, bounds, item.support.supporting_block, fall);
             }
             for splash in entered {
                 self.apply_item_splash(splash);
@@ -435,7 +435,7 @@ impl Game<'_> {
                 continue;
             }
             if merging && !no_physics {
-                self.item_landing_event(item.id, item.previous, item.position, item.on_ground);
+                self.item_landing_event(item);
                 self.entity_powder_snow_particles(
                     item.previous,
                     item.position,
@@ -945,11 +945,13 @@ impl Game<'_> {
             value: value as i32,
             age: 0,
             on_ground: false,
+            support: Default::default(),
             count: 1,
             ticks: 0,
             health: 5,
             air: 300,
             following: None,
+            first_tick: true,
             fire_ticks: 0,
             size_answer: None,
         });
@@ -1248,9 +1250,29 @@ impl Game<'_> {
             all,
             spectator,
         ) else {
+            // `ServerPlayer.drop` ends `resetAttackStrengthTicker` whether
+            // or not the selected slot held anything to throw.
+            if !spectator {
+                self.reset_attack_strength();
+            }
             return false;
         };
+        // Dropping the whole stack the hand is using empties the use's
+        // slot: `split` shrinks the aliased stack to nothing, so vanilla's
+        // `ServerPlayer.drop` sees `useItem.isEmpty()` and stops the use
+        // itself, on that stack, before the entity spawns.
+        let stop_stack = self
+            .using
+            .is_some_and(|(slot, _)| {
+                slot == self.selected && self.inventory[self.selected].is_none()
+            })
+            .then(|| self.use_start.item.clone().unwrap_or_else(|| thrown.clone()));
+        if let Some(stack) = &stop_stack {
+            self.stop_using_item(stack);
+        }
         self.player_drop(thrown);
+        // `ServerPlayer.drop` ends `resetAttackStrengthTicker`.
+        self.reset_attack_strength();
         false
     }
 
@@ -1264,14 +1286,23 @@ impl Game<'_> {
         if self.native_dropped_by_player_event(all) {
             return false;
         }
-        let Some(thrown) = horizon_client::items::take_held_drop(
-            &mut self.inventory[self.selected],
-            all,
-            false,
-        ) else {
+        let Some(thrown) =
+            horizon_client::items::take_held_drop(&mut self.inventory[self.selected], all, false)
+        else {
             return false;
         };
-        self.player_drop(thrown).is_some()
+        // The throw can still fail after the slot is emptied (a mod vetoed `item_toss`, which
+        // `throw_from_eyes` discards, or the entity ids are used up): the stack goes back, so a
+        // `false` answer means nothing changed, as `player_drop_stack` keeps its copy for.
+        let kept = thrown.clone();
+        if self.player_drop(thrown).is_some() {
+            return true;
+        }
+        match &mut self.inventory[self.selected] {
+            Some(slot) => slot.count += kept.count,
+            slot @ None => *slot = Some(kept),
+        }
+        false
     }
 
     /// A guest's drop key. A drop the held item's Part refused sends the

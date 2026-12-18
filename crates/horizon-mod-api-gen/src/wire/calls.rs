@@ -237,6 +237,7 @@ pub(super) fn guest(
             "Host" => "fn backend(&self) -> Option<crate::BackendRef<'_>> { Some(crate::BackendRef::of(self)) }\nfn capability_providers(&self) -> &'static dyn crate::CapabilityProviders { &Guest }\n",
             "ServerHost" => "fn backend_mut(&mut self) -> Option<crate::BackendMutRef<'_>> { Some(crate::BackendMutRef::of(self)) }\n",
             "ClientHost" => "fn client_backend_mut(&mut self) -> Option<crate::ClientBackendMutRef<'_>> { Some(crate::ClientBackendMutRef::of(self)) }\n",
+            "LevelHost" => "fn block_states(&self) -> crate::BlockStates<'_> { crate::BlockStates::of(self) }\n",
             _ => "",
         });
         for (id, m) in all
@@ -1131,6 +1132,9 @@ pub(super) fn dispatch(
         let mut back = String::new();
         for (i, (_, ty)) in m.params.iter().enumerate() {
             match ty {
+                Ty::Dyn(_, true) if args.iter().any(|arg| arg == "&mut host") => {
+                    args.push("&mut Guest".to_string());
+                }
                 Ty::Dyn(_, true) => args.push("&mut host".to_string()),
                 Ty::Dyn(..) => args.push("&host".to_string()),
                 Ty::Named(d) if types.defs[*d].lifetimes != 0 => {

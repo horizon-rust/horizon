@@ -474,6 +474,9 @@ impl NativePack {
         if report.manifest.dynamic_lights {
             frame.enable_dynamic_lights(device, report.manifest.lights.clone());
         }
+        frame
+            .block_light
+            .set_used(reads_block_light(&report.stages));
         // The shared atlas's LabPBR maps, for a pack that sets `[entity] entity_maps`: only
         // then does every stage's layout bind them.
         if (report.stages.iter()).any(|s| s.kind == StageKind::Entity && s.entity_maps()) {

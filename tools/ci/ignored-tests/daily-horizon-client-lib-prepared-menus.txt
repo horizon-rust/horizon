@@ -1,4 +1,3 @@
-horizon-client-lib inv_sort::tests::the_clicks_sort_a_chest_in_the_menu_engine lib daily resources
 horizon-client-lib lan::menu::tests::carried_bundle_uses_safe_take_for_refused_and_allowed_slots lib daily resources
 horizon-client-lib lan::menu::tests::guest_armour_slots_read_the_stacks_own_equippable lib daily resources
 horizon-client-lib lan::menu::tests::guest_bundle_keeps_its_contents_in_a_refusing_slot lib daily resources
@@ -23,6 +22,7 @@ horizon-client-lib menu::tests::crafted_stat_tests::a_smithing_take_counts_the_i
 horizon-client-lib menu::tests::crafted_stat_tests::a_stonecutter_shift_click_counts_no_item_crafted lib daily resources
 horizon-client-lib menu::tests::crafted_stat_tests::a_stonecutter_take_counts_the_item_crafted lib daily resources
 horizon-client-lib menu::tests::listener_safe_take_consumes_crafting_inputs lib daily resources
+horizon-client-lib menu::tests::menu_slot_view_set_replaces_slot_without_consuming_crafting_grid lib daily resources
 horizon-client-lib menu::tests::mod_additions_to_the_property_sets_reach_every_reader lib daily resources
 horizon-client-lib menu::tests::mod_grid_tests::rapid_clicks_on_a_crafting_result_each_craft lib daily resources
 horizon-client-lib menu::tests::mod_grid_tests::recipes_place_in_a_mod_crafting_grid_as_in_the_table lib daily resources

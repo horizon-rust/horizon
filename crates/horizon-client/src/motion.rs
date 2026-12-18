@@ -1828,6 +1828,13 @@ impl MotionWorld<'_, '_, '_> {
         if self.player.no_jump_delay > 0 {
             self.player.no_jump_delay -= 1;
         }
+        // LivingEntity.aiStep: Slow Falling and Levitation reset the fall
+        // distance every tick, before travel, so landing under either does
+        // not hurt -- outside the move's fall check too, which an
+        // unloaded-chunk edge skips whole.
+        if self.player.status.slow_falling || self.player.status.levitation.is_some() {
+            self.player.fall_distance = 0.0;
+        }
         self.player.drop_tiny_velocity();
         let mut input = match input {
             TickInput::Living(v) => Vec3::new(
@@ -2141,6 +2148,9 @@ impl MotionWorld<'_, '_, '_> {
             crate::block_contact::QuietBox::learn(&*self.scene, bounds, key, facts).map(Box::new);
     }
     fn effects_from_blocks(&mut self, pass: BlockPass) -> Result<()> {
+        self.effects_from_blocks_for(pass, None)
+    }
+    fn effects_from_blocks_for(&mut self, pass: BlockPass, from: Option<Vec3>) -> Result<()> {
         use horizon_world::entity_move::MovementRecord;
         thread_local! {
             static SCRATCH: std::cell::RefCell<(
@@ -2185,14 +2195,16 @@ impl MotionWorld<'_, '_, '_> {
             }
         }
         movements.clear();
-        movements.extend(self.player.history.records().iter().copied());
-        if pass != BlockPass::ServerStuck {
-            self.player.history.clear();
+        if from.is_none() {
+            movements.extend(self.player.history.records().iter().copied());
+            if pass != BlockPass::ServerStuck {
+                self.player.history.clear();
+            }
         }
         let position = self.player.position;
         match movements.last() {
             None => movements.push(MovementRecord {
-                from: self.player.old_position,
+                from: from.unwrap_or(self.player.old_position),
                 to: position,
                 original: None,
             }),
@@ -2840,6 +2852,28 @@ impl MotionWorld<'_, '_, '_> {
         }
         entity_move::move_entity(self, mover, gate.delta())
     }
+    /// `PistonMovingBlockEntity.moveEntityByPiston`: the player's ordinary
+    /// `Entity.move` owns the limiter and collision flags. Even a spent budget
+    /// leaves an immediate block-contact check at the resulting position.
+    pub fn piston_push(&mut self, movement: Vec3) -> Result<()> {
+        let gate = crate::move_gate::armed(
+            self.loop_context,
+            self.player.entity_id as u32,
+            "minecraft:player",
+            MoverType::Piston,
+            movement,
+        );
+        if gate.skipped() {
+            return Ok(());
+        }
+        let from = self.player.position;
+        self.move_local(MoverType::Piston, gate.delta())?;
+        if self.player.block_effects {
+            self.effects_from_blocks_for(BlockPass::Client, Some(from))?;
+        }
+        self.player.history.remove_latest();
+        Ok(())
+    }
 
     /// `Entity.move(SELF)`: a game-side move gate has already admitted the mod's
     /// displacement. Run the normal player physics, then refresh the actual
@@ -2961,8 +2995,12 @@ impl MotionWorld<'_, '_, '_> {
         if gate.skipped() {
             return Ok(());
         }
+        self.move_local(MoverType::SelfMovement, gate.delta())
+    }
+
+    fn move_local(&mut self, mover: MoverType, delta: Vec3) -> Result<()> {
         let before = self.player.position;
-        entity_move::move_entity(self, MoverType::SelfMovement, gate.delta())?;
+        entity_move::move_entity(self, mover, delta)?;
         let dx = (self.player.position.x - before.x) as f32;
         let dz = (self.player.position.z - before.z) as f32;
         self.update_auto_jump(dx, dz)
@@ -3002,7 +3040,7 @@ impl crate::auto_jump::AutoJumpWorld for MotionWorld<'_, '_, '_> {
 impl MovementStatisticsWorld for MotionWorld<'_, '_, '_> {
     type Error = Box<dyn std::error::Error>;
     fn passenger(&mut self) -> Result<bool> {
-        Ok(false)
+        Ok(self.player.is_passenger)
     }
     fn swimming(&mut self) -> Result<bool> {
         Ok(self.player.swimming)
@@ -3221,6 +3259,22 @@ impl EntityMoveWorld for MotionWorld<'_, '_, '_> {
     fn on_ground(&mut self) -> Result<bool> {
         Ok(self.player.ground.on_ground)
     }
+    /// `Entity.touchingUnloadedChunk`: the player's box inflated by one
+    /// block reaches a chunk with no resident column here.
+    fn touching_unloaded_chunk(&mut self) -> Result<bool> {
+        let half = f64::from(self.player.dimensions.width) / 2.0 + 1.0;
+        let at = self.player.position;
+        let section = |v: f64| (v as i32) >> 4;
+        let (x0, x1) = (
+            section((at.x - half).floor()),
+            section((at.x + half).ceil()),
+        );
+        let (z0, z1) = (
+            section((at.z - half).floor()),
+            section((at.z + half).ceil()),
+        );
+        Ok(!(x0..=x1).all(|x| (z0..=z1).all(|z| self.scene.chunks.contains_key(&(x, z)))))
+    }
     fn check_fall_damage(
         &mut self,
         dy: f64,
@@ -3228,12 +3282,9 @@ impl EntityMoveWorld for MotionWorld<'_, '_, '_> {
         state: BlockStateId,
         position: BlockPos,
     ) -> Result<()> {
-        // LivingEntity.aiStep: Slow Falling and Levitation reset the fall
-        // distance every tick, so landing under either does not hurt.
-        if self.player.status.slow_falling || self.player.status.levitation.is_some() {
-            self.player.fall_distance = 0.0;
-        }
         // LivingEntity.checkFallDamage: a landing runs onChangedBlock.
+        // (Slow Falling and Levitation reset the fall distance in aiStep,
+        // before travel: `dry_tick`.)
         if grounded && self.player.fall_distance > 0.0 {
             self.player.location_effects.landed = true;
         }
@@ -3766,11 +3817,28 @@ pub fn block_jump_factor_at(
     )
 }
 /// `Entity.getOnPosLegacy` with the world's bound fence and wall tags.
-pub(crate) fn legacy_block_support_at(
+pub fn legacy_block_support_at(
     world: &World,
     properties: &BoundMovementProperties,
     position: Vec3,
     supporting_block: Option<BlockPos>,
+) -> BlockPos {
+    block_support_at(
+        world,
+        properties,
+        position,
+        supporting_block,
+        movement_support::LEGACY_SUPPORT_OFFSET,
+    )
+}
+
+/// `Entity.getOnPos(float)` with the movement table bound to this level.
+pub fn block_support_at(
+    world: &World,
+    properties: &BoundMovementProperties,
+    position: Vec3,
+    supporting_block: Option<BlockPos>,
+    offset: f32,
 ) -> BlockPos {
     movement_support::support_position(
         &mut RegistryMovementWorld {
@@ -3780,12 +3848,12 @@ pub(crate) fn legacy_block_support_at(
         },
         position,
         supporting_block,
-        movement_support::LEGACY_SUPPORT_OFFSET,
+        offset,
     )
     .unwrap_or_else(|_| {
         BlockPos::new(
             position.x.floor() as i32,
-            (position.y - f64::from(movement_support::LEGACY_SUPPORT_OFFSET)).floor() as i32,
+            (position.y - f64::from(offset)).floor() as i32,
             position.z.floor() as i32,
         )
     })

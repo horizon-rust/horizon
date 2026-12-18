@@ -103,6 +103,8 @@ impl Game<'_> {
                     silent: false,
                     spawn_data: 0,
                     vehicle: None,
+                    pose: mod_api::Pose::Standing,
+                    size_answer: None,
                     tick_count: 0,
                 },
             );
@@ -140,6 +142,8 @@ impl Game<'_> {
                     custom_name: None,
                     custom_name_visible: false,
                     mount: None,
+                    vehicle_order: 0,
+                    boarding_cooldown: 0,
                     attachment_lifetime: Default::default(),
                     base: Default::default(),
                 });
@@ -167,6 +171,12 @@ impl Game<'_> {
         // is indexed), instead of walking projectiles, tridents and rockets
         // of thousands of falling blocks first (#13007). A miss still falls
         // through to the searches below, as before.
+        use crate::game::entity::Entity as _;
+        let mut scene = horizon_client::collisions::SceneCollisions {
+            world: &self.world,
+            binding: self.collision,
+            subject: None,
+        };
         let own_kind = self.tracked_entity_kind(id);
         // handleMoveEntity and handleEntityPositionSync updated the codec
         // base already. Neither changes a driver's pose, ground or handler.
@@ -281,7 +291,7 @@ impl Game<'_> {
                         {
                             self.dropped.update(i, |d| {
                                 d.set_position(at);
-                                d.on_ground = on_ground;
+                                d.set_ground_with_support(&mut scene, on_ground);
                             });
                             return;
                         }
@@ -289,7 +299,10 @@ impl Game<'_> {
                     TrackedKind::FallingBlock => {
                         if let Some(i) = self.falling_index.find(&self.falling, |f| f.id, id as u32)
                         {
-                            self.falling.update(i, |f| f.position = at);
+                            self.falling.update(i, |f| {
+                                f.position = at;
+                                f.set_ground_with_support(&mut scene, on_ground);
+                            });
                             return;
                         }
                     }
@@ -297,14 +310,15 @@ impl Game<'_> {
                         if let Some(i) = self.tnt_index.find(&self.tnts, |t| t.id, id as u32) {
                             self.tnts.update(i, |t| {
                                 t.position = at;
-                                t.on_ground = on_ground;
+                                t.set_ground_with_support(&mut scene, on_ground);
                             });
                             return;
                         }
                     }
                     TrackedKind::ExperienceOrb => {
                         if let Some(i) = self.orb_index.find(&self.orbs, |o| o.id, id as u32) {
-                            self.orbs.update(i, |o| o.on_ground = on_ground);
+                            self.orbs
+                                .update(i, |o| o.set_ground_with_support(&mut scene, on_ground));
                             r.lerps.insert(
                                 id,
                                 Lerp {
@@ -338,6 +352,7 @@ impl Game<'_> {
                         p.yaw = yaw;
                         p.pitch = pitch;
                     }
+                    p.set_ground_with_support(&mut scene, on_ground);
                 });
                 return;
             }
@@ -370,13 +385,15 @@ impl Game<'_> {
                     t.yaw = yaw;
                     t.pitch = pitch;
                 }
+                t.set_ground_with_support(&mut scene, on_ground);
                 return;
             }
             // So does a firework rocket: its own tick flies it on.
-            if path.is_some()
-                && let Some(f) = self.rockets.iter_mut().find(|f| f.id == id as u32)
-            {
-                f.position = Vec3::new(position[0], position[1], position[2]);
+            if let Some(f) = self.rockets.iter_mut().find(|f| f.id == id as u32) {
+                if path.is_some() {
+                    f.position = Vec3::new(position[0], position[1], position[2]);
+                }
+                f.set_ground_with_support(&mut scene, on_ground);
                 return;
             }
             if let Some(p) = r.pending_items.get_mut(&id) {
@@ -389,16 +406,19 @@ impl Game<'_> {
             let at = Vec3::new(position[0], position[1], position[2]);
             if let Some(d) = self.dropped.iter_mut().find(|d| d.id == id as u32) {
                 d.set_position(at);
-                d.on_ground = on_ground;
+                d.set_ground_with_support(&mut scene, on_ground);
                 return;
             }
             if let Some(i) = self.falling.iter().rposition(|f| f.id == id as u32) {
-                self.falling.update(i, |f| f.position = at);
+                self.falling.update(i, |f| {
+                    f.position = at;
+                    f.set_ground_with_support(&mut scene, on_ground);
+                });
                 return;
             }
             if let Some(t) = self.tnts.iter_mut().rev().find(|t| t.id == id as u32) {
                 t.position = at;
-                t.on_ground = on_ground;
+                t.set_ground_with_support(&mut scene, on_ground);
                 return;
             }
             // ExperienceOrb.createInterpolationHandler is a
@@ -406,7 +426,7 @@ impl Game<'_> {
             // ticks (`tick_remote_entities`), while `ExperienceOrb.tick` keeps
             // moving it.
             if let Some(o) = self.orbs.iter_mut().find(|o| o.id == id as u32) {
-                o.on_ground = on_ground;
+                o.set_ground_with_support(&mut scene, on_ground);
                 r.lerps.insert(
                     id,
                     Lerp {
@@ -449,6 +469,7 @@ impl Game<'_> {
                 // AbstractInterpolationHandler.interpolateTo: without a
                 // rotation, the one it was heading for.
                 let rotation = rotation.or_else(|| r.lerps.get(&id).and_then(|l| l.rotation));
+                r.general_entities.set_on_ground(id, on_ground);
                 r.lerps.insert(
                     id,
                     Lerp {

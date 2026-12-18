@@ -696,6 +696,9 @@ fn macro_parameters(line: &str) -> Result<Vec<String>, String> {
     }
     Ok(out)
 }
+/// `CommandFunction.checkCommandLineLength`: the longest line (in UTF-16
+/// units, as Java's `String.length` counts) a function may carry.
+const MAX_FUNCTION_LINE_LENGTH: usize = 2_000_000;
 /// `CommandFunction.fromLines`: comments, blank lines, `\` continuation and
 /// `$` macro lines. Command syntax is checked by the caller.
 pub fn parse_function(id: &str, text: &str) -> Result<Function, String> {
@@ -720,7 +723,21 @@ pub fn parse_function(id: &str, text: &str) -> Result<Function, String> {
             }
         }
         i += 1;
-        if line.is_empty() || line.starts_with('#') {
+        if line.is_empty() {
+            continue;
+        }
+        // `checkCommandLineLength`, on the trimmed, continuation-joined
+        // line before the comment skip: an over-long line fails the whole
+        // function (the caller keeps none of it), not just that line. The
+        // byte length bounds the UTF-16 count, so short lines never count.
+        if line.len() > MAX_FUNCTION_LINE_LENGTH
+            && line.encode_utf16().count() > MAX_FUNCTION_LINE_LENGTH
+        {
+            return Err(format!(
+                "Command line too long on line {number} (>{MAX_FUNCTION_LINE_LENGTH} characters)"
+            ));
+        }
+        if line.starts_with('#') {
             continue;
         }
         if let Some(rest) = line.strip_prefix('/') {
@@ -808,53 +825,70 @@ pub const MOB_VARIANT_KINDS: [&str; 12] = [
     "cat_sound_variant",
     "wolf_sound_variant",
 ];
-/// `<kind-dir>/<ns>:<path>` for a pack file the content tables read:
-/// `recipe/`, `recipe_filter/`, `loot_table/`, `advancement/`, `trade_set/`,
-/// `villager_trade/`, `dialog/`, `damage_type/`, `dimension_type/`, `data_maps/`,
-/// `painting_variant/`, `banner_pattern/`, enchantments, songs, instruments,
-/// predicates, item modifiers, trim materials and patterns, the mob variant
-/// registries (`wolf_variant/`, `pig_sound_variant/`...), or `tags/<sub>/`,
-/// where the id keeps the sub path so a nested tag kind stays addressable.
+const CONTENT_KINDS: &[&str] = &[
+    "advancement",
+    "banner_pattern",
+    "block_transformer",
+    "chat_type",
+    "context_float_provider",
+    "context_int_provider",
+    "damage_type",
+    "data_maps",
+    "decorated_pot_pattern",
+    "dialog",
+    "dimension_type",
+    "enchantment",
+    "enchantment_provider",
+    "instrument",
+    "item_modifier",
+    "jukebox_song",
+    "loot_table",
+    "painting_variant",
+    "predicate",
+    "recipe",
+    "recipe_filter",
+    "sulfur_cube_archetype",
+    "test_environment",
+    "test_instance",
+    "timeline",
+    "trade_set",
+    "trial_spawner",
+    "trim_material",
+    "trim_pattern",
+    "villager_trade",
+    "world_clock",
+];
+
+/// `<kind-dir>/<ns>:<path>` for a pack file the content tables read (entries in
+/// [`CONTENT_KINDS`], [`MOB_VARIANT_KINDS`], and `tags/<sub>/`, where the id
+/// keeps the sub path so a nested tag kind stays addressable).
 fn content_id(file: &str) -> Option<String> {
     let rest = file.strip_prefix("data/")?;
     let (ns, rest) = rest.split_once('/')?;
     let (kind, rest) = rest.split_once('/')?;
-    let kind = match kind {
-        "recipe"
-        | "recipe_filter"
-        | "loot_table"
-        | "advancement"
-        | "trade_set"
-        | "villager_trade"
-        | "dialog"
-        | "damage_type"
-        | "dimension_type"
-        | "data_maps"
-        | "enchantment"
-        | "enchantment_provider"
-        | "jukebox_song"
-        | "instrument"
-        | "predicate"
-        | "item_modifier"
-        | "painting_variant"
-        | "banner_pattern"
-        | "trim_material"
-        | "trim_pattern" => kind,
-        kind if MOB_VARIANT_KINDS.contains(&kind) => kind,
-        // A tag id is `{ns}:{path-under-tags}` (`tags/worldgen/biome/
-        // test:sub/mytag`), the whole path after the namespace, so nested
-        // registries keep their directory (`TagLoader`'s id shape).
-        "tags" => {
-            return Some(format!("tags/{ns}:{}", rest.strip_suffix(".json")?));
-        }
-        _ => return None,
-    };
-    Some(format!("{kind}/{ns}:{}", rest.strip_suffix(".json")?))
+    if kind == "worldgen" {
+        let path = rest
+            .strip_prefix("block_state_provider/")?
+            .strip_suffix(".json")?;
+        return Some(format!("worldgen/block_state_provider/{ns}:{path}"));
+    }
+    // A tag id is `{ns}:{path-under-tags}` (`tags/worldgen/biome/
+    // test:sub/mytag`), the whole path after the namespace, so nested
+    // registries keep their directory (`TagLoader`'s id shape).
+    if kind == "tags" {
+        return Some(format!("tags/{ns}:{}", rest.strip_suffix(".json")?));
+    }
+    let path = rest.strip_suffix(".json")?;
+    (CONTENT_KINDS.contains(&kind) || MOB_VARIANT_KINDS.contains(&kind))
+        .then(|| format!("{kind}/{ns}:{path}"))
 }
 /// Whether `filter` hides the file a [`DataStore::files`] key names:
 /// `<kind>/<ns>:<path>` is `data/<ns>/<kind>/<path>.json`, tags included
 /// (`tags/<ns>:<registry>/<path>`).
 pub fn hides_content(filter: &PackFilter, key: &str) -> bool {
+    if let Some(id) = key.strip_prefix("worldgen/block_state_provider/") {
+        return filter.hides_resource("worldgen/block_state_provider", id, ".json");
+    }
     key.split_once('/')
         .is_some_and(|(kind, id)| filter.hides_resource(kind, id, ".json"))
 }
@@ -983,35 +1017,20 @@ impl DataStore {
             // listed by both kinds: handle every file once.
             let mut seen = std::collections::BTreeSet::new();
             let builtin = pack.id == "vanilla";
-            let kinds = [
-                "advancement",
-                "banner_pattern",
-                "damage_type",
-                "data_maps",
-                "dialog",
-                "dimension_type",
-                "enchantment",
-                "enchantment_provider",
-                "function",
-                "instrument",
-                "item_modifier",
-                "jukebox_song",
-                "loot_table",
-                "painting_variant",
-                "predicate",
-                "recipe",
-                "recipe_filter",
-                "slot_source",
-                "tags",
-                "trade_set",
-                "trim_material",
-                "trim_pattern",
-                "villager_trade",
-            ];
             // `list_kinds` walks them in name order.
-            let mut kinds: Vec<&str> = kinds.into_iter().chain(MOB_VARIANT_KINDS).collect();
-            kinds.sort_unstable();
-            for f in pack.list_kinds(&kinds) {
+            let mut load_kinds: Vec<&str> = CONTENT_KINDS
+                .iter()
+                .copied()
+                .chain(MOB_VARIANT_KINDS)
+                .chain([
+                    "function",
+                    "slot_source",
+                    "tags",
+                    "worldgen/block_state_provider",
+                ])
+                .collect();
+            load_kinds.sort_unstable();
+            for f in pack.list_kinds(&load_kinds) {
                 if !seen.insert(f.clone()) {
                     continue;
                 }
@@ -2540,6 +2559,24 @@ mod tests {
         );
         assert!(parse_function("a:b", "say \\").is_err());
         assert!(parse_function("a:b", "$say $(bad name)").is_err());
+    }
+
+    /// `CommandFunction.checkCommandLineLength`: a line over 2,000,000
+    /// (UTF-16 units) refuses the whole function, however good the lines
+    /// around it are; at the limit it still loads.
+    #[test]
+    fn a_line_over_the_limit_fails_the_whole_function() {
+        let at_limit = "a".repeat(2_000_000);
+        assert!(parse_function("a:b", &at_limit).is_ok());
+        let over = "a".repeat(2_000_001);
+        assert!(parse_function("a:b", &format!("say ok\n{over}")).is_err());
+        // A continuation joins into one line before the check.
+        let joined = format!("{} \\\n{}", "a".repeat(1_500_000), "a".repeat(600_000));
+        assert!(parse_function("a:b", &joined).is_err());
+        // An astral character counts as the two UTF-16 units Java counts.
+        assert!(parse_function("a:b", &"😀".repeat(1_000_001)).is_err());
+        // The check precedes the comment skip.
+        assert!(parse_function("a:b", &format!("#{}", "a".repeat(2_000_000))).is_err());
     }
 
     #[test]

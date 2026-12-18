@@ -94,7 +94,7 @@ impl Game<'_> {
             .iter()
             .filter(|b| self.riding != Some(b.id) && order(b.id))
         {
-            let bb = b.bounds();
+            let bb = self.client_boat_bounds(b);
             if bounds.intersects(bb.inflate(area))
                 && super::super::boat_passengers::boat_pushes(bb, bounds, false)
                 && horizon_client::scoreboard::pushable_by(
@@ -152,7 +152,7 @@ impl Game<'_> {
         self.guardian_look_scratch = looks;
     }
     /// Humanoid held arm poses, once the tick has set equipment and use state.
-    pub(super) fn tick_remote_arm_poses_body(&mut self) {
+    pub(super) fn extract_remote_arm_poses_body(&mut self) {
         let items = world_items!(self);
         for i in 0..self.mobs.len() {
             let m = &self.mobs[i];
@@ -770,12 +770,16 @@ impl Game<'_> {
             }
             let section_id = m.id;
             let section_to = m.position;
+            self.native_client_mob_size_at(i);
             if let Some(player) = player_ref {
                 self.native_player_tick_post(mod_api::__private::PlayerTickPostCall { player });
             }
             if section_from != section_to {
                 self.remote_entity_section_step(section_id, section_from, section_to);
             }
+        }
+        if running {
+            self.native_client_armor_stand_sizes();
         }
         // ExperienceOrb.tick runs on a client too (all but the merges and the
         // push out of a block, which are the server's): gravity, buoyancy,
@@ -936,6 +940,9 @@ impl Game<'_> {
                 },
             );
             self.tick_remote_projectiles(&mut step);
+            if let Some(r) = self.remote.as_mut() {
+                r.general_entities.tick(&mut lerps);
+            }
             // LightningBolt.tick on a client.
             self.tick_bolts();
         }
