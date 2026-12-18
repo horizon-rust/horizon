@@ -258,12 +258,13 @@ mod tests {
         assert!(boat.in_water && near(boat.water, depth));
     }
 
-    /// `fluids_and_currents` is the old two scans in one: over a mob's box,
-    /// the push its currents apply is bit-for-bit `pushed_by_currents`' in
-    /// flowing water beside it, and the same nothing dry.
+    /// A zombie standing in a water source whose east neighbour is one level lower is pushed
+    /// east by vanilla's 0.014 (`EntityFluidInteraction.applyCurrentTo`: the flow, normalised,
+    /// times 0.014, from rest) by the tick's `update_fluids`. A zombie 36 blocks up, in a chunk
+    /// section with no fluid, is neither in water nor pushed.
     #[test]
     #[ignore = "daily"]
-    fn the_fused_fluid_scan_pushes_exactly_as_the_rescan_did() {
+    fn update_fluids_pushes_a_mob_along_the_flow_and_leaves_a_dry_one_alone() {
         let build = |world: &mut crate::world::World,
                      registry: &horizon_world::registry::BlockRegistry| {
             world
@@ -286,33 +287,22 @@ mod tests {
         let mut seen = None;
         let ran = crate::mobs::world::with_built_test_world(&[], build, |w, types| {
             let kind = Arc::new(types.types["minecraft:zombie"].clone());
-            let pair = |at: Vec3| {
-                let m = Mob::new(1, kind.clone(), at, 0.0);
-                let (fluids, (water, lava)) = w.fluids_and_currents(m.bounds(), m.eye_y());
-                (
-                    fluids.in_water,
-                    w.apply_fluid_currents(&water, &lava, Vec3::ZERO),
-                    w.pushed_by_currents(m.bounds(), Vec3::ZERO),
-                )
+            let tick = |y: f64| {
+                let mut m = Mob::new(1, kind.clone(), Vec3::new(20.5, y, 20.5), 0.0);
+                m.update_fluids(w, &mut Vec::new());
+                (m.fluids.in_water, m.velocity)
             };
-            seen = Some([
-                pair(Vec3::new(20.5, 4.0, 20.5)),
-                pair(Vec3::new(20.5, 10.0, 20.5)),
-            ]);
+            seen = Some([tick(4.0), tick(40.0)]);
         });
         if !ran {
             eprintln!("Prepared mob data unavailable; the mob fluid checks did not run");
             return;
         }
-        let [
-            (wet_in, fused, rescanned),
-            (dry_in, fused_dry, rescanned_dry),
-        ] = seen.expect("the world ran");
-        assert!(wet_in);
-        assert_eq!(fused, rescanned);
-        assert_ne!(fused.x, 0.0, "the flowing neighbour pushes the mob");
-        assert!(!dry_in);
-        assert_eq!(fused_dry, rescanned_dry);
-        assert_eq!(fused_dry, Vec3::ZERO);
+        let [(wet, pushed), (dry, still)] = seen.expect("the world ran");
+        assert!(wet);
+        assert!((pushed.x - 0.014).abs() < 1e-12, "pushed {pushed:?}");
+        assert!(pushed.y == 0.0 && pushed.z == 0.0, "pushed {pushed:?}");
+        assert!(!dry);
+        assert_eq!(still, Vec3::ZERO);
     }
 }
