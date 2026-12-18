@@ -12,6 +12,22 @@ pub fn max_stack_size(value: &Tag) -> Result<i32, String> {
     Ok(size)
 }
 
+/// Component type names native mods register (`component_types`). The live
+/// decoder's item registry is built from exported JSON and never sees them.
+static NATIVE_COMPONENT_TYPES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Record the native-mod component names so the live decoder accepts them too.
+pub fn register_native_component_types<'a>(names: impl IntoIterator<Item = &'a str>) {
+    let mut known = NATIVE_COMPONENT_TYPES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for name in names {
+        if !known.iter().any(|entry| entry == name) {
+            known.push(name.to_owned());
+        }
+    }
+}
+
 /// Check the persistent `DataComponentPatch.CODEC` used by inline modifiers.
 pub fn validate_modifier_patch(patch: &Compound, reg: &Registries) -> Result<(), String> {
     decode_patch(patch, true, reg).map(drop)
@@ -95,7 +111,12 @@ fn decode_patch(patch: &Compound, persistent: bool, reg: &Registries) -> Result<
                     .ids("minecraft:data_component_type")
                     .iter()
                     .any(|known| known == &id)
-                || reg.persistent_components.iter().any(|known| known == &id);
+                || reg.persistent_components.iter().any(|known| known == &id)
+                || NATIVE_COMPONENT_TYPES
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|known| known == &id);
             let key_error = if !registered {
                 let shown = match horizon_world::datafix::identifier(raw_id) {
                     Some((ns, path)) => format!("{ns}:{path}"),
@@ -124,7 +145,7 @@ fn decode_patch(patch: &Compound, persistent: bool, reg: &Registries) -> Result<
                         }
                     }
                     "minecraft:max_stack_size" => max_stack_size(value).map(Tag::Int),
-                    "minecraft:container" => map_items(value, |slot| {
+                    "minecraft:container" => map_items(value, Some(256), |slot| {
                         // `ItemContainerContents.Slot.CODEC` is a record codec:
                         // `slot` (an int in [0;255]) and `item` are required.
                         if !matches!(slot, Tag::Compound(_)) {
@@ -148,9 +169,10 @@ fn decode_patch(patch: &Compound, persistent: bool, reg: &Registries) -> Result<
                             }
                         })
                     }),
-                    "minecraft:bundle_contents" | "minecraft:charged_projectiles" => {
-                        map_items(value, decode_item)
-                    }
+                    // `BundleContents.CODEC` is unbounded; `ChargedProjectiles.CODEC`
+                    // is a `sizeLimitedListOf(1024)`.
+                    "minecraft:bundle_contents" => map_items(value, None, decode_item),
+                    "minecraft:charged_projectiles" => map_items(value, Some(1024), decode_item),
                     "minecraft:use_remainder" => decode_item(value),
                     "minecraft:pot_decorations" => {
                         // `PotDecorations.CODEC` is a record codec over the four sides.
@@ -257,7 +279,11 @@ fn decode_item_template(value: &Tag, persistent: bool, reg: &Registries) -> Resu
     })
 }
 
-fn map_items(value: &Tag, decode: impl FnMut(&Tag) -> Result<Tag, String>) -> Result<Tag, String> {
+fn map_items(
+    value: &Tag,
+    limit: Option<usize>,
+    decode: impl FnMut(&Tag) -> Result<Tag, String>,
+) -> Result<Tag, String> {
     // NbtOps exposes every CollectionTag as a list, including primitive
     // arrays; an empty one reads as an empty list. Non-empty primitive
     // arrays hold numbers, not items, and stay rejected.
@@ -268,6 +294,10 @@ fn map_items(value: &Tag, decode: impl FnMut(&Tag) -> Result<Tag, String>) -> Re
         Tag::LongArray(items) if items.is_empty() => &[],
         _ => return Err(not_a_list(value)),
     };
+    if let Some(max) = limit.filter(|max| items.len() > *max) {
+        // `Codec.sizeLimitedListOf`.
+        return Err(format!("List too big: {} > {max}", items.len()));
+    }
     items
         .iter()
         .map(decode)
