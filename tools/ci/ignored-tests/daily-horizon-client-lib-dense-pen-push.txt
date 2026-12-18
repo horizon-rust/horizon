@@ -1,3 +1,0 @@
-# Dense-pen push_entities microbench (bench_dense_pen_push): 600 overlapping pigs pushed every tick, for before/after comparisons of the push loop's per-pair costs. Needs the prepared vanilla resources like the other cramming tests.
-# Rows: PACKAGE TEST TARGET daily REASON, sorted.
-horizon-client-lib mobs::ai::cramming_tests::bench_dense_pen_push lib daily resources
