@@ -92,10 +92,37 @@ pub(crate) fn intern_full_id(id: &str) -> &'static str {
 
 pub fn ambient(m: &mut super::Mob, w: &super::MobWorld, events: &mut Vec<super::MobEvent>) {
     match m.kind.sound_overrides.ambient {
-        Selection::Inherit => super::ai::play_ambient(m, w, events),
+        Selection::Inherit => {
+            if variant_ambient(m, events) {
+                return;
+            }
+            super::ai::play_ambient(m, w, events)
+        }
         Selection::Id(id) => m.voice(id, events),
         Selection::Mute => {}
     }
+}
+/// An axolotl of a mod's variant that has an `ambient_sound`: one ambient call in `chance`
+/// plays it (one draw from the mob's random, taken before anything else, and also while the
+/// axolotl plays dead, as a mixin on `Axolotl.getAmbientSound` does). True when it played.
+fn variant_ambient(m: &mut super::Mob, events: &mut Vec<super::MobEvent>) -> bool {
+    use horizon_core::random::RandomSource;
+    if m.species() != super::Species::Axolotl {
+        return false;
+    }
+    let Some((sound, chance)) = super::axolotl_variants::ambient_sound(m.extra.variant) else {
+        return false;
+    };
+    if m.random.next_int_bound(chance as i32).unwrap_or(1) != 0 {
+        return false;
+    }
+    m.voice(sound, events);
+    true
+}
+/// `variant_ambient` for the tests of `axolotl_variants`.
+#[cfg(test)]
+pub(crate) fn ambient_variant_for_test(m: &mut super::Mob, events: &mut Vec<super::MobEvent>) -> bool {
+    variant_ambient(m, events)
 }
 pub fn voices(m: &super::Mob) -> [&'static str; 3] {
     let inherited = super::ai::inherited_voice_sounds(m);

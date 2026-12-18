@@ -149,6 +149,25 @@ pub fn set_synced(m: &mut Mob, flags: Option<u8>, anger_end: Option<i64>) {
         b.anger_end = anger_end;
     }
 }
+/// A bee's `remainingCooldownBeforeLocatingNewFlower`, the cooldown that keeps `BeePollinateGoal`
+/// from looking for a flower (a mod's goal on `minecraft:bee` reads it as `ticksUntilCanPollinate`);
+/// None for a mob that is no bee.
+pub fn ticks_until_can_pollinate(m: &Mob) -> Option<i32> {
+    (m.species() == Species::Bee).then(|| get(m).map_or(0, |b| b.flower_cooldown))
+}
+/// Sets [`ticks_until_can_pollinate`]; false for a mob that is no bee.
+pub fn set_ticks_until_can_pollinate(m: &mut Mob, ticks: i32) -> bool {
+    if m.species() != Species::Bee {
+        return false;
+    }
+    st(m).flower_cooldown = ticks;
+    true
+}
+/// `BeePollinateGoal.isPollinating`: the bee's own flower goal is running (it sets the flag when
+/// it starts and clears it when it stops, or when the bee is hurt); None for a mob that is no bee.
+pub fn pollinate_goal_running(m: &Mob) -> Option<bool> {
+    (m.species() == Species::Bee).then(|| pollinating(m))
+}
 /// `Bee.setHasNectar`: nectar resets the time without it.
 pub fn set_has_nectar(m: &mut Mob, value: bool) {
     if value {
@@ -1397,6 +1416,32 @@ mod tests {
         k.species = Species::Bee;
         k.attack_damage = 2.0;
         Mob::new(3, kind, Vec3::ZERO, 0.0)
+    }
+
+    /// What a mod goal on a bee reads and sets (`GoalContext::bee_*`): the flower cooldown,
+    /// whether the bee's own flower goal runs, and nectar; none of it for another mob.
+    #[test]
+    fn a_goal_reads_and_sets_the_flower_cooldown_nectar_and_the_flower_goal() {
+        let mut m = bee();
+        // `registerGoals` drew the first cooldowns.
+        let drawn = super::get(&m).map_or(0, |b| b.flower_cooldown);
+        assert_eq!(super::ticks_until_can_pollinate(&m), Some(drawn));
+        assert_eq!(super::pollinate_goal_running(&m), Some(false));
+        assert!(super::set_ticks_until_can_pollinate(&mut m, 200));
+        assert_eq!(super::ticks_until_can_pollinate(&m), Some(200));
+        // The bee's own goal's cooldown is the one vanilla's `canUse` reads.
+        assert_eq!(super::get(&m).map(|b| b.flower_cooldown), Some(200));
+        super::set_pollinating(&mut m, true);
+        assert_eq!(super::pollinate_goal_running(&m), Some(true));
+        super::set_pollinating(&mut m, false);
+        super::st(&mut m).ticks_without_nectar = 7;
+        super::set_has_nectar(&mut m, true);
+        assert!(super::has_nectar(&m));
+        assert_eq!(super::st(&mut m).ticks_without_nectar, 0);
+        let mut cow = Mob::new(4, kind(), Vec3::ZERO, 0.0);
+        assert_eq!(super::ticks_until_can_pollinate(&cow), None);
+        assert_eq!(super::pollinate_goal_running(&cow), None);
+        assert!(!super::set_ticks_until_can_pollinate(&mut cow, 5));
     }
 
     /// `NeutralMob.updatePersistentAnger`: anger at the player ends on

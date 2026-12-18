@@ -727,6 +727,51 @@ fn villager_load_world_save_dir_preserves_custom_workstation() {
     );
 }
 
+/// Friends & Foes' beekeeper: a workstation on vanilla's own beehive, which the bees' POI
+/// already owns, is a job site villagers see (the custom POI) while the block stays the bees'.
+#[test]
+#[ignore = "daily"]
+fn villager_job_may_share_the_vanilla_beehive_with_the_bees_poi() {
+    struct Beekeeper;
+    #[mod_api::__subscriptions]
+    impl Hooks for Beekeeper {
+        fn register_villager_professions(
+            &self,
+            _: &RegistrationContext,
+            event: &mut RegisterVillagerProfessionsEvent<'_>,
+        ) {
+            let id = |name| Identifier::parse(name).unwrap();
+            let poi = PoiKey(id("test:beekeeper"));
+            event.professions.register(ProfessionDefinition {
+                key: ProfessionKey(id("test:beekeeper")),
+                workstations: vec![ProfessionWorkstation {
+                    poi: poi.clone(),
+                    block: id("minecraft:beehive"),
+                    properties: vec![],
+                }],
+                held_poi: vec![poi.clone()],
+                acquirable_poi: vec![poi],
+                requested_items: vec![],
+                secondary_blocks: vec![],
+                work_sound: None,
+                trades: vec![],
+            });
+        }
+    }
+    fixture(vec![ModEntry::new("beekeeper", Box::new(Beekeeper))].into(), |game| {
+        let table = &game.stations().professions;
+        let hive = game.pack.assets.registry.default_state("minecraft:beehive").unwrap();
+        let state = game.pack.assets.registry.state(hive).unwrap();
+        let job = table.workstation_pois[hive.0 as usize].expect("a job site");
+        assert_eq!(table.pois.name(job), Some("test:beekeeper"));
+        assert_eq!((job.is_job(), job.max_tickets()), (true, 1));
+        assert_eq!(
+            table.pois.classify(state),
+            Some(horizon_world::poi::PoiIdentity::Vanilla(horizon_world::poi::PoiType::Beehive))
+        );
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn villager_native_slots_ignore_declaring_mod_order() {

@@ -93,8 +93,13 @@ impl PoiSnapshot {
         };
         let identity = PoiIdentity::Custom(index);
         for state in states {
+            // A vanilla point of interest that gives no tickets and is no job (a beehive, a bee
+            // nest, a lodestone...) may also be a mod's job site: the block stays what vanilla
+            // saves and its users look up (the bees' hive), and villagers see only the custom
+            // POI (Friends & Foes' oak beehive is a beekeeper's workstation).
             if let Some(old) = self.classify(&state)
                 && old != identity
+                && !matches!(old, PoiIdentity::Vanilla(p) if p.is_shareable())
             {
                 return Err(format!(
                     "{} already belongs to {}",
@@ -139,5 +144,37 @@ mod tests {
                 Some(PoiIdentity::Custom(1))
             );
         }
+    }
+
+    fn block(name: &str) -> BlockState {
+        BlockState {
+            name: name.into(),
+            properties: Default::default(),
+        }
+    }
+
+    /// Friends & Foes' oak beehive: vanilla's beehive stays the bees' POI (and what a save
+    /// writes) while a mod's job POI takes it too, with a ticket; a vanilla job block or a
+    /// bed is still refused.
+    #[test]
+    fn a_mods_job_poi_may_share_a_beehive_but_not_a_job_site() {
+        let snapshot =
+            PoiSnapshot::prepare(vec![("fnf:beekeeper".into(), vec![block("minecraft:beehive")])])
+                .unwrap();
+        let hive = block("minecraft:beehive");
+        assert_eq!(snapshot.classify(&hive), Some(PoiIdentity::Vanilla(PoiType::Beehive)));
+        let job = snapshot.custom(&hive).unwrap();
+        assert_eq!(snapshot.name(job), Some("fnf:beekeeper"));
+        assert_eq!((job.is_job(), job.max_tickets()), (true, 1));
+        assert_eq!(PoiType::Beehive.max_tickets(), 0);
+        for taken in ["minecraft:barrel", "minecraft:bell"] {
+            let err = PoiSnapshot::prepare(vec![("fnf:x".into(), vec![block(taken)])]).unwrap_err();
+            assert!(err.contains("already belongs"), "{err}");
+        }
+        let bed = BlockState {
+            name: "minecraft:red_bed".into(),
+            properties: [("part".to_owned(), "head".to_owned())].into(),
+        };
+        assert!(PoiSnapshot::prepare(vec![("fnf:x".into(), vec![bed])]).is_err());
     }
 }

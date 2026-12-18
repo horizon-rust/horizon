@@ -14,6 +14,14 @@
 //!   `/summon`ed axolotl's `finalizeSpawn`; 0 (default) never spawns on its own.
 //! - `breed_weight`: the chance, in 1200, that a bred baby is this variant (vanilla's blue is 1
 //!   in 1200 and is not changed); 0 (default) never.
+//! - `ambient_sound` + `ambient_sound_chance`: one ambient call in N (default 0: never) plays this
+//!   sound instead of the axolotl's own (a glow squid's, for More Axolotl Variants' glowxolotl).
+//!   The draw comes first and also covers a playing-dead axolotl, as a mixin on
+//!   `getAmbientSound` does.
+//! - `particle` with `particle_hits` out of `particle_draws` (default 1 of 32): each client tick
+//!   draws `0..particle_draws` and a hit adds one `particle` at a random spot of the body's width
+//!   times `particle_spread` (default 0.6, an adult) or `particle_baby_spread` (default 0.3),
+//!   at the feet height, with no velocity.
 use std::sync::RwLock;
 
 pub const VANILLA: [&str; 5] = ["lucy", "wild", "gold", "cyan", "blue"];
@@ -22,7 +30,7 @@ pub const COMMON: i32 = 4;
 /// The denominator of vanilla's rare blue and of `breed_weight`.
 pub const BREED_DENOMINATOR: i32 = 1200;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Variant {
     pub id: String,
     pub texture: String,
@@ -35,6 +43,22 @@ pub struct Variant {
     pub rainbow_name: Option<String>,
     pub spawn_weight: u32,
     pub breed_weight: u32,
+    /// `ambient_sound` of the file, trimmed of `minecraft:`.
+    pub ambient_sound: Option<&'static str>,
+    /// `ambient_sound_chance`: the sound is one ambient call in this many (0: never).
+    pub ambient_sound_chance: u32,
+    pub particle: Option<ParticleRule>,
+}
+
+/// A variant's own particle, drawn on a client every tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParticleRule {
+    pub kind: &'static str,
+    /// A tick draws `0..draws`; a draw below `hits` adds one particle.
+    pub hits: u32,
+    pub draws: u32,
+    pub spread: f64,
+    pub baby_spread: f64,
 }
 
 static EXTRA: RwLock<Vec<Variant>> = RwLock::new(Vec::new());
@@ -65,6 +89,22 @@ pub fn parse(id: &str, text: &str) -> Result<Variant, String> {
         .as_str()
         .map_or_else(|| texture.clone(), |t| t.trim_start_matches("minecraft:").to_owned());
     let weight = |key: &str| doc[key].as_u64().unwrap_or(0).min(100_000) as u32;
+    let bare = |key: &str| {
+        doc[key]
+            .as_str()
+            .map(|s| super::entity_sounds::intern_full_id(s.trim_start_matches("minecraft:")))
+    };
+    let ambient_sound = bare("ambient_sound");
+    let ambient_sound_chance = if ambient_sound.is_some() { weight("ambient_sound_chance") } else { 0 };
+    let draws = doc["particle_draws"].as_u64().unwrap_or(32).clamp(1, 100_000) as u32;
+    let spread = |key: &str, default: f64| doc[key].as_f64().filter(|s| s.is_finite()).unwrap_or(default).clamp(0.0, 16.0);
+    let particle = bare("particle").map(|kind| ParticleRule {
+        kind,
+        hits: (doc["particle_hits"].as_u64().unwrap_or(1).min(100_000) as u32).min(draws),
+        draws,
+        spread: spread("particle_spread", 0.6),
+        baby_spread: spread("particle_baby_spread", 0.3),
+    });
     Ok(Variant {
         id: id.to_owned(),
         texture,
@@ -74,6 +114,9 @@ pub fn parse(id: &str, text: &str) -> Result<Variant, String> {
         rainbow_name: doc["rainbow_name"].as_str().map(str::to_owned),
         spawn_weight: weight("spawn_weight"),
         breed_weight: weight("breed_weight").min(BREED_DENOMINATOR as u32),
+        ambient_sound,
+        ambient_sound_chance,
+        particle,
     })
 }
 
@@ -129,6 +172,19 @@ pub fn glow_texture(index: u8, baby: bool) -> Option<String> {
     if baby { &v.glow_baby_texture } else { &v.glow_texture }.clone()
 }
 
+/// The sound a mod's variant plays on one ambient call in `chance` (see `ambient_sound`).
+pub fn ambient_sound(index: u8) -> Option<(&'static str, u32)> {
+    let extra = extra();
+    let v = extra.get(usize::from(index).checked_sub(VANILLA.len())?)?;
+    Some((v.ambient_sound?, v.ambient_sound_chance)).filter(|(_, chance)| *chance > 0)
+}
+
+/// The client particle a mod's variant draws every tick, if it has one.
+pub fn particle(index: u8) -> Option<ParticleRule> {
+    let extra = extra();
+    extra.get(usize::from(index).checked_sub(VANILLA.len())?)?.particle
+}
+
 /// Whether the variant's body is rainbow tinted for an axolotl with this custom name.
 pub fn rainbow(index: u8, custom_name: Option<&str>) -> bool {
     let extra = extra();
@@ -174,6 +230,10 @@ pub fn breed_pick(draw: i32) -> Option<u8> {
     None
 }
 
+/// Tests that replace the global registry take this one at a time.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,12 +248,16 @@ mod tests {
             rainbow_name: None,
             spawn_weight: spawn,
             breed_weight: breed,
+            ambient_sound: None,
+            ambient_sound_chance: 0,
+            particle: None,
         }
     }
 
     /// One test: the registry is global.
     #[test]
     fn mod_variants_get_indexes_after_vanillas_and_weights() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set(vec![variant("zed:b", 0, 0), variant("zed:a", 3, 5), variant("zed:a", 9, 9)]);
         assert_eq!(count(), 7);
         // Sorted by id: a is 5, b is 6; a duplicate is dropped.
@@ -205,15 +269,103 @@ mod tests {
         assert_eq!(texture(5, false).as_deref(), Some("zed:a_tex"));
         assert_eq!(texture(5, true).as_deref(), Some("zed:a_baby"));
         assert_eq!(texture(3, false), None);
+        // Neither of these has a sound or a particle.
+        assert_eq!((ambient_sound(5), particle(5), ambient_sound(2), particle(2)), (None, None, None, None));
         // Spawn: 4 common draws, then a's 3.
         assert_eq!(spawn_bound(), 7);
         assert_eq!((0..7).map(spawn_pick).collect::<Vec<_>>(), [0, 1, 2, 3, 5, 5, 5]);
         // Breeding: a's 5 of 1200.
         assert_eq!(breed_total(), 5);
         assert_eq!((breed_pick(0), breed_pick(4), breed_pick(5)), (Some(5), Some(5), None));
+        // A glowing one: the sound one call in 4, the particle 2 draws of 32.
+        let glow = parse(
+            "zed:g",
+            r#"{"texture":"zed:t","ambient_sound":"minecraft:entity.glow_squid.ambient","ambient_sound_chance":4,"particle":"minecraft:glow","particle_hits":2}"#,
+        )
+        .unwrap();
+        set(vec![glow]);
+        assert_eq!(ambient_sound(5), Some(("entity.glow_squid.ambient", 4)));
+        let rule = particle(5).unwrap();
+        assert_eq!((rule.kind, rule.hits, rule.draws, rule.spread, rule.baby_spread), ("glow", 2, 32, 0.6, 0.3));
         set(Vec::new());
         assert_eq!((count(), spawn_bound(), breed_total()), (5, 4, 0));
+        assert_eq!((ambient_sound(5), particle(5)), (None, None));
         assert_eq!(from_nbt(5), 0);
+    }
+
+    /// More Axolotl Variants' glowxolotl: `getAmbientSound` gives the glow squid's sound one call in
+    /// four (`floor(random * 4) == 2`), and `baseTick` adds a `glow` particle when `floor(random * 32)`
+    /// is 2 or 4, at `getRandomX/Z(0.6)` of an adult and `0.3` of a baby, at the feet.
+    #[test]
+    fn a_glow_variant_makes_its_sound_and_particle_as_the_original() {
+        use crate::mobs::{Mob, MobEvent, Species, ambient, entity_sounds};
+        use horizon_core::{geometry::Vec3, random::LegacyRandom};
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let glow = parse(
+            "zed:g",
+            r#"{"texture":"t","ambient_sound":"minecraft:entity.glow_squid.ambient","ambient_sound_chance":4,"particle":"glow","particle_hits":2}"#,
+        )
+        .unwrap();
+        set(vec![glow]);
+        let mut kind = crate::mobs::sensor_scan_tests::kind();
+        let k = std::sync::Arc::make_mut(&mut kind);
+        k.id = "minecraft:axolotl".into();
+        k.species = Species::Axolotl;
+        let mut m = Mob::new(1, kind, Vec3::new(10.0, 60.0, 20.0), 0.0);
+        let at_index = |m: &mut Mob, v: u8| m.extra.variant = v;
+        // Sound: 4000 calls, about a quarter of them the glow squid's; lucy never.
+        let mut rolls = |m: &mut Mob| {
+            (0..4000)
+                .filter(|_| {
+                    let mut events = Vec::new();
+                    m.silent = false;
+                    let before = events.len();
+                    entity_sounds::ambient_variant_for_test(m, &mut events);
+                    events.len() > before
+                })
+                .count()
+        };
+        at_index(&mut m, 0);
+        assert_eq!(rolls(&mut m), 0);
+        at_index(&mut m, 5);
+        let played = rolls(&mut m);
+        assert!((850..1150).contains(&played), "{played}");
+        // Particles: 2 draws of 32, over a tick count, only for the variant that has them.
+        let mut random = LegacyRandom::new(7);
+        let mut count = |m: &Mob| {
+            let mut out = Vec::new();
+            for _ in 0..32_000 {
+                ambient::client_particles(m, &mut random, &mut out);
+            }
+            out
+        };
+        at_index(&mut m, 0);
+        assert!(count(&m).is_empty());
+        at_index(&mut m, 5);
+        let adult = count(&m);
+        assert!((1800..2200).contains(&adult.len()), "{}", adult.len());
+        let reach = |events: &[MobEvent], half: f64| {
+            events.iter().all(|e| match e {
+                MobEvent::ParticleAt { kind, at, velocity } => {
+                    *kind == "glow"
+                        && *velocity == [0.0; 3]
+                        && at[1] == 60.0
+                        && (at[0] - 10.0).abs() <= half
+                        && (at[2] - 20.0).abs() <= half
+                }
+                _ => false,
+            })
+        };
+        let width = f64::from(m.width());
+        assert!(reach(&adult, width * 0.6));
+        // The spread is used: some land beyond the baby's.
+        assert!(!reach(&adult, width * 0.3));
+        m.extra.age = -24000;
+        assert!(m.is_baby());
+        let baby = count(&m);
+        let width = f64::from(m.width());
+        assert!(reach(&baby, width * 0.3));
+        set(Vec::new());
     }
 
     #[test]
@@ -223,5 +375,13 @@ mod tests {
         assert!(parse("zed:a", r#"{"spawn_weight":2}"#).is_err());
         let g = parse("zed:g", r#"{"texture":"zed:entity/g","glow_texture":"zed:entity/g_gl","rainbow_name":"party"}"#).unwrap();
         assert_eq!((g.glow_texture.as_deref(), g.rainbow_name.as_deref()), (Some("zed:entity/g_gl"), Some("party")));
+        // A sound with no chance never plays; a particle's draws and hits are bounded.
+        let s = parse("zed:s", r#"{"texture":"t","ambient_sound":"zed:boop"}"#).unwrap();
+        assert_eq!((s.ambient_sound, s.ambient_sound_chance, s.particle), (Some("zed:boop"), 0, None));
+        let p = parse("zed:p", r#"{"texture":"t","particle":"glow","particle_hits":99,"particle_draws":8,"particle_spread":0.2,"particle_baby_spread":-1}"#)
+            .unwrap()
+            .particle
+            .unwrap();
+        assert_eq!((p.hits, p.draws, p.spread, p.baby_spread), (8, 8, 0.2, 0.0));
     }
 }

@@ -305,6 +305,39 @@ impl<'a> GoalContext<'a> {
     pub fn jump(&mut self) {
         self.inner.jump()
     }
+    /// A bee's `ticksUntilCanPollinate` (`remainingCooldownBeforeLocatingNewFlower`): the ticks
+    /// before its own flower goal looks for a flower again, counted down each tick, and set to
+    /// 20 to 60 when it finds none and 200 when it stops. A mod goal on `minecraft:bee` (Friends &
+    /// Foes' moobloom pollination) waits for it to reach 0 and sets it itself when done, so the
+    /// bee does not go straight back to a flower. `None` when this goal's mob is no bee.
+    pub fn bee_ticks_until_can_pollinate(&self) -> Option<i32> {
+        self.inner.bee_ticks_until_can_pollinate()
+    }
+    /// Sets [`bee_ticks_until_can_pollinate`](GoalContext::bee_ticks_until_can_pollinate). False,
+    /// and nothing set, when this goal's mob is no bee.
+    pub fn set_bee_ticks_until_can_pollinate(&mut self, ticks: i32) -> bool {
+        self.inner.set_bee_ticks_until_can_pollinate(ticks)
+    }
+    /// Whether the bee's own flower goal (`BeePollinateGoal`) is running: it hovers at a flower
+    /// and takes the bee's movement. A mod goal that pollinates something else starts only while
+    /// this is false. `None` when this goal's mob is no bee.
+    pub fn bee_flower_goal_running(&self) -> Option<bool> {
+        self.inner.bee_flower_goal_running()
+    }
+    /// Whether the bee is angry (`NeutralMob.isAngry`: its anger timer has not run out). `None`
+    /// when this goal's mob is no bee.
+    pub fn bee_angry(&self) -> Option<bool> {
+        self.inner.bee_angry()
+    }
+    /// Whether the bee carries nectar (`Bee.hasNectar`). `None` when this goal's mob is no bee.
+    pub fn bee_has_nectar(&self) -> Option<bool> {
+        self.inner.bee_has_nectar()
+    }
+    /// `Bee.setHasNectar`: the bee has nectar (and the time without it starts over) or has none.
+    /// False, and nothing set, when this goal's mob is no bee.
+    pub fn set_bee_has_nectar(&mut self, nectar: bool) -> bool {
+        self.inner.set_bee_has_nectar(nectar)
+    }
     /// `RangedAttackMob.performRangedAttack`'s shot: a projectile of `kind`
     /// leaves `from`, owned by this mob, with `Projectile.shoot(direction,
     /// speed, inaccuracy)` drawn from the mob's random, and joins the level
@@ -346,6 +379,30 @@ pub trait GoalCxBackend {
     fn set_target(&mut self, target: Option<LivingRef>) -> bool;
     /// `GoalContext::jump`.
     fn jump(&mut self);
+    /// `GoalContext::bee_ticks_until_can_pollinate`.
+    fn bee_ticks_until_can_pollinate(&self) -> Option<i32> {
+        None
+    }
+    /// `GoalContext::set_bee_ticks_until_can_pollinate`.
+    fn set_bee_ticks_until_can_pollinate(&mut self, _ticks: i32) -> bool {
+        false
+    }
+    /// `GoalContext::bee_flower_goal_running`.
+    fn bee_flower_goal_running(&self) -> Option<bool> {
+        None
+    }
+    /// `GoalContext::bee_angry`.
+    fn bee_angry(&self) -> Option<bool> {
+        None
+    }
+    /// `GoalContext::bee_has_nectar`.
+    fn bee_has_nectar(&self) -> Option<bool> {
+        None
+    }
+    /// `GoalContext::set_bee_has_nectar`.
+    fn set_bee_has_nectar(&mut self, _nectar: bool) -> bool {
+        false
+    }
     /// `GoalContext::shoot`.
     fn shoot(
         &mut self,

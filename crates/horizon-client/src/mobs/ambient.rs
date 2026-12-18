@@ -114,6 +114,20 @@ pub fn client_particles(m: &Mob, random: &mut impl RandomSource, out: &mut Vec<M
                 });
             }
         }
+        // The `particle` of an axolotl variant a mod adds (More Axolotl Variants' glowxolotl): one
+        // `Math.random` draw a tick, and a hit puts the particle at `getRandomX(spread)`, the
+        // feet and `getRandomZ(spread)`.
+        Species::Axolotl => {
+            let Some(rule) = super::axolotl_variants::particle(m.extra.variant) else { return };
+            if random.next_int_bound(rule.draws as i32).unwrap_or(rule.draws as i32) >= rule.hits as i32 {
+                return;
+            }
+            let spread = if m.is_baby() { rule.baby_spread } else { rule.spread };
+            let width = f64::from(m.width());
+            let x = m.position.x + width * ((2.0 * random.next_double() - 1.0) * spread);
+            let z = m.position.z + width * ((2.0 * random.next_double() - 1.0) * spread);
+            out.push(MobEvent::ParticleAt { kind: rule.kind, at: [x, m.position.y, z], velocity: [0.0; 3] });
+        }
         Species::Bee => {
             if !bee::has_nectar(m)
                 || !bee::get(m).is_some_and(|b| b.crops_grown < 10)
