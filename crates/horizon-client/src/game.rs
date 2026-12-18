@@ -2051,6 +2051,9 @@ struct Game<'a> {
     extras: extras::ExtrasState,
     /// The PvP & HUD options' state (`game/entities/pvp.rs`).
     pvp: pvp::PvpState,
+    /// The server's legacy combat rule, latched once per server tick
+    /// (`game/world/legacy_rules.rs`), so one hit sees one rule.
+    legacy_combat: std::cell::Cell<bool>,
     /// Horizon mods (`game/modding/mods/mod.rs`), none running unless turned on.
     mods: mods::ModsState,
     /// The in-game browser's worker, separate from the cloneable reload inputs.
@@ -2103,6 +2106,8 @@ struct Game<'a> {
     flight: Option<control::Flight>,
     /// A view-only camera pose from the control socket (`camera pose`).
     control_camera: Option<control::ControlCamera>,
+    /// The view-only camera path built and played through the control socket.
+    control_camera_path: control::ControlCameraPath,
     /// The running agent action from the control socket (game/runtime/agent/mod.rs).
     agent: agent::Agent,
     /// Widget commands waiting for the frame after a click (game/runtime/ui_control.rs).
@@ -8723,7 +8728,10 @@ impl Game<'_> {
         });
         let sequence_roll = self.sequence_frame_roll.take();
         self.posed_roll = if mod_camera && view.is_some() {
-            sequence_roll.unwrap_or_else(|| self.native_camera_roll_now(camera_alpha as f32))
+            self.control_camera
+                .and_then(|camera| camera.roll)
+                .or(sequence_roll)
+                .unwrap_or_else(|| self.native_camera_roll_now(camera_alpha as f32))
         } else {
             0.0
         };
@@ -9414,6 +9422,8 @@ impl Game<'_> {
         let glowing = std::mem::take(self.glowing_vertices.get_mut());
         let shadow_only = std::mem::take(self.shadow_only_vertices.get_mut());
         let skin = std::mem::take(self.skin_frame.get_mut());
+        let shader_game_time =
+            horizon_client::gfx::shader_game_time(self.world.game_time, alpha as f32);
         let frame = Frame {
             weather: &weather,
             weather_time: horizon_client::weather::Time::new(self.world.game_time, alpha as f32),
@@ -9533,7 +9543,7 @@ impl Game<'_> {
             pack: pack_inputs,
             border,
             game_time: self.world.game_time as f32,
-            shader_game_time: ((self.world.game_time % 24000) as f32 + alpha as f32) / 24000.0,
+            shader_game_time,
             crumbling_sprite: frame_geometry::crumbling_sprite(&self.gui.atlas.sprites),
             end_portal_sprites: ["environment/end_sky", "entity/end_portal/end_portal"].map(|n| {
                 self.gui
@@ -9567,7 +9577,7 @@ impl Game<'_> {
                         (camera.y.floor() - camera.y) as f32,
                         (camera.z.floor() - camera.z) as f32,
                     ],
-                    game_time: ((self.world.game_time % 24000) as f32 + alpha as f32) / 24000.0,
+                    game_time: shader_game_time,
                     ..Default::default()
                 },
             },
@@ -9649,7 +9659,12 @@ impl Game<'_> {
         if !transient_overlay && self.reuse_hud(&mut hud, size) {
             return hud;
         }
+        self.screen_state.build.clear_drawn_widgets();
+        self.screen_state.build.widget_render_canceled.set(false);
         horizon_client::spans::time("hud", || self.hud_into(size, &mut hud));
+        if transient_overlay {
+            self.screen_state.build.clear_drawn_widgets();
+        }
         self.flush_ime(&mut hud);
         self.native_gui_render_post(&mut hud, self.ui.hide_gui, self.focused);
         // A mod hiding the reload overlay drew over this frame in
@@ -10212,6 +10227,17 @@ impl Game<'_> {
             }
             if let Some(post) = &mouse_post
                 && self.container_mouse_input_pre(post)
+            {
+                mouse_post = None;
+                return Ok(());
+            }
+            // Buttons drawn by screen_widgets also receive the pad's synthetic left press.
+            if let WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } = &event
+                && self.press_screen_widget()
             {
                 mouse_post = None;
                 return Ok(());
@@ -11245,6 +11271,7 @@ impl Game<'_> {
                         self.reconnect_when_due()?;
                         self.apply_mouse_look();
                         self.input_look(elapsed.as_secs_f32());
+                        self.advance_control_camera_path();
                         self.advance_flight();
                         self.tick_world_icon();
                     }
@@ -11359,7 +11386,7 @@ impl Game<'_> {
                             self.settings.simulation_distance,
                             self.settings.entity_distance,
                         );
-                        server.set_legacy_rules(self.settings.extras.pvp.combat.rules);
+                        self.apply_pvp_legacy_rules();
                     }
                     self.clock.end_frame(self.pause);
                     self.poll_panorama();
@@ -12074,6 +12101,7 @@ impl<'a> Game<'a> {
             pending_bench: None,
             flight: None,
             control_camera: None,
+            control_camera_path: Default::default(),
             ui_wait: Default::default(),
             events: Default::default(),
             input_trace: Default::default(),
@@ -12089,6 +12117,7 @@ impl<'a> Game<'a> {
             frame_graph: Default::default(),
             extras: Default::default(),
             pvp: Default::default(),
+            legacy_combat: std::cell::Cell::new(false),
             mods: mod_sources,
             mod_jobs: Default::default(),
             recipe_tables: Default::default(),

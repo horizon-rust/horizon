@@ -14,6 +14,7 @@ pub(in crate::game) use fire::{
 };
 use mod_api::{
     BlockEntityDataSource, BlockEntityRef, BlockSoundCause, BlockSoundType, ClockAdjustment,
+    WebSocketEvent, WebSocketTicket,
 };
 
 use super::native_data_maps::DataMapType;
@@ -103,7 +104,7 @@ use mod_api::{
 };
 pub(crate) use mod_api::{
     BlockRim, ClientPacket, ClientPayload, ColoredLight, ContainerLootFilled, ExplosionStart,
-    ItemFished, LootDrops, PanelEvent, PortalShape, ScreenChild, ScreenView,
+    ItemFished, LootDrops, PanelEvent, PortalShape, ScreenChild, ScreenView, ScreenWidget,
 };
 use mod_api::{
     CameraType, Despawn, Identifier, MobRef, PermissionLevel, RailShape, SoundPlay, SoundRef,
