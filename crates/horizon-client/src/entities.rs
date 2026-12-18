@@ -74,6 +74,55 @@ pub fn move_applies(wanted: Vec3, moved: Vec3) -> bool {
     moved_sq > 1.0e-7 || wanted.length_squared() - moved_sq < 1.0e-7
 }
 
+/// `Entity.checkSupportingBlock` for a nonliving body. The caller has applied
+/// the move already, so the retry backs up only the resolved horizontal step.
+/// No movement argument is `setOnGround` (e.g. /tp), not a zero-vector move.
+pub fn check_body_support(
+    scene: &mut SceneCollisions,
+    position: Vec3,
+    bounds: Aabb,
+    on_ground: bool,
+    movement: Option<Vec3>,
+    context: Option<horizon_world::collision_context::CollisionContext<'_>>,
+    support: &mut horizon_world::ground_support::GroundState,
+) {
+    let context =
+        context.unwrap_or_else(|| SceneCollisions::subject_context(scene.subject, position.y));
+    let _ = support.check_support(on_ground, bounds, movement, |foot| {
+        horizon_world::ground_support::find_supporting_block(
+            scene, context, position, foot, 1_000_000,
+        )
+    });
+}
+
+/// `Entity.getOnPos` for items, orbs and TNT. A live level provides its
+/// bound fence and wall tags; isolated ticks without a registry have no tags.
+pub fn body_on_pos(
+    world: &World,
+    facts: &BlockFacts,
+    blocks: Option<&BoundMovementProperties>,
+    position: Vec3,
+    support: Option<BlockPos>,
+    offset: f32,
+) -> BlockPos {
+    if let Some(blocks) = blocks {
+        return crate::motion::block_support_at(world, blocks, position, support, offset);
+    }
+    let y = (position.y - f64::from(offset)).floor_i32();
+    let Some(p) = support else {
+        return BlockPos::new(position.x.floor_i32(), y, position.z.floor_i32());
+    };
+    if y == p.y {
+        return p;
+    }
+    let state = facts.get(world.block(p.x, p.y, p.z));
+    if state.has_class("FenceGateBlock") {
+        p
+    } else {
+        BlockPos::new(p.x, y, p.z)
+    }
+}
+
 /// `SlimeBlock.stepOn`: a slow walk or slide on slime drags the horizontal
 /// speed (`0.4 + |dy| * 0.2`); a fast vertical speed leaves it alone.
 pub fn slime_step_on_scale(velocity_y: f64) -> Option<f64> {
@@ -264,6 +313,7 @@ pub struct ItemEntity {
     pub previous: Vec3,
     pub velocity: Vec3,
     pub on_ground: bool,
+    pub support: horizon_world::ground_support::GroundState,
     /// `Entity.fallDistance`: grown by each move down outside water, handed to the block's
     /// `fallOn` on landing ([`ItemStep::landed`]), then reset.
     pub fall_distance: f64,
@@ -566,7 +616,7 @@ impl ItemEntity {
             self.bounds(),
             &mut self.velocity,
         );
-        let alive = self.tick_settle(world, facts, no_physics, step, context);
+        let alive = self.tick_settle(world, facts, no_physics, step, blocks, context);
         let before = self.velocity;
         let (water, _) = self.update_fluids(world, fluids, context);
         self.water_entry(water > 0.0, false, before, &mut |_| {});
@@ -769,20 +819,27 @@ impl ItemEntity {
         facts: &BlockFacts,
         no_physics: bool,
         step: ItemStep,
+        blocks: Option<&BoundMovementProperties>,
         context: &horizon_world::native_load_context::LoopContext,
     ) -> bool {
         if step.movement.is_some() {
             // Entity.applyEffectsFromBlocks -> SlimeBlock.stepOn, with the
             // vertical speed the bounce just left (before the air drag).
             if !no_physics {
-                self.slime_step_on(world, facts);
+                self.slime_step_on(world, facts, blocks);
             }
             // `float friction = getAirDrag()` (0.98F); on the ground, times
             // the block's friction as a float, then widened for the scale.
             let mut friction = 0.98_f32;
             if self.on_ground {
-                let below =
-                    BlockPos::containing(self.position.subtract(Vec3::new(0.0, 0.999_999, 0.0)));
+                let below = body_on_pos(
+                    world,
+                    facts,
+                    blocks,
+                    self.position,
+                    self.support.supporting_block,
+                    0.999_999,
+                );
                 friction *= block_friction(context, self.id, "minecraft:item", world, facts, below);
             }
             let friction = f64::from(friction);
@@ -802,11 +859,14 @@ impl ItemEntity {
             // (Game::sweep_item_inside), where the level host for a part's
             // contact is: the item's own tick sees the world read-only.
             if self.on_ground {
-                let p = BlockPos::containing(self.position.add_vector(Vec3::new(
-                    0.0,
-                    -f64::from(0.2_f32),
-                    0.0,
-                )));
+                let p = body_on_pos(
+                    world,
+                    facts,
+                    blocks,
+                    self.position,
+                    self.support.supporting_block,
+                    0.2,
+                );
                 let state = world.block(p.x, p.y, p.z);
                 crate::block_contact::step_on(
                     &facts.get(state).name,
@@ -855,15 +915,23 @@ impl ItemEntity {
     }
     /// `SlimeBlock.stepOn` for an item on the ground: slow vertical speed
     /// drags the horizontal speed, on idle ticks too.
-    fn slime_step_on(&mut self, world: &World, facts: &BlockFacts) {
+    fn slime_step_on(
+        &mut self,
+        world: &World,
+        facts: &BlockFacts,
+        blocks: Option<&BoundMovementProperties>,
+    ) {
         if !self.on_ground {
             return;
         }
-        let p = BlockPos::containing(self.position.add_vector(Vec3::new(
-            0.0,
-            -f64::from(0.2_f32),
-            0.0,
-        )));
+        let p = body_on_pos(
+            world,
+            facts,
+            blocks,
+            self.position,
+            self.support.supporting_block,
+            0.2,
+        );
         if &*facts.get(world.block(p.x, p.y, p.z)).name != "minecraft:slime_block" {
             return;
         }
@@ -881,6 +949,7 @@ impl ItemEntity {
         self.velocity = horizon_world::piston_push::bounce_velocity(movement, self.velocity);
         self.on_ground = false;
         self.needs_sync = true;
+        self.support = Default::default();
     }
     /// `HoneyBlock.entityInside` for the honey blocks this item's box is in
     /// (`Entity.checkInsideBlocks`, deflated by `1.0E-5`). Slide sounds and
@@ -983,6 +1052,15 @@ pub(crate) fn lava_cauldron_contacts(
     contacts
 }
 
+/// Whether `bounds` contacts the inside shape of the lava cauldron at
+/// `(x, y, z)`: `LavaCauldronBlock.getEntityInsideCollisionShape`, the
+/// cauldron's solid shape plus its contents (12 pixels wide, from 4 through
+/// 15 pixels high). In particular, the rim and feet count too, but air above
+/// the contents does not.
+pub(crate) fn lava_cauldron_contact(bounds: Aabb, x: i32, y: i32, z: i32) -> bool {
+    touches_lava_cauldron(BlockPos::new(x, y, z), bounds, Vec3::ZERO)
+}
+
 /// `Entity.checkInsideBlocks` for a vehicle's move. The first effects pass
 /// walks the recorded move axis by axis; the second uses old to current.
 pub fn swept_lava_cauldrons(
@@ -1076,6 +1154,7 @@ pub struct ExperienceOrb {
     /// `ExperienceOrb.age`: a negative saved age extends the time until 6000.
     pub age: i32,
     pub on_ground: bool,
+    pub support: horizon_world::ground_support::GroundState,
     /// `ExperienceOrb.count`: orbs merged into this one; each pickup gives
     /// `value` once and takes one off.
     pub count: u32,
@@ -1107,6 +1186,8 @@ pub struct ExperienceOrb {
 /// finishes (the long-move cast, `checkFallDamage`'s HIT_GROUND).
 #[derive(Clone, Copy, Debug)]
 pub struct OrbMove {
+    /// A canceled Entity.move has no checkFallDamage, even on a grounded orb.
+    pub skipped: bool,
     pub from: Vec3,
     pub moved: Vec3,
     /// `Entity.isInWater` from this tick's fluid step.
@@ -1133,6 +1214,7 @@ impl ExperienceOrb {
             value,
             age: 0,
             on_ground: false,
+            support: Default::default(),
             count: 1,
             ticks: 0,
             health: 5,
@@ -1349,6 +1431,7 @@ impl ExperienceOrb {
             context,
             Some(on_sound),
             entities,
+            None,
             &mut |_, _| false,
         )
     }
@@ -1369,6 +1452,7 @@ impl ExperienceOrb {
         context: &horizon_world::native_load_context::LoopContext,
         on_sound: Option<&mut dyn FnMut([f64; 3], f32)>,
         entities: &[Aabb],
+        blocks: Option<&BoundMovementProperties>,
         invulnerable: &mut dyn FnMut(&mut World, &str) -> bool,
     ) -> (bool, OrbMove) {
         self.tick_among_inner(
@@ -1383,6 +1467,7 @@ impl ExperienceOrb {
             context,
             on_sound,
             entities,
+            blocks,
             &mut |world, damage| invulnerable(world, damage),
         )
     }
@@ -1401,6 +1486,7 @@ impl ExperienceOrb {
         context: &horizon_world::native_load_context::LoopContext,
         on_sound: Option<&mut dyn FnMut([f64; 3], f32)>,
         entities: &[Aabb],
+        blocks: Option<&BoundMovementProperties>,
         invulnerable: &mut dyn FnMut(&mut W, &str) -> bool,
     ) -> (bool, OrbMove) {
         // `ExperienceOrb.tick`'s client prologue: on a client the orb's first
@@ -1518,15 +1604,18 @@ impl ExperienceOrb {
         // Entity.collide: the world border's walls and the entities that
         // `canBeCollidedWith` it (a boat, a shulker) stop the orb too.
         let border = border.map(|b| (b, [self.position.x, self.position.z]));
-        let moved = crate::move_gate::scene_resolve_in_border_with(
+        let mut collisions = crate::collisions::EntityCollisions {
+            blocks: scene,
+            entities,
+            border,
+        };
+        let moved = crate::move_gate::entities_resolve(
             &mut gate,
-            scene,
+            &mut collisions,
             bounds,
             wanted,
             0.0,
             self.on_ground,
-            border,
-            entities,
         )
         .unwrap_or(Vec3::ZERO);
         let from = self.position;
@@ -1535,7 +1624,21 @@ impl ExperienceOrb {
             self.position.y + moved.y,
             self.position.z + moved.z,
         ));
-        self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
+        if !gate.skipped()
+            && (wanted.y != 0.0
+                || context.side() == horizon_world::native_load_context::LoopSide::Server)
+        {
+            self.on_ground = wanted.y < 0.0 && moved.y != wanted.y;
+            check_body_support(
+                &mut collisions.blocks,
+                self.position,
+                self.bounds(),
+                self.on_ground,
+                Some(moved),
+                None,
+                &mut self.support,
+            );
+        }
         // Entity.move's restituteMovementAfterCollisions, an orb's bounciness
         // 0: each collided axis's velocity is zeroed — x and z by Mth.equal's
         // 1.0E-5, y exactly.
@@ -1593,8 +1696,14 @@ impl ExperienceOrb {
         // friction multiplied in as a float, widened once for the scale.
         let mut friction = 0.98_f32;
         if self.on_ground {
-            let below =
-                BlockPos::containing(self.position.subtract(Vec3::new(0.0, 0.999_999, 0.0)));
+            let below = body_on_pos(
+                world,
+                facts,
+                blocks,
+                self.position,
+                self.support.supporting_block,
+                0.999_999,
+            );
             let kind = "minecraft:experience_orb";
             friction *= block_friction(context, self.id, kind, world, facts, below);
         }
@@ -1614,6 +1723,7 @@ impl ExperienceOrb {
         }
         self.age += 1;
         let step = OrbMove {
+            skipped: gate.skipped(),
             from,
             moved,
             in_water,
@@ -2107,7 +2217,7 @@ impl ItemFrame {
             "minecraft:item_frame"
         }
     }
-    /// ItemFrame.createBoundingBox (without a framed map): (min, max), or the
+    /// `ItemFrame.createBoundingBox`: a framed map spans the whole block, or the
     /// `entity_size` answer's box centered on the frame when a listener changed its size.
     pub fn bounds(&self) -> ([f64; 3], [f64; 3]) {
         let s = self.step().map(f64::from);
@@ -2121,7 +2231,9 @@ impl ItemFrame {
                 std::array::from_fn(|i| c[i] + size[i] / 2.0),
             );
         }
-        let size: [f64; 3] = std::array::from_fn(|i| if s[i] != 0.0 { 0.0625 } else { 0.75 });
+        let map = self.item.as_ref().and_then(|item| item.data()?.map_id);
+        let width = if map.is_some() { 1.0 } else { 0.75 };
+        let size: [f64; 3] = std::array::from_fn(|i| if s[i] != 0.0 { 0.0625 } else { width });
         (
             std::array::from_fn(|i| c[i] - size[i] / 2.0),
             std::array::from_fn(|i| c[i] + size[i] / 2.0),
@@ -2174,8 +2286,16 @@ pub struct ArmorStand {
     pub on_ground: bool,
     /// `yRot`, which the body follows (`ArmorStand.tickHeadTurn`: `yBodyRot`).
     pub yaw: f32,
-    /// `yBodyRotO`: the body's yaw at the start of the tick.
+    /// `yRotO`: the yaw at the start of the tick.
     pub previous_yaw: f32,
+    /// `LivingEntity.yBodyRot` on the server. Remote stands interpolate `yaw` directly.
+    pub body_yaw: f32,
+    /// `LivingEntity.yBodyRotO`: the stand's body yaw at the start of the tick.
+    pub previous_body_yaw: f32,
+    /// `LivingEntity.yHeadRot`: the stand's head yaw.
+    pub head_yaw: f32,
+    /// `LivingEntity.yHeadRotO`: the stand's head yaw at the start of the tick.
+    pub previous_head_yaw: f32,
     /// `Entity.xRotO`: the pitch at the start of the tick, snapped with
     /// `previous_yaw` so a previous rotation never mixes two poses.
     pub previous_pitch: f32,
@@ -2507,6 +2627,10 @@ impl ArmorStand {
             on_ground: false,
             yaw,
             previous_yaw: yaw,
+            body_yaw: yaw,
+            previous_body_yaw: yaw,
+            head_yaw: yaw,
+            previous_head_yaw: yaw,
             previous_pitch: 0.0,
             equipment: Default::default(),
             small: false,
@@ -2539,6 +2663,14 @@ impl ArmorStand {
             powder_snow_walkable: false,
             size_answer: None,
         }
+    }
+    /// `ArmorStand.setYBodyRot`: writes `yBodyRotO`, `yRotO`, `yHeadRot`, and
+    /// `yHeadRotO` to `yaw`, leaving `yBodyRot` itself untouched.
+    pub fn set_body_yaw(&mut self, yaw: f32) {
+        self.previous_body_yaw = yaw;
+        self.previous_yaw = yaw;
+        self.head_yaw = yaw;
+        self.previous_head_yaw = yaw;
     }
     /// `LivingEntity.addEffect` for a stand: the incoming instance updates
     /// the active one by vanilla's comparison. (Mobs keep a weaker beaten
@@ -3333,6 +3465,7 @@ mod fire_environment_tests {
             previous: at,
             velocity: Vec3::ZERO,
             on_ground: false,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 0,
@@ -3554,6 +3687,7 @@ mod destroyed_bundle_environment_tests {
             previous: at,
             velocity: Vec3::ZERO,
             on_ground: false,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 0,
@@ -3666,6 +3800,7 @@ mod merge_tests {
             previous: at,
             velocity: Vec3::ZERO,
             on_ground: true,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age,
@@ -4054,6 +4189,7 @@ mod world_border_tests {
                 value: 1,
                 age: 0,
                 on_ground: true,
+                support: Default::default(),
                 count: 1,
                 ticks: 0,
                 health: 5,
@@ -4360,6 +4496,7 @@ mod honey_slide_tests {
             previous: at,
             velocity: Vec3::new(vx, vy, vz),
             on_ground: false,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 10,
@@ -4486,6 +4623,46 @@ mod slime_bounce_tests {
         assert!(bed > 0.0, "the bed bounces it: {bed}");
         let stone = drop(state("minecraft:stone", &[]));
         assert!(stone <= 0.0, "stone does not: {stone}");
+    }
+
+    /// `Entity.getOnPos` uses the reloadable wall tag, but fence gates
+    /// keep the support's height by block class, even with no tags.
+    #[test]
+    #[ignore = "daily"]
+    fn a_wall_removed_from_the_tag_no_longer_pins_the_step_height() {
+        let Some(v) = crate::test_fixtures::vanilla() else {
+            return;
+        };
+        let registry = v.assets.registry;
+        let file = horizon_world::registry::BlockTableFile::open(
+            &v.root.join("movement-properties.nbt"),
+            registry,
+        )
+        .unwrap();
+        let properties = horizon_world::movement_properties::MovementProperties::from_table(
+            file.table("movement").unwrap(),
+        )
+        .unwrap();
+        let blocks = properties.bind(&Default::default()).unwrap();
+        let mut world = World::new(registry.default_state("minecraft:air").unwrap(), 3);
+        world.chunks.insert(
+            (1, 1),
+            std::sync::Arc::new(crate::chunk::Chunk::empty(1, 1)),
+        );
+        let support = BlockPos::new(20, 3, 20);
+        let feet = Vec3::new(20.5, 4.5, 20.5);
+        for (block, y) in [
+            ("minecraft:cobblestone_wall", 4),
+            ("minecraft:oak_fence_gate", 3),
+        ] {
+            world
+                .set(20, 3, 20, registry.default_state(block).unwrap())
+                .unwrap();
+            for offset in [0.2, 0.999_999] {
+                let on = body_on_pos(&world, &v.facts, Some(&blocks), feet, Some(support), offset);
+                assert_eq!(on.y, if offset > 0.5 { 3 } else { y }, "{block}");
+            }
+        }
     }
 
     /// `Entity.restituteMovementAfterCollisions`: a block in `minecraft:suppresses_bounce`
@@ -4620,6 +4797,7 @@ mod slime_bounce_tests {
             previous: at,
             velocity: Vec3::ZERO,
             on_ground: true,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 10,
@@ -4680,6 +4858,7 @@ mod slime_bounce_tests {
                 prior_fall: item.fall_distance,
                 fall_move: None,
             },
+            None,
             crate::test_resources::server_loop_context(),
         );
         assert_eq!(item.velocity.x.to_bits(), 0x3fb9_1687_3333_3334);
@@ -4943,14 +5122,20 @@ mod entity_collision_tests {
                 None,
                 None,
             );
-            item.position.y
+            (item.position.y, item.support.supporting_block)
         };
-        let landed = drop(3.0);
+        let (landed, support) = drop(3.0);
+        assert_eq!(
+            support,
+            Some(horizon_core::position::BlockPos::new(20, 10, 20))
+        );
         assert!(
             (landed - top).abs() < 1.0e-9,
             "a fall over 2.5 blocks lands on the falling shape, y={landed}"
         );
-        assert!(drop(1.0) < top, "a short fall goes into the snow");
+        let (short, support) = drop(1.0);
+        assert!(short < top, "a short fall goes into the snow");
+        assert_eq!(support, None);
     }
 
     #[test]
@@ -5684,6 +5869,7 @@ mod item_destroyed_tests {
             previous: Vec3::new(8.5, 64.0, 8.5),
             velocity: Vec3::ZERO,
             on_ground: false,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 0,
@@ -5804,6 +5990,7 @@ mod render_light_tests {
             value: 3,
             age: 0,
             on_ground: false,
+            support: Default::default(),
             count: 1,
             ticks: 0,
             health: 5,
@@ -5896,6 +6083,7 @@ mod dropped_item_light_tests {
             previous: Vec3::new(0.5, previous_y, 0.5),
             velocity: Vec3::ZERO,
             on_ground: false,
+            support: Default::default(),
             vertical_collision: false,
             horizontal_collision: false,
             age: 0,
@@ -6145,6 +6333,7 @@ mod orb_lava_tests {
             value: 1,
             age: 0,
             on_ground: false,
+            support: Default::default(),
             count: 1,
             ticks: 0,
             health,
@@ -6612,6 +6801,7 @@ mod orb_lava_tests {
                     crate::test_resources::server_loop_context(),
                     Some(&mut |_, _| {}),
                     &[],
+                    None,
                     &mut |_, damage| {
                         asked.push(damage.to_string());
                         refuses
@@ -6646,6 +6836,7 @@ mod orb_lava_tests {
                     crate::test_resources::server_loop_context(),
                     Some(&mut |_, _| sounds += 1),
                     &[],
+                    None,
                     &mut |_, damage| {
                         assert_eq!(damage, "minecraft:lava");
                         calls += 1;
@@ -7164,6 +7355,7 @@ mod orb_lava_shape_tests {
             vertical_collision: false,
             horizontal_collision: false,
             random: EntityRandom::own(crate::random_source::entity()),
+            support: Default::default(),
             size_answer: None,
         };
         let item_v = item.vanilla_dims();
@@ -7191,6 +7383,7 @@ mod orb_lava_shape_tests {
             first_tick: false,
             fire_ticks: 0,
             fall_distance: 0.0,
+            support: Default::default(),
             size_answer: None,
         };
         let orb_v = orb.vanilla_dims();
@@ -7291,11 +7484,32 @@ mod lava_cauldron_probe_tests {
             ("item inside", entity_box(0.5, 64.5, 0.5, 0.25, 0.25), 1),
         ];
         for (name, bounds, expected) in cases {
+            // Pin the standalone scan still used by swept vehicle checks.
             assert_eq!(
                 lava_cauldron_contacts(&world, &registry, bounds),
                 expected,
                 "{name}"
             );
+            // The fused item scan's cauldron count for `bounds`: blocks in
+            // the deflated range passing the singular shape test.
+            let epsilon = f64::from(1e-5_f32);
+            let candidates = bounds.deflate(Vec3::new(epsilon, epsilon, epsilon));
+            let (lo, hi) = (candidates.min_position(), candidates.max_position());
+            let mut contacts = 0;
+            for x in lo.x.floor_i32()..=hi.x.floor_i32() {
+                for y in lo.y.floor_i32()..=hi.y.floor_i32() {
+                    for z in lo.z.floor_i32()..=hi.z.floor_i32() {
+                        if registry
+                            .state(world.block(x, y, z))
+                            .is_some_and(|s| s.name == "minecraft:lava_cauldron")
+                            && lava_cauldron_contact(bounds, x, y, z)
+                        {
+                            contacts += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(contacts, expected, "{name}");
         }
     }
 }
