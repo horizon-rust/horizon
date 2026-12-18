@@ -195,15 +195,23 @@ impl BiomeRegions {
         }
     }
 
-    /// A record that names dimensions but holds no region at all (what tb_record.py writes for an
-    /// imported Java world).
-    fn selector_only(&self) -> bool {
-        !self.dimensions.is_empty() && self.dimensions.values().all(|layout| layout.regions.is_empty())
+    /// A record that names dimensions but holds no region of its own (what tb_record.py writes for an
+    /// imported Java world): no region at all, or only placeholder slots (substituted regions of mods
+    /// that declare nothing here, like TerraBlender regions without biomes of their own).
+    fn selector_only(&self, declarations: &[BiomeRegionDeclaration]) -> bool {
+        !self.dimensions.is_empty()
+            && self.dimensions.values().all(|layout| {
+                layout.regions.iter().all(|r| {
+                    r.substituted && !declarations.iter().any(|d| d.mod_id == r.owner)
+                })
+            })
     }
 
     /// The installed regions in place of the saved ones: a region the record already holds
     /// keeps its saved weight, a new one takes its declared weight, and a dimension the record
-    /// names keeps its selector.
+    /// names keeps its selector. A saved placeholder slot (a substituted region whose owner declares
+    /// nothing) stays with its weight, so the other regions keep their borders; regions stay in
+    /// mod, then id, order.
     fn adopted(&self, declarations: &[BiomeRegionDeclaration]) -> Self {
         let mut adopted = Self::from_declarations(declarations);
         adopted.reported = self.reported.clone();
@@ -218,6 +226,14 @@ impl BiomeRegions {
                     region.weight = old.weight;
                 }
             }
+            for old in &saved.regions {
+                if old.substituted
+                    && !layout.regions.iter().any(|r| r.id == old.id || r.owner == old.owner)
+                {
+                    layout.regions.push(old.clone());
+                }
+            }
+            layout.regions.sort_by(|a, b| (&a.owner, &a.id).cmp(&(&b.owner, &b.id)));
         }
         adopted
     }
@@ -303,7 +319,7 @@ fn open_with(
     let Some(mut record) = BiomeRegions::read(world)? else {
         return Ok(None);
     };
-    if record.selector_only() && !declarations.is_empty() {
+    if record.selector_only(declarations) && !declarations.is_empty() {
         // An imported world's record from terrablender/tb_record.py: a selector and no regions.
         // The record exists only to be adopted, so adopt now and nobody has to click it.
         record = record.adopted(declarations);

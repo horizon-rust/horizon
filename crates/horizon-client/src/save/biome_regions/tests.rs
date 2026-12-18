@@ -717,3 +717,37 @@ fn opening_a_selector_only_record_adopts_the_installed_regions() {
     assert_eq!(fs::read(path(dir.path())).unwrap(), bytes);
     assert!(!adoptable_with(dir.path(), &overworld()));
 }
+
+/// A migrated world's record carries TerraBlender placeholder slots (regions of mods with no biomes of their
+/// own, recorded as vanilla's): adopting the installed regions keeps their slots and weights, in mod order,
+/// so the installed regions keep the original world's borders.
+#[test]
+fn adopting_keeps_placeholder_slots_of_mods_that_declare_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let slot = |owner: &str, weight: u32| LayoutRegion {
+        owner: owner.into(),
+        id: format!("{owner}:overworld"),
+        weight,
+        points: vec![RegionPoint { biome: "minecraft:plains".into(), intervals: [(-1.0, 1.0); 6], offset: 0.0 }],
+        substituted: true,
+    };
+    let mut layout = RegionLayout { selector: SelectorParams::current(), regions: vec![slot("beta", 3), slot("omega", 5)] };
+    layout.selector.version = 2;
+    layout.selector.salt = "-42".into();
+    let record = BiomeRegions {
+        dimensions: [("minecraft:overworld".to_string(), Arc::new(layout))].into(),
+        reported: BTreeSet::new(),
+    };
+    record.write(dir.path()).unwrap();
+    let opened = open_with(dir.path(), &mods(&["alpha", "zeta"]), &overworld()).unwrap().unwrap();
+    let layout = opened.layout("minecraft:overworld").unwrap();
+    assert_eq!((layout.selector.version, layout.selector.salt.as_str()), (2, "-42"));
+    let slots: Vec<(&str, u32, bool)> = layout.regions.iter().map(|r| (r.id.as_str(), r.weight, r.substituted)).collect();
+    assert_eq!(
+        slots,
+        [("alpha:marsh", 3, false), ("beta:overworld", 3, true), ("omega:overworld", 5, true), ("zeta:canyon", 1, false)]
+    );
+    let bytes = fs::read(path(dir.path())).unwrap();
+    open_with(dir.path(), &mods(&["alpha", "zeta"]), &overworld()).unwrap();
+    assert_eq!(fs::read(path(dir.path())).unwrap(), bytes);
+}
