@@ -131,18 +131,23 @@ impl VelocityTracker {
         }
     }
 
-    fn enforce_capacity(&mut self, key: Key) {
+    fn enforce_capacity(&mut self, key: Key, protected: &[Key]) -> bool {
+        if self.max_windows == 0 {
+            return false;
+        }
         if self.windows.contains_key(&key) {
-            return;
+            return true;
         }
         while self.windows.len() >= self.max_windows {
-            let Some((_, oldest)) = self.expiry.pop_first() else {
-                break;
+            let Some(&victim) = self.expiry.iter().find(|(_, k)| !protected.contains(k)) else {
+                return false;
             };
-            if self.windows.remove(&oldest).is_some() {
+            self.expiry.remove(&victim);
+            if self.windows.remove(&victim.1).is_some() {
                 self.evicted_windows = self.evicted_windows.saturating_add(1);
             }
         }
+        true
     }
 
     pub(crate) fn record(&mut self, m: &Minted) -> Vec<String> {
@@ -151,17 +156,14 @@ impl VelocityTracker {
 
     fn record_at(&mut self, m: &Minted, now: u64) -> Vec<String> {
         self.evict(now);
+        let Some(indices) = self.by_item.get(m.item.as_ref()).cloned() else {
+            return Vec::new();
+        };
         let oldest = self.first_second(now);
         let (bucket, second) = bucket_position(now);
         let mut alerts = Vec::new();
-        for index in 0..self.rules.len() {
-            if !self
-                .by_item
-                .get(m.item.as_ref())
-                .is_some_and(|indices| indices.contains(&index))
-            {
-                continue;
-            }
+        let mut protected = Vec::with_capacity(indices.len());
+        for index in indices {
             let rule = &self.rules[index];
             if !rule.sources.is_empty()
                 && !rule.sources.iter().any(|source| source.matches(m.source))
@@ -173,10 +175,10 @@ impl VelocityTracker {
             };
             let max = rule.max;
             let key = (subject, index);
-            self.enforce_capacity(key);
-            if self.max_windows == 0 {
+            if !self.enforce_capacity(key, &protected) {
                 continue;
             }
+            protected.push(key);
             let window = self.windows.entry(key).or_default();
             self.expiry.remove(&(window.touched, key));
             self.expiry.insert((now, key));
@@ -368,6 +370,38 @@ mod tests {
         assert_eq!(alerts.len(), 1);
         assert!(alerts[0].contains("source=BlockBreak"));
         assert!(tracker.record_at(&mint, 50).is_empty());
+    }
+
+    #[test]
+    fn velocity_tracker_protects_current_call_windows_from_eviction() {
+        let mut rule = VelocityConfig::default().rule[0].clone();
+        rule.max = 2;
+        let config = VelocityConfig {
+            max_windows: 1,
+            rule: vec![rule.clone(), rule],
+            ..VelocityConfig::default()
+        };
+        let mut tracker = VelocityTracker::new(&config);
+        let mint = Minted {
+            tick: 0,
+            id: StackId::NONE,
+            item: "minecraft:diamond".into(),
+            count: 1,
+            source: MintSource::BlockBreak,
+            actor: Actor::Player {
+                uuid: 99,
+                creative: false,
+                op: 0,
+            },
+            at: Location::PlayerSlot {
+                player: 99,
+                slot: 0,
+            },
+        };
+        assert!(tracker.record_at(&mint, 1).is_empty());
+        assert!(tracker.record_at(&mint, 2).is_empty());
+        assert_eq!(tracker.record_at(&mint, 3).len(), 1);
+        assert_eq!(tracker.windows.len(), 1);
     }
 
     #[test]
