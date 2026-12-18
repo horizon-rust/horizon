@@ -6,8 +6,18 @@ use crate::level::tests::{World, fixture};
 use serde_json::json;
 use std::sync::Arc;
 
-/// Takes the maps off the shared fixture's behaviours however the test ends.
-struct Uninstall<'b>(&'b Behaviours);
+/// The tests that install maps share one fixture and `set_block_maps` replaces the whole slot:
+/// each holds this lock from its installation to its cleanup.
+static MAPS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Takes the maps off the shared fixture's behaviours however the test ends, holding the maps'
+/// lock for as long.
+struct Uninstall<'b>(&'b Behaviours, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+impl<'b> Uninstall<'b> {
+    fn new(behaviours: &'b Behaviours) -> Self {
+        Self(behaviours, MAPS.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
 impl Drop for Uninstall<'_> {
     fn drop(&mut self) {
         self.0.set_block_maps(None);
@@ -20,7 +30,7 @@ fn the_block_maps_drive_fire_weathering_waxing_and_scraping_until_a_reload_remov
     let f = fixture();
     let mut w = World::new(f);
     let b = w.b();
-    let _uninstall = Uninstall(b);
+    let _uninstall = Uninstall::new(b);
     // Blocks no other level test burns, weathers or waxes: the fixture's behaviours are shared.
     let end_stone = w.id("end_stone", &[]);
     let stair_props = [
@@ -149,7 +159,7 @@ fn lightning_cleans_a_chain_that_only_the_oxidizables_map_names() {
     let f = fixture();
     let mut w = World::new(f);
     let b = w.b();
-    let _uninstall = Uninstall(b);
+    let _uninstall = Uninstall::new(b);
     // Blocks no copper class covers; no other level test maps them.
     let start = w.id("stone_bricks", &[]);
     let middle = w.id("cracked_stone_bricks", &[]);
@@ -186,6 +196,18 @@ fn lightning_cleans_a_chain_that_only_the_oxidizables_map_names() {
     assert_eq!(strike(&mut w, middle), start);
     // The chain's own start has no earlier stage: it stays.
     assert_eq!(strike(&mut w, start), start);
+    // A stage with a block entity is left as it is: the earlier stage would drop its data.
+    let furnace = w.id("furnace", &[("facing", "north"), ("lit", "false")]);
+    let blast = w.id("blast_furnace", &[("facing", "north"), ("lit", "false")]);
+    let to_blast = step("minecraft:blast_furnace");
+    b.set_block_maps(Some(Arc::new(BlockMaps::from_values(
+        std::iter::empty::<(&str, &serde_json::Value)>(),
+        [("minecraft:furnace", &to_blast)],
+        std::iter::empty::<(&str, &serde_json::Value)>(),
+        rank,
+    ))));
+    assert_eq!(strike(&mut w, blast), blast);
+    assert_ne!(furnace, blast);
     // Taking the maps away puts vanilla's answer back.
     b.set_block_maps(None);
     assert_eq!(strike(&mut w, end), end);
