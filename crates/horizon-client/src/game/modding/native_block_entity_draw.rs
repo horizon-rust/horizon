@@ -34,6 +34,41 @@ pub(super) struct StandaloneGeometry {
     slots: Vec<Option<Vec<super::minecarts::PreparedModelFace>>>,
     translucent: Vec<bool>,
     bounds: Vec<[[f32; 3]; 2]>,
+    /// Geometry of baked models that are not standalone (a block state's, from
+    /// `RenderAssets::block_state_models`), prepared when first drawn. Never uploaded for the
+    /// GPU's instanced path: only the CPU draw reads it.
+    lazy: std::sync::Mutex<FxHashMap<u32, std::sync::Arc<LazyModel>>>,
+}
+
+/// A baked model that is not a standalone one, prepared on first use.
+pub(super) struct LazyModel {
+    pub faces: Vec<super::minecarts::PreparedModelFace>,
+    pub translucent: bool,
+    pub bounds: [[f32; 3]; 2],
+}
+
+/// Most lazily prepared models kept; past it the cache starts over.
+const LAZY_FACE_LIMIT: usize = 4096;
+
+/// A baked model's faces with their atlas sprites resolved; faces with no atlas sprite are left out.
+fn prepare_faces(
+    pack: &super::PackResources,
+    gui: &super::UiResources,
+    model: &horizon_client::models::catalog::BakedModel,
+) -> Vec<super::minecarts::PreparedModelFace> {
+    model
+        .faces
+        .iter()
+        .filter_map(|face| {
+            let sprite = pack
+                .layer_names
+                .get(&face.layer)
+                .and_then(|name| gui.atlas.sprites.get(name))?;
+            Some(super::minecarts::PreparedModelFace::new(
+                &face.quad, *sprite,
+            ))
+        })
+        .collect()
 }
 
 /// Whether a resolved slot can take instances, and the local box used to cull copies.
@@ -75,19 +110,7 @@ impl StandaloneGeometry {
             }
 
             let model = catalog.model_by_slot(slot).expect("standalone slot exists");
-            let prepared: Vec<_> = model
-                .faces
-                .iter()
-                .filter_map(|face| {
-                    let sprite = pack
-                        .layer_names
-                        .get(&face.layer)
-                        .and_then(|name| gui.atlas.sprites.get(name))?;
-                    Some(super::minecarts::PreparedModelFace::new(
-                        &face.quad, *sprite,
-                    ))
-                })
-                .collect();
+            let prepared = prepare_faces(pack, gui, model);
             translucent[index] = model.faces.iter().any(|face| face.translucent);
             bounds[index] = face_bounds(&prepared);
             slots[index] = Some(prepared);
@@ -97,7 +120,35 @@ impl StandaloneGeometry {
             slots,
             translucent,
             bounds,
+            lazy: Default::default(),
         }
+    }
+
+    /// The faces of a baked model that is not a standalone one, prepared on first use and kept.
+    /// None when the catalog has no model in `slot` (or it is a standalone slot with nothing
+    /// to draw, which `faces` answers).
+    pub(super) fn lazy_faces(
+        &self,
+        pack: &super::PackResources,
+        gui: &super::UiResources,
+        slot: u32,
+    ) -> Option<std::sync::Arc<LazyModel>> {
+        let mut lazy = self.lazy.lock().ok()?;
+        if let Some(model) = lazy.get(&slot) {
+            return Some(model.clone());
+        }
+        let model = pack.render.model_catalog.model_by_slot(slot)?;
+        let faces = prepare_faces(pack, gui, model);
+        let made = std::sync::Arc::new(LazyModel {
+            translucent: model.faces.iter().any(|face| face.translucent),
+            bounds: face_bounds(&faces),
+            faces,
+        });
+        if lazy.len() >= LAZY_FACE_LIMIT {
+            lazy.clear();
+        }
+        lazy.insert(slot, made.clone());
+        Some(made)
     }
 
     pub(super) fn instance_slot(&self, slot: u32) -> Option<InstanceSlot> {
@@ -1399,13 +1450,25 @@ impl Game<'_> {
         if fields.generation != self.standalone_geometry.generation() {
             return Err(ModelError::StaleModel);
         }
-        let faces = self
+        let standalone = self
             .standalone_geometry
             .slots
             .get(fields.slot as usize)
-            .and_then(Option::as_ref)
-            .ok_or(ModelError::UnknownModel)?;
-        if draw.defer_model(fields.slot, fields.generation, tint) {
+            .and_then(Option::as_ref);
+        // A block state's model (`block_state_models`) is drawn straight away on the CPU: only
+        // standalone slots are in the GPU's prepared buffer.
+        let lazy;
+        let faces: &[super::minecarts::PreparedModelFace] = match standalone {
+            Some(faces) => faces,
+            None => {
+                lazy = self
+                    .standalone_geometry
+                    .lazy_faces(&self.pack, &self.gui, fields.slot)
+                    .ok_or(ModelError::UnknownModel)?;
+                &lazy.faces
+            }
+        };
+        if standalone.is_some() && draw.defer_model(fields.slot, fields.generation, tint) {
             return Ok(());
         }
         let light = draw.light;
@@ -1960,6 +2023,57 @@ mod tests {
             assert_eq!(got.light, want.light);
             assert_eq!(got.normal, want.normal);
         }
+    }
+
+    /// A block state's baked model (`block_state_models`) is a handle that draws like a
+    /// standalone one, without being in the standalone store; a stale generation and a state
+    /// the registry does not bind are refused.
+    #[test]
+    #[ignore = "daily"]
+    fn block_state_models_draw_a_states_baked_model() {
+        use mod_api::__private::game::Fields;
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let stone = game
+                .block_state_id("minecraft:stone")
+                .expect("the registry knows stone");
+            let models = game.block_state_models(stone, [3, 64, 5]).unwrap();
+            assert_eq!(models.len(), 1, "a plain block is one model");
+            let slot = models[0].fields().slot as usize;
+            assert!(
+                game.standalone_geometry
+                    .slots
+                    .get(slot)
+                    .is_none_or(Option::is_none),
+                "stone's model is not in the standalone store"
+            );
+            let mut surface = draw();
+            game.native_draw_model(&mut surface, models[0], 0xFFFF_FFFF)
+                .unwrap();
+            // Six faces, four vertices each.
+            assert_eq!(surface.vertices.len(), 24, "{}", surface.vertices.len());
+            // Drawn again from the cache: the same geometry.
+            let mut again = draw();
+            game.native_draw_model(&mut again, models[0], 0xFFFF_FFFF)
+                .unwrap();
+            assert_eq!(again.vertices.len(), 24);
+            // A multipart block gives its parts.
+            let fence = game
+                .block_state_id("minecraft:oak_fence[north=true,south=true]")
+                .unwrap();
+            assert!(game.block_state_models(fence, [0, 64, 0]).unwrap().len() >= 3);
+            let stale = mod_api::__private::built::model_ref(
+                models[0].fields().generation + 1,
+                models[0].fields().slot,
+            );
+            assert_eq!(
+                game.native_draw_model(&mut draw(), stale, 0xFFFF_FFFF),
+                Err(ModelError::StaleModel)
+            );
+            assert_eq!(
+                game.block_state_models(horizon_world::registry::BlockStateId(u32::MAX), [0, 0, 0]),
+                None
+            );
+        });
     }
 
     #[test]

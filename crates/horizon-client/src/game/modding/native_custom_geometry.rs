@@ -247,17 +247,31 @@ impl Game<'_> {
         if fields.generation != self.standalone_geometry.generation() {
             return Err(InstanceError::Model(mod_api::ModelError::StaleModel));
         }
-        let slot = self
-            .standalone_geometry
-            .instance_slot(fields.slot)
-            .ok_or(InstanceError::Model(mod_api::ModelError::UnknownModel))?;
+        // A standalone model, or a block state's (`block_state_models`), which only the CPU route
+        // draws: the GPU's prepared buffer holds the standalone ones.
+        let standalone = self.standalone_geometry.instance_slot(fields.slot);
+        let slot = match &standalone {
+            Some(slot) => super::native_block_entity_draw::InstanceSlot {
+                translucent: slot.translucent,
+                bounds: slot.bounds,
+            },
+            None => self
+                .standalone_geometry
+                .lazy_faces(&self.pack, &self.gui, fields.slot)
+                .map(|model| super::native_block_entity_draw::InstanceSlot {
+                    translucent: model.translucent,
+                    bounds: model.bounds,
+                })
+                .ok_or(InstanceError::Model(mod_api::ModelError::UnknownModel))?,
+        };
         let uploaded = self
             .renderer
             .as_ref()
             .and_then(|renderer| renderer.prepared_generation());
         #[cfg(test)]
         let uploaded = uploaded.or_else(horizon_client::gfx::test_prepared_generation);
-        let gpu = super::native_block_entity_draw::prepared_route(
+        let gpu = standalone.is_some()
+            && super::native_block_entity_draw::prepared_route(
             self.pack_ids.is_some(),
             !self.native_shaders.picked.is_empty(),
             uploaded,
@@ -332,8 +346,19 @@ impl Game<'_> {
         let mut run_overlay = None;
         for index in 0..draw.copy_count() {
             let copy = draw.copy(index);
-            let Some(faces) = self.standalone_geometry.faces(copy.slot) else {
-                continue;
+            let lazy;
+            let faces: &[_] = match self.standalone_geometry.faces(copy.slot) {
+                Some(faces) => faces,
+                None => {
+                    let Some(model) =
+                        self.standalone_geometry
+                            .lazy_faces(&self.pack, &self.gui, copy.slot)
+                    else {
+                        continue;
+                    };
+                    lazy = model;
+                    &lazy.faces
+                }
             };
             let start = entities.len();
             if run_overlay != Some(copy.overlay) {
@@ -1151,6 +1176,38 @@ mod tests {
                 (second - 6.0).abs() < 1.5,
                 "second overflow copy, got {second}"
             );
+        });
+    }
+
+    /// A block state's model (`block_state_models`) draws through `draw_model_instances` on the
+    /// CPU route: the copies are baked onto the entity stream (never staged for the GPU's
+    /// prepared buffer), one quad per face, and a group for it is made.
+    #[test]
+    #[ignore = "daily"]
+    fn draw_model_instances_draws_a_block_states_model_on_the_cpu_route() {
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let _restore = Restore;
+            horizon_client::gfx::cap_prepared_instance_slots(16_384);
+            let stone = game.block_state_id("minecraft:stone").unwrap();
+            let model = game.block_state_models(stone, [0, 64, 0]).unwrap()[0];
+            let mut draw = WorldGeometry::default();
+            draw.reset([0.0; 3], Mat4::IDENTITY, [0.0, 0.0]);
+            let copies = [
+                ModelInstance::at([1.0, 0.0, 0.0], 0xFFFF_FFFF),
+                ModelInstance::at([2.0, 0.0, 0.0], 0xFFFF_FFFF),
+            ];
+            context(game, &mut draw)
+                .draw_model_instances(model, &copies)
+                .unwrap();
+            assert_eq!(draw.usage().instances_used, 2);
+            let mut committed = Vec::new();
+            game.commit_model_instances(&mut draw, DVec3::ZERO, &mut committed);
+            assert!(
+                game.prepared_model_draws.borrow().is_empty(),
+                "a block state's model is not in the GPU's prepared buffer"
+            );
+            // Two copies of a cube: 6 faces x 4 vertices each.
+            assert_eq!(committed.len(), 2 * 24, "{}", committed.len());
         });
     }
 

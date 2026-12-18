@@ -141,6 +141,25 @@ pub trait ClientRenderClientHost {
     #[access(PublishedResources)]
     fn block_sprites(&self, blocks: &[BlockState]) -> Vec<Option<BlockSprites>>;
     /// Side: client.
+    /// Published asset/data read: available in Setup, Reloading and World.
+    /// The baked models `state` draws when it stands at `pos` (`BlockStateModel.collectParts`
+    /// with the position's random seed: a variant block's pick, every part of a multipart one),
+    /// each as a [`ModelRef`] `BlockEntityDrawContext::model` and `terrain_model` draw under their
+    /// pose, from the block's lower north-west corner. For a mod that draws other blocks itself
+    /// (a schematic's ghost blocks, a kinetic part that shows its block's own model). The handles
+    /// belong to the resource generation they were asked in: a stale one is refused when drawn
+    /// (`ModelError::StaleModel`), so ask again after `client_resources_reloaded`. They are not
+    /// standalone models: a [`ModelRef`] made here draws, but `create_group` refuses it
+    /// (`UnknownModel`), and the model's geometry is prepared when it is first drawn. Ask for each
+    /// state once and keep the handles, not each frame. None for a state the game does not
+    /// know or one with no baked model.
+    #[access(PublishedResources)]
+    fn block_state_models(
+        &self,
+        state: BlockState,
+        pos: [i32; 3],
+    ) -> Option<Vec<ModelRef>>;
+    /// Side: client.
     /// For a client mod drawing a block's faces itself (a copycat drawing its material's, from
     /// `block_sprites`): what the connected-texture picker registered for `state`'s block
     /// (`Hooks::register_face_sprite_pickers`: Create's casings, windows and sheet metal) answers for

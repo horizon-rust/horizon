@@ -30,6 +30,15 @@ impl Game<'_> {
             })
             .collect()
     }
+    /// The baked models `state` draws at `pos` as drawable handles (`RenderAssets::block_state_models`).
+    pub(super) fn block_state_models(
+        &self,
+        state: BlockStateId,
+        pos: [i32; 3],
+    ) -> Option<Vec<mod_api::ModelRef>> {
+        self.pack.context.assets.registry.state(state)?;
+        self.pack.render.block_state_models(state, pos).ok()
+    }
     /// For a client mod drawing a block's faces itself (a copycat of a connected-texture block): what the
     /// face sprite picker of `state`'s block answers for a face facing `side` that draws `sprite`, as if
     /// `state` stood at `pos` (`MeshTables::pick_face_sprite`), reading this client's copy of the world

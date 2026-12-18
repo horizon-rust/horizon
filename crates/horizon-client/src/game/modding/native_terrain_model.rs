@@ -27,10 +27,13 @@ impl Game<'_> {
         if fields.generation != self.standalone_geometry.generation() {
             return Err(TerrainModelError::Model(ModelError::StaleModel));
         }
+        // Any baked model of the catalog: a standalone one, or a block state's
+        // (`RenderAssets::block_state_models`).
         let model = self
-            .standalone_geometry
-            .instance_slot(fields.slot)
-            .and_then(|_| self.pack.render.model_catalog.model_by_slot(fields.slot))
+            .pack
+            .render
+            .model_catalog
+            .model_by_slot(fields.slot)
             .ok_or(TerrainModelError::Model(ModelError::UnknownModel))?;
         let light = self.native_draw_light(draw);
         let layers = &self.pack.render.sprite_layers;

@@ -1,0 +1,3 @@
+ids = ["host:block_state_models"]
+why = "Create draws a schematic preview (every block of a .nbt as a ghost) and kinetic parts that show their block own model, and needs the baked model of an arbitrary block state as a drawable handle. Only registered standalone models could be resolved."
+migrate = "Additive. New ClientRenderClientHost::block_state_models(state, pos) -> Option<Vec<ModelRef>>: the baked parts a state draws at pos. The handles draw through BlockEntityDrawContext::model, terrain_model and WorldDrawContext::draw_model_instances (CPU route, geometry prepared on first draw); a stale generation is refused as for any ModelRef."
