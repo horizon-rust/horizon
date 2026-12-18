@@ -5,8 +5,9 @@ use horizon_client::mobs::{
     self, Species,
     goals::{
         Avoid, AvoidEntity, BreathAir, Breed, ClimbOnTopOfPowderSnow, Cx, EatBlock, FleeSun, Float,
-        FollowMob, FollowParent, Goal, HurtByTarget, LeapAtTarget, LookAtPlayer, MeleeAttack, MeleeTiming,
-        NearestTarget, Panic, Prey, RandomLookAround, RestrictSun, Stroll, Tempt, TryFindWater,
+        FollowMob, FollowParent, Goal, HurtByTarget, LeapAtTarget, LookAtPlayer, MeleeAttack,
+        MeleeTiming, NearestTarget, Panic, Prey, RandomLookAround, RestrictSun, Stroll, Tempt,
+        TryFindWater,
     },
     nav::NavKind,
 };

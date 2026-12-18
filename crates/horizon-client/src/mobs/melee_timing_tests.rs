@@ -129,7 +129,11 @@ fn the_goal_hurts_a_player_on_the_hit_tick_of_each_swing() {
     let gaps: Vec<i32> = h.windows(2).map(|p| p[1] - p[0]).collect();
     // The counter runs 1..delay and goes back to 0 on reaching `delay`, so a swing is `delay - 1`
     // ticks of the goal, as the original `AnimationAttackGoal` counts.
-    assert_eq!(gaps, vec![9; h.len() - 1], "one blow per swing of delay 10: {h:?}");
+    assert_eq!(
+        gaps,
+        vec![9; h.len() - 1],
+        "one blow per swing of delay 10: {h:?}"
+    );
 }
 
 #[test]
