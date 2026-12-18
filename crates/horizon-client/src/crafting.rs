@@ -3012,7 +3012,7 @@ pub(crate) mod tests {
             }],
             ..ResolvedSources::default()
         };
-        let items = Items::for_tests(HashMap::new());
+        let items = registry(&["potion", "nether_wart"]);
         let recipes =
             Recipes::from_resolved(&std::env::temp_dir(), &items, &PackOverlay::NONE, &sources)
                 .unwrap();
