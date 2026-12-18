@@ -1214,7 +1214,10 @@ mod tests {
             Some(Tag::String(s)) => s.to_string_lossy(),
             other => panic!("not a string: {other:?}"),
         };
-        assert_eq!(string(extra[0].get("text")), "Steve failed prediction (VL 7.0), sent back");
+        assert_eq!(
+            string(extra[0].get("text")),
+            "Steve failed prediction (VL 7.0), sent back"
+        );
         let hover_event = extra[0].get("hover_event").expect("hover event");
         assert_eq!(string(hover_event.get("action")), "show_text");
         assert_eq!(string(hover_event.get("value")), hover);
