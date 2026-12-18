@@ -38,6 +38,38 @@ fn a_living_mod_types_row_is_its_templates_with_its_attributes() {
     assert!(e.contains("not one of minecraft:zombie's"), "{e}");
 }
 
+/// A cow's row has no `attack_damage`: a type on it may still declare one (and a knockback), which the row then carries;
+/// any other attribute the template lacks stays refused.
+#[test]
+fn a_mod_type_may_add_the_melee_attributes_its_template_lacks() {
+    let cow = r#"{"width":0.9,"height":1.4,"category":"creature","attributes":{"minecraft:max_health":10.0,"minecraft:movement_speed":0.2}}"#;
+    let row = serde_json::value::RawValue::from_string(cow.to_owned()).unwrap();
+    let bison = |attributes: &[(&str, f64)]| EntityType {
+        id: "wildernature:bison".into(),
+        template: "minecraft:cow".into(),
+        shadow_radius: None,
+        shadow_strength: None,
+        item: None,
+        damage: 0.0,
+        texture: None,
+        sounds: Default::default(),
+        attributes: attributes.iter().map(|&(a, v)| (a.into(), v)).collect(),
+        passenger_attachments: vec![],
+        width: None,
+        height: None,
+        category: None,
+    };
+    let written: serde_json::Value = serde_json::from_slice(
+        &mod_entity_row(&row, &bison(&[("minecraft:attack_damage", 1.5), ("minecraft:max_health", 28.0)])).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(written["attributes"]["minecraft:attack_damage"], 1.5);
+    assert_eq!(written["attributes"]["minecraft:max_health"], 28.0);
+    assert_eq!(written["attributes"]["minecraft:movement_speed"], 0.2);
+    let e = mod_entity_row(&row, &bison(&[("minecraft:flying_speed", 1.0)])).unwrap_err();
+    assert!(e.contains("not one of minecraft:cow's"), "{e}");
+}
+
 /// A declared box replaces the template's width and height, and its eyes are
 /// `sized`'s default for it (`0.85 * height`) and its passenger seat the top of the box
 /// unless it places its own; every other field keeps the template's text. With no box the row is the template's, byte for byte.

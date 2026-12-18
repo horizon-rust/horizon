@@ -1,6 +1,9 @@
 use super::EntityType;
 use std::collections::BTreeMap;
 
+/// Attributes a mod type may declare although its template's row lacks them.
+const ADDABLE_ATTRIBUTES: [&str; 2] = ["minecraft:attack_damage", "minecraft:attack_knockback"];
+
 /// Preserve template number text while adding content attributes, box and sound selections.
 pub(super) fn mod_entity_row(
     row: &serde_json::value::RawValue,
@@ -15,14 +18,16 @@ pub(super) fn mod_entity_row(
             serde_json::from_str(a.get()).map_err(fail)
         })?;
         for (id, value) in &t.attributes {
-            // Refused rather than added: the mob reads the template's class attributes.
-            let Some(base) = attributes.get_mut(id) else {
+            // Refused rather than added: the mob reads the template's class attributes. The
+            // melee strength is the exception (a cow's row has no `attack_damage`, a bison's blow
+            // would do 0): `do_hurt_target` reads it from the row, so a declared one is added.
+            if !attributes.contains_key(id) && !ADDABLE_ATTRIBUTES.contains(&id.as_str()) {
                 return Err(format!(
                     "{}: attribute {id} is not one of {}'s",
                     t.id, t.template
                 ));
-            };
-            *base = to_raw_value(value).map_err(fail)?;
+            }
+            attributes.insert(id.clone(), to_raw_value(value).map_err(fail)?);
         }
         fields.insert(
             "attributes".into(),
