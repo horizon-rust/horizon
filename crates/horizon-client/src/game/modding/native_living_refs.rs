@@ -1375,6 +1375,36 @@ impl Game<'_> {
                 true
             })
     }
+    /// `Cat.getVariant` as a registry id (`minecraft:tabby`, `copycats:copy_cat`): None for
+    /// anything but a cat, or a stale handle.
+    pub(super) fn living_cat_variant(&self, living: LivingRef) -> Option<String> {
+        let Target::Mob(id) = self.native_living_target(living)? else {
+            return None;
+        };
+        self.mobs
+            .iter()
+            .find(|m| m.id == id && m.species() == crate::mobs::Species::Cat)
+            .and_then(|m| horizon_client::mobs::cat_variants::id_of(m.extra.variant))
+    }
+    /// `Cat.setVariant`: sets a cat's variant by registry id and marks it for sync, so clients
+    /// redraw it. False for anything but a cat, an id no vanilla or mod variant has, or a stale
+    /// handle.
+    pub(super) fn living_set_cat_variant(&mut self, living: LivingRef, variant: &str) -> bool {
+        let Some(Target::Mob(id)) = self.native_living_target(living) else {
+            return false;
+        };
+        let Some(index) = horizon_client::mobs::cat_variants::index_of(variant) else {
+            return false;
+        };
+        self.mobs
+            .iter_mut()
+            .find(|m| m.id == id && m.species() == crate::mobs::Species::Cat)
+            .is_some_and(|m| {
+                m.extra.variant = index;
+                m.needs_sync = true;
+                true
+            })
+    }
     /// The owner's UUID (`OwnableEntity.getOwnerReference`): None for a wild
     /// mob, a kind that can't be tamed, or a stale handle. API @API:living_refs@.
     pub(super) fn living_owner(&self, living: LivingRef) -> Option<u128> {
@@ -3354,6 +3384,51 @@ mod sitting_pose_tests {
             game.mobs.retain(|m| m.id != wolf_id);
             assert_eq!(game.living_is_in_sitting_pose(wolf), None);
             assert!(!game.living_set_in_sitting_pose(wolf, true));
+        });
+    }
+}
+
+#[cfg(test)]
+mod cat_variant_tests {
+    use horizon_client::chunk::Chunk;
+
+    #[test]
+    #[ignore = "daily"]
+    fn cat_variant_reads_and_writes_a_cat_by_registry_id() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
+            let spawn = |game: &mut crate::game::Game, kind: &str, x: f64| {
+                game.spawn_mob(
+                    kind,
+                    [x, 64.0, 2.5],
+                    true,
+                    super::super::creatures::SpawnSite::Finalizing(
+                        horizon_client::mobs::spawn_rules::Reason::Command,
+                    ),
+                )
+                .unwrap()
+            };
+            let cat_id = spawn(game, "minecraft:cat", 2.5);
+            let cat = game.living(game.entity(cat_id).unwrap()).unwrap();
+            assert!(game.living_set_cat_variant(cat, "minecraft:ragdoll"));
+            assert_eq!(game.living_cat_variant(cat).as_deref(), Some("minecraft:ragdoll"));
+            game.mobs.iter_mut().find(|m| m.id == cat_id).unwrap().needs_sync = false;
+            assert!(game.living_set_cat_variant(cat, "black"));
+            assert_eq!(game.living_cat_variant(cat).as_deref(), Some("minecraft:black"));
+            assert!(game.mobs.iter().find(|m| m.id == cat_id).unwrap().needs_sync);
+            assert!(!game.living_set_cat_variant(cat, "nobody:provides_this"));
+            assert_eq!(game.living_cat_variant(cat).as_deref(), Some("minecraft:black"));
+
+            let wolf_id = spawn(game, "minecraft:wolf", 4.5);
+            let wolf = game.living(game.entity(wolf_id).unwrap()).unwrap();
+            assert_eq!(game.living_cat_variant(wolf), None);
+            assert!(!game.living_set_cat_variant(wolf, "black"));
+
+            game.mobs.retain(|m| m.id != cat_id);
+            assert_eq!(game.living_cat_variant(cat), None);
+            assert!(!game.living_set_cat_variant(cat, "black"));
         });
     }
 }

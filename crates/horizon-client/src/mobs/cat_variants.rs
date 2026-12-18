@@ -96,6 +96,26 @@ pub fn texture(index: u8, baby: bool) -> Option<String> {
     Some(if baby { &v.baby_texture } else { &v.texture }.clone())
 }
 
+/// The registry id of the cat variant at `index` (`minecraft:black`, `copycats:copy_cat`):
+/// None when no variant has it.
+pub fn id_of(index: u8) -> Option<String> {
+    match super::tame::CAT_VARIANTS.get(usize::from(index)) {
+        Some(v) => Some(format!("minecraft:{v}")),
+        None => name(index).map(str::to_owned),
+    }
+}
+
+/// The index of the cat variant with registry id `id` (`black` is read as `minecraft:black`):
+/// None for an id nobody provides.
+pub fn index_of(id: &str) -> Option<u8> {
+    let id = id.strip_prefix("minecraft:").unwrap_or(id);
+    super::tame::CAT_VARIANTS
+        .iter()
+        .position(|v| *v == id)
+        .map(|i| i as u8)
+        .or_else(|| position(id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,7 +154,17 @@ mod tests {
         );
         assert_eq!(texture(12, true).as_deref(), Some("zed:entity/cat/b_baby"));
         assert_eq!(texture(5, false), None);
+        assert_eq!(
+            (id_of(1).as_deref(), id_of(11).as_deref(), id_of(13)),
+            (Some("minecraft:black"), Some("zed:a"), None)
+        );
+        assert_eq!(
+            (index_of("black"), index_of("minecraft:black"), index_of("zed:b")),
+            (Some(1), Some(1), Some(12))
+        );
+        assert_eq!((index_of("zed:c"), index_of("minecraft:zed")), (None, None));
         set(Vec::new());
         assert_eq!(position("zed:a"), None);
+        assert_eq!(index_of("zed:a"), None);
     }
 }

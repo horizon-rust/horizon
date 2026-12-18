@@ -106,6 +106,13 @@ impl GoalCx<'_, '_> {
         mob.is_tamable_animal().then_some(mob.extra.sitting_pose)
     }
 
+    pub(super) fn r_living_cat_variant(&self, living: LivingRef) -> Option<String> {
+        let mob = self.live_living_mob(living)?;
+        (mob.species() == crate::mobs::Species::Cat)
+            .then(|| horizon_client::mobs::cat_variants::id_of(mob.extra.variant))
+            .flatten()
+    }
+
     pub(super) fn r_living_owner(&self, living: LivingRef) -> Option<u128> {
         let mob = self.live_living_mob(living)?;
         if !mob.is_tamable() {

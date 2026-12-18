@@ -106,6 +106,7 @@ pub(super) const GOAL_VIEW_READS: &[&str] = &[
     "living_hand_item",
     "living_is_tamed",
     "living_is_in_sitting_pose",
+    "living_cat_variant",
     "living_owner",
     "living_dimensions_for_pose",
     "living_can_freeze",

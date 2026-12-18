@@ -234,6 +234,11 @@ pub trait LivingBackend {
     #[access(WorldOnly)]
     fn living_is_in_sitting_pose(&self, living: LivingRef) -> Option<bool>;
     /// Side: server.
+    /// `Cat.getVariant` as a registry id (`minecraft:tabby`, or a content mod's such as
+    /// `copycats:copy_cat`). None for anything but a cat, or a stale handle.
+    #[access(WorldOnly)]
+    fn living_cat_variant(&self, living: LivingRef) -> Option<String>;
+    /// Side: server.
     /// The owner's UUID (`OwnableEntity.getOwnerReference`): None for a wild
     /// mob, a kind that can't be tamed, or a stale handle. API @API:living_refs@.
     #[access(WorldOnly)]
@@ -497,6 +502,12 @@ pub trait LivingBackendMut {
     /// players, armor stands, the dragon, or a stale handle.
     #[access(WorldOnly)]
     fn living_set_in_sitting_pose(&mut self, living: LivingRef, sitting: bool) -> bool;
+    /// Side: server.
+    /// `Cat.setVariant`: sets a cat's variant by registry id (`minecraft:black`, `black`, or a
+    /// content mod's `copycats:copy_cat`) and marks it for sync, so clients redraw it. False for
+    /// anything but a cat, an id no variant has, or a stale handle.
+    #[access(WorldOnly)]
+    fn living_set_cat_variant(&mut self, living: LivingRef, variant: &str) -> bool;
     /// Side: server.
     /// Sets the entity's health (`LivingEntity.setHealth`; Paper's
     /// `Damageable#setHealth`), cut to its maximum health. No heal or damage
