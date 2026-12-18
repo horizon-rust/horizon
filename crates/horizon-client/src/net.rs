@@ -1748,6 +1748,7 @@ const KEEPALIVE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 struct KeepAliveLookahead {
     deferred: VecDeque<(i32, Vec<u8>)>,
     deferred_bytes: usize,
+    pending_error: Option<Reason>,
 }
 
 impl KeepAliveLookahead {
@@ -1755,7 +1756,12 @@ impl KeepAliveLookahead {
         Self {
             deferred: VecDeque::new(),
             deferred_bytes: 0,
+            pending_error: None,
         }
+    }
+
+    fn take_error(&mut self) -> Option<Reason> {
+        self.pending_error.take()
     }
 
     fn pop_front(&mut self) -> Option<(i32, Vec<u8>)> {
@@ -1796,6 +1802,9 @@ impl KeepAliveLookahead {
             }
             Err(refused) => refused.value,
         };
+        if self.pending_error.is_some() {
+            return send.send_waiting(event).map_err(map_refusal);
+        }
         let previous = reader.read_timeout().unwrap_or(None);
         let result = self.poll_for_room(
             reader,
@@ -1807,6 +1816,7 @@ impl KeepAliveLookahead {
             previous,
             map_refusal,
         );
+        let _ = reader.set_deadline(None, previous.unwrap_or(Duration::ZERO));
         let _ = reader.set_read_timeout(previous);
         result
     }
@@ -1823,8 +1833,8 @@ impl KeepAliveLookahead {
         previous: Option<Duration>,
         map_refusal: impl FnOnce(ingress::Refused<Event>) -> Reason,
     ) -> Result<(), Reason> {
-        let _ = reader.set_read_timeout(Some(KEEPALIVE_POLL_INTERVAL));
-        let mut last_byte = std::time::Instant::now();
+        let mut last_bytes_in = reader.counters.bytes_in.load(Ordering::Relaxed);
+        let mut last_byte_at = std::time::Instant::now();
         loop {
             match send.prepare(event) {
                 Ok(prepared) => return prepared.publish().map_err(map_refusal),
@@ -1838,9 +1848,16 @@ impl KeepAliveLookahead {
             if self.deferred_bytes >= KEEPALIVE_LOOKAHEAD_BYTES {
                 return send.send_waiting(event).map_err(map_refusal);
             }
-            match reader.recv() {
+            let poll_deadline = std::time::Instant::now() + KEEPALIVE_POLL_INTERVAL;
+            let _ = reader.set_deadline(Some(poll_deadline), KEEPALIVE_POLL_INTERVAL);
+            let read = reader.recv();
+            let now_bytes = reader.counters.bytes_in.load(Ordering::Relaxed);
+            if now_bytes != last_bytes_in {
+                last_bytes_in = now_bytes;
+                last_byte_at = std::time::Instant::now();
+            }
+            match read {
                 Ok((id, payload)) => {
-                    last_byte = std::time::Instant::now();
                     if id == horizon_protocol::ids::play::clientbound::KEEP_ALIVE
                         && let Ok(packet) = play::Clientbound::decode(id, &payload)
                         && matches!(packet, play::Clientbound::KeepAlive(_))
@@ -1861,12 +1878,19 @@ impl KeepAliveLookahead {
                 }
                 Err(err) if err.is_timed_out() => {
                     if let Some(limit) = previous
-                        && last_byte.elapsed() >= limit
+                        && last_byte_at.elapsed() >= limit
                     {
-                        return Err(connection_lost(err, lang));
+                        self.pending_error = Some(connection_lost(err, lang));
+                        return send.send_waiting(event).map_err(map_refusal);
                     }
                 }
-                Err(err) => return Err(connection_lost(err, lang)),
+                Err(err) => {
+                    // Retain the read error until the waiting event and any
+                    // deferred packets (such as Disconnect or Transfer) drain
+                    // in order.
+                    self.pending_error = Some(connection_lost(err, lang));
+                    return send.send_waiting(event).map_err(map_refusal);
+                }
             }
         }
     }
@@ -1982,7 +2006,12 @@ fn receive_play(
         } else {
             let (id, payload) = match lookahead.pop_front() {
                 Some(entry) => entry,
-                None => reader.recv().map_err(|e| connection_lost(e, lang))?,
+                None => {
+                    if let Some(err) = lookahead.take_error() {
+                        return Err(err);
+                    }
+                    reader.recv().map_err(|e| connection_lost(e, lang))?
+                }
             };
             if id == EXPORT_FENCE && reader.is_memory() && payload.len() == size_of::<u64>() {
                 lookahead.wait_for_room(
@@ -4926,6 +4955,33 @@ mod tests {
             drop(credit);
         }
         assert!(play.shut().is_err());
+    }
+
+    /// #25270: an EOF seen during lookahead must not drop the waiting event or a
+    /// server Disconnect queued before FIN.
+    #[test]
+    fn a_read_error_during_lookahead_drains_queued_events_and_disconnect_reason() {
+        let mut play = PlayLoop::start("ingress-lookahead-eof", ping_charge());
+        play.send(ping(1));
+        play.send(ping(2));
+        play.send(play::Clientbound::Disconnect(cfg::Disconnect {
+            reason: Tag::String("bye".into()),
+        }));
+        // Give lookahead time to read Disconnect, then close the peer so the next
+        // lookahead read hits EOF while ping(1) still holds the ingress budget.
+        std::thread::sleep(Duration::from_millis(100));
+        let (closed_client, _closed_server) = horizon_protocol::connection::Pipe::pair();
+        drop(std::mem::replace(
+            &mut play.server,
+            Connection::local(closed_client),
+        ));
+        std::thread::sleep(Duration::from_millis(100));
+        for id in [1, 2] {
+            let (event, credit) = play.events.recv_timeout_owned(WAIT).unwrap().into_parts();
+            assert!(matches!(event, Event::Packet(p) if *p == ping(id)));
+            drop(credit);
+        }
+        assert_eq!(play.end(), Ok(("bye".to_owned(), None)));
     }
 
     /// #18380: a reconfiguration turns the game's answers to configuration only once the
