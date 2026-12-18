@@ -293,9 +293,11 @@ fn near_moving_piston<T>(pistons: &[([i32; 3], T)], player: [f64; 3]) -> bool {
     })
 }
 
-/// The chat alert: one short line, with the full detail in its hover text.
-fn alert_component(name: &str, check: &str, vl: f32, hover: &str) -> Tag {
-    let line = format!("{name} failed {check} (VL {vl:.1})");
+/// The chat alert: one short line (`[AC] Steve failed prediction (VL 7.0), sent back`), with the
+/// full detail in its hover text. `outcome` is what was done, or empty.
+fn alert_component(name: &str, check: &str, vl: f32, outcome: &str, hover: &str) -> Tag {
+    let comma = if outcome.is_empty() { "" } else { ", " };
+    let line = format!("{name} failed {check} (VL {vl:.1}){comma}{outcome}");
     let body = Tag::compound([
         ("text", Tag::String(JavaString::from(line.as_str()))),
         ("color", Tag::String(JavaString::from("gray"))),
@@ -308,7 +310,7 @@ fn alert_component(name: &str, check: &str, vl: f32, hover: &str) -> Tag {
         ),
     ]);
     Tag::compound([
-        ("text", Tag::String(JavaString::from("[Anticheat] "))),
+        ("text", Tag::String(JavaString::from("[AC] "))),
         ("color", Tag::String(JavaString::from("red"))),
         ("extra", Tag::List(vec![body])),
     ])
@@ -929,6 +931,11 @@ impl Hub {
         } else {
             ""
         };
+        let outcome = if lag_suppressed {
+            "suppressed (lag)"
+        } else {
+            action.trim_start_matches(", ")
+        };
         let log_line = format!("{name} failed {} ({ctx}): {detail}{action}", check.name());
         ac.write_log(&log_line);
 
@@ -953,7 +960,7 @@ impl Hub {
                     v.confidence * 100.0,
                     ping_ms,
                 );
-                let content = alert_component(&name, check.name(), v.vl, &hover);
+                let content = alert_component(&name, check.name(), v.vl, outcome, &hover);
                 self.system_message_to_guests(
                     content,
                     |o| o.permission >= alert_level,
@@ -1199,7 +1206,7 @@ mod tests {
     #[test]
     fn alert_is_one_short_line_with_the_detail_on_hover() {
         let hover = "Steve failed prediction\nVL 7.0\nmoved up to 0.110 blocks off";
-        let alert = alert_component("Steve", "prediction", 7.0, hover);
+        let alert = alert_component("Steve", "prediction", 7.0, "sent back", hover);
         let Some(Tag::List(extra)) = alert.get("extra") else {
             panic!("alert has extra");
         };
@@ -1207,7 +1214,7 @@ mod tests {
             Some(Tag::String(s)) => s.to_string_lossy(),
             other => panic!("not a string: {other:?}"),
         };
-        assert_eq!(string(extra[0].get("text")), "Steve failed prediction (VL 7.0)");
+        assert_eq!(string(extra[0].get("text")), "Steve failed prediction (VL 7.0), sent back");
         let hover_event = extra[0].get("hover_event").expect("hover event");
         assert_eq!(string(hover_event.get("action")), "show_text");
         assert_eq!(string(hover_event.get("value")), hover);

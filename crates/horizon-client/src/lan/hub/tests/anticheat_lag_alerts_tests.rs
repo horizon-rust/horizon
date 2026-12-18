@@ -189,13 +189,13 @@ fn anticheat_alerts_route_across_regions_without_double_sending() {
     // Operator in another region (server hub) receives the alert once.
     let server_op_alerts = decode_system_chats(&server_op_rx);
     assert_eq!(server_op_alerts.len(), 1);
-    assert!(server_op_alerts[0].contains("[Anticheat]"));
+    assert!(server_op_alerts[0].contains("[AC]"));
     assert!(server_op_alerts[0].contains("failed combat"));
 
     // Operator in the flagging region receives the alert exactly once (no double-send via roster).
     let region_op_alerts = decode_system_chats(&region_op_rx);
     assert_eq!(region_op_alerts.len(), 1);
-    assert!(region_op_alerts[0].contains("[Anticheat]"));
+    assert!(region_op_alerts[0].contains("[AC]"));
 
     // Non-operator and hidden-chat operator in the other region receive nothing.
     assert!(decode_system_chats(&server_non_op_rx).is_empty());
