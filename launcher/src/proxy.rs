@@ -16,8 +16,8 @@
 //! own — the setting in `settings.json`, kept in memory so a request doesn't read the file — and
 //! hands the address to the parts that build their agents.
 use crate::backend::Settings;
-use rustls::pki_types::CertificateDer;
 use rustls::RootCertStore;
+use rustls::pki_types::CertificateDer;
 use std::io::BufReader;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -276,7 +276,11 @@ fn setting() -> Option<String> {
         .filter(|p| !p.is_empty());
     let cert_path = settings.custom_cert_path.clone();
 
-    *set = Some((read.clone(), cert_path));
+    *set = Some((read.clone(), cert_path.clone()));
+    drop(set);
+    // The ureq agents build their TLS config from this one, so a cert read from the settings
+    // reaches them as it reaches the reqwest clients.
+    update_shared_tls_config(cert_path.as_deref());
     horizon_port_pack::net::set_proxy(read.clone());
     read
 }
