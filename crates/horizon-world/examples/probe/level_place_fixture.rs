@@ -7,7 +7,8 @@ use horizon_core::{
 };
 use horizon_world::{
     level::{
-        Behaviours, LevelAccess, PlaceContext, PlaceOutcome, PlacementSource, Ticks, data::load_registry,
+        Behaviours, LevelAccess, PlaceContext, PlaceOutcome, PlacementSource, Ticks,
+        data::load_registry,
     },
     registry::BlockStateId,
 };
