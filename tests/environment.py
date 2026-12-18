@@ -1,6 +1,27 @@
-"""Process environment overrides for tests that run child processes."""
+"""Environment helpers for tests that run child processes."""
 from contextlib import contextmanager
 import os
+import shutil
+
+
+def workflow_bash():
+    """Find Bash for workflow steps that receive native paths from Python."""
+    if os.name != "nt":
+        return shutil.which("bash")
+
+    # WSL's launchers cannot use the native paths in the workflow fixtures.
+    paths = [d for d in os.get_exec_path()
+             if os.path.basename(os.path.normcase(os.path.normpath(d))) not in ("system32", "windowsapps")]
+    bash = shutil.which("bash", path=os.pathsep.join(paths))
+    if bash:
+        return bash
+    # Git for Windows often puts only Git/cmd on PATH.
+    git = shutil.which("git")
+    if git and os.path.basename(os.path.dirname(git)).lower() == "cmd":
+        candidate = os.path.join(os.path.dirname(os.path.dirname(git)), "bin", "bash.exe")
+        if os.path.isfile(candidate):
+            return candidate
+    return None
 
 
 def _empty_variable(key, value):
