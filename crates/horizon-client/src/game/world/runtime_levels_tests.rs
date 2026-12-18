@@ -396,7 +396,7 @@ fn a_handle_from_before_an_unload_never_names_the_reopened_level() {
     });
 }
 
-/// The idle close drops a runtime level from memory as any level, but it stays open: entering
+/// The idle close drops a runtime level from memory like other extras, but it stays open: entering
 /// it opens it again with the same handle, and only `unload` closes it for good.
 #[test]
 #[ignore = "daily"]
@@ -1340,6 +1340,7 @@ fn a_level_the_player_left_in_single_player_still_unloads_and_deletes() {
 #[ignore = "daily"]
 fn reopening_one_id_with_any_seed_reuses_the_metadata_its_first_open_leaked() {
     with_opener("cycle", "cycle:a", flat(), |game, seen| {
+        let _facts_lock = crate::game::world_loading::dimension_facts_test_lock();
         seen.mode.store(IDLE, Ordering::SeqCst);
         let key = horizon_core::LevelKey::parse("cycle:a").unwrap();
         let mut first = None;

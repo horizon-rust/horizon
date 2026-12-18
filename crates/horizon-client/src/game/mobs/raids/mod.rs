@@ -40,7 +40,8 @@ pub(super) struct Raiding {
     unseeded: Option<Vec<(i32, usize)>>,
     /// The last raider hurt each raid's bar has seen (`Raider.hurtServer`).
     bar_hurts: HashMap<i32, u64>,
-    attributes: Option<std::sync::Arc<GameplayAttributes>>,
+    /// Standalone levels without world registries use the prepared patrol tracks.
+    attributes: std::sync::OnceLock<Box<GameplayAttributes>>,
     /// Beds near each raid's centre, rescanned now and then (`HOME` points
     /// of interest for `RaiderMoveThroughVillageGoal`).
     homes: HashMap<i32, (i64, std::sync::Arc<Vec<[i32; 3]>>)>,
@@ -54,6 +55,10 @@ pub(super) fn members(mobs: &[Mob], id: i32) -> impl Iterator<Item = &Mob> {
 }
 
 impl Raiding {
+    /// Whether the raids held are level `dim`'s (read, or lent to a region's game).
+    pub(super) fn raids_in(&self, dim: Dim) -> bool {
+        self.loaded == Some(dim)
+    }
     pub(super) fn raids(&self, dimension: &str) -> Option<&Raids> {
         self.loaded
             .filter(|dim| dim.id() == dimension)
@@ -271,15 +276,39 @@ impl Game<'_> {
     fn player_block(&self) -> Option<[i32; 3]> {
         self.player.as_ref().map(|p| block_of(p.position))
     }
-    /// `dimensions/<dimension>/data/minecraft/raids.dat`: each dimension
-    /// keeps its own raids.
-    fn raids_path(&self, dim: Dim) -> std::path::PathBuf {
+    /// A region game's raids as it is lent its part of level `from`: none yet, marked read so the game does not
+    /// read the level's file and tick a copy. The raids centred on its ground follow
+    /// (game/runtime/region_level_data.rs), and their ids come from the level's one counter.
+    pub(super) fn lend_raids_from(&mut self, from: &Game<'_>) {
+        if self.raiding.raids_in(from.dim) {
+            return;
+        }
+        let mut raids = Raids::default();
+        raids.next_id = from.raiding.raids.next_id;
+        raids.dirty = false;
+        self.raiding.raids = raids;
+        self.raiding.loaded = Some(from.dim);
+        self.raiding.unseeded = None;
+        self.raiding.bar_hurts.clear();
+        self.raiding.homes.clear();
+    }
+    /// The raids region game `w` started, moved into the level's.
+    pub(super) fn take_raids_back(&mut self, w: &mut Game<'_>) {
+        let raids = std::mem::take(&mut w.raiding.raids);
+        self.raiding.raids.absorb(raids);
+        for (id, hurt) in w.raiding.bar_hurts.drain() {
+            self.raiding.bar_hurts.insert(id, hurt);
+        }
+        // Marked not read: a game lent again for another level reads that level's.
+        w.raiding.loaded = None;
+    }
+    pub(super) fn raids_path(&self, dim: Dim) -> std::path::PathBuf {
         horizon_client::save::dimension_dir(&self.world_root, dim.id())
             .join("data/minecraft/raids.dat")
     }
     /// The raids of the player's dimension, seeded (the previous dimension's
     /// saved first).
-    fn load_raids(&mut self) {
+    pub(super) fn load_raids(&mut self) {
         self.read_raids();
         if let Some(order) = self.raiding.unseeded.take() {
             let seed = random_source::unique_seed();
@@ -314,7 +343,18 @@ impl Game<'_> {
         let Some(dim) = self.raiding.loaded else {
             return;
         };
-        if !self.raiding.raids.dirty || self.remote.is_some() {
+        if !self.raiding.raids.dirty || self.remote.is_some() || !self.region_write_allowed() {
+            return;
+        }
+        // With regions on, the file holds every game's raids (game/runtime/region_level_data.rs).
+        if self.shares_level_data() {
+            let path = self.raids_path(dim);
+            if self.write_shared_raids(&path) {
+                self.raiding.raids.dirty = false;
+            }
+            if self.region_write_allowed() {
+                self.save_raid_omen_position();
+            }
             return;
         }
         let tag = horizon_core::nbt::Tag::compound([
@@ -324,10 +364,14 @@ impl Game<'_> {
                 horizon_core::nbt::Tag::Int(horizon_world::DATA_VERSION),
             ),
         ]);
-        if horizon_client::save::write_dat(&self.raids_path(dim), tag).is_ok() {
+        if self.region_write_allowed()
+            && horizon_client::save::write_dat(&self.raids_path(dim), tag).is_ok()
+        {
             self.raiding.raids.dirty = false;
         }
-        self.save_raid_omen_position();
+        if self.region_write_allowed() {
+            self.save_raid_omen_position();
+        }
     }
     /// `ServerPlayer.raidOmenPosition` from the player data.
     fn load_raid_omen_position(&mut self) {
@@ -368,31 +412,34 @@ impl Game<'_> {
             }
         }
     }
-    fn gameplay_attributes(&mut self) -> std::sync::Arc<GameplayAttributes> {
-        if self.raiding.attributes.is_none() {
-            self.raiding.attributes = Some(std::sync::Arc::new(GameplayAttributes::load(
-                &self.options.resources,
-            )));
-        }
-        self.raiding.attributes.clone().unwrap_or_default()
+    fn gameplay_attributes(&self) -> &GameplayAttributes {
+        self.raiding
+            .attributes
+            .get_or_init(|| Box::new(GameplayAttributes::load(&self.options.resources)))
     }
-    /// A boolean gameplay attribute at a position (dimension, biome, then
-    /// the timelines at the overworld clock).
-    fn gameplay_attribute(&mut self, key: &str, at: [i32; 3]) -> bool {
-        let attributes = self.gameplay_attributes();
+
+    /// `EnvironmentAttributeSystem.getValue`: the dimension, biome and
+    /// ordered tracks, each on its own world clock.
+    fn gameplay_attribute(&self, key: &str, at: [i32; 3]) -> bool {
         let biome = self
             .world
             .chunks
             .get(&(at[0] >> 4, at[2] >> 4))
-            .map(|c| {
-                self.res
-                    .biomes()
-                    .get(c.biome(at[0], at[1], at[2]))
-                    .name
-                    .clone()
-            })
-            .unwrap_or_default();
-        attributes.value(key, &self.dimension_type().id, &biome, self.world.day_time)
+            .map(|column| world_biomes!(self).get(column.biome(at[0], at[1], at[2])));
+        let Some(env) = self.bound_environment(self.dim) else {
+            return self.gameplay_attributes().value(
+                key,
+                &self.dimension_type().id,
+                biome.map_or("", |b| &b.name),
+                self.world.day_time,
+            );
+        };
+        let biome = biome.map(|b| &b.attributes);
+        let clock = |name: &str| self.named_clock_time(name);
+        !matches!(
+            env.value_at(key, &clock, self.weather_levels(1.0), biome, biome),
+            Some(horizon_world::environment_attributes::Value::Bool(false))
+        )
     }
 
     /// `BadOmenMobEffect` and `RaidOmenMobEffect.applyEffectTick` for the
@@ -464,6 +511,10 @@ impl Game<'_> {
         // The new raid's own random: `RandomSource.create()`, not the level's.
         let seed = random_source::unique_seed();
         let difficulty = self.difficulty_id();
+        if self.raiding.raids.nearby(center).is_none() {
+            // A new raid: with regions on, its id is the level's next, whichever game makes it.
+            self.reserve_raid_id();
+        }
         let (id, triggered) = self
             .raiding
             .raids
@@ -646,6 +697,7 @@ impl Game<'_> {
     }
     /// `ServerLevel.tick` for the raids and their raiders.
     pub(super) fn tick_raids(&mut self) {
+        // A region's game ticks the raids centred on its ground (game/runtime/region_level_data.rs).
         if self.remote.is_some() {
             return;
         }
@@ -1365,29 +1417,19 @@ impl Game<'_> {
     /// the pillagers it accepts are created after the pass, finalized for a
     /// patrol.
     pub(super) fn tick_patrol_spawner(&mut self) {
+        self.patrol_pass(PatrolPass::Tick);
+    }
+    /// A patrol attempt a region was granted: everything `PatrolSpawner.tick` does after its countdown, for the
+    /// players this game holds.
+    pub(super) fn patrol_attempt(&mut self) {
+        self.patrol_pass(PatrolPass::Attempt);
+    }
+    fn patrol_pass(&mut self, pass: PatrolPass) {
         if self.dim != Dim::Overworld {
             return;
         }
-        let attributes = self.gameplay_attributes();
         let biome_ok = |game: &Game, at: [i32; 3]| {
-            let biome = game
-                .world
-                .chunks
-                .get(&(at[0] >> 4, at[2] >> 4))
-                .map(|c| {
-                    game.res
-                        .biomes()
-                        .get(c.biome(at[0], at[1], at[2]))
-                        .name
-                        .clone()
-                })
-                .unwrap_or_default();
-            attributes.value(
-                horizon_client::patrol::CAN_PILLAGER_PATROL_SPAWN,
-                game.dim.id(),
-                &biome,
-                game.world.day_time,
-            )
+            game.gameplay_attribute(horizon_client::patrol::CAN_PILLAGER_PATROL_SPAWN, at)
         };
         let enemies = self
             .ui
@@ -1402,6 +1444,7 @@ impl Game<'_> {
             LevelRandom::for_level(LegacyRandom::new(0)),
         );
         let mut members: Vec<Member> = Vec::new();
+        let mut due = false;
         let mut spawner = std::mem::take(&mut self.raiding.patrol);
         {
             let level = PatrolCx {
@@ -1417,10 +1460,27 @@ impl Game<'_> {
                 members.push(m);
                 true
             };
-            spawner.tick(&level, enemies, &mut random, &mut spawn);
+            match pass {
+                PatrolPass::Tick if self.global_mode() => {
+                    // The countdown is the level's, counted here once; a region makes the attempt.
+                    if spawner.due(
+                        enemies,
+                        level.spawn_patrols(),
+                        || level.bright_outside(),
+                        &mut random,
+                    ) {
+                        due = true;
+                    }
+                }
+                PatrolPass::Tick => spawner.tick(&level, enemies, &mut random, &mut spawn),
+                PatrolPass::Attempt => spawner.attempt(&level, &mut random, &mut spawn),
+            }
         }
         self.raiding.patrol = spawner;
         self.world.random = random;
+        if due {
+            let _ = self.grant_spawn(super::global_tick::SpawnerKind::Patrol);
+        }
         for m in members {
             let at = [
                 f64::from(m.pos[0]),
@@ -1433,7 +1493,35 @@ impl Game<'_> {
     /// `VillageSiege.tick`: at midnight one night in ten, 20 zombies spawn
     /// two ticks apart near a village 32 blocks from a player standing in it.
     pub(super) fn tick_village_siege(&mut self) {
-        horizon_gameplay::village_siege::tick(self);
+        let dim = self.dim;
+        if self.global_mode() {
+            // The level's night is decided here, once; the first region with a player in a village runs it.
+            let tonight = horizon_gameplay::village_siege::night(self);
+            let global = std::sync::Arc::clone(&self.regions.global);
+            global.set_night(dim, tonight);
+            if tonight {
+                self.run_siege_night(super::region_tasks::SERVER);
+            }
+        } else if let Some(region) = self.region_id() {
+            let night = self.regions.global.night(dim);
+            self.raiding.siege.set_tonight(night.open_to(region));
+            if night.open_to(region) {
+                self.run_siege_night(region);
+            }
+        } else {
+            horizon_gameplay::village_siege::tick(self);
+        }
+    }
+    /// Tonight's siege, run by `region` once it has claimed the night: its spot is chosen by a player of its
+    /// own standing in a village.
+    fn run_siege_night(&mut self, region: u64) {
+        let dim = self.dim;
+        let global = std::sync::Arc::clone(&self.regions.global);
+        let mut claim = || global.claim_night(dim, region);
+        horizon_gameplay::village_siege::run_claiming(self, &mut claim);
+        if self.raiding.siege.is_over() {
+            global.finish_night(dim);
+        }
     }
     /// `ServerLevel.isVillage`: within one section of a village.
     fn is_village(centers: &HashSet<(i32, i32, i32)>, pos: [i32; 3]) -> bool {
@@ -1492,6 +1580,15 @@ impl Game<'_> {
             }
         }
     }
+}
+
+/// Which part of `PatrolSpawner.tick` a pass runs.
+#[derive(Clone, Copy)]
+enum PatrolPass {
+    /// The whole function, or its countdown alone while regions are out.
+    Tick,
+    /// What follows the countdown: a region's granted attempt.
+    Attempt,
 }
 
 impl SiegeLevel for Game<'_> {

@@ -143,7 +143,7 @@ def scenarios():
     # An enderman in the rain teleports away again and again (LivingEntity.randomTeleport): it lands
     # on the first #entities_can_teleport_to block below the spot, at the spot's own height less the
     # blocks it went down, never into a liquid, and not onto or into #enderman_does_not_teleport_to.
-    # The open field stops before a teleport lands past the probe's loaded 9x9 chunks.
+    # The open field stops before a teleport lands past the probe's loaded 13x13 chunks.
     add('enderman_rain_teleports', 46, ['mob minecraft:enderman 0.5 -60 0.5 0 351 persistent'], 'rain')
     add('enderman_rain_dangers', 300, [
         'fill -32 -61 -32 -1 -61 32 minecraft:magma_block',
@@ -572,6 +572,25 @@ def scenarios():
     add('villager_golem_panic', 100, ['fill -2 -60 -3 4 -60 4 minecraft:oak_fence', 'fill -1 -60 -2 3 -60 3 minecraft:air',
                                       'player 14.5 -60 0.5'] + golem_callers[:3]
         + ['mob minecraft:zombie 6.5 -60 0.5 90 86 persistent noai'], 'time=18000')
+    # Resting bats hanging over every column the gossip summon can draw
+    # (each caller's start plus/minus 8, plus their wandering room): a
+    # candidate's 1.4-wide box strictly overlaps a bat's 0.5-wide box only
+    # in the bat's
+    # own column, and a bat is there for every candidate, so vanilla
+    # discards all ten attempts and no golem appears
+    # (IronGolem.checkSpawnObstruction's isUnobstructed; a bat is a
+    # LivingEntity, so it blocks building). The bats sit at y=-57.9, pinned
+    # there by Bat.tick while resting: their boxes meet the candidate's top
+    # (feet -60, height 2.7) but clear a villager's head (height 1.95) by
+    # 0.15, and a resting NoAI bat never wakes (customServerAiStep is
+    # AI-only), moves, pushes or is pushed (Bat.isPushable is false and its
+    # pushEntities is empty), so the callers never contact a blocker. Ground
+    # blockers instead put the callers in push contact with the pen, whose
+    # last-ulp float divergence (dense cows, then sparse cows) failed the
+    # scenario before the summon under test.
+    bats = [f'mob minecraft:bat {x + 0.5} -57.9 {z + 0.5} 0 {1000 + i} persistent noai'
+            for i, (x, z) in enumerate((x, z) for x in range(-11, 14) for z in range(-13, 14))]
+    add('villager_golem_blocked', 200, ['player 14.5 -60 0.5'] + golem_callers + bats, 'time=100')
     # Mob.checkDespawn removes disallowed types before persistence/NoAI checks.
     # Keep the non-Peaceful controls and the allowed hostile/neutral exceptions.
     for difficulty in range(4):
@@ -602,6 +621,11 @@ def scenarios():
     add('polar_bear_pillar_snow_ground', 200, ['fill -8 -60 -8 12 -60 8 minecraft:snow', 'block 5 -60 0 minecraft:sand',
                                                'block 5 -59 0 minecraft:snow',
                                                'mob minecraft:polar_bear 0.5 -60 0.5 270 321 persistent'] + BEAR)
+
+    # Warden.hurtServer: a direct player hit beyond five blocks bypasses the
+    # roar. A second hit during the damage cooldown still increases anger.
+    add('warden_hurt_far', 15, ['player 14.5 -60 3.5', 'mob minecraft:warden 0.5 -60 0.5 90 63 digcooldown',
+                                'hurt 3 0', 'hurt 4 0'])
 
     return s
 
@@ -645,6 +669,10 @@ def parse(path):
         head, *fields = line.split('\t')
         parts = head.split(' ', 2)
         t = int(parts[0])
+        if cur is result.get('heart_hurt') and parts[1] in ('entity', 'sound'):
+            cur.setdefault('ordered', {}).setdefault(t, []).append((parts[1], parts[2]))
+        if parts[1] == 'entity':
+            continue
         if parts[1] == 'sound':
             cur['sounds'].setdefault(t, []).append(parts[2])
             continue
@@ -869,7 +897,11 @@ def compare(vanilla, rust, fields=None, blame=None):
                 clean = False
                 break
         # Sounds, watched block changes, chest contents and hives: first differing tick.
-        for kind in ('sounds', 'blocks', 'chests', 'hives', 'leads'):
+        if name == 'heart_hurt' and not any(
+                ('entity', '66') in row for row in v.get('ordered', {}).values()):
+            report.append('heart_hurt: vanilla recorded no hurt event 66')
+            clean = False
+        for kind in ('ordered' if name == 'heart_hurt' else 'sounds', 'blocks', 'chests', 'hives', 'leads'):
             va, ra = v.get(kind, {}), r.get(kind, {})
             for t in sorted(set(va) | set(ra)):
                 if va.get(t, []) != ra.get(t, []):
