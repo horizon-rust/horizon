@@ -302,6 +302,12 @@ Unset or `true` preserves the template's ability to occlude, using the declared 
 is skipped: the mining progress, the server's progress and the destroy-progress packets other players see stay
 vanilla's. Unset or `true`, the crack is drawn.
 
+`xz_offset: true` gives the block vanilla's `OffsetType.XZ`: each column shifts it by a fixed jitter of up to a
+quarter block along x and z (the way flowers, dripleaf and bamboo sit slightly off the grid), and its outline and
+collision shift with it. Nothing vertical moves; the `OffsetType.XYZ` rise is not offered. It is read once at load
+into the block's facts, so it applies to every state of the block. Unset or `false`, the block keeps its
+template's offset (none for most templates; a template that already has one, such as `minecraft:poppy`, keeps it).
+
 `dynamic_light: true` makes a block's light depend on where it is, not only on its state
 (`IBlockExtension.hasDynamicLightEmission`): a lamp that glows only on a powered rail, a crystal brighter deeper
 down. Its parts answer `BlockPart::light_emission` with the light a cell emits, and `light` (or `state_light`) is

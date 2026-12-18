@@ -39,6 +39,11 @@ pub struct BlockProperties {
     /// block broken by use; unset or `true`, it is drawn. Only the overlay: the break and the
     /// destroy-progress packets are vanilla's.
     pub destroy_overlay: Option<bool>,
+    /// `true`: the block is drawn (and its outline and collision are placed) shifted by a jitter that
+    /// depends on its column, up to 1/4 block along x and z, as vanilla's `OffsetType.XZ` does for
+    /// flowers, dripleaf and bamboo; `false` or unset keeps the template's offset (none, for most).
+    /// The vertical offset of `OffsetType.XYZ` is not offered.
+    pub xz_offset: Option<bool>,
 }
 
 /// PushReaction in a load-time content declaration.

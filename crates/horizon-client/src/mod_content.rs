@@ -2088,6 +2088,11 @@ impl<'a> Plan<'a> {
         if p.destroy_overlay == Some(false) {
             row.set("no_destroy_overlay", J::Bool(true));
         }
+        // `OffsetType.XZ`: the block's own jitter, and its outline's and collision's.
+        if let Some(offset) = p.xz_offset {
+            row.set("offset", J::Bool(offset));
+            row.set("outline_offset", J::Bool(offset));
+        }
         if let Some(shape) = p.render_shape {
             row.set("render_shape", J::Str(shape.name().into()));
         }

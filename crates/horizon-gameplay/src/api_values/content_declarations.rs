@@ -52,6 +52,7 @@ impl TryIntoEngine<()> for mod_api::BlockProperties {
                 .map(|value| push_reaction(value).0),
             occludes: self.occludes,
             destroy_overlay: self.destroy_overlay,
+            xz_offset: self.xz_offset,
         })
     }
 }

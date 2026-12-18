@@ -1170,7 +1170,8 @@ fn ruby_mod_with_pistons(dir: &Path, pistons: bool) -> ContentMod {
             "data/ruby/horizon/block/ruby_block.json",
             r##"{"template": "minecraft:iron_block", "properties": {"hardness": 4.0, "light": 3,
                 "sounds": "minecraft:amethyst_block", "map_color": 28, "friction": 0.8,
-                "random_ticks": true, "occludes": false, "destroy_overlay": false},
+                "random_ticks": true, "occludes": false, "destroy_overlay": false,
+                "xz_offset": true},
                 "components": {"minecraft:max_stack_size": 16,
                     "minecraft:damage_resistant": {"types": "#minecraft:is_fire"}}}"##,
         ),
@@ -1382,6 +1383,12 @@ fn content_root_loads_with_every_table() {
         assert!(facts.get(iron).can_occlude && facts.get(iron).solid_render);
         // `destroy_overlay: false` hides the crack on the declared block only.
         assert!(!facts.get(ruby).destroy_overlay && facts.get(iron).destroy_overlay);
+        // `xz_offset: true` is vanilla's `OffsetType.XZ` on the declared block only: 1/4 block
+        // sideways at most, nothing vertical, and the outline moves with it.
+        assert!(facts.get(ruby).random_offset && facts.get(ruby).outline_offset);
+        assert!(!facts.get(iron).random_offset && !facts.get(iron).outline_offset);
+        assert_eq!(facts.get(ruby).max_offset(), Some((0.25, 0.0)));
+        assert_eq!(facts.get(iron).max_offset(), None);
         let definitions: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join("render-definitions.json")).unwrap())
                 .unwrap();
