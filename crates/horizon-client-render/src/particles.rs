@@ -2089,7 +2089,7 @@ impl ParticleEngine {
                     .unwrap_or(0);
                 q.set = Some(set);
                 q.behaviour = Behaviour::Controlled { translucent: true };
-                q.controller = Some(Box::new(native::Provided::new(provider, frame as u32)));
+                q.controller = Some(Box::new(native::Provided::new(provider, frame as u32, o.data)));
             }
             return Some(q);
         }
