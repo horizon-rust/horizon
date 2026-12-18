@@ -44,32 +44,45 @@ pub fn for_url(url: &str) -> Option<ureq::Proxy> {
     spec_for(url).and_then(|spec| horizon_port_pack::net::parse(&spec))
 }
 
-/// Validates that the certificate file exists and contains a valid PEM or DER certificate.
+/// Parses certificates from PEM or DER bytes, returning only those that `RootCertStore::add`
+/// accepts (valid CA certificates). Tries PEM first; if no certificates were added from a PEM
+/// bundle (or the input is DER), falls back to DER.
+///
+/// This is the single parsing path shared by `validate_cert_file`, `update_shared_tls_config`,
+/// and `downloads::build_client`, so both HTTP clients agree on which certificates from a
+/// bundle are usable.
+pub fn parse_certs(bytes: &[u8]) -> Vec<CertificateDer<'static>> {
+    let mut valid = Vec::new();
+    let mut test_store = RootCertStore::empty();
+
+    let mut cursor = BufReader::new(bytes);
+    for cert in rustls_pemfile::certs(&mut cursor).flatten() {
+        let der = cert.clone();
+        if test_store.add(cert).is_ok() {
+            valid.push(der);
+        }
+    }
+
+    if valid.is_empty() {
+        let cert = CertificateDer::from(bytes.to_vec());
+        let der = cert.clone();
+        if test_store.add(cert).is_ok() {
+            valid.push(der);
+        }
+    }
+
+    valid
+}
+
+/// Validates that the certificate file exists and contains at least one valid CA certificate.
 pub fn validate_cert_file(path_str: &str) -> Result<(), String> {
     let path = std::path::Path::new(path_str);
     if !path.exists() || !path.is_file() {
         return Err("Certificate file not found.".to_string());
     }
-    let bytes = std::fs::read(path).map_err(|_| "Certificate file cannot be read.".to_string())?;
-
-    let mut store = RootCertStore::empty();
-    let mut added = false;
-
-    let mut cursor = std::io::BufReader::new(&bytes[..]);
-    for cert in rustls_pemfile::certs(&mut cursor).flatten() {
-        if store.add(cert).is_ok() {
-            added = true;
-        }
-    }
-
-    if !added {
-        let cert = rustls::pki_types::CertificateDer::from(bytes);
-        if store.add(cert).is_ok() {
-            added = true;
-        }
-    }
-
-    if !added {
+    let bytes =
+        std::fs::read(path).map_err(|_| "Certificate file cannot be read.".to_string())?;
+    if parse_certs(&bytes).is_empty() {
         return Err("Invalid or non-CA certificate file.".to_string());
     }
     Ok(())
@@ -95,16 +108,16 @@ fn update_shared_tls_config(path_str: Option<&str>) {
 
     if let Some(p) = path_str {
         if let Ok(cert_bytes) = std::fs::read(p) {
-            let mut custom_added = false;
-            let mut cursor = BufReader::new(&cert_bytes[..]);
-            for cert in rustls_pemfile::certs(&mut cursor).flatten() {
-                if root_store.add(cert).is_ok() {
-                    custom_added = true;
+            let certs = parse_certs(&cert_bytes);
+            if certs.is_empty() {
+                eprintln!(
+                    "Warning: Failed to parse custom certificate {}. Using default roots.",
+                    p
+                );
+            } else {
+                for cert in certs {
+                    let _ = root_store.add(cert);
                 }
-            }
-            if !custom_added {
-                let cert = CertificateDer::from(cert_bytes);
-                let _ = root_store.add(cert);
             }
         } else {
             eprintln!(
@@ -291,6 +304,12 @@ fn held() -> MutexGuard<'static, ProxyState> {
     SET.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Path to the custom CA certificate to pass to child processes (Cargo reads it via
+/// `CARGO_HTTP_CAINFO`).
+pub fn cert_for_programs() -> Option<String> {
+    cert_config()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,6 +482,24 @@ v+c=
         let _ = std::fs::remove_file(&invalid);
         let _ = std::fs::remove_file(&valid_pem);
         let _ = std::fs::remove_file(&valid_der);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn test_multi_cert_pem_bundle() {
+        // A bundle with two certificates: parse_certs should accept at least one.
+        let bundle = format!("{TEST_PEM}\n{TEST_PEM}");
+        let dir =
+            std::env::temp_dir().join(format!("horizon-multicert-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let path = dir.join("bundle.pem");
+        std::fs::write(&path, &bundle).unwrap();
+
+        assert!(validate_cert_file(path.to_str().unwrap()).is_ok());
+        assert!(!parse_certs(bundle.as_bytes()).is_empty());
+
+        let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
     }
 }

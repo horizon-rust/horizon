@@ -284,7 +284,14 @@ impl Downloader {
                 .clone());
         }
 
-        let key = format!("{:?}|{:?}", proxy, cert_path);
+        // Include the certificate file's mtime and size so replacing the file's contents
+        // at the same path invalidates the cached client.
+        let cert_meta = cert_path.as_ref().and_then(|p| {
+            std::fs::metadata(p)
+                .ok()
+                .map(|m| (m.modified().ok(), m.len()))
+        });
+        let key = format!("{:?}|{:?}|{:?}", proxy, cert_path, cert_meta);
 
         {
             let clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
@@ -1494,27 +1501,21 @@ fn build_client(
             ))
         })?;
 
-        // A DER file yields no PEM certificates (and no error), so only a bundle that held
-        // at least one counts as parsed.
-        let mut parsed = false;
-        if let Ok(certs) = reqwest::Certificate::from_pem_bundle(&cert_bytes) {
-            parsed = !certs.is_empty();
-            for cert in certs {
-                builder = builder.add_root_certificate(cert);
-            }
-        }
-
-        if !parsed {
-            if let Ok(cert) = reqwest::Certificate::from_der(&cert_bytes) {
-                builder = builder.add_root_certificate(cert);
-                parsed = true;
-            }
-        }
-
-        if !parsed {
+        // Use the same strict parsing path as proxy.rs: only certificates that
+        // RootCertStore::add accepts (valid CAs) are added. A fullchain PEM with a leaf
+        // certificate before the CA no longer fails the reqwest builder.
+        let certs = crate::proxy::parse_certs(&cert_bytes);
+        if certs.is_empty() {
             return Err(Failure::permanent(tr(
                 "Failed to parse custom certificate as PEM or DER",
             )));
+        }
+
+        for der in certs {
+            let der_bytes: &[u8] = der.as_ref();
+            if let Ok(cert) = reqwest::Certificate::from_der(der_bytes) {
+                builder = builder.add_root_certificate(cert);
+            }
         }
     }
 
