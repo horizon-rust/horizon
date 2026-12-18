@@ -23,6 +23,11 @@ pub(super) enum Rows {
     Model(usize),
     /// Instead of a block's own list in `render-definitions.json`: its state ids.
     Render(usize),
+    /// After a vanilla block's own list in `model-states.json`: the extension's added states
+    /// (`plan.extensions[at]`); the block's own states gain the properties at their defaults.
+    ModelExtension(usize),
+    /// After a vanilla block's own list in `render-definitions.json`: the added state ids.
+    RenderExtension(usize),
 }
 
 /// A list of the document and the rows the plan puts in it.
@@ -54,6 +59,16 @@ impl Deferred {
     }
 
     /// The states of block `at`, in place of its list `states` in the entry of `block_id`.
+    pub(super) fn extending(block_id: &str, at: usize, model: bool) -> Self {
+        Self {
+            path: vec![block_id.to_owned(), "states".to_owned()],
+            rows: if model {
+                Rows::ModelExtension(at)
+            } else {
+                Rows::RenderExtension(at)
+            },
+        }
+    }
     pub(super) fn replacing(block_id: &str, at: usize, model: bool) -> Self {
         Self {
             path: vec![block_id.to_owned(), "states".to_owned()],
@@ -145,10 +160,17 @@ fn write_rows<W: Write>(plan: &Plan, base: &[J], rows: &Rows, out: &mut W) -> Re
             gameplay,
             patch,
         } => {
-            for row in base {
-                list.row(row)?;
+            for (id, row) in base.iter().enumerate() {
+                match plan.extension_defaults(id as u32) {
+                    Some(combo) => {
+                        let mut row = row.clone();
+                        set_state_properties(&mut row, combo);
+                        list.row(&row)?;
+                    }
+                    None => list.row(row)?,
+                }
             }
-            for b in &plan.blocks {
+            for b in plan.row_blocks() {
                 let renames = plan.renames(b);
                 for (index, (id, combo)) in b.state_combinations().enumerate() {
                     let template = base
@@ -175,6 +197,35 @@ fn write_rows<W: Write>(plan: &Plan, base: &[J], rows: &Rows, out: &mut W) -> Re
         }
         Rows::Render(at) => {
             let b = &plan.blocks[*at];
+            for index in 0..b.order.len() {
+                list.row(&J::Num((b.rename.first + index as u32).into()))?;
+            }
+        }
+        Rows::ModelExtension(at) => {
+            let b = &plan.extensions[*at];
+            for state in base {
+                let mut state = state.clone();
+                for (name, value) in &b.combos[0] {
+                    state.set(name, J::Str(value.clone()));
+                }
+                list.row(&state)?;
+            }
+            for (id, combo) in b.state_combinations() {
+                let mut state = base
+                    .get((id - b.rename.states.start) as usize)
+                    .ok_or("model states do not match the template")?
+                    .clone();
+                for (name, value) in combo {
+                    state.set(name, J::Str(value.clone()));
+                }
+                list.row(&state)?;
+            }
+        }
+        Rows::RenderExtension(at) => {
+            let b = &plan.extensions[*at];
+            for state in base {
+                list.row(state)?;
+            }
             for index in 0..b.order.len() {
                 list.row(&J::Num((b.rename.first + index as u32).into()))?;
             }

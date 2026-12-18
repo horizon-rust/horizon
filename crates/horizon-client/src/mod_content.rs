@@ -472,6 +472,8 @@ struct Rename {
     /// offset from `first`: `rows[template offset * fanout + combination]`, laid out as vanilla
     /// does (`state_order`). Empty: the template's states times the combinations, in that order.
     rows: Vec<u32>,
+    /// A block extension: the vanilla states keep their ids.
+    identity: bool,
 }
 impl Rename {
     fn new(from: &str, to: &str) -> Self {
@@ -482,6 +484,7 @@ impl Rename {
             first: 0,
             fanout: 1,
             rows: Vec::new(),
+            identity: false,
         }
     }
     /// The id itself, `Block{id}`, and `block.<ns>.<path>` / `item.<ns>.<path>` keys.
@@ -507,6 +510,9 @@ impl Rename {
     }
     /// Where a template state moves: its combination with every declared property at its default.
     fn id(&self, id: u32) -> Option<u32> {
+        if self.identity {
+            return self.states.contains(&id).then_some(id);
+        }
         self.states
             .contains(&id)
             .then(|| self.first + self.row(id - self.states.start, 0))
@@ -1056,7 +1062,10 @@ enum SkylightRule {
 
 /// A block being added: its declaration and where its states go.
 struct NewBlock<'a> {
-    decl: &'a Block,
+    decl: std::borrow::Cow<'a, Block>,
+    /// A vanilla block's extension (`block_extension`): `decl` is the vanilla block itself, its
+    /// existing states stay the all-default combination and `order` lists only the added ones.
+    extension: bool,
     base_block: Option<KnownBlock<'a>>,
     rename: Rename,
     /// The template's item, if it has one.
@@ -1089,10 +1098,18 @@ struct NewBlock<'a> {
 impl NewBlock<'_> {
     /// Overrides the template's renamed item for `Block.asItem` and default pick-block.
     fn item_row(&self) -> Option<&str> {
+        if self.extension {
+            return None;
+        }
         self.wall_of
             .as_deref()
             .or(self.decl.block_item.as_deref())
             .or_else(|| (!self.decl.item).then_some("minecraft:air"))
+    }
+
+    /// How many states this block adds to the table.
+    fn added(&self) -> usize {
+        self.order.len()
     }
 
     /// Template states and declared combinations in registry order.
@@ -1119,6 +1136,8 @@ struct NewItem {
 
 struct Plan<'a> {
     blocks: Vec<NewBlock<'a>>,
+    /// The mods' `block_extension`s, after every new block in the state table.
+    extensions: Vec<NewBlock<'a>>,
     items: Vec<NewItem>,
     /// Every vanilla item id, including items omitted from the search tab.
     vanilla_items: BTreeSet<String>,
@@ -1555,11 +1574,48 @@ impl<'a> Plan<'a> {
         let mut sorted: Vec<&ContentMod> = mods.iter().collect();
         sorted.sort_by(|a, b| a.id.cmp(&b.id));
         let mut wanted_sounds = Vec::new();
+        let mut work: Vec<(&ContentMod, std::borrow::Cow<'a, Block>, bool)> = Vec::new();
         for m in &sorted {
             let mut declared: Vec<&Block> = m.content.blocks.iter().collect();
             declared.sort_by(|a, b| a.id.cmp(&b.id));
             for decl in declared {
-                let base_block = match decl.base_block.as_deref() {
+                work.push((m, std::borrow::Cow::Borrowed(decl), false));
+            }
+        }
+        // A `block_extension` is a vanilla block taken as its own template with the new
+        // properties: its states come last, after every block of every mod.
+        let mut extended = BTreeSet::new();
+        for m in &sorted {
+            for ext in &m.content.block_extensions {
+                if !extended.insert(ext.block.as_str()) {
+                    return Err(format!(
+                        "{}: block extension of {} (another mod extends it too)",
+                        m.id, ext.block
+                    )
+                    .into());
+                }
+                work.push((
+                    m,
+                    std::borrow::Cow::Owned(Block {
+                        id: ext.block.clone(),
+                        template: ext.block.clone(),
+                        state_properties: ext.state_properties.clone(),
+                        default_state: ext.default_state.clone(),
+                        ..Block::default()
+                    }),
+                    true,
+                ));
+            }
+        }
+        let mut extensions = Vec::new();
+        {
+            for (m, decl, extension) in work {
+                {
+                let borrowed: Option<&'a Block> = match &decl {
+                    std::borrow::Cow::Borrowed(b) => Some(*b),
+                    std::borrow::Cow::Owned(_) => None,
+                };
+                let base_block = match borrowed.and_then(|d| d.base_block.as_deref()) {
                     Some(base) if defaults.contains_key(base) || declared_ids.contains(base) => {
                         Some(KnownBlock(base))
                     }
@@ -1572,7 +1628,7 @@ impl<'a> Plan<'a> {
                     }
                     None => None,
                 };
-                if defaults.contains_key(&decl.id) {
+                if !extension && defaults.contains_key(&decl.id) {
                     return Err(format!("{}: {} is already a block", m.id, decl.id).into());
                 }
                 let states = range(&decl.template).ok_or_else(|| {
@@ -1624,7 +1680,7 @@ impl<'a> Plan<'a> {
                     }
                 }
                 let declared_waterlogged =
-                    block_rules::validate_waterlogged(decl, &states, &rules)?;
+                    block_rules::validate_waterlogged(&decl, &states, &rules)?;
                 let combos = combinations(&decl.state_properties, &decl.default_state)
                     .map_err(|e| format!("{decl_label}: {e}"))?;
                 // A `default_state` key the block itself declares is its own,
@@ -1686,7 +1742,14 @@ impl<'a> Plan<'a> {
                     .iter()
                     .map(|(name, property)| (name.clone(), property.values().len() as u32))
                     .collect();
-                let order = block_order(&states, properties, &declared, combos.len() as u32);
+                let order = if extension {
+                    let fan = combos.len() as u32;
+                    (0..states.len() as u32)
+                        .flat_map(|state| (1..fan).map(move |combo| (state, combo)))
+                        .collect()
+                } else {
+                    block_order(&states, properties, &declared, combos.len() as u32)
+                };
                 let resolve = |spec: &BlockShapes| {
                     resolve_shapes(spec, &decl.id, &states, &order, &combos, properties)
                 };
@@ -1741,7 +1804,7 @@ impl<'a> Plan<'a> {
                     })
                     .transpose()?;
                 // The lookup from (template state, combination) to the state's row.
-                let mut rows = vec![0; order.len()];
+                let mut rows = vec![u32::MAX; if extension { states.len() * combos.len() } else { order.len() }];
                 for (position, &(state, combo)) in order.iter().enumerate() {
                     rows[state as usize * combos.len() + combo as usize] = position as u32;
                 }
@@ -1749,8 +1812,13 @@ impl<'a> Plan<'a> {
                 rename.first = next;
                 rename.fanout = combos.len() as u32;
                 rename.rows = rows;
-                let count =
-                    u32::try_from(states.len() as u64 * combos.len() as u64).unwrap_or(u32::MAX);
+                rename.identity = extension;
+                let count = u32::try_from(if extension {
+                    order.len() as u64
+                } else {
+                    states.len() as u64 * combos.len() as u64
+                })
+                .unwrap_or(u32::MAX);
                 next = next.saturating_add(count);
                 rename.states = states;
                 if let Some(s) = &decl.properties.sounds {
@@ -1764,8 +1832,8 @@ impl<'a> Plan<'a> {
                     .get(&decl.template)
                     .copied()
                     .unwrap_or((false, false));
-                blocks.push(NewBlock {
-                    decl,
+                let new_block = NewBlock {
+                    extension,
                     base_block,
                     rename,
                     item: None,
@@ -1787,7 +1855,14 @@ impl<'a> Plan<'a> {
                     force_solid_on,
                     force_solid_off,
                     declared_waterlogged,
-                });
+                    decl,
+                };
+                if extension {
+                    extensions.push(new_block);
+                } else {
+                    blocks.push(new_block);
+                }
+                }
             }
         }
         // Wall forms inherit the paired block's item, even when their template has no item.
@@ -1902,6 +1977,7 @@ impl<'a> Plan<'a> {
         let (vanilla_contexts, warnings) = vanilla_contexts(base, &sorted, &facts, &range)?;
         Ok(Plan {
             blocks,
+            extensions,
             items,
             vanilla_items,
             effects: mob_effects(mods),
@@ -1936,6 +2012,20 @@ impl<'a> Plan<'a> {
         out
     }
 
+    /// The all-default combination an extended vanilla block's existing state `id` gains.
+    fn extension_defaults(&self, id: u32) -> Option<&[(String, String)]> {
+        self.extensions
+            .iter()
+            .find(|b| b.rename.states.contains(&id))
+            .map(|b| b.combos[0].as_slice())
+    }
+
+    /// The blocks whose states are appended to the per-state tables, in id order: the mods'
+    /// new blocks, then the vanilla blocks they extend.
+    fn row_blocks(&self) -> impl Iterator<Item = &NewBlock<'a>> {
+        self.blocks.iter().chain(self.extensions.iter())
+    }
+
     /// Appends each new block's copies of the template's states to `list`;
     /// `gameplay` rows get their index and the declared overrides.
     fn states(
@@ -1948,7 +2038,14 @@ impl<'a> Plan<'a> {
         if list.len() != self.states {
             return Err(format!("{} states, not {}", list.len(), self.states).into());
         }
-        for b in &self.blocks {
+        // A block extension's existing states are its all-default combination: they
+        // gain the properties in place.
+        for b in &self.extensions {
+            for id in b.rename.states.clone() {
+                set_state_properties(&mut list[id as usize], &b.combos[0]);
+            }
+        }
+        for b in self.row_blocks() {
             let renames = self.renames(b);
             // One row per template state per combination the block declares,
             // so its states stay one run in registry order.
@@ -2462,6 +2559,58 @@ impl<'a> Plan<'a> {
                         *states = expanded;
                     }
                 }
+                // A vanilla block's extension: its entry gains the properties (model schema)
+                // and the added states after its own.
+                for (at, b) in self.extensions.iter().enumerate() {
+                    let Some(entry) = doc.get_mut(&b.decl.id) else {
+                        continue;
+                    };
+                    if model && let Some(schema) = entry.get_mut("schema") {
+                        for (property_name, property) in &b.decl.state_properties {
+                            schema.set(
+                                property_name,
+                                J::Obj(vec![(
+                                    "named".into(),
+                                    J::Arr(
+                                        property
+                                            .values()
+                                            .into_iter()
+                                            .map(|v| J::Str(v.into()))
+                                            .collect(),
+                                    ),
+                                )]),
+                            );
+                        }
+                    }
+                    if let Some(J::Arr(states)) = entry.get_mut("states") {
+                        if let Some(deferred) = deferred.as_deref_mut() {
+                            deferred.push(streamed_json::Deferred::extending(&b.decl.id, at, model));
+                            continue;
+                        }
+                        let template = states.clone();
+                        if model {
+                            for state in states.iter_mut() {
+                                for (name, value) in &b.combos[0] {
+                                    state.set(name, J::Str(value.clone()));
+                                }
+                            }
+                        }
+                        for (index, (id, combo)) in b.state_combinations().enumerate() {
+                            if model {
+                                let mut state = template
+                                    .get((id - b.rename.states.start) as usize)
+                                    .ok_or("model states do not match the template")?
+                                    .clone();
+                                for (name, value) in combo {
+                                    state.set(name, J::Str(value.clone()));
+                                }
+                                states.push(state);
+                            } else {
+                                states.push(J::Num((b.rename.first + index as u32).into()));
+                            }
+                        }
+                    }
+                }
             }
             "landing-definitions.json" => {
                 self.names(doc, false);
@@ -2624,9 +2773,8 @@ impl<'a> Plan<'a> {
                     states(doc, key, true, false, RowPatch::None)?;
                 }
                 let added: usize = self
-                    .blocks
-                    .iter()
-                    .map(|b| b.rename.states.len() * b.combos.len())
+                    .row_blocks()
+                    .map(|b| if b.extension { b.added() } else { b.rename.states.len() * b.combos.len() })
                     .sum();
                 doc.set("states", J::Num(((self.states + added) as u64).into()));
             }
@@ -2823,7 +2971,12 @@ impl<'a> Plan<'a> {
                     if !states {
                         continue;
                     }
-                    for b in &self.blocks {
+                    for b in &self.extensions {
+                        for id in b.rename.states.clone() {
+                            set_nbt_properties(&mut list[id as usize], &b.combos[0]);
+                        }
+                    }
+                    for b in self.row_blocks() {
                         // One row per template state per combination, the same
                         // order `states` numbers them in (`Rename::id`): a
                         // template state's combinations are one run, and the
@@ -2839,12 +2992,15 @@ impl<'a> Plan<'a> {
                     }
                 }
                 ("cached_shapes", Tag::IntArray(a)) if a.len() == self.states => {
-                    for b in &self.blocks {
+                    for b in self.row_blocks() {
                         // Parallel to `states`: every combination of a template
                         // state keeps that state's shape.
                         let mut copy = vec![0; b.order.len()];
                         for (at, id) in b.rename.states.clone().enumerate() {
                             for combination in 0..b.rename.fanout {
+                                if b.extension && combination == 0 {
+                                    continue;
+                                }
                                 copy[b.rename.row(at as u32, combination) as usize] =
                                     a[id as usize];
                             }

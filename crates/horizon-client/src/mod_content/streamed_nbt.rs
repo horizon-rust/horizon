@@ -229,7 +229,13 @@ fn write_states<W: Write>(
     list: Vec<Tag>,
     out: &mut Sink<W>,
 ) -> Result<()> {
-    let added: usize = plan.blocks.iter().map(|b| b.order.len()).sum();
+    let added: usize = plan.row_blocks().map(|b| b.order.len()).sum();
+    let mut list = list;
+    for b in &plan.extensions {
+        for id in b.rename.states.clone() {
+            set_nbt_properties(&mut list[id as usize], &b.combos[0]);
+        }
+    }
     let count = i32::try_from(list.len() + added).map_err(|_| "collection too long")?;
     // A list of one empty row, cut before its count and its row's end tag: the
     // entry's type and name and the rows' type.
@@ -243,7 +249,7 @@ fn write_states<W: Write>(
     let mut properties_head = entry_bytes(&"properties".into(), Tag::Compound(Compound::new()))?;
     properties_head.pop();
     let mut templates: Vec<Option<Template>> = (0..list.len()).map(|_| None).collect();
-    for b in &plan.blocks {
+    for b in plan.row_blocks() {
         let rows = BlockRows::new(b)?;
         for &(state, combo) in &b.order {
             let at = (b.rename.states.start + state) as usize;

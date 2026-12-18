@@ -484,6 +484,65 @@ impl VanillaBlockShapes {
     }
 }
 
+/// Extra state properties for a VANILLA block (`data/<id>/horizon/block_extension/<name>.json`):
+/// the block keeps its name and every old state (those are the properties at their defaults);
+/// the combinations of the new values are further states of the same block, added to the end
+/// of the state table. Mod parts on the vanilla block then see and set the properties.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BlockExtension {
+    /// The `minecraft:<path>` block.
+    pub block: String,
+    /// The new properties; none may be one the block already has (checked at load).
+    pub state_properties: BTreeMap<String, StateProperty>,
+    /// The value each new property has in the block's existing states; the first value when unset.
+    #[serde(default)]
+    pub default_state: BTreeMap<String, String>,
+}
+
+impl BlockExtension {
+    /// What can be checked without the vanilla registry.
+    pub fn check(&self) -> Result<(), String> {
+        if !vanilla_id(&self.block) {
+            return Err(format!("{:?} is not a minecraft: block id", self.block));
+        }
+        if self.state_properties.is_empty() {
+            return Err("a block extension declares no state property".into());
+        }
+        for (name, property) in &self.state_properties {
+            if !state_name(name) {
+                return Err(format!(
+                    "state property {name:?} is lower case letters, digits and underscores"
+                ));
+            }
+            if name == "waterlogged" && !matches!(property, StateProperty::Boolean) {
+                return Err("state property \"waterlogged\" must be boolean".into());
+            }
+            let values = property.values();
+            if values.is_empty() {
+                return Err(format!("state property {name:?} needs a value"));
+            }
+            let mut seen = BTreeSet::new();
+            for value in values {
+                if !state_name(value) || !seen.insert(value) {
+                    return Err(format!(
+                        "state property {name:?}: {value:?} is empty, repeated or not lower case letters, digits and underscores"
+                    ));
+                }
+            }
+        }
+        for (key, value) in &self.default_state {
+            let Some(property) = self.state_properties.get(key) else {
+                return Err(format!("default_state {key:?} is not a declared property"));
+            };
+            if !property.values().contains(&value.as_str()) {
+                return Err(format!("default_state {key}={value:?} is not one of its values"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A state property a block declares on its own, beside its template's.
 /// A block's states become the template's states times these values, so a
 /// pipe can have a connection per side without a template that has one.
@@ -1194,6 +1253,8 @@ pub struct Content {
     pub menu_types: Vec<MenuType>,
     /// Entity-context shapes it gives vanilla blocks, from its files and its code.
     pub vanilla_shapes: Vec<VanillaBlockShapes>,
+    /// Extra state properties it gives vanilla blocks, from its files.
+    pub block_extensions: Vec<BlockExtension>,
     /// The namespaces it owns: the mod id, then the manifest's `namespaces`.
     pub namespaces: Vec<String>,
 }
@@ -1329,6 +1390,7 @@ impl Content {
             block_entity_types: Vec::new(),
             menu_types: Vec::new(),
             vanilla_shapes: Vec::new(),
+            block_extensions: Vec::new(),
             namespaces: manifest.owned_namespaces().map(str::to_owned).collect(),
         };
         content.check(manifest, declared)?;
@@ -1354,6 +1416,7 @@ impl Content {
             block_entity_types: Vec::new(),
             menu_types: Vec::new(),
             vanilla_shapes: Vec::new(),
+            block_extensions: Vec::new(),
             namespaces: vec![namespace.to_owned()],
         }
     }
@@ -1513,6 +1576,7 @@ impl Content {
         let mut types = Vec::new();
         let mut menus = Vec::new();
         let mut vanilla_shapes = Vec::new();
+        let mut extensions = Vec::new();
         for name in &self.files {
             let mut parts = name.splitn(3, '/');
             let (top, namespace, rest) = (
@@ -1563,9 +1627,11 @@ impl Content {
                 menus.push((menu, name.clone()));
             } else if parse("vanilla_block_shapes").is_some() {
                 vanilla_shapes.push(name.clone());
+            } else if parse("block_extension").is_some() {
+                extensions.push(name.clone());
             } else {
                 return Err(format!(
-                    "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, potion/, brewing_mix/, structure_piece_entity/, creative_tab/, fluid/, entity_type/, menu/ and vanilla_block_shapes/*.json only"
+                    "{name}: data/{id}/horizon/ holds block/, item/, mob_effect/, potion/, brewing_mix/, structure_piece_entity/, creative_tab/, fluid/, entity_type/, menu/, vanilla_block_shapes/ and block_extension/*.json only"
                 ));
             }
         }
@@ -1578,6 +1644,12 @@ impl Content {
                 serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
             file.check().map_err(|e| format!("{name}: {e}"))?;
             self.vanilla_shapes.push(file);
+        }
+        for name in extensions {
+            let file: BlockExtension =
+                serde_json::from_slice(&reader.read(&name)?).map_err(|e| format!("{name}: {e}"))?;
+            file.check().map_err(|e| format!("{name}: {e}"))?;
+            self.block_extensions.push(file);
         }
         let mut ids = BTreeSet::new();
         for (block, name) in blocks {

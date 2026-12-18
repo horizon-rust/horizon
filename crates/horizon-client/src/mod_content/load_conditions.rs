@@ -620,6 +620,7 @@ pub fn resource_root_with_conditions(
             || !m.content.items.is_empty()
             || !m.content.block_entity_types.is_empty()
             || !m.content.vanilla_shapes.is_empty()
+            || !m.content.block_extensions.is_empty()
     });
     if inventory.is_empty() && !has_content {
         return Ok(base.to_owned());

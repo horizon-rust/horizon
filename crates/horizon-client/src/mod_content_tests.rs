@@ -26,6 +26,8 @@ mod shapes_tests;
 mod structure_modifier_tests;
 #[path = "mod_content_tables_memory_tests.rs"]
 mod tables_memory_tests;
+#[path = "mod_content_block_extension_tests.rs"]
+mod block_extension_tests;
 #[path = "mod_content_tuple_shapes_tests.rs"]
 mod tuple_shapes_tests;
 #[path = "mod_content_worldgen_tests.rs"]
@@ -762,6 +764,7 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
     };
     let plan = Plan {
         blocks: Vec::new(),
+        extensions: Vec::new(),
         items: Vec::new(),
         vanilla_items: tab.items.iter().cloned().collect(),
         effects: Vec::new(),
