@@ -499,7 +499,7 @@ fn saved_selector_identity_climate_and_counts_are_bounded() {
         ),
         (
             vec!["dimensions", "minecraft:overworld", "selector", "version"],
-            Tag::Int(2),
+            Tag::Int(3),
         ),
         (
             vec!["dimensions", "minecraft:overworld", "selector", "salt"],
@@ -663,4 +663,34 @@ fn literal_version_one_file_decodes_without_the_record_encoder() {
     assert_eq!(layout.regions[0].points[0].offset, 0.375);
     assert!(record.reported.is_empty());
     assert_eq!(fs::read(path(dir.path())).unwrap(), bytes);
+}
+
+/// terrablender/tb_record.py of the ports repo writes this selector-only record for an imported Java world
+/// (selector version 2, the decimal world seed as salt, no regions). Adopting the installed regions keeps
+/// that selector, so the imported world gets TerraBlender 1.20.1's region layout, not version 1's.
+#[test]
+fn a_selector_only_version_2_record_adopts_the_installed_regions_and_keeps_its_selector() {
+    use std::io::Write;
+    const RECORD: &str = "0a000003000776657273696f6e000000010a000a64696d656e73696f6e730a00136d696e6563726166743a6f766572776f726c640a000873656c6563746f7203000776657273696f6e0000000203000463656c6c0000000308000473616c7400142d3632393338363735343334333033303035383903000e76616e696c6c615f7765696768740000000a00090007726567696f6e73000000000000000900087265706f72746564000000000000";
+    let bytes: Vec<u8> = (0..RECORD.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&RECORD[i..i + 2], 16).unwrap())
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("data").join("horizon")).unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(&bytes).unwrap();
+    std::fs::write(path(dir.path()), gz.finish().unwrap()).unwrap();
+    let saved = BiomeRegions::read(dir.path()).unwrap().unwrap();
+    let selector = &saved.layout("minecraft:overworld").unwrap().selector;
+    assert_eq!(
+        (selector.version, selector.cell, selector.salt.as_str(), selector.vanilla_weight),
+        (2, 3, "-6293867543430300589", 10)
+    );
+    assert!(adoptable_with(dir.path(), &overworld()));
+    choose_with(dir.path(), &mods(&["alpha", "zeta"]), &overworld(), false, true).unwrap();
+    let adopted = BiomeRegions::read(dir.path()).unwrap().unwrap();
+    let layout = adopted.layout("minecraft:overworld").unwrap();
+    assert_eq!(layout.selector, selector.clone());
+    assert_eq!(layout.regions.len(), overworld().len());
 }
