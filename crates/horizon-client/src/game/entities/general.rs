@@ -20,7 +20,7 @@ use horizon_client::join_seq::{JoinList, JoinSeq};
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_core::nbt::Tag;
-use horizon_world::move_gate::MoveGate;
+use horizon_world::{level::data::PushReaction, move_gate::MoveGate};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -541,6 +541,11 @@ impl GeneralTypeCatalog {
     /// Whether the crosshair picks rows of the type (`Registrar::set_general_entity_pickable`).
     pub fn pickable(&self, slot: usize) -> bool {
         self.entries[slot].pickable
+    }
+
+    /// What a piston does to rows of the type (`Registrar::set_general_entity_push_reaction`).
+    pub fn push_reaction(&self, slot: usize) -> mod_api::GeneralPushReaction {
+        self.entries[slot].push_reaction
     }
 
     /// The type's declared spawn category (`EntityType.getCategory`), which
@@ -1237,6 +1242,14 @@ impl Entity for GeneralRow {
     fn id(&self) -> u32 {
         self.id
     }
+    /// `Entity.getPistonPushReaction`: the type's declared reaction
+    /// (`set_general_entity_push_reaction`), `NORMAL` unless its mod said `IGNORE`.
+    fn get_piston_push_reaction(&self) -> PushReaction {
+        match general_type_catalog().push_reaction(self.type_slot) {
+            mod_api::GeneralPushReaction::Ignore => PushReaction::IgnoreEntity,
+            _ => PushReaction::PushPull,
+        }
+    }
     fn position(&self) -> Vec3 {
         self.position
     }
@@ -1370,6 +1383,9 @@ mod spawn_tests;
 #[cfg(test)]
 #[path = "general/pick_tests.rs"]
 mod pick_tests;
+#[cfg(test)]
+#[path = "general/push_reaction_tests.rs"]
+mod push_reaction_tests;
 
 #[cfg(test)]
 #[path = "general/tow_tests.rs"]
@@ -1579,6 +1595,7 @@ mod tests {
             payload_version: 1,
             required_features: Vec::new(),
             pickable: false,
+            push_reaction: mod_api::GeneralPushReaction::Normal,
         }
     }
 

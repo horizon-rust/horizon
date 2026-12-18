@@ -487,6 +487,17 @@ pub trait LivingBackendMut {
     /// `setSprinting(false)`). False for an armor stand, the dragon, a stale handle or a client.
     #[access(WorldOnly)]
     fn living_set_sprinting(&mut self, living: LivingRef, sprinting: bool) -> bool;
+    /// Side: server.
+    /// `LivingEntity.knockback(strength, x, z)` outside a hit, with no attacker and no damage
+    /// (source `minecraft:generic`): the living is pushed away from the direction (`x`, `z`)
+    /// as a hit's knockback pushes it, so the `living_knockback` hook hears it first (it may
+    /// change or cancel the push), the knockback resistance scales it, the old motion is
+    /// halved and the push added, and the body is lifted only from the ground. `(0, 0)` as a
+    /// direction pushes along a random one, as vanilla's. For a mob and the window's own
+    /// player; false for a guest, an armor stand, the dragon, a non-finite argument, a stale
+    /// handle or a client.
+    #[access(WorldOnly)]
+    fn living_knockback(&mut self, living: LivingRef, strength: f64, x: f64, z: f64) -> bool;
     /// `TamableAnimal.setTame(tame, false)`: sets whether a tamable mob (a wolf,
     /// cat, parrot or horse) is tame. The owner stays as it was, and the taming
     /// side effects do not run: no advancement, no particles, no attribute

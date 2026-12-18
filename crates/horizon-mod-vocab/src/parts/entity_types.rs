@@ -49,6 +49,21 @@ pub enum GeneralEntityCategory {
     WaterCreature,
 }
 
+/// What a piston does to an entity of a declared general type
+/// (`Entity.getPistonPushReaction`, which no vanilla entity answers other than `NORMAL` or
+/// `IGNORE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub enum GeneralPushReaction {
+    /// `NORMAL`: a piston pushes the entity along (the default).
+    #[default]
+    Normal,
+    /// `IGNORE`: a piston moves through the entity and leaves it where it is (hanging
+    /// entities, markers, displays; a contraption or a cart a mod moves on its own).
+    Ignore,
+}
+
 /// Whether instances of a declared general type persist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -95,6 +110,9 @@ pub struct GeneralEntityTypeDeclaration {
     /// ([`GeneralTypesRegistrar::set_general_entity_pickable`]). `false` by default: a
     /// label or a marker box is never picked unless its mod opts in.
     pub pickable: bool,
+    /// What a piston does to instances ([`GeneralTypesRegistrar::set_general_entity_push_reaction`]).
+    /// `Normal` by default.
+    pub push_reaction: GeneralPushReaction,
 }
 
 /// A placeholder to build a declaration from: empty ids, a miscellaneous type that saves, vanilla's
@@ -114,6 +132,7 @@ impl Default for GeneralEntityTypeDeclaration {
             payload_version: 1,
             required_features: Vec::new(),
             pickable: false,
+            push_reaction: GeneralPushReaction::Normal,
         }
     }
 }
@@ -197,5 +216,20 @@ pub trait GeneralTypesRegistrar {
         &mut self,
         path: &str,
         pickable: bool,
+    ) -> Result<(), GeneralEntityRegistrationError>;
+
+    /// Set what a piston does to instances of a general entity type this mod declared earlier
+    /// (`Entity.getPistonPushReaction`; `Normal` for every type until this is called).
+    /// `Ignore` makes a piston move through the entity as it does through an item frame, so a
+    /// contraption or a cart a mod carries on its own is not shoved by one. The engine's
+    /// pistons read it, and so does the `entity_piston_push_reaction` host read.
+    ///
+    /// Call it from `register`, after the declaration. A path the mod has not declared, a
+    /// malformed path, or a call after the registry froze refuses, naming the mod, without
+    /// panicking.
+    fn set_general_entity_push_reaction(
+        &mut self,
+        path: &str,
+        reaction: GeneralPushReaction,
     ) -> Result<(), GeneralEntityRegistrationError>;
 }

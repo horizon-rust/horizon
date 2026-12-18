@@ -134,6 +134,14 @@ impl Game<'_> {
     /// kinds whose override says so (and spectators), else `normal`.
     pub(super) fn entity_piston_push_reaction(&self, entity: EntityRef) -> Option<&'static str> {
         let id = self.entity_type_key_id(self.entity_kind(entity)?);
+        // A mod's general entity type says so itself (`set_general_entity_push_reaction`).
+        let catalog = crate::game::general::general_type_catalog();
+        if let Some(slot) = catalog.slot(&id) {
+            return Some(match catalog.push_reaction(slot) {
+                mod_api::GeneralPushReaction::Ignore => "ignore",
+                _ => "normal",
+            });
+        }
         let ignored = matches!(
             id.as_str(),
             "minecraft:item_frame"

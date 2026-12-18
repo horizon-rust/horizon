@@ -82,6 +82,52 @@ impl Game<'_> {
         }
     }
 
+    /// `LivingEntity.knockback(strength, x, z)` outside a hit: the push of a hit with no
+    /// attacker and no damage (the source is `minecraft:generic`). The engine's own entry
+    /// runs: the `living_knockback` hook hears it first (it may change or cancel the push),
+    /// then the knockback resistance scales it, the old motion is halved and pushed away from
+    /// the direction (`x`, `z`), and the body is lifted only from the ground. Mobs and the
+    /// window's own player; false for a guest, an armor stand, the dragon, a stale handle or a
+    /// client.
+    pub(super) fn living_knockback(
+        &mut self,
+        living: LivingRef,
+        strength: f64,
+        x: f64,
+        z: f64,
+    ) -> bool {
+        use horizon_client::health::HurtSource;
+        use horizon_client::mobs::{Damage, DamageKind};
+        if !strength.is_finite() || !x.is_finite() || !z.is_finite() {
+            return false;
+        }
+        let source = Damage::of(DamageKind::Generic);
+        match self.native_living_target(living) {
+            Some(Target::Mob(id)) => {
+                let attack = self.attack_of_who(None);
+                let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) else {
+                    return false;
+                };
+                let level = crate::game::entity::damage_level_of!(self, &attack);
+                m.knockback(level, strength, x, z, &source, 0.0);
+                m.needs_sync = true;
+                true
+            }
+            Some(Target::Player) => {
+                let attack = self.attack_of_who(None);
+                let hurt = HurtSource {
+                    damage_type: "minecraft:generic",
+                    causing: 0,
+                    direct: 0,
+                    position: None,
+                };
+                self.knock_back_player(strength, x, z, hurt, &attack, 0.0);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// `LivingEntity.swing(hand, DEFAULT, sendToSwingingEntity)`: starts the
     /// arm swing (shortened by haste, lengthened by mining fatigue) unless
     /// one is under way and past its first half, and tells the players
@@ -1123,6 +1169,43 @@ mod sprint_tests {
             assert!(game.mobs[0].needs_sync);
             assert!(game.living_set_sprinting(living, false));
             assert!(!game.mobs[0].extra.sprinting);
+        });
+    }
+
+    /// `living_knockback` pushes a mob away from the direction given, lifts it from the
+    /// ground, marks it for sync, and refuses a non-finite argument.
+    #[test]
+    #[ignore = "daily"]
+    fn living_knockback_pushes_a_mob_away_from_the_direction() {
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
+            game.mobs.push(Mob::new(43, kind, Vec3::ZERO, 0.0));
+            game.mobs[0].on_ground = true;
+            game.mobs[0].velocity = Vec3::ZERO;
+            game.mobs[0].needs_sync = false;
+            let living = game.living(game.entity(43).unwrap()).unwrap();
+            assert!(!game.living_knockback(living, f64::NAN, 0.0, 1.0));
+            assert!(!game.living_knockback(living, 0.4, f64::INFINITY, 1.0));
+            assert_eq!(game.mobs[0].velocity, Vec3::ZERO);
+            assert!(game.living_knockback(living, 0.4, 0.0, 1.0));
+            let v = game.mobs[0].velocity;
+            // Pushed away from +z by the strength (a zombie resists nothing), and up.
+            assert!((v.z + 0.4).abs() < 1e-6, "{v:?}");
+            assert!(v.x.abs() < 1e-9, "{v:?}");
+            assert!(v.y > 0.3, "lifted from the ground: {v:?}");
+            assert!(game.mobs[0].needs_sync);
+            // From the air the push is flat.
+            game.mobs[0].on_ground = false;
+            game.mobs[0].velocity = Vec3::ZERO;
+            assert!(game.living_knockback(living, 0.4, 1.0, 0.0));
+            let v = game.mobs[0].velocity;
+            assert!((v.x + 0.4).abs() < 1e-6 && v.y.abs() < 1e-9, "{v:?}");
         });
     }
 }

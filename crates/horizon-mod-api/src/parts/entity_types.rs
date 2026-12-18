@@ -80,6 +80,7 @@ impl GeneralTypesRegistrar for PartRegistrar {
                     payload_version,
                     required_features: required_features.iter().map(|&f| f.to_owned()).collect(),
                     pickable: false,
+                    push_reaction: GeneralPushReaction::Normal,
                 });
             Ok(())
         })();
@@ -125,6 +126,45 @@ impl GeneralTypesRegistrar for PartRegistrar {
             None => {
                 self.refused.push(format!(
                     "mod {mod_id} makes general entity type {id:?} pickable before declaring it"
+                ));
+                Err(Error::NotDeclared)
+            }
+        }
+    }
+
+    fn set_general_entity_push_reaction(
+        &mut self,
+        path: &str,
+        reaction: GeneralPushReaction,
+    ) -> Result<(), GeneralEntityRegistrationError> {
+        use GeneralEntityRegistrationError as Error;
+        if crate::__private::current_phase() != crate::__private::ModPhase::Registration {
+            self.refused.push(format!(
+                "mod {} changes a general entity type after the registry froze",
+                self.mod_id
+            ));
+            return Err(Error::Frozen);
+        }
+        let id = match self.owned_declaration_id(path) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return Err(Error::InvalidId);
+            }
+        };
+        let mod_id = self.mod_id;
+        match self
+            .general_entity_types
+            .iter_mut()
+            .find(|declared| declared.id == id && declared.mod_id == mod_id)
+        {
+            Some(declared) => {
+                declared.push_reaction = reaction;
+                Ok(())
+            }
+            None => {
+                self.refused.push(format!(
+                    "mod {mod_id} makes general entity type {id:?} a push reaction before declaring it"
                 ));
                 Err(Error::NotDeclared)
             }
@@ -320,6 +360,62 @@ mod tests {
             Err(Error::Frozen)
         );
         assert!(!registrar.general_entity_types[0].pickable);
+    }
+
+    /// A general type's push reaction is `Normal` until its mod sets it, after declaring it.
+    #[test]
+    fn general_entity_push_reaction_is_opt_in_and_needs_a_declaration() {
+        crate::__private::initialize().unwrap();
+        let (_phase, mut registrar) = registrar();
+        declare(&mut registrar, "cart", 1.0, 1.0, 8, 3, &[]).unwrap();
+        declare(&mut registrar, "label", 1.0, 1.0, 8, 3, &[]).unwrap();
+        assert!(
+            registrar
+                .general_entity_types
+                .iter()
+                .all(|t| t.push_reaction == GeneralPushReaction::Normal)
+        );
+        registrar
+            .set_general_entity_push_reaction("cart", GeneralPushReaction::Ignore)
+            .unwrap();
+        let reactions: Vec<_> = registrar
+            .general_entity_types
+            .iter()
+            .map(|t| (t.id.as_str(), t.push_reaction))
+            .collect();
+        assert_eq!(
+            reactions,
+            [
+                ("mymod:cart", GeneralPushReaction::Ignore),
+                ("mymod:label", GeneralPushReaction::Normal)
+            ]
+        );
+        assert_eq!(
+            registrar.set_general_entity_push_reaction("ghost", GeneralPushReaction::Ignore),
+            Err(Error::NotDeclared)
+        );
+        assert_eq!(
+            registrar.set_general_entity_push_reaction("foreign:cart", GeneralPushReaction::Ignore),
+            Err(Error::InvalidId)
+        );
+    }
+
+    /// The registry freezes with the phase: no type changes its push reaction afterwards.
+    #[test]
+    fn general_entity_push_reaction_refuses_after_the_registry_froze() {
+        crate::__private::initialize().unwrap();
+        let (phase, mut registrar) = registrar();
+        declare(&mut registrar, "cart", 1.0, 1.0, 8, 3, &[]).unwrap();
+        drop(phase);
+        let _world = PhaseOwner::scope(ModPhase::World);
+        assert_eq!(
+            registrar.set_general_entity_push_reaction("cart", GeneralPushReaction::Ignore),
+            Err(Error::Frozen)
+        );
+        assert_eq!(
+            registrar.general_entity_types[0].push_reaction,
+            GeneralPushReaction::Normal
+        );
     }
 
     /// A declaration from a mod the test inventory does not list stands: the
