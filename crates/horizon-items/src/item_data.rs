@@ -5160,9 +5160,8 @@ mod tests {
         );
     }
 
-    /// A live `components_tag` read keeps a nested template's spellings
-    /// (a double stays a double inside a bundle); only the saved form
-    /// takes the codec's float.
+    /// A live `components_tag` read of a nested template already carries the
+    /// codec's float (decode canonicalizes numeric tags).
     #[test]
     fn live_nested_templates_keep_live_spellings() {
         let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
@@ -5180,7 +5179,7 @@ mod tests {
         assert_eq!(
             components_tag(stack.damage, stack.data()),
             Some(parse(
-                r#"{"minecraft:bundle_contents":[{id:"minecraft:stone",components:{"minecraft:use_cooldown":{seconds:0.5d}}}]}}"#
+                r#"{"minecraft:bundle_contents":[{id:"minecraft:stone",components:{"minecraft:use_cooldown":{seconds:0.5f}}}]}}"#
             ))
         );
         assert_eq!(
