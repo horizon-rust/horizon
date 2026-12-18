@@ -143,6 +143,28 @@ pub trait FeatureContext {
     fn in_structure_piece(&mut self, _pos: [i32; 3]) -> bool {
         false
     }
+    /// `BlockState.isFaceSturdy(level, pos, face, support)` of the block at `pos`: whether its
+    /// `face` gives `support` (a full face, or the centre post a lantern or torch needs), from
+    /// its shape in this world, as a block's `canSurvive` asks about the neighbour it hangs on.
+    /// `None` where this world cannot answer: `SupportType::Rigid` (not backed during
+    /// worldgen), a position outside what the feature may read, or a world with no shape data.
+    /// Decide as if unsupported in that case.
+    fn is_face_sturdy(
+        &mut self,
+        _pos: [i32; 3],
+        _face: crate::BlockFace,
+        _support: crate::SupportType,
+    ) -> Option<bool> {
+        None
+    }
+    /// `MultifaceBlock.canAttachTo` for a vine, glow lichen or sculk vein block standing at
+    /// `pos` that wants to grow a side on `face`: whether the neighbour `pos + face` has a
+    /// supporting face towards it (a sturdy support face or a full collision face, so leaves
+    /// count where `is_face_sturdy` says no). It reads the neighbour only; `pos` itself may be
+    /// air. `None` where this world cannot answer.
+    fn can_attach_to(&mut self, _pos: [i32; 3], _face: crate::BlockFace) -> Option<bool> {
+        None
+    }
     /// Store worldgen occupants in the bee nest or beehive at `pos`: one bee per entry, with that
     /// many ticks in the hive (`BeehiveBlockEntity.storeBee`, as the vanilla beehive decorator
     /// does). Answers whether the occupants were stored; `false` where this world keeps no block
