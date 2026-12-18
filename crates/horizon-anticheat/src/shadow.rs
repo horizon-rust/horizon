@@ -43,10 +43,19 @@ impl Shadow {
         now: u64,
     ) -> Option<WouldKick> {
         let seconds = now.saturating_sub(self.at) as f32 / 20.0;
-        let weight = if weight > 0.0 { weight } else { 0.0 };
-        self.level = (self.level - config.shadow_decay * seconds).max(0.0) + weight;
+        let weight = if weight.is_finite() && weight > 0.0 {
+            weight
+        } else {
+            0.0
+        };
+        let decay = if config.shadow_decay.is_finite() && config.shadow_decay > 0.0 {
+            config.shadow_decay
+        } else {
+            0.0
+        };
+        self.level = (self.level - decay * seconds).max(0.0) + weight;
         self.at = now;
-        let window = u64::from(config.shadow_window_s) * 20;
+        let window = u64::from(config.shadow_window_s).saturating_mul(20);
         while self
             .recent
             .front()
@@ -131,5 +140,17 @@ mod tests {
         };
         let mut s = Shadow::default();
         assert!((0..1000).all(|i| s.add(&c, 10, 50.0, i).is_none()));
+    }
+
+    #[test]
+    fn non_finite_weight_and_decay_do_not_poison_shadow_score() {
+        let mut c = config();
+        c.shadow_decay = f32::NAN;
+        let mut s = Shadow::default();
+        assert_eq!(s.add(&c, 0, f32::NAN, 10), None);
+        assert_eq!(s.add(&c, 0, f32::INFINITY, 20), None);
+        assert_eq!(s.add(&c, 0, -5.0, 30), None);
+        assert!(s.level.is_finite() && s.level == 0.0);
+        assert!(s.add(&c, 1, 28.0, 40).is_some_and(|w| w.by_level));
     }
 }

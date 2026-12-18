@@ -30,8 +30,18 @@ impl Default for Balance {
 impl Balance {
     /// The start of a server tick that came `elapsed_ms` after the previous one.
     pub fn elapse(&mut self, elapsed_ms: f64, config: &TimerConfig) {
-        self.ms = self.ms.min(config.max_lag_ms) + elapsed_ms;
-        self.window_ms = (self.window_ms + elapsed_ms).min(FLAG_WINDOW_MS);
+        let elapsed = if elapsed_ms.is_finite() && elapsed_ms > 0.0 {
+            elapsed_ms
+        } else {
+            0.0
+        };
+        let max_lag = if config.max_lag_ms.is_finite() && config.max_lag_ms > 0.0 {
+            config.max_lag_ms
+        } else {
+            0.0
+        };
+        self.ms = self.ms.min(max_lag) + elapsed;
+        self.window_ms = (self.window_ms + elapsed).min(FLAG_WINDOW_MS);
     }
 
     /// Consumes the 10-second flag window if ready, returning whether this flag should count.
@@ -77,8 +87,12 @@ impl Balance {
             50.0
         };
         let spike_extra = (tick_ms - 50.0).min(config.tick_spike_tolerance_ms.max(0.0));
-        let effective_tol =
-            config.tolerance_ms + jitter * config.jitter_factor.max(0.0) + spike_extra;
+        let base_tol = if config.tolerance_ms.is_finite() && config.tolerance_ms > 0.0 {
+            config.tolerance_ms
+        } else {
+            0.0
+        };
+        let effective_tol = base_tol + jitter * config.jitter_factor.max(0.0) + spike_extra;
         self.ms -= 1000.0 / f64::from(rate);
         if self.ms < -effective_tol {
             let ahead = -self.ms;
@@ -204,5 +218,17 @@ mod tests {
         }
         let flagged = (0..60).any(|_| b.tick_end(20.0, &c).is_some());
         assert!(flagged);
+    }
+
+    #[test]
+    fn non_finite_and_negative_elapsed_do_not_poison_balance() {
+        let (mut b, c) = (Balance::default(), TimerConfig::default());
+        b.elapse(f64::NAN, &c);
+        b.elapse(f64::INFINITY, &c);
+        b.elapse(f64::NEG_INFINITY, &c);
+        b.elapse(-500.0, &c);
+        assert!(b.ms.is_finite() && b.ms == 0.0);
+        assert!(b.take_flag_window());
+        assert!((0..10).any(|_| b.tick_end(20.0, &c).is_some()));
     }
 }
