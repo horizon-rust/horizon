@@ -10,7 +10,7 @@
 //! nothing up by name.
 use super::native_entity_renderers::Resolved;
 use horizon_assets::{
-    item_model::{PreparedParts, SpecialModelSlot, SpecialPart, StackView},
+    item_model::{DisplayContext, PreparedParts, SpecialModelSlot, SpecialPart, StackView},
     math::Mat4,
 };
 use horizon_client::fast_hash::{FxHashMap, FxHasher};
@@ -94,11 +94,12 @@ pub(in crate::game) fn parts(
     slot: SpecialModelSlot,
     config: &Arc<Tag>,
     stack: &StackView,
+    display: DisplayContext,
     prepare: impl FnOnce(&[SpecialPart]) -> PreparedParts,
 ) -> Option<PreparedParts> {
     let (kind, context, resolved) = REGISTERED.get()?.get(slot.0 as usize)?;
     parts_with(
-        kind, *context, resolved, &ANSWERS, host, config, stack, prepare,
+        kind, *context, resolved, &ANSWERS, host, config, stack, display, prepare,
     )
 }
 
@@ -111,6 +112,7 @@ fn parts_with(
     host: &dyn ClientHost,
     config: &Arc<Tag>,
     stack: &StackView,
+    display: DisplayContext,
     prepare: impl FnOnce(&[SpecialPart]) -> PreparedParts,
 ) -> Option<PreparedParts> {
     if resolved.failed.load(Ordering::Relaxed) {
@@ -119,7 +121,9 @@ fn parts_with(
     let cache_across_frames = context == SpecialModelContext::STACK;
     answer(
         store,
-        Arc::as_ptr(config) as usize,
+        // One answer per display context: a renderer may draw a hand, a screen and the ground
+        // differently (`SpecialModelRenderer::extract_in`), so the context is part of the key.
+        (Arc::as_ptr(config) as usize) << 4 | display.index(),
         stack,
         cache_across_frames,
         || {
@@ -129,8 +133,11 @@ fn parts_with(
                 .try_into_api()
                 .map_err(|e| warn_unreadable_once(kind, &stack.item, || format!("{e:?}")))
                 .ok()?;
+            let Ok(api_display) = display.try_into_api();
             let parts = guarded(kind, resolved, || {
-                resolved.inner.extract(host, &api_stack, config)
+                resolved
+                    .inner
+                    .extract_in(host, &api_stack, config, api_display)
             })?;
             Some(prepare(&parts))
         },
@@ -603,6 +610,7 @@ mod tests {
                 &host,
                 &config,
                 &stack,
+                DisplayContext::Gui,
                 |parts| PreparedParts(Arc::new(parts.to_vec())),
             )
             .unwrap();
@@ -644,5 +652,59 @@ mod tests {
             mod_api::ItemModelTransform::new([f32::NAN, 0.0, 0.0], [0.0; 3], [1.0; 3]),
         );
         assert!(checked(&[bad]).is_err());
+    }
+
+    #[test]
+    fn a_renderer_is_asked_once_per_display_context() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        crate::game::api_values::prepare_stack_boundary_tests();
+        struct ByContext(AtomicUsize);
+        impl SpecialModelRenderer for ByContext {
+            fn extract(
+                &self,
+                _: &dyn ClientHost,
+                _: &mod_api::ItemStack,
+                _: &mod_api::Tag,
+            ) -> Result<Vec<SpecialModelPart>, String> {
+                Err("the default must not be asked".into())
+            }
+            fn extract_in(
+                &self,
+                _: &dyn ClientHost,
+                _: &mod_api::ItemStack,
+                _: &mod_api::Tag,
+                display: mod_api::ItemDisplayContext,
+            ) -> Result<Vec<SpecialModelPart>, String> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                let hand = display == mod_api::ItemDisplayContext::FirstPersonRightHand;
+                Ok(vec![SpecialModelPart::new(if hand { "t:hand" } else { "t:rest" })])
+            }
+        }
+        let renderer = Arc::new(ByContext(AtomicUsize::new(0)));
+        let resolved = Resolved::new(renderer.clone() as Arc<dyn SpecialModelRenderer>);
+        let store = Mutex::new(Answers::default());
+        let config = Arc::new(Tag::Compound(Default::default()));
+        let stack = StackView::new("minecraft:stick", 1);
+        let host = mod_api::testing::FakeHost::default();
+        let ask = |display| {
+            let prepared = parts_with(
+                "t:ctx",
+                SpecialModelContext::STACK,
+                &resolved,
+                &store,
+                &host,
+                &config,
+                &stack,
+                display,
+                |parts| PreparedParts(Arc::new(parts.to_vec())),
+            )
+            .unwrap();
+            prepared.0.downcast_ref::<Vec<SpecialPart>>().unwrap()[0].model.clone()
+        };
+        assert_eq!(ask(DisplayContext::FirstPersonRightHand), "t:hand");
+        assert_eq!(ask(DisplayContext::Gui), "t:rest");
+        assert_eq!(ask(DisplayContext::FirstPersonRightHand), "t:hand");
+        assert_eq!(ask(DisplayContext::Gui), "t:rest");
+        assert_eq!(renderer.0.load(Ordering::Relaxed), 2, "one extraction per context");
     }
 }

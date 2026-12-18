@@ -188,8 +188,9 @@ impl ItemEnv for Env<'_, '_> {
         base: &str,
         config: &std::sync::Arc<horizon_core::nbt::Tag>,
         stack: &StackView,
+        display: horizon_assets::item_model::DisplayContext,
     ) -> Option<horizon_assets::item_model::PreparedParts> {
-        super::native_special_renderers::parts(self.game, slot, config, stack, |parts| {
+        super::native_special_renderers::parts(self.game, slot, config, stack, display, |parts| {
             self.game.pack.item_renderer.prepare_parts(base, parts)
         })
     }

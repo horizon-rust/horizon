@@ -19,6 +19,7 @@ impl ItemEnv for Pan<'_> {
         base: &str,
         config: &Arc<horizon_core::nbt::Tag>,
         stack: &StackView,
+        _display: horizon_assets::item_model::DisplayContext,
     ) -> Option<PreparedParts> {
         assert_eq!((slot, base), (SpecialModelSlot(0), "spt:item/base"));
         assert_eq!(config.get("handle"), Some(&horizon_core::nbt::Tag::Byte(2)));

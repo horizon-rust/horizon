@@ -1220,13 +1220,16 @@ pub trait ItemEnv {
     /// of `base` and the model object `config` (the same allocation for the node until resources
     /// reload): the resource models its renderer answered, each posed in the model's space and
     /// tinted, prepared for drawing when the answer was accepted. `None` when its renderer refused
-    /// or failed, and the layer draws the missing model; nothing draws for an empty answer.
+    /// or failed, and the layer draws the missing model; nothing draws for an empty answer. `display`
+    /// is the context the item is drawn in (a hand, a screen, the ground), which the renderer may ask
+    /// for through `SpecialModelRenderer::extract_in`.
     fn special_model_parts(
         &self,
         _slot: SpecialModelSlot,
         _base: &str,
         _config: &Arc<horizon_core::nbt::Tag>,
         _stack: &StackView,
+        _display: DisplayContext,
     ) -> Option<PreparedParts> {
         None
     }
@@ -1728,7 +1731,7 @@ impl Resolve<'_> {
             } => {
                 let content = match self
                     .env
-                    .special_model_parts(*slot, base, config, self.stack)
+                    .special_model_parts(*slot, base, config, self.stack, self.ctx.display)
                 {
                     Some(prepared) => LayerContent::Parts(prepared),
                     None => LayerContent::Missing,

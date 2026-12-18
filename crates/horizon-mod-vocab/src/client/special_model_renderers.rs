@@ -7,7 +7,7 @@
 //! models draw, each posed and tinted, and the game draws them as it draws any item model, with
 //! the special model's `base` display transforms, particle and GUI light.
 use crate::wire::{Reader, Wire, WireError, Writer};
-use crate::{ClientHost, ItemStack, Tag};
+use crate::{ClientHost, ItemDisplayContext, ItemStack, Tag};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// A per-layer item display transform (rotation in degrees, translation in blocks, scale),
@@ -210,6 +210,24 @@ pub trait SpecialModelRenderer: Send + Sync + 'static {
         stack: &ItemStack,
         config: &Tag,
     ) -> Result<Vec<SpecialModelPart>, String>;
+
+    /// [`Self::extract`] for the display context the item is drawn in (`ItemDisplayContext`:
+    /// a hand in first or third person, a screen, the ground, a frame, a head, a shelf), which
+    /// vanilla's renderers get as `submit`'s context. The game asks this one and keeps one answer
+    /// per context, so a renderer may answer a first-person hand differently from the rest
+    /// (an item that animates in the hand it is held in). The default answers every context
+    /// with `extract`. Diverges: new method, so that a renderer written for `extract` keeps
+    /// working unchanged.
+    fn extract_in(
+        &self,
+        host: &dyn ClientHost,
+        stack: &ItemStack,
+        config: &Tag,
+        display: ItemDisplayContext,
+    ) -> Result<Vec<SpecialModelPart>, String> {
+        let _ = display;
+        self.extract(host, stack, config)
+    }
 }
 
 crate::wire::wire_handlers::handler!(dyn SpecialModelRenderer, "SpecialModelRenderer");
