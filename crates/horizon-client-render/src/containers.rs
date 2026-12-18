@@ -137,6 +137,49 @@ pub fn mod_block_menu(block: &str) -> Option<&'static str> {
     MOD_BLOCK_MENUS.get()?.get(block).copied()
 }
 
+/// A native mod block may name, after an `@`, the block entity int that gives the rows its chest menu opens with:
+/// `"minecraft:generic_9x6@InventorySize"` is a 54-slot container whose menu shows `InventorySize` rows (1 to 6; the
+/// slots past them stay saved). Returns the menu without the key, and the key.
+pub fn split_menu_rows(spec: &str) -> (&str, Option<&str>) {
+    match spec.split_once('@') {
+        Some((menu, key)) => (menu, Some(key)),
+        None => (spec, None),
+    }
+}
+
+/// The rows the chest menu of a container block shows now: `spec` names a `generic_9xN` menu and a block entity int
+/// (`split_menu_rows`), `nbt` is the block entity's saved compound. A missing or non-numeric value shows all N rows, a
+/// value below 1 shows 1, above N shows N. None for a menu without a key (or not a chest menu): it is as registered.
+pub fn menu_rows(spec: &str, nbt: Option<&horizon_core::nbt::Compound>) -> Option<usize> {
+    use horizon_core::nbt::Tag;
+    let (menu, key) = split_menu_rows(spec);
+    let key = key?;
+    let full: i64 = menu.strip_prefix("minecraft:generic_9x")?.parse().ok()?;
+    if !(1..=6).contains(&full) {
+        return None;
+    }
+    let rows = match nbt.and_then(|n| n.get(&key.into())) {
+        Some(Tag::Int(v)) => i64::from(*v),
+        Some(Tag::Byte(v)) => i64::from(*v),
+        Some(Tag::Short(v)) => i64::from(*v),
+        _ => full,
+    };
+    Some(rows.clamp(1, full) as usize)
+}
+
+/// The chest menu type with `rows` rows.
+pub fn generic_menu(rows: usize) -> Option<&'static str> {
+    const MENUS: [&str; 6] = [
+        "minecraft:generic_9x1",
+        "minecraft:generic_9x2",
+        "minecraft:generic_9x3",
+        "minecraft:generic_9x4",
+        "minecraft:generic_9x5",
+        "minecraft:generic_9x6",
+    ];
+    MENUS.get(rows.checked_sub(1)?).copied()
+}
+
 /// whether a client of `brand` can be sent menu type `menu`: a vanilla
 /// client reads the type through `ByteBufCodecs.registry(Registries.MENU)`,
 /// and an id it lacks (`IdMap.byIdOrThrow`) disconnects it, so it is sent
@@ -1114,6 +1157,27 @@ pub fn block_menu_type(block: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_menu_rows_come_from_its_block_entity() {
+        use horizon_core::nbt::{Compound, Tag};
+        let mut nbt = Compound::default();
+        assert_eq!(split_menu_rows("minecraft:generic_9x6@InventorySize"), ("minecraft:generic_9x6", Some("InventorySize")));
+        assert_eq!(menu_rows("minecraft:generic_9x6", Some(&nbt)), None, "no key: as registered");
+        assert_eq!(menu_rows("minecraft:hopper@Rows", Some(&nbt)), None, "not a chest menu");
+        assert_eq!(menu_rows("minecraft:generic_9x6@InventorySize", Some(&nbt)), Some(6), "no value: all rows");
+        assert_eq!(menu_rows("minecraft:generic_9x6@InventorySize", None), Some(6));
+        nbt.insert("InventorySize".into(), Tag::Int(2));
+        assert_eq!(menu_rows("minecraft:generic_9x6@InventorySize", Some(&nbt)), Some(2));
+        nbt.insert("InventorySize".into(), Tag::Int(0));
+        assert_eq!(menu_rows("minecraft:generic_9x6@InventorySize", Some(&nbt)), Some(1));
+        nbt.insert("InventorySize".into(), Tag::Int(9));
+        assert_eq!(menu_rows("minecraft:generic_9x6@InventorySize", Some(&nbt)), Some(6));
+        assert_eq!(menu_rows("minecraft:generic_9x3@InventorySize", Some(&nbt)), Some(3));
+        assert_eq!(generic_menu(2), Some("minecraft:generic_9x2"));
+        assert_eq!(generic_menu(0), None);
+        assert_eq!(generic_menu(7), None);
+    }
     use horizon_core::random::{LegacyRandom, RandomSource};
 
     #[test]

@@ -554,10 +554,14 @@ fn shown(world: &World, k: (i32, i32, i32)) -> Option<&[Option<ItemStack>]> {
         return Some(slots);
     }
     let state = world.block(k.0, k.1, k.2).0;
-    let count = world
-        .block_entities
-        .mod_container(state)
-        .map_or(0, |c| c.slots);
+    let container = world.block_entities.mod_container(state);
+    let mut count = container.as_ref().map_or(0, |c| c.slots);
+    // a chest menu whose rows the block entity gives (`generic_9x6@InventorySize`): 9 slots a row
+    if let (Some(spec), BlockEntity::Mod(m)) = (container.as_ref().and_then(|c| c.menu.as_deref()), e)
+        && let Some(rows) = crate::containers::menu_rows(spec, Some(&m.nbt))
+    {
+        count = count.min(rows * 9);
+    }
     Some(&slots[..count.min(slots.len())])
 }
 
