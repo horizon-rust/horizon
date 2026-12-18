@@ -413,6 +413,26 @@ impl Game<'_> {
         // Only a whole stack takes its ID along: two stacks never share one.
         let one = Self::one_of(stack);
         let mut t = ThrownTrident::remote(self.take_entity_id(), at, 0.0, 0.0);
+        // `AbstractArrow`'s positioned constructor, before ThrownTrident's own:
+        // the trident is its own `firedFromWeapon`, so its Piercing
+        // (`EnchantmentHelper.getPiercingCount`, `Math.max(0, count.intValue())`)
+        // becomes the pierce level when above 0, cast to a byte.
+        let ctx = horizon_client::enchant::EffectContext {
+            tool: Some(&one.item),
+            items: Some(world_items!(self)),
+            ..Default::default()
+        };
+        let pierce = world_stations!(self).enchantments.modify_value(
+            Some(&one),
+            "minecraft:projectile_piercing",
+            &ctx,
+            &mut self.world.random,
+            0.0,
+        );
+        let pierce = (pierce as i32).max(0);
+        if pierce > 0 {
+            t.pierce_level = pierce as i8;
+        }
         // The constructor's `getLoyaltyFromItem` draws from the level's random.
         t.loyalty = loyalty_from_item(
             &world_stations!(self).enchantments,
@@ -2073,6 +2093,32 @@ mod tests {
             game.use_trident(&removed),
             "without max_damage nothing can break either"
         );
+    }
+
+    /// `ThrownTrident(level, x, y, z, stack)`, the dispenser's and the
+    /// ominous item spawner's: `AbstractArrow`'s constructor takes the trident
+    /// as its own weapon, so a trident enchanted with Piercing flies with
+    /// that pierce level, and saves it as `PierceLevel`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_dispensed_trident_pierces_by_its_own_piercing() {
+        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
+        use horizon_core::geometry::Vec3;
+        with_probe(Action::Allow, true, |game, _| {
+            let shoot = |game: &mut crate::game::Game<'_>, piercing: Option<u32>| {
+                let mut stack = super::ItemStack::new("minecraft:trident", 1);
+                if let Some(level) = piercing {
+                    stack.enchant("minecraft:piercing", level);
+                }
+                let at = Vec3::new(0.5, 70.5, 0.5);
+                game.shoot_trident_item(at, [1.0, 0.0, 0.0], &stack, 1.1, 6.0, None);
+                game.tridents.last().expect("a trident").pierce_level
+            };
+            assert_eq!(shoot(game, None), 0);
+            assert_eq!(shoot(game, Some(3)), 3);
+            // `(byte) pierceLevel`: past 127 the byte wraps.
+            assert_eq!(shoot(game, Some(200)), -56);
+        });
     }
 
     /// `ThrownTrident.tryPickup` leaves a trident in the world when `Inventory.add`
