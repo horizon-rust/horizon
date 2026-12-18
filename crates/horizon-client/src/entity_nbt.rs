@@ -4455,7 +4455,13 @@ fn read_variant(m: &mut Mob, tag: &Tag) {
     match m.species() {
         S::Parrot => m.extra.variant = int("Variant").clamp(0, 4) as u8, // CLAMP
         // ZERO: lucy; a content mod's variants follow vanilla's five (`axolotl_variants`).
-        S::Axolotl => m.extra.variant = crate::mobs::axolotl_variants::from_nbt(int("Variant")),
+        S::Axolotl => {
+            // An original (1.20.1) mavapi world saves the variant's id as a string.
+            m.extra.variant = match tag.get("Variant") {
+                Some(Tag::String(name)) => crate::mobs::axolotl_variants::from_name(&name.to_string_lossy()),
+                _ => crate::mobs::axolotl_variants::from_nbt(int("Variant")),
+            }
+        }
         // Rabbit.Variant.LEGACY_CODEC: an unknown id is brown.
         S::Rabbit => {
             m.extra.variant = match int("RabbitType") {

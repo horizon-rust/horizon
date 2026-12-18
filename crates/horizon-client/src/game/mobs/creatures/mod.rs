@@ -4323,15 +4323,11 @@ impl Game<'_> {
             let other = q.as_ref().map_or(p.extra.variant, |q| q.extra.variant);
             self.mobs.iter_mut().find(|m| m.id == parent).map(|m| {
                 if m.random.next_int_bound(1200).unwrap_or(1) == 0 {
-                    // Axolotl.Variant.getRareSpawnVariant: the one blue, still a draw.
-                    let _ = m.random.next_int_bound(1);
-                    4
-                } else if let Some(variant) = (horizon_client::mobs::axolotl_variants::breed_total() > 0)
-                    .then(|| m.random.next_int_bound(horizon_client::mobs::axolotl_variants::BREED_DENOMINATOR))
-                    .and_then(|draw| horizon_client::mobs::axolotl_variants::breed_pick(draw.unwrap_or(0)))
-                {
-                    // A content mod's variant by its `breed_weight`.
-                    variant
+                    // Axolotl.Variant.getRareSpawnVariant: an even pick among the variants that
+                    // are not natural: blue, and a content mod's by `breed_weight` (bound 1
+                    // without one).
+                    let bound = horizon_client::mobs::axolotl_variants::rare_bound();
+                    horizon_client::mobs::axolotl_variants::rare_pick(m.random.next_int_bound(bound).unwrap_or(0))
                 } else if m.random.next_boolean() {
                     p.extra.variant
                 } else {

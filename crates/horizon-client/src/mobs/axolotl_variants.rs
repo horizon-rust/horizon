@@ -12,8 +12,10 @@
 //!   `assets/<ns>/atlases/axolotl_variants.json`); the baby one defaults to `texture`.
 //! - `spawn_weight`: weight against the four common vanilla variants (1 each) of a natural or
 //!   `/summon`ed axolotl's `finalizeSpawn`; 0 (default) never spawns on its own.
-//! - `breed_weight`: the chance, in 1200, that a bred baby is this variant (vanilla's blue is 1
-//!   in 1200 and is not changed); 0 (default) never.
+//! - `breed_weight`: the weight of this variant in a bred baby's rare draw, 0 (default) never.
+//!   Vanilla's `getBreedOffspring` makes one `nextInt(1200) == 0` draw; a hit picks evenly from the
+//!   variants that are not natural (`getRareSpawnVariant`): blue (weight 1) and the mods' with
+//!   their `breed_weight`. A variant with weight 1 is 1 in 1200 times (1 + all weights) overall.
 //! - `ambient_sound` + `ambient_sound_chance`: one ambient call in N (default 0: never) plays this
 //!   sound instead of the axolotl's own (a glow squid's, for More Axolotl Variants' glowxolotl).
 //!   The draw comes first and also covers a playing-dead axolotl, as a mixin on
@@ -21,13 +23,13 @@
 //! - `particle` with `particle_hits` out of `particle_draws` (default 1 of 32): each client tick
 //!   draws `0..particle_draws` and a hit adds one `particle` at a random spot of the body's width
 //!   times `particle_spread` (default 0.6, an adult) or `particle_baby_spread` (default 0.3),
-//!   at the feet height, with no velocity.
+//!   at a random height of its body (`getRandomBodyY`), with no velocity.
 use std::sync::RwLock;
 
 pub const VANILLA: [&str; 5] = ["lucy", "wild", "gold", "cyan", "blue"];
 /// The variants `finalizeSpawn` draws from without a mod: lucy, wild, gold, cyan.
 pub const COMMON: i32 = 4;
-/// The denominator of vanilla's rare blue and of `breed_weight`.
+/// The denominator of the rare draw of a bred baby (`useRareVariant`).
 pub const BREED_DENOMINATOR: i32 = 1200;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,7 +115,7 @@ pub fn parse(id: &str, text: &str) -> Result<Variant, String> {
         glow_texture: doc["glow_texture"].as_str().map(|t| t.trim_start_matches("minecraft:").to_owned()),
         rainbow_name: doc["rainbow_name"].as_str().map(str::to_owned),
         spawn_weight: weight("spawn_weight"),
-        breed_weight: weight("breed_weight").min(BREED_DENOMINATOR as u32),
+        breed_weight: weight("breed_weight"),
         ambient_sound,
         ambient_sound_chance,
         particle,
@@ -213,21 +215,31 @@ pub fn spawn_pick(draw: i32) -> u8 {
     0
 }
 
-/// The sum of the mods' `breed_weight`s (0: breeding draws nothing more than vanilla's).
-pub fn breed_total() -> i32 {
-    extra().iter().map(|v| v.breed_weight as i32).sum::<i32>().min(BREED_DENOMINATOR)
+/// The bound of the draw that follows a bred baby's rare hit: blue (weight 1) plus the mods'
+/// `breed_weight`s. Without a mod's variant it is 1, the draw vanilla makes among its one blue.
+pub fn rare_bound() -> i32 {
+    1 + extra().iter().map(|v| v.breed_weight as i32).sum::<i32>()
 }
 
-/// The variant a draw of `0..BREED_DENOMINATOR` makes the baby, if any.
-pub fn breed_pick(draw: i32) -> Option<u8> {
-    let mut left = draw;
+/// The variant a draw of `0..rare_bound()` stands for: blue first, then the mods' by weight.
+pub fn rare_pick(draw: i32) -> u8 {
+    let mut left = draw - 1;
+    if left < 0 {
+        return 4;
+    }
     for (i, v) in extra().iter().enumerate() {
         if left < v.breed_weight as i32 {
-            return Some((i + VANILLA.len()) as u8);
+            return (i + VANILLA.len()) as u8;
         }
         left -= v.breed_weight as i32;
     }
-    None
+    4
+}
+
+/// The index a saved `Variant` string stands for (`mavm:green`, `minecraft:gold`): a mod's
+/// 1.20.1 world stores the id, not the int. An unknown name is lucy, as an unknown int is.
+pub fn from_name(name: &str) -> u8 {
+    position(name.trim()).unwrap_or(0)
 }
 
 /// Tests that replace the global registry take this one at a time.
@@ -274,9 +286,11 @@ mod tests {
         // Spawn: 4 common draws, then a's 3.
         assert_eq!(spawn_bound(), 7);
         assert_eq!((0..7).map(spawn_pick).collect::<Vec<_>>(), [0, 1, 2, 3, 5, 5, 5]);
-        // Breeding: a's 5 of 1200.
-        assert_eq!(breed_total(), 5);
-        assert_eq!((breed_pick(0), breed_pick(4), breed_pick(5)), (Some(5), Some(5), None));
+        // Breeding: the rare draw is blue (1) then a's 5: 1 + 5 = 6 outcomes, each of weight 1 for blue.
+        assert_eq!(rare_bound(), 6);
+        assert_eq!((0..6).map(rare_pick).collect::<Vec<_>>(), [4, 5, 5, 5, 5, 5]);
+        // A saved Variant string (the original mod's world): by name, vanilla's with or without a namespace.
+        assert_eq!((from_name("zed:a"), from_name("minecraft:gold"), from_name("zed:b"), from_name("zed:none"), from_name("blue")), (5, 2, 6, 0, 4));
         // A glowing one: the sound one call in 4, the particle 2 draws of 32.
         let glow = parse(
             "zed:g",
@@ -288,14 +302,14 @@ mod tests {
         let rule = particle(5).unwrap();
         assert_eq!((rule.kind, rule.hits, rule.draws, rule.spread, rule.baby_spread), ("glow", 2, 32, 0.6, 0.3));
         set(Vec::new());
-        assert_eq!((count(), spawn_bound(), breed_total()), (5, 4, 0));
+        assert_eq!((count(), spawn_bound(), rare_bound(), rare_pick(0)), (5, 4, 1, 4));
         assert_eq!((ambient_sound(5), particle(5)), (None, None));
         assert_eq!(from_nbt(5), 0);
     }
 
     /// More Axolotl Variants' glowxolotl: `getAmbientSound` gives the glow squid's sound one call in
     /// four (`floor(random * 4) == 2`), and `baseTick` adds a `glow` particle when `floor(random * 32)`
-    /// is 2 or 4, at `getRandomX/Z(0.6)` of an adult and `0.3` of a baby, at the feet.
+    /// is 2 or 4, at `getRandomX/Z(0.6)` of an adult and `0.3` of a baby, at a random height of the body.
     #[test]
     fn a_glow_variant_makes_its_sound_and_particle_as_the_original() {
         use crate::mobs::{Mob, MobEvent, Species, ambient, entity_sounds};
@@ -344,12 +358,12 @@ mod tests {
         at_index(&mut m, 5);
         let adult = count(&m);
         assert!((1800..2200).contains(&adult.len()), "{}", adult.len());
-        let reach = |events: &[MobEvent], half: f64| {
+        let reach = |events: &[MobEvent], half: f64, high: f64| {
             events.iter().all(|e| match e {
                 MobEvent::ParticleAt { kind, at, velocity } => {
                     *kind == "glow"
                         && *velocity == [0.0; 3]
-                        && at[1] == 60.0
+                        && (60.0..=60.0 + high).contains(&at[1])
                         && (at[0] - 10.0).abs() <= half
                         && (at[2] - 20.0).abs() <= half
                 }
@@ -357,14 +371,19 @@ mod tests {
             })
         };
         let width = f64::from(m.width());
-        assert!(reach(&adult, width * 0.6));
+        let height = f64::from(m.height());
+        assert!(reach(&adult, width * 0.6, height));
         // The spread is used: some land beyond the baby's.
-        assert!(!reach(&adult, width * 0.3));
+        assert!(!reach(&adult, width * 0.3, height));
+        // getRandomBodyY: along the whole body, not at the feet (original: y + height * random).
+        let ys: Vec<f64> = adult.iter().map(|e| match e { MobEvent::ParticleAt { at, .. } => at[1] - 60.0, _ => unreachable!() }).collect();
+        assert!(ys.iter().any(|y| *y < height * 0.1) && ys.iter().any(|y| *y > height * 0.9), "{ys:?}");
+        assert!(ys.iter().filter(|y| **y > height * 0.5).count() > ys.len() / 3);
         m.extra.age = -24000;
         assert!(m.is_baby());
         let baby = count(&m);
-        let width = f64::from(m.width());
-        assert!(reach(&baby, width * 0.3));
+        let (width, height) = (f64::from(m.width()), f64::from(m.height()));
+        assert!(reach(&baby, width * 0.3, height));
         set(Vec::new());
     }
 
