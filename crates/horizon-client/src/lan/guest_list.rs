@@ -377,6 +377,7 @@ impl GuestList {
         for g in self.rows.iter_mut() {
             let (spectator, horizon, negotiated_general) =
                 (g.spectator(), g.is_horizon(), g.negotiated_general_entity());
+            let (view_pos, own_pos) = (g.view_position(), g.position);
             let (chunks, sources, tracker, out, gone, moved) = if visible(g) {
                 let Some((out, gone)) = outputs.next() else {
                     continue;
@@ -408,7 +409,7 @@ impl GuestList {
                 horizon,
                 general_entity,
                 moved,
-                position: g.position,
+                position: if sources.is_none() { view_pos } else { own_pos },
                 view_distance: g.view_distance,
                 chunks,
                 sources,

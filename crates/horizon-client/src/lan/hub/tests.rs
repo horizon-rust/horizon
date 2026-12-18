@@ -3882,6 +3882,12 @@ fn a_view_centre_moves_the_chunk_tracking_but_not_the_player() {
     let loading: Vec<_> = hub.loading_chunks(|_| true).collect();
     assert!(loading.contains(&own) && loading.contains(&(40, -12)));
     assert_eq!(hub.view_center(uuid), Some((40, -12)));
+    // Entity tracking measures from the centre chunk's middle at the player's height, and sees the move.
+    assert_eq!(
+        hub.guests[0].view_position(),
+        [40.0 * 16.0 + 8.0, position[1], -12.0 * 16.0 + 8.0]
+    );
+    assert!(hub.guests[0].moved);
 
     // Refused, changing nothing.
     assert_eq!(
@@ -3895,6 +3901,7 @@ fn a_view_centre_moves_the_chunk_tracking_but_not_the_player() {
     assert_eq!(hub.view_center(uuid), Some((40, -12)));
 
     assert_eq!(hub.set_view_center(uuid, None), Ok(()));
+    assert_eq!(hub.guests[0].view_position(), position);
     hub.update_view(0, false);
     assert_eq!(hub.guests[0].center, Some(own));
     assert_eq!(centres(&rx), vec![own]);

@@ -39,7 +39,11 @@ impl Hub {
         }
         // The next tick's `update_view` sees the centre move: it sends the cache centre, forgets
         // what left the view and queues what entered it, closest first.
-        self.guests.update(i, |g| g.view_center = center);
+        self.guests.update(i, |g| {
+            g.view_center = center;
+            // Entity tracking measures from the centre too: look at every entity again.
+            g.moved = true;
+        });
         Ok(())
     }
 

@@ -1308,6 +1308,16 @@ impl Guest {
     pub fn view_chunk(&self) -> (i32, i32) {
         self.view_center.unwrap_or_else(|| self.chunk())
     }
+    /// Where entity tracking measures from (`TrackedEntity.updatePlayer` reads the player's position, which
+    /// vanilla's `setCamera` moves to the camera): their position, or, while a mod centred their view on a chunk
+    /// (`PlayerRef::set_view_center`), the middle of that chunk at their height, so the entities around a
+    /// possessed conductor are tracked for them as the chunks are.
+    pub fn view_position(&self) -> [f64; 3] {
+        match self.view_center {
+            Some((cx, cz)) => [f64::from(cx) * 16.0 + 8.0, self.position[1], f64::from(cz) * 16.0 + 8.0],
+            None => self.position,
+        }
+    }
     pub fn creative(&self) -> bool {
         self.game_mode == CREATIVE
     }
