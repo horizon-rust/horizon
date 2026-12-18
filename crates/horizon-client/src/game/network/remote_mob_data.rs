@@ -469,6 +469,9 @@ fn apply_registry_data(
             // Wolf.DATA_ANGER_END_TIME: the angry texture while it lies ahead.
             (Species::Wolf, 22, Value::Long(end)) => {
                 m.extra.anger = (end - game_time).clamp(0, i64::from(i32::MAX)) as i32;
+                // The server's end time replaces any legacy `AngerTime` a
+                // loaded copy still carries unsettled, as a bee's does.
+                m.extra.anger_time = None;
                 continue;
             }
             _ => continue,
@@ -749,6 +752,7 @@ mod tests {
                         spectator: false,
                         permission: 0,
                         horizon: i == 0,
+                        head_sync: false,
                         general_entity: false,
                         moved: false,
                         position: [0.0; 3],
@@ -937,6 +941,7 @@ mod tests {
                     spectator: false,
                     permission: 0,
                     horizon: true,
+                    head_sync: false,
                     general_entity: false,
                     moved: true,
                     position: [0.0; 3],
@@ -1102,6 +1107,7 @@ mod tests {
                     spectator: false,
                     permission: 0,
                     horizon: true,
+                    head_sync: false,
                     general_entity: false,
                     moved: true,
                     position: [0.0; 3],
