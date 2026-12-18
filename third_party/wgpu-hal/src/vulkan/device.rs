@@ -1052,6 +1052,33 @@ impl super::Device {
     }
 }
 
+/// Horizon: what `Device::poll` asks of a fence on a lost device. wgpu panics on any error
+/// from a poll but a timeout, so the work reads as not finished, and the next submission or
+/// surface acquire reports the loss on a path that recovers.
+fn lost_as_unfinished<T>(
+    result: Result<T, crate::DeviceError>,
+    unfinished: T,
+) -> Result<T, crate::DeviceError> {
+    match result {
+        Err(crate::DeviceError::Lost) => Ok(unfinished),
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod lost_poll_tests {
+    #[test]
+    fn a_lost_device_reads_as_unfinished_work_and_other_errors_stay() {
+        use crate::DeviceError::{Lost, OutOfMemory};
+        assert_eq!(super::lost_as_unfinished(Err(Lost), false), Ok(false));
+        assert_eq!(super::lost_as_unfinished(Ok(true), false), Ok(true));
+        assert_eq!(
+            super::lost_as_unfinished(Err(OutOfMemory), false),
+            Err(OutOfMemory)
+        );
+    }
+}
+
 impl crate::Device for super::Device {
     type A = super::Api;
 
@@ -2803,10 +2830,11 @@ impl crate::Device for super::Device {
         &self,
         fence: &super::Fence,
     ) -> Result<crate::FenceValue, crate::DeviceError> {
-        fence.get_latest(
+        let latest = fence.get_latest(
             &self.shared.raw,
             self.shared.extension_fns.timeline_semaphore.as_ref(),
-        )
+        );
+        lost_as_unfinished(latest, 0)
     }
     unsafe fn wait(
         &self,
@@ -2818,7 +2846,10 @@ impl crate::Device for super::Device {
             .unwrap_or(Duration::MAX)
             .as_nanos()
             .min(u64::MAX as _) as u64;
-        self.shared.wait_for_fence(fence, wait_value, timeout_ns)
+        lost_as_unfinished(
+            self.shared.wait_for_fence(fence, wait_value, timeout_ns),
+            false,
+        )
     }
 
     unsafe fn start_graphics_debugger_capture(&self) -> bool {
