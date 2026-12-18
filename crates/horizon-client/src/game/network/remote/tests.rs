@@ -6677,12 +6677,14 @@ fn a_damage_event_plays_the_hurt_sound_at_the_player_randoms_pitch() {
             );
             // A damage type the client's registries do not know: `hurt`'s own sound.
             let source = 0;
-            // The two draws each handleDamageEvent makes from the player's random.
-            let mut random = game.player.as_ref().unwrap().random.clone();
-            let expected = [
-                horizon_client::health::sound_pitch(&mut random),
-                horizon_client::health::sound_pitch(&mut random),
-            ];
+            // `new Random(42)`'s first four nextFloat()s are 0.7275637, 0.054665208,
+            // 0.6832234 and 0.0479393; handleDamageEvent's
+            // `(random.nextFloat() - random.nextFloat()) * 0.2F + 1.0F` makes these two,
+            // worked out in Java's float arithmetic.
+            game.player.as_mut().unwrap().random = horizon_core::random::EntityRandom::own(
+                horizon_core::random::LegacyRandom::new(42),
+            );
+            let expected = [1.134_579_7_f32, 1.127_056_8_f32];
             game.audio.capture = Some(Vec::new());
             for _ in 0..2 {
                 game.handle_packet(C::DamageEvent(play::DamageEvent {
@@ -6704,11 +6706,6 @@ fn a_damage_event_plays_the_hurt_sound_at_the_player_randoms_pitch() {
                 .map(|s| s.pitch)
                 .collect();
             assert_eq!(heard, expected);
-            assert_ne!(
-                expected,
-                [1.0, 1.0],
-                "the hurt sound's pitch is jittered, not getVoicePitch"
-            );
         });
     });
 }
