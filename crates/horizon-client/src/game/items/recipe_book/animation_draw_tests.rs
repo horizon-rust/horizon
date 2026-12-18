@@ -26,6 +26,16 @@ fn render(game: &Game<'_>, batch: &HudBatch, size: [u32; 2]) -> Vec<u8> {
     render_hud(batch, &game.gui.atlas, size).expect("software Vulkan inventory draw")
 }
 
+/// Whether the crafting book's entry can be crafted from what the menu holds now.
+fn craftable(game: &mut Game<'_>, entry_index: usize) -> bool {
+    let available = game.pad_recipe_stock();
+    game.recipe_ui.book.as_ref().is_some_and(|book| {
+        book.entries
+            .get(entry_index)
+            .is_some_and(|entry| book.can_craft(entry, &available))
+    })
+}
+
 fn frame(game: &mut Game<'_>, size: [u32; 2]) -> Vec<u8> {
     let batch = game.hud_layers(size);
     render(game, &batch, size)
@@ -452,7 +462,7 @@ fn repeat_click_on_the_last_placed_recipe_is_refused_once_it_cannot_be_crafted()
         let (n, at) = click_button_of(game, target);
         let (x, y) = Game::button_pos(xo, yo, n);
         game.recipe_ui.time = at as f32 * 30.0;
-        game.cursor = (x + 2.0, y + 2.0);
+        game.cursor = (x + 2.0, y + 2.0).into();
         assert!(game.recipe_book_click(false), "the first click places");
         assert!(
             (100..104).all(|s| game.slot_mut(s).is_some()),
@@ -465,7 +475,7 @@ fn repeat_click_on_the_last_placed_recipe_is_refused_once_it_cannot_be_crafted()
         for s in 100..104 {
             *game.slot_mut(s) = None;
         }
-        assert!(!game.recipe_craftable(target));
+        assert!(!craftable(game, target));
         assert!(
             !game.recipe_book_click(false),
             "the repeat click is refused and not claimed"
@@ -492,7 +502,7 @@ fn repeat_click_on_the_last_placed_recipe_is_refused_once_it_cannot_be_crafted()
         let (n, at) = click_button_of(game, stick);
         let (x, y) = Game::button_pos(xo, yo, n);
         game.recipe_ui.time = at as f32 * 30.0;
-        game.cursor = (x + 2.0, y + 2.0);
+        game.cursor = (x + 2.0, y + 2.0).into();
         assert!(game.recipe_book_click(false), "the other recipe places");
         assert!(
             !game.recipe_ui.ghost.is_empty(),
@@ -566,13 +576,13 @@ fn refused_overlay_click_is_not_redispatched_to_the_button_underneath() {
         let (n, at) = button_of(game, placed);
         let (x, y) = Game::button_pos(xo, yo, n);
         game.recipe_ui.time = at as f32 * 30.0;
-        game.cursor = (x + 2.0, y + 2.0);
+        game.cursor = (x + 2.0, y + 2.0).into();
         assert!(game.recipe_book_click(false), "the first click places");
         game.inventory.fill(None);
         for s in 100..104 {
             *game.slot_mut(s) = None;
         }
-        assert!(!game.recipe_craftable(placed));
+        assert!(!craftable(game, placed));
         // An alternatives overlay of the placed recipe sits over the stick
         // button: its first cell is the refused repeat click, and the stick
         // button underneath is what a second dispatch would place.
@@ -586,7 +596,7 @@ fn refused_overlay_click_is_not_redispatched_to_the_button_underneath() {
             entries: vec![(placed, false), (stick, false)],
         });
         game.recipe_ui.time = 0.0;
-        game.cursor = (bx + 2.0, by + 2.0);
+        game.cursor = (bx + 2.0, by + 2.0).into();
         game.inventory_press(false);
         assert!(game.book_open(book_type), "the book stays open");
         assert!(
