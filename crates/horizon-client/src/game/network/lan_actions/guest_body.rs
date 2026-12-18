@@ -91,8 +91,10 @@ impl Game<'_> {
         // A local client (the single-player window, a splitscreen seat) plays what
         // its own body makes itself, as the player the server leaves out does:
         // this window playing it too would double it.
+        // The host's own copy is on the Players source too, as the packet is.
         if address != horizon_client::lan::conn::MEMORY_ADDRESS {
-            self.audio.play_unshared(sound, Some(at), volume, pitch);
+            self.audio
+                .play_unshared_on(SoundSource::Players as usize, sound, Some(at), volume, pitch);
         }
         self.send_level_sound(
             LevelSound::new(sound, at, volume, pitch).in_source(SoundSource::Players),
