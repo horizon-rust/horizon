@@ -12,11 +12,20 @@ pub fn encode_poi(
     taken: Option<&HashMap<[i32; 3], i32>>,
 ) -> Option<NamedTag> {
     let kind = |v: u32| {
-        tables.poi.get(v as usize).copied().flatten().or_else(|| {
+        let custom = || {
             let table = professions?;
             let poi = table.workstation_pois.get(v as usize).copied().flatten()?;
             Some((table.pois.name(poi)?, poi.max_tickets() as i32))
-        })
+        };
+        match tables.poi.get(v as usize).copied().flatten() {
+            // A vanilla POI a mod's job also claims (the beehive): saved as vanilla's type, with
+            // the tickets the job gives, as the original's mixin does.
+            Some((id, tickets)) if horizon_world::poi::PoiType::from_id(id).is_some_and(|p| p.is_shareable()) => {
+                Some((id, custom().map_or(tickets, |(_, custom_tickets)| custom_tickets)))
+            }
+            Some(vanilla) => Some(vanilla),
+            None => custom(),
+        }
     };
     let mut sections = Compound::new();
     let mut states = [0u32; 4096];

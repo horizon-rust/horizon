@@ -403,6 +403,50 @@ fn states_a_mod_added_to_a_poi_type_save_as_its_records() {
     );
 }
 
+/// A beehive a mod's job POI also claims (Friends & Foes' beekeeper) still saves as vanilla's
+/// `minecraft:beehive`, with the one free ticket the job gives, and a hive of a mod that claims
+/// nothing keeps vanilla's none.
+#[test]
+fn a_beehive_that_is_also_a_job_site_saves_a_free_ticket() {
+    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+        return;
+    };
+    let assets = crate::assets::Assets::load(&PathBuf::from(root)).expect("assets");
+    let tables = SaveTables::new(&assets);
+    let hive = assets.registry.default_state("minecraft:beehive").unwrap();
+    let states: Vec<_> = (0..assets.registry.len())
+        .filter_map(|i| assets.registry.state(BlockStateId(i as u32)))
+        .filter(|state| state.name == "minecraft:beehive")
+        .cloned()
+        .collect();
+    let mut professions = crate::mobs::villager::ResolvedProfessions::vanilla();
+    professions.pois =
+        horizon_world::poi::PoiSnapshot::prepare(vec![("fnf:beekeeper".into(), states)]).unwrap();
+    professions.workstation_pois = (0..assets.registry.len())
+        .map(|i| {
+            assets
+                .registry
+                .state(BlockStateId(i as u32))
+                .and_then(|state| professions.pois.custom(state))
+        })
+        .collect();
+    let mut chunk = Chunk::empty(0, 0);
+    chunk.set(3, 70, 3, hive.0);
+    let free_tickets = |professions: Option<&crate::mobs::villager::ResolvedProfessions>| {
+        let saved = encode_poi(&chunk, &tables, professions, None).expect("records");
+        let Some(Tag::Compound(sections)) = saved.tag.get("Sections") else {
+            panic!("no sections");
+        };
+        let Some(Tag::List(records)) = sections[&"4".into()].get("Records") else {
+            panic!("no records");
+        };
+        assert_eq!(records.len(), 1);
+        (text(records[0].get("type")).unwrap(), records[0].get("free_tickets").cloned())
+    };
+    assert_eq!(free_tickets(Some(&professions)), ("minecraft:beehive".to_owned(), Some(Tag::Int(1))));
+    assert_eq!(free_tickets(None), ("minecraft:beehive".to_owned(), None));
+}
+
 #[test]
 fn a_chunk_that_loses_its_last_poi_saves_empty_sections() {
     let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {

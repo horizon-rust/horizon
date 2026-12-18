@@ -1796,7 +1796,10 @@ impl<'a> Game<'a> {
         // category may spawn.
         shuffle_spawning_chunks(&mut scratch.candidates, &mut random);
         laps.lap("sn_shuffle");
-        if self.thundering_now() {
+        let thundering = self.thundering_now();
+        // `chunk_tick`: the mods' per-chunk rolls come after the vanilla thunder rolls.
+        let chunk_tick = mod_api::__private::listened(mod_api::HookId::ChunkTick);
+        if thundering || chunk_tick {
             let levels = self.tickets.levels();
             let chunks: Vec<(i32, i32)> = scratch
                 .candidates
@@ -1810,7 +1813,12 @@ impl<'a> Game<'a> {
             // (the placeholder taken out for the attempts would lose
             // them). The attempts retake it right after.
             self.world.random = random;
-            self.thunder_pass(&chunks);
+            if thundering {
+                self.thunder_pass(&chunks);
+            }
+            if chunk_tick {
+                self.chunk_tick_pass(&chunks);
+            }
             laps.lap("sn_thunder");
             random = std::mem::replace(
                 &mut self.world.random,

@@ -129,6 +129,13 @@ impl PoiType {
             _ => 1,
         }
     }
+    /// Whether a mod's custom job POI may also claim this type's blocks: a vanilla type that is
+    /// no job and has no tickets (a beehive, a bee nest, a lodestone, a nether portal, a lightning
+    /// rod). The block keeps this type in saves and for whatever uses it; the custom POI is what
+    /// villagers see on it (see `PoiSnapshot::add`).
+    pub fn is_shareable(self) -> bool {
+        !self.is_job() && self.max_tickets() == 0
+    }
     /// `PoiType.validRange` for the village POIs.
     pub fn valid_range(self) -> i32 {
         if self == Self::Meeting { 6 } else { 1 }

@@ -495,6 +495,34 @@ impl GoalCxBackend for GoalCx<'_, '_> {
         self.m.ai.jump = true;
     }
 
+    fn bee_ticks_until_can_pollinate(&self) -> Option<i32> {
+        mobs::bee::ticks_until_can_pollinate(self.m)
+    }
+
+    fn set_bee_ticks_until_can_pollinate(&mut self, ticks: i32) -> bool {
+        mobs::bee::set_ticks_until_can_pollinate(self.m, ticks)
+    }
+
+    fn bee_flower_goal_running(&self) -> Option<bool> {
+        mobs::bee::pollinate_goal_running(self.m)
+    }
+
+    fn bee_angry(&self) -> Option<bool> {
+        (self.m.species() == mobs::Species::Bee).then(|| mobs::bee::angry(self.m, self.w))
+    }
+
+    fn bee_has_nectar(&self) -> Option<bool> {
+        (self.m.species() == mobs::Species::Bee).then(|| mobs::bee::has_nectar(self.m))
+    }
+
+    fn set_bee_has_nectar(&mut self, nectar: bool) -> bool {
+        if self.m.species() != mobs::Species::Bee {
+            return false;
+        }
+        mobs::bee::set_has_nectar(self.m, nectar);
+        true
+    }
+
     fn shoot(
         &mut self,
         kind: &str,

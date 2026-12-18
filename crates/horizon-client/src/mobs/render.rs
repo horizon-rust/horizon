@@ -5743,6 +5743,8 @@ mod texture_table_tests {
     #[test]
     fn axolotl_parrot_and_frog_texture_tables_match_every_variant_and_age() {
         const AXOLOTLS: [&str; 5] = ["lucy", "wild", "gold", "cyan", "blue"];
+        // The variant registry is global: not while another test has mod variants in it.
+        let _lock = crate::mobs::axolotl_variants::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut axolotl = mob_of_species(Species::Axolotl);
         for variant in (0u8..=6).chain([255]) {
             axolotl.extra.variant = variant;

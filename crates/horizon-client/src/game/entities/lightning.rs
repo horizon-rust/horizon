@@ -131,11 +131,29 @@ impl Game<'_> {
     /// over 0.2 and thunder over 0.9, under open sky (sky light, no
     /// ceiling, not the End), outside a debug world.
     pub(super) fn thundering_now(&self) -> bool {
-        let (rain, thunder) = self.world.weather.levels(1.0);
+        let (_, thunder) = self.world.weather.levels(1.0);
+        self.raining_now() && thunder > 0.9
+    }
+    /// `ServerLevel.isRaining` with `Level.canHaveWeather`: rain level over 0.2 under the same
+    /// conditions as [`Self::thundering_now`].
+    pub(super) fn raining_now(&self) -> bool {
+        let (rain, _) = self.world.weather.levels(1.0);
         let weather = self.world.shape.sky_light
             && !self.world.shape.has_ceiling
             && self.dim != super::Dim::End;
-        rain > 0.2 && thunder > 0.9 && weather && !self.world_debug
+        rain > 0.2 && weather && !self.world_debug
+    }
+    /// `ServerLevel.tickChunk`'s tail for the mods (`chunk_tick`): each chunk of `chunks` in turn,
+    /// told the level's weather. The level's random stream is `world.random`, where the rolls of
+    /// the pass before it left it, so a mod's draws follow vanilla's.
+    pub(super) fn chunk_tick_pass(&mut self, chunks: &[(i32, i32)]) {
+        let Some(level) = self.native_level_here() else {
+            return;
+        };
+        let (raining, thundering) = (self.raining_now(), self.thundering_now());
+        for &(x, z) in chunks {
+            self.native_chunk_tick(level, [x, z], raining, thundering);
+        }
     }
     /// `ServerChunkCache.tickSpawningChunk`'s thunder rolls over `chunks`
     /// (the spawning pass's shuffled candidates, already filtered to
