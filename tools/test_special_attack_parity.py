@@ -3,10 +3,12 @@
 
 Both sides run the full attack entry, not just the target hurt or a copied tail.
 The scoped output first proves the special target accepted the hit, then compares
-exhaustion, horizontal attacker velocity, sprint and cooldown. Dragon hits also
-compare the weapon's wear (its damage value, or gone when it breaks): the
-durability token is reported on every row for one format, and compared only
-for dragon rows.
+exhaustion, horizontal attacker velocity, sprint, cooldown and last living target.
+Dragon hits also compare the weapon's wear (its damage value, or gone when it
+breaks): the durability token is reported on every row for one format, and
+compared only for dragon rows.
+A mob trace compares melee, cooldown refusal, Thorns, an arrow refused by an
+invulnerable target, a trident, a wind charge and an arrow hitting a boat.
 Target movement, drops, sound delivery and other weapon/enchantment effects
 are outside this probe. Painting/frame controls exercise skipAttackInteraction
 and rejected fixed-frame handling without the accepted tail. The zero-damage
@@ -37,6 +39,8 @@ except ImportError:
 
 
 def cases():
+    yield dict(seed=0, time=100, pos=[0, 0, 0], cells=[], items=[], entities=[],
+               special_attack=dict(target='memory'))
     for target in ('boat', 'cart', 'stand', 'dragon', 'painting', 'frame', 'filled_frame', 'fixed_frame'):
         for creative in (False, True):
             for sprint in (False, True):
@@ -168,6 +172,12 @@ def main():
     source_paths = [lab.ROOT / path for path in (
         'crates/horizon-client/src/game.rs',
         'crates/horizon-client/src/game/entities/melee.rs',
+        'crates/horizon-client/src/mobs.rs',
+        'crates/horizon-client/src/game/modding/native_mob_attack.rs',
+        'crates/horizon-client/src/mobs/combat.rs',
+        'crates/horizon-client/src/game/items/combat.rs',
+        'crates/horizon-client/src/game/mobs/creatures/mod.rs',
+        'crates/horizon-client/src/game/modding/native_living_refs.rs',
         'crates/horizon-client/src/game/items/special_attacks.rs',
         'crates/horizon-client/src/game/items/spear.rs',
         'crates/horizon-client/src/game/entities/armor_stands.rs',
@@ -192,7 +202,7 @@ def main():
     for name in ('native.txt', 'rust.txt', 'reach-rust.txt', 'report.json', 'differences.json', 'tail-only-target-differences.json'):
         (work / name).unlink(missing_ok=True)
     fixtures = list(cases())
-    assert len(fixtures) == 207, len(fixtures)  # 156 special + 4 dragon wear + 11 stab + 36 reach
+    assert len(fixtures) == 208, len(fixtures)  # 157 special + 4 dragon wear + 11 stab + 36 reach
     special_fixtures = [case for case in fixtures if 'special_attack' in case]
     stab_fixtures = [case for case in fixtures if 'spear_stab' in case]
     reach_fixtures = [case for case in fixtures if 'reach' in case]
@@ -239,8 +249,9 @@ def main():
             assert a.startswith('special accepted '), (case['special_attack'], 'oracle did not accept', a)
             assert b.startswith('special accepted '), (case['special_attack'], 'production did not accept', b)
     def comparable(case, row):
-        # The durability token (last) is compared only for dragon hits.
-        if case['special_attack']['target'] != 'dragon':
+        # The durability token (last, absent on the memory trace) is compared only
+        # for dragon hits.
+        if case['special_attack']['target'] not in ('dragon', 'memory'):
             row = ' '.join(row.split(' ')[:-1])
         return row.split(' ', 2)[2] if case['special_attack'].get('tail_only') else row
     differences = [(case['special_attack'], a, b) for case, a, b in zip(special_fixtures, vanilla, rust)
@@ -287,7 +298,7 @@ def main():
     for difference in all_differences:
         print(f'difference: {difference}')
     assert not all_differences, f'{len(all_differences)}/{len(fixtures)} differ: {all_differences[:3]}'
-    print(f'{len(fixtures)}/{len(fixtures)} actual special-target attack tails, spear stabs and guest reaches match vanilla')
+    print(f'{len(fixtures)}/{len(fixtures)} attack tails, target memory, spear stabs and guest reaches match vanilla')
 
 
 if __name__ == '__main__':

@@ -9,3 +9,4 @@ horizon-client game::functions::typed_state_range_read_tests::loaded_pack_direct
 horizon-client game::potions::arrow_contents::actual_arrow_contents_match_pinned_methods HORIZON_POTION_INPUT needs
 horizon-client game::special_attack_fixture::tests::special_attack_cases_without_world_startup HORIZON_SPECIAL_ATTACK_CASES needs
 horizon-client-lib lan::guest::tests::reach_cases_without_world_startup HORIZON_REACH_CASES needs
+horizon-client game::server_travel::tests::end_portal_vehicle_credits_gate_matches_vanilla_can_teleport HORIZON_CAN_TELEPORT_REFERENCE needs
