@@ -697,9 +697,11 @@ fn particle_record_has_declared_field_bytes() {
         )),
         legacy_entity_effect: Some(true),
         legacy_trail_lifetime: true,
+        data: [0.0, 0.25, 0.5, 0.75],
     };
     // Nested tuples add no framing: two groups allow all twelve fields to be decoded
-    // with the same declared types despite Wire's six-element tuple limit.
+    // with the same declared types despite Wire's six-element tuple limit (the last field, the mod
+    // particle's own numbers, is a fixed array of four).
     fields(
         particle,
         (
@@ -723,8 +725,8 @@ fn particle_record_has_declared_field_bytes() {
                     [4.0f64, 5.0, 6.0],
                     23i32,
                 )),
-                Some(true),
-                true,
+                (Some(true), true),
+                [0.0f32, 0.25, 0.5, 0.75],
             ),
         ),
     );

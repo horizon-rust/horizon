@@ -673,7 +673,7 @@ mod tests {
                 play::ExplosionParticle {
                     particle: Particle {
                         id: crate::entity_data::MOD_PARTICLE_ID,
-                        data: Some(ParticleData::Mod("mymod:spark".into())),
+                        data: Some(ParticleData::Mod("mymod:spark".into(), [0.0; 4])),
                     },
                     scaling: 1.0,
                     speed: 0.5,

@@ -1,0 +1,3 @@
+ids = ["field:ParticleOptions::data", "wire:ParticleData::Mod"]
+why = "Create air particles (backtank intake, fan and cannon air) need a speed, and other mod particle types need numbers of their own; a mod type was only a name, so a provider could not tell two spawns apart."
+migrate = "Additive. ParticleOptions gains data: [f32; 4] (zero by default, ParticleOptions::simple sets it); it becomes ModParticle::state at spawn, in a local add_particle and in a server-sent particle (the Horizon mod particle wire entry carries four f32 after the name; a Horizon-only entry already, never sent to vanilla clients). A provider that keeps its own state in state[] sets it after the first tick, as before."
