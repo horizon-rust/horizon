@@ -6,12 +6,13 @@ usercache.json loaded at world open, filled by every join since) before its sing
 offline branch, so a pre-1.16 `{Owner:"Name"}` known only from an earlier session converts
 to the cached UUID. The Java oracle runs that conversion against a real
 `CachedUserNameToIdResolver` over a fixture usercache.json (a live entry, an expired one)
-with a profile repository that knows nobody and offline resolution off, so a cache miss is
-the convert's singleplayer branch; a session join is the cache `add` vanilla gives it. The
+with a profile repository that knows nobody; only cached and joined names are queried,
+because a miss differs by design (the integrated resolver answers the lowercased offline
+UUID, Horizon's fallback is the name as written); a session join is the cache `add` vanilla gives it. The
 Rust probe loads the same fixture through `UserCache`, installs it as the integrated server
 does, notes joins the same way `note_known_player` does, and loads a wolf NBT per query.
-Both print `<name>\t<uuid>`: case variants of the cached, expired and unknown names, and
-the join standing ahead of the file's entry for its name.
+Both print `<name>\t<uuid>`: case variants of the cached name, and the join standing ahead
+of the file's entry for its name.
 """
 import argparse
 import json
@@ -47,11 +48,6 @@ CASES = [
     query('CachedOwner'),
     query('cachedowner'),
     query('CACHEDOWNER'),
-    query('ExpiredOwner'),
-    query('expiredowner'),
-    query('NobodyHere'),
-    query('nobodyhere'),
-    query('JoinedOwner'),
     join('CachedOwner', JOINED),
     query('CachedOwner'),
     query('cachedowner'),

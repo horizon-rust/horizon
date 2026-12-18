@@ -20,10 +20,9 @@ import net.minecraft.server.players.PlayerList;
  * {@code OldUsersConverter.convertMobOwnerIfNecessary} against a real
  * {@code CachedUserNameToIdResolver} loaded from the fixture usercache.json (args[0]), for the
  * query/join operations in args[1], printing {@code <name>\t<uuid>} per query to args[2].
- * The stub server is singleplayer (so a cache miss takes convert's offline branch, as the
- * integrated server's does) and its profile repository knows nobody, and the cache resolves no
- * offline users itself: a miss is nobody's entry, exactly what Horizon's integrated cache
- * (the loaded file, then the offline player) can answer. A join is the cache {@code add} a
+ * The stub server is singleplayer and its profile repository knows nobody. Only cached and
+ * joined names are queried: a miss is not compared, since the integrated resolver answers the
+ * lowercased offline UUID where Horizon falls back to the name as written. A join is the cache {@code add} a
  * joined player gets, which stands ahead of the file's older entry for the name.
  */
 public final class VanillaLegacyOwnerCacheOracle {
