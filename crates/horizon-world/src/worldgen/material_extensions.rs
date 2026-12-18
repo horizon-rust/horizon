@@ -1,5 +1,6 @@
 //! Eroded-badlands pillars and frozen-ocean icebergs, before chunk integration.
 use super::biome_temperature::BiomeTemperature;
+use super::mod_surface::ModSurfaceColumns;
 use crate::registry::BlockStateId;
 use horizon_core::{
     noise::Noise,
@@ -60,6 +61,7 @@ pub struct MaterialExtensions<P> {
     blocks: ExtensionBlocks,
     noises: ExtensionNoises,
     sea_level: i32,
+    mod_columns: ModSurfaceColumns,
 }
 impl<P: PositionalRandom> MaterialExtensions<P> {
     pub fn new(
@@ -73,7 +75,17 @@ impl<P: PositionalRandom> MaterialExtensions<P> {
             blocks,
             noises,
             sea_level,
+            mod_columns: ModSurfaceColumns::none(),
         }
+    }
+    /// The mods' surface column hooks, resolved for this world: they run per column right
+    /// before the eroded-badlands step.
+    pub fn with_mod_columns(mut self, mod_columns: ModSurfaceColumns) -> Self {
+        self.mod_columns = mod_columns;
+        self
+    }
+    pub fn mod_columns(&self) -> &ModSurfaceColumns {
+        &self.mod_columns
     }
     pub fn eroded_badlands<C: MaterialColumn>(
         &self,

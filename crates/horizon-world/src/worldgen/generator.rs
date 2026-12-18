@@ -30,6 +30,7 @@ use super::{
         MaterialRule, MaterialRuleError, MaterialRuleLibrary, MaterialSurfaceQueries,
     },
     material_extensions::{ExtensionBlocks, ExtensionNoises, MaterialExtensions},
+    mod_surface::{ModSurfaceColumns, mod_surface_hooks},
     material_stage::{SurfaceInputs, TopMaterialInputs, build_surface_shared},
     material_surface::{ClayBandBlocks, MaterialSurface, SurfaceGrid},
     overrides::{self, WorldgenOverrides},
@@ -763,7 +764,13 @@ where
                 iceberg_roof: noise("minecraft:iceberg_pillar_roof")?,
             },
             settings.sea_level,
-        );
+        )
+        .with_mod_columns(ModSurfaceColumns::resolve(
+            &mod_surface_hooks(),
+            &noises,
+            settings.default_block,
+            registry,
+        ));
         let picker = GlobalFluidPicker::new(
             settings.sea_level,
             settings.default_fluid,

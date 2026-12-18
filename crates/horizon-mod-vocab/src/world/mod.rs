@@ -27,6 +27,7 @@ pub(crate) mod dimension_transition;
 pub(crate) mod explosion_settings;
 pub(crate) mod feature_refusal;
 pub(crate) mod feature_type;
+pub(crate) mod surface_column;
 pub(crate) mod tree_decorator_type;
 pub(crate) mod game_rule_value;
 pub(crate) mod generate_refusal;

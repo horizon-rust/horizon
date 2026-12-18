@@ -30,6 +30,10 @@ impl WorkerResources {
             .and_then(|resource| resource.downcast().ok())
             .ok_or(PlacementQueryError::Unavailable)
     }
+    /// The air state, what a lookup that finds nothing answers.
+    pub fn air(&self) -> BlockState {
+        self.air
+    }
     pub fn state(&self, block: BlockKey) -> BlockState {
         BlockState::of(self.metadata, block, &[]).unwrap_or(self.air)
     }
