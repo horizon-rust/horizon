@@ -190,11 +190,13 @@ fn claim_the_ground_over(
 
 /// The anticheat's defaults, writing no log and no strikes file.
 fn quiet() -> horizon_anticheat::Config {
-    horizon_anticheat::Config {
+    let mut c = horizon_anticheat::Config {
         log: String::new(),
-        strikes: String::new(),
         ..horizon_anticheat::Config::default()
-    }
+    };
+    c.ground.restrict = 1.0;
+    c.ground.min_samples = 1;
+    c
 }
 
 #[test]

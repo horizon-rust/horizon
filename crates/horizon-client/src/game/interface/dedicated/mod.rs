@@ -641,9 +641,7 @@ pub(crate) fn legacy_mob_owner_uuid(name: &str) -> Option<u128> {
         // No cache is installed before the dedicated server starts it: the
         // offline player of the lower-cased name, as the resolver's
         // unknown-profile answer.
-        None => Some(horizon_protocol::crypto::offline_uuid(
-            &name.to_lowercase(),
-        )),
+        None => Some(horizon_protocol::crypto::offline_uuid(&name.to_lowercase())),
     }
 }
 
@@ -1127,7 +1125,9 @@ fn load_entities() {
                 false,
                 horizon_client::mobs::villager::lobotomy::DEFAULT_INTERVAL,
             );
-            horizon_client::mobs::spawn_tuning::configure_spawn_limits(mod_api::SpawnLimits::VANILLA);
+            horizon_client::mobs::spawn_tuning::configure_spawn_limits(
+                mod_api::SpawnLimits::VANILLA,
+            );
             horizon_client::mobs::spawn_tuning::configure_despawn_ranges(None, None);
         }
     }
@@ -1827,7 +1827,10 @@ mod preset_dimensions_tests {
             .cloned();
         assert_eq!(overrides, id("villages"));
         assert_eq!(
-            text("minecraft:flat_single", &["settings", "structure_overrides"]),
+            text(
+                "minecraft:flat_single",
+                &["settings", "structure_overrides"]
+            ),
             id("villages")
         );
         assert_eq!(
@@ -1838,10 +1841,8 @@ mod preset_dimensions_tests {
 
     #[test]
     fn higher_pack_filter_hides_lower_world_preset() {
-        let dir = std::env::temp_dir().join(format!(
-            "hz-dedicated-preset-filter-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("hz-dedicated-preset-filter-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let write = |pack: &str, rel: &str, text: &str| {
             let path = dir.join("datapacks").join(pack).join(rel);
@@ -1897,7 +1898,8 @@ mod preset_dimensions_tests {
             r#"{"dimensions":{}}"#,
         );
         let packs = horizon_client::datapack::discover(&dir);
-        let selection = super::initial_dedicated_packs(&dir, &packs, &["vanilla".into()], &[], true);
+        let selection =
+            super::initial_dedicated_packs(&dir, &packs, &["vanilla".into()], &[], true);
         assert_eq!(selection.enabled, ["vanilla"]);
         assert_eq!(selection.disabled, ["file/fixture"]);
         assert_eq!(selection.features, ["minecraft:vanilla"]);
@@ -4052,56 +4054,6 @@ impl Game<'_> {
         self.server_lists_changed();
     }
 
-    /// The anticheat bans a player (`HostEvent::Ban`): `banned-players.json` gets it as `/ban` adds it,
-    /// with the anticheat as its source, and the player is sent away with the ban's message.
-    pub(super) fn anticheat_ban(&mut self, uuid: u128, name: &str, reason: &str) {
-        let Some(host) = self.lan.as_mut() else {
-            return;
-        };
-        let hub = &mut host.hub;
-        let Some(lists) = &self.server_lists else {
-            // No ban list to add to: the anticheat's kick, so a flagged cheater still doesn't stay.
-            log(
-                "WARN",
-                &format!("Can't ban {name} ({reason}): no ban list; kicked"),
-            );
-            let check = reason
-                .strip_prefix("Horizon anticheat: ")
-                .and_then(horizon_anticheat::Check::from_name);
-            let conns: Vec<u32> = hub
-                .guests
-                .iter()
-                .filter(|g| g.uuid == uuid)
-                .map(|g| g.conn)
-                .collect();
-            for conn in conns {
-                hub.anticheat_kick(conn, check);
-            }
-            return;
-        };
-        let user = NameAndId {
-            id: uuid,
-            name: name.to_owned(),
-        };
-        lists.lock().unwrap().bans.add(BanEntry::new(
-            user,
-            Some("Horizon anticheat".into()),
-            None,
-            Some(reason.to_owned()),
-        ));
-        log("INFO", &format!("Banned {name}: {reason}"));
-        let conns: Vec<u32> = hub
-            .guests
-            .iter()
-            .filter(|g| g.uuid == uuid)
-            .map(|g| g.conn)
-            .collect();
-        for conn in conns {
-            hub.kick(conn, translatable("multiplayer.disconnect.banned", &[]));
-        }
-        events::record("ban", name, uuid, serde_json::json!({ "reason": reason }));
-    }
-
     /// Kicks the player `uuid` wherever the server holds them: here, or in the region that holds them, which a
     /// task asks at its next tick (region_players.rs).
     pub(super) fn kick_uuid(&mut self, uuid: u128, reason: Tag) {
@@ -4466,8 +4418,8 @@ mod tests {
     /// even offline, and on an online-mode server an unanswered name is
     /// nobody.
     #[test]
-    fn a_legacy_owner_name_on_an_offline_dedicated_server_converts_to_the_lowercased_offline_player(
-    ) {
+    fn a_legacy_owner_name_on_an_offline_dedicated_server_converts_to_the_lowercased_offline_player()
+     {
         let dir = std::env::temp_dir().join(format!(
             "horizon-legacy-owner-offline-{}",
             std::process::id()
@@ -4500,9 +4452,7 @@ mod tests {
         assert_eq!(cache.find_by_name("steve").unwrap().id, profile.id);
         // Online mode, nobody answers: nobody, and nothing cached.
         cache.resolve_offline_users = false;
-        assert!(
-            super::legacy_mob_owner_uuid_with(&mut cache, "NobodyHere", |_| None).is_none()
-        );
+        assert!(super::legacy_mob_owner_uuid_with(&mut cache, "NobodyHere", |_| None).is_none());
         assert!(cache.find_by_name("nobodyhere").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4694,7 +4644,7 @@ mod tests {
 
     #[test]
     fn entering_unpopulated_dimension_keeps_dedicated_streaming_radius_disabled_with_overworld_guests()
-    {
+     {
         let (mut hub, _rx_near, _rx_far) =
             crate::game::lan_particles::tests::test_hub("ded-radius", Vec::new(), None);
         let radius_for = |hub: &horizon_client::lan::hub::Hub| {
@@ -5087,10 +5037,7 @@ mod tests {
     #[test]
     fn a_bypass_player_is_not_kicked_as_unlisted() {
         use super::{Lists, NameAndId};
-        let dir = std::env::temp_dir().join(format!(
-            "horizon-kick-bypass-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("horizon-kick-bypass-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let lists = Lists {
             ops: super::OpList::new(dir.join("ops.json")),
@@ -5114,7 +5061,10 @@ mod tests {
             name: "Plain".into(),
         };
         assert!(lists.whitelisted(&bridge), "login admits by bypass");
-        assert!(lists.listed_for_kick(&bridge), "the kick spares the same player");
+        assert!(
+            lists.listed_for_kick(&bridge),
+            "the kick spares the same player"
+        );
         assert!(!lists.whitelisted(&plain));
         assert!(!lists.listed_for_kick(&plain));
         let _ = fs::remove_dir_all(&dir);
@@ -5126,10 +5076,8 @@ mod tests {
     #[ignore = "daily"]
     fn enforce_whitelist_kick_spares_bypass_guests() {
         crate::game::native_guest_turn_tests::with_guests(|game| {
-            let dir = std::env::temp_dir().join(format!(
-                "horizon-kick-bypass-path-{}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("horizon-kick-bypass-path-{}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
             let lists = super::Lists {
                 ops: super::OpList::new(dir.join("ops.json")),
