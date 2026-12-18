@@ -221,6 +221,29 @@ let block = mix(vec3(1.0), tint.rgb, min(tint.a, 1.0)) * input.light.x;
 It covers 128 blocks around the camera, moved in steps of 16, and is rebuilt on the CPU when the camera steps or a source
 changes, from at most 2048 sources, the nearest first.
 
+## Post passes
+
+A `[[post]]` pass reads the finished world picture and depth. Two manifest keys let it look under the translucent terrain (water, stained glass, ice) that was blended over them last:
+
+```toml
+post_opaque = true   # the world before translucent terrain: opaque_color, opaque_depth
+post_surface = true  # what translucent terrain is in front: translucent_surface
+```
+
+With `post_opaque`, `opaque_color` and `opaque_depth` hold the sky, solid terrain and entities as they were before translucent terrain drew, at the world's size. `scene_color` and `scene_depth` still hold the scene after it. A water pixel's `opaque_depth` is the bed under the water, so the difference between the two depths is how deep the water is:
+
+```wgsl
+let uv = input.uv;
+let bed_size = vec2<i32>(textureDimensions(opaque_depth));
+let bed = textureLoad(opaque_depth, clamp(vec2<i32>(uv * vec2<f32>(bed_size)), vec2<i32>(0), bed_size - 1), 0);
+let surface = textureLoad(scene_depth, vec2<i32>(uv * vec2<f32>(textureDimensions(scene_depth))), 0);
+let under_water = surface > bed;
+```
+
+With `post_surface`, `translucent_at(uv)` says what translucent terrain is in front there: `TRANSLUCENT_NONE` (0), `TRANSLUCENT_WATER` (1) or `TRANSLUCENT_OTHER` (2, glass, ice and the rest). Pair it with `post_opaque` to tell water from glass: `under_water && translucent_at(uv) == TRANSLUCENT_WATER` is a water pixel, and `opaque_color` at that pixel is what the water reflects or refracts. Only the `[material]` stage's translucent pipelines write it: a pack without that stage, and a frame drawn with OIT, leave it 0.
+
+Both are free when no stage reads them: the game copies and allocates nothing, and a pack without the keys has the prelude it had.
+
 ## Ray tracing
 
 A pack of API 0.2 can trace rays through the world from its post, material, entity and compute stages. The pack

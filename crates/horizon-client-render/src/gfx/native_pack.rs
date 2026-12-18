@@ -220,6 +220,30 @@ fn reads_block_light(stages: &[CheckedStage]) -> bool {
     })
 }
 
+/// Whether a post or compute stage of the pack reads what translucent terrain drew in front
+/// (`translucent_surface`), including reads through functions called by a stage.
+fn reads_surface(stages: &[CheckedStage], post_surface: bool) -> bool {
+    if !post_surface {
+        return false;
+    }
+    stages
+        .iter()
+        .filter(|s| matches!(s.kind, StageKind::Post | StageKind::Compute))
+        .any(|s| {
+            s.module
+                .global_variables
+                .iter()
+                .filter(|(_, g)| g.name.as_deref() == Some("translucent_surface"))
+                .any(|(global, _)| {
+                    s.module
+                        .functions
+                        .iter()
+                        .filter(|(_, f)| f.name.as_deref() == Some(s.kind.function()))
+                        .any(|(function, _)| !s.info[function][global].is_empty())
+                })
+        })
+}
+
 /// `[displacement]`'s cells: the value of its `cells_option`, if any.
 fn chosen_cells(
     d: &horizon_shader_api::manifest::Displacement,
@@ -614,6 +638,7 @@ impl NativePack {
             && option_on(constants, option);
         let (opaque, entities) = frame_inputs(&report, constants);
         frame.reads_opaque = opaque;
+        frame.reads_surface = reads_surface(&report.stages, report.manifest.post_surface);
         let fog = report.material_fog;
         let coverage = report.manifest.material_coverage;
         let keeps = |key: fn(&horizon_shader_api::Stage) -> Option<bool>| {
@@ -877,6 +902,10 @@ impl NativePack {
         if self.frame.fit_opaque(device, depth, color) {
             self.post.refresh_opaque(&self.frame);
         }
+        if self.frame.fit_mask(device, [depth.width(), depth.height()]) {
+            self.post.refresh_surface(&self.frame);
+        }
+        self.frame.clear_mask(encoder);
         let writes = self.material.as_ref().is_some_and(|m| m.writes_surface)
             || self.entity.as_ref().is_some_and(|e| e.writes_surface);
         let size = if writes {
@@ -1033,7 +1062,7 @@ fn turned<'a>(turn: Mat4, bodies: &'a [Vertex], scratch: &'a mut Vec<Vertex>) ->
 pub(in crate::gfx) mod tests {
     use super::{
         Capabilities, NativePack, TerrainShape, chosen_shadow, frame_inputs, reads_block_light,
-        sky_turn, turned,
+        reads_surface, sky_turn, turned,
     };
     use horizon_shader_api::manifest::{OptionKind, PackOption, Shadow};
 
@@ -1096,7 +1125,48 @@ file = \"material.wgsl\"
             frame_inputs(&check(&Pack::from_files(files).unwrap()).unwrap(), &[]).0
         };
         assert!(!post_reads("return input.color;"));
+
         assert!(post_reads("return vec4<f32>(behind());"));
+    }
+
+    /// The translucent mask is drawn only for a post stage that reads it, through
+    /// `translucent_at` or the texture itself.
+    #[test]
+    fn the_translucent_mask_is_written_only_for_a_pack_that_reads_it() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        use horizon_shader_api::{MANIFEST, Pack, check};
+        let reads = |body: &str, key: bool| {
+            let manifest = format!(
+                "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
+                 {}\n[[post]]\nfile = \"post.wgsl\"\n",
+                if key { "post_surface = true" } else { "" }
+            );
+            let shader = if key {
+                format!(
+                    "fn in_front() -> u32 {{ return translucent_at(vec2<f32>(0.5)); }}\n\
+                     fn post(input: PostInput) -> vec4<f32> {{ {body} }}"
+                )
+            } else {
+                format!("fn post(input: PostInput) -> vec4<f32> {{ {body} }}")
+            };
+            let files = [
+                (MANIFEST, manifest.as_str()),
+                ("post.wgsl", shader.as_str()),
+            ]
+            .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+            .into();
+            reads_surface(
+                &check(&Pack::from_files(files).unwrap()).unwrap().stages,
+                key,
+            )
+        };
+        assert!(!reads("return input.color;", true));
+        assert!(!reads("return input.color;", false));
+        assert!(reads("return input.color * f32(in_front());", true));
+        assert!(reads(
+            "return input.color * f32(textureLoad(translucent_surface, vec2<i32>(0), 0).r);",
+            true
+        ));
     }
 
     /// The block light colour grid is rebuilt and uploaded only for a pack that reads it:

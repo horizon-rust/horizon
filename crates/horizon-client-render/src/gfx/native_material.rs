@@ -300,6 +300,26 @@ fn horizon_material_solid_sampled(in: HorizonMaterialOut, multisampled: bool) ->
 }
 ";
 
+/// The material's translucent entry that also writes the post stage's translucent mask
+/// (`post_surface`), added only then: a pack that doesn't read it keeps the shader it had.
+const MASK_ENTRIES: &str = "
+struct HorizonMaterialMask {
+    @location(0) color: vec4<f32>,
+    @location(1) mask: u32,
+}
+@fragment fn horizon_material_fs_translucent_mask(in: HorizonMaterialOut) -> HorizonMaterialMask {
+    // As horizon_material_fs_translucent, and what draws in front for post passes: 1 for a
+    // water quad, 2 for any other translucent terrain.
+    if !horizon_material_coverage_pack && horizon_terrain_sprite(in.uv, in.layer & 0x7fffu).a < 0.01 {
+        discard;
+    }
+    let color = horizon_material_faded(in, horizon_material_color(in, true));
+    if !horizon_material_covers(in, color, 0.01) { discard; }
+    return HorizonMaterialMask(horizon_material_fogged(color, in.spherical, in.cylindrical),
+        select(2u, 1u, (in.look & 8u) != 0u));
+}
+";
+
 /// A solid draw's corner read from the arena page, a vertex's words or its quad's compact record
 /// (terrain.wgsl's `section_corner`), decoded by the engine's own `corner_inputs`: the material's
 /// and the shadow pass's solid entries take the engine's inputs from either layout. And what
@@ -511,6 +531,10 @@ pub struct MaterialMeshPipelines {
 pub struct MaterialPipelines {
     pub solid: wgpu::RenderPipeline,
     pub translucent: wgpu::RenderPipeline,
+    /// `translucent` writing the post stage's mask beside the colour, for a pack with
+    /// `post_surface`; `flat_mask` is the flat draws' variant.
+    pub translucent_mask: Option<wgpu::RenderPipeline>,
+    pub flat_mask: Option<wgpu::RenderPipeline>,
     pub flat: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     /// `solid` and the flat solid pipeline at four samples, for 4x MSAA; none with
     /// `[displacement]`, which keeps its single-sample path.
@@ -821,8 +845,12 @@ fn module(
     materials: &[(u32, u32)],
     inputs: Inputs,
     linear: bool,
+    mask: bool,
 ) -> Result<naga::Module, String> {
-    let text = shader_source(source, tags, materials, inputs, linear);
+    let mut text = shader_source(source, tags, materials, inputs, linear);
+    if mask {
+        text += MASK_ENTRIES;
+    }
     naga::front::wgsl::parse_str(&text).map_err(|e| format!("{file}: {}", e.emit_to_string(&text)))
 }
 
@@ -843,7 +871,7 @@ impl NativeMaterial {
         let writes_surface = horizon_shader_api::stages::calls_set_surface(&stage.source);
         let linear = frame.linear;
         let build = |source: &str, group: &wgpu::BindGroupLayout| {
-            let flags = (fog, vertex, writes_surface, coverage);
+            let flags = (fog, vertex, writes_surface, coverage, frame.reads_surface);
             let terrain = (shape, displaced, constants);
             Self::pipelines(device, terrain, (stage, source), group, flags, linear)
         };
@@ -937,7 +965,13 @@ impl NativeMaterial {
         ),
         (stage, source): (&CheckedStage, &str),
         frame_group: &wgpu::BindGroupLayout,
-        (fog, vertex, writes_surface, coverage): (bool, bool, bool, horizon_shader_api::Coverage),
+        (fog, vertex, writes_surface, coverage, mask): (
+            bool,
+            bool,
+            bool,
+            horizon_shader_api::Coverage,
+            bool,
+        ),
         linear: bool,
     ) -> Result<MaterialPipelines, String> {
         let source = &(source.to_owned() + super::looks::wgsl(shape.looks.is_some()));
@@ -955,6 +989,7 @@ impl NativeMaterial {
             shape.sprite_materials,
             inputs,
             linear_frame,
+            mask,
         )?;
         let mut constants = present_constants(&module, constants);
         let sprite_names = [
@@ -977,7 +1012,7 @@ impl NativeMaterial {
             constants.push(("horizon_displace_cells", f64::from(d.cells)));
             constants.push(("horizon_displace_steps", f64::from(u8::from(d.steps))));
         }
-        let (solid, translucent, flat, msaa, displaced, depth) =
+        let (solid, translucent, flat, msaa, displaced, depth, translucent_mask, flat_mask) =
             super::native_pack::checked(device, || {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(&super::dx12_compiler::module_label(&stage.label)),
@@ -1018,7 +1053,11 @@ impl NativeMaterial {
                                 depth: Depth| {
                     let mut constants = constants.clone();
                     if staged {
-                        let translucent = fragment == "horizon_material_fs_translucent";
+                        let translucent = matches!(
+                            fragment,
+                            "horizon_material_fs_translucent"
+                                | "horizon_material_fs_translucent_mask"
+                        );
                         constants.push((
                             "horizon_material_translucent",
                             f64::from(u8::from(translucent)),
@@ -1042,6 +1081,19 @@ impl NativeMaterial {
                         }),
                         Some(wgpu::ColorTargetState {
                             format: SURFACE_FORMAT,
+                            blend: None,
+                            write_mask: writes,
+                        }),
+                    ];
+                    // The translucent mask's pass: the world's colour and the mask.
+                    let mask_targets = [
+                        Some(wgpu::ColorTargetState {
+                            format: shape.format,
+                            blend,
+                            write_mask: writes,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: super::native_post::MASK_FORMAT,
                             blend: None,
                             write_mask: writes,
                         }),
@@ -1074,12 +1126,11 @@ impl NativeMaterial {
                             module: &module,
                             entry_point: Some(fragment),
                             compilation_options: options,
-                            targets: if fragment != "horizon_material_fs_translucent"
-                                && writes_surface
-                            {
-                                &solid_targets
-                            } else {
-                                &solid_targets[..1]
+                            targets: match fragment {
+                                "horizon_material_fs_translucent_mask" => &mask_targets[..],
+                                "horizon_material_fs_translucent" => &solid_targets[..1],
+                                _ if writes_surface => &solid_targets[..],
+                                _ => &solid_targets[..1],
                             },
                         }),
                         multiview_mask: None,
@@ -1155,6 +1206,33 @@ impl NativeMaterial {
                         ),
                     )
                 });
+                // The translucent layers that write the post stage's mask; OIT's draws
+                // don't (its composite owns them).
+                let translucent_mask = mask.then(|| {
+                    pipeline(
+                        &instanced,
+                        "horizon_material_vs",
+                        &buffers,
+                        "horizon_material_fs_translucent_mask",
+                        blend,
+                        1,
+                        Depth::Write,
+                    )
+                });
+                let flat_mask = match (&paged, mask) {
+                    // As the flat translucent draw (`flat`): its vertex entry and buffers,
+                    // the world's colour blended, the mask written unblended.
+                    (Some(layout), true) => Some(pipeline(
+                        layout,
+                        "horizon_material_vs_flat",
+                        &[Some(vertices.clone())],
+                        "horizon_material_fs_translucent_mask",
+                        blend,
+                        1,
+                        Depth::Write,
+                    )),
+                    _ => None,
+                };
                 // A driver that refuses them costs the pack 4x MSAA, not its load.
                 let msaa_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
                 let msaa_internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -1203,7 +1281,16 @@ impl NativeMaterial {
                     }),
                     msaa: msaa_depth,
                 });
-                (solid, translucent, flat, msaa, displaced, depth)
+                (
+                    solid,
+                    translucent,
+                    flat,
+                    msaa,
+                    displaced,
+                    depth,
+                    translucent_mask,
+                    flat_mask,
+                )
             })
             .map_err(|e| format!("{}: {e}", stage.file))?;
         let mesh = Self::mesh_pipelines(
@@ -1217,6 +1304,8 @@ impl NativeMaterial {
         Ok(MaterialPipelines {
             solid,
             translucent,
+            translucent_mask,
+            flat_mask,
             flat,
             msaa,
             displaced,
@@ -1463,6 +1552,11 @@ impl super::native_pack::NativePack {
                     msaa: d.msaa.as_ref(),
                 }),
             surface: m.writes_surface.then_some(&self.frame.surface_view),
+            mask: pipelines
+                .translucent_mask
+                .as_ref()
+                .map(|p| (p, &self.frame.mask_view)),
+            flat_mask: pipelines.flat_mask.as_ref(),
             reads_opaque: self.frame.reads_opaque,
             frame,
         })
@@ -1635,6 +1729,7 @@ mod tests {
             &materials,
             (false, false, false, false, false),
             false,
+            false,
         )
         .unwrap();
         let info = naga::valid::Validator::new(
@@ -1718,7 +1813,15 @@ mod tests {
             .unwrap();
         let text = stage.source.clone() + crate::gfx::looks::NO_LOOK_WGSL;
         let source = (text.as_str(), stage.file.as_str());
-        let module = module(source, &[], &[], (true, false, false, false, false), false).unwrap();
+        let module = module(
+            source,
+            &[],
+            &[],
+            (true, false, false, false, false),
+            false,
+            false,
+        )
+        .unwrap();
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),
@@ -1757,7 +1860,15 @@ mod tests {
             .unwrap();
         let text = stage.scene_source.clone().unwrap() + crate::gfx::looks::NO_LOOK_WGSL;
         let source = (text.as_str(), stage.file.as_str());
-        let module = module(source, &[], &[], (true, true, false, false, false), false).unwrap();
+        let module = module(
+            source,
+            &[],
+            &[],
+            (true, true, false, false, false),
+            false,
+            false,
+        )
+        .unwrap();
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),
@@ -1904,6 +2015,7 @@ mod tests {
             &[],
             &materials,
             (false, true, false, false, false),
+            false,
             false,
         )
         .unwrap();

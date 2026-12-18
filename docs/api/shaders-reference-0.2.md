@@ -401,6 +401,12 @@ Both are at the world's render size. Use the pass's UV and the texture's dimensi
 at a different size. The engine captures them only when a stage reads them. `scene_color` and
 `scene_depth` still contain the scene after translucency.
 
+With `post_surface = true` at the manifest root, raster and compute `[[post]]` passes may also read:
+
+- `translucent_surface` (binding 12), a `texture_2d<u32>`: what translucent terrain is in front at each pixel, read through the prelude's `translucent_at(uv)`: `TRANSLUCENT_NONE` (0) where none is, `TRANSLUCENT_WATER` (1) for water, `TRANSLUCENT_OTHER` (2) for any other translucent terrain.
+
+It is at the world's render size, and cleared each frame. A `[material]` stage's translucent terrain writes it where it draws with the pack's instanced or flat pipelines; a frame drawn with OIT, or one without that stage, leaves it 0.
+
 ### Ray tracing
 
 With `[ray_tracing]` in the manifest (it needs a `[[post]]` pass, a `[[before_world]]` pass, a `[material]` or an

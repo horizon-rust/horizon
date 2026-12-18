@@ -375,6 +375,27 @@ fn opaque_post_inputs_require_the_manifest_opt_in() {
     assert!(check(&pack(Some(("post.wgsl", own)))).is_ok());
 }
 
+#[test]
+fn surface_post_inputs_require_the_manifest_opt_in() {
+    let shader = "fn post(input: PostInput) -> vec4<f32> {
+        return input.color * f32(translucent_at(input.uv)) + f32(TRANSLUCENT_WATER);
+    }";
+    let ordinary = pack(Some(("post.wgsl", shader)));
+    assert!(check(&ordinary).is_err());
+
+    let mut files = ordinary.files;
+    files
+        .get_mut(MANIFEST)
+        .unwrap()
+        .splice(..0, *b"post_surface = true\n");
+    assert!(check(&Pack::from_files(files).unwrap()).is_ok());
+
+    // The old name remains available to a pack that didn't declare the opt-in.
+    let own = "const translucent_surface = 1u;
+        fn post(input: PostInput) -> vec4<f32> { return input.color * f32(translucent_surface); }";
+    assert!(check(&pack(Some(("post.wgsl", own)))).is_ok());
+}
+
 /// `[motion]` brings the post stage the motion guide's names, `post_motion.txt`, and no others.
 #[test]
 fn motion_brings_the_post_stage_only_the_motion_names() {

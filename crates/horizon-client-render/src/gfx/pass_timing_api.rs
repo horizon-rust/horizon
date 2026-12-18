@@ -19,6 +19,50 @@ pub(super) fn world_pass_after_culling<'e>(
     );
     pack_timing::counted(timing, pass, pixels, "before translucent")
 }
+/// A pass drawing a pack's translucent terrain that also writes the post stage's mask: the
+/// world's colour and the mask, with the world's depth.
+pub(super) fn pack_translucent_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    mask: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    mut timing: Option<&mut pack_timing::PassTiming>,
+    name: &str,
+    pixels: u64,
+) -> pack_timing::CountedPass<'e> {
+    let keep = |load| wgpu::Operations {
+        load,
+        store: wgpu::StoreOp::Store,
+    };
+    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Horizon world, pack translucent"),
+        timestamp_writes: timing.as_deref_mut().and_then(|t| t.writes(name)),
+        color_attachments: &[
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: keep(wgpu::LoadOp::Load),
+            }),
+            Some(wgpu::RenderPassColorAttachment {
+                view: mask,
+                resolve_target: None,
+                depth_slice: None,
+                ops: keep(wgpu::LoadOp::Load),
+            }),
+        ],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    });
+    pack_timing::counted(timing, pass, pixels, "translucent terrain")
+}
 /// The pixels of a depth attachment, for `fragments_per_pixel`.
 pub(super) fn pixel_count(depth: &wgpu::TextureView) -> u64 {
     let texture = depth.texture();

@@ -696,6 +696,12 @@ pub fn markdown() -> String {
             out += "Both are at the world's render size. Use the pass's UV and the texture's dimensions when the pass runs\n\
                     at a different size. The engine captures them only when a stage reads them. `scene_color` and\n\
                     `scene_depth` still contain the scene after translucency.\n\n";
+            out += "With `post_surface = true` at the manifest root, raster and compute `[[post]]` passes may also read:\n\n";
+            out += &format!(
+                "- `translucent_surface` (binding {}), a `texture_2d<u32>`: what translucent terrain is in front at each pixel, read through the prelude's `translucent_at(uv)`: `TRANSLUCENT_NONE` (0) where none is, `TRANSLUCENT_WATER` (1) for water, `TRANSLUCENT_OTHER` (2) for any other translucent terrain.\n\n",
+                crate::stages::POST_SURFACE_BINDING,
+            );
+            out += "It is at the world's render size, and cleared each frame. A `[material]` stage's translucent terrain writes it where it draws with the pack's instanced or flat pipelines; a frame drawn with OIT, or one without that stage, leaves it 0.\n\n";
             out += &ray_tracing();
             out += &kept();
             out += &MOTION_NOTES.replace("{binding}", &MOTION_BINDING.to_string());

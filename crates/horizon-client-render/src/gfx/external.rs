@@ -411,6 +411,10 @@ pub struct TerrainLayers<'a> {
     pub depth: Option<SolidDepth<'a>>,
     /// The solid layers' second target, which they write beside the world's colour.
     pub surface: Option<&'a wgpu::TextureView>,
+    /// The instanced translucent layer that writes the post stage's mask, and the mask target.
+    pub mask: Option<(&'a wgpu::RenderPipeline, &'a wgpu::TextureView)>,
+    /// The flat draws' mask layer.
+    pub flat_mask: Option<&'a wgpu::RenderPipeline>,
     /// The layers read the world before translucent terrain: the renderer stops there for
     /// `ExternalPipeline::copy_opaque`.
     pub reads_opaque: bool,

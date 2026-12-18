@@ -48,6 +48,7 @@ name = "Soft Light"
 version = "1.0.0"
 api = "0.2"                # the shader API line the WGSL is written for
 post_opaque = true         # optional, let post passes read the world before translucent terrain
+post_surface = true        # optional, let post passes read what translucent terrain is in front
 description = "..."        # optional, like authors and license
 shared = ["common.wgsl"]   # optional: WGSL put before every stage's file, in order
 
@@ -355,6 +356,10 @@ An overlay showing what each pass draws (F3 already shows what each costs).
   spectator), `mood` (cave mood, 0..1), and the `u32` flags `is_hurt`, `is_burning`, `is_sneaking`,
   `is_sprinting`, `is_swimming`, `is_gliding`, `is_spectator`, `is_invisible`, `is_riding`, `is_on_ground`,
   `right_handed` and `first_person`. Only a pack whose files name one of them gets the group.
+- 2026-12-15: API 0.2 (addition, experimental): `post_surface = true` lets native post passes read
+  what translucent terrain is in front at each pixel (`translucent_surface`, the prelude's
+  `translucent_at(uv)`: 0 none, 1 water, 2 other translucent terrain), beside `post_opaque`'s colour and
+  depth from before it (#3734).
 - 2026-12-14: API 0.2 (addition, experimental): `frame.dynamic_lights` holds the 16 nearest light-giving items
   held or dropped and burning entities while Horizon's dynamic lights are on: xyz camera-relative position, w the
   light's level 1..15, nearest first. `frame.dynamic_light_count` is how many entries are set (0..16, and 0

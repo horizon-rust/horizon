@@ -14938,31 +14938,104 @@ impl Renderer {
                 Some(flat) => {
                     pass.split(self.own_timing.as_mut(), "translucent terrain");
                     pass.stage(self.own_timing.as_mut(), "translucent terrain");
-                    pass.set_pipeline(pack_flat.map_or(&flat.translucent, |p| &p.1));
-                    flat.draw(
-                        &mut pass,
-                        flat.translucent_calls(),
-                        flat_vertices(&self.arena, self.translucent_arena.as_ref()),
-                    );
-                    pass.set_bind_group(0, &self.group, &[]);
+                    let calls = flat.translucent_calls();
+                    let vertices = flat_vertices(&self.arena, self.translucent_arena.as_ref());
+                    if let Some((_, mask)) = material.and_then(|m| m.mask)
+                        && let Some(mask_pipeline) = material.and_then(|m| m.flat_mask)
+                        && !calls.is_empty()
+                    {
+                        drop(pass);
+                        pass = pass_timing_api::pack_translucent_pass(
+                            &mut encoder,
+                            world_view,
+                            mask,
+                            world_depth,
+                            self.own_timing.as_mut(),
+                            "Translucent terrain, mask",
+                            world_pixels,
+                        );
+                        pass.set_bind_group(0, &self.group, &[]);
+                        pack_frame(&mut pass);
+                        pass.set_pipeline(mask_pipeline);
+                        flat.draw(&mut pass, calls, vertices);
+                        drop(pass);
+                        pass = world_pass_after_culling(
+                            &mut encoder,
+                            world_view,
+                            world_depth,
+                            keep_depth,
+                            self.own_timing.as_mut(),
+                            "World after translucent",
+                            world_pixels,
+                        );
+                        pass.set_bind_group(0, &self.group, &[]);
+                        pack_frame(&mut pass);
+                    } else {
+                        pass.set_pipeline(pack_flat.map_or(&flat.translucent, |p| &p.1));
+                        flat.draw(&mut pass, calls, vertices);
+                        pass.set_bind_group(0, &self.group, &[]);
+                    }
                     pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.split(self.own_timing.as_mut(), "after translucent");
                 }
                 None => {
                     pass.split(self.own_timing.as_mut(), "translucent terrain");
                     pass.stage(self.own_timing.as_mut(), "translucent terrain");
-                    pass.set_pipeline(translucent_pipeline);
-                    pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.set_vertex_buffer(1, self.instances.slice(..));
-                    self.draw_sections_from(
-                        &mut pass,
-                        &self.indirect,
-                        0,
-                        solid_draws,
-                        translucent_draws,
-                        // A shader pack's own translucent pipeline takes the vertex buffer.
-                        material.is_none() && self.translucent_pulled(),
-                    );
+                    if let Some((mask_pipeline, mask)) = material.and_then(|m| m.mask)
+                        && translucent_draws > 0
+                    {
+                        // The post stage reads the mask: the translucent terrain draws in a
+                        // pass of its own that writes it beside the colour.
+                        drop(pass);
+                        pass = pass_timing_api::pack_translucent_pass(
+                            &mut encoder,
+                            world_view,
+                            mask,
+                            world_depth,
+                            self.own_timing.as_mut(),
+                            "Translucent terrain, mask",
+                            world_pixels,
+                        );
+                        pass.set_bind_group(0, &self.group, &[]);
+                        pack_frame(&mut pass);
+                        pass.set_pipeline(mask_pipeline);
+                        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.set_vertex_buffer(1, self.instances.slice(..));
+                        self.draw_sections_from(
+                            &mut pass,
+                            &self.indirect,
+                            0,
+                            solid_draws,
+                            translucent_draws,
+                            false,
+                        );
+                        drop(pass);
+                        pass = world_pass_after_culling(
+                            &mut encoder,
+                            world_view,
+                            world_depth,
+                            keep_depth,
+                            self.own_timing.as_mut(),
+                            "World after translucent",
+                            world_pixels,
+                        );
+                        pass.set_bind_group(0, &self.group, &[]);
+                        pack_frame(&mut pass);
+                        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    } else {
+                        pass.set_pipeline(translucent_pipeline);
+                        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.set_vertex_buffer(1, self.instances.slice(..));
+                        self.draw_sections_from(
+                            &mut pass,
+                            &self.indirect,
+                            0,
+                            solid_draws,
+                            translucent_draws,
+                            // A shader pack's own translucent pipeline takes the vertex buffer.
+                            material.is_none() && self.translucent_pulled(),
+                        );
+                    }
                     pass.split(self.own_timing.as_mut(), "after translucent");
                 }
             }

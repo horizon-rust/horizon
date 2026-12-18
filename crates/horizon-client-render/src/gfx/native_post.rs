@@ -10,7 +10,7 @@ use glam::{Mat4, Vec3};
 use horizon_shader_api::{
     Frame as FrameInputs, Primaries, StageKind,
     check::CheckedStage,
-    stages::{GROUP, POST_OPAQUE_COLOR_BINDING, POST_OPAQUE_DEPTH_BINDING},
+    stages::{GROUP, POST_OPAQUE_COLOR_BINDING, POST_OPAQUE_DEPTH_BINDING, POST_SURFACE_BINDING},
 };
 
 use super::{Frame, external::OpaqueCopy};
@@ -332,6 +332,8 @@ pub struct NativePost {
     frame: wgpu::Buffer,
     /// The depth and color before translucent terrain, for a pack with `post_opaque`.
     opaque: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    /// What translucent terrain is in front, for a pack with `post_surface`.
+    surface: Option<wgpu::TextureView>,
     linear: wgpu::Sampler,
     nearest: wgpu::Sampler,
     /// Two targets of the world's size, written in turn (none with a single pass).
@@ -389,6 +391,10 @@ pub struct NativeFrame {
     /// The world's colour before translucent terrain (`opaque_color`, binding 11), copied
     /// with it; 1×1 while the world draws straight to the window.
     pub opaque_color: wgpu::Texture,
+    /// What translucent terrain is in front at each pixel (`translucent_surface`, binding
+    /// 12), written by the material's translucent pipeline; 1×1 while no stage reads it.
+    pub mask: wgpu::Texture,
+    pub mask_view: wgpu::TextureView,
     /// The resource packs' LabPBR maps (bindings 12 and 13: normals, specular), a blank 1x1
     /// without them.
     pub(super) pbr: [wgpu::TextureView; 2],
@@ -419,6 +425,9 @@ pub struct NativeFrame {
     /// (`NativePack::new`): else they stay 1×1 and unwritten, and the world pass doesn't break
     /// before translucent terrain to copy them.
     pub reads_opaque: bool,
+    /// Whether a post or compute stage reads `translucent_surface` (`NativePack::new`):
+    /// else the mask stays 1×1 and the translucent pass writes none.
+    pub reads_surface: bool,
     /// Last frame's view-projection, camera, time and jitter (`write`).
     last: Option<LastFrame>,
     /// The eased eye light (block, sky) and being in water and lava (`write`); NaN until the
@@ -469,6 +478,30 @@ fn color_copy(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
         size,
         INTERMEDIATE,
     )
+}
+
+/// The translucent mask's format: one byte, what is in front (0, 1 or 2).
+pub const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
+
+/// A texture of `size` the translucent mask is drawn into and the post stage reads.
+fn mask_target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Native shader pack translucent mask"),
+        size: wgpu::Extent3d {
+            width: size[0].max(1),
+            height: size[1].max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: MASK_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
 }
 
 fn copy_target(
@@ -619,6 +652,8 @@ impl NativeFrame {
         let surface_view = surface.create_view(&Default::default());
         let opaque_depth = depth_copy(device, [1, 1]);
         let opaque_color = color_copy(device, [1, 1]);
+        let mask = mask_target(device, [1, 1]);
+        let mask_view = mask.create_view(&Default::default());
         let blank = copy_target(
             device,
             "Native shader pack reflection blank",
@@ -689,6 +724,8 @@ impl NativeFrame {
             surface_view,
             opaque_depth,
             opaque_color,
+            mask,
+            mask_view,
             reflection: blank.clone(),
             blank,
             reflection_sampler,
@@ -700,6 +737,7 @@ impl NativeFrame {
             moon_period: None,
             reflects: false,
             reads_opaque: false,
+            reads_surface: false,
             linear,
             decoder: Decoder::new(device, linear),
             mirror_decoder: None,
@@ -960,6 +998,37 @@ impl NativeFrame {
         {
             self.surface_view = surface.create_view(&Default::default());
             self.surface = surface;
+        }
+    }
+
+    /// Sizes the translucent mask: the world's while a stage reads it, else a blank; returns
+    /// whether the texture and its binding changed.
+    pub fn fit_mask(&mut self, device: &wgpu::Device, size: [u32; 2]) -> bool {
+        let size = if self.reads_surface {
+            [size[0].max(1), size[1].max(1)]
+        } else {
+            [1, 1]
+        };
+        if [self.mask.width(), self.mask.height()] == size {
+            return false;
+        }
+        // Under `made`, as `fit_opaque`'s: without room the old target stays.
+        let Some(mask) =
+            super::frame_targets::made(device, super::frame_targets::Kind::Pack, || {
+                mask_target(device, size)
+            })
+        else {
+            return false;
+        };
+        self.mask_view = mask.create_view(&Default::default());
+        self.mask = mask;
+        true
+    }
+
+    /// Clears this frame's translucent mask, before the terrain writes it.
+    pub fn clear_mask(&self, encoder: &mut wgpu::CommandEncoder) {
+        if self.reads_surface {
+            encoder.clear_texture(&self.mask, &Default::default());
         }
     }
 
@@ -1394,6 +1463,12 @@ impl NativePost {
                 texture_entry(POST_OPAQUE_COLOR_BINDING, float),
             ]);
         }
+        if manifest.post_surface {
+            entries.push(texture_entry(
+                POST_SURFACE_BINDING,
+                wgpu::TextureSampleType::Uint,
+            ));
+        }
         entries.extend(pack_texture_entries(&frame.textures));
         entries
             .extend((0..targets.len() as u32).map(|j| {
@@ -1478,6 +1553,7 @@ impl NativePost {
             textures: frame.textures.clone(),
             frame: frame.buffer.clone(),
             opaque: manifest.post_opaque.then(|| frame.opaque_views()),
+            surface: manifest.post_surface.then(|| frame.mask_view.clone()),
             shadow: (
                 frame.shadow_map.view.clone(),
                 frame.shadow_map.sampler.clone(),
@@ -1536,6 +1612,14 @@ impl NativePost {
     pub(super) fn refresh_opaque(&mut self, frame: &NativeFrame) {
         if self.opaque.is_some() {
             self.opaque = Some(frame.opaque_views());
+            self.groups = None;
+        }
+    }
+
+    /// The translucent mask was resized: drop post groups which still bind the old view.
+    pub(super) fn refresh_surface(&mut self, frame: &NativeFrame) {
+        if self.surface.is_some() {
+            self.surface = Some(frame.mask_view.clone());
             self.groups = None;
         }
     }
@@ -1729,6 +1813,12 @@ impl NativePost {
                         resource: wgpu::BindingResource::TextureView(color),
                     },
                 ]);
+            }
+            if let Some(surface) = &self.surface {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: POST_SURFACE_BINDING,
+                    resource: wgpu::BindingResource::TextureView(surface),
+                });
             }
             entries.extend(pack_texture_group_entries(&self.textures));
             // The pack's targets, a blank one in place of the one this pass writes.
@@ -3055,6 +3145,31 @@ api = \"0.2\"
         queue.submit([encoder.finish()]);
     }
 
+    /// The translucent mask is the world's size only while a stage reads it, it stays old
+    /// where there is no room, and a size it has already costs nothing.
+    #[test]
+    fn the_translucent_mask_fits_the_world_only_while_read() {
+        use crate::gfx::frame_targets::NO_ROOM;
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device(false) else {
+            return;
+        };
+        let mut frame = sdr_frame(&device, &queue);
+        let side = |t: &wgpu::Texture| [t.width(), t.height()];
+        frame.reads_surface = true;
+        NO_ROOM.set(1);
+        assert!(!frame.fit_mask(&device, [4, 4]));
+        assert_ne!(side(&frame.mask), [4, 4]);
+        assert_eq!(NO_ROOM.get(), 0);
+        assert!(frame.fit_mask(&device, [4, 4]));
+        assert_eq!(side(&frame.mask), [4, 4]);
+        assert!(!frame.fit_mask(&device, [4, 4]));
+        // Without a reader it goes back to a blank.
+        frame.reads_surface = false;
+        assert!(frame.fit_mask(&device, [4, 4]));
+        assert_eq!(side(&frame.mask), [1, 1]);
+    }
+
     fn texture(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
@@ -3219,6 +3334,105 @@ api = \"0.2\"
             near(pixel[0], 102) && near(pixel[1], 136) && near(pixel[2], 186) && pixel[3] == 255,
             "{pixel:?}"
         );
+    }
+
+    /// A post pass reads the translucent mask at group 3 binding 12: `translucent_at` and the
+    /// texture see what the world drew, 1 where water is.
+    #[test]
+    fn a_post_pass_reads_the_translucent_mask() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, queue)) = device(false) else {
+            return;
+        };
+        let manifest = "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
+            post_surface = true\n[[post]]\nfile = \"a.wgsl\"\n";
+        let a = "fn post(input: PostInput) -> vec4<f32> {
+            let texel = vec2<i32>(input.uv * vec2<f32>(textureDimensions(translucent_surface)));
+            return vec4<f32>(f32(textureLoad(translucent_surface, texel, 0).r), f32(translucent_at(input.uv)), 0.0, 1.0);
+        }";
+        let files = [(MANIFEST, manifest), ("a.wgsl", a)]
+            .map(|(n, t)| (n.to_owned(), t.as_bytes().to_vec()))
+            .into();
+        let report = check(&Pack::from_files(files).unwrap()).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut frame = sdr_frame(&device, &queue);
+        frame.reads_surface = true;
+        assert!(frame.fit_mask(&device, [4, 4]));
+        let mut post = NativePost::new(
+            &device,
+            report.stages,
+            &report.manifest,
+            &[],
+            format,
+            &frame,
+            None,
+        )
+        .unwrap();
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let color = texture(&device, format, usage).create_view(&Default::default());
+        let depth = texture(&device, wgpu::TextureFormat::Depth32Float, usage)
+            .create_view(&Default::default());
+        let screen = texture(
+            &device,
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        // The world's mask: water everywhere.
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &frame.mask_view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 1.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        let view = screen.create_view(&Default::default());
+        post.run(
+            &device,
+            &mut encoder,
+            (&color, &depth, &frame.surface_view),
+            &view,
+            [4, 4],
+            None,
+            None,
+        );
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT * 4),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            screen.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
+                    rows_per_image: Some(4),
+                },
+            },
+            screen.size(),
+        );
+        queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let pixels = buffer.slice(..).get_mapped_range().unwrap();
+        let pixel = &pixels[..4];
+        assert_eq!((pixel[0], pixel[1], pixel[2], pixel[3]), (255, 255, 0, 255));
     }
 
     /// OpenGL refuses `Rgba32Float` as a render attachment (GLES 3 semantics, absent

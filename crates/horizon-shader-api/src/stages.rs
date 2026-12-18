@@ -2077,6 +2077,23 @@ pub const MOTION_BINDING: u32 = 14;
 pub const POST_OPAQUE_DEPTH_BINDING: u32 = 8;
 pub const POST_OPAQUE_COLOR_BINDING: u32 = 15;
 
+/// What translucent terrain is in front at each pixel, for post passes of a pack with
+/// `post_surface`.
+pub const POST_SURFACE_BINDING: u32 = 12;
+
+/// The post prelude's `translucent_at` and its constants, under `post_surface = true`.
+const POST_TRANSLUCENT: &str = "const TRANSLUCENT_NONE: u32 = 0u;
+const TRANSLUCENT_WATER: u32 = 1u;
+const TRANSLUCENT_OTHER: u32 = 2u;
+// What translucent terrain is in front at `uv` (0..1 from the top left): TRANSLUCENT_NONE
+// where none is, TRANSLUCENT_WATER for water, TRANSLUCENT_OTHER for anything else.
+fn translucent_at(uv: vec2<f32>) -> u32 {
+    let size = vec2<f32>(textureDimensions(translucent_surface));
+    let texel = vec2<i32>(clamp(uv * size, vec2<f32>(0.0), size - 1.0));
+    return textureLoad(translucent_surface, texel, 0).r;
+}
+";
+
 /// The motion guide's declarations, at `MOTION_BINDING`. The raw texture holds the engine's
 /// objects (`frame_gen/motion.wgsl`): z 1 a matched one with xy its delta, w 1 one with nothing
 /// to match. At depth 0 the engine writes the sky's camera motion from its unposed view (no bob
@@ -2703,6 +2720,12 @@ pub(crate) fn compose_traced(
                 "@group({GROUP}) @binding({POST_OPAQUE_DEPTH_BINDING}) var opaque_depth: texture_depth_2d;\n\
                  @group({GROUP}) @binding({POST_OPAQUE_COLOR_BINDING}) var opaque_color: texture_2d<f32>;\n"
             );
+        }
+        if m.post_surface {
+            prelude += &format!(
+                "@group({GROUP}) @binding({POST_SURFACE_BINDING}) var translucent_surface: texture_2d<u32>;\n"
+            );
+            prelude += POST_TRANSLUCENT;
         }
         // `horizon_` is reserved. Unchanged stages that don't use the helper keep the old WGSL.
         if files
