@@ -737,6 +737,7 @@ impl Launcher {
     /// missing Minecraft metadata.
     pub(crate) fn refresh_installed(&mut self) {
         self.installed = backend::installed();
+        self.native_builds.borrow_mut().clear();
         self.installed_minecraft = self
             .installed
             .iter()

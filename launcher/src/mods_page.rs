@@ -546,6 +546,7 @@ impl Mods {
         let changed = self.instance_id != instance_id || self.home != home || self.java != java;
         if changed {
             self.reset_browse_context();
+            self.about.clear();
             self.update_check += 1;
             self.instance_id = instance_id;
             self.home = home;
@@ -1098,6 +1099,7 @@ impl Launcher {
     }
 
     fn fetch_mods_page(&mut self, offset: usize) {
+        let selected = self.selected_instance().cloned();
         let m = &mut self.mods;
         let source = m.source();
         let Some(mut query) = m.begin_page(offset) else {
@@ -1105,8 +1107,8 @@ impl Launcher {
         };
         let (tx, search) = (m.tx.clone(), m.search);
         std::thread::spawn(move || {
-            let instance =
-                (source == SourceId::Horizon).then(horizon_launcher::instances::selected);
+            let instance = (source == SourceId::Horizon)
+                .then(|| selected.unwrap_or_else(horizon_launcher::instances::selected));
             if let Some(i) = &instance {
                 query.for_instance(source, i);
             }
@@ -1323,6 +1325,7 @@ impl Launcher {
         let tx = self.mods.tx.clone();
         let java = self.mods.java.clone();
         let home = self.mods.home();
+        let instance = self.selected_instance().cloned();
         std::thread::spawn(move || {
             let mut found = HashMap::new();
             for e in entries {
@@ -1335,10 +1338,14 @@ impl Launcher {
                     continue;
                 };
                 let newer = match &java {
-                    Some(target) => java_instance::update_for(&*source, target, &e),
-                    None => installed::update_for(&*source, &e),
+                    Some(target) => java_instance::update_for(&*source, target, &e)
+                        .ok()
+                        .flatten(),
+                    None => installed::update_for(&*source, &e, instance.as_ref())
+                        .ok()
+                        .flatten(),
                 };
-                if let Ok(Some(v)) = newer {
+                if let Some(v) = newer {
                     found.insert(
                         (e.source, e.project),
                         UpdateOffer {
@@ -1391,8 +1398,9 @@ impl Launcher {
         let tx = self.mods.tx.clone();
         let home = self.mods.home();
         let java = self.mods.java.clone();
-        let instance = self
-            .selected_instance()
+        let target_instance = self.selected_instance().cloned();
+        let instance = target_instance
+            .as_ref()
             .map_or_else(|| tr("Horizon").to_owned(), |i| i.name.clone());
         std::thread::spawn(move || {
             let count = todo.len();
@@ -1451,7 +1459,15 @@ impl Launcher {
                             Some(target) => {
                                 java_instance::install(&*source, target, &p, &home, &step)
                             }
-                            None => installed::install(&*source, &p, true, &home, &step),
+                            None => installed::install(
+                                &*source,
+                                &p,
+                                true,
+                                &home,
+                                target_instance.as_ref(),
+                                true,
+                                &step,
+                            ),
                         }
                     });
                 match updated {
@@ -1561,6 +1577,7 @@ impl Launcher {
             return;
         }
         let id = id.to_owned();
+        let updating = matches!(&request, InstallRequest::Installed(..));
         let known = match request {
             InstallRequest::Browse(p)
             | InstallRequest::Companion(p)
@@ -1583,8 +1600,9 @@ impl Launcher {
         let tx = self.mods.tx.clone();
         let home = self.mods.home();
         let java = self.mods.java.clone();
-        let instance = self
-            .selected_instance()
+        let target_instance = self.selected_instance().cloned();
+        let instance = target_instance
+            .as_ref()
             .map_or_else(|| "Horizon".to_string(), |i| i.name.clone());
         let world = self.mods.selected_world().cloned();
         std::thread::spawn(move || {
@@ -1706,8 +1724,19 @@ impl Launcher {
                                 &*source, review, &home, &progress,
                             )
                         }
-                        None => installed::install(&*source, &p, everything, &home, &progress),
+                        None => installed::install(
+                            &*source,
+                            &p,
+                            everything,
+                            &home,
+                            target_instance.as_ref(),
+                            updating,
+                            &progress,
+                        ),
                     }?;
+                    if done.is_empty() {
+                        return Ok(tr("Already up to date.").into());
+                    }
                     let names: Vec<String> = done
                         .iter()
                         .map(|e| format!("{} {}", e.title, e.number))
@@ -1840,7 +1869,13 @@ impl Launcher {
         let target_changed = self.mods.set_target(id, home, java);
         // The instance moved to another Horizon (picked, or an update it follows): the versions
         // that fit change, so look for updates again.
-        let plays = self.selected().cloned();
+        let plays = self
+            .selected()
+            .cloned()
+            .map(|tag| match self.native_build_of(&tag) {
+                Some(build) => format!("{tag}@{}", build.horizon),
+                None => tag,
+            });
         let build_changed = self.mods.set_build(plays);
         if self.mods.loaded && !target_changed && self.mods.java.is_none() && build_changed {
             self.mods.updates.clear();
