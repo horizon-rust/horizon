@@ -1,0 +1,3 @@
+ids = ["behaviour:lightning_clean_oxidizables"]
+why = "Create sets its own copper chains (shingles, tiles) as neoforge:oxidizables, but lightning only cleaned blocks of a weathering copper class, so a bolt left Create copper oxidised."
+migrate = "Behaviour change only, no API: the bolt walk (LightningBolt.clearCopperOnLightningStrike) now also treats a block named by the world oxidizables data map as weathering copper. Vanilla worlds with no such map behave as before."
