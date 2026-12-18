@@ -79,6 +79,7 @@ impl PartRegistrar {
             density_function_types,
             feature_types,
             tree_decorator_types,
+            surface_column_hooks,
             refused
         )
     }

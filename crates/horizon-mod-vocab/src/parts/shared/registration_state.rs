@@ -53,6 +53,7 @@ pub(crate) struct Installed {
     pub(crate) density_function_types: Vec<crate::world::density_function::DensityFunctionTypeInfo>,
     pub(crate) feature_types: Vec<crate::world::feature_type::FeatureTypeInfo>,
     pub(crate) tree_decorator_types: Vec<crate::world::tree_decorator_type::TreeDecoratorTypeInfo>,
+    pub(crate) surface_column_hooks: Vec<crate::world::surface_column::SurfaceColumnHookInfo>,
     /// Loading warnings, by owning mod id, in registration order.
     pub(crate) warnings: Vec<(String, crate::LoadingMessage)>,
     pub(crate) hook_bits: Vec<bool>,

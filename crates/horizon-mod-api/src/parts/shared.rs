@@ -87,6 +87,7 @@ pub struct PartRegistrar {
     pub(crate) density_function_types: Vec<DensityFunctionTypeInfo>,
     pub(crate) feature_types: Vec<FeatureTypeInfo>,
     pub(crate) tree_decorator_types: Vec<TreeDecoratorTypeInfo>,
+    pub(crate) surface_column_hooks: Vec<SurfaceColumnHookInfo>,
     pub(crate) refused: Vec<String>,
     /// The Part state keys this mod declared, with their types' Wire layouts and names.
     pub(crate) part_states: HashMap<(&'static str, &'static str), (u64, &'static str)>,
@@ -139,6 +140,7 @@ impl PartRegistrar {
             density_function_types: Vec::new(),
             feature_types: Vec::new(),
             tree_decorator_types: Vec::new(),
+            surface_column_hooks: Vec::new(),
             refused: Vec::new(),
             part_states: HashMap::new(),
         }
@@ -342,6 +344,7 @@ pub(crate) fn install_registrar(
         density_function_types: registrar.density_function_types,
         feature_types: registrar.feature_types,
         tree_decorator_types: registrar.tree_decorator_types,
+        surface_column_hooks: registrar.surface_column_hooks,
         warnings: registrar.warnings,
     };
     mod_vocab::__private::parts_installation::install(installed);

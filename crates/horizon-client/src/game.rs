@@ -12666,6 +12666,7 @@ pub(crate) fn run_with(
     native_density_function::install();
     native_feature_types::install();
     native_tree_decorator_types::install();
+    native_surface_columns::install();
     mods::register_components(&vanilla_root)?;
     mods::register_standalone_models(options.execution_role);
     mods::register_layer_definitions(options.execution_role, &vanilla_root);

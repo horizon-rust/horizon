@@ -410,4 +410,41 @@ impl FeaturesRegistrar for PartRegistrar {
             feature_type: ty,
         });
     }
+
+    fn add_surface_column_hook(
+        &mut self,
+        biomes: &[&str],
+        noises: &[&str],
+        hook: Arc<dyn crate::SurfaceColumnHook>,
+    ) {
+        // A biome or noise id belongs to the game or to any mod: it must be namespaced, not owned.
+        let bad = biomes
+            .iter()
+            .chain(noises)
+            .find(|id| !(id.contains(':') && valid_level_id(id)));
+        let refusal = if biomes.is_empty() {
+            Some(format!(
+                "{} registered a surface column hook for no biome",
+                self.mod_id
+            ))
+        } else if let Some(id) = bad {
+            Some(format!(
+                "{} registered a surface column hook naming {id:?}, which is not a namespaced \
+                 lowercase id (`namespace:path`)",
+                self.mod_id
+            ))
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            self.refused.push(refusal);
+            return;
+        }
+        self.surface_column_hooks.push(SurfaceColumnHookInfo {
+            mod_id: self.mod_id,
+            biomes: biomes.iter().map(|id| Box::from(*id)).collect(),
+            noises: noises.iter().map(|id| Box::from(*id)).collect(),
+            hook,
+        });
+    }
 }

@@ -500,6 +500,21 @@ where
         }),
         None => true,
     };
+    // A mod's surface column hooks (the mixins into `SurfaceSystem.buildSurface` of a Java mod)
+    // read each column's biome too, but only where one of the biomes they name can occur here.
+    let mod_columns = extensions.mod_columns();
+    let hooks_active = !mod_columns.is_empty()
+        && match worker.possible_biome_ids() {
+            Some(bits) => mod_columns.any_biome(|name| match worker.biome_index(name) {
+                Some(Some(id)) => {
+                    let id = id as usize;
+                    bits.get(id / 64).is_some_and(|w| w & (1 << (id % 64)) != 0)
+                }
+                Some(None) => false,
+                None => true,
+            }),
+            None => true,
+        };
     let mut cache = COLUMN_CACHE
         .try_with(|slot| {
             slot.try_borrow_mut()
@@ -522,10 +537,32 @@ where
                 let x = cx.wrapping_add(lx);
                 let z = cz.wrapping_add(lz);
                 let original_top = tops[cell_idx];
-                let biome = if check_extensions {
+                let biome = if check_extensions || hooks_active {
                     let biome = worker
                         .biome_at(BlockPos::new(x, original_top, z))?
                         .ok_or(MaterialRuleError::MissingBiome)?;
+                    // Before the stage's own eroded-badlands step, where a Java mixin at the
+                    // first `matchesKey` of `buildSurface` runs.
+                    if hooks_active && mod_columns.runs_in(biome.as_ref()) {
+                        let ran = mod_columns.run(
+                            &mut Column::new(
+                                chunk,
+                                x,
+                                z,
+                                write_min_y,
+                                write_max_y,
+                                original_top,
+                                &mut cache,
+                            ),
+                            biome.as_ref(),
+                            [x, z],
+                            original_top,
+                            min,
+                        )?;
+                        if ran {
+                            tops[cell_idx] = first_available(chunk, lx, lz)?;
+                        }
+                    }
                     if biome.as_ref() == "minecraft:eroded_badlands" {
                         extensions.eroded_badlands(
                             &mut Column::new(
@@ -924,6 +961,7 @@ mod tests {
                 "minecraft:plains" => Some(0),
                 "minecraft:eroded_badlands" => Some(1),
                 "minecraft:frozen_ocean" => Some(2),
+                "test:pillars" => Some(3),
                 _ => None,
             })
         }
@@ -935,6 +973,7 @@ mod tests {
                 "minecraft:plains" => Some(0),
                 "minecraft:eroded_badlands" => Some(1),
                 "minecraft:frozen_ocean" => Some(2),
+                "test:pillars" => Some(3),
                 _ => None,
             })
         }
@@ -1037,6 +1076,96 @@ mod tests {
             assert_same(&with_hint, &full_scan);
             let raised = (11..64).any(|y| with_hint.block(0, y, 0) == STONE);
             assert_eq!(raised, expect_pillar, "biome={biome}, numbered={numbered}");
+        }
+    }
+
+    /// Builds a spire of the level's default block, three high over the surface, in its biome.
+    struct Spire {
+        biomes: Vec<Box<str>>,
+        runs: std::sync::atomic::AtomicUsize,
+    }
+    impl crate::worldgen::mod_surface::ModSurfaceHook for Spire {
+        fn biomes(&self) -> &[Box<str>] {
+            &self.biomes
+        }
+        fn noises(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn run(&self, column: &mut dyn crate::worldgen::mod_surface::ModSurfaceColumn) {
+            self.runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(column.surface_y(), 11);
+            assert_eq!(column.min_y(), -64);
+            assert_eq!(column.biome(), "test:pillars");
+            let top = column.surface_y();
+            let default = column.default_block();
+            for y in top..top + 3 {
+                column.set_block(y, default);
+            }
+        }
+    }
+
+    /// A mod's surface column hook runs for each column whose biome it named, before the
+    /// stage's own steps, and what it writes is in the chunk (and the column's top is read again
+    /// afterwards); it is not asked, and no biome is read, where its biome cannot occur.
+    #[test]
+    fn a_mod_surface_hook_builds_its_columns_in_its_biomes() {
+        use horizon_core::random::LegacyRandom;
+        use std::sync::atomic::Ordering;
+
+        let leaked: &'static BlockRegistry = Box::leak(Box::new(registry()));
+        let registry = registry();
+        let generation = WorldGenerationContext::new(-64, 128, 0);
+        let volume = DensityVolume::new([16, 128, 16], [0, -64, 0], [1, 1, 1]).unwrap();
+        let prelim: Arc<dyn DensitySampler> = Arc::new(ZeroDensity);
+        let rule = MaterialRule::Block(STONE);
+        for (biome, possible_ids, expect) in [
+            ("test:pillars", Some(vec![1 << 3]), true),
+            ("test:pillars", None, true),
+            ("minecraft:plains", Some(vec![1 << 0]), false),
+            ("test:pillars", Some(vec![1 << 0]), false),
+        ] {
+            let spire = Arc::new(Spire {
+                biomes: vec!["test:pillars".into()],
+                runs: Default::default(),
+            });
+            let hooks: crate::worldgen::mod_surface::ModSurfaceHooks = vec![spire.clone()];
+            let root = LegacyRandom::new(99).fork_positional();
+            let extensions = test_extensions(root).with_mod_columns(
+                crate::worldgen::mod_surface::ModSurfaceColumns::resolve(
+                    &hooks,
+                    &std::collections::BTreeMap::new(),
+                    STONE,
+                    leaked,
+                ),
+            );
+            let mut chunk = chunk(&registry, 10);
+            let mut context = SamplerContext::default();
+            let mut shared = None;
+            build_surface_shared::<LegacyRandom, _, _>(
+                &mut chunk,
+                &rule,
+                &mut shared,
+                SurfaceInputs {
+                    generation,
+                    noise_volume: volume,
+                    root,
+                    surface: ExtensionSurface {
+                        biome,
+                        possible_ids,
+                        numbered: true,
+                    },
+                    preliminary_surface: Arc::clone(&prelim),
+                    density_context: &mut context,
+                    write_min_y: -64,
+                    write_max_y: 63,
+                },
+                &extensions,
+            )
+            .unwrap();
+            let spires = (11..14).all(|y| chunk.block(7, y, 3) == STONE);
+            assert_eq!(spires, expect, "biome={biome}");
+            assert_eq!(spire.runs.load(Ordering::Relaxed), if expect { 256 } else { 0 });
+            assert_ne!(chunk.block(7, 14, 3), STONE);
         }
     }
 
