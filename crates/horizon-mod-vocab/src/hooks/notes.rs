@@ -1018,7 +1018,8 @@ and is removed by it.
 
 The kinds, by their id: `float`, `climb_on_top_of_powder_snow`, `panic` (with `water_range` for the turtle's),
 `stroll` (`water_avoiding`, `swim` and `flying` pick RandomStroll's variants), `look_at_player`, `random_look_around`,
-`melee_attack`, `leap_at_target`, `avoid_entity`, `tempt` (item ids, `minecraft:wheat`), `breed`, `follow_parent`,
+`melee_attack` (`MeleeAttack`, or `MeleeAttackTimed` for an attack animation's `attackDelay` / `attackTick`: the blow lands
+on the tick of the swing the counter reaches, not after a cooldown), `leap_at_target`, `avoid_entity`, `tempt` (item ids, `minecraft:wheat`), `breed`, `follow_parent`,
 `follow_mob`, `restrict_sun`, `flee_sun`, `eat_block`, `breath_air`, `try_find_water`, and the target selector's
 `nearest_target` (with `prey` and `interval`) and `hurt_by_target` (with `alert`). Species ids in `prey`, `what` and
 `only` are namespaced (`minecraft:zombie`); a bare id reads as `minecraft:`'s.
