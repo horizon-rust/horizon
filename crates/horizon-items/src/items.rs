@@ -3664,7 +3664,9 @@ impl<R: RandomSource> LootContext<'_, R> {
                             if inner.count == 0 || &*inner.item == "minecraft:air" {
                                 continue;
                             }
-                            self.modifiers(&f["modifier"], &mut inner, random);
+                            if self.modifiers(&f["modifier"], &mut inner, random) {
+                                return true;
+                            }
                             if inner.count == 0 || &*inner.item == "minecraft:air" {
                                 continue;
                             }

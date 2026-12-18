@@ -3544,6 +3544,9 @@ impl<R: RandomSource> Context<'_, R> {
                     let mut contents: Vec<LootStack> = Vec::new();
                     for entry in f["entries"].as_array().into_iter().flatten() {
                         self.contents_entry(entry, &mut contents);
+                        if self.thrown {
+                            break;
+                        }
                     }
                     contents.retain(|s| !s.is_empty());
                     let tag = container_contents_tag(&component, &contents, loot_stack_template);
@@ -4062,6 +4065,9 @@ impl<R: RandomSource> Context<'_, R> {
     /// produces nothing. Returns whether the entry produced, for
     /// `alternatives`. `dynamic` and `slots` entries are not expanded.
     fn contents_entry(&mut self, entry: &Value, out: &mut Vec<LootStack>) -> bool {
+        if self.thrown {
+            return false;
+        }
         if !entry["condition"].is_null() && !self.condition(&entry["condition"]) {
             return false;
         }
@@ -5554,6 +5560,66 @@ mod native_kinds_tests {
                 drops.is_empty(),
                 "seed {seed}: the throwing stack is not emitted"
             );
+            assert_eq!(random.next_long(), expected.next_long(), "seed {seed}");
+        }
+    }
+
+    /// A throw inside one `set_contents` entry stops the entries loop:
+    /// the following entry's `random_chance` condition draws nothing, so
+    /// the stream ends where the throw left it.
+    #[test]
+    fn thrown_set_contents_entry_stops_later_entries() {
+        let mut data = table(
+            "thrown_set_contents",
+            &serde_json::json!({"pools": [{
+                "rolls": 1,
+                "entries": [{"type": "minecraft:item", "name": "minecraft:stone"}],
+                "modifier": [{
+                    "type": "minecraft:set_contents",
+                    "component": "minecraft:container",
+                    "entries": [
+                        {"type": "minecraft:item", "name": "minecraft:stone",
+                         "modifier": [{"type": "minecraft:enchant_with_levels", "levels": 30}]},
+                        {"type": "minecraft:item", "name": "minecraft:stone",
+                         "condition": {"condition": "minecraft:random_chance", "chance": 0.5}},
+                    ],
+                }],
+            }]})
+            .to_string(),
+        );
+        data.enchantments = (0..3)
+            .map(|i| Enchantment {
+                name: format!("test:{i}"),
+                supported: serde_json::json!(["minecraft:stone"]),
+                primary: None,
+                exclusive: Value::Null,
+                max_level: 1,
+                weight: i32::MAX,
+                min_cost: (0, 0),
+                max_cost: (100, 0),
+                slots: vec![],
+                effects: Value::Null,
+            })
+            .collect();
+        data.items.insert(
+            "minecraft:stone".into(),
+            ItemFacts {
+                max_stack: 64,
+                max_damage: 0,
+                has_max_damage: false,
+                has_damage: false,
+                has_unbreakable: false,
+                enchantable: Some(8),
+            },
+        );
+        for seed in 0..8 {
+            let mut expected = LegacyRandom::new(seed);
+            expected.next_int_bound(3).unwrap();
+            expected.next_int_bound(3).unwrap();
+            expected.next_float();
+            expected.next_float();
+            let mut random = LegacyRandom::new(seed);
+            data.roll("minecraft:test", &mut random, 0.0, None, None);
             assert_eq!(random.next_long(), expected.next_long(), "seed {seed}");
         }
     }
