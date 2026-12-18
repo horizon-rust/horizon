@@ -3291,7 +3291,17 @@ impl Game<'_> {
     pub(super) fn mod_menu_at(&self, key: Pos) -> Option<&'static str> {
         let state = self.world.block(key.0, key.1, key.2).0;
         let c = self.world.block_entities.mod_container(state)?;
-        mod_menu(c.menu.as_deref()?).map(|(menu, _)| menu)
+        let spec = c.menu.as_deref()?;
+        let menu = mod_menu(spec).map(|(menu, _)| menu)?;
+        // a chest menu whose rows the block entity gives (`generic_9x6@InventorySize`)
+        let nbt = match self.world.block_entities.get(&key) {
+            Some(BlockEntity::Mod(m)) => Some(&m.nbt),
+            _ => None,
+        };
+        match horizon_client::containers::menu_rows(spec, nbt) {
+            Some(rows) => horizon_client::containers::generic_menu(rows).or(Some(menu)),
+            None => Some(menu),
+        }
     }
     /// A data slot of window `window`'s menu (`ContainerSetData`); false
     /// when no mod screen is showing for that window.
@@ -3779,6 +3789,8 @@ fn debug_takes(corner: Corner, debug: bool, charts: [bool; 2]) -> bool {
 
 /// A menu of `MOD_MENUS` or a content mod's menu type, by its name.
 fn mod_menu(name: &str) -> Option<(&'static str, usize)> {
+    // `<menu>@<Key>`: the rows come from the block entity (`containers::menu_rows`); the menu is the one before the `@`.
+    let name = horizon_client::containers::split_menu_rows(name).0;
     MOD_MENUS
         .into_iter()
         .find(|(menu, _)| *menu == name)
