@@ -187,6 +187,13 @@ pub trait ItemsClientHost {
     #[access(ClientSetup)]
     fn hover_name(&self, stack: &ItemStack) -> String;
     /// Side: client.
+    /// `PotionUtils.getColor` of a potion, splash, lingering or tipped arrow stack: the colour of the
+    /// mix of its effects (`0xRRGGBB`, a `custom_color` wins), None when the stack has no effects
+    /// (water, an awkward potion, an item that is no potion): the stack a mod reads from a drinker's
+    /// hand to colour the rings and dots of a drunk potion.
+    #[access(ClientSetup)]
+    fn item_potion_color(&self, stack: &ItemStack) -> Option<u32>;
+    /// Side: client.
     /// Registered enchantments, in registry order.
     #[access(ClientSetup)]
     fn enchantments(&self) -> Vec<EnchantmentInfo>;

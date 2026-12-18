@@ -126,6 +126,15 @@ pub trait EffectsClientHost {
     fn add_particle(&mut self, options: &ParticleOptions, at: [f64; 3], velocity: [f64; 3])
     -> bool;
     /// Side: client.
+    /// `ClientLevel.addDestroyBlockEffect`: the burst of crumbs of `state` breaking at `pos`, one burst
+    /// per box of its outline, in the sprite and tint of the block there: what the game draws when a
+    /// block breaks, without breaking anything. The block at `pos` need not be `state`
+    /// (`client_block_used` hands over the state from before a use changed it). False on a server,
+    /// without a client player/level, for a state with no particle sprite, and when the client hides
+    /// block particles.
+    #[access(WorldOnly)]
+    fn add_destroy_block_effect(&mut self, pos: [i32; 3], state: BlockState) -> bool;
+    /// Side: client.
     /// `ClientLevel.createFireworks`: draws a firework's explosions in this client's world as a
     /// bursting rocket draws them (`FireworkParticles.Starter`): each explosion's shape, colours,
     /// fade colours, trail and twinkle, one every other tick. The blast, and the crackle after a

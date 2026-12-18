@@ -38,6 +38,13 @@ use mod_api::{EffectApplicable, EffectTickChange, EntityRef, LivingRef, PlayerFo
 
 use self::cloud_tick::{admit, used};
 
+/// The `data` of the splash level event (2002) an experience bottle raises: the water colour
+/// `0xFF385DC6` a water bottle's splash carries, with the alpha byte 0xFE instead of 0xFF. The
+/// game reads only the RGB of the event, so the splash looks the same; a mod that hears
+/// `client_level_event` tells the bottle from a water bottle by the alpha (Subtle Effects draws
+/// its experience orbs for one and not the other).
+pub const EXPERIENCE_BOTTLE_SPLASH: u32 = 0xFE38_5DC6;
+
 /// Per-cloud settings; natural lingering clouds keep their creation defaults.
 pub(super) struct CloudSettings {
     pub(super) wait_time: i32,
@@ -2675,7 +2682,7 @@ impl Game<'_> {
         if &*stack.item == "minecraft:experience_bottle" {
             // ThrownExperienceBottle.onHit: the water-coloured splash (level
             // event 2002, its sound 1053) and 3 to 11 experience.
-            self.level_event_at(2002, block, 0xFF38_5DC6u32 as i32);
+            self.level_event_at(2002, block, EXPERIENCE_BOTTLE_SPLASH as i32);
             if !silent {
                 self.level_event_at(1053, block, 0);
             }
@@ -3119,6 +3126,17 @@ fn client_tick_effects(effects: &mut PlayerEffects, darkness: &mut (f32, f32)) {
 mod tests {
     use super::super::sculk::darkness_blend_added;
     use super::*;
+
+    #[test]
+    fn an_experience_bottle_splash_differs_from_a_water_bottles_only_in_alpha() {
+        let water = horizon_client::brewing::contents_color(&ItemStack::new(
+            "minecraft:splash_potion",
+            1,
+        ));
+        assert_eq!(water, 0xFF38_5DC6, "a water bottle's splash carries the opaque water colour");
+        assert_ne!(EXPERIENCE_BOTTLE_SPLASH, water);
+        assert_eq!(EXPERIENCE_BOTTLE_SPLASH & 0x00FF_FFFF, water & 0x00FF_FFFF);
+    }
     use horizon_client::{motion::PlayerMotion, screen_effects::nausea_blend_added};
     #[test]
     #[ignore = "daily"]

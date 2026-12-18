@@ -119,6 +119,8 @@ pub struct ScreenInputs<'a> {
     /// How far the fire overlay moves down, in its own heights (PvP & HUD's lower fire; 0 is
     /// vanilla's place).
     pub fire_lower: f32,
+    /// The fire overlay's alpha, 0 to 1 (vanilla's 0xE5/255).
+    pub fire_alpha: f32,
     /// `Hud.extractCameraOverlays` draws: the full-screen blits become
     /// screen quads (the spyglass, its fills and the nausea swirl do not).
     pub gui_overlays: &'a [GuiDraw],
@@ -278,7 +280,7 @@ impl ScreenEffects {
                     corner(0.5, 0.5),
                     corner(-0.5, 0.5),
                 ];
-                let alpha = 0xE5 as f32 / 255.0;
+                let alpha = input.fire_alpha;
                 out.push(hand_quad(
                     corners,
                     [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]],
@@ -413,6 +415,7 @@ mod tests {
             water: Some((1.0, 0.0, 0.0)),
             on_fire: false,
             fire_lower: 0.0,
+            fire_alpha: 0xE5 as f32 / 255.0,
             gui_overlays: &[crate::hud_overlays::vignette(320, 240, 1.0, 0.0)],
             custom: [&[]; 3],
         };
@@ -469,6 +472,7 @@ mod tests {
             water: Some((1.0, 0.0, 0.0)),
             on_fire: false,
             fire_lower: 0.0,
+            fire_alpha: 0xE5 as f32 / 255.0,
             gui_overlays: &[crate::hud_overlays::vignette(320, 240, 1.0, 0.0)],
             custom: [&[]; 3],
         });
@@ -535,6 +539,7 @@ mod tests {
             water: None,
             on_fire: true,
             fire_lower: 0.0,
+            fire_alpha: 0xE5 as f32 / 255.0,
             gui_overlays: &[],
             custom: [&block, &water, &fire],
         });

@@ -82,6 +82,36 @@ pub enum ParticleFacing {
     Fixed,
 }
 
+/// The fluid in a block (`FluidState`), as a provider's tick reads it.
+#[derive(Clone, Debug, PartialEq)]
+// exhaustive: the game builds it for each read and a mod only reads its fields
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ParticleFluid {
+    /// The fluid's name: `minecraft:water`, `minecraft:lava`, or `modded` for a mod's fluid.
+    pub name: String,
+    /// `FluidState.getHeight`: how far the fluid fills the block, 0 to 1 (1 when the same fluid
+    /// stands above it).
+    pub height: f32,
+    /// `FluidState.isSource`.
+    pub source: bool,
+}
+
+/// The client's level as a particle provider's tick reads it (`ParticleProvider::tick_in_world`):
+/// the block and the fluid at a position, as of this client tick. Reads only. A block in an
+/// unloaded chunk reads as air.
+pub trait ParticleWorld {
+    /// The name of the block at `pos` (`minecraft:water_cauldron`); air where no chunk is loaded
+    /// (`minecraft:air`), empty for a state the game has no name for.
+    fn block_name(&self, pos: [i32; 3]) -> String;
+    /// One block state property at `pos` (`level` of a cauldron, `lit` of a campfire) as its
+    /// name (`3`, `true`); None when the block has no such property, and when this engine
+    /// build did not give the particle engine the block registry (a test scene).
+    fn block_property(&self, pos: [i32; 3], key: &str) -> Option<String>;
+    /// The fluid in the block at `pos` (`Level.getFluidState`): None where there is none. A
+    /// waterlogged block reads as water.
+    fn fluid(&self, pos: [i32; 3]) -> Option<ParticleFluid>;
+}
+
 /// A mod's particle provider: NeoForge's `ParticleProvider`, held by the game for every particle
 /// of its type. Particles of a type share one provider, so per-particle data lives in
 /// [`ModParticle::state`], not in the provider.
@@ -89,6 +119,17 @@ pub enum ParticleFacing {
 /// A tick has no `Host` and no level: the engine ticks particles inside the render crate, which
 /// reaches no gameplay. A provider that needs the world reads it in a hook and keeps what it read.
 pub trait ParticleProvider: Send + Sync + 'static {
+    /// `Particle.tick` with a read of the client's level: what the game calls. The default
+    /// ignores `world` and runs [`tick`](Self::tick), so a provider that does not read the
+    /// world implements `tick` alone. A provider that does (a drip that lands on a cauldron or
+    /// in a fluid, a particle that dies on a hot block) overrides this and still implements
+    /// `tick` (which the game never calls then). Reads only: it spawns nothing and plays
+    /// nothing, as `tick` does not; a provider that has to spawn something notes it and
+    /// spawns it from a hook on the next client tick.
+    fn tick_in_world(&self, particle: &mut ModParticle, world: &dyn ParticleWorld) {
+        let _ = world;
+        self.tick(particle);
+    }
     /// `Particle.tick`: advance `particle` by one tick. The game has set `previous` and `age`
     /// already and expires the particle once `age` passes `lifetime`; the tick sets `position`,
     /// `frame`, `size`, `rgba`, `lifetime` and `removed`. A number that is not finite expires the
@@ -156,6 +197,26 @@ mod tests {
             physics: false,
             on_ground: false,
         }
+    }
+
+    struct Void;
+    impl ParticleWorld for Void {
+        fn block_name(&self, _: [i32; 3]) -> String {
+            "minecraft:air".into()
+        }
+        fn block_property(&self, _: [i32; 3], _: &str) -> Option<String> {
+            None
+        }
+        fn fluid(&self, _: [i32; 3]) -> Option<ParticleFluid> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_provider_without_a_world_read_is_ticked_through_tick_in_world() {
+        let mut p = particle();
+        Drift(0.5).tick_in_world(&mut p, &Void);
+        assert_eq!(p.position[0], 0.5, "the default runs tick");
     }
 
     #[test]

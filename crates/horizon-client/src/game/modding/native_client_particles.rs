@@ -52,6 +52,18 @@ impl Game<'_> {
         self.particles.add(options, at, velocity);
         true
     }
+    /// `ClientLevel.addDestroyBlockEffect` for `state` at `pos`. False on a server, without a
+    /// client player/level, or when block particles are hidden.
+    pub(super) fn add_destroy_block_effect(
+        &mut self,
+        pos: [i32; 3],
+        state: horizon_world::registry::BlockStateId,
+    ) -> bool {
+        if !self.native_window() || self.player.is_none() || self.settings.extras.hide_block_particles {
+            return false;
+        }
+        self.destroy_particles(pos, state)
+    }
     /// `ClientLevel.createFireworks`: queue a firework's explosions in this client's loaded
     /// world through the starter a bursting rocket uses, its blast and twinkle sounds gated by
     /// `audible` as a rocket's by its silence. No entity, no damage, nothing on the server.

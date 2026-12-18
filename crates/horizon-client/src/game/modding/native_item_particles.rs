@@ -3,6 +3,13 @@ use super::Game;
 use horizon_client::{items::ItemStack, particles::ParticleOptions};
 
 impl Game<'_> {
+    /// `PotionUtils.getColor` of a stack with effects, as RGB; None without effects.
+    pub(in crate::game) fn item_potion_color(&self, stack: &ItemStack) -> Option<u32> {
+        if horizon_client::brewing::contents_instances(stack).is_empty() {
+            return None;
+        }
+        Some(horizon_client::brewing::contents_color(stack) & 0x00FF_FFFF)
+    }
     pub(super) fn item_particle_options(&self, stack: &ItemStack) -> Option<ParticleOptions> {
         Some(self.item_particle(stack))
     }

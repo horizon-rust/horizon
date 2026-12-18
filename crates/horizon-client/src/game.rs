@@ -3952,7 +3952,9 @@ impl Game<'_> {
                     pos,
                     data,
                     ..
-                } => self.destroy_particles([pos.x, pos.y, pos.z], BlockStateId(data as u32)),
+                } => {
+                    self.destroy_particles([pos.x, pos.y, pos.z], BlockStateId(data as u32));
+                }
                 // EnderDragonFight.spawnNewGateway: an always-visible burst
                 // and a sound at the gateway for every nearby player.
                 LevelEvent::LevelEvent { id: 3000, pos, .. } => {
@@ -11803,6 +11805,7 @@ impl<'a> Game<'a> {
         let slow_frame_ms = options
             .spikes
             .unwrap_or(horizon_client::client_perf::SLOW_FRAME_MS);
+        horizon_client::particles::set_block_registry(pack.context.assets.registry);
         let particles = horizon_client::particles::ParticleEngine::new(
             &pack.source,
             &gui.atlas.sprites,

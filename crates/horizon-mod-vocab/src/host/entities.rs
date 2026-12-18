@@ -563,6 +563,11 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_wool_color(&self, entity: EntityRef) -> Option<String>;
     /// Side: both.
+    /// A mooshroom's variant (`MushroomCow.getVariant`) as `red` or `brown`: a client reads its own
+    /// copy of the mob. None for any other kind and for stale handles.
+    #[access(WorldOnly)]
+    fn entity_mooshroom_variant(&self, entity: EntityRef) -> Option<String>;
+    /// Side: both.
     /// Whether the entity is on fire (`Entity.isOnFire`): not fire-immune, not
     /// overridden false (`WitherSkull`, `ShulkerBullet`), and either burning
     /// (`fire_ticks > 0`) or carrying the client shared on-fire flag. Every

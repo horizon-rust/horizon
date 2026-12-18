@@ -139,6 +139,16 @@ impl Game<'_> {
             _ => None,
         }
     }
+    /// `MushroomCow.getVariant` as `red` or `brown`; None for any other kind.
+    pub(super) fn entity_mooshroom_variant(&self, entity: EntityRef) -> Option<String> {
+        match self.native_target_body(self.native_entity_read_target(entity)?)? {
+            Body::Mob(m) if m.species() == Species::Mooshroom => Some(
+                horizon_client::mobs::finalize::variant_name(Species::Mooshroom, m.extra.variant)
+                    .to_owned(),
+            ),
+            _ => None,
+        }
+    }
     /// Whether the entity's eyes are submerged in water (`Entity.isUnderWater`:
     /// `isEyeInFluid(WATER) && isInWater()`): players and mobs.
     pub(super) fn entity_is_under_water(&self, entity: EntityRef) -> Option<bool> {

@@ -64,7 +64,7 @@ pub(super) fn registered_vanilla() -> crate::fast_hash::FxHashMap<super::Particl
 /// the particle as a `ModParticle` and may change its light, facing, roll, size, colour, velocity
 /// and lifetime, or remove it. Position stays the vanilla tick's (the provider moves nothing),
 /// physics is the vanilla type's own. `frame` and `on_ground` are as the particle has them.
-pub(super) fn post_tick(provider: &dyn ParticleProvider, particle: &mut Particle, _level: &ParticleLevel<'_>) {
+pub(super) fn post_tick(provider: &dyn ParticleProvider, particle: &mut Particle, level: &ParticleLevel<'_>) {
     let mut view = ModParticle {
         position: particle.position,
         previous: particle.previous,
@@ -83,7 +83,7 @@ pub(super) fn post_tick(provider: &dyn ParticleProvider, particle: &mut Particle
         on_ground: particle.on_ground,
     };
     let (light, facing, position, physics) = (view.light, view.facing, view.position, view.physics);
-    provider.tick(&mut view);
+    provider.tick_in_world(&mut view, &ProviderWorld { level });
     let finite = |v: &[f64; 3]| v.iter().all(|c| c.abs() <= LIMIT);
     if view.removed || !finite(&view.velocity) || !view.size.is_finite() || !view.rgba.iter().all(|c| c.is_finite()) || !view.roll.is_finite() {
         particle.remove();
@@ -105,6 +105,53 @@ pub(super) fn post_tick(provider: &dyn ParticleProvider, particle: &mut Particle
     }
     if view.facing != facing {
         particle.orientation = orientation_of(view.facing);
+    }
+}
+
+/// The block registry `ParticleWorld::block_property` reads state properties from: set once by the
+/// client, as the providers are. Without it (a test scene) no property reads.
+static BLOCK_REGISTRY: OnceLock<&'static horizon_world::registry::BlockRegistry> = OnceLock::new();
+
+/// Gives the particle engine the block registry, once; later calls are ignored.
+pub fn set_block_registry(registry: &'static horizon_world::registry::BlockRegistry) {
+    let _ = BLOCK_REGISTRY.set(registry);
+}
+
+/// What a provider's tick reads of the client's level (`ParticleWorld`).
+struct ProviderWorld<'a, 'l> {
+    level: &'a ParticleLevel<'l>,
+}
+impl mod_api::ParticleWorld for ProviderWorld<'_, '_> {
+    fn block_name(&self, pos: [i32; 3]) -> String {
+        let state = self.level.block(pos[0], pos[1], pos[2]);
+        self.level
+            .facts
+            .states
+            .get(state.0 as usize)
+            .map_or_else(String::new, |s| s.name.to_string())
+    }
+    fn block_property(&self, pos: [i32; 3], key: &str) -> Option<String> {
+        let state = self.level.block(pos[0], pos[1], pos[2]);
+        BLOCK_REGISTRY
+            .get()?
+            .state(state)?
+            .properties
+            .get(key)
+            .cloned()
+    }
+    fn fluid(&self, pos: [i32; 3]) -> Option<mod_api::ParticleFluid> {
+        let (fluid, height) = self.level.fluid(pos);
+        let name = match fluid {
+            super::Fluid::None => return None,
+            super::Fluid::Water => "minecraft:water",
+            super::Fluid::Lava => "minecraft:lava",
+            super::Fluid::Modded => "modded",
+        };
+        Some(mod_api::ParticleFluid {
+            name: name.to_owned(),
+            height: height as f32,
+            source: self.level.fluid_source(pos).1,
+        })
     }
 }
 
@@ -199,7 +246,7 @@ impl ParticleController for Provided {
             on_ground: particle.on_ground,
         };
         let (light, facing) = (view.light, view.facing);
-        self.provider.tick(&mut view);
+        self.provider.tick_in_world(&mut view, &ProviderWorld { level });
         let finite = |v: &[f64; 3]| v.iter().all(|c| c.abs() <= LIMIT);
         if view.removed
             || !finite(&view.position)

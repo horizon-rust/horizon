@@ -69,6 +69,7 @@ pub(super) const IMPORTS: &[&str] = &[
     "SectionGeometryContext",
     "SkinProcessors",
     "ParticleProviders",
+    "ParticleWorld",
     "EnchantmentDamageEffects",
     "PoiTypeExtensions",
     "VillagerProfessions",

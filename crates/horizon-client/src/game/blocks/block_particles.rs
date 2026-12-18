@@ -80,18 +80,19 @@ impl Game<'_> {
     }
 
     /// ClientLevel.addDestroyBlockEffect: a burst per outline box.
-    pub(super) fn destroy_particles(&mut self, pos: [i32; 3], state: BlockStateId) {
+    pub(in crate::game) fn destroy_particles(&mut self, pos: [i32; 3], state: BlockStateId) -> bool {
         if self.settings.extras.hide_block_particles {
-            return;
+            return false;
         }
         let Some((sprite, tint)) = self.particle_sprite(state, pos) else {
-            return;
+            return false;
         };
         let boxes = self.particle_shape(pos, state);
         horizon_client::particles::destroy_positions(pos, &boxes, |p, v| {
             let particle = Particle::terrain(self.particles.random(), p, v, sprite.clone(), tint);
             self.particles.push(particle);
         });
+        true
     }
 }
 

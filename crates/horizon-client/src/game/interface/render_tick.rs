@@ -37,6 +37,8 @@ const BLOCK_OVERLAYS: [BlockScreenEffect; 3] = [
     BlockScreenEffect::Water,
     BlockScreenEffect::Fire,
 ];
+/// The alpha of the first-person fire overlay (`ScreenEffectRenderer.renderFire`, 0xE5 of 255).
+const FIRE_ALPHA: f32 = 0xE5 as f32 / 255.0;
 /// The block overlays of `ScreenEffectRenderer` a frame shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BlockScreenEffects {
@@ -46,6 +48,10 @@ struct BlockScreenEffects {
     water: bool,
     /// The player burns, seen in first person.
     on_fire: bool,
+    /// What mods asked of the fire overlay in `fire_overlay`: how far to lower it (in its own
+    /// heights, 0 is vanilla's place) and its alpha.
+    fire_lower: f32,
+    fire_alpha: f32,
     /// The state and position of each overlay in [`BLOCK_OVERLAYS`] a mod draws itself
     /// (`custom_draw`), shown or canceled.
     custom: [Option<(BlockStateId, BlockPos)>; 3],
@@ -399,7 +405,8 @@ impl Game<'_> {
             block_overlay,
             water,
             on_fire: effects.on_fire,
-            fire_lower: self.pvp_fire_lower(),
+            fire_lower: self.pvp_fire_lower() + effects.fire_lower,
+            fire_alpha: effects.fire_alpha,
             gui_overlays: &gui_overlays,
             custom: [&custom[0], &custom[1], &custom[2]],
         })
@@ -552,10 +559,25 @@ impl Game<'_> {
                         &mut custom[2],
                     )
                 }));
+        let (mut fire_lower, mut fire_alpha) = (0.0, FIRE_ALPHA);
+        if on_fire && mod_api::__private::listened(mod_api::HookId::FireOverlay) {
+            self.native_fire_overlay(partial, &mut fire_lower, &mut fire_alpha);
+            // A value that is not a number leaves vanilla's overlay as it was.
+            if !fire_lower.is_finite() {
+                fire_lower = 0.0;
+            }
+            fire_alpha = if fire_alpha.is_finite() {
+                fire_alpha.clamp(0.0, 1.0)
+            } else {
+                FIRE_ALPHA
+            };
+        }
         BlockScreenEffects {
             block,
             water,
             on_fire,
+            fire_lower,
+            fire_alpha,
             custom,
         }
     }

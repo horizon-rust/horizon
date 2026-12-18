@@ -10,7 +10,9 @@ pub trait Hooks {
     /// steam and clouds). Fired for each event the client's level raises or replays, once per
     /// event, only while a mod listens. Client-side. Diverges from upstream: new hook (NeoForge
     /// has no event for it; Java mods mix into `LevelEventHandler`). Block events (a chest lid's
-    /// open count) are not covered.
+    /// open count) are not covered. The 2002 an experience bottle raises when this game runs it
+    /// (integrated or LAN host) carries the water colour with alpha 0xFE in `data`, a water
+    /// bottle's splash alpha 0xFF; a remote vanilla server sends both as 0xFF.
     #[hook(
         side = "client",
         contract = "listen",

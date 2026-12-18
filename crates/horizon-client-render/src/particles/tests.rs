@@ -1948,6 +1948,41 @@ fn a_registered_provider_moves_its_particle_from_the_packed_atlas() {
     );
 }
 
+/// A provider that overrides `tick_in_world` is asked that, not `tick`, and reads the level's block and fluid
+/// at a position (here an empty level: air, no fluid, no property without the block registry).
+#[test]
+fn a_provider_reads_the_block_and_fluid_in_its_tick() {
+    struct Reader;
+    impl mod_api::ParticleProvider for Reader {
+        fn tick(&self, particle: &mut mod_api::ModParticle) {
+            particle.state[0] = 1.0;
+        }
+        fn tick_in_world(&self, particle: &mut mod_api::ModParticle, world: &dyn mod_api::ParticleWorld) {
+            let at = [particle.position[0] as i32, particle.position[1] as i32, particle.position[2] as i32];
+            let air = world.block_name(at) == world.block_name([0, 1000, 0]);
+            let dry = world.fluid(at).is_none();
+            let bare = world.block_property(at, "level").is_none();
+            particle.state[0] = if air && dry && bare { 2.0 } else { 3.0 };
+        }
+    }
+    with_empty_particle_level(|level| {
+        let mut engine = ParticleEngine::new(
+            &ResourceSource::indexed(Default::default()),
+            &HashMap::new(),
+            &HashSet::new(),
+        );
+        engine
+            .post_providers
+            .insert(ParticleType::Heart, std::sync::Arc::new(Reader));
+        engine.add(&ParticleOptions::simple(ParticleType::Heart), [0.0; 3], [0.0; 3]);
+        engine.tick(level);
+        engine.tick(level);
+        let hearts: Vec<_> = engine.particles.iter().filter(|p| p.ty == ParticleType::Heart).collect();
+        assert_eq!(hearts.len(), 1);
+        assert_eq!(hearts[0].post_state[0], 2.0, "the world-reading tick ran, and read an empty level");
+    });
+}
+
 /// A provider registered under a vanilla particle name (`minecraft:heart`) sees that type's particles after
 /// their own tick and may light, tint, resize or remove them; other types are not offered.
 #[test]

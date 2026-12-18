@@ -1,3 +1,4 @@
 pub use client::particle_providers::{
-    ModParticle, ParticleFacing, ParticleProvider, ParticleProviderRegistry, ParticleProviders,
+    ModParticle, ParticleFacing, ParticleFluid, ParticleProvider, ParticleProviderRegistry,
+    ParticleProviders, ParticleWorld,
 };
