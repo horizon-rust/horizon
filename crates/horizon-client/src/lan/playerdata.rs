@@ -2,6 +2,7 @@
 //! compound, through the same code that saves the host.
 use super::guest::{Guest, SavedBody};
 use super::provenance::maybe_disk_codec;
+use super::waypoints::Icon;
 use crate::{
     items::ItemStack,
     save::{
@@ -104,7 +105,7 @@ pub fn load_disk(
     // `PlayerDataStorage.load`: a `.dat` that does not read is copied aside
     // (`<uuid>_corrupted_<time>.dat`) before the `.dat_old` is tried, so the
     // guest's next save does not bury the only copy of it. The owner's load
-    // from level.dat defers the same copy to its own save (`save_owner`).
+    // from level.dat (`Level::read`) makes the same copy at its load.
     let main = read_player_dat(&file);
     if main.is_none() {
         crate::save::back_up_unreadable_player(&file);
@@ -141,6 +142,14 @@ pub fn load_owner(
     prototypes: &crate::item_data::ItemPrototypes,
 ) -> bool {
     if let Some(level) = saved.filter(|l| l.singleplayer_file) {
+        // The named file loaded, but the owner's own file — the one their
+        // saves write — may be a different file (`Level::read` backed that
+        // one up, not this). Copy an unreadable own file aside at load too,
+        // so a later save cannot bury the only copy of it. When the named
+        // file is their own, `Level::read` already made the copy.
+        if level.player_uuid != Some(uuid_ints(guest.uuid)) {
+            crate::save::back_up_unreadable_player(&path(world, guest.uuid));
+        }
         apply(guest, level, prototypes);
         return level.position.is_some();
     }
@@ -164,6 +173,9 @@ pub fn save_owner(guest: &Guest, level: &mut Level, world: &Path) -> bool {
     // then the owner's own, not another player's the world happened to name.
     level.player_uuid = Some(uuid_ints(guest.uuid));
     store(guest, level, None);
+    // Safety net (see `Level::write_player`): the owner's load copies an
+    // unreadable own file aside already, and the same bytes are not copied
+    // again; this covers a destination no load reached.
     crate::save::back_up_unreadable_player(&path(world, guest.uuid));
     if !save(guest, world) {
         return false;
@@ -330,6 +342,12 @@ pub fn apply(guest: &mut Guest, level: &Level, prototypes: &crate::item_data::It
         .map(|s| [s[0] + 0.5, s[1], s[2] + 0.5]);
     guest.respawn_elsewhere = level.respawn_elsewhere.clone();
     guest.saved = level.player_extra.clone();
+    guest.waypoint_icon = guest
+        .saved
+        .as_ref()
+        .and_then(|tag| tag.get(Icon::SAVE_KEY))
+        .and_then(Icon::from_nbt)
+        .unwrap_or_default();
     // ServerPlayer.readAdditionalSaveData: the saved tracker, else a new one.
     guest.warden = guest
         .saved
@@ -385,6 +403,7 @@ pub fn apply(guest: &mut Guest, level: &Level, prototypes: &crate::item_data::It
         food_exhaustion: level.food_exhaustion,
         food_tick_timer: level.food_tick_timer,
         ticks_frozen: short("TicksFrozen", 0),
+        tick_count: 0,
         // The `Invulnerable` flag and its window, as the host's own load
         // reads them (arismoko/horizon#916).
         invulnerable: extra
@@ -795,6 +814,11 @@ pub fn store(guest: &Guest, level: &mut Level, vehicle: Option<Tag>) {
     // ServerPlayer.addAdditionalSaveData: the player's own tracker, always.
     put(extra, WARDEN_TRACKER_KEY, guest.warden.to_nbt());
     if let Tag::Compound(map) = extra {
+        if let Some(icon) = guest.waypoint_icon.to_nbt() {
+            map.insert(Icon::SAVE_KEY.into(), icon);
+        } else {
+            map.remove(&Icon::SAVE_KEY.into());
+        }
         if guest.retained_cursor
             && let Some(stack) = &guest.carried
         {
