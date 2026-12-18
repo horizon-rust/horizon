@@ -4152,6 +4152,45 @@ pub fn check_jars(
 /// What a content root is built from: this build of the game, the base's
 /// manifest and the tables [`build`] rewrites, and every file of every mod
 /// in order. Files count by size and modification time, as build tools do.
+/// The file the running engine was loaded from, whose size and date say which build wrote a
+/// root. A desktop build is its executable. On Android the executable is the system's
+/// `app_process`, the same for every build of the app, so the engine is the shared library that
+/// holds this code, found in the process's memory map.
+fn engine_image() -> Result<PathBuf> {
+    #[cfg(target_os = "android")]
+    if let Some(image) = fs::read_to_string("/proc/self/maps")
+        .ok()
+        .and_then(|maps| mapped_file(&maps, engine_image as usize))
+    {
+        return Ok(image);
+    }
+    Ok(std::env::current_exe()?)
+}
+
+/// The file mapped over `address` in a `/proc/<pid>/maps` listing: the lines read
+/// `start-end perms offset device inode path`, the addresses in hex.
+#[cfg(any(target_os = "android", test))]
+fn mapped_file(maps: &str, address: usize) -> Option<PathBuf> {
+    maps.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let (start, end) = fields.next()?.split_once('-')?;
+        let (start, end) = (
+            usize::from_str_radix(start, 16).ok()?,
+            usize::from_str_radix(end, 16).ok()?,
+        );
+        // permissions, offset, device, inode, then the path (which may hold spaces)
+        let path = fields.nth(4).filter(|path| path.starts_with('/'))?;
+        (start..end).contains(&address).then(|| PathBuf::from(path))
+    })
+}
+
+/// A declared list as text that does not depend on the list's order.
+fn sorted_debug<T: std::fmt::Debug>(list: &[T]) -> String {
+    let mut lines: Vec<String> = list.iter().map(|e| format!("{e:?}")).collect();
+    lines.sort_unstable();
+    lines.join("\n")
+}
+
 fn stamp(
     base: &Path,
     jar_store: &Path,
@@ -4176,7 +4215,7 @@ fn stamp(
         "horizon mod content 8".to_owned(),
         serde_json::to_string(inventory)?,
     ];
-    parts.push(meta(&std::env::current_exe()?)?);
+    parts.push(meta(&engine_image()?)?);
     let base = std::path::absolute(base)?;
     parts.push(
         String::from_utf8_lossy(&fs::read(base.join("horizon-resources.json"))?).into_owned(),
@@ -4193,12 +4232,14 @@ fn stamp(
             parts.push(meta(&jar.cache_path(jar_store)).unwrap_or_else(|_| "not cached".into()));
         }
         // What it declares, so blocks and items from code count too.
+        // Code often builds these lists out of hash maps, so the order is not stable from
+        // one launch to the next, and the order does not change what the content is: sort.
         parts.push(format!(
-            "{:?} {:?} {:?} {:?}",
-            m.content.blocks,
-            m.content.items,
-            m.content.block_entity_types,
-            m.content.vanilla_shapes
+            "{}\n{}\n{}\n{}",
+            sorted_debug(&m.content.blocks),
+            sorted_debug(&m.content.items),
+            sorted_debug(&m.content.block_entity_types),
+            sorted_debug(&m.content.vanilla_shapes)
         ));
         let source = m.content.source();
         if m.content.files.is_empty() {
@@ -4217,6 +4258,43 @@ fn stamp(
         hasher.update(part.as_bytes());
     }
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+#[cfg(test)]
+mod engine_image_tests {
+    use super::*;
+
+    #[test]
+    fn a_declared_list_reads_the_same_in_any_order() {
+        // Code builds its blocks out of hash maps: the order changes from launch to
+        // launch, which must not change the cache key.
+        assert_eq!(sorted_debug(&["b", "a", "c"]), sorted_debug(&["c", "b", "a"]));
+        assert_ne!(sorted_debug(&["a", "b"]), sorted_debug(&["a", "c"]));
+        assert_eq!(sorted_debug::<u8>(&[]), "");
+    }
+
+    #[test]
+    fn the_mapped_file_over_an_address_is_found_in_a_maps_listing() {
+        let maps = "\
+7a10000000-7a10200000 r--p 00000000 fd:05 1301 /data/app/x/lib/arm64/libhorizon.so
+7a10200000-7a10900000 r-xp 00200000 fd:05 1301 /data/app/x/lib/arm64/libhorizon.so
+7a10900000-7a10a00000 rw-p 00000000 00:00 0
+7b00000000-7b00001000 r-xp 00000000 fd:01 7 /system/bin/app_process64
+";
+        let at = |address| mapped_file(maps, address);
+        assert_eq!(
+            at(0x7a10300000),
+            Some(PathBuf::from("/data/app/x/lib/arm64/libhorizon.so"))
+        );
+        assert_eq!(at(0x7a10900100), None, "an anonymous mapping has no file");
+        assert_eq!(
+            at(0x7b00000800),
+            Some(PathBuf::from("/system/bin/app_process64"))
+        );
+        assert_eq!(at(0x1000), None);
+        // Whatever the platform, the image of this very code is a real file.
+        assert!(engine_image().unwrap().is_file());
+    }
 }
 
 #[cfg(test)]

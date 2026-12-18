@@ -580,6 +580,30 @@ pub fn build_with_conditions(
     Ok(warnings)
 }
 
+/// Where a root built for load conditions with handlers keeps the answers they gave it.
+const HANDLER_ANSWERS: &str = "horizon-mod-content-handler-answers.json";
+
+/// Whether `root` is complete, was built from `stamp` and `inventory`, and was built from the
+/// answers the handlers of `conditions` give now.
+fn handler_answers_hold(
+    root: &Path,
+    stamp: &str,
+    inventory: &horizon_mod_package::enabled::EnabledMods,
+    conditions: &horizon_world::conditions::LoadConditions,
+) -> bool {
+    // Pinned before it is read: a prune can't retire it meanwhile.
+    let _held = retain_root(root);
+    fs::read(root.join(STAMP)).is_ok_and(|s| s == stamp.as_bytes())
+        && fs::read(root.join(horizon_mod_package::enabled::MARKER)).is_ok_and(|bytes| {
+            serde_json::from_slice::<horizon_mod_package::enabled::EnabledMods>(&bytes)
+                .is_ok_and(|loaded| &loaded == inventory)
+        })
+        && fs::read(root.join(HANDLER_ANSWERS)).is_ok_and(|bytes| {
+            serde_json::from_slice::<Vec<horizon_world::conditions::HandlerAnswer>>(&bytes)
+                .is_ok_and(|answers| conditions.answers_still_hold(&answers))
+        })
+}
+
 /// Builds a root using the owning load's condition registrations.
 pub fn resource_root_with_conditions(
     base: &Path,
@@ -600,25 +624,52 @@ pub fn resource_root_with_conditions(
     if inventory.is_empty() && !has_content {
         return Ok(base.to_owned());
     }
-    let mut stamp = stamp(base, jar_store, mods, inventory)?;
+    let _step = crate::spans::startup::step("mods.root");
+    let mut stamp = {
+        let _step = crate::spans::startup::step("mods.stamp");
+        stamp(base, jar_store, mods, inventory)?
+    };
     // Code-only roots never read the conditions, so they keep one root per stamp.
-    if has_content && (conditions.has_registered() || conditions.feature_flags().is_some()) {
+    let handlers = has_content && conditions.has_registered();
+    if has_content && (handlers || conditions.feature_flags().is_some()) {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         stamp.hash(&mut hash);
-        conditions.hash(&mut hash);
-        if conditions.has_registered() {
-            // Handlers can read config that has no persistent fingerprint. Give each
-            // build a fresh root, leaving every previously usable root untouched.
+        conditions.stable_hash(&mut hash);
+        stamp = format!("{:016x}{stamp}", hash.finish());
+    }
+    let roots = cache.join("mod-content");
+    // Handlers can read config that has no persistent fingerprint, so their roots are not found
+    // by the stamp alone: the root an earlier start built for this stamp is named by an index
+    // file, and is used again when the handlers still give the answers it was built from
+    // (`HANDLER_ANSWERS`). A root that no longer matches is left as it is, for the games that
+    // may be reading it; a build writes a new one.
+    let index = cache.join("mod-content-index").join(&stamp[..ROOT_NAME]);
+    let reusable = if handlers && std::env::var_os("HORIZON_NO_CONTENT_CACHE").is_none() {
+        let _step = crate::spans::startup::step("mods.cache_check");
+        fs::read_to_string(&index)
+            .ok()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| name.len() == ROOT_NAME && name.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(|name| roots.join(name))
+            .filter(|root| handler_answers_hold(root, &stamp, inventory, conditions))
+    } else {
+        None
+    };
+    let out = match reusable {
+        Some(root) => root,
+        None if handlers => {
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            stamp.hash(&mut hash);
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
                 .hash(&mut hash);
+            roots.join(format!("{:016x}", hash.finish()))
         }
-        stamp = format!("{:016x}{stamp}", hash.finish());
-    }
-    let roots = cache.join("mod-content");
-    let out = roots.join(&stamp[..ROOT_NAME]);
+        None => roots.join(&stamp[..ROOT_NAME]),
+    };
     // Pin before examining the root. If a prune already admitted the old generation, this
     // waits for it to move that generation aside before looking for its stamp.
     // The lock file goes beside the root, so the folder must exist before the hold.
@@ -653,7 +704,26 @@ pub fn resource_root_with_conditions(
         )?;
         overlay.write(GENERATED_FILES, b"[]")?;
     }
-    fs::write(out.join(STAMP), stamp)?;
+    if handlers {
+        // Written before the stamp, which marks the root complete.
+        fs::write(
+            out.join(HANDLER_ANSWERS),
+            serde_json::to_vec(&conditions.handler_answers())?,
+        )?;
+    }
+    fs::write(out.join(STAMP), &stamp)?;
+    if handlers {
+        // Replaced whole, so another start reads the old name or this one.
+        let published = fs::create_dir_all(index.parent().unwrap_or(&cache)).and_then(|()| {
+            let name = out.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let temp = index.with_extension(format!("tmp{}", std::process::id()));
+            fs::write(&temp, name)?;
+            fs::rename(&temp, &index)
+        });
+        if let Err(e) = published {
+            log::warn!("Horizon: the mod content cache index is not written: {e}");
+        }
+    }
     // Old roots go on a thread of their own: removing one linked file by file takes seconds, and
     // the start would wait for each. Tests prune inline: a detached prune holds lock files open
     // while a test removes its cache, which Windows refuses.

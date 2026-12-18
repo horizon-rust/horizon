@@ -404,3 +404,77 @@ fn a_terrain_router_override_may_set_the_terrain_inputs_and_the_surface_rule() {
     let off = r#"{"horizon:router_override":"minecraft:nether","horizon:router_override_terrain":false,"noise_router":{"final_density":0}}"#;
     assert!(Addition::read(SETTINGS, off).is_err());
 }
+
+/// A content root built for registered conditions is found again by a later start: it is the
+/// same folder while the handlers answer as they did, and a new one, beside the old, when one
+/// answer changes. The next start then reuses the new one.
+#[test]
+#[ignore = "daily"]
+fn a_root_built_with_registered_conditions_is_reused_while_the_answers_hold() {
+    let scratch = tempfile::tempdir().unwrap();
+    let Some(base) = prepared() else {
+        return;
+    };
+    let inventory =
+        horizon_mod_package::enabled::EnabledMods::new([("testmod".into(), mod_api::Side::Both)]);
+    let package = folder_mod(
+        &scratch.path().join("mod"),
+        &[
+            ("horizon-mod.toml", &manifest("testmod", "")),
+            (
+                "data/testmod/tags/block/flag.json",
+                r#"{"neoforge:conditions":[{"type":"testmod:flag","value":true}],"values":["minecraft:stone"]}"#,
+            ),
+            // Conditions on files the build reads are what a root depends on.
+            (
+                "data/testmod/neoforge/structure_modifier/rabbits.json",
+                r#"{"neoforge:conditions":[{"type":"testmod:flag","value":true}],"type":"neoforge:add_spawns","structures":"minecraft:swamp_hut","spawners":{"type":"minecraft:rabbit","weight":3,"minCount":1,"maxCount":1}}"#,
+            ),
+        ],
+    );
+    let cache = scratch.path().join("cache");
+    let start = |enabled: bool| {
+        let conditions = LoadConditions::new(["testmod"]).with_lookup(
+            BTreeMap::from([("testmod".into(), "testmod".into())]),
+            move |name, args| {
+                (name == "testmod:flag").then(|| Ok(enabled && args["value"].as_bool().unwrap()))
+            },
+        );
+        super::super::resource_root_with_conditions(
+            &base,
+            Path::new(""),
+            std::slice::from_ref(&package),
+            &cache,
+            &inventory,
+            &conditions,
+        )
+        .unwrap()
+    };
+    let first = start(true);
+    let saved = fs::read_to_string(first.join("horizon-mod-content-handler-answers.json")).unwrap();
+    assert!(saved.contains("testmod:flag"), "the answers are recorded: {saved}");
+    // Same answers: the same root, without a build (the tag file is the one the build wrote).
+    let written = fs::metadata(first.join("data/testmod/tags/block/flag.json"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let again = start(true);
+    assert_eq!(first, again);
+    assert_eq!(
+        written,
+        fs::metadata(again.join("data/testmod/tags/block/flag.json"))
+            .unwrap()
+            .modified()
+            .unwrap()
+    );
+    // One answer changed: a new root, and the old one is left whole.
+    let changed = start(false);
+    assert_ne!(first, changed);
+    assert!(first.join("data/testmod/tags/block/flag.json").exists());
+    // The index now names the new one.
+    assert_eq!(start(false), changed);
+    // The old answers no longer match the index's root: built again, a third root.
+    let third = start(true);
+    assert_ne!(third, changed);
+    assert_ne!(third, first);
+}

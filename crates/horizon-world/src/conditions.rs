@@ -134,8 +134,10 @@ impl LoadConditions {
         if self.diagnostics.0.is_none() {
             self.diagnostics = Diagnostics::default();
         }
+        let lookup: std::sync::Arc<SharedLookup> = std::sync::Arc::new(lookup);
         self.registered = Some(RegisteredLookup(std::sync::Arc::new(LookupState {
-            lookup: Box::new(lookup),
+            lookup,
+            queries: std::sync::Mutex::new(BTreeMap::new()),
             owned,
             inventories: std::sync::Mutex::new(BTreeMap::from([(
                 self.mods.clone(),
@@ -148,6 +150,56 @@ impl LoadConditions {
     /// Whether this candidate has any registered condition handlers.
     pub fn has_registered(&self) -> bool {
         self.registered.is_some()
+    }
+
+    /// What identifies this load apart from its handlers' answers: the enabled packages, the
+    /// feature flags and the names the handlers own. Unlike `Hash`, it is the same in every
+    /// process, so a root built by an earlier start can be found again; the answers the handlers
+    /// give are checked by [`Self::answers_still_hold`] instead.
+    pub fn stable_hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        use std::hash::Hash;
+        self.mods.hash(state);
+        self.features.hash(state);
+        if let Some(registered) = &self.registered {
+            registered.0.owned.hash(state);
+        }
+    }
+
+    /// Every answer a registered handler has given this candidate so far, in a fixed order.
+    /// Empty without handlers.
+    pub fn handler_answers(&self) -> Vec<HandlerAnswer> {
+        let Some(registered) = &self.registered else {
+            return Vec::new();
+        };
+        let queries = registered
+            .0
+            .queries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queries
+            .iter()
+            .map(|((name, arguments), answer)| HandlerAnswer {
+                name: name.clone(),
+                arguments: arguments.clone(),
+                answer: answer.clone(),
+            })
+            .collect()
+    }
+
+    /// Asks this candidate's handlers each of `answers` again: whether every one gives the same
+    /// answer now. A tables root built from those answers is then what a build would write
+    /// again. False for arguments that no longer parse, and for any answer when there are no
+    /// handlers.
+    pub fn answers_still_hold(&self, answers: &[HandlerAnswer]) -> bool {
+        let Some(registered) = &self.registered else {
+            return answers.is_empty();
+        };
+        answers.iter().all(|saved| {
+            let Ok(arguments) = serde_json::from_str::<Value>(&saved.arguments) else {
+                return false;
+            };
+            (registered.0.lookup)(&saved.name, &arguments).is_some_and(|now| now == saved.answer)
+        })
     }
 
     /// Unknown condition kinds retain the built-in fail-closed behavior.
@@ -259,7 +311,18 @@ impl LoadConditions {
                 &loaded,
                 self.features.as_deref(),
                 items,
-                &*registered.0.lookup,
+                &|name: &str, node: &Value| {
+                    let answer = (registered.0.lookup)(name, node);
+                    if let Some(answer) = &answer {
+                        registered
+                            .0
+                            .queries
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert((name.to_owned(), node.to_string()), answer.clone());
+                    }
+                    answer
+                },
                 &registered.0.owned,
                 &mut |name| {
                     unknown.insert(name.to_owned());
@@ -385,8 +448,21 @@ pub type ConditionLookup<'a> = dyn Fn(&str, &Value) -> Option<Result<bool, Strin
 type SharedLookup = dyn Fn(&str, &Value) -> Option<Result<bool, String>> + Send + Sync;
 struct LookupState {
     inventories: std::sync::Mutex<BTreeMap<Vec<String>, Diagnostics>>,
-    lookup: Box<SharedLookup>,
+    lookup: std::sync::Arc<SharedLookup>,
+    /// Each (name, arguments) a handler answered, with the answer: what a cached build checks.
+    queries: std::sync::Mutex<BTreeMap<(String, String), Result<bool, String>>>,
     owned: BTreeMap<String, String>,
+}
+
+/// One answer of a registered condition handler, as a cached tables root records it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HandlerAnswer {
+    /// The condition's id.
+    pub name: String,
+    /// Its argument node, as JSON text.
+    pub arguments: String,
+    /// What the handler answered.
+    pub answer: Result<bool, String>,
 }
 #[derive(Clone)]
 struct RegisteredLookup(std::sync::Arc<LookupState>);
@@ -1072,5 +1148,88 @@ mod recipe_error_tests {
                 && error.contains("absent:condition")
         );
         assert!(!error.contains("tags/item/flag.json"));
+    }
+}
+
+#[cfg(test)]
+mod handler_answer_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn candidate(on: &Arc<AtomicBool>) -> LoadConditions {
+        let on = on.clone();
+        LoadConditions::new(["gem"]).with_lookup(
+            BTreeMap::from([("gem".into(), "gem".into())]),
+            move |name, args| {
+                (name == "gem:flag")
+                    .then(|| Ok(on.load(Ordering::Relaxed) && args["value"].as_bool() == Some(true)))
+            },
+        )
+    }
+
+    #[test]
+    fn answers_are_recorded_then_checked_against_the_handlers_again() {
+        let on = Arc::new(AtomicBool::new(true));
+        let conditions = candidate(&on);
+        let file = serde_json::json!({"neoforge:conditions":[{"type":"gem:flag","value":true}]});
+        assert!(conditions.handler_answers().is_empty());
+        assert!(conditions.allows_file(&file, "data/gem/tags/item/a.json"));
+        assert!(conditions.allows_file(&file, "data/gem/tags/item/b.json"));
+        let answers = conditions.handler_answers();
+        // The same question asked twice is one answer.
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].name, "gem:flag");
+        assert_eq!(answers[0].answer, Ok(true));
+        assert!(conditions.answers_still_hold(&answers));
+        // A later process starts from the saved text.
+        let saved: Vec<HandlerAnswer> =
+            serde_json::from_slice(&serde_json::to_vec(&answers).unwrap()).unwrap();
+        assert_eq!(saved, answers);
+        on.store(false, Ordering::Relaxed);
+        assert!(!conditions.answers_still_hold(&saved));
+        // A name the handlers no longer know does not hold either.
+        let unknown = [HandlerAnswer {
+            name: "gem:gone".into(),
+            arguments: "{}".into(),
+            answer: Ok(true),
+        }];
+        assert!(!conditions.answers_still_hold(&unknown));
+        assert!(!conditions.answers_still_hold(&[HandlerAnswer {
+            arguments: "not json".into(),
+            ..saved[0].clone()
+        }]));
+    }
+
+    #[test]
+    fn the_stable_hash_is_the_same_for_two_candidates_but_the_plain_hash_is_not() {
+        use std::hash::{Hash, Hasher};
+        let on = Arc::new(AtomicBool::new(true));
+        let (a, b) = (candidate(&on), candidate(&on));
+        let stable = |c: &LoadConditions| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            c.stable_hash(&mut hasher);
+            hasher.finish()
+        };
+        let plain = |c: &LoadConditions| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            c.hash(&mut hasher);
+            hasher.finish()
+        };
+        assert_eq!(stable(&a), stable(&b));
+        assert_ne!(plain(&a), plain(&b));
+        let other = LoadConditions::new(["gem", "other"]);
+        assert_ne!(stable(&a), stable(&other));
+    }
+
+    #[test]
+    fn without_handlers_only_an_empty_list_holds() {
+        let conditions = LoadConditions::new(["gem"]);
+        assert!(conditions.handler_answers().is_empty());
+        assert!(conditions.answers_still_hold(&[]));
+        assert!(!conditions.answers_still_hold(&[HandlerAnswer {
+            name: "gem:flag".into(),
+            arguments: "{}".into(),
+            answer: Ok(true),
+        }]));
     }
 }
