@@ -1174,6 +1174,9 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     assert!(delete_in(&home, &data, DEFAULT, true, &to_trash).is_err());
     assert!(delete_in(&home, &data, DEFAULT, false, &to_trash).is_err());
     assert!(find_in(&list_in(&home, &data), &custom.id).is_ok());
+    // Nor does it play or select that one; its own name still does.
+    assert!(find_in(&list_in(&home, &data), DEFAULT).is_err());
+    assert!(find_in(&list_in(&home, &data), "Horizon").is_ok());
     delete_in(&home, &data, &custom.id, true, &to_trash)
         .unwrap()
         .1

@@ -1078,8 +1078,13 @@ fn position_in(all: &[Instance], query: &str) -> Result<usize, String> {
     let q = query.trim();
     all.iter()
         .position(|i| i.id == q)
-        .or_else(|| all.iter().position(|i| folded_name_eq(&i.name, q)))
-        .or_else(|| all.iter().position(|i| bare_id(&i.id) == q))
+        // The default's id is reserved: with the default removed it names nothing, not an
+        // instance that happens to be called the same.
+        .or_else(|| {
+            let other = |i: &Instance| q != DEFAULT && folded_name_eq(&i.name, q);
+            all.iter().position(other)
+        })
+        .or_else(|| all.iter().position(|i| q != DEFAULT && bare_id(&i.id) == q))
         .ok_or_else(|| format!("No instance {q}: horizon-launcher instance list shows them"))
 }
 
@@ -1177,7 +1182,7 @@ fn delete_in(
     let own = own_folders(game_home)?.unwrap_or_default();
     let mut all = list_with_store(game_home, own, &mut store, false);
     let remaining_count = all.len().saturating_sub(1);
-    let instance = if exact_id || (store.default_hidden && query.trim() == DEFAULT) {
+    let instance = if exact_id {
         let q = query.trim();
         let pos = all
             .iter()
