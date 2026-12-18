@@ -1197,6 +1197,17 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     let ids: Vec<String> = list_in(&home, &data).into_iter().map(|i| i.id).collect();
     assert_eq!(ids, [DEFAULT]);
 
+    // The default also comes back for good when the last other one goes some other way.
+    let beta = create_in(&home, &data, "Beta", None, None).unwrap();
+    delete_in(&home, &data, DEFAULT, true, &to_trash)
+        .unwrap()
+        .1
+        .unwrap();
+    fs::remove_dir_all(&beta.work).unwrap();
+    let ids: Vec<String> = list_in(&home, &data).into_iter().map(|i| i.id).collect();
+    assert_eq!(ids, [DEFAULT]);
+    assert!(!Store::load(&data).unwrap().default_hidden);
+
     fs::remove_dir_all(&root).unwrap();
 }
 

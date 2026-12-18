@@ -494,7 +494,24 @@ fn list_in(game_home: &Path, data: &Path) -> Vec<Instance> {
             Err(e) => eprintln!("Horizon: instances.json is not saved: {e}"),
         }
     }
-    list_with_store(game_home, own.unwrap_or_default(), &mut store, true)
+    let was_hidden = store.default_hidden;
+    let list = list_with_store(game_home, own.unwrap_or_default(), &mut store, true);
+    if was_hidden && !store.default_hidden {
+        let restore = || {
+            let _lock = lock_store(data)?;
+            let mut saved = Store::load(data)?;
+            // The checked listing fails on an unreadable folder instead of reading it as empty.
+            list_checked_with_store(game_home, &mut saved)?;
+            if saved.default_hidden {
+                return Ok(());
+            }
+            saved.save(data)
+        };
+        if let Err(e) = restore() {
+            eprintln!("Horizon: instances.json is not saved: {e}");
+        }
+    }
+    list
 }
 
 fn own_folders(game_home: &Path) -> Result<Option<Vec<String>>, String> {
@@ -580,6 +597,10 @@ fn list_with_packs(
 ) -> Vec<Instance> {
     let show_default =
         !store.default_hidden || (own.is_empty() && ports.is_empty() && packs.is_empty());
+    // Once nothing else is left the default is back for good, however the last one went.
+    if show_default {
+        store.default_hidden = false;
+    }
     // One allocation for the result: growing by doubling would retain the
     // overshoot and hold the old and new buffers together at the last realloc.
     let mut out =
@@ -1168,9 +1189,9 @@ fn delete_in(
     };
     if instance.kind == Kind::Default {
         if remaining_count == 0 {
-            return Err(format!(
-                "{} is your only instance: create another instance before removing it.",
-                instance.name
+            return Err(crate::i18n::trf(
+                "{name} is your only instance: create another instance before removing it.",
+                &[("name", &instance.name)],
             ));
         }
         store.default_hidden = true;
