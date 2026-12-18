@@ -3582,7 +3582,7 @@ pub fn same_component_value(key: &str, a: &Tag, b: &Tag) -> bool {
             let (mut a, mut b) = (a.clone(), b.clone());
             canonical_nested_number_tags(key, &mut a);
             canonical_nested_number_tags(key, &mut b);
-            a == b
+            a == b || canonical_component_value(key, &a) == canonical_component_value(key, &b)
         }
         "minecraft:break_sound" => a == b || component_values::identifier_equal(Some(a), Some(b)),
         "minecraft:use_effects" => matches!(
@@ -4964,12 +4964,18 @@ mod tests {
             "minecraft:use_cooldown",
             &parse(r#"{seconds:2.0f,cooldown_group:"group"}"#),
         );
-        assert_eq!(got, parse(r#"{seconds:2.0f,cooldown_group:"minecraft:group"}"#));
+        assert_eq!(
+            got,
+            parse(r#"{seconds:2.0f,cooldown_group:"minecraft:group"}"#)
+        );
         let got = canonical_component_value(
             "minecraft:container_loot",
             &parse(r#"{loot_table:"chests/simple_dungeon"}"#),
         );
-        assert_eq!(got, parse(r#"{loot_table:"minecraft:chests/simple_dungeon"}"#));
+        assert_eq!(
+            got,
+            parse(r#"{loot_table:"minecraft:chests/simple_dungeon"}"#)
+        );
     }
 
     #[test]
