@@ -2277,6 +2277,7 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
                     }
                 }
                 "minecraft:container_loot" => {
+                    name_field(&mut map, "loot_table");
                     long_field(&mut map, "seed", Some(0));
                 }
                 "minecraft:enchantable" => {
@@ -2352,6 +2353,7 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
                     float_field(&mut map, "visibility", None);
                 }
                 "minecraft:use_cooldown" => {
+                    name_field(&mut map, "cooldown_group");
                     float_field(&mut map, "seconds", None);
                 }
                 "minecraft:use_effects" => {
@@ -4954,6 +4956,22 @@ mod tests {
     /// byte, codec defaults (`dispensable`, a potion effect's ambient,
     /// `seed`, empty pages) save nothing, a one-item holder set saves as
     /// the bare reference and a remainder count of one saves nothing.
+    /// Identifier fields of `use_cooldown` and `container_loot` save namespaced.
+    #[test]
+    fn cooldown_group_and_loot_table_save_namespaced() {
+        let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
+        let got = canonical_component_value(
+            "minecraft:use_cooldown",
+            &parse(r#"{seconds:2.0f,cooldown_group:"group"}"#),
+        );
+        assert_eq!(got, parse(r#"{seconds:2.0f,cooldown_group:"minecraft:group"}"#));
+        let got = canonical_component_value(
+            "minecraft:container_loot",
+            &parse(r#"{loot_table:"chests/simple_dungeon"}"#),
+        );
+        assert_eq!(got, parse(r#"{loot_table:"minecraft:chests/simple_dungeon"}"#));
+    }
+
     #[test]
     fn saved_components_take_their_codecs_tag_types() {
         let parse = |text: &str| horizon_core::nbt::parse_snbt(text).unwrap().0;
