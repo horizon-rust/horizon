@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import os
 import shutil
+from pathlib import Path
 
 
 def workflow_bash():
@@ -9,18 +10,20 @@ def workflow_bash():
     if os.name != "nt":
         return shutil.which("bash")
 
-    # WSL's launchers cannot use the native paths in the workflow fixtures.
-    paths = [d for d in os.get_exec_path()
-             if os.path.basename(os.path.normcase(os.path.normpath(d))) not in ("system32", "windowsapps")]
-    bash = shutil.which("bash", path=os.pathsep.join(paths))
-    if bash:
-        return bash
+    # On Windows shutil.which can search the current directory before PATH.
+    paths = [Path(os.path.abspath(d)) for d in os.get_exec_path() if d]
+    for folder in paths:
+        if folder.name.lower() in ("system32", "windowsapps"):
+            continue  # WSL launchers cannot use the native fixture paths.
+        bash = folder / "bash.exe"
+        if bash.is_file():
+            return str(bash)
     # Git for Windows often puts only Git/cmd on PATH.
-    git = shutil.which("git")
-    if git and os.path.basename(os.path.dirname(git)).lower() == "cmd":
-        candidate = os.path.join(os.path.dirname(os.path.dirname(git)), "bin", "bash.exe")
-        if os.path.isfile(candidate):
-            return candidate
+    for folder in paths:
+        if folder.name.lower() == "cmd" and (folder / "git.exe").is_file():
+            bash = folder.parent / "bin" / "bash.exe"
+            if bash.is_file():
+                return str(bash)
     return None
 
 

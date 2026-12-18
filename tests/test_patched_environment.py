@@ -4,6 +4,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from contextlib import chdir
 from pathlib import Path
 
 from tests.environment import patched_environment, workflow_bash
@@ -115,7 +116,8 @@ class WorkflowBashTests(unittest.TestCase):
             for path in [paths[0] / "bash.exe", paths[1] / "bash.exe", cmd / "git.exe", native]:
                 path.parent.mkdir(parents=True)
                 path.touch()
-            with patched_environment(PATH=os.pathsep.join(map(str, paths))):
+            # The working directory must not take precedence over the explicit search path.
+            with chdir(paths[1]), patched_environment(PATH=os.pathsep.join(map(str, paths))):
                 self.assertIsNone(workflow_bash())
                 git_bash.parent.mkdir()
                 git_bash.touch()
