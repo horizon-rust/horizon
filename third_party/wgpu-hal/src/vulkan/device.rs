@@ -2834,7 +2834,13 @@ impl crate::Device for super::Device {
             &self.shared.raw,
             self.shared.extension_fns.timeline_semaphore.as_ref(),
         );
-        lost_as_unfinished(latest, 0)
+        // Never below what a wait already answered: wgpu-core asserts the two agree.
+        lost_as_unfinished(
+            latest,
+            self.shared
+                .reached
+                .load(core::sync::atomic::Ordering::Relaxed),
+        )
     }
     unsafe fn wait(
         &self,
@@ -2846,10 +2852,13 @@ impl crate::Device for super::Device {
             .unwrap_or(Duration::MAX)
             .as_nanos()
             .min(u64::MAX as _) as u64;
-        lost_as_unfinished(
-            self.shared.wait_for_fence(fence, wait_value, timeout_ns),
-            false,
-        )
+        let result = self.shared.wait_for_fence(fence, wait_value, timeout_ns);
+        if let Ok(true) = result {
+            self.shared
+                .reached
+                .fetch_max(wait_value, core::sync::atomic::Ordering::Relaxed);
+        }
+        lost_as_unfinished(result, false)
     }
 
     unsafe fn start_graphics_debugger_capture(&self) -> bool {
