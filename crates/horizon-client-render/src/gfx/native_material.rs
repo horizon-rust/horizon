@@ -2186,6 +2186,7 @@ mod tests {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = target.create_view(&Default::default());
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -2360,6 +2361,7 @@ mod tests {
                     format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             let sampled = wgpu::TextureUsages::TEXTURE_BINDING;
@@ -2612,6 +2614,7 @@ struct TestOut {{
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: usage | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let sampled = wgpu::TextureUsages::TEXTURE_BINDING;
@@ -2724,6 +2727,7 @@ struct TestOut {{
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         });
         let views = targets
@@ -3013,6 +3017,7 @@ struct TestOut {{
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = target.create_view(&Default::default());
             let empty_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -3135,6 +3140,7 @@ struct TestOut {{
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 Default::default(),
                 &data,
@@ -3158,6 +3164,7 @@ struct TestOut {{
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
