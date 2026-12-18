@@ -476,10 +476,20 @@ impl Mob {
     pub fn vanilla_dims(&self) -> [f32; 3] {
         dims_array(self.dims_in_pose(self.pose()))
     }
-    /// The pose this mob is in (`Entity.getPose`): the stance its species
-    /// keeps in its own fields — a villager's bed, a camel's sit flag, an
-    /// avatar's stance — else the synced pose id.
+    /// The pose this mob is in (`Entity.getPose`): for a client copy, its
+    /// synched `DATA_POSE` (a player's or mannequin's `synced_pose`, any other
+    /// mob's `pose`); on the server, the stance its species keeps in its own
+    /// fields — a villager's bed, a camel's sit flag, an avatar's stance — else
+    /// the pose id.
     pub fn pose(&self) -> mod_api::Pose {
+        if self.client_copy {
+            let id = if matches!(&*self.kind.id, "minecraft:player" | "minecraft:mannequin") {
+                self.extra.synced_pose
+            } else {
+                self.extra.pose
+            };
+            return mod_api::Pose::from_id(i32::from(id));
+        }
         if super::villager::sleeping(self) {
             return mod_api::Pose::Sleeping;
         }
@@ -831,6 +841,7 @@ impl Mob {
         if self.no_physics {
             self.position = self.position.add_vector(wanted);
             self.horizontal_collision = false;
+            self.vertical_collision = false;
             self.vertical_collision_below = false;
             return;
         }
@@ -891,6 +902,7 @@ impl Mob {
         // A server's mobs are authoritative (`isLocalInstanceAuthoritative`):
         // the vertical flags update even without vertical movement.
         let vertical = wanted.y != moved.y;
+        self.vertical_collision = vertical;
         self.vertical_collision_below = vertical && wanted.y < 0.0;
         self.on_ground = self.vertical_collision_below;
         // Entity.setOnGroundWithMovement's checkSupportingBlock, before
@@ -1081,10 +1093,22 @@ impl Mob {
     ) {
         let before = self.position;
         self.position = from.add_vector(movement);
-        if delta.y.abs() > 0.0 {
-            // verticalCollisionBelow, then checkSupportingBlock.
-            self.on_ground = delta.y != movement.y && delta.y < 0.0;
-            self.check_supporting_block(w, Some(movement));
+        if self.no_physics {
+            self.horizontal_collision = false;
+            self.vertical_collision = false;
+            self.vertical_collision_below = false;
+        } else {
+            let differs = |a: f64, b: f64| (b - a).abs() >= f64::from(1.0e-5_f32);
+            self.horizontal_collision =
+                differs(delta.x, movement.x) || differs(delta.z, movement.z);
+            if delta.y.abs() > 0.0 {
+                let vertical = delta.y != movement.y;
+                self.vertical_collision = vertical;
+                self.vertical_collision_below = vertical && delta.y < 0.0;
+                // verticalCollisionBelow, then checkSupportingBlock.
+                self.on_ground = self.vertical_collision_below;
+                self.check_supporting_block(w, Some(movement));
+            }
         }
         self.movement_emission(w, movement, events);
         self.position = before;
