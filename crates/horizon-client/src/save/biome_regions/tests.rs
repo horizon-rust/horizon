@@ -694,3 +694,26 @@ fn a_selector_only_version_2_record_adopts_the_installed_regions_and_keeps_its_s
     assert_eq!(layout.selector, selector.clone());
     assert_eq!(layout.regions.len(), overworld().len());
 }
+
+/// A selector-only record (an imported world) is adopted when the world opens: the installed regions
+/// are in the record afterwards, with the record's own selector, and a second open changes nothing.
+#[test]
+fn opening_a_selector_only_record_adopts_the_installed_regions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layout = RegionLayout { selector: SelectorParams::current(), regions: Vec::new() };
+    layout.selector.version = 2;
+    layout.selector.salt = "-42".into();
+    let record = BiomeRegions {
+        dimensions: [("minecraft:overworld".to_string(), Arc::new(layout))].into(),
+        reported: BTreeSet::new(),
+    };
+    record.write(dir.path()).unwrap();
+    let opened = open_with(dir.path(), &mods(&["alpha", "zeta"]), &overworld()).unwrap().unwrap();
+    let layout = opened.layout("minecraft:overworld").unwrap();
+    assert_eq!((layout.selector.version, layout.selector.salt.as_str()), (2, "-42"));
+    assert_eq!(layout.regions.len(), overworld().len());
+    let bytes = fs::read(path(dir.path())).unwrap();
+    open_with(dir.path(), &mods(&["alpha", "zeta"]), &overworld()).unwrap();
+    assert_eq!(fs::read(path(dir.path())).unwrap(), bytes);
+    assert!(!adoptable_with(dir.path(), &overworld()));
+}

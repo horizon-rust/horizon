@@ -195,6 +195,12 @@ impl BiomeRegions {
         }
     }
 
+    /// A record that names dimensions but holds no region at all (what tb_record.py writes for an
+    /// imported Java world).
+    fn selector_only(&self) -> bool {
+        !self.dimensions.is_empty() && self.dimensions.values().all(|layout| layout.regions.is_empty())
+    }
+
     /// The installed regions in place of the saved ones: a region the record already holds
     /// keeps its saved weight, a new one takes its declared weight, and a dimension the record
     /// names keeps its selector.
@@ -297,6 +303,12 @@ fn open_with(
     let Some(mut record) = BiomeRegions::read(world)? else {
         return Ok(None);
     };
+    if record.selector_only() && !declarations.is_empty() {
+        // An imported world's record from terrablender/tb_record.py: a selector and no regions.
+        // The record exists only to be adopted, so adopt now and nobody has to click it.
+        record = record.adopted(declarations);
+        record.write(world).map_err(|why| why.to_string())?;
+    }
     let differences = record.differences(installed, declarations);
     if !differences.missing.is_empty() {
         let named: Vec<String> = differences
