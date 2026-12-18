@@ -143,3 +143,19 @@ fn a_timed_goal_never_hits_when_the_hit_tick_is_past_the_delay() {
     };
     assert!(h.is_empty(), "{h:?}");
 }
+
+#[test]
+fn a_swing_of_one_tick_never_hits() {
+    let Some(h) = goal_hits(timing(1, 1), 30) else {
+        return;
+    };
+    assert!(h.is_empty(), "hit_tick >= delay never hits: {h:?}");
+    // delay 2 with hit_tick 1 stays valid: one blow per swing.
+    let Some(h) = goal_hits(timing(2, 1), 30) else {
+        return;
+    };
+    assert!(
+        !h.is_empty(),
+        "a 2 tick swing hitting on its first tick: {h:?}"
+    );
+}

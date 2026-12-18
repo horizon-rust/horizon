@@ -1517,7 +1517,7 @@ impl MeleeTiming {
             if *counter == 0 {
                 *counter += 1;
             }
-            hit = *counter == self.hit_tick;
+            hit = *counter == self.hit_tick && self.hit_tick < self.delay;
             *timeout = 0;
         } else {
             *timeout += 1;
