@@ -2945,21 +2945,30 @@ def progression():
 
 
 def advancement_reward_fixtures(group_names):
+    # Every selected group's advancements, so a run of several groups installs all of them.
+    fixtures = {}
+    if 'inventory changed components' in group_names:
+        def sword(predicates):
+            return {'criteria': {'held': {'trigger': 'minecraft:inventory_changed', 'conditions': {
+                'items': [{'items': 'minecraft:iron_sword', 'predicates': predicates}]}}}}
+        fixtures.update({'h24861:worn': sword({'minecraft:damage': {'damage': 5}}),
+                         'h24861:sharp': sword({'minecraft:enchantments': [{'enchantments': 'minecraft:sharpness'}]}),
+                         'h24861:smite': sword({'minecraft:enchantments': [{'enchantments': 'minecraft:smite'}]})})
     if 'crafting recipe priority' in group_names:
-        return {f'h295:{name}': {'criteria': {'crafted': {
-                    'trigger': 'minecraft:crafter_recipe_crafted', 'conditions': {'recipes': recipe}}}}
-                for name, recipe in [('custom_crafted', 'parity:aaa_star'), ('wrong_recipe', 'parity:zzz_star')]}
-    if 'advancement reward functions' not in group_names:
-        return {}
-    def advancement(function=None):
-        value = {'criteria': {'never': {'trigger': 'minecraft:impossible'}}}
-        if function is not None:
-            value['rewards'] = {'function': function}
-        return value
-    return {'h291:reward': advancement('h291:reward'),
-            'h291:no_function': advancement(),
-            'h291:missing_function': advancement('h291:missing'),
-            'h291:alias': advancement('h291_alias')}
+        fixtures.update({f'h295:{name}': {'criteria': {'crafted': {
+                             'trigger': 'minecraft:crafter_recipe_crafted', 'conditions': {'recipes': recipe}}}}
+                         for name, recipe in [('custom_crafted', 'parity:aaa_star'), ('wrong_recipe', 'parity:zzz_star')]})
+    if 'advancement reward functions' in group_names:
+        def advancement(function=None):
+            value = {'criteria': {'never': {'trigger': 'minecraft:impossible'}}}
+            if function is not None:
+                value['rewards'] = {'function': function}
+            return value
+        fixtures.update({'h291:reward': advancement('h291:reward'),
+                         'h291:no_function': advancement(),
+                         'h291:missing_function': advancement('h291:missing'),
+                         'h291:alias': advancement('h291_alias')})
+    return fixtures
 
 
 def function_return_fixtures(group_names):
@@ -7144,6 +7153,26 @@ def crafting_recipe_priority(world=True):
     return ops + setup('/setblock 4 200 5 air', '/scoreboard objectives remove recipe_order')
 
 
+def inventory_changed_components():
+    """`InventoryChangeTrigger` through `AbstractContainerMenu.triggerSlotListeners`: a slot whose stack no longer
+    `ItemStack.matches` fires, so a change of the damage alone, or of a component alone, is checked again (#24861).
+    The smite criterion is the negative control."""
+    def granted(advancement, done):
+        sign = 'if' if done else 'unless'
+        return cmd(f'/execute {sign} entity @s[advancements={{{advancement}=true}}]', expect_result=1)
+    ops = setup('/tp @s 8.5 230 8.5 0 0', '/clear @s')
+    for advancement in ('h24861:worn', 'h24861:sharp', 'h24861:smite'):
+        ops += setup('/advancement revoke @s only ' + advancement)
+    steps = [('iron_sword', False, False),
+             ('iron_sword[damage=5]', True, False),
+             ('iron_sword[damage=5,enchantments={sharpness:1}]', True, True)]
+    for stack, worn, sharp in steps:
+        ops += [cmd('/item replace entity @s hotbar.0 with ' + stack), {'op': 'tick', 'n': 2},
+                cmd('/execute if items entity @s hotbar.0 minecraft:iron_sword', expect_result=1),
+                granted('h24861:worn', worn), granted('h24861:sharp', sharp), granted('h24861:smite', False)]
+    return ops + setup('/clear @s')
+
+
 def advancement_reward_functions():
     """Function-only impossible advancements isolate reward dispatch from triggers and XP/loot."""
     ops = setup('/forceload add 0 0 15 15', '/setblock 8 229 8 stone',
@@ -8484,6 +8513,7 @@ ISOLATED_ITEM_COUNT = frozenset({'item count predicate'})
 ISOLATED_SHULKER_LOCK = frozenset({'shulker external lock drop'})
 ISOLATED_POT_HOPPER = frozenset({'hopper pot saved slot'})
 ISOLATED_GROUPS = ISOLATED_REINFORCEMENTS | ISOLATED_RECIPES | ISOLATED_WOLF_ANGER | ISOLATED_FRAME_MAPS | ISOLATED_SPECTRAL_DURATION | ISOLATED_PICKUP_SAVE | ISOLATED_ORB_UUID | ISOLATED_STAND_FALL | ISOLATED_MAP_CRAFTING | ISOLATED_MACRO_TYPE | ISOLATED_ITEM_HEALTH | ISOLATED_POTION_ICONS | ISOLATED_JUKEBOX_CLOCK | ISOLATED_FUNCTION_FEEDBACK | ISOLATED_SEED_SYNC | ISOLATED_EFFECTIVE_PRESENCE | ISOLATED_BOAT_TREE | ISOLATED_GUEST_CLOSE | ISOLATED_POT_HOPPER | ISOLATED_ITEM_COUNT | ISOLATED_SHULKER_LOCK
+ISOLATED_GROUPS |= frozenset({'template sources'})
 
 
 def vehicle_fall_clip():
@@ -9152,6 +9182,7 @@ def groups():
         ('mob team command names', mob_team_command_names()),
         ('bell server glow', bell_server_glow()),
         ('advancement reward functions', advancement_reward_functions()),
+        ('inventory changed components', inventory_changed_components()),
         ('named weather predicates', named_weather_predicates()),
         ('named smoke predicates', named_smoke_predicates()),
         ('mining_efficiency_9021', mining_efficiency_9021()),

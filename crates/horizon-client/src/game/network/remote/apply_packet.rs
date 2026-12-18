@@ -44,6 +44,13 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_protocol::attachment_sync::CHANNEL => {
                 self.remote_attachment_sync(&p.data);
             }
+            // A mod-declared general entity paired by the server.
+            C::CustomPayload(p) if p.channel == horizon_protocol::general_entity::CHANNEL => {
+                self.remote_general_entity(&p.data);
+            }
+            C::CustomPayload(p) if p.channel == horizon_protocol::player_displacement::CHANNEL => {
+                self.remote_player_displacement(&p.data)?;
+            }
             // A mod menu type's block and its mod's bytes, just before the
             // menu's `OpenScreen`.
             C::CustomPayload(p) if p.channel == horizon_protocol::menu_extra::CHANNEL => {
@@ -105,7 +112,7 @@ impl Game<'_> {
             }
             C::Login(p) => {
                 // A client's parts, from the tags it plays with.
-                if let Err(e) = self.resolve_parts() {
+                if let Err(e) = self.bind_parts() {
                     log::warn!("Horizon: {e}");
                 }
                 // Configuration's tags, over the block ids the parts just bound.
@@ -128,11 +135,19 @@ impl Game<'_> {
                     r.last_input = 0;
                     r.was_sprinting = false;
                     r.attachments.clear();
+                    r.general_entities.clear();
                     r.viewed.clear();
                     // A new ClientPacketListener owns a fresh clock manager.
                     r.clocks.clear();
                     r.clock_game_time = 0;
                     self.world.game_time = 0;
+                    // ...and fresh chat state: its nextChatIndex is 0, so a
+                    // backend switch that logs in again without reconfiguring
+                    // counts its chat from 0 too.
+                    r.next_chat_index = 0;
+                    r.signatures = Default::default();
+                    r.chat_validators.clear();
+                    r.chat_sessions.clear();
                 }
                 // handleLogin makes a new MultiPlayerGameMode (carried index 0) and a
                 // new LocalPlayer (slot 0, no effects, riding nothing: the server
@@ -147,6 +162,8 @@ impl Game<'_> {
                     r.carried.set(Some(0));
                     // handleLogin makes a new ClientLevel: its predictions count from 0.
                     r.sequence = 0;
+                    // handleLogin: the new LocalPlayer starts at tickCount 0.
+                    r.own_tick_count = 0;
                     r.own_invisible = false;
                     r.own_glowing = false;
                     r.own_on_fire = false;
@@ -296,9 +313,10 @@ impl Game<'_> {
                 if let Some(r) = self.remote.as_mut() {
                     r.death_message = None;
                     r.health = (20.0, 20, 5.0);
-                    // handleRespawn: the new LocalPlayer is the camera.
+                    // handleRespawn: the new LocalPlayer is the camera and starts at tickCount 0.
                     r.camera = None;
                     self.spectated_camera_last.set(None);
+                    r.own_tick_count = 0;
                 }
                 self.capture(true);
                 if let Some((old_id, uuid)) = old_player {
@@ -505,14 +523,26 @@ impl Game<'_> {
                 } else {
                     Holder::Entity(p.id as u32)
                 };
+                // An accepted AddEntity can replace an id without RemoveEntities.
+                // Retire the old general row before binding the new entity's data.
+                if let Some(r) = self.remote.as_mut()
+                    && r.general_entities.remove(p.id)
+                {
+                    r.attachments.remove(&Holder::Entity(p.id as u32));
+                }
                 let previous_kind = self
                     .entity_initialization
                     .constructing_kind
                     .replace((p.id as u32, kind.clone()));
+                // Entity constructor fires EntityEvent.Size before EntityConstructing.
+                let constructed_size = self.native_client_entity_constructing_size(p.id, &kind);
                 self.initialize_entity(holder, &kind);
                 let replace = self.tracks_remote_entity(p.id);
                 self.spawn_entity(p.id, p.uuid, &kind, p.position, rotation);
                 if let Some(r) = self.remote.as_mut() {
+                    if let Some(tracked) = r.entities.get_mut(&p.id) {
+                        tracked.spawn_data = p.data;
+                    }
                     r.cart_lerps.remove(&p.id);
                     r.lerps.remove(&p.id);
                 }
@@ -520,11 +550,12 @@ impl Game<'_> {
                     p.id,
                     &kind,
                     p.position,
-                    (rotation[0], rotation[1]),
+                    (rotation[0], rotation[1], rotation[2]),
                     p.data,
                 ) {
                     self.spawn_added_projectile(&p, &kind, (rotation[0], rotation[1]), replace);
                 }
+                self.store_client_entity_size(p.id, constructed_size);
                 // Entity.recreateFromPacket: objects must exist before applying motion.
                 self.remote_motion(p.id, p.velocity);
                 if self.minecart_improvements()
@@ -549,6 +580,7 @@ impl Game<'_> {
                         r.level_player_names.remove(&id);
                         r.level_player_textures.remove(&id);
                         r.attachments.remove(&Holder::Entity(id as u32));
+                        r.general_entities.remove(id);
                     }
                 }
                 self.remove_entities(&p.ids);
@@ -995,6 +1027,21 @@ impl Game<'_> {
                         .and_then(|v| if let Value::Bool(b) = v { Some(*b) } else { None })
                 });
                 for (index, _, value) in &p.values {
+                    // Entity.DATA_NO_GRAVITY: Entity.isNoGravity for dropped
+                    // items (or pending items whose stack has not arrived yet).
+                    if *index == 5
+                        && let Value::Bool(no_gravity) = value
+                    {
+                        if let Some(d) = self.dropped.iter_mut().find(|d| d.id == p.id as u32) {
+                            d.no_gravity = *no_gravity;
+                        } else if let Some(pending) = self
+                            .remote
+                            .as_mut()
+                            .and_then(|r| r.pending_items.get_mut(&p.id))
+                        {
+                            pending.no_gravity = *no_gravity;
+                        }
+                    }
                     if *index == ITEM_ENTITY_ITEM
                         && let Value::Item(stack) = value
                     {
@@ -1019,6 +1066,7 @@ impl Game<'_> {
                 self.remote_object_data(p.id, &p.values);
                 self.remote_projectile_data(p.id, &p.values);
                 self.remote_dragon_data(p.id, &p.values);
+                self.native_client_entity_data_size(p.id, &p.values);
             }
             // ClientPacketListener.handleSetEquipment: what a mob or another
             // player holds and wears (EquipmentSlot ordinals).
@@ -1065,6 +1113,13 @@ impl Game<'_> {
                 }
             }
             C::TakeItemEntity(p) => {
+                if !self.is_logical_server()
+                    && mod_api::__private::listened(mod_api::HookId::ClientTakeItemEntity)
+                    && let Some(collected) = self.entity(p.item as u32)
+                {
+                    let collector = self.entity(p.player as u32);
+                    self.native_client_take_item_entity(collected, collector, p.amount);
+                }
                 // ClientPacketListener.handleTakeItemEntity: the pickup sound at
                 // the orb, item or arrow, whoever collects it (the server sends
                 // none); an entity this client doesn't track sounds at this player.
@@ -1218,6 +1273,7 @@ impl Game<'_> {
                 } else {
                     self.remote_dragon_hurt(p.id);
                 }
+                self.observe_client_living_hurt(&p);
             }
             C::HurtAnimation(p) => {
                 if self.remote.as_ref().is_some_and(|r| r.entity_id == p.id) {
@@ -1506,7 +1562,9 @@ impl Game<'_> {
                 }
                 if flash
                     && self.player.is_some()
-                    && let Some(damage) = previous.map(|health| health - p.health).filter(|v| *v > 0.0)
+                    && let Some(damage) = previous
+                        .map(|health| health - p.health)
+                        .filter(|v| *v > 0.0)
                 {
                     self.input_feedback(horizon_client::input_source::Feedback::Hurt(damage));
                 }
@@ -1561,7 +1619,7 @@ impl Game<'_> {
             }
             // ClientPacketListener.handleSetTime / ClientClockManager.handleUpdates:
             // advance all clocks to the packet's game time before applying its
-            // (possibly partial) updates. The sky still uses only the default clock.
+            // (possibly partial) updates. Tracks may also use non-default clocks.
             C::SetTime(p) => {
                 self.world.game_time = p.game_time;
                 self.remote_clock_tick();
@@ -2191,20 +2249,16 @@ impl Game<'_> {
             C::OpenBook(p) => self.remote_open_book(p.hand),
             // handleSetSpawn: ClientLevel.setRespawnData, which spawn compasses point at.
             C::SetDefaultSpawnPosition(p) => {
-                let [x, y, z] = border_adjusted_spawn(
-                    self.border.geometry(),
-                    p.pos.pos,
-                    |x, z| {
-                        self.world.motion_blocking(x, z, |s| {
-                            horizon_world::heightmap::HeightmapType::MotionBlocking.is_opaque(
-                                horizon_world::worldgen::terrain::TerrainBlockStates::heightmap_state(
-                                    &self.pack.assets.properties,
-                                    s,
-                                ),
-                            )
-                        })
-                    },
-                );
+                let [x, y, z] = border_adjusted_spawn(self.border.geometry(), p.pos.pos, |x, z| {
+                    self.world.motion_blocking(x, z, |s| {
+                        horizon_world::heightmap::HeightmapType::MotionBlocking.is_opaque(
+                            horizon_world::worldgen::terrain::TerrainBlockStates::heightmap_state(
+                                &self.pack.assets.properties,
+                                s,
+                            ),
+                        )
+                    })
+                });
                 self.spawn = (p.pos.dimension == "minecraft:overworld")
                     .then(|| Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5));
                 // 1.20.2 handleSetSpawn notified ReceivingLevelScreen here; the later

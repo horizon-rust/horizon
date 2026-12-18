@@ -756,6 +756,7 @@ dependencies = [
  "libc",
  "ring",
  "rustc-demangle",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2878,6 +2879,13 @@ name = "horizon-internals"
 version = "0.1.0"
 
 [[package]]
+name = "horizon-inventory"
+version = "0.1.0"
+dependencies = [
+ "horizon-mod-api",
+]
+
+[[package]]
 name = "horizon-items"
 version = "0.1.0"
 dependencies = [
@@ -3028,6 +3036,7 @@ dependencies = [
  "horizon-core",
  "horizon-mod-api",
  "horizon-mod-api-macros",
+ "horizon-mod-source",
  "horizon-mod-surface",
  "horizon-mod-vocab",
  "horizon-shader-api",
@@ -3087,7 +3096,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
  "tempfile",
- "toml",
 ]
 
 [[package]]
@@ -3198,6 +3206,7 @@ dependencies = [
  "horizon-friends",
  "horizon-game",
  "horizon-heartbeat",
+ "horizon-inventory",
  "horizon-name-tag",
  "horizon-official-servers",
  "horizon-perf-share",
@@ -3491,6 +3500,18 @@ dependencies = [
 [[package]]
 name = "horizon-simd"
 version = "0.1.0"
+
+[[package]]
+name = "horizon-stage"
+version = "0.1.0"
+dependencies = [
+ "horizon-mod-api-gen",
+ "horizon-mod-package",
+ "horizon-mod-source",
+ "horizon-mod-surface",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "horizon-system"
