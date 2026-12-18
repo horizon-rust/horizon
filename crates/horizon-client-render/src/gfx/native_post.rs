@@ -1275,6 +1275,7 @@ fn albedo_target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
         dimension: wgpu::TextureDimension::D2,
         format: super::native_material::ALBEDO_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        texture_binding_view_dimension: None,
         view_formats: &[],
     })
 }
