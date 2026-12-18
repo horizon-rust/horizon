@@ -179,6 +179,7 @@ pub fn changes_game(
             r#loop,
             world_control: _,
             level_reset: _,
+            level_unload: _,
             http: _,
             microphone: _,
         } = native;
@@ -320,6 +321,7 @@ impl Bundle {
             version: Some(self.manifest.version.clone()),
             api: format!("native-1/{}/{}", native.horizon, native.mixins),
             game: Some(native.game.clone()),
+            jars: self.manifest.jar.clone(),
             ..Facts::default()
         }
     }
