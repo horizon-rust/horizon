@@ -59,6 +59,18 @@ pub struct LanSettings {
     pub force_game_mode: bool,
 }
 
+/// A player on their way from one game to another, with what their host keeps for them
+/// ([`LanHost::take_player_kit`], [`LanHost::give_player_kit`]).
+pub(super) struct PlayerKit {
+    pub guest: horizon_client::lan::guest::Guest,
+    play: Option<super::lan_actions::GuestPlay>,
+    menus: Option<super::lan_menus::GuestMenus>,
+    pose: Option<horizon_client::pose::Pose>,
+    mob_player: Option<(u32, u32)>,
+    mob_state: Option<(u32, (i32, bool, Option<i32>))>,
+    pub combat: Option<super::combat::CombatTracker>,
+}
+
 pub(super) struct LanHost {
     pub hub: Hub,
     /// The mods heard that everyone still here leaves with the server.
@@ -71,7 +83,7 @@ pub(super) struct LanHost {
     pub broken: Vec<[f64; 3]>,
     /// Hurt time, death and swing time (while swinging) of the mobs guests
     /// see; the players' hurt time by entity id.
-    mob_state: HashMap<super::Dim, HashMap<u32, (i32, bool, Option<i32>)>>,
+    pub(in crate::game) mob_state: HashMap<super::Dim, HashMap<u32, (i32, bool, Option<i32>)>>,
     /// Each placed guest's pose as the mods last heard it
     /// (`native_entity_pose_change`), by connection.
     pub poses: HashMap<u32, horizon_client::pose::Pose>,
@@ -90,6 +102,10 @@ pub(super) struct LanHost {
     /// Guests' commands waiting for the hub to be back in `self.lan`, where
     /// a command can reach every player (game/network/lan_actions/commands.rs).
     pub commands: Vec<super::lan_actions::GuestCommand>,
+    /// Commands that asked another region for something and wait for its answer (`/tp <player>` for a player
+    /// in another region), with the server tick each first asked in and the one it last ran in: run again once
+    /// per tick until answered (game/runtime/region_tasks.rs).
+    pub deferred_commands: Vec<(super::lan_actions::GuestCommand, u64, u64)>,
     /// Mods' quiet commands waiting to run a few a tick (game/network/lan_quiet.rs).
     pub quiet: std::collections::VecDeque<super::lan_quiet::QuietBatch>,
     /// Far terrain sampled for Horizon clients (game/network/lan_far.rs); None when
@@ -115,6 +131,173 @@ pub(super) struct LanHost {
     /// Pearls from the players' files waiting for their chunks
     /// (game/network/lan_ender_pearls.rs).
     pub(super) ender_pearls: Vec<super::lan_ender_pearls::WaitingPearl>,
+}
+
+impl LanHost {
+    /// A host for one region's players on a region thread, made once per region game; each tick it is lent the
+    /// region's players ([`LanHost::lend_region`]).
+    pub(super) fn region_shell(&self) -> LanHost {
+        LanHost {
+            hub: self.hub.region_shell(),
+            players_told_left: false,
+            settings: self.settings,
+            play: HashMap::new(),
+            menus: HashMap::new(),
+            broken: Vec::new(),
+            mob_state: HashMap::new(),
+            poses: HashMap::new(),
+            mob_players: Default::default(),
+            owner: None,
+            waypoints: Default::default(),
+            waypoint_dead: Default::default(),
+            border_sent: None,
+            commands: Vec::new(),
+            deferred_commands: Vec::new(),
+            quiet: Default::default(),
+            far: None,
+            braked: std::time::Instant::now(),
+            native_commands_sent: self.native_commands_sent,
+            sleep_ignored: Default::default(),
+            states: Default::default(),
+            states_next_entity: None,
+            idle_states: Default::default(),
+            ender_pearls: Vec::new(),
+        }
+    }
+
+    /// Test only: mark `uuid` as this host's integrated owner, as the
+    /// integrated server does for its own player.
+    #[cfg(test)]
+    pub(in crate::game) fn set_owner_for_test(&mut self, uuid: u128) {
+        self.owner = Some(Owner { uuid, saved: None });
+    }
+
+    /// The players on `conns` (with their turns' state) and what is kept for the mobs `mobs` (the guest each sees,
+    /// its hurt and swing state), lent to region host `r` for its tick; `guests` are the ones the hub split off for
+    /// every region at once.
+    pub(super) fn lend_region(
+        &mut self,
+        r: &mut LanHost,
+        conns: &[u32],
+        mobs: &[u32],
+        dim: super::Dim,
+        guests: Vec<horizon_client::lan::guest::Guest>,
+    ) {
+        // A shell kept from another level (a spare game is reused) holds that level's players.
+        r.hub.set_dimension(&self.hub.config.dimension.clone());
+        r.hub.copy_region_settings(&self.hub);
+        r.native_commands_sent = self.native_commands_sent;
+        r.sleep_ignored = self.sleep_ignored.clone();
+        for guest in &guests {
+            guest.trace_handoff("split");
+        }
+        r.hub.guests.extend(guests);
+        for conn in conns {
+            if let Some(p) = self.play.remove(conn) {
+                r.play.insert(*conn, p);
+            }
+            if let Some(menus) = self.menus.remove(conn) {
+                r.menus.insert(*conn, menus);
+            }
+            if let Some(p) = self.poses.remove(conn) {
+                r.poses.insert(*conn, p);
+            }
+        }
+        let entity_ids: Vec<u32> = r.hub.guests.iter().map(|g| g.entity_id as u32).collect();
+        let states = self.mob_state.entry(dim).or_default();
+        let region_states = r.mob_state.entry(dim).or_default();
+        for id in mobs.iter().chain(&entity_ids) {
+            if let Some(c) = self.mob_players.remove(id) {
+                r.mob_players.insert(*id, c);
+            }
+            if let Some(s) = states.remove(id) {
+                region_states.insert(*id, s);
+            }
+        }
+    }
+
+    /// The player on `conn` with what this host keeps for them, taken out to hand to another game's host (a
+    /// teleport into another region): the other half of [`LanHost::give_player_kit`]. None when no such player
+    /// is here.
+    pub(super) fn take_player_kit(&mut self, conn: u32, dim: super::Dim) -> Option<PlayerKit> {
+        let guest = self.hub.hand_guests(&[conn]).pop()?;
+        self.hub.keep_scoreboard_away(&guest);
+        let id = guest.entity_id as u32;
+        Some(PlayerKit {
+            play: self.play.remove(&conn),
+            menus: self.menus.remove(&conn),
+            pose: self.poses.remove(&conn),
+            mob_player: self.mob_players.remove(&id).map(|c| (id, c)),
+            mob_state: self
+                .mob_state
+                .get_mut(&dim)
+                .and_then(|s| s.remove(&id))
+                .map(|s| (id, s)),
+            combat: None,
+            guest,
+        })
+    }
+
+    /// A player taken out of another game's host by [`LanHost::take_player_kit`], joined to this one's.
+    pub(super) fn give_player_kit(&mut self, kit: PlayerKit, dim: super::Dim) {
+        let conn = kit.guest.conn;
+        if let Some(p) = kit.play {
+            self.play.insert(conn, p);
+        }
+        if let Some(m) = kit.menus {
+            self.menus.insert(conn, m);
+        }
+        if let Some(p) = kit.pose {
+            self.poses.insert(conn, p);
+        }
+        if let Some((id, c)) = kit.mob_player {
+            self.mob_players.insert(id, c);
+        }
+        if let Some((id, s)) = kit.mob_state {
+            self.mob_state.entry(dim).or_default().insert(id, s);
+        }
+        kit.guest.trace_handoff("transfer");
+        self.hub.guests.push(kit.guest);
+        self.hub.restore_guest_order();
+    }
+
+    /// Region host `r`, merged into this region's: its players and what is kept for them and their mobs.
+    pub(super) fn take_peer_region(&mut self, r: &mut LanHost) {
+        self.hub.take_peer_guests(&mut r.hub);
+        self.play.extend(r.play.drain());
+        self.menus.extend(r.menus.drain());
+        self.poses.extend(r.poses.drain());
+        self.mob_players.extend(r.mob_players.drain());
+        for (dim, states) in r.mob_state.iter_mut() {
+            self.mob_state
+                .entry(*dim)
+                .or_default()
+                .extend(states.drain());
+        }
+        self.broken.append(&mut r.broken);
+        self.commands.append(&mut r.commands);
+        self.quiet.extend(r.quiet.drain(..));
+        self.ender_pearls.append(&mut r.ender_pearls);
+    }
+
+    /// Region host `r`'s players back, with what their region's tick left for the server's host.
+    pub(super) fn take_region_back(&mut self, r: &mut LanHost) {
+        self.hub.take_guests_back(&mut r.hub);
+        self.play.extend(r.play.drain());
+        self.menus.extend(r.menus.drain());
+        self.poses.extend(r.poses.drain());
+        self.mob_players.extend(r.mob_players.drain());
+        for (dim, states) in r.mob_state.iter_mut() {
+            self.mob_state
+                .entry(*dim)
+                .or_default()
+                .extend(states.drain());
+        }
+        self.broken.append(&mut r.broken);
+        self.commands.append(&mut r.commands);
+        self.quiet.extend(r.quiet.drain(..));
+        self.ender_pearls.append(&mut r.ender_pearls);
+    }
 }
 
 impl Game<'_> {
@@ -216,7 +399,12 @@ fn mob_variant_meta(
     defaults: &mut Vec<(u8, i32, Value)>,
 ) {
     let (kind, e) = (m.kind.id.as_str(), &m.extra);
-    let id = |registry: &str, name: &str| sync.id(registry, &format!("minecraft:{name}"));
+    let id = |registry: &str, name: &str| {
+        sync.id(
+            registry,
+            &horizon_client::mobs::pack_variants::qualified(name),
+        )
+    };
     match kind {
         // Axolotl.DATA_VARIANT (after AgeableMob's two).
         "minecraft:axolotl" => {
@@ -247,7 +435,6 @@ fn mob_variant_meta(
             // Each registry's default (`define(DATA_VARIANT_ID, ... TEMPERATE)`)
             // stays out of the pairing data, as other default values do.
             let name = horizon_client::mobs::finalize::variant_name(m.species(), e.variant);
-            let name = name.trim_start_matches("minecraft:");
             if let Some(v) = id(registry, name)
                 && name != "temperate"
             {
@@ -371,7 +558,9 @@ pub(super) fn mob_effect_meta(m: &Mob, hub: &Hub) -> Vec<(u8, i32, Value)> {
 
 /// [`mob_meta`] from the synced tables alone, so the tick's helper threads can build it
 /// (`mob_states.rs`). `effects` is [`mob_effect_meta`]: the hub's particles need the hub, so the
-/// server thread makes them.
+/// server thread makes them. `TamableAnimal.defineSynchedData`'s flags and
+/// owner follow AgeableMob's two entries for every tamable kind, the
+/// nautili included.
 pub(super) fn mob_meta_sync(
     m: &Mob,
     sync: &SyncData,
@@ -421,6 +610,11 @@ pub(super) fn mob_meta_sync(
     // A name taken away or hidden again is sent as none / false.
     defaults.push((2, serializer::OPTIONAL_COMPONENT, Value::OptText(None)));
     defaults.push((3, serializer::BOOLEAN, Value::Bool(false)));
+    // Entity.DATA_NO_GRAVITY: Entity.isNoGravity.
+    if m.no_gravity {
+        meta.push((5, serializer::BOOLEAN, Value::Bool(true)));
+    }
+    defaults.push((5, serializer::BOOLEAN, Value::Bool(false)));
     // LivingEntity.DATA_LIVING_ENTITY_FLAGS: using an item 1, in the off
     // hand 2 (a skeleton draws its bow). A drinking witch is the exception:
     // vanilla never sets these for her drink (her `usingTime` ends her own
@@ -480,7 +674,12 @@ pub(super) fn mob_meta_sync(
         }
     }
     let e = &m.extra;
-    let id = |registry: &str, name: &str| sync.id(registry, &format!("minecraft:{name}"));
+    let id = |registry: &str, name: &str| {
+        sync.id(
+            registry,
+            &horizon_client::mobs::pack_variants::qualified(name),
+        )
+    };
     // Pig.DATA_BOOST_TIME and Strider.DATA_BOOST_TIME (18, the first entry
     // after AgeableMob's two). The total `boost()` stored in `counter2`.
     // The default 0 is not registered: vanilla never writes it back, and the
@@ -512,8 +711,8 @@ pub(super) fn mob_meta_sync(
         }
         // Bat.DATA_ID_FLAGS: resting in bit 0, flying by default.
         "minecraft:bat" => {
-            if e.flag {
-                meta.push((16, serializer::BYTE, Value::Byte(1)));
+            if e.bat_flags != 0 {
+                meta.push((16, serializer::BYTE, Value::Byte(e.bat_flags)));
             }
             defaults.push((16, serializer::BYTE, Value::Byte(0)));
         }
@@ -573,6 +772,17 @@ pub(super) fn mob_meta_sync(
             }
             defaults.push((18, serializer::BYTE, Value::Byte(0)));
         }
+        // AbstractNautilus extends TamableAnimal, so its flags and owner take
+        // the same entries (its DASH follows at 20, the zombie's variant at 21).
+        "minecraft:nautilus" | "minecraft:zombie_nautilus" => {
+            tame_owner_meta(e.owner, meta, defaults);
+            // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
+            let flags = i8::from(e.sitting_pose) | if e.tame { 4 } else { 0 };
+            if flags != 0 {
+                meta.push((18, serializer::BYTE, Value::Byte(flags)));
+            }
+            defaults.push((18, serializer::BYTE, Value::Byte(0)));
+        }
         "minecraft:cat" | "minecraft:wolf" => {
             tame_owner_meta(e.owner, meta, defaults);
             // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
@@ -581,13 +791,12 @@ pub(super) fn mob_meta_sync(
                 meta.push((18, serializer::BYTE, Value::Byte(flags)));
             }
             defaults.push((18, serializer::BYTE, Value::Byte(0)));
-            let (index, registry, name) = if kind == "minecraft:cat" {
-                let v = horizon_client::mobs::tame::CAT_VARIANTS[(e.variant as usize).min(10)];
-                (20, "minecraft:cat_variant", v)
+            let (index, registry) = if kind == "minecraft:cat" {
+                (20, "minecraft:cat_variant")
             } else {
-                let v = horizon_client::mobs::tame::WOLF_VARIANTS[(e.variant as usize).min(8)].0;
-                (23, "minecraft:wolf_variant", v)
+                (23, "minecraft:wolf_variant")
             };
+            let name = horizon_client::mobs::finalize::variant_name(m.species(), e.variant);
             let serializer = if index == 20 {
                 serializer::CAT_VARIANT
             } else {
@@ -680,7 +889,6 @@ pub(super) fn mob_meta_sync(
         }
         // Villager.DATA_VILLAGER_DATA and ZombieVillager's (after Zombie's three).
         "minecraft:villager" | "minecraft:zombie_villager" => {
-            use horizon_client::mobs::render::VILLAGER_TYPES;
             if kind == "minecraft:villager" {
                 unhappy_counter(m, meta, defaults);
             } else {
@@ -690,11 +898,15 @@ pub(super) fn mob_meta_sync(
                 }
                 defaults.push((19, serializer::BOOLEAN, Value::Bool(false)));
             }
-            let villager_type = VILLAGER_TYPES[e.variant as usize % VILLAGER_TYPES.len()];
+            let villager_type = if e.villager_type.is_some() {
+                "minecraft:plains"
+            } else {
+                horizon_client::mobs::villager_types::type_id(m)
+            };
             let profession =
                 horizon_client::mobs::villager::profession_id(e.profession.index().unwrap_or(0));
             if let (Some(t), Some(p)) = (
-                id("minecraft:villager_type", villager_type),
+                sync.id("minecraft:villager_type", villager_type),
                 id("minecraft:villager_profession", profession),
             ) {
                 let index = if kind == "minecraft:villager" { 19 } else { 20 };
@@ -705,6 +917,19 @@ pub(super) fn mob_meta_sync(
                     Value::Ids(vec![t, p, level]),
                 ));
             }
+            use horizon_protocol::entity_data::HORIZON_VILLAGER_TYPE;
+            if let Some(name) = &e.villager_type {
+                meta.push((
+                    HORIZON_VILLAGER_TYPE,
+                    serializer::STRING,
+                    Value::VillagerType(Some(name.clone())),
+                ));
+            }
+            defaults.push((
+                HORIZON_VILLAGER_TYPE,
+                serializer::STRING,
+                Value::VillagerType(None),
+            ));
         }
         // Phantom.ID_SIZE (after Mob's flags).
         "minecraft:phantom" => {
@@ -1032,7 +1257,7 @@ pub(super) fn mob_meta_sync(
 }
 
 /// `TamableAnimal.DATA_OWNERUUID_ID`: the owner reference follows the flags
-/// for parrots, cats and wolves and defaults to an empty optional value.
+/// for parrots, cats, wolves and nautili and defaults to an empty optional.
 fn tame_owner_meta(
     owner: Option<[i32; 4]>,
     meta: &mut Vec<(u8, i32, Value)>,
@@ -1368,7 +1593,8 @@ impl Game<'_> {
         self.bind_guest_residency(&mut hub);
         self.passages.record_on(&mut hub);
         hub.rule_registry = self.level.rule_registry.clone();
-        hub.sync_attachments = !mod_api::__private::mods().is_empty();
+        hub.sync_attachments = !mod_api::__private::mods().is_empty()
+            || !mod_api::__private::general_entity_type_declarations().is_empty();
         hub.flat_world = self.world_flat;
         hub.debug_world = self.world_debug;
         let port = hub.lan.port;
@@ -1390,6 +1616,7 @@ impl Game<'_> {
             waypoint_dead: Default::default(),
             border_sent: None,
             commands: Vec::new(),
+            deferred_commands: Vec::new(),
             quiet: std::collections::VecDeque::new(),
             far,
             native_commands_sent: None,
@@ -1399,6 +1626,7 @@ impl Game<'_> {
             idle_states: Default::default(),
             ender_pearls: Vec::new(),
         });
+        self.sync_hub_clocks();
         self.audio.capture = Some(Vec::new());
         Ok(())
     }
@@ -1497,6 +1725,10 @@ impl Game<'_> {
             let closed = catch_unwind(AssertUnwindSafe(|| {
                 if self.enter_level(dim).is_ok() {
                     self.guest_close_all(conn);
+                    // The inventory menu's own 2x2 grid too (`InventoryMenu.removed`):
+                    // `guest_close_all` closes the open container only, and the grid is
+                    // not in the player file, so it goes back before the save.
+                    self.lan_crafting_closed(conn, Some(0));
                 }
             }));
             if let Err(payload) = closed {
@@ -1507,8 +1739,14 @@ impl Game<'_> {
         if let Err(e) = self.enter_level(back) {
             log::error!("could not reopen {}: {e}", back.id());
         }
-        self.save_leaving_pass(false, &mut panic);
-        self.save_leaving_pass(true, &mut panic);
+        // These are shutdown saves, not individual HostEvent::Left disconnects.
+        // Do not advance player inventories past a failed world save on shutdown.
+        if self.save.storage_failure().is_none() {
+            self.save_leaving_pass(false, &mut panic);
+        }
+        if self.save.storage_failure().is_none() {
+            self.save_leaving_pass(true, &mut panic);
+        }
         if let Some(host) = self.lan.as_ref() {
             for guest in host.hub.guests.iter() {
                 if matches!(self.stop_save(guest.uuid), StopSave::Failed { .. }) {
@@ -1532,6 +1770,9 @@ impl Game<'_> {
         use std::panic::{AssertUnwindSafe, catch_unwind};
         let count = self.lan.as_ref().map_or(0, |host| host.hub.guests.len());
         for i in 0..count {
+            if self.save.storage_failure().is_some() {
+                break;
+            }
             let Some(guest) = (self.lan.as_ref()).and_then(|host| host.hub.guests.get(i)) else {
                 break;
             };
@@ -1592,7 +1833,9 @@ impl Game<'_> {
     /// `take_parent_vehicle`, `PlayerList.save`): an integrated server's owner
     /// into the level (`/data`) and their file (`playerdata::save_owner`),
     /// anyone else into their own file. `PlayerEvent.SaveToFile` is heard only for a file that
-    /// was written.
+    /// was written. The guest record holds the live attachments: the game's
+    /// `player_state.attachments` holds them only for the length of a turn, and a save runs
+    /// outside one.
     pub(super) fn save_guest(&mut self, guest: &mut horizon_client::lan::guest::Guest) {
         if !guest.participates_in_player_simulation() {
             return;
@@ -1604,24 +1847,32 @@ impl Game<'_> {
             let max_stack = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
             let census = self.lan.as_mut().and_then(|host| {
                 let tick = host.hub.ticks;
-                let provenance = host.hub.provenance_host_mut()?;
+                let mut provenance = host.hub.provenance_host_mut()?;
                 let mut view = provenance.census_view(&max_stack);
                 view.player(guest, true, false);
                 view.saved_vehicle(guest);
                 Some((tick, view.finish()))
             });
-            let saved = if self
+            let owner = self
                 .lan
                 .as_ref()
                 .and_then(|host| host.owner.as_ref())
-                .is_some_and(|o| o.uuid == guest.uuid)
+                .map(|owner| owner.uuid);
+            // An autosave's `level.dat` may still be in flight: the owner's rewrite below is of
+            // the same file, and is the one that must be last.
+            if owner == Some(guest.uuid)
+                && let Err(e) = self.world_writes.flush()
             {
-                playerdata::save_owner_live(
-                    guest,
-                    &mut self.level,
-                    &self.world_root,
-                    Some(&self.player_state.attachments),
-                )
+                log::warn!("Horizon: an autosave's level.dat did not reach the disk: {e}");
+            }
+            let saved = if owner == Some(guest.uuid) {
+                // The record's map is the live one outside the owner's own turn, and a save runs
+                // outside one: the turn's slot is empty here.
+                debug_assert!(
+                    self.lan_acting_uuid != Some(guest.uuid),
+                    "the owner was saved during their own turn"
+                );
+                playerdata::save_owner(guest, &mut self.level, &self.world_root)
             } else {
                 self.player_autosaves
                     .save_after_disk(guest, &self.world_root, census.is_some())
@@ -1748,9 +1999,25 @@ impl Game<'_> {
     }
     /// `ServerPlayer.loadAndSpawnParentVehicle`: a guest whose file names the
     /// vehicle it rode rides it again, once the vehicle is in the world.
+    ///
+    /// A vehicle that has not come by `ARRIVAL_STUCK_TICKS` of the rider's waiting for it is not coming
+    /// (destroyed, unloaded or lost on the way): the guest forgets it, and its file with it, so that a relog
+    /// does not seat the rider on a vehicle that is gone.
     fn restore_guest_vehicles(&mut self) {
         let Some(host) = self.lan.as_ref() else {
             return;
+        };
+        let ready = |g: &horizon_client::lan::guest::Guest| {
+            let chunk = (
+                (g.position[0].floor() as i32).div_euclid(16),
+                (g.position[2].floor() as i32).div_euclid(16),
+            );
+            g.placed
+                && g.vehicle.is_none()
+                && g.dimension == self.dim.id()
+                && g.sent_chunks.contains(&chunk)
+                // A rider whose trip through a portal is still finding its exit rides on arriving.
+                && !self.on_server_trip(g.conn)
         };
         let waiting: Vec<(usize, [i32; 4])> = host
             .hub
@@ -1758,17 +2025,7 @@ impl Game<'_> {
             .iter()
             .enumerate()
             .filter_map(|(i, g)| Some((i, g.saved_vehicle?)))
-            .filter(|(i, _)| {
-                let g = &host.hub.guests[*i];
-                let chunk = (
-                    (g.position[0].floor() as i32).div_euclid(16),
-                    (g.position[2].floor() as i32).div_euclid(16),
-                );
-                g.placed
-                    && g.vehicle.is_none()
-                    && g.dimension == self.dim.id()
-                    && g.sent_chunks.contains(&chunk)
-            })
+            .filter(|(i, _)| ready(&host.hub.guests[*i]))
             .collect();
         for (i, uuid) in waiting {
             let Some(host) = self.lan.as_ref() else {
@@ -1790,10 +2047,28 @@ impl Game<'_> {
                             p.remove(&"RootVehicle".into());
                         }
                         g.saved_vehicle = None;
+                        g.saved_vehicle_waited = 0;
                     });
                     continue;
                 }
-                crate::game::persist::SavedVehicle::Retry => continue,
+                crate::game::persist::SavedVehicle::Retry => {
+                    let Some(host) = self.lan.as_mut() else {
+                        return;
+                    };
+                    host.hub.guests.update(i, |g| {
+                        g.saved_vehicle_waited += 1;
+                        if g.saved_vehicle_waited
+                            > crate::game::region_entities::ARRIVAL_STUCK_TICKS
+                        {
+                            if let Some(horizon_core::nbt::Tag::Compound(p)) = &mut g.saved {
+                                p.remove(&"RootVehicle".into());
+                            }
+                            g.saved_vehicle = None;
+                            g.saved_vehicle_waited = 0;
+                        }
+                    });
+                    continue;
+                }
             };
             let order = self.boarding_order(id, entity, true);
             let Some(host) = self.lan.as_mut() else {
@@ -1806,6 +2081,7 @@ impl Game<'_> {
                 g.vehicle = Some(id);
                 g.vehicle_order = order;
                 g.saved_vehicle = None;
+                g.saved_vehicle_waited = 0;
                 // Pair the stationary restored entities before their passenger packet.
                 g.moved = true;
             });
@@ -1908,7 +2184,8 @@ impl Game<'_> {
         host.play.entry(conn).or_default().stats = stats;
     }
     /// The integrated server's owner into the world's player, for `Level::write`.
-    /// Returns the owner's uuid and name when they were stored.
+    /// Returns the owner's uuid and name when they were stored. The owner's guest record
+    /// holds their live attachments; a save runs outside the owner's turn.
     pub(super) fn store_owner(&mut self) -> Option<(u128, String)> {
         let uuid = self.lan.as_ref().and_then(|h| h.owner.as_ref())?.uuid;
         let (riding, dim, others) = self.lan.as_ref().and_then(|h| {
@@ -1928,16 +2205,16 @@ impl Game<'_> {
                 }
                 return None;
             };
-            let live = Some(game.player_state.attachments.clone());
+            // The record holds the owner's live map; `player_state` has one only within a turn.
+            debug_assert!(
+                game.lan_acting_uuid != Some(uuid),
+                "the owner was saved during their own turn"
+            );
             // The warden spawn tracker is saved with the player (#16696).
             let warden = game.warden_tracker_tag();
             host.hub.guests.update(i, |g| {
                 let g = playerdata::with_warden(g, warden);
-                let held = live.map(|a| std::mem::replace(&mut g.attachments, a));
                 playerdata::store(g, &mut game.level, vehicle);
-                if let Some(held) = held {
-                    g.attachments = held;
-                }
             });
             let g = &host.hub.guests[i];
             game.save_guest_records(host, g);
@@ -2098,9 +2375,16 @@ impl Game<'_> {
                 velocity: [m.velocity.x, m.velocity.y, m.velocity.z],
             };
             let kind = m.kind.id.as_str();
+            // A pending disguise repair forgets the entity from its viewers and drops its
+            // server state, so it must be exported in full (not bare) for the re-pairing;
+            // the range check uses the disguised kind, whose range may be the wider one.
+            let uuid = entity_uuid(m.id);
+            let shown_kind = hub.disguise_of(uuid).unwrap_or(kind);
             let bare = idle
-                && (kept.as_deref_mut()).is_some_and(|k| k.bare(hub, m.id as i32, kind, &place))
-                && !m.needs_sync;
+                && (kept.as_deref_mut())
+                    .is_some_and(|k| k.bare(hub, m.id as i32, shown_kind, &place))
+                && !m.needs_sync
+                && !hub.disguise_repair_pending(uuid);
             let slot = out.as_slice().len();
             let e = out.add(m.id as i32, entity_uuid(m.id), kind);
             e.position = place.position;
@@ -2131,16 +2415,20 @@ impl Game<'_> {
             let idle = idle_at(d.position);
             let place = super::lan_idle::Place {
                 position: [d.position.x, d.position.y, d.position.z],
-                rotation: (0.0, 0.0, 0.0),
+                rotation: (d.rotation[0], d.rotation[1], d.rotation[0]),
                 on_ground: d.on_ground,
                 velocity: [d.velocity.x, d.velocity.y, d.velocity.z],
             };
+            let uuid = entity_uuid(d.id);
+            let shown_kind = host.hub.disguise_of(uuid).unwrap_or("minecraft:item");
             let bare = idle
                 && (kept.as_deref_mut())
-                    .is_some_and(|k| k.bare(&host.hub, d.id as i32, "minecraft:item", &place))
-                && !d.needs_sync;
+                    .is_some_and(|k| k.bare(&host.hub, d.id as i32, shown_kind, &place))
+                && !d.needs_sync
+                && !host.hub.disguise_repair_pending(uuid);
             let e = out.add(d.id as i32, entity_uuid(d.id), "minecraft:item");
             e.position = place.position;
+            (e.yaw, e.pitch, e.head_yaw) = place.rotation;
             e.on_ground = place.on_ground;
             e.velocity = place.velocity;
             (e.idle, e.bare) = (idle, bare);
@@ -2162,6 +2450,12 @@ impl Game<'_> {
             if self.tracked_entity_glowing(d.id) {
                 e.meta.push((0, serializer::BYTE, Value::Byte(0x40)));
             }
+            // Entity.DATA_NO_GRAVITY: Entity.isNoGravity.
+            if d.no_gravity {
+                e.meta.push((5, serializer::BOOLEAN, Value::Bool(true)));
+            }
+            e.defaults
+                .push((5, serializer::BOOLEAN, Value::Bool(false)));
             e.meta.push((8, serializer::ITEM_STACK, Value::Item(stack)));
         }
         for o in self.orbs.iter().filter(|o| o.id > after) {
@@ -2170,6 +2464,7 @@ impl Game<'_> {
             e.idle = idle_at(o.position);
             e.on_ground = o.on_ground;
             e.velocity = [o.velocity.x, o.velocity.y, o.velocity.z];
+            (e.yaw, e.pitch, e.head_yaw) = (o.rotation[0], o.rotation[1], o.rotation[0]);
             // ExperienceOrb.DATA_VALUE.
             e.meta.push((8, serializer::INT, Value::Int(o.value)));
         }
@@ -2409,15 +2704,20 @@ impl Game<'_> {
                     if cancel {
                         continue;
                     }
-                    let mut line = format!("<{name}> {raw}");
                     if text != original {
                         // `withUnsignedContent`: clients show the mod's text,
                         // the signature still covers what was typed.
                         message.unsigned_content =
                             Some(horizon_client::lan::data::component_nbt(&text.component()));
-                        line = format!("<{name}> {}", text.plain());
                     }
                     let said = text.plain();
+                    let line = self
+                        .lan
+                        .as_ref()?
+                        .hub
+                        .sync_data()
+                        .pack_chat(&bound, || text.component())
+                        .map_or_else(|| format!("<{name}> {said}"), |line| line.plain());
                     self.lan_broadcast_chat(&message, &bound, line, &name, &said)?;
                     // The event stream and its bridges record what players saw, a mod's
                     // rewrite included.
@@ -2425,7 +2725,7 @@ impl Game<'_> {
                 }
                 HostEvent::ChatSessionStarted(update) => {
                     let host = self.lan.as_mut()?;
-                    host.hub.broadcast(&C::PlayerInfoUpdate(*update));
+                    host.hub.broadcast_tab(&C::PlayerInfoUpdate(*update));
                 }
                 HostEvent::Joined(conn) => {
                     // Reject players still inside an escalating anticheat kick cooldown before
@@ -2480,7 +2780,9 @@ impl Game<'_> {
                     self.lan_guest_joined(conn, entities, spawn);
                     // PlayerList.placeNewPlayer: the joined player is added
                     // to the nameToIdCache (and the file saved), on an
-                    // integrated server's joins as on a dedicated one's.
+                    // integrated server's joins as on a dedicated one's, so
+                    // a legacy owner of theirs converts to their UUID before
+                    // the offline fallback (`convertMobOwnerIfNecessary`).
                     if let Some((uuid, name)) = self
                         .lan
                         .as_ref()
@@ -2488,6 +2790,7 @@ impl Game<'_> {
                         .map(|g| (g.uuid, g.name.clone()))
                     {
                         super::dedicated::player_joined(uuid, &name);
+                        horizon_client::save::note_known_player(&name, uuid);
                     }
                     let host = self.lan.as_ref()?;
                     if self.is_dedicated_server()
@@ -2559,6 +2862,8 @@ impl Game<'_> {
                     {
                         self.announce_login(uuid, &name);
                     }
+                    // With regions out, the player goes on to the region that owns where they stand.
+                    self.hand_joined_to_region(conn);
                 }
                 HostEvent::Left(mut guest) => {
                     if !guest.participates_online() {
@@ -2601,6 +2906,10 @@ impl Game<'_> {
                     self.take_ender_pearls(&mut guest);
                     self.take_parent_vehicle(&mut guest);
                     self.save_guest(&mut guest);
+                    // What other games hold of their pearls goes into the file just written.
+                    if guest.placed && guest.participates_in_player_simulation() {
+                        self.ask_other_games_for_pearls(guest.uuid);
+                    }
                     drop(logout);
                     let host = self.lan.as_mut()?;
                     host.play.remove(&guest.conn);
@@ -2740,6 +3049,7 @@ impl Game<'_> {
         if self.level_pass.packets_drained {
             return;
         }
+        self.run_after_arrivals();
         // The mods hear the handshakes the connection threads wait on before the tick's joins.
         self.answer_handshakes();
         self.answer_ban_screens();
@@ -2796,6 +3106,9 @@ impl Game<'_> {
             let pass = self.level_pass;
             let mut events = if pass.first {
                 horizon_client::spans::time("lan_poll", || host.hub.poll(&mut ctx))
+            } else if self.regions.worker {
+                // A resident region's own network: its players' packets and leaves, given to it at its start.
+                horizon_client::spans::time("lan_poll", || host.hub.poll_region(&mut ctx))
             } else {
                 Vec::new()
             };
@@ -2816,6 +3129,15 @@ impl Game<'_> {
             return;
         };
         host = back;
+        // A command left queued (a region's from its last tick) runs now, before the quiet lines.
+        if !host.commands.is_empty() {
+            self.lan = Some(host);
+            horizon_client::spans::time("lan_guest_commands", || self.run_guest_commands());
+            host = self
+                .lan
+                .take()
+                .expect("the hub is back after the queued commands");
+        }
         if !host.quiet.is_empty() {
             self.lan = Some(host);
             horizon_client::spans::time("lan_quiet_commands", || self.run_quiet_commands());
@@ -2944,6 +3266,11 @@ impl Game<'_> {
     pub(super) fn spend_forced_meta(&mut self) {
         self.persist.forced_meta.clear();
     }
+
+    /// Run the hub for this tick and apply what the guests did. While the
+    /// single player game is `paused` only the connections run
+    /// (`IntegratedServer.tickPaused`): `ServerGamePacketListenerImpl.tick`
+    /// skips `tickPlayer`, so no player's air, hunger or damage moves on.
     pub(super) fn tick_lan(&mut self, paused: bool) {
         // A frozen level does not reach tick_lan_packets through tick_world.
         // Apply its packets before taking the snapshot too.
@@ -3115,6 +3442,9 @@ impl Game<'_> {
             let mut colliders = std::mem::take(&mut host.hub.entity_colliders);
             self.guest_entity_collisions(&mut colliders);
             let spawn = self.world_spawn_position();
+            // Pull shared cross-region hides before `tick_level`'s `sync_hidden`, so local
+            // viewers' `sees_hidden` sets are refreshed before player-list packets go out.
+            self.sync_shared_player_visibility();
             let events = {
                 let clock_rate = self.network_clock_rate();
                 let Some(host) = self.lan.as_mut() else {
@@ -3188,6 +3518,7 @@ impl Game<'_> {
                 }
                 events
             };
+            self.flush_dirty_node_sight();
             self.wake_woken_guests();
             let Some(host) = self.lan.take() else {
                 return;
@@ -3309,7 +3640,7 @@ impl Game<'_> {
             g.recipe_book
                 .to_be_displayed
                 .retain(|r| recipe_index.contains(r));
-            if let Some(provenance) = provenance {
+            if let Some(mut provenance) = provenance {
                 use horizon_core::provenance::{Pass, Place};
                 let mut view = provenance.census_view(&max_stack);
                 view.player(g, true, false);
@@ -4032,6 +4363,15 @@ fn equipment_slot_name(slot: horizon_core::equipment_slot::EquipmentSlot) -> &'s
 #[cfg(test)]
 use level_event_targets::level_event_except;
 
+/// `HumanoidArm.BY_ID`: 1 is right, anything else (including 0) is left.
+pub(in crate::game) fn main_hand(id: i32) -> mod_api::MainHand {
+    if id == 1 {
+        mod_api::MainHand::Right
+    } else {
+        mod_api::MainHand::Left
+    }
+}
+
 /// A client's settings as the mod API names them.
 pub(in crate::game) fn client_info(
     i: &horizon_protocol::packets::configuration::ClientInformation,
@@ -4046,11 +4386,7 @@ pub(in crate::game) fn client_info(
         },
         chat_colors: i.chat_colors,
         model_customisation: i.model_customisation,
-        main_hand: if i.main_hand == 1 {
-            mod_api::MainHand::Right
-        } else {
-            mod_api::MainHand::Left
-        },
+        main_hand: main_hand(i.main_hand),
         text_filtering: i.text_filtering,
         allows_listing: i.allows_listing,
         particle_status: match i.particle_status.rem_euclid(3) {
@@ -4274,6 +4610,7 @@ mod tests {
             waypoint_dead: Default::default(),
             border_sent: None,
             commands: Default::default(),
+            deferred_commands: Default::default(),
             quiet: Default::default(),
             far: None,
             native_commands_sent: None,
@@ -4359,8 +4696,15 @@ mod tests {
         // A missing root makes an accidental second disk read fail, rather
         // than merely comparing equal snapshots loaded twice.
         let absent = root.join("no-such-resources");
-        initialize_world_sync_data(&mut cache, &absent, &PackOverlay::NONE, &damage, &item_data)
-            .unwrap();
+        initialize_world_sync_data(
+            &mut cache,
+            &absent,
+            &PackOverlay::NONE,
+            &damage,
+            &item_data,
+            None,
+        )
+        .unwrap();
         let opened = cached_sync_data(&mut cache, &absent, &PackOverlay::NONE, &item_data).unwrap();
         assert!(Arc::ptr_eq(&preloaded, &opened));
         assert!(Arc::ptr_eq(
@@ -4435,6 +4779,7 @@ mod tests {
             &overlay,
             &damage,
             &item_data,
+            None,
         )
         .unwrap();
         let opened =
@@ -4462,6 +4807,62 @@ mod tests {
             .unwrap();
         assert_eq!(packet.entries[id as usize].id, "demo:world_heat");
         assert!(packet.entries[id as usize].data.is_some());
+    }
+
+    /// `TagLoader` binds a world's biome tags against that world's biome
+    /// registry: a tag naming a biome its pack adds loads on the first lazy
+    /// wire load, rather than failing against the built-in biomes alone.
+    #[test]
+    #[ignore = "daily"]
+    fn pack_biome_tags_bind_against_the_worlds_biomes() {
+        use super::sync::{SyncCache, cached_sync_data, initialize_world_sync_data};
+        use horizon_client::lan::data::BIOME_REGISTRY;
+        use horizon_world::{damage_source::Catalog, loot::PackOverlay};
+        use std::{path::Path, sync::Arc};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/horizon-client")
+            .join(horizon_core::VANILLA_VERSION);
+        let item_data = sync_test_items(&root);
+        let damage = Catalog::load(&root, &PackOverlay::NONE).unwrap();
+        let oasis = serde_json::json!({
+            "has_precipitation": true, "temperature": 0.8, "downfall": 0.4,
+            "effects": {"water_color": 4159204}, "spawners": {}, "spawn_costs": {},
+            "carvers": [], "features": []
+        });
+        let files = vec![
+            (
+                "worldgen/biome/demo:oasis".into(),
+                vec![oasis.to_string().into_bytes()],
+            ),
+            (
+                "tags/demo:worldgen/biome/wet".into(),
+                vec![br#"{"values":["demo:oasis","minecraft:plains"]}"#.to_vec()],
+            ),
+        ];
+        let overlay = PackOverlay::new(&files);
+        let builtin = horizon_client::biome::Biomes::load(
+            &horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
+        )
+        .unwrap();
+        let world = Arc::new(builtin.with_packs([("demo:oasis", &oasis)]));
+        let mut cache = SyncCache {
+            biomes: Some(world.clone()),
+            ..Default::default()
+        };
+        initialize_world_sync_data(&mut cache, &root, &overlay, &damage, &item_data, None).unwrap();
+        let sync = cached_sync_data(&mut cache, &root, &overlay, &item_data).unwrap();
+        let biome_tags = sync
+            .tags
+            .registries
+            .iter()
+            .find(|r| r.registry == BIOME_REGISTRY)
+            .expect("biome tags are synced");
+        let wet = biome_tags
+            .tags
+            .iter()
+            .find(|t| t.name == "demo:wet")
+            .expect("the pack's tag naming its own biome loads");
+        assert_eq!(wet.ids.len(), 2);
     }
 
     #[test]
@@ -4506,6 +4907,7 @@ mod tests {
                 &PackOverlay::new(&files),
                 &damage,
                 &item_data,
+                None,
             )
             .unwrap();
             assert!(cache.data.is_none(), "{key} must not eagerly load SyncData");
@@ -4518,6 +4920,7 @@ mod tests {
             &PackOverlay::NONE,
             &damage,
             &item_data,
+            None,
         )
         .unwrap();
         assert!(
@@ -4550,6 +4953,7 @@ mod tests {
             &PackOverlay::new(&initial),
             &damage,
             &item_data,
+            None,
         )
         .unwrap();
         assert!(cache.data.is_none());
@@ -4622,7 +5026,8 @@ mod tests {
         // The next world's initial load can register the previously-late type.
         let next = Catalog::load(&root, &overlay).unwrap();
         let mut next_cache = SyncCache::default();
-        initialize_world_sync_data(&mut next_cache, &root, &overlay, &next, &item_data).unwrap();
+        initialize_world_sync_data(&mut next_cache, &root, &overlay, &next, &item_data, None)
+            .unwrap();
         assert!(
             cached_sync_data(&mut next_cache, &root, &overlay, &item_data)
                 .unwrap()
@@ -4699,6 +5104,7 @@ mod tests {
             &PackOverlay::new(&files),
             &damage,
             &item_data,
+            None,
         )
         .unwrap();
         assert!(cache.data.is_none());
@@ -4858,7 +5264,13 @@ mod tests {
         let hub = meta_hub("TamableOwnerMetaTest");
         let owner = [1, 2, 3, 4];
         let expected = Value::OptUuid(Some(0x00000001000000020000000300000004));
-        for kind in ["minecraft:parrot", "minecraft:cat", "minecraft:wolf"] {
+        for kind in [
+            "minecraft:parrot",
+            "minecraft:cat",
+            "minecraft:wolf",
+            "minecraft:nautilus",
+            "minecraft:zombie_nautilus",
+        ] {
             let mut mob =
                 mob_of(kind).unwrap_or_else(|| panic!("prepared mob data missing for {kind}"));
             mob.extra.tame = true;
@@ -6695,7 +7107,8 @@ mod guest_recipe_retain_tests {
                 .unwrap()
                 .hub
                 .update_guest(12, |guest| {
-                    guest.recipe_book.recipes = [known.into(), unknown.into()].into_iter().collect();
+                    guest.recipe_book.recipes =
+                        [known.into(), unknown.into()].into_iter().collect();
                     guest.recipe_book.to_be_displayed =
                         [known.into(), unknown.into()].into_iter().collect();
                     playerdata::save_now_disk(guest, &game.world_root, true).unwrap();
@@ -6771,10 +7184,22 @@ mod owner_attachment_save_tests {
         let _rx = super::world_spawn_sync_tests::host_for(&mut game);
         let uuid = 1;
         game.lan.as_mut().unwrap().owner = Some(Owner { uuid, saved: None });
-        // While the owner plays, its attachments are the game's, not the guest's.
+        // The owner's own record holds their live map, the one `Holder::Player` writes outside a
+        // turn; `player_state` holds a map only for the length of a turn.
+        let conn = game
+            .lan
+            .as_ref()
+            .unwrap()
+            .hub
+            .guests
+            .iter()
+            .find(|g| g.uuid == uuid)
+            .unwrap()
+            .conn;
+        let host = game.lan.as_mut().unwrap();
         PROGRESS
             .set(
-                &mut game.player_state.attachments,
+                host.hub.guests.attachments_mut(conn).unwrap(),
                 horizon_mod_runtime::attachments::Holder::Level,
                 7,
             )
@@ -6785,16 +7210,15 @@ mod owner_attachment_save_tests {
             Some(7),
             "the autosave stores the live value"
         );
-        let host = game.lan.as_ref().unwrap();
-        let g = host.hub.guests.iter().find(|g| g.uuid == uuid).unwrap();
         assert!(
-            g.attachments.to_nbt().is_empty(),
-            "the map stays their one owner"
+            game.player_state.attachments.to_nbt().is_empty(),
+            "the turn's map is empty outside a turn"
         );
         // A later change is what the next autosave writes.
+        let host = game.lan.as_mut().unwrap();
         PROGRESS
             .set(
-                &mut game.player_state.attachments,
+                host.hub.guests.attachments_mut(conn).unwrap(),
                 horizon_mod_runtime::attachments::Holder::Level,
                 9,
             )
@@ -6923,8 +7347,8 @@ mod connected_statistics_save_exclusion_tests {
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
         let _rx = super::world_spawn_sync_tests::host_for(&mut game);
-        game.world_root = std::env::current_dir().unwrap().join("stats-excluded");
-        std::fs::create_dir_all(&game.world_root).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        game.world_root = dir.path().to_path_buf();
         let path = super::super::stats::player_json(&game.world_root, "stats", [0, 0, 0, 1]);
         let mut host = game.lan.take().unwrap();
         host.play
@@ -6945,16 +7369,44 @@ mod connected_statistics_save_exclusion_tests {
         assert!(!path.exists(), "no play record: no invented statistics");
         host.play.insert(1, play);
         game.lan = Some(host);
+        // `PlayerList.saveAll` on an integrated server saves its LAN
+        // guests' records with the world, not only on a dedicated server
+        // and not only when a guest leaves.
         game.options.dedicated = None;
-        game.save_game_metadata().unwrap();
-        assert!(!path.exists(), "the existing dedicated gate is preserved");
+        game.options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
+        game.advancement_tree();
+        assert!(game.adv.tree.get("minecraft:story/root").is_some());
+        let granted = game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+            guest.advancements.grant(
+                "minecraft:story/root",
+                "crafting_table",
+                "2026-11-05 00:00:00 +0000",
+            )
+        });
+        assert!(granted);
+        let advancements_path =
+            super::super::stats::player_json(&game.world_root, "advancements", [0, 0, 0, 1]);
+        game.save_game_metadata(true).unwrap();
+        assert!(path.exists(), "integrated save writes the guest's statistics");
+        let saved_advancements: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&advancements_path).unwrap()).unwrap();
+        assert_eq!(
+            saved_advancements["minecraft:story/root"]["done"], true,
+            "integrated save writes the guest's advancements"
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&advancements_path).unwrap();
         game.options.dedicated = Some(Vec::new());
         game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
-        game.save_game_metadata().unwrap();
-        assert!(!path.exists(), "the existing nonclient gate is preserved");
+        game.save_game_metadata(true).unwrap();
+        assert!(!path.exists(), "a client save writes no guest statistics");
+        assert!(
+            !advancements_path.exists(),
+            "a client save writes no guest advancements"
+        );
         game.options.execution_role = crate::game::execution_role::ExecutionRole::DedicatedServer;
         let host = game.lan.take().unwrap();
-        game.save_game_metadata().unwrap();
+        game.save_game_metadata(true).unwrap();
         assert!(!path.exists(), "no hub: no substituted record");
         assert_eq!(
             host.play[&1].stats.get("used", "minecraft:diamond_sword"),
@@ -7172,6 +7624,7 @@ mod merchant_packet_tests {
                 waypoint_dead: Default::default(),
                 border_sent: None,
                 commands: Default::default(),
+                deferred_commands: Default::default(),
                 quiet: Default::default(),
                 far: None,
                 native_commands_sent: None,
@@ -7439,3 +7892,6 @@ mod spawn_location_hook_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod no_gravity_sync_tests;

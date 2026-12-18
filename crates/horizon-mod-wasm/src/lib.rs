@@ -2,6 +2,11 @@
 //! (the same model as native mods: required and optional, semver on `horizon-mod.toml`
 //! versions, one library copy shared by its dependents). Every refusal names its reason for the
 //! Mods page.
+
+// Link the bridge into the SDK's second DLL without exposing it to wasm guests.
+#[cfg(all(windows, feature = "sdk-render"))]
+use mod_render as _;
+
 mod calls;
 pub mod compile_budget;
 #[cfg(all(test, unix))]
@@ -15,9 +20,6 @@ pub mod link;
 mod load_times;
 mod module_cache;
 pub use compile_child::compile_child;
-#[cfg(test)]
-#[path = "../tests/support/no_hooks.rs"]
-mod no_hooks;
 mod prepared;
 mod registration_capabilities;
 mod runtime;
