@@ -13,7 +13,6 @@
 //! and zero-copy frame borrows.
 
 use crate::sprites::SpriteAnimation;
-use wgpu::util::DeviceExt;
 
 /// Bytes of `hud/animate.wgsl`'s `Job` (`[x, y, width, height, current, next, millis]`).
 const JOB_BYTES: usize = 28;
@@ -200,16 +199,24 @@ impl HudGpuAnimator {
             return None;
         }
 
+        // A card too full for these leaves the sprites to the CPU.
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let gpu_frames: Vec<_> = frame_buffers
             .iter()
             .map(|data| {
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("Animated HUD sprite frames"),
-                    contents: data,
+                    size: data.len() as u64,
                     usage: wgpu::BufferUsages::STORAGE,
-                })
+                    mapped_at_creation: true,
+                });
+                // Not `create_buffer_init`: it panics when the allocation fails.
+                buffer.get_mapped_range_mut(..).ok()?.copy_from_slice(data);
+                buffer.unmap();
+                Some(buffer)
             })
-            .collect();
+            .collect::<Option<_>>()?;
 
         let align = u64::from(limits.min_storage_buffer_offset_alignment);
         let mut offsets = Vec::with_capacity(counts.len());
@@ -267,6 +274,12 @@ impl HudGpuAnimator {
                 }
             })
             .collect();
+
+        let memory = pollster::block_on(memory.pop());
+        if let Some(e) = memory.or(pollster::block_on(validation.pop())) {
+            log::warn!("Horizon renderer: animated HUD sprites drawn on the CPU ({e})");
+            return None;
+        }
 
         Some(Self {
             sprites,
