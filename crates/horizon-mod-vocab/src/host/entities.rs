@@ -557,6 +557,12 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_is_under_water(&self, entity: EntityRef) -> Option<bool>;
     /// Side: both.
+    /// A sheep's wool colour as the dye's name (`white`, `light_blue`, `red`): `Sheep.getColor`.
+    /// A client reads its own copy of the sheep (the synced colour, shorn or not). None for any
+    /// other kind and for stale handles.
+    #[access(WorldOnly)]
+    fn entity_wool_color(&self, entity: EntityRef) -> Option<String>;
+    /// Side: both.
     /// Whether the entity is on fire (`Entity.isOnFire`): not fire-immune, not
     /// overridden false (`WitherSkull`, `ShulkerBullet`), and either burning
     /// (`fire_ticks > 0`) or carrying the client shared on-fire flag. Every

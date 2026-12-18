@@ -3,6 +3,7 @@
 //! client's [`LoopContext`](mod_api::LoopContext): no game is at hand there,
 //! and particles are created from inside the engine's own ticks.
 use super::{ParticleEngine, ParticleOptions};
+use std::sync::Arc;
 
 /// Hook point for native mods (declared in `hooks/` with the game's): a
 /// particle is about to be created on this client
@@ -17,6 +18,7 @@ pub fn native_client_particle_added(
     options: &mod_api::ParticleOptions,
     position: [f64; 3],
     velocity: [f64; 3],
+    block: &str,
     cancel: &mut bool,
 ) {
     if !mod_api::__private::listened(mod_api::HookId::ClientParticleAdded) {
@@ -27,6 +29,7 @@ pub fn native_client_particle_added(
         options,
         position,
         velocity,
+        block,
         cancel,
     );
 }
@@ -69,6 +72,43 @@ impl ParticleEngine {
         self.loop_context = Some(context);
     }
 
+    /// Keep the chunk handles `hook_block_name` reads, while a mod listens to the hook.
+    pub(super) fn refresh_hook_blocks(&mut self, level: &super::ParticleLevel) {
+        if self.loop_context.is_none()
+            || !mod_api::__private::listened(mod_api::HookId::ClientParticleAdded)
+        {
+            if !self.hook_chunks.is_empty() {
+                self.hook_chunks.clear();
+            }
+            return;
+        }
+        if self.hook_names.is_empty() {
+            self.hook_names = level.facts.states.iter().map(|s| s.name.clone()).collect();
+        }
+        self.hook_chunks.clear();
+        self.hook_chunks.extend(
+            level
+                .world
+                .chunks
+                .iter()
+                .map(|(key, chunk)| (*key, chunk.clone())),
+        );
+    }
+
+    /// The name of the block a particle starts in (`minecraft:fire`), "" where the chunk is
+    /// not loaded or has not been seen yet; as of the last tick.
+    fn hook_block_name(&self, position: [f64; 3]) -> Arc<str> {
+        let [x, y, z] = position.map(|v| v.floor() as i32);
+        let Some(chunk) = self.hook_chunks.get(&(x >> 4, z >> 4)) else {
+            return Arc::from("");
+        };
+        let state = chunk.block(x & 15, y, z & 15).0 as usize;
+        self.hook_names
+            .get(state)
+            .cloned()
+            .unwrap_or_else(|| Arc::from(""))
+    }
+
     /// `client_particle_added`: false when a mod cancelled the particle. With
     /// no listener, or on a side with no context (a server, a screen scene),
     /// it costs this one check.
@@ -88,7 +128,8 @@ impl ParticleEngine {
             return true;
         };
         let mut cancel = false;
-        native_client_particle_added(context, &options, position, velocity, &mut cancel);
+        let block = self.hook_block_name(position);
+        native_client_particle_added(context, &options, position, velocity, &block, &mut cancel);
         !cancel
     }
 }

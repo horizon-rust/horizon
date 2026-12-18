@@ -128,6 +128,17 @@ impl Game<'_> {
             Body::Other => None,
         }
     }
+    /// `Sheep.getColor` as the dye's name; None for any other kind.
+    pub(super) fn entity_wool_color(&self, entity: EntityRef) -> Option<String> {
+        match self.native_target_body(self.native_entity_read_target(entity)?)? {
+            Body::Mob(m) if m.species() == Species::Sheep => {
+                horizon_client::mobs::render::DYE_NAMES
+                    .get(usize::from(m.extra.color))
+                    .map(|name| (*name).to_owned())
+            }
+            _ => None,
+        }
+    }
     /// Whether the entity's eyes are submerged in water (`Entity.isUnderWater`:
     /// `isEyeInFluid(WATER) && isInWater()`): players and mobs.
     pub(super) fn entity_is_under_water(&self, entity: EntityRef) -> Option<bool> {

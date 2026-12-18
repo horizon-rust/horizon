@@ -1199,6 +1199,11 @@ pub struct ParticleEngine {
     /// The client's loop context, for `client_particle_added`; None on a
     /// server and in a screen scene, where the hook is never asked.
     loop_context: Option<horizon_world::native_load_context::LoopContext>,
+    /// The resident chunks, refreshed each tick while a mod listens to
+    /// `client_particle_added`, so the hook can name the block a particle starts in.
+    hook_chunks: FxHashMap<(i32, i32), Arc<crate::chunk::Chunk>>,
+    /// Every block state's block name, filled once from the facts for that hook.
+    hook_names: Vec<Arc<str>>,
 }
 /// `ElderGuardianParticle.lifetime`.
 pub const ELDER_GUARDIAN_LIFETIME: i32 = 30;
@@ -1409,6 +1414,8 @@ impl ParticleEngine {
             made: Default::default(),
             item_sprites: HashMap::new(),
             loop_context: None,
+            hook_chunks: FxHashMap::default(),
+            hook_names: Vec::new(),
         };
         engine.reload(root, atlas, translucent);
         engine
@@ -3740,6 +3747,7 @@ impl ParticleEngine {
                 *left >= 0
             });
         }
+        self.refresh_hook_blocks(level);
         self.polytone_ticks += 1;
         for store in &mut self.polytone_gpu {
             store.expire(self.polytone_ticks);

@@ -1,0 +1,3 @@
+ids = ["hook:client_particle_added", "host:entity_wool_color"]
+why = "Subtle Effects replaces the smoke and sparks of fire, spawners and lava with its own, which depends on the block the vanilla particle came from; the hook only had a position. It also colours the fluff of a sheared or hurt sheep like the wool, and a client had no way to read a sheep's colour."
+migrate = "client_particle_added gains a `block: &str` field (the block name the particle starts in, empty when unknown): existing listeners keep compiling unless they build the event by hand. New read entity_wool_color(entity) -> Option<String> (sheep wool colour name, client and server). With no listener nothing changes."

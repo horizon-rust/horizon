@@ -11,7 +11,11 @@ pub trait Hooks {
     /// and Particles-setting thinning, so answer fast; a mod's own
     /// `add_particle` is asked too, so spawning from inside the hook asks
     /// again. Particles a mod pushes directly (its controlled particles) and
-    /// the vibration signal do not pass through it. `context` is the client's
+    /// the vibration signal do not pass through it. `block` is the name of the
+    /// block the particle starts in (`minecraft:fire`), as of the last client tick,
+    /// "" when that chunk is not loaded or no tick has run yet: it tells which block
+    /// a smoke or spark came from (Subtle Effects replaces fire, spawner and lava
+    /// smoke). Only read while a mod listens. `context` is the client's
     /// `LoopContext`: no game is at hand inside the particle engine.
     /// Client-side only.
     #[hook(
