@@ -528,6 +528,18 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_is_sprinting(&self, entity: EntityRef) -> Option<bool>;
     /// Side: both.
+    /// Whether the entity is a hanging entity (`instanceof HangingEntity`): an item frame, a
+    /// glow item frame, a painting or a leash knot.
+    #[access(WorldOnly)]
+    fn entity_is_hanging(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: both.
+    /// What a piston does to the entity (`Entity.getPistonPushReaction`): `normal` (it is
+    /// pushed) or `ignore` (the piston passes through it: hanging entities, markers,
+    /// interactions, displays, area effect clouds, spectators). The other reactions no entity
+    /// has in vanilla.
+    #[access(WorldOnly)]
+    fn entity_piston_push_reaction(&self, entity: EntityRef) -> Option<&'static str>;
+    /// Side: both.
     /// The fluids the entity touched at its last fluid update, each with how deep its box is in
     /// it (NeoForge's `IEntityExtension.getFluidTypeHeight`), highest first; empty in no fluid.
     /// The one read behind `isInFluidType` in all its forms (any fluid, one type, a predicate

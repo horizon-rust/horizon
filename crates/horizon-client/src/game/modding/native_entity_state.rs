@@ -119,6 +119,36 @@ impl Game<'_> {
             _ => false,
         })
     }
+    /// Whether the entity is a hanging entity (`instanceof HangingEntity`).
+    pub(super) fn entity_is_hanging(&self, entity: EntityRef) -> Option<bool> {
+        let id = self.entity_type_key_id(self.entity_kind(entity)?);
+        Some(matches!(
+            id.as_str(),
+            "minecraft:item_frame"
+                | "minecraft:glow_item_frame"
+                | "minecraft:painting"
+                | "minecraft:leash_knot"
+        ))
+    }
+    /// What a piston does to the entity (`Entity.getPistonPushReaction`): `ignore` for the
+    /// kinds whose override says so (and spectators), else `normal`.
+    pub(super) fn entity_piston_push_reaction(&self, entity: EntityRef) -> Option<&'static str> {
+        let id = self.entity_type_key_id(self.entity_kind(entity)?);
+        let ignored = matches!(
+            id.as_str(),
+            "minecraft:item_frame"
+                | "minecraft:glow_item_frame"
+                | "minecraft:painting"
+                | "minecraft:leash_knot"
+                | "minecraft:marker"
+                | "minecraft:interaction"
+                | "minecraft:item_display"
+                | "minecraft:block_display"
+                | "minecraft:text_display"
+                | "minecraft:area_effect_cloud"
+        ) || self.entity_spectator(entity) == Some(true);
+        Some(if ignored { "ignore" } else { "normal" })
+    }
     /// Whether the entity touched water at its last fluid update
     /// (`Entity.isInWater`): players and mobs.
     pub(super) fn entity_is_in_water(&self, entity: EntityRef) -> Option<bool> {
