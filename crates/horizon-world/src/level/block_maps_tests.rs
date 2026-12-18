@@ -12,7 +12,10 @@ static MAPS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Takes the maps off the shared fixture's behaviours however the test ends, holding the maps'
 /// lock for as long.
-struct Uninstall<'b>(&'b Behaviours, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+struct Uninstall<'b>(
+    &'b Behaviours,
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+);
 impl<'b> Uninstall<'b> {
     fn new(behaviours: &'b Behaviours) -> Self {
         Self(behaviours, MAPS.lock().unwrap_or_else(|e| e.into_inner()))

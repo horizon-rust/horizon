@@ -1887,11 +1887,11 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             return false;
         }
         b.read_block_maps(|maps| {
-                let name = &*b.table.info(b.block(state)).name;
-                (maps.previous_oxidation(name).is_some() || maps.next_oxidation(name).is_some())
-                    .then_some(())
-            })
-            .is_some()
+            let name = &*b.table.info(b.block(state)).name;
+            (maps.previous_oxidation(name).is_some() || maps.next_oxidation(name).is_some())
+                .then_some(())
+        })
+        .is_some()
     }
     /// `LightningBolt.clearCopperOnLightningStrike`: the struck copper goes
     /// back to unoxidized, then 3 to 5 random walks of up to 8 steps each
