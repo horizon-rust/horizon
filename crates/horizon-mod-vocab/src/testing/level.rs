@@ -1,7 +1,8 @@
 //! The level fake: blocks, block entities with the game's storages, and entities.
 use super::FAKE_EPOCH;
 use crate::{
-    BlockEntityTypeKey, Compound, FluidKey, FluidStack, ItemStack, LevelRef, Tag, WorldEpoch,
+    BlockEntityRef, BlockEntityTypeKey, Compound, FluidKey, FluidStack, ItemStack, LevelRef, Tag,
+    WorldEpoch,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,6 +16,9 @@ pub struct FakeLevel {
     level: LevelRef,
     blocks: HashMap<[i32; 3], String>,
     block_entities: BTreeMap<[i32; 3], FakeBlockEntity>,
+    /// How many block entities were removed at each position, which tells a handle to one of
+    /// them from a handle to what stands there now.
+    removals: HashMap<[i32; 3], u64>,
     pub(super) entities: BTreeMap<u32, FakeEntity>,
     /// Bucket sounds and game events queued for the outermost commit
     /// ([`LevelRef::play_fluid_effects`](crate::LevelRef::play_fluid_effects)): kept with the
@@ -48,6 +52,7 @@ impl FakeLevel {
             ),
             blocks: HashMap::new(),
             block_entities: BTreeMap::new(),
+            removals: HashMap::new(),
             entities: BTreeMap::new(),
             fluid_effects: Vec::new(),
         }
@@ -70,7 +75,11 @@ impl FakeLevel {
     }
     /// Takes the block entity at `pos` away, as breaking its block does.
     pub fn remove_block_entity(&mut self, pos: [i32; 3]) -> Option<FakeBlockEntity> {
-        self.block_entities.remove(&pos)
+        let removed = self.block_entities.remove(&pos);
+        if removed.is_some() {
+            *self.removals.entry(pos).or_default() += 1;
+        }
+        removed
     }
     /// The block entity at `pos`, if one stands there.
     pub fn block_entity_at(&self, pos: [i32; 3]) -> Option<&FakeBlockEntity> {
@@ -143,6 +152,21 @@ impl FakeLevel {
     ) -> Option<&mut FakeBlockEntity> {
         (level == self.level)
             .then(|| self.block_entities.get_mut(&pos))
+            .flatten()
+    }
+    /// The generation of a handle to the block entity now at `pos`.
+    pub(super) fn generation(&self, pos: [i32; 3]) -> u64 {
+        self.removals.get(&pos).copied().unwrap_or(0)
+    }
+    /// The block entity `entity` names: none once it was removed, even if another stands there.
+    pub(super) fn named(&self, entity: BlockEntityRef) -> Option<&FakeBlockEntity> {
+        (entity.generation == self.generation(entity.position))
+            .then(|| self.standing(entity.level, entity.position))
+            .flatten()
+    }
+    pub(super) fn named_mut(&mut self, entity: BlockEntityRef) -> Option<&mut FakeBlockEntity> {
+        (entity.generation == self.generation(entity.position))
+            .then(|| self.standing_mut(entity.level, entity.position))
             .flatten()
     }
     pub(super) fn entity_at(&self, id: u32) -> Option<&FakeEntity> {

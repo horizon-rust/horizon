@@ -67,3 +67,23 @@ fn an_abort_puts_the_data_back_and_a_removed_block_entity_is_stale() {
         Err(BlockEntityError::Stale)
     );
 }
+
+#[test]
+fn a_handle_to_a_removed_block_entity_stays_stale_when_another_takes_its_place() {
+    let mut host = FakeHost::new();
+    let level = host.level.level();
+    host.level.block_entity([0, 64, 0]);
+    let old = host.block_entity(level, [0, 64, 0]).unwrap();
+    host.level.remove_block_entity([0, 64, 0]);
+    host.level.block_entity([0, 64, 0]);
+    let new = host.block_entity(level, [0, 64, 0]).unwrap();
+
+    let written = compound([("energy", Tag::Int(3))]);
+    assert_eq!(old.data(&host), None);
+    assert_eq!(
+        old.merge_data(&mut host, written.clone()),
+        Err(BlockEntityError::Stale)
+    );
+    assert_eq!(new.merge_data(&mut host, written.clone()), Ok(true));
+    assert_eq!(new.data(&host), Some(written));
+}

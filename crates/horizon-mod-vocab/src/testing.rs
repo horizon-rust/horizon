@@ -332,7 +332,7 @@ impl crate::prelude::BlockEntitiesHost for FakeHost {
         Some(BlockEntityRef {
             level,
             position: pos,
-            generation: 0,
+            generation: self.level.generation(pos),
         })
     }
 }
@@ -518,11 +518,11 @@ impl crate::prelude::LevelsBackend for FakeHost {
 }
 impl crate::prelude::BlockEntitiesBackend for FakeHost {
     fn block_entity_kind(&self, entity: BlockEntityRef) -> Option<BlockEntityTypeKey> {
-        let standing = self.level.standing(entity.level, entity.position)?;
+        let standing = self.level.named(entity)?;
         standing.kind().cloned()
     }
     fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
-        let standing = self.level.standing(entity.level, entity.position)?;
+        let standing = self.level.named(entity)?;
         Some(standing.data.clone())
     }
 }
@@ -1037,7 +1037,7 @@ impl FakeHost {
     ) -> Result<bool, BlockEntityError> {
         let standing = self
             .level
-            .standing_mut(entity.level, entity.position)
+            .named_mut(entity)
             .ok_or(BlockEntityError::Stale)?;
         Ok(standing.write_data(data, replace))
     }
