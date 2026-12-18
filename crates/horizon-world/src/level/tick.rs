@@ -1869,6 +1869,20 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let block = b.table.block_by_name(&name)?;
         Some(b.table.with_properties_of(block, state))
     }
+    /// Whether the block of `state` weathers (`instanceof WeatheringCopper`): a weathering copper
+    /// class, or a block of the world's `neoforge:oxidizables` map, so a mod's own chain
+    /// (Create's shingles and tiles) is cleaned as vanilla's copper is.
+    fn weathers(&self, state: BlockStateId) -> bool {
+        let b = self.b;
+        b.data(state)
+            .implements(super::classes::Interface::WeatheringCopper)
+            || b.read_block_maps(|maps| {
+                let name = &*b.table.info(b.block(state)).name;
+                (maps.previous_oxidation(name).is_some() || maps.next_oxidation(name).is_some())
+                    .then_some(())
+            })
+            .is_some()
+    }
     /// `LightningBolt.clearCopperOnLightningStrike`: the struck copper goes
     /// back to unoxidized, then 3 to 5 random walks of up to 8 steps each
     /// scrape one step of oxidation off the weathering copper they land on.
@@ -1876,9 +1890,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(crate) fn lightning_clear_copper(&mut self, struck: BlockPos) {
         let b = self.b;
         let state = self.state(struck);
-        let weathering = b
-            .data(state)
-            .implements(super::classes::Interface::WeatheringCopper);
+        let weathering = self.weathers(state);
         let waxed = b.table.name(state).starts_with("minecraft:waxed_");
         if !(weathering || waxed) {
             return;
@@ -1898,9 +1910,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     let z = at.z - 1 + self.rand_int(3);
                     let candidate = BlockPos::new(x, y, z);
                     let state = self.state(candidate);
-                    if b.data(state)
-                        .implements(super::classes::Interface::WeatheringCopper)
-                    {
+                    if self.weathers(state) {
                         if let Some(previous) = self.copper_stepped(state, false) {
                             self.set_block_and_update(candidate, previous);
                         }

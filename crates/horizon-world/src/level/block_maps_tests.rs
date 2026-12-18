@@ -138,3 +138,55 @@ fn the_block_maps_drive_fire_weathering_waxing_and_scraping_until_a_reload_remov
     b.set_block_maps(None);
     vanilla(&mut w);
 }
+
+/// A mod's own oxidation chain (a block that is not a weathering copper class, only in the
+/// `neoforge:oxidizables` map) is cleaned by lightning as vanilla's copper is: the struck block
+/// walks back to the chain's start, and a waxed twin of the `neoforge:waxables` map starts the
+/// walks without changing.
+#[test]
+#[ignore = "daily"]
+fn lightning_cleans_a_chain_that_only_the_oxidizables_map_names() {
+    let f = fixture();
+    let mut w = World::new(f);
+    let b = w.b();
+    let _uninstall = Uninstall(b);
+    // Blocks no copper class covers; no other level test maps them.
+    let start = w.id("stone_bricks", &[]);
+    let middle = w.id("cracked_stone_bricks", &[]);
+    let end = w.id("mossy_stone_bricks", &[]);
+    let at = BlockPos::new(4, 8, 4);
+    let strike = |w: &mut World, from| {
+        w.put(at, from);
+        b.sim(&mut w.level, &mut w.ticks).lightning_clear_copper(at);
+        w.get(at)
+    };
+    // No map: the blocks are not copper, lightning leaves them.
+    assert_eq!(strike(&mut w, end), end);
+    let step = |to: &str| json!({ "next_oxidation_stage": to });
+    let (to_middle, to_end) = (
+        step("minecraft:cracked_stone_bricks"),
+        step("minecraft:mossy_stone_bricks"),
+    );
+    let rank = |name: &str| {
+        b.table
+            .block_by_name(name)
+            .map_or(u32::MAX, |id| u32::from(id.0))
+    };
+    b.set_block_maps(Some(Arc::new(BlockMaps::from_values(
+        std::iter::empty::<(&str, &serde_json::Value)>(),
+        [
+            ("minecraft:stone_bricks", &to_middle),
+            ("minecraft:cracked_stone_bricks", &to_end),
+        ],
+        std::iter::empty::<(&str, &serde_json::Value)>(),
+        rank,
+    ))));
+    // The struck end of the chain goes all the way back to its start, a middle one too.
+    assert_eq!(strike(&mut w, end), start);
+    assert_eq!(strike(&mut w, middle), start);
+    // The chain's own start has no earlier stage: it stays.
+    assert_eq!(strike(&mut w, start), start);
+    // Taking the maps away puts vanilla's answer back.
+    b.set_block_maps(None);
+    assert_eq!(strike(&mut w, end), end);
+}
