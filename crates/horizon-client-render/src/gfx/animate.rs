@@ -1139,17 +1139,20 @@ mod tests {
         let count = animator.collect(1, None, Some(&active));
         assert_eq!(count, 1);
         assert_eq!(animator.changed, vec![1]);
+        assert_eq!(animator.changed_frames(), [(1, 1)]);
 
         // When active is empty, 0 are collected
         let count = animator.collect(2, None, Some(&[0]));
         assert_eq!(count, 0);
         assert!(animator.changed.is_empty());
+        assert!(animator.changed_frames().is_empty());
 
         // When active is [3, 5], both 3 and 5 are collected
         let active = [1_u64 << 3 | 1_u64 << 5];
         let count = animator.collect(3, None, Some(&active));
         assert_eq!(count, 2);
         assert_eq!(animator.changed, vec![3, 5]);
+        assert_eq!(animator.changed_frames(), [(3, 0), (5, 0)]);
 
         // When active is None, all out-of-date sprites update
         let count = animator.collect(5, None, None);
