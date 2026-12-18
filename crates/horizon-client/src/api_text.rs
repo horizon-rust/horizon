@@ -615,7 +615,7 @@ fn native_click(click: engine::ClickEvent) -> Result<Option<TextClick>, Error> {
         E::OpenFile(_) | E::Profiler(_) => return Ok(None),
     }))
 }
-fn captured_style(node: &Node<'_>) -> Result<TextStyle, Error> {
+fn captured_style(node: &Node<'_>, nbt: &ComponentNbt<'_>) -> Result<TextStyle, Error> {
     let mut style = TextStyle::default();
     match node.style {
         Style::Empty => {}
@@ -650,7 +650,8 @@ fn captured_style(node: &Node<'_>) -> Result<TextStyle, Error> {
                 .get("insertion")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            style.click = component::style_event_object(fields, "click_event", "clickEvent")
+            let event = component::style_event_object(fields, "click_event", "clickEvent");
+            style.click = event
                 .map(component::parse_click_event)
                 .transpose()
                 .map_err(error)?
@@ -658,6 +659,21 @@ fn captured_style(node: &Node<'_>) -> Result<TextStyle, Error> {
                 .map(native_click)
                 .transpose()?
                 .flatten();
+            if let (Some(event), Some(click)) = (event, &mut style.click) {
+                match click {
+                    TextClick::Custom { payload, .. } => {
+                        if let Some(tag) = event.get("payload").and_then(|value| nbt.read(value)) {
+                            *payload = Some(tag);
+                        }
+                    }
+                    TextClick::ShowDialog(dialog) => {
+                        if let Some(tag) = event.get("dialog").and_then(|value| nbt.read(value)) {
+                            *dialog = tag;
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
     style.hover = match &node.hover {
@@ -670,7 +686,10 @@ fn captured_style(node: &Node<'_>) -> Result<TextStyle, Error> {
             id: (*id).into(),
             count: *count,
             components: components
-                .map(json_nbt::json_to_tag)
+                .map(|value| {
+                    nbt.read(value)
+                        .map_or_else(|| json_nbt::json_to_tag(value), Ok)
+                })
                 .transpose()
                 .map_err(error)?,
         }),
@@ -719,7 +738,7 @@ fn captured_style(node: &Node<'_>) -> Result<TextStyle, Error> {
     }
     Ok(style)
 }
-fn captured_shallow(node: &Node<'_>) -> Result<Text, Error> {
+fn captured_shallow(node: &Node<'_>, nbt: &ComponentNbt<'_>) -> Result<Text, Error> {
     let meta = node
         .fields
         .map(|fields| {
@@ -798,7 +817,7 @@ fn captured_shallow(node: &Node<'_>) -> Result<Text, Error> {
             meta.insert("score".into(), score);
         }
     }
-    text.style = captured_style(node)?;
+    text.style = captured_style(node, nbt)?;
     Ok(text)
 }
 fn attach(text: &mut Text, relation: TextRelation, child: Text) {
@@ -829,6 +848,10 @@ fn attach(text: &mut Text, relation: TextRelation, child: Text) {
     }
 }
 fn capture(root: Source<'_>) -> Result<Text, Error> {
+    capture_with_nbt(root, &ComponentNbt::default())
+}
+
+fn capture_with_nbt(root: Source<'_>, nbt: &ComponentNbt<'_>) -> Result<Text, Error> {
     let nodes = plan(root)?;
     let mut ready: HashMap<Key, Text> = HashMap::new();
     for node in nodes {
@@ -838,7 +861,7 @@ fn capture(root: Source<'_>) -> Result<Text, Error> {
                 .map(|(child, _, _)| ready.remove(&child.key()).expect("child was built"))
                 .unwrap_or_default()
         } else {
-            match captured_shallow(&node) {
+            match captured_shallow(&node, nbt) {
                 Ok(value) => value,
                 Err(error) => {
                     for text in ready.into_values() {
@@ -874,6 +897,112 @@ pub fn style_hover(style: &engine::Style) -> Option<TextHover> {
 /// Capture an engine text without losing structured content or style.
 pub fn to_api(text: &engine::Text) -> Result<Text, TextFormError> {
     capture(Source::Engine(text))
+}
+
+/// A bounded component's JSON projection and the opaque NBT slots it may refer to.
+/// The component grammar only needs to see that these slots are present.
+#[derive(Default)]
+pub struct ComponentNbt<'a> {
+    slots: Vec<&'a Tag>,
+}
+
+impl<'a> ComponentNbt<'a> {
+    /// Match the writer's 64-container bound before walking recursive text fields.
+    pub fn project(tag: &'a Tag, limit: usize) -> Result<(Value, Self), Error> {
+        if !nbt::within_depth(tag, limit) {
+            return Err(Error::TooDeep);
+        }
+        let mut nbt = Self::default();
+        let value = nbt.component(tag)?;
+        Ok((value, nbt))
+    }
+
+    /// Capture a component after its projected JSON has passed the component grammar.
+    pub fn capture(&self, value: &Value) -> Result<Text, Error> {
+        capture_with_nbt(Source::Json(value), self)
+    }
+
+    fn stash(&mut self, tag: &'a Tag) -> Value {
+        let index = self.slots.len();
+        self.slots.push(tag);
+        // NBT projects no nested JSON booleans in opaque values, so an ordinary
+        // NBT payload cannot look like one of these slots.
+        Value::Array(vec![Value::Bool(true), Value::from(index)])
+    }
+
+    fn read(&self, value: &Value) -> Option<Tag> {
+        let [Value::Bool(true), index] = value.as_array()?.as_slice() else {
+            return None;
+        };
+        let index = usize::try_from(index.as_u64()?).ok()?;
+        self.slots.get(index).map(|tag| nbt::clone_tag(tag))
+    }
+
+    fn component(&mut self, tag: &'a Tag) -> Result<Value, Error> {
+        match tag {
+            Tag::List(values) => values
+                .iter()
+                .map(|tag| self.component(tag))
+                .collect::<Result<_, _>>()
+                .map(Value::Array),
+            Tag::Compound(fields) => fields
+                .iter()
+                .map(|(key, tag)| {
+                    let key = key.to_string().map_err(|_| Error::InvalidString)?;
+                    let value = match key.as_str() {
+                        "extra" | "with" | "separator" | "fallback" => self.component(tag)?,
+                        "click_event" | "hover_event" => self.event(tag, &key)?,
+                        "bold" | "italic" | "underlined" | "strikethrough" | "obfuscated"
+                        | "interpret" | "plain" | "hat" => {
+                            if let Some(flag) = horizon_client_core::component_codec::nbt_bool(tag)
+                            {
+                                Value::Bool(flag)
+                            } else {
+                                json_nbt::tag_to_json(tag).map_err(error)?
+                            }
+                        }
+                        _ => json_nbt::tag_to_json(tag).map_err(error)?,
+                    };
+                    Ok((key, value))
+                })
+                .collect::<Result<_, _>>()
+                .map(Value::Object),
+            _ => json_nbt::tag_to_json(tag).map_err(error),
+        }
+    }
+
+    fn event(&mut self, tag: &'a Tag, kind: &str) -> Result<Value, Error> {
+        let Tag::Compound(fields) = tag else {
+            return json_nbt::tag_to_json(tag).map_err(error);
+        };
+        let action = match tag.get("action") {
+            Some(Tag::String(action)) => action.to_string().map_err(|_| Error::InvalidString)?,
+            _ => String::new(),
+        };
+        fields
+            .iter()
+            .map(|(key, tag)| {
+                let key = key.to_string().map_err(|_| Error::InvalidString)?;
+                let value = match (kind, action.as_str(), key.as_str()) {
+                    ("click_event", "change_page", "page") => match tag {
+                        // NbtOps narrows long numbers with Java Number.intValue().
+                        Tag::Long(page) => Value::from(*page as i32),
+                        Tag::Float(page) => Value::from(f32::from_bits(*page) as i32),
+                        Tag::Double(page) => Value::from(f64::from_bits(*page) as i32),
+                        _ => json_nbt::tag_to_json(tag).map_err(error)?,
+                    },
+                    ("click_event", "custom", "payload")
+                    | ("click_event", "show_dialog", "dialog")
+                    | ("hover_event", "show_item", "components") => self.stash(tag),
+                    ("hover_event", "show_text", "value")
+                    | ("hover_event", "show_entity", "name") => self.component(tag)?,
+                    _ => json_nbt::tag_to_json(tag).map_err(error)?,
+                };
+                Ok((key, value))
+            })
+            .collect::<Result<_, _>>()
+            .map(Value::Object)
+    }
 }
 
 fn discard_api_text(root: Text) {
@@ -951,7 +1080,7 @@ fn payload_nonce() -> u64 {
 struct Payloads<'a> {
     nonce: u64,
     tags: HashMap<usize, json_nbt::JsonTag<'a>>,
-    /// With `exact_payloads`, the custom click payloads taken out of the JSON, in slot order.
+    /// With `exact_payloads`, the opaque event payloads taken out of the JSON, in slot order.
     slots: Option<std::cell::RefCell<Vec<&'a Tag>>>,
 }
 impl<'a> Payloads<'a> {
@@ -1002,7 +1131,7 @@ impl<'a> Payloads<'a> {
             slots: exact.then(Default::default),
         })
     }
-    /// A custom click's payload: its JSON, or with `exact_payloads` a slot for the tag itself.
+    /// An opaque event payload as JSON, or with `exact_payloads` a slot for the tag itself.
     fn emit_payload(&self, tag: &'a Tag) -> Value {
         let Some(slots) = &self.slots else {
             return self.emit(tag);
@@ -1152,7 +1281,7 @@ fn emitted_style<'a>(
             TextClick::SuggestCommand(v) => action("suggest_command", "command", v.clone().into()),
             TextClick::RunCommand(v) => action("run_command", "command", v.clone().into()),
             TextClick::CopyToClipboard(v) => action("copy_to_clipboard", "value", v.clone().into()),
-            TextClick::ShowDialog(v) => action("show_dialog", "dialog", payloads.emit(v)),
+            TextClick::ShowDialog(v) => action("show_dialog", "dialog", payloads.emit_payload(v)),
             TextClick::Custom { id, payload } => {
                 let mut fields = action("custom", "id", id.clone().into());
                 if let Some(tag) = payload {
@@ -1188,7 +1317,7 @@ fn emitted_style<'a>(
                     ("count".into(), (*count).into()),
                 ]);
                 if let Some(tag) = components {
-                    fields.insert("components".into(), payloads.emit(tag));
+                    fields.insert("components".into(), payloads.emit_payload(tag));
                 }
             }
             TextHover::Entity {
@@ -1363,13 +1492,13 @@ fn component_and_payloads(text: &Text, exact: bool) -> Result<(Value, PayloadSlo
         .unwrap_or_default();
     Ok((component, PayloadSlots { nonce, tags }))
 }
-/// The custom click payloads kept aside by [`component_with_payload_slots`], in slot order, with the nonce of
+/// The event payloads kept aside by [`component_with_payload_slots`], in slot order, with the nonce of
 /// the slots that stand for them.
 pub struct PayloadSlots<'a> {
     nonce: u64,
     tags: Vec<&'a Tag>,
 }
-/// The component JSON of `text` as `to_engine` builds it, except that each custom click's
+/// The component JSON of `text` as `to_engine` builds it, except that each opaque event
 /// payload is a slot, with the payload tags themselves in slot order. JSON has no tag widths
 /// or typed arrays, so a payload only keeps its type when [`restore_payloads`] puts the tag
 /// back into the NBT of this component.
@@ -1379,37 +1508,43 @@ pub fn component_with_payload_slots(
     component_and_payloads(text, true)
 }
 /// Put the payload tags of [`component_with_payload_slots`] back where the NBT of its component
-/// holds their slots: the `payload` of a custom `click_event`.
+/// holds their slots: custom click payloads, dialogs and item-hover components.
 pub fn restore_payloads(root: &mut Tag, payloads: &PayloadSlots<'_>) {
     let wanted = format!("{PAYLOAD_SLOT}{:016x}:", payloads.nonce);
-    let slot = |event: &Tag| -> Option<usize> {
-        let (Some(Tag::String(action)), Some(Tag::String(payload))) =
-            (event.get("action"), event.get("payload"))
-        else {
-            return None;
-        };
-        if action.to_string().ok()? != "custom" {
-            return None;
-        }
-        payload
-            .to_string()
-            .ok()?
-            .strip_prefix(wanted.as_str())?
-            .parse()
-            .ok()
-    };
-    let click_event = nbt::JavaString::from("click_event");
     let mut work = vec![root];
     while let Some(tag) = work.pop() {
         match tag {
             Tag::List(values) => work.extend(values.iter_mut()),
             Tag::Compound(entries) => {
                 for (key, value) in entries.iter_mut() {
-                    // The restored payload is the mod's own data: never read as more components.
-                    if *key == click_event
-                        && let Some(original) = slot(value).and_then(|slot| payloads.tags.get(slot))
-                    {
-                        if let Some(payload) = value.get_mut("payload") {
+                    let field = match (key.to_string().ok().as_deref(), value.get("action")) {
+                        (Some("click_event"), Some(Tag::String(action))) => {
+                            match action.to_string().ok().as_deref() {
+                                Some("custom") => Some("payload"),
+                                Some("show_dialog") => Some("dialog"),
+                                _ => None,
+                            }
+                        }
+                        (Some("hover_event"), Some(Tag::String(action)))
+                            if action.to_string().ok().as_deref() == Some("show_item") =>
+                        {
+                            Some("components")
+                        }
+                        _ => None,
+                    };
+                    let original = field.and_then(|field| match value.get(field) {
+                        Some(Tag::String(slot)) => slot
+                            .to_string()
+                            .ok()?
+                            .strip_prefix(&wanted)?
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|i| payloads.tags.get(i))
+                            .map(|tag| (field, *tag)),
+                        _ => None,
+                    });
+                    if let Some((field, original)) = original {
+                        if let Some(payload) = value.get_mut(field) {
                             *payload = nbt::clone_tag(original);
                         }
                     } else {

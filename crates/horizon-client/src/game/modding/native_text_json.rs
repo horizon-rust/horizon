@@ -13,15 +13,6 @@ impl Game<'_> {
     }
 }
 
-impl Game<'_> {
-    /// A component as an item or block entity stores it, read as `text_from_json` reads its JSON:
-    /// None when it isn't one component.
-    pub(super) fn text_from_nbt(&self, tag: &horizon_core::nbt::Tag) -> Read {
-        let json = horizon_client::lan::conn::component_json(tag);
-        Read(component_from_json(&json, &self.ui.registries))
-    }
-}
-
 /// What `text_from_json` read: the component, none, or the nesting refusal, crossing to the
 /// API as one `Result`.
 pub(super) struct Read(Result<Option<Text>, TextFormError>);
@@ -72,6 +63,32 @@ mod tests {
 
     fn api(text: &Text) -> mod_api::Text {
         text.try_into_api().unwrap()
+    }
+
+    #[test]
+    fn json_change_page_truncates_fractional_numbers() {
+        for page in ["2", "2.0", "2.5"] {
+            let json =
+                format!(r#"{{"text":"x","click_event":{{"action":"change_page","page":{page}}}}}"#);
+            let text = api(&component_from_json(&json).unwrap());
+            assert_eq!(text.style.click, Some(TextClick::ChangePage(2)));
+        }
+        let text = api(&component_from_json(
+            r#"{"text":"x","click_event":{"action":"change_page","page":2147483647.5}}"#,
+        )
+        .unwrap());
+        assert_eq!(text.style.click, Some(TextClick::ChangePage(i32::MAX)));
+        for page in ["2147483648.0", "3.0e9"] {
+            let json =
+                format!(r#"{{"text":"x","click_event":{{"action":"change_page","page":{page}}}}}"#);
+            let text = api(&component_from_json(&json).unwrap());
+            assert_eq!(text.style.click, Some(TextClick::ChangePage(i32::MAX)));
+        }
+        for page in ["0.5", "-1.5"] {
+            let json =
+                format!(r#"{{"text":"x","click_event":{{"action":"change_page","page":{page}}}}}"#);
+            assert!(component_from_json(&json).is_none());
+        }
     }
 
     /// What an item stores for a name or a lore line reads back as the text `text_to_nbt` wrote: a
