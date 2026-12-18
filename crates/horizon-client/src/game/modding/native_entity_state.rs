@@ -267,6 +267,37 @@ impl Game<'_> {
         let target = self.native_entity_target(entity)?;
         Some(self.read_entity_base(target)?.fire_immune)
     }
+    /// `entity_set_fire_immunity`: the flag on the player's body, with its fire resistance set
+    /// (or back to the effect's) and its burning cleared.
+    pub(super) fn entity_set_fire_immunity(&mut self, entity: EntityRef, immune: bool) -> bool {
+        if !self.is_logical_server() {
+            return false;
+        }
+        let target = self.native_entity_target(entity);
+        let effect = self.potions.effects.status().fire_resistance;
+        let set = |p: &mut horizon_client::motion::PlayerMotion, effect: bool| {
+            p.mod_fire_immune = immune;
+            p.status.fire_resistance = immune || effect;
+            if immune {
+                p.fire_ticks = 0;
+            }
+        };
+        match target {
+            Some(Target::Player) => self.player.as_mut().map(|p| set(p, effect)).is_some(),
+            Some(Target::Guest(conn)) => self
+                .lan
+                .as_mut()
+                .and_then(|host| {
+                    host.hub.update_guest(conn, |g| {
+                        let effect = g.effects.status().fire_resistance;
+                        g.motion.as_deref_mut().map(|p| set(p, effect))
+                    })
+                })
+                .flatten()
+                .is_some(),
+            _ => false,
+        }
+    }
     /// The ticks the entity burns for (`Entity.getRemainingFireTicks`):
     /// answers for every entity kind on a server.
     pub(super) fn entity_fire_ticks(&self, entity: EntityRef) -> Option<i32> {

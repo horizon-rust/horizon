@@ -1769,6 +1769,7 @@ impl Game<'_> {
         let mut status = self.potions.effects.status();
         if let Some(p) = self.player.as_mut() {
             status.protection = std::mem::take(&mut p.status.protection);
+            status.fire_resistance |= p.mod_fire_immune;
             p.status = status;
         }
     }

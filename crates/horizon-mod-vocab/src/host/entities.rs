@@ -1188,6 +1188,17 @@ pub trait EntitiesBackendMut {
     #[access(WorldOnly)]
     fn entity_broadcast_event(&mut self, entity: EntityRef, id: u8) -> bool;
     /// Side: server.
+    /// Holds a player fire immune, or ends it (the mod's `Entity.fireImmune()` override, as
+    /// Create's netherite diving gear does for its wearer): fire and lava do not hurt them, they
+    /// swim in lava as under Fire Resistance, and `entity_is_on_fire` and the burning overlay
+    /// read false at once (`clear_fire` runs when it is set). The flag lives on the player's body
+    /// and survives effect changes; it is not saved, so a mod asserts it again after a login and
+    /// ends it when its condition lapses. Fire resistance from an effect is unaffected by ending
+    /// it. It covers the window's own player and the guests. False for any other entity, a stale
+    /// handle, a client, or a player whose body is not there yet.
+    #[access(WorldOnly)]
+    fn entity_set_fire_immunity(&mut self, entity: EntityRef, immune: bool) -> bool;
+    /// Side: server.
     /// Sets the remaining fire ticks (`Entity.setRemainingFireTicks`).
     #[access(WorldOnly)]
     fn entity_set_remaining_fire_ticks(&mut self, entity: EntityRef, ticks: i32) -> bool;

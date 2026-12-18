@@ -559,6 +559,9 @@ pub struct PlayerMotion {
     /// The entity the spin touched this tick (`doAutoAttackOnTouch`).
     pub spin_hit: Option<u32>,
     pub sprinting: bool,
+    /// A mod holds this body fire immune (`entity_set_fire_immunity`): its `status.fire_resistance`
+    /// stays set when an effect change rebuilds the status.
+    pub mod_fire_immune: bool,
     pub sprint_input: crate::sprint::SprintState,
     pub shift_key_down: bool,
     pub local_crouching: bool,

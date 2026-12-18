@@ -1233,6 +1233,8 @@ impl Guest {
                     .motion
                     .as_ref()
                     .map_or_else(Vec::new, |m| m.status.protection.clone()),
+                fire_resistance: self.motion.as_ref().is_some_and(|m| m.mod_fire_immune)
+                    || self.effects.status().fire_resistance,
                 ..self.effects.status()
             })),
             _ => None,

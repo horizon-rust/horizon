@@ -6,6 +6,7 @@
 //! that is not in the level in place (a player in a parked level).
 use super::{Game, commands::Target};
 use horizon_client::mobs::Species;
+use mod_api::__private::game::Fields as _;
 use mod_api::{EntityRef, SoundSource};
 
 /// `Monster`'s sound source is hostile, and so are a few mobs that are not
@@ -80,6 +81,40 @@ impl Game<'_> {
                 }
                 None
             }
+        };
+        self.native_queue_sound(
+            level,
+            sound,
+            at,
+            source,
+            volume,
+            pitch,
+            super::native_level_effects::SoundBinding {
+                except,
+                entity: None,
+            },
+        )
+    }
+    /// `ServerLevel.playSound(except, ...)`: `level_play_sound` for everyone in range but the
+    /// player `except` (whose own client played it). False for a stale or offline player, or a
+    /// handle that is not a player.
+    pub(super) fn level_play_sound_except(
+        &mut self,
+        level: mod_api::LevelRef,
+        sound: &str,
+        at: [f64; 3],
+        source: SoundSource,
+        volume: f32,
+        pitch: f32,
+        except: Option<mod_api::PlayerRef>,
+    ) -> bool {
+        let except = match except {
+            None => None,
+            Some(player) => match self.native_entity_target(player.fields().entity) {
+                Some(Target::Player) => self.lan_acting,
+                Some(Target::Guest(conn)) => Some(conn),
+                _ => return false,
+            },
         };
         self.native_queue_sound(
             level,

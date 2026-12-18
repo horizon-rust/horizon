@@ -1224,6 +1224,25 @@ pub trait LevelsBackendMut {
         update_neighbour_shapes: bool,
     ) -> Result<bool, LevelWriteError>;
     /// Side: server.
+    /// `Block.setPlacedBy(level, pos, state, null, stack)` for the block already standing at
+    /// `pos`, as a placement that is not a player's does it (a schematic printer, a
+    /// contraption setting a block down): the block's own step (a bed's head, a door's upper
+    /// half, a tall plant's top) and then, with a `stack`, the `on_block_placed_by` listeners
+    /// of the stack's item with no placer (the facing is up, the click point the block's
+    /// centre). Nothing is written, and no sound, game event or item use follows; write the
+    /// block first with `level_set_block`. `Ok(true)` once run; `Ok(false)` when `pos` is
+    /// unloaded or out of height, or holds air. A stale or unavailable level (and a client)
+    /// is `StackWriteError::Unavailable`; a stack the registry cannot convert is that
+    /// conversion's own error. A stack of an item that cannot be spawned (no count, air) runs
+    /// the block's step only.
+    #[access(WorldOnly)]
+    fn level_set_placed_by(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        stack: Option<&ItemStack>,
+    ) -> Result<bool, StackWriteError>;
+    /// Side: server.
     /// Play the particles and sound of a block of `state` breaking at `pos` on the level in
     /// place (`Level.levelEvent(null, 2001, pos, Block.getId(state))`), with the state id
     /// resolved inside the game. Nothing is written; `level_event` keeps taking raw event data
@@ -1701,6 +1720,23 @@ pub trait LevelsBackendMut {
         source: SoundSource,
         volume: f32,
         pitch: f32,
+    ) -> bool;
+    /// Side: server.
+    /// `ServerLevel.playSound(except, ...)`: `level_play_sound` for everyone in range but
+    /// `except`, the player who caused the sound and whose own client already played it (with
+    /// no one excluded it is `level_play_sound`). `except` must be a player the game knows;
+    /// a stale or offline handle plays nothing and returns false. True means queued, not
+    /// heard.
+    #[access(WorldOnly)]
+    fn level_play_sound_except(
+        &mut self,
+        level: LevelRef,
+        sound: &str,
+        at: [f64; 3],
+        source: SoundSource,
+        volume: f32,
+        pitch: f32,
+        except: Option<PlayerRef>,
     ) -> bool;
     /// Side: server.
     /// Sends `count` particles around `at` to the players in this level

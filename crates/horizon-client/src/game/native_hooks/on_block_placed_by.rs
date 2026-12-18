@@ -10,6 +10,28 @@ impl Game<'_> {
         self.fire_on_block_placed_by(call);
     }
 
+    /// `block_item_placed` for a block set down with no player and no placement context
+    /// (`LevelRef::set_placed_by`): no placer, facing up, the click at the block's centre.
+    pub(in crate::game) fn block_item_placed_unattended(&mut self, stack: &ItemStack, pos: BlockPos) {
+        if !mod_api::__private::item_listens(mod_api::HookId::OnBlockPlacedBy, &stack.item) {
+            return;
+        }
+        // setPlacedBy (for example a jukebox) can change the state again.
+        let state = self.world.block(pos.x, pos.y, pos.z);
+        self.native_on_block_placed_by(super::fire::OnBlockPlacedByCall {
+            stack,
+            placer: None,
+            pos: [pos.x, pos.y, pos.z],
+            state,
+            face: mod_api::BlockFace::Up,
+            click: [
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            ],
+        });
+    }
+
     /// Dispatch only for this stack's subscribers, without converting an
     /// unobserved stack or constructing a placement event.
     pub(in crate::game) fn block_item_placed(

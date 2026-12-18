@@ -38,6 +38,35 @@ impl Game<'_> {
         Ok(true)
     }
 
+    /// `Block.setPlacedBy(level, pos, state, null, stack)` for the block already at `pos`: the
+    /// block's own step, then the stack's item's `on_block_placed_by` listeners with no placer
+    /// (facing up, click at the block's centre). Nothing is written and nothing sounds.
+    /// `Ok(false)` for an unloaded or out-of-height position and for air.
+    pub(super) fn level_set_placed_by(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        stack: Option<&horizon_items::items::ItemStack>,
+    ) -> Result<bool, mod_api::StackWriteError> {
+        use mod_api::StackWriteError::Unavailable;
+        if !self
+            .native_level_write_position(level, pos)
+            .map_err(|_| Unavailable)?
+        {
+            return Ok(false);
+        }
+        let at = BlockPos::new(pos[0], pos[1], pos[2]);
+        let state = self.world.block(pos[0], pos[1], pos[2]);
+        if self.res.facts().get(state).name.as_ref() == "minecraft:air" {
+            return Ok(false);
+        }
+        self.run_set_placed_by(at, state);
+        if let Some(stack) = stack.filter(|s| self.stack_spawns(s)) {
+            self.block_item_placed_unattended(stack, at);
+        }
+        Ok(true)
+    }
+
     /// The one block write (`level_set_block`, its block entity included) with a placement's
     /// flags, then `Block.setPlacedBy` in the player's turn; nothing else of `BlockItem.place`.
     pub(super) fn player_place_block(

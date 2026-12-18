@@ -48,19 +48,38 @@ impl Game<'_> {
         }
     }
 
-    /// `Entity.setSprinting` for a mob: sets its shared sprinting flag and
-    /// marks it for sync, so tracking players see it. False for players and
-    /// guests (their own client reports the sprint), armor stands, the dragon
-    /// and a stale handle.
+    /// `Entity.setSprinting`: for a mob, sets its shared sprinting flag and
+    /// marks it for sync, so tracking players see it. For a player or a guest
+    /// it sets the server's own sprint flag of their body (what `is_sprinting`
+    /// reads and the next hit's sprint knockback bonus and the speed modifier
+    /// follow); their client's next input report sets it again if the key is
+    /// still held, as in vanilla. False for armor stands, the dragon and a
+    /// stale handle.
     pub(super) fn living_set_sprinting(&mut self, living: LivingRef, sprinting: bool) -> bool {
-        let Some(Target::Mob(id)) = self.native_living_target(living) else {
-            return false;
-        };
-        self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
-            m.extra.sprinting = sprinting;
-            m.needs_sync = true;
-            true
-        })
+        match self.native_living_target(living) {
+            Some(Target::Mob(id)) => {
+                self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
+                    m.extra.sprinting = sprinting;
+                    m.needs_sync = true;
+                    true
+                })
+            }
+            Some(Target::Player) => self.player.as_mut().is_some_and(|p| {
+                p.sprinting = sprinting;
+                true
+            }),
+            Some(Target::Guest(conn)) => self
+                .lan
+                .as_mut()
+                .and_then(|host| {
+                    host.hub.update_guest(conn, |g| {
+                        g.motion.as_deref_mut().map(|p| p.sprinting = sprinting)
+                    })
+                })
+                .flatten()
+                .is_some(),
+            _ => false,
+        }
     }
 
     /// `LivingEntity.swing(hand, DEFAULT, sendToSwingingEntity)`: starts the

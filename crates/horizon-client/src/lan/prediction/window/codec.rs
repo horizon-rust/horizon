@@ -352,6 +352,7 @@ fn get_pose(r: &mut R) -> Result<crate::pose::Pose> {
 pub fn put_body(w: &mut W, body: &PlayerMotion) {
     let PlayerMotion {
         random: _,
+        mod_fire_immune: _,
         swimming,
         is_passenger,
         fire_ticks,

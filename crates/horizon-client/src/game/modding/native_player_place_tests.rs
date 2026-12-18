@@ -153,3 +153,150 @@ fn a_client_cannot_place_a_block_as_a_player() {
         );
     });
 }
+
+/// A block already written gets its `setPlacedBy` step with no player and no stack, so a
+/// bed's foot grows its head; air, an unloaded position and a stale level are refused.
+#[test]
+#[ignore = "daily"]
+fn level_set_placed_by_runs_the_blocks_step_on_a_written_block() {
+    use mod_api::StackWriteError;
+    with_guests(|game| {
+        loaded(game);
+        let level = game.level(game.dim.id()).unwrap();
+        let bed = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:red_bed")
+            .unwrap();
+        // Written alone: `level_set_block` runs no `setPlacedBy`.
+        let flags = mod_api::BlockUpdateFlags::NEIGHBORS | mod_api::BlockUpdateFlags::CLIENTS;
+        assert_eq!(game.level_set_block(level, [2, 70, 2], bed, flags), Ok(true));
+        let air = game.world.block(2, 70, 1);
+        assert_eq!(
+            game.res.facts().get(air).name.as_ref(),
+            "minecraft:air",
+            "the head is not there yet"
+        );
+        assert_eq!(level.set_placed_by(game, [2, 70, 2], None), Ok(true));
+        let head = game.world.block(2, 70, 1);
+        let facts = game.res.facts();
+        assert_eq!(facts.get(head).name, facts.get(bed).name, "the head follows");
+        assert_eq!(
+            level.set_placed_by(game, [6, 70, 6], None),
+            Ok(false),
+            "air has no setPlacedBy"
+        );
+        assert_eq!(
+            level.set_placed_by(game, [1600, 70, 1600], None),
+            Ok(false),
+            "an unloaded position is refused"
+        );
+        let stale =
+            mod_api::LevelRef::new(mod_api::WorldEpoch::new(level.epoch().get() + 1), level.dimension());
+        assert_eq!(
+            stale.set_placed_by(game, [2, 70, 2], None),
+            Err(StackWriteError::Unavailable)
+        );
+    });
+}
+
+/// `living_set_sprinting` writes a guest's own sprint flag, which `is_sprinting` reads back.
+#[test]
+#[ignore = "daily"]
+fn living_set_sprinting_writes_a_guests_body() {
+    with_guests(|game| {
+        let player = game.player(13).unwrap();
+        let living = game.living(player.entity()).unwrap();
+        let body = horizon_client::motion::PlayerMotion::new(
+            game.motion,
+            horizon_core::geometry::Vec3::new(3.0, 64.0, 5.0),
+        )
+        .unwrap();
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(13, |g| g.motion = Some(Box::new(body)))
+            .unwrap();
+        assert!(game.living_set_sprinting(living, true));
+        assert_eq!(game.entity_is_sprinting(player.entity()), Some(true));
+        assert!(game.living_set_sprinting(living, false));
+        assert_eq!(game.entity_is_sprinting(player.entity()), Some(false));
+    });
+}
+
+/// `level_play_sound_except` queues a sound for everyone but the player named; the player
+/// must be one the game knows.
+#[test]
+#[ignore = "daily"]
+fn level_play_sound_except_is_queued_with_and_without_a_player() {
+    with_guests(|game| {
+        loaded(game);
+        let level = game.level(game.dim.id()).unwrap();
+        let guest = game.player(13).unwrap();
+        let at = [1.0, 70.0, 1.0];
+        for except in [None, Some(guest)] {
+            assert!(level.play_sound_except(
+                game,
+                "minecraft:block.stone.break",
+                at,
+                mod_api::SoundSource::Blocks,
+                1.0,
+                1.0,
+                except,
+            ));
+        }
+        let stale = mod_api::__private::game::player_ref(
+            mod_api::EntityRef::new(
+                mod_api::WorldEpoch::new(guest.entity().epoch().get() + 1),
+                guest.entity().id(),
+            ),
+            guest.uuid(),
+        );
+        assert!(!level.play_sound_except(
+            game,
+            "minecraft:block.stone.break",
+            at,
+            mod_api::SoundSource::Blocks,
+            1.0,
+            1.0,
+            Some(stale),
+        ));
+    });
+}
+
+/// `entity_set_fire_immunity` holds a guest's body fire immune (its fire resistance with it),
+/// survives an effect rebuild of the status, ends cleanly and refuses a stale handle.
+#[test]
+#[ignore = "daily"]
+fn entity_set_fire_immunity_holds_a_guests_body() {
+    with_guests(|game| {
+        let player = game.player(13).unwrap();
+        let body = horizon_client::motion::PlayerMotion::new(
+            game.motion,
+            horizon_core::geometry::Vec3::new(3.0, 64.0, 5.0),
+        )
+        .unwrap();
+        game.lan
+            .as_mut()
+            .unwrap()
+            .hub
+            .update_guest(13, |g| g.motion = Some(Box::new(body)))
+            .unwrap();
+        let state = |game: &super::Game<'_>| {
+            let m = game.command_guest(13).unwrap().motion.as_deref().unwrap();
+            (m.mod_fire_immune, m.status.fire_resistance)
+        };
+        assert_eq!(state(game), (false, false));
+        assert!(game.entity_set_fire_immunity(player.entity(), true));
+        assert_eq!(state(game), (true, true));
+        assert!(game.entity_set_fire_immunity(player.entity(), false));
+        assert_eq!(state(game), (false, false), "no effect: back to none");
+        let stale = mod_api::EntityRef::new(
+            mod_api::WorldEpoch::new(player.entity().epoch().get() + 1),
+            player.entity().id(),
+        );
+        assert!(!game.entity_set_fire_immunity(stale, true));
+    });
+}

@@ -55,6 +55,7 @@ impl PlayerMotion {
             random: crate::mobs::entity_random(0, position),
             health: crate::health::PlayerHealth::new(&resources.health, &mut attributes)?,
             status: crate::effects::StatusFlags::default(),
+            mod_fire_immune: false,
             impulse: ImpulseContext::default(),
             spawn_extra_particles_on_fall: false,
             position,

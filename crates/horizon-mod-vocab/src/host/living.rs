@@ -472,12 +472,14 @@ pub trait LivingBackendMut {
     #[access(WorldOnly)]
     fn living_set_is_jumping(&mut self, living: LivingRef, jumping: bool) -> bool;
     /// Side: server.
-    /// `Entity.setSprinting` for a mob: sets its shared sprinting flag (the one a
+    /// `Entity.setSprinting`: for a mob, sets its shared sprinting flag (the one a
     /// cat or ocelot dashing after its target keeps) and sends it to the players
-    /// tracking it. Players are refused: their sprint is what their own client
-    /// reports, so the server could not hold it (Paper's `Player#setSprinting`
-    /// is not covered yet). False for a player, a guest, an armor stand, the
-    /// dragon or a stale handle.
+    /// tracking it. For a player (the window's own or a guest) it sets the
+    /// server's sprint flag of their body, which `entity_is_sprinting`, the sprint
+    /// knockback bonus and the sprint speed modifier follow; the player's own
+    /// client reports its sprint again with its next input, so a held key starts it
+    /// anew, as in vanilla (`Player.attack` ends a sprinting hit with
+    /// `setSprinting(false)`). False for an armor stand, the dragon, a stale handle or a client.
     #[access(WorldOnly)]
     fn living_set_sprinting(&mut self, living: LivingRef, sprinting: bool) -> bool;
     /// `TamableAnimal.setTame(tame, false)`: sets whether a tamable mob (a wolf,
