@@ -63,7 +63,7 @@ fn a_charge_hits_the_entity_in_its_box_not_the_remembered_target() {
 
 /// Cows at `at` (ids 2, 3, ...) beside a nautilus in the pool; `hits`
 /// are the cows that hurt it, in order, each followed by its brain's
-/// `setAngerTarget`. Answers `ANGRY_AT` and what `find_target` picks
+/// `setAngerTarget` when `brain_each_hit`, else all before one brain tick. Answers `ANGRY_AT` and what `find_target` picks
 /// with the follow range `follow`, then with `follow_after`.
 fn anger(
     at: &[Vec3],
@@ -72,6 +72,7 @@ fn anger(
     follow_after: f64,
     wall: bool,
     invisible: bool,
+    brain_each_hit: bool,
 ) -> Option<(Option<Who>, Option<Who>, Option<Who>)> {
     let mut cows = None;
     crate::mobs::world::with_built_test_world(
@@ -105,8 +106,11 @@ fn anger(
         for &id in hits {
             m.invulnerable = 0;
             assert!(m.damage(level, 1.0, crate::mobs::Damage::mob(id, [0.0; 3])));
-            set_anger_target(&mut m, w);
+            if brain_each_hit {
+                set_anger_target(&mut m, w);
+            }
         }
+        set_anger_target(&mut m, w);
         let mut random = crate::mobs::world::level_random(1);
         let first = find_target(&mut m, w, &mut random);
         m.attrs.follow_range = follow_after;
@@ -127,11 +131,11 @@ fn a_nautilus_angers_only_at_an_attacker_in_its_follow_range() {
     let far = Vec3::new(12.5, 62.0, 0.5);
     let behind = Vec3::new(6.5, 62.0, 0.5);
     let (Some(beyond), Some(walled), Some(second), Some(left), Some(unseen)) = (
-        anger(&[far], &[2], 10.0, 10.0, false, false),
-        anger(&[behind], &[2], 10.0, 10.0, true, false),
-        anger(&[near, far], &[2, 3], 10.0, 10.0, false, false),
-        anger(&[behind], &[2], 10.0, 4.0, false, false),
-        anger(&[behind], &[2], 10.0, 10.0, false, true),
+        anger(&[far], &[2], 10.0, 10.0, false, false, true),
+        anger(&[behind], &[2], 10.0, 10.0, true, false, true),
+        anger(&[near, far], &[2, 3], 10.0, 10.0, false, false, true),
+        anger(&[behind], &[2], 10.0, 4.0, false, false, true),
+        anger(&[behind], &[2], 10.0, 10.0, false, true, true),
     ) else {
         return;
     };
@@ -146,6 +150,92 @@ fn a_nautilus_angers_only_at_an_attacker_in_its_follow_range() {
     );
     // An invisible cow with no armour is 7% as visible: 10 blocks shrink to the 2-block floor.
     assert_eq!(unseen, (None, None, None), "invisibility scales the range");
+}
+
+/// `AbstractNautilus.hurtServer` tests every hit as it lands: two hits
+/// before one brain tick, an in-range one then one from out of range, leave
+/// the anger on the first attacker; the other order ends on the second.
+#[test]
+fn hits_before_one_brain_tick_are_tested_in_the_order_they_landed() {
+    let near = Vec3::new(2.5, 62.0, 0.5);
+    let far = Vec3::new(12.5, 62.0, 0.5);
+    let (Some(in_then_out), Some(out_then_in)) = (
+        anger(&[near, far], &[2, 3], 10.0, 10.0, false, false, false),
+        anger(&[far, near], &[2, 3], 10.0, 10.0, false, false, false),
+    ) else {
+        return;
+    };
+    let (two, three) = (Some(Who::Mob(2)), Some(Who::Mob(3)));
+    assert_eq!(in_then_out, (two, two, two), "the far hit does not erase it");
+    assert_eq!(out_then_in, (three, three, three));
+}
+
+/// `ANGRY_AT` holds the attacker's UUID: a nautilus angry at one player does
+/// not chase another the tick selects, and a hit by a player the tick does
+/// not see waits for the tick that sees them.
+#[test]
+fn a_nautilus_stays_angry_at_the_player_who_hit_it_not_the_selected_one() {
+    use crate::mobs::player_selection::{PlayerSelection, TickPlayer};
+    let (a, b) = ([1, 0, 0, 1], [2, 0, 0, 2]);
+    let player = |uuid, x| {
+        let mut p = crate::mobs::world::test_player(Vec3::new(x, 62.0, 0.5));
+        p.uuid = uuid;
+        p
+    };
+    let seeing = |id| {
+        PlayerSelection::new(
+            vec![
+                TickPlayer {
+                    entity_id: 42,
+                    connection: Some(7),
+                    view: player(a, 2.5),
+                },
+                TickPlayer {
+                    entity_id: 43,
+                    connection: Some(8),
+                    view: player(b, 3.5),
+                },
+            ],
+            Some(id),
+        )
+        .expect("two players, one selected")
+    };
+    let (see_a, see_b) = (seeing(42), seeing(43));
+    let mut out = None;
+    crate::mobs::world::with_built_test_world(&[], pool(false), |w, types| {
+        let world = |selection: &PlayerSelection| {
+            let mut world = w.clone();
+            world.player = Some(selection.selected().expect("selected").view.clone());
+            world
+        };
+        let (mut wa, mut wb) = (world(&see_a), world(&see_b));
+        wa.player_selection = Some(&see_a);
+        wb.player_selection = Some(&see_b);
+        let kind = Arc::new(types.types["minecraft:nautilus"].clone());
+        let mut m = Mob::new(1, kind, Vec3::new(0.5, 62.0, 0.5), 270.0);
+        m.fluids.in_water = true;
+        m.attrs.follow_range = 10.0;
+        // Within the target cooldown, so only `ANGRY_AT` can answer.
+        m.extra.counter = 100;
+        after_hurt(&mut m, &crate::mobs::Damage::player([2.5, 62.0, 0.5]), Some(a));
+        set_anger_target(&mut m, &wb);
+        let waited = (m.extra.angry_at, named_players(&m).collect::<Vec<_>>());
+        set_anger_target(&mut m, &wa);
+        let angry = (m.extra.angry_at, m.extra.angry_player);
+        let mut random = crate::mobs::world::level_random(1);
+        let targets = (
+            find_target(&mut m, &wa, &mut random),
+            find_target(&mut m, &wb, &mut random),
+        );
+        out = Some((waited, angry, targets, named_players(&m).collect::<Vec<_>>()));
+    });
+    let Some((waited, angry, targets, named)) = out else {
+        return;
+    };
+    assert_eq!(waited, (None, vec![a]), "kept for the tick that sees A");
+    assert_eq!(angry, (Some(Who::Player), Some(a)));
+    assert_eq!(targets, (Some(Who::Player), None), "B is not A");
+    assert_eq!(named, vec![a], "its tick keeps seeing A");
 }
 
 /// The events `ChargeAttack.tick` pushes for a nautilus (id 1) at `at` whose

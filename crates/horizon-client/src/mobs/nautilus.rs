@@ -21,12 +21,14 @@ use std::collections::HashMap;
 // `variant` the zombie's variant (0 temperate, 1 warm), `anim_ticks` the
 // dash cooldown and `flag2` dashing, `counter` the attack target cooldown,
 // `counter2` the charge cooldown, `anger` the ticks left of `ANGRY_AT`
-// (at `angry_at`), `ints[1]` the rider's breath effect given, `ints[2..4]`
-// the attacker of a hit `setAngerTarget` still has to test (`after_hurt`),
-// `scratch[1]` a dash whose sound is still to play.
+// (at `angry_at`, a player by `angry_player`), `ints[1]` the rider's breath
+// effect given, `nautilus_hits` the hits `setAngerTarget` still has to test
+// (`after_hurt`), `scratch[1]` a dash whose sound is still to play.
 const DASH_COOLDOWN: i32 = 40;
 const TIME_BETWEEN_ATTACKS: i32 = 80;
 const ANGER_DURATION: i32 = 400;
+/// The hits [`after_hurt`] queues for the brain at most.
+const MAX_QUEUED_HITS: usize = 16;
 const ATTACK_TARGET_COOLDOWN: &str = "minecraft:attack_target_cooldown";
 /// `ZombieNautilusVariants`: the variant keys in index order.
 pub const VARIANTS: [&str; 2] = ["temperate", "warm"];
@@ -359,6 +361,7 @@ pub fn ai_step(
         m.extra.anger -= 1;
         if m.extra.anger == 0 {
             m.extra.angry_at = None;
+            m.extra.angry_player = None;
         }
     }
     if m.ai.target.is_none()
@@ -519,6 +522,7 @@ fn find_target(
     // water now is chased again once it is back, while the 400 ticks last.
     if m.extra.anger > 0
         && let Some(who) = m.extra.angry_at
+        && angry_at_is_seen(m, w, who)
         && w.target_info(who)
             .is_some_and(|t| in_water_at(w, t.position))
         && attackable_ignoring_sight(m, w, who)
@@ -548,28 +552,65 @@ fn find_target(
 }
 /// `AbstractNautilus.hurtServer`: a hit with a living source entity (any
 /// damage type) goes to `NautilusAi.setAngerTarget`, which needs the world:
-/// kept for the next brain tick, as the warden keeps its hits.
-pub fn after_hurt(m: &mut Mob, source: &super::Damage) {
-    let Some(who) = source.attacker else { return };
-    m.extra.ints[2..4].copy_from_slice(&match who {
-        Who::Player => [1, 0],
-        Who::Mob(id) => [2, id as i32],
-    });
-}
-/// `NautilusAi.setAngerTarget` for the hit `after_hurt` kept: `ANGRY_AT` for
-/// 400 ticks, only at a target `Sensor.isEntityAttackableIgnoringLineOfSight`
-/// accepts; any other hit leaves the anger as it was.
-fn set_anger_target(m: &mut Mob, w: &MobWorld) {
-    let who = match m.extra.ints[2] {
-        1 => Who::Player,
-        2 => Who::Mob(m.extra.ints[3] as u32),
-        _ => return,
-    };
-    m.extra.ints[2..4].copy_from_slice(&[0, 0]);
-    if attackable_ignoring_sight(m, w, who) {
-        m.extra.angry_at = Some(who);
-        m.extra.anger = ANGER_DURATION + 1;
+/// queued for the next brain tick in the order the hits landed, a player's
+/// with their UUID, as the warden keeps its hits.
+pub fn after_hurt(m: &mut Mob, source: &super::Damage, player: Option<[i32; 4]>) {
+    if !is_nautilus(m.species()) || m.extra.client_side {
+        return;
     }
+    let Some(who) = source.attacker else { return };
+    // A brain that never ticks (NoAI) never empties the queue: keep the
+    // latest hits only.
+    if m.extra.nautilus_hits.len() >= MAX_QUEUED_HITS {
+        m.extra.nautilus_hits.remove(0);
+    }
+    let player = player.filter(|_| who == Who::Player);
+    m.extra.nautilus_hits.push((who, player));
+}
+/// `NautilusAi.setAngerTarget` for each hit `after_hurt` queued, in order:
+/// `ANGRY_AT` for 400 ticks, only at a target
+/// `Sensor.isEntityAttackableIgnoringLineOfSight` accepts; any other hit
+/// leaves the anger as it was. A player's hit is tested against that
+/// player: while the tick sees another, it and the hits after it wait for
+/// the tick that sees them (`lan_mobs::player_for` picks them first); a
+/// player who has left the level takes their hit with them.
+fn set_anger_target(m: &mut Mob, w: &MobWorld) {
+    let selected = w.selected_player_identity().map(|(uuid, _)| uuid);
+    let mut hits = std::mem::take(&mut m.extra.nautilus_hits).into_iter();
+    while let Some((who, player)) = hits.next() {
+        if let (Some(uuid), Some(selected)) = (player, selected)
+            && uuid != selected
+        {
+            if w.player_by_uuid(uuid).is_some() {
+                m.extra.nautilus_hits.push((who, player));
+                m.extra.nautilus_hits.extend(hits);
+                return;
+            }
+            continue;
+        }
+        if attackable_ignoring_sight(m, w, who) {
+            m.extra.angry_at = Some(who);
+            m.extra.angry_player = player;
+            m.extra.anger = ANGER_DURATION + 1;
+        }
+    }
+}
+/// `ANGRY_AT` holds its player's UUID: `Who::Player` names them only while
+/// the tick sees that player, not whoever else it selected.
+fn angry_at_is_seen(m: &Mob, w: &MobWorld, who: Who) -> bool {
+    who != Who::Player
+        || match (m.extra.angry_player, w.selected_player_identity()) {
+            (Some(uuid), Some((selected, _))) => uuid == selected,
+            _ => true,
+        }
+}
+/// The players a nautilus's tick must see, first to last: those its queued
+/// hits name, then the one it is angry at while the anger lasts.
+pub fn named_players(m: &Mob) -> impl Iterator<Item = [i32; 4]> + '_ {
+    let angry = (m.extra.anger > 0 && m.extra.angry_at == Some(Who::Player))
+        .then_some(m.extra.angry_player)
+        .flatten();
+    m.extra.nautilus_hits.iter().filter_map(|hit| hit.1).chain(angry)
 }
 /// `AbstractNautilus.onSyncedDataUpdated(DASH)`: a dash that starts while the
 /// clock is idle runs for 40 ticks, and DASH is the flag the model reads.
@@ -707,7 +748,9 @@ impl Goal for Charge {
             && p.bounds.intersects(m.bounds())
             && charge_target(m, cx.w, Who::Player)
         {
-            hit = Some((Who::Player, m.rider.is_some()));
+            // `hasPassenger(entity)`: this player rides this nautilus, not
+            // just anyone riding it.
+            hit = Some((Who::Player, p.riding_vehicle == Some(m.id)));
         }
         let Some((who, passenger)) = hit else {
             return;
