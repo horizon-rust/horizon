@@ -3015,6 +3015,7 @@ impl Game<'_> {
         player: Option<u128>,
     ) {
         self.fire_entity_enter_love_mode(entity, kind, player);
+        self.share_animal_fed(entity);
     }
 
     /// A thrown splash or lingering potion applied its hit effects.

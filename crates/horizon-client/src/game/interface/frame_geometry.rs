@@ -534,6 +534,7 @@ impl Game<'_> {
             .filter(|_| self.pack_ids.is_none() && self.native_shaders.picked.is_empty());
         let mut rain = Vec::new();
         let mut snow_vertices = Vec::new();
+        let mods_color_weather = mod_api::__private::listened(mod_api::HookId::WeatherColumn);
         // Saturation keeps extreme camera coordinates from overflowing the loop.
         for z in cz.saturating_sub(radius)..=cz.saturating_add(radius) {
             for x in cx.saturating_sub(radius)..=cx.saturating_add(radius) {
@@ -571,8 +572,15 @@ impl Game<'_> {
                     v_offset: 0.0,
                     light_coords: lc,
                 };
-                let r = if snow { snow_tex } else { rain_tex };
-                let vertices = weather::vertices(
+                let mut r = if snow { snow_tex } else { rain_tex };
+                let (mut tint, mut sprite) = (None, None);
+                if mods_color_weather {
+                    self.native_weather_column(x, z, snow, &mut tint, &mut sprite);
+                    if let Some(own) = sprite.as_deref().and_then(|n| atlas.sprites.get(n)) {
+                        r = *own;
+                    }
+                }
+                let mut vertices = weather::vertices(
                     &column,
                     parameters,
                     snow,
@@ -581,6 +589,11 @@ impl Game<'_> {
                     intensity,
                     [r.u0, r.v0, r.u1 - r.u0, r.v1 - r.v0],
                 );
+                if let Some(rgb) = tint {
+                    for vertex in &mut vertices {
+                        vertex.color = weather::tinted(vertex.color, rgb);
+                    }
+                }
                 if snow {
                     snow_vertices.extend(vertices);
                 } else {

@@ -239,9 +239,18 @@ impl Game<'_> {
             hive.release_all(at, facing, honey, Release::Emergency, &mut host);
         }
         hive.server_tick(at, facing, honey, &mut host);
+        let occupied = !hive.bees.is_empty();
         self.world
             .block_entities
             .put(lease, BlockEntity::Beehive(hive));
+        // Subtle Effects' sleeping hive: while bees are inside at night it breathes out three Zs, 11
+        // ticks apart, then pauses for 60 ticks (one cycle is 93 ticks; each hive has its own phase).
+        if occupied && self.sky_darken() > 4 && (self.lan.is_some() || mod_api::__private::listened(mod_api::HookId::ClientLevelEvent)) {
+            let phase = hive_snore_phase(self.world.game_time, at);
+            if matches!(phase, 70 | 81 | 92) {
+                self.level_event_from(None, BEEHIVE_SNORE_EVENT, at, 0);
+            }
+        }
     }
     /// `BeehiveBlockEntity.addOccupant` for a bee its `BeeEnterHiveGoal`
     /// sent in: off its lead, its tag stored, the bee gone.
@@ -705,5 +714,34 @@ mod changed_tests {
             game.world.modified.contains(&(0, 0)),
             "a stored bee left the chunk unmarked"
         );
+    }
+}
+
+/// Level event 9102: a hive with bees inside breathes out a Z at night (`client_level_event` only).
+const BEEHIVE_SNORE_EVENT: i32 = 9102;
+
+/// Where in its 93 tick snoring cycle the hive at `at` is: the Zs come at 70, 81 and 92.
+fn hive_snore_phase(game_time: i64, at: [i32; 3]) -> i64 {
+    let offset = i64::from(at[0].wrapping_mul(31).wrapping_add(at[2].wrapping_mul(17)).wrapping_add(at[1]))
+        .rem_euclid(93);
+    (game_time + offset).rem_euclid(93)
+}
+
+#[cfg(test)]
+mod snore_tests {
+    use super::hive_snore_phase;
+
+    #[test]
+    fn a_hive_breathes_three_zs_in_every_93_ticks() {
+        let zs = (0..930)
+            .filter(|t| matches!(hive_snore_phase(*t, [5, 64, -7]), 70 | 81 | 92))
+            .count();
+        assert_eq!(zs, 30);
+    }
+
+    #[test]
+    fn hives_have_their_own_phase() {
+        assert_ne!(hive_snore_phase(0, [0, 64, 0]), hive_snore_phase(0, [1, 64, 0]));
+        assert!((0..93).all(|t| (0..93).contains(&hive_snore_phase(t, [-40, 3, 99]))));
     }
 }

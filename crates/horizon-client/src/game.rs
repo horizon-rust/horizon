@@ -3794,6 +3794,15 @@ impl Game<'_> {
             {
                 self.native_client_level_event(*id, [pos.x, pos.y, pos.z], *data);
             }
+            if let LevelEvent::LevelEvent {
+                id: id @ (9100 | 9101),
+                pos,
+                data,
+                source,
+            } = &event
+            {
+                self.hear_shared_event(*id, [pos.x, pos.y, pos.z], *data, *source);
+            }
             // `ServerLevel.levelEvent` only sends the event: each client plays
             // its sound from `LevelEventHandler.levelEvent`, and every event
             // reached the guests above (`lan_record_events`). What the handler

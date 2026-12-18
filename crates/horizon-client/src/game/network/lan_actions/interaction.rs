@@ -1021,10 +1021,12 @@ impl Game<'_> {
                     g.guest_use = Some(GuestUse::OnBlock(hand));
                     let swings = g.swings_started;
                     let predicted = g.predicted_swings;
+                    let before = g.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
                     let consumed = g.with_block_use_original(hand, |g| {
                         let consumed = matches!(g.use_item(), Ok(Some(_)));
                         if consumed && !g.use_failed {
                             g.finish_block_use(hit.pos, hand);
+                            g.share_block_use(hit.pos, before);
                         }
                         consumed
                     });

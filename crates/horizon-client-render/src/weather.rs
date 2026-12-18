@@ -33,6 +33,17 @@ pub struct ColumnVertex {
     pub light_coords: i32,
 }
 
+/// `color` (ARGB) with its red, green and blue multiplied by `rgb` (each 0 to 1, clamped; a value that
+/// is not a number counts as 1): a mod tinting a column of rain or snow. The alpha stays.
+pub fn tinted(color: u32, rgb: [f32; 3]) -> u32 {
+    let channel = |shift: u32, factor: f32| {
+        let factor = if factor.is_finite() { factor.clamp(0.0, 1.0) } else { 1.0 };
+        let value = (color >> shift & 0xFF) as f32 * factor;
+        (value.round() as u32).min(255) << shift
+    };
+    (color & 0xFF00_0000) | channel(16, rgb[0]) | channel(8, rgb[1]) | channel(0, rgb[2])
+}
+
 /// The random seed of a column (`extractRenderState`).
 pub fn column_seed(x: i32, z: i32) -> i32 {
     (x.wrapping_mul(x)
@@ -612,5 +623,12 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_tint_scales_the_colour_and_keeps_the_alpha() {
+        assert_eq!(tinted(0xB4FF_FFFF, [1.0, 0.5, 0.0]), 0xB4FF_8000);
+        assert_eq!(tinted(0x80FF_FFFF, [2.0, -1.0, f32::NAN]), 0x80FF_00FF);
+        assert_eq!(tinted(0x40C8_6432, [0.5, 0.5, 0.5]), 0x4064_3219);
     }
 }

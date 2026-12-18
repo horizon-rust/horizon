@@ -15,10 +15,12 @@ impl Game<'_> {
                     .map_or_else(|| "minecraft:air".to_owned(), |s| s.item.to_string()),
             )
         });
+        let before = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
         let result = self.with_block_use_original(self.hand, |g| {
             let result = g.use_hand(Some(hit));
             if matches!(result, Ok(true)) && !g.use_failed {
                 g.finish_block_use(hit.pos, g.hand);
+                g.share_block_use(hit.pos, before);
                 if let Some((state, item)) = &used {
                     g.native_client_block_used(hit.pos, *state, g.hand, item);
                 }
