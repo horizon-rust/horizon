@@ -14,6 +14,7 @@ fn finite(options: &ApiOptions) -> bool {
     options.color.into_iter().all(f32::is_finite)
         && options.to_color.into_iter().all(f32::is_finite)
         && options.scale.is_finite()
+        && options.data.into_iter().all(f32::is_finite)
         && options
             .trail
             .as_ref()
