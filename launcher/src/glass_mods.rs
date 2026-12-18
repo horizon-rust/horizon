@@ -461,7 +461,10 @@ impl Launcher {
                 })
                 .into_any_element()
             } else {
-                div().flex_none().w(px(20.)).into_any_element()
+                ui::text(13., FontWeight::MEDIUM, 0.6)
+                    .flex_none()
+                    .child(m.fit_label(&p).unwrap_or_default())
+                    .into_any_element()
             };
             // The registry's rows end with downloads, the others' with how they run (`compat`).
             let right = if p.source == SourceId::Horizon {
@@ -687,11 +690,7 @@ impl Launcher {
             Support::Partial(_) => (ui::warn(), support.reason()),
             Support::No(_) => (white(0.55), support.reason()),
         };
-        let about = m
-            .about
-            .get(&p.id)
-            .filter(|_| p.source == SourceId::Horizon)
-            .map(|lines| lines.join(" · "));
+        let about = m.about(&p).map(|about| about.lines.join(" · "));
         let registry = about.is_some();
 
         // The action: Remove (then Remove for good), Install or Import, or why not.
@@ -753,10 +752,15 @@ impl Launcher {
             })
             .into_any_element()
         } else {
-            ui::quiet("mods-detail-cannot", tr(support.label()), 44., &t)
-                .w_full()
-                .opacity(0.5)
-                .into_any_element()
+            ui::quiet(
+                "mods-detail-cannot",
+                m.fit_label(&p).unwrap_or_else(|| tr(support.label())),
+                44.,
+                &t,
+            )
+            .w_full()
+            .opacity(0.5)
+            .into_any_element()
         };
         let part_of = (p.source == SourceId::Horizon)
             .then(|| browser::horizon::primary_title(&p.id))
@@ -863,10 +867,9 @@ impl Launcher {
                         .text_size(px(14.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(tone)
-                        .child(trf(
-                            "{support} in Horizon",
-                            &[("support", tr(support.label()))],
-                        )),
+                        .child(m.fit_label(&p).map(str::to_owned).unwrap_or_else(|| {
+                            trf("{support} in Horizon", &[("support", tr(support.label()))])
+                        })),
                 )
                 .children(reason.map(|r| {
                     ui::text(13., FontWeight::NORMAL, 0.55)
