@@ -193,9 +193,11 @@ fn scaffolding_stepping_above_the_build_limit_fails_too_high() {
             face: Direction::Down,
             hit: horizon_core::geometry::Vec3::new(0.5, f64::from(y), 0.5),
             inside: true,
-            yaw: 0.0,
-            pitch: -90.0,
-            sneaking: true,
+            source: crate::level::PlacementSource::Player {
+                yaw: 0.0,
+                pitch: -90.0,
+                sneaking: true,
+            },
             item: "minecraft:scaffolding".into(),
             can_use_game_master_blocks: false,
         };

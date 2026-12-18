@@ -2047,6 +2047,7 @@ impl Behaviours {
             ticks: &mut scratch_ticks,
             signal_ticks: Some(signal_ticks),
             wire_signal_off: std::cell::Cell::new(false),
+            scaffolding_too_high: false,
         };
         sim.state_for_placement(block, ctx)
     }
