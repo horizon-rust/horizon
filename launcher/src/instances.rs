@@ -1106,10 +1106,21 @@ pub fn delete(query: &str) -> Result<Instance, String> {
 pub type DeleteOutcome = (Instance, Result<(), String>, Result<(), String>);
 
 pub fn delete_with_selection(query: &str) -> Result<DeleteOutcome, String> {
+    delete_with_selection_mode(query, false)
+}
+
+/// Like [`delete_with_selection`], but matches only an exact instance id (for the GUI, so a
+/// confirmed click can never rebind to another instance by display name).
+pub fn delete_id_with_selection(id: &str) -> Result<DeleteOutcome, String> {
+    delete_with_selection_mode(id, true)
+}
+
+fn delete_with_selection_mode(query: &str, exact_id: bool) -> Result<DeleteOutcome, String> {
     let (gone, store_saved) = delete_in(
         &backend::game_home(),
         &backend::data_dir(),
         query,
+        exact_id,
         &crate::desktop_seams::to_trash,
     )?;
     let mut settings = backend::Settings::load();
@@ -1137,14 +1148,24 @@ fn delete_in(
     game_home: &Path,
     data: &Path,
     query: &str,
+    exact_id: bool,
     trash: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Result<(Instance, Result<(), String>), String> {
     let _lock = lock_store(data)?;
     let mut store = Store::load(data)?;
     let own = own_folders(game_home)?.unwrap_or_default();
-    let all = list_with_store(game_home, own, &mut store, false);
+    let mut all = list_with_store(game_home, own, &mut store, false);
     let remaining_count = all.len().saturating_sub(1);
-    let instance = take_in(all, query)?;
+    let instance = if exact_id || (store.default_hidden && query.trim() == DEFAULT) {
+        let q = query.trim();
+        let pos = all
+            .iter()
+            .position(|i| i.id == q)
+            .ok_or_else(|| instance_unavailable(q))?;
+        all.swap_remove(pos)
+    } else {
+        take_in(all, query)?
+    };
     if instance.kind == Kind::Default {
         if remaining_count == 0 {
             return Err(format!(
@@ -1154,8 +1175,8 @@ fn delete_in(
         }
         store.default_hidden = true;
         store.instances.remove(DEFAULT);
-        let saved = store.save(data);
-        return Ok((instance, saved));
+        store.save(data)?;
+        return Ok((instance, Ok(())));
     }
     trash(&instance.work)
         .map_err(|e| format!("{} could not go to the Trash: {e}", instance.name))?;

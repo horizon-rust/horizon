@@ -1109,7 +1109,7 @@ impl Launcher {
             .iter()
             .find(|i| i.id == id)
             .map(|i| i.name.clone());
-        match instances::delete_with_selection(id) {
+        match instances::delete_id_with_selection(id) {
             Ok((gone, store_saved, _selection_saved)) => {
                 if let Some(name) = name {
                     let message = if gone.kind == InstanceKind::Default {

@@ -1100,7 +1100,7 @@ fn deleted_instances_go_to_the_trash_and_are_forgotten() {
     let survival = create_in(&home, &data, "Survival", None, None).unwrap();
     put(&survival.home.join("saves/Base/level.dat"), "base");
     edit_in(&home, &data, "Survival", |m| m.group = Some("Mine".into())).unwrap();
-    let (gone, saved) = delete_in(&home, &data, "Survival", &to_trash).unwrap();
+    let (gone, saved) = delete_in(&home, &data, "Survival", false, &to_trash).unwrap();
     saved.unwrap();
     assert_eq!(gone.id, "survival");
     assert_eq!(
@@ -1114,7 +1114,7 @@ fn deleted_instances_go_to_the_trash_and_are_forgotten() {
         .contains_key("survival"));
     // An imported pack goes like an instance; the game's home stays on disk.
     assert!(home.join("saves/World/level.dat").is_file());
-    delete_in(&home, &data, "small-pack", &to_trash)
+    delete_in(&home, &data, "small-pack", false, &to_trash)
         .unwrap()
         .1
         .unwrap();
@@ -1143,7 +1143,7 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     let to_trash = |p: &Path| crate::desktop_seams::to_folder(p, &trash);
 
     // Cannot remove the default instance when it is the only one.
-    assert!(delete_in(&home, &data, DEFAULT, &to_trash)
+    assert!(delete_in(&home, &data, DEFAULT, false, &to_trash)
         .unwrap_err()
         .contains("only instance"));
     assert!(home.join("saves/World/level.dat").is_file());
@@ -1153,7 +1153,7 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     create_in(&home, &data, "Alpha", None, None).unwrap();
     edit_in(&home, &data, DEFAULT, |m| m.name = Some("Main".into())).unwrap();
 
-    let (gone, saved) = delete_in(&home, &data, DEFAULT, &to_trash).unwrap();
+    let (gone, saved) = delete_in(&home, &data, DEFAULT, true, &to_trash).unwrap();
     saved.unwrap();
     assert_eq!(gone.id, DEFAULT);
     assert_eq!(gone.kind, Kind::Default);
@@ -1168,8 +1168,19 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     let ids: Vec<String> = list_in(&home, &data).into_iter().map(|i| i.id).collect();
     assert_eq!(ids, ["alpha", "zeta"]);
 
+    // Replaying the reserved "horizon" id never falls through to a custom instance named "Horizon".
+    let custom = create_in(&home, &data, "Horizon", None, None).unwrap();
+    assert_ne!(custom.id, DEFAULT);
+    assert!(delete_in(&home, &data, DEFAULT, true, &to_trash).is_err());
+    assert!(delete_in(&home, &data, DEFAULT, false, &to_trash).is_err());
+    assert!(find_in(&list_in(&home, &data), &custom.id).is_ok());
+    delete_in(&home, &data, &custom.id, true, &to_trash)
+        .unwrap()
+        .1
+        .unwrap();
+
     // Deleting one keeps the default hidden while another remains.
-    delete_in(&home, &data, "alpha", &to_trash)
+    delete_in(&home, &data, "alpha", false, &to_trash)
         .unwrap()
         .1
         .unwrap();
@@ -1177,7 +1188,7 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     assert_eq!(ids, ["zeta"]);
 
     // Deleting the last remaining instance brings the default back so the list is never empty.
-    delete_in(&home, &data, "zeta", &to_trash)
+    delete_in(&home, &data, "zeta", false, &to_trash)
         .unwrap()
         .1
         .unwrap();
@@ -1207,7 +1218,7 @@ fn a_deletion_whose_store_save_fails_still_stands() {
         let _ = fs::create_dir(&data_file);
         moved
     };
-    let (gone, saved) = delete_in(&home, &data, "Survival", &sabotage).unwrap();
+    let (gone, saved) = delete_in(&home, &data, "Survival", false, &sabotage).unwrap();
     assert_eq!(gone.id, "survival");
     assert!(
         saved.is_err(),

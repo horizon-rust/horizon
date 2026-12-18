@@ -1384,7 +1384,13 @@ impl Launcher {
             } else {
                 tr("Create a desktop shortcut")
             },
-            if confirm {
+            if instance.kind == InstanceKind::Default {
+                if confirm {
+                    tr("Click again to remove (folder stays)")
+                } else {
+                    tr("Remove…")
+                }
+            } else if confirm {
                 tr("Click again to delete")
             } else {
                 tr("Delete…")
