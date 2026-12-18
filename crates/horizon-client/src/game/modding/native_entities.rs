@@ -361,6 +361,11 @@ impl Game<'_> {
             skipped.contains(&id)
                 || self
                     .persist
+                    .live
+                    .binary_search_by_key(&id, |entry| entry.0)
+                    .is_ok()
+                || self
+                    .persist
                     .removals
                     .iter()
                     .chain(self.persist.destroying_vehicles.iter())
@@ -423,9 +428,21 @@ impl Game<'_> {
         use horizon_client::join_seq::{JoinSeq, Joined};
         let mut best: Option<(Slot, u32, JoinSeq)> = None;
         let mut offer = |slot: Slot, id: u32, seq: JoinSeq| {
-            if skipped.contains(&id) || self.persist.removals.iter().chain(self.persist.destroying_vehicles.iter()).any(|target| {
-                matches!(*target, super::commands::Target::Boat(n) | super::commands::Target::Cart(n) if n == id)
-            }) {
+            if skipped.contains(&id)
+                || self
+                    .persist
+                    .live
+                    .binary_search_by_key(&id, |entry| entry.0)
+                    .is_ok()
+                || self
+                    .persist
+                    .removals
+                    .iter()
+                    .chain(self.persist.destroying_vehicles.iter())
+                    .any(|target| {
+                        matches!(*target, super::commands::Target::Boat(n) | super::commands::Target::Cart(n) if n == id)
+                    })
+            {
                 return;
             }
             if seq > mark
@@ -464,12 +481,9 @@ impl Game<'_> {
     }
 
     fn remember_join(&mut self, id: u32, kind: String) {
-        let index = self
-            .persist
-            .live
-            .binary_search_by_key(&id, |entry| entry.0)
-            .unwrap_or_else(|i| i);
-        self.persist.live.insert(index, (id, kind, true));
+        if let Err(index) = self.persist.live.binary_search_by_key(&id, |entry| entry.0) {
+            self.persist.live.insert(index, (id, kind, true));
+        }
     }
     /// The type id and position a mod is told of.
     fn slot_kind_and_position(&self, slot: Slot) -> (std::borrow::Cow<'static, str>, Vec3) {
@@ -1080,6 +1094,7 @@ mod tests {
                     color: 0,
                     check_interval: 0,
                     custom_name: None,
+                    size_answer: None,
                 });
                 game.paintings.push(horizon_client::entities::Painting {
                     attachment_lifetime: Default::default(),
@@ -1091,6 +1106,7 @@ mod tests {
                     width: 1,
                     height: 1,
                     check_interval: 0,
+                    size_answer: None,
                 });
                 game.item_frames.push(horizon_client::entities::ItemFrame {
                     attachment_lifetime: Default::default(),
@@ -1109,6 +1125,7 @@ mod tests {
                         horizon_core::random::LegacyRandom::new(0),
                     ),
                     check_interval: 0,
+                    size_answer: None,
                 });
                 let mut dragon = super::super::dragon::Dragon::new(Vec3::ZERO, 0.0, 0);
                 dragon.id = base + 8;
@@ -1140,6 +1157,7 @@ mod tests {
                     velocity: Vec3::ZERO,
                     fuse: 80,
                     on_ground: false,
+                    support: Default::default(),
                     in_water: false,
                     stuck: Vec3::ZERO,
                     fall_distance: 0.0,
@@ -1149,6 +1167,7 @@ mod tests {
                     power: 4.0,
                     used_portal: false,
                     block_state: None,
+                    size_answer: None,
                 });
                 game.native_joins_flush(false, 0);
                 game.native_joins_flush(false, 0);
