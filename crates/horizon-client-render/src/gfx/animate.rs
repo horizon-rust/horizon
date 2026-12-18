@@ -72,6 +72,8 @@ pub(crate) struct SpriteAnimator {
     size: u32,
     /// The layers the last `animate` rewrote, counted over all arrays.
     changed: Vec<u32>,
+    /// The `(layer, frame)` pairs the last `animate` rewrote (for material companions).
+    changed_frames: Vec<(u32, usize)>,
     /// Whether each sprite layer has an animation.
     is_animated: Vec<bool>,
     /// Layers whose uploaded animation chains hold a texel with alpha > 252
@@ -273,6 +275,7 @@ impl SpriteAnimator {
                 },
                 size,
                 changed: Vec::new(),
+                changed_frames: Vec::new(),
                 is_animated,
                 opaque_alpha_layers,
                 has_modes,
@@ -356,6 +359,7 @@ impl SpriteAnimator {
             writer: Writer::Gpu { jobs, pipeline },
             size,
             changed: Vec::new(),
+            changed_frames: Vec::new(),
             is_animated,
             opaque_alpha_layers,
             has_modes,
@@ -413,13 +417,9 @@ impl SpriteAnimator {
         &self.changed
     }
 
-    /// The frame selected for this layer, including animation modes.
-    pub(super) fn current_frame(&self, layer: u32) -> Option<usize> {
-        self.sprites
-            .iter()
-            .find(|s| s.animation.layer == layer)?
-            .shown
-            .map(|b| b.frame)
+    /// The `(layer, frame)` pairs the last `animate` rewrote (for material companions).
+    pub(super) fn changed_frames(&self) -> &[(u32, usize)] {
+        &self.changed_frames
     }
 
     /// [`Self::animate_with`] with the Polytone animation modes' inputs the renderer was last given.
@@ -524,6 +524,7 @@ impl SpriteAnimator {
     ) -> usize {
         let mut count = 0;
         self.changed.clear();
+        self.changed_frames.clear();
         for sprite in &mut self.sprites {
             if let Some(active) = active {
                 let layer = sprite.animation.layer as usize;
@@ -539,6 +540,8 @@ impl SpriteAnimator {
             }
             sprite.shown = Some(blend);
             self.changed.push(sprite.animation.layer);
+            self.changed_frames
+                .push((sprite.animation.layer, blend.frame));
             let job = [
                 sprite.layer,
                 sprite.frames[blend.frame],
