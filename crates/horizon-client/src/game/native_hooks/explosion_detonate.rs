@@ -13,15 +13,19 @@ impl Game<'_> {
     /// out and it is neither hurt nor pushed, and `explosion_knockback` is
     /// not asked for it; one a mod adds is walked as any other, and the list
     /// the listeners leave controls membership subject to normal eligibility.
-    /// Its order controls ordinary storage targets only: crystals/dragon and
+    /// General entities (a mod's own rows) are listed with the rest, by their
+    /// hit box; `radius` is the blast's, so a mod can tell what the blast
+    /// reaches (`ServerExplosion.hurtEntities`: within 2 x radius of the
+    /// entity). Its order controls ordinary storage targets only: crystals/dragon and
     /// players run earlier, and decorations run last in storage order. Server-side.
     pub(in crate::game) fn native_explosion_detonate(
         &mut self,
         dimension: &str,
         center: [f64; 3],
+        radius: f32,
         blocks: &mut Vec<[i32; 3]>,
         entities: &mut Vec<EntityRef>,
     ) {
-        self.fire_explosion_detonate(dimension, center, blocks, entities);
+        self.fire_explosion_detonate(dimension, center, radius, blocks, entities);
     }
 }

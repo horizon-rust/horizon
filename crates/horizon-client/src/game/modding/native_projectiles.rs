@@ -247,6 +247,21 @@ impl Game<'_> {
         if self.lan_guest_entities().iter().any(|&(_, e)| e == id) {
             return (id, "minecraft:player".into());
         }
+        // A mod's general entity: its type key.
+        if let Some(row) = self
+            .resident_entities
+            .general
+            .rows
+            .iter()
+            .find(|g| g.id == id)
+        {
+            return (
+                id,
+                crate::game::general::general_type_catalog()
+                    .key(row.type_slot)
+                    .to_owned(),
+            );
+        }
         (id, String::new())
     }
 

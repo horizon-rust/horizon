@@ -17,12 +17,14 @@ pub trait Hooks {
     /// walk only, not global effect order: crystals/dragon and players run in
     /// separate earlier passes, and decorations run last in storage order.
     /// Block positions are shuffled before destruction, so their list order is
-    /// not destruction order either. Server-side.
+    /// not destruction order either. A mod's general entities are listed with
+    /// the rest (by their hit box), and `radius` is the blast's: an entity is
+    /// reached when its distance from `center` is within 2 x `radius`. Server-side.
     #[hook(
         side = "server",
         contract = "collect",
         out = "blocks",
-        version = 2,
+        version = 3,
         neoforge = "ExplosionEvent.Detonate"
     )]
     fn explosion_detonate();
