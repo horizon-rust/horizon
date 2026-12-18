@@ -338,8 +338,10 @@ impl MotionWorld<'_, '_, '_> {
         distance: f64,
         multiplier: f32,
         source: LandingDamage,
-        contact: Option<(BlockStateId, BlockPos, f64)>,
+        sound_contact: Option<(BlockStateId, BlockPos, f64)>,
     ) -> Result<bool> {
+        let contact =
+            sound_contact.filter(|(state, _, _)| crate::block_contact::fall_listens(*state));
         // Player.causeFallDamage exempts players with the mayfly ability,
         // including creative players who are currently walking.
         if self.player.may_fly {
@@ -392,6 +394,7 @@ impl MotionWorld<'_, '_, '_> {
                 world: self,
                 source,
                 contact,
+                sound_contact,
             },
             distance,
             multiplier,
@@ -418,9 +421,10 @@ impl FallDamageWorld for MotionWorld<'_, '_, '_> {
     }
     fn fall_on(&mut self, state: BlockStateId, position: BlockPos, distance: f64) -> Result<()> {
         let previous = self.player.block_landing.take();
-        if crate::block_contact::fall_listens(state) {
-            self.player.block_landing = Some((state, position, distance));
-        }
+        let listens = crate::block_contact::fall_listens(state);
+        // Keep the contact even without a mod: the landing can clear this block
+        // before LivingEntity asks for the block's fall sound.
+        self.player.block_landing = Some((state, position, distance));
         // Keep template landing rules (hay, honey, slime, etc.) in control.
         let result = self
             .resources
@@ -430,6 +434,7 @@ impl FallDamageWorld for MotionWorld<'_, '_, '_> {
         let pending = self.player.block_landing.take();
         self.player.block_landing = previous;
         if result.is_ok()
+            && listens
             && let Some((state, position, distance)) = pending
         {
             // Some landing rules never call causeFallDamage.
@@ -692,6 +697,7 @@ struct FallCall<'a, 'p, 'w, 'r> {
     world: &'a mut MotionWorld<'p, 'w, 'r>,
     source: LandingDamage,
     contact: Option<(BlockStateId, BlockPos, f64)>,
+    sound_contact: Option<(BlockStateId, BlockPos, f64)>,
 }
 fn block_fall_sound_state(
     current: BlockStateId,
@@ -762,7 +768,7 @@ impl LivingFallWorld for FallCall<'_, '_, '_, '_> {
             current,
             |s| self.world.scene.is_air(s),
             position,
-            self.contact,
+            self.sound_contact,
         ) {
             self.world
                 .fall_event(FallEvent::BlockFallSound { position, state });
@@ -882,6 +888,71 @@ mod tests {
                 assert_eq!(player.health.food.exhaustion, expected, "{name}");
             }
         }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn breaking_a_turtle_egg_on_landing_keeps_its_fall_sound_without_mods() {
+        use crate::{assets::Assets, motion::MotionResources, world::World};
+        use horizon_core::random::{LegacyRandom, LevelRandom};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/horizon-client")
+            .join(horizon_core::VANILLA_VERSION);
+        let assets = Assets::load(&root).unwrap();
+        let render = assets
+            .reload(&horizon_assets::resource_source::ResourceRoot::directory(
+                root.to_path_buf(),
+            ))
+            .unwrap();
+        let collision = crate::collisions::load(&root, assets.registry).unwrap();
+        let resources = MotionResources::load(&root, &assets).unwrap();
+        let mut scene = World::test_scene(&assets, &render, 1).unwrap();
+        let egg = assets
+            .registry
+            .default_state("minecraft:turtle_egg")
+            .unwrap();
+        let air = assets.registry.default_state("minecraft:air").unwrap();
+        assert!(!crate::block_contact::fall_listens(egg));
+        let pos = BlockPos::new(4, 64, 4);
+        scene.set(pos.x, pos.y, pos.z, egg).unwrap();
+        // Pin the first landing draw to the break branch.
+        let seed = (0..64)
+            .find(|&seed| {
+                LevelRandom::for_level(LegacyRandom::new(seed))
+                    .next_int_bound(3)
+                    .unwrap()
+                    == 0
+            })
+            .unwrap();
+        scene.random = LevelRandom::for_level(LegacyRandom::new(seed));
+        let mut player =
+            crate::motion::PlayerMotion::new(&resources, Vec3::new(4.5, 64.5, 4.5)).unwrap();
+        FallDamageWorld::fall_on(
+            &mut MotionWorld {
+                entities: &[],
+                player: &mut player,
+                scene: &mut scene,
+                assets: &assets,
+                collision_binding: &collision,
+                resources: &resources,
+                health: &resources.health,
+                tag_items: None,
+                block_registries: None,
+                loop_context: crate::test_resources::server_loop_context(),
+                damage_hooks: &crate::health::DamageHooks::NONE,
+            },
+            egg,
+            pos,
+            7.0,
+        )
+        .unwrap();
+        assert_eq!(scene.block(pos.x, pos.y, pos.z), air);
+        assert!(player.block_landing.is_none());
+        assert!(player.events.iter().any(|event| matches!(
+            event,
+            MotionEvent::Fall(FallEvent::BlockFallSound { position, state })
+                if *position == pos && *state == egg
+        )));
     }
 
     /// `DedicatedServer.isUnderSpawnProtection`: the square of `radius`
