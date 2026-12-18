@@ -3112,8 +3112,12 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
         }
         InstanceCmd::Delete { instance } => {
             let gone = instances::delete(&instance)?;
+            let trashed = (gone.kind != instances::Kind::Default).then_some(&gone.work);
             match as_json {
-                true => json(serde_json::json!({"deleted": gone.id, "trashed": gone.work})),
+                true => json(serde_json::json!({"deleted": gone.id, "trashed": trashed})),
+                false if gone.kind == instances::Kind::Default => {
+                    println!("{} was removed from the launcher.", gone.name);
+                }
                 false => println!("{} is in the Trash.", gone.name),
             }
         }

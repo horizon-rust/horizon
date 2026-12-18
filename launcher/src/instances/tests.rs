@@ -1112,10 +1112,7 @@ fn deleted_instances_go_to_the_trash_and_are_forgotten() {
         .unwrap()
         .instances
         .contains_key("survival"));
-    // The game's home stays; an imported pack goes like an instance.
-    assert!(delete_in(&home, &data, DEFAULT, &to_trash)
-        .unwrap_err()
-        .contains("can't be deleted"));
+    // An imported pack goes like an instance; the game's home stays on disk.
     assert!(home.join("saves/World/level.dat").is_file());
     delete_in(&home, &data, "small-pack", &to_trash)
         .unwrap()
@@ -1135,6 +1132,60 @@ fn deleted_instances_go_to_the_trash_and_are_forgotten() {
         .contains_key("skyblock"));
     let again = create_in(&home, &data, "Skyblock", None, None).unwrap();
     assert_eq!(again.group, None);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes() {
+    let root = scratch("delete-default");
+    let (home, data, trash) = (root.join("home"), root.join("data"), root.join("trash"));
+    put(&home.join("saves/World/level.dat"), "world");
+    let to_trash = |p: &Path| crate::desktop_seams::to_folder(p, &trash);
+
+    // Cannot remove the default instance when it is the only one.
+    assert!(delete_in(&home, &data, DEFAULT, &to_trash)
+        .unwrap_err()
+        .contains("only instance"));
+    assert!(home.join("saves/World/level.dat").is_file());
+
+    // Once other instances exist, the default instance can be removed without trashing game_home.
+    create_in(&home, &data, "Zeta", None, None).unwrap();
+    create_in(&home, &data, "Alpha", None, None).unwrap();
+    edit_in(&home, &data, DEFAULT, |m| m.name = Some("Main".into())).unwrap();
+
+    let (gone, saved) = delete_in(&home, &data, DEFAULT, &to_trash).unwrap();
+    saved.unwrap();
+    assert_eq!(gone.id, DEFAULT);
+    assert_eq!(gone.kind, Kind::Default);
+    assert!(home.join("saves/World/level.dat").is_file());
+    assert!(!trash.exists());
+
+    let store = Store::load(&data).unwrap();
+    assert!(store.default_hidden);
+    assert!(!store.instances.contains_key(DEFAULT));
+
+    // Remaining instances are sorted from index 0 and no longer include the default.
+    let ids: Vec<String> = list_in(&home, &data).into_iter().map(|i| i.id).collect();
+    assert_eq!(ids, ["alpha", "zeta"]);
+
+    // Deleting one keeps the default hidden while another remains.
+    delete_in(&home, &data, "alpha", &to_trash)
+        .unwrap()
+        .1
+        .unwrap();
+    let ids: Vec<String> = list_in(&home, &data).into_iter().map(|i| i.id).collect();
+    assert_eq!(ids, ["zeta"]);
+
+    // Deleting the last remaining instance brings the default back so the list is never empty.
+    delete_in(&home, &data, "zeta", &to_trash)
+        .unwrap()
+        .1
+        .unwrap();
+    let store = Store::load(&data).unwrap();
+    assert!(!store.default_hidden);
+    let ids: Vec<String> = list_in(&home, &data).into_iter().map(|i| i.id).collect();
+    assert_eq!(ids, [DEFAULT]);
+
     fs::remove_dir_all(&root).unwrap();
 }
 

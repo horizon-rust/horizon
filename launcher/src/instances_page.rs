@@ -1014,17 +1014,22 @@ impl Launcher {
 }
 
 impl Launcher {
-    /// Delete…, for every instance but Horizon's own (the game's home); not while a game runs.
+    /// Delete…, for every instance (and Horizon's own once another instance exists); not while a game runs.
     pub(super) fn delete_button(
         &self,
         instance: &Instance,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        if instance.kind == InstanceKind::Default {
+        if instance.kind == InstanceKind::Default && self.instances.list.len() <= 1 {
             return None;
         }
         let t = self.theme;
-        let delete = button("instance-delete", "Delete…", Kind::Ghost, &t);
+        let label = if instance.kind == InstanceKind::Default {
+            "Remove…"
+        } else {
+            "Delete…"
+        };
+        let delete = button("instance-delete", label, Kind::Ghost, &t);
         if self.client.is_some() || self.starting_client.is_some() {
             return Some(disabled(delete));
         }
@@ -1049,12 +1054,22 @@ impl Launcher {
         }
         let t = self.theme;
         let id = instance.id.clone();
+        let is_default = instance.kind == InstanceKind::Default;
         let line = match &self.instances.delete_error {
             Some(e) => e.clone(),
+            None if is_default => trf(
+                "Remove {name} from the launcher? Horizon's shared game folder stays on disk.",
+                &[("name", &instance.name)],
+            ),
             None => trf(
                 "Move {name} to the Trash, with its worlds and settings? You can get it back from there.",
                 &[("name", &instance.name)],
             ),
+        };
+        let confirm_label = if is_default {
+            "Remove"
+        } else {
+            "Move to Trash"
         };
         Some(
             div()
@@ -1074,7 +1089,7 @@ impl Launcher {
                     )),
                 )
                 .child(
-                    button("instance-trash", "Move to Trash", Kind::Secondary, &t).on_click(
+                    button("instance-trash", confirm_label, Kind::Secondary, &t).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.delete_instance(&id);
                             cx.notify();
@@ -1095,15 +1110,26 @@ impl Launcher {
             .find(|i| i.id == id)
             .map(|i| i.name.clone());
         match instances::delete_with_selection(id) {
-            Ok((_, store_saved, _selection_saved)) => {
+            Ok((gone, store_saved, _selection_saved)) => {
                 if let Some(name) = name {
-                    crate::glass_toast::say(trf("Deleted {name}", &[("name", &name)]));
+                    let message = if gone.kind == InstanceKind::Default {
+                        trf("Removed {name}", &[("name", &name)])
+                    } else {
+                        trf("Deleted {name}", &[("name", &name)])
+                    };
+                    crate::glass_toast::say(message);
                 }
                 self.instances.confirm_delete = None;
                 self.instances.delete_error = None;
-                // Play starts Horizon again; the window's copy of the settings says so too.
-                if self.settings.instance.as_deref() == Some(id) {
-                    self.settings.instance = None;
+                let was_selected = self.settings.instance.as_deref() == Some(id)
+                    || (gone.kind == InstanceKind::Default && self.settings.instance.is_none());
+                self.reload_instances();
+                if was_selected {
+                    self.settings.instance = self
+                        .instances
+                        .list
+                        .first()
+                        .and_then(|i| (i.kind != InstanceKind::Default).then(|| i.id.clone()));
                     self.save_settings();
                     // save_settings just reported its own outcome; a failed
                     // store save is separate news (the selection save's
@@ -1114,7 +1140,6 @@ impl Launcher {
                 } else if let Err(error) = store_saved {
                     self.settings_save_error = Some(error);
                 }
-                self.reload_instances();
             }
             Err(e) => self.instances.delete_error = Some(e),
         }
