@@ -159,6 +159,101 @@ impl PadState {
     }
 }
 
+/// One pad read through macOS GameController, positional like a PadState:
+/// the face button at the bottom is south, sticks are [x, y] with right
+/// and up positive, triggers run 0..1. The macOS reader
+/// (hardware/game_controller.rs in the client) fills this from
+/// GCExtendedGamepad, whose stick Ys are already up-positive, so
+/// a Nintendo pad is read by position here and by its letters later, exactly
+/// as a gilrs pad is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GcPad {
+    pub south: bool,
+    pub east: bool,
+    pub west: bool,
+    pub north: bool,
+    pub left_bumper: bool,
+    pub right_bumper: bool,
+    pub select: bool,
+    pub start: bool,
+    pub left_stick: bool,
+    pub right_stick: bool,
+    pub dpad_up: bool,
+    pub dpad_down: bool,
+    pub dpad_left: bool,
+    pub dpad_right: bool,
+    pub left_trigger: f32,
+    pub right_trigger: f32,
+    pub left_stick_axis: [f32; 2],
+    pub right_stick_axis: [f32; 2],
+}
+
+impl GcPad {
+    /// The pad as a PadState: digital buttons as bits, triggers apart
+    /// from them (as gilrs reads them), sticks and triggers clamped to the
+    /// ranges PadState promises.
+    pub fn to_pad_state(&self) -> PadState {
+        let mut state = PadState {
+            left: self.left_stick_axis.map(|v| v.clamp(-1.0, 1.0)),
+            right: self.right_stick_axis.map(|v| v.clamp(-1.0, 1.0)),
+            triggers: [
+                self.left_trigger.clamp(0.0, 1.0),
+                self.right_trigger.clamp(0.0, 1.0),
+            ],
+            ..PadState::default()
+        };
+        for (button, down) in [
+            (Button::South, self.south),
+            (Button::East, self.east),
+            (Button::West, self.west),
+            (Button::North, self.north),
+            (Button::LeftBumper, self.left_bumper),
+            (Button::RightBumper, self.right_bumper),
+            (Button::Select, self.select),
+            (Button::Start, self.start),
+            (Button::LeftStick, self.left_stick),
+            (Button::RightStick, self.right_stick),
+            (Button::DPadUp, self.dpad_up),
+            (Button::DPadDown, self.dpad_down),
+            (Button::DPadLeft, self.dpad_left),
+            (Button::DPadRight, self.dpad_right),
+        ] {
+            state.set(button, down);
+        }
+        state
+    }
+
+    /// Someone is using this pad: a press, or a stick or trigger pushed past
+    /// the distance gilrs takes a pad over with (TAKEOVER in the client's
+    /// hardware backend). Level-based, unlike gilrs' events: the fallback
+    /// only answers while this holds, so the pad that takes over is the one
+    /// being touched.
+    pub fn touched(&self) -> bool {
+        const TAKEOVER: f32 = 0.5;
+        self.south
+            || self.east
+            || self.west
+            || self.north
+            || self.left_bumper
+            || self.right_bumper
+            || self.select
+            || self.start
+            || self.left_stick
+            || self.right_stick
+            || self.dpad_up
+            || self.dpad_down
+            || self.dpad_left
+            || self.dpad_right
+            || self.left_trigger > TAKEOVER
+            || self.right_trigger > TAKEOVER
+            || self
+                .left_stick_axis
+                .iter()
+                .chain(&self.right_stick_axis)
+                .any(|v| v.abs() > TAKEOVER)
+    }
+}
+
 /// What a pad's events passed through between two reads, for `Taps`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Seen {
@@ -3506,5 +3601,111 @@ bind_key.hotbar.2:north
             GlyphStyle::PlayStation
         );
         assert_eq!(GlyphStyle::of_device(Some(0x0f0d), None), GlyphStyle::Xbox);
+    }
+
+    #[test]
+    fn a_gamecontroller_pad_reads_positionally_with_triggers_apart() {
+        // What the macOS reader fills for a pad with A (bottom), the right
+        // bumper, View and Menu, the D-pad held up-left, both triggers and
+        // both sticks leaning: positional parts, right and up positive.
+        let gc = GcPad {
+            south: true,
+            right_bumper: true,
+            select: true,
+            start: true,
+            dpad_up: true,
+            dpad_left: true,
+            left_trigger: 0.75,
+            right_trigger: 1.5,
+            left_stick_axis: [0.5, -1.25],
+            right_stick_axis: [-0.25, 0.5],
+            ..GcPad::default()
+        };
+        let state = gc.to_pad_state();
+        for button in [
+            Button::South,
+            Button::RightBumper,
+            Button::Select,
+            Button::Start,
+            Button::DPadUp,
+            Button::DPadLeft,
+        ] {
+            assert!(state.held(button), "{button:?}");
+        }
+        assert!(!state.held(Button::East));
+        assert!(!state.held(Button::LeftTrigger), "triggers are not buttons");
+        assert!(
+            !state.held(Button::RightTrigger),
+            "triggers are not buttons"
+        );
+        // Past the promised ranges, the clamp holds them.
+        assert_eq!(state.triggers, [0.75, 1.0]);
+        assert_eq!(state.left, [0.5, -1.0]);
+        assert_eq!(state.right, [-0.25, 0.5]);
+        assert_eq!(
+            state.by_letter().held(Button::East),
+            state.held(Button::South)
+        );
+    }
+
+    #[test]
+    fn a_gamecontroller_pad_is_touched_only_past_the_takeover_distance() {
+        assert!(!GcPad::default().touched(), "at rest");
+        assert!(
+            GcPad {
+                south: true,
+                ..GcPad::default()
+            }
+            .touched(),
+            "a press"
+        );
+        assert!(
+            GcPad {
+                dpad_down: true,
+                ..GcPad::default()
+            }
+            .touched(),
+            "a D-pad press"
+        );
+        for (axis, touched) in [
+            ([0.5, 0.0], false),
+            ([0.75, 0.0], true),
+            ([0.0, -0.75], true),
+        ] {
+            assert_eq!(
+                GcPad {
+                    left_stick_axis: axis,
+                    ..GcPad::default()
+                }
+                .touched(),
+                touched,
+                "left stick {axis:?}"
+            );
+            assert_eq!(
+                GcPad {
+                    right_stick_axis: axis,
+                    ..GcPad::default()
+                }
+                .touched(),
+                touched,
+                "right stick {axis:?}"
+            );
+        }
+        assert!(
+            !GcPad {
+                left_trigger: 0.5,
+                ..GcPad::default()
+            }
+            .touched(),
+            "a trigger half-pulled"
+        );
+        assert!(
+            GcPad {
+                right_trigger: 0.75,
+                ..GcPad::default()
+            }
+            .touched(),
+            "a trigger pulled past takeover"
+        );
     }
 }

@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 mod face_buttons;
+#[cfg(target_os = "macos")]
+mod game_controller;
 mod hid_layout;
 mod sdl_row;
 mod trigger_effects;
@@ -30,6 +32,19 @@ pub(super) struct Devices {
     active: Option<gilrs::GamepadId>,
     /// The pads whose first input the log has named.
     heard: Vec<gilrs::GamepadId>,
+    /// macOS: the GameController fallback reader, the names it last
+    /// reported and the ones whose first input the log has named (#22867).
+    #[cfg(target_os = "macos")]
+    gc: game_controller::Reader,
+    #[cfg(target_os = "macos")]
+    gc_heard: Vec<String>,
+    #[cfg(target_os = "macos")]
+    gc_names: Vec<String>,
+    /// macOS: the GameController fallback is what the last read played
+    /// (no gilrs pad was active), so a switch back to gilrs is a source
+    /// change and not a release of every button.
+    #[cfg(target_os = "macos")]
+    gc_playing: bool,
     /// Vibrations playing (an effect stops when dropped) and when they end.
     rumbles: Vec<(gilrs::ff::Effect, Instant)>,
     /// The active pad is a DualSense.
@@ -189,13 +204,21 @@ impl Devices {
             (None, Some(routed)) => routed.clone(),
             (None, None) => Vec::new(),
         };
-        json!({
+        #[allow(unused_mut)]
+        let mut status = json!({
             "backend": self.gilrs.is_some() || self.routed.is_some(),
             "controllers": pads,
             "dualsense_output": self.output.as_ref().and_then(|o| o.open()).map(|t| format!("{t:?}")),
             "pad_output": self.xbox_output.as_ref().and_then(|o| o.open()).map(|t| format!("{t:?}")),
             "trigger_effects": self.shown.map(|s| s.triggers),
-        })
+        });
+        // macOS: what GameController reported at the last fallback poll, so
+        // `pad status` shows the reader that is actually playing (#22867).
+        #[cfg(target_os = "macos")]
+        {
+            status["game_controller"] = json!(self.gc_names);
+        }
+        status
     }
 }
 
@@ -435,6 +458,11 @@ impl Pads {
             self.devices.active = None;
             self.devices.known.clear();
             self.devices.heard.clear();
+            #[cfg(target_os = "macos")]
+            {
+                self.devices.gc_heard.clear();
+                self.devices.gc_names.clear();
+            }
             self.device = None;
             self.devices.rumbles.clear();
             self.devices.dualsense = false;
@@ -550,8 +578,57 @@ impl Pads {
                 .and_then(|(id, _)| xbox_target(gilrs, id))
                 .unwrap_or(xbox::Target::ANY);
             self.device = gilrs.gamepads().next().map(|(_, pad)| device_of(&pad));
+            #[cfg(target_os = "macos")]
+            {
+                // No gilrs pad was touched. On macOS gilrs can list a pad
+                // whose HID values never arrive (ad-hoc signed builds and
+                // the Input Monitoring permission, #22867): GameController
+                // reports the same pad through the system daemon, so a
+                // touched one plays from there until gilrs hears a pad.
+                let polled = self.devices.gc.poll();
+                self.devices.gc_names = polled.names;
+                if polled.dropped {
+                    // The pad being played went away: what it held is not a
+                    // release, so nothing pending may act on it.
+                    self.devices.gc_playing = false;
+                    self.seen = gamepad::Seen::broken();
+                    self.menu.armed = None;
+                    self.radial.cancel();
+                    self.menu.stop_craft();
+                }
+                if let Some((name, gc)) = polled.pad {
+                    self.devices.gc_playing = true;
+                    if !self.devices.gc_heard.contains(&name) {
+                        self.devices.gc_heard.push(name.clone());
+                        log::info!(
+                            "Controller first input: {name} (macOS GameController; gilrs reports no input)"
+                        );
+                    }
+                    // The pad in use is the GameController one, whatever
+                    // gilrs lists first: its name and glyph family.
+                    self.style = style_of(&name);
+                    self.device = Some(Device {
+                        name,
+                        vendor: None,
+                        product: None,
+                    });
+                    let state = gc.to_pad_state();
+                    keep_peaks(&mut self.peaks, [state.left, state.right]);
+                    self.seen.see(&state);
+                    return state;
+                }
+            }
             return PadState::default();
         };
+        #[cfg(target_os = "macos")]
+        if std::mem::take(&mut self.devices.gc_playing) {
+            // gilrs hears a pad now: the GameController state stops here, so
+            // what it held is not a release and nothing pending may act on it.
+            self.seen = gamepad::Seen::broken();
+            self.menu.armed = None;
+            self.radial.cancel();
+            self.menu.stop_craft();
+        }
         self.device = Some(device_of(&pad));
         self.style = GlyphStyle::of_device(pad.vendor_id(), pad.product_id());
         self.devices.dualsense = is_dualsense(&pad);
@@ -632,6 +709,20 @@ fn touched(event: &gilrs::EventType, pad: &gilrs::Gamepad) -> bool {
         E::AxisChanged(axis, value, _) => axis_takes_over(axis, value, z_is_a_stick(pad)),
         E::ButtonChanged(_, value, _) => value > TAKEOVER,
         _ => false,
+    }
+}
+
+/// The glyph family a macOS GameController pad belongs to, from the vendor
+/// name it reports (the framework gives no USB ids).
+#[cfg(target_os = "macos")]
+fn style_of(name: &str) -> GlyphStyle {
+    let name = name.to_ascii_lowercase();
+    if name.contains("sony") || name.contains("playstation") {
+        GlyphStyle::PlayStation
+    } else if name.contains("nintendo") {
+        GlyphStyle::Nintendo
+    } else {
+        GlyphStyle::Xbox
     }
 }
 

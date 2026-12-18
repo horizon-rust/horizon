@@ -26,7 +26,18 @@ Select/Start). Horizon also injects a few SDL rows gilrs' bundled DB still
 misses (notably the 8BitDo Ultimate 2 on Linux/Bluetooth, whose right stick
 is on ABS_Z/ABS_RX without that row), and corrects that pad by vendor/product
 when no SDL row matched. No second windowing or event stack: gilrs is polled
-once per loop iteration next to winit's events.
+once per loop iteration next to winit's events. On macOS,
+when gilrs has touched no pad, the game reads the pad through
+GameController instead: gilrs' IOKit values need the Input Monitoring
+permission, which is keyed to the signing identity an ad-hoc signed
+nightly changes every build, so gilrs lists the pad but hears nothing
+(#22867); GameController is served by the system daemon and needs no
+such permission (it is also SDL's MFi backend). The fallback is
+positional like the SDL layout, GameController's up-positive stick Ys
+taken as they are; `pad status` then lists a
+`game_controller` name set, and the first-input log line says
+`(macOS GameController; gilrs reports no input)`. Splitscreen's router
+still reads gilrs only, on every platform.
 
 - The pure logic (mapping table, deadzones and curves, button edges, the
   settings file, glyph choice) lives in `crates/horizon-client-input/src/gamepad.rs`
