@@ -182,6 +182,47 @@ fn heap_bytes_counts_a_shared_cached_palette_once_across_clones() {
 }
 
 #[test]
+fn resident_palettes_stay_exact_or_within_one_growth_block_of_their_len() {
+    let capacity = |c: &PalettedContainer| match &c.palette {
+        Palette::List(list) => (list.len(), list.capacity()),
+        _ => panic!("expected a list palette"),
+    };
+
+    // Bulk builds store the palette exact: 200 distinct values at 8 bits are
+    // 512 words (4096 B) plus 200 palette entries (800 B), not the doubling
+    // capacity push-growth would leave behind.
+    let values: Vec<u32> = (0..4096).map(|i| 1000 + (i as u32 * 37) % 200).collect();
+    let bulk = PalettedContainer::from_values(BLOCKS, &values);
+    assert_eq!(capacity(&bulk), (200, 200));
+    assert_eq!(bulk.heap_bytes(), 4896);
+
+    // Growth under `set` reserves one block at a time, so the slack stays
+    // under one block instead of doubling up to the palette length.
+    let mut built = PalettedContainer::new(BLOCKS, 7);
+    for i in 0..200u32 {
+        built.set(i as usize, 1000 + i);
+    }
+    let (len, cap) = capacity(&built);
+    assert_eq!(len, 201);
+    assert!(
+        cap - len < PALETTE_GROWTH_BLOCK,
+        "{len} entries in {cap} capacity"
+    );
+
+    // A resize that drops stale palette entries stores the rebuilt palette
+    // exact, not at the reserved bound.
+    let mut stale = PalettedContainer::new(BLOCKS, 0);
+    stale.set(1, 1);
+    stale.set(2, 2);
+    stale.set(2, 0);
+    for i in 0..13u32 {
+        stale.set(3 + i as usize, 10 + i);
+    }
+    stale.set(0, 999);
+    assert_eq!(capacity(&stale), (16, 16));
+}
+
+#[test]
 fn pack_nbt_uniform_and_collapsed_sections_bypass_cache() {
     let budget = Arc::new(SavedPaletteBudget::new(1 << 20));
     let name = |id| Tag::Int(id as i32);
@@ -271,6 +312,74 @@ fn duplicate_palette_values_are_not_the_saved_form() {
     assert!(matches!(distinct.saved_nbt.get(), Some(Saved::Resident)));
     assert_eq!(budget.stats().resident, 1);
     assert_eq!(budget.used(), 0);
+}
+
+/// Words holding `ids` at `bits` each, zero padding.
+fn raw_words(bits: u8, ids: &[u32]) -> Vec<u64> {
+    let per = 64 / usize::from(bits);
+    ids.chunks(per)
+        .map(|chunk| {
+            chunk.iter().enumerate().fold(0u64, |word, (i, &id)| {
+                word | u64::from(id) << (i * usize::from(bits))
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn pack_dedupes_duplicate_palette_values() {
+    // Two resident ids naming one value: the canonical saved palette keeps
+    // the value once, in first-use order, whatever ids the cells carried.
+    let alternating: Vec<u32> = (0..4096).map(|i| (i % 2) as u32).collect();
+    let dup = PalettedContainer::from_packed(BLOCKS, vec![7, 7], Some(&raw_words(4, &alternating)))
+        .expect("duplicate palette loads");
+    assert_eq!(
+        dup.pack(),
+        Packed {
+            palette: vec![7],
+            bits: 0,
+            data: None,
+        },
+        "every value is 7, so the saved form is a single entry with no data"
+    );
+    let cycling: Vec<u32> = (0..4096).map(|i| (i % 3) as u32).collect();
+    let dup = PalettedContainer::from_packed(BLOCKS, vec![7, 7, 11], Some(&raw_words(4, &cycling)))
+        .expect("duplicate palette loads");
+    let want_ids: Vec<u32> = cycling.iter().map(|&id| u32::from(id == 2)).collect();
+    assert_eq!(
+        dup.pack(),
+        Packed {
+            palette: vec![7, 11],
+            bits: 4,
+            data: Some(raw_words(4, &want_ids)),
+        }
+    );
+}
+
+#[test]
+fn pack_repacks_dirty_padding_instead_of_cloning_words() {
+    // 5-bit words hold 12 entries in 60 bits; the top 4 bits of every full
+    // word (and the tail of the last) are padding the saved form zeroes.
+    // A resident container carrying bits there must be re-packed, not cloned.
+    let ids: Vec<u32> = (0..4096).map(|i| (i % 17) as u32).collect();
+    let palette: Vec<u32> = (0..17).map(|k| 100 + k).collect();
+    let mut words = raw_words(5, &ids);
+    // Only full words are dirty; the last word is clean, so a check of the
+    // final word alone would still clone these words verbatim.
+    for word in &mut words[..341] {
+        *word |= 0xF000_0000_0000_0000;
+    }
+    let dirty = PalettedContainer::from_packed(BLOCKS, palette.clone(), Some(&words))
+        .expect("dirty padding loads");
+    assert_eq!(
+        dirty.pack(),
+        Packed {
+            palette,
+            bits: 5,
+            data: Some(raw_words(5, &ids)),
+        },
+        "padding bits are cleared, entries unchanged"
+    );
 }
 
 #[test]
