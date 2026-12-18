@@ -967,7 +967,7 @@ fn parse_exploits(
     }
 }
 
-/// `server.toml`'s `[exploits]` (docs/server.md): opt-in toggles to patch vanilla item-duplication
+/// `server.toml`'s `[exploits]` (docs/server.md): opt-in toggles to patch vanilla duplication
 /// exploits. All default to `false` (1:1 vanilla 26.3 parity) without the file or section, and
 /// (with an error logged) when the section is invalid.
 fn load_exploits() -> horizon_server_files::exploits::Exploits {
@@ -981,10 +981,11 @@ fn load_exploits() -> horizon_server_files::exploits::Exploits {
                 log(
                     "INFO",
                     &format!(
-                        "Exploit toggles active (server.toml [exploits]): disable_rail_duplication={}, disable_carpet_duplication={}, disable_gravity_block_duplication={}",
+                        "Exploit toggles active (server.toml [exploits]): disable_rail_duplication={}, disable_carpet_duplication={}, disable_gravity_block_duplication={}, disable_tnt_duplication={}",
                         exploits.disable_rail_duplication,
                         exploits.disable_carpet_duplication,
                         exploits.disable_gravity_block_duplication,
+                        exploits.disable_tnt_duplication,
                     ),
                 );
             }
@@ -2327,6 +2328,16 @@ impl Game<'_> {
         drop(finished);
         self.emergency_save = None;
         drop(registered);
+        // `Main.main` returns normally on a refused data load. Preserve the
+        // failure through lifecycle teardown, but don't report a game crash.
+        if let Err(error) = &result
+            && matches!(
+                error.downcast_ref::<mod_api::__private::reload::ReloadStageError>(),
+                Some(mod_api::__private::reload::ReloadStageError::DataSource(_))
+            )
+        {
+            return Ok(());
+        }
         result
     }
 
@@ -3060,7 +3071,10 @@ impl Game<'_> {
                         state.pause_when_empty_seconds
                     ),
                 );
-                self.save_game_if_storage_healthy(true)?;
+                // The pause transition is an autosave, not a forced /save-all.
+                if auto_save(&state) {
+                    self.save_game_if_storage_healthy(true)?;
+                }
             }
             if !paused && !auto_save(&state) {
                 // `MinecraftServer.autoSave` keeps its schedule while every level's
@@ -3070,7 +3084,8 @@ impl Game<'_> {
                     self.ticks_until_autosave = self.next_autosave_interval() + 1;
                 }
             }
-            // MinecraftServer.tickServer: while paused only the connections run.
+            // `MinecraftServer.tickServer`: a pause keeps connections running.
+            // Horizon also collects outstanding chunk work without simulation.
             // `MinecraftServer.runServer` catches what the tick throws, writes the crash
             // report and still stops the server (saves). A panic here does the same.
             let prelude_span = stretch.span("server_prelude");
@@ -3210,6 +3225,10 @@ impl Game<'_> {
         let deadline = Instant::now() + Duration::from_secs(600);
         if self.is_dedicated_server() {
             if self.level.spawn.is_none() {
+                // `setInitialSpawn`'s `PREPARE_GLOBAL_SPAWN` start, as
+                // `LoggingLevelLoadListener` logs it (a dedicated server has
+                // no load view to hear the stage).
+                log("INFO", "Selecting global world spawn...");
                 let [x, y, z] = loop {
                     if self.stopped_by_a_crash() {
                         return Err("a worker panicked while the world was loading".into());
@@ -3228,16 +3247,21 @@ impl Game<'_> {
                 self.level.world_spawn.get_or_insert([x, y, z]);
                 // setInitialSpawn's bonus chest, by the spawn just found, from the
                 // world's saved `bonus_chest`. Its chunk loads first (getChunk(FULL)),
-                // and so do the four beside it: a side torch's support can lie there,
-                // and vanilla's level loads that chunk when the torch reads it.
+                // and so does the 3x3 around it: a side torch's support can lie in a
+                // neighbouring chunk, and a data-pack replacement for the
+                // `bonus_chest` feature — placed through the live sim, which drops
+                // writes to unloaded chunks — can reach a diagonal one, where
+                // vanilla's level loads the chunk on read/write.
                 let bonus_chest = self
                     .level
                     .world_gen(&self.world_root)
                     .is_some_and(|g| g.bonus_chest);
                 if !self.spawn_hook_cancelled && bonus_chest {
-                    for [dx, dz] in [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]] {
-                        let key = ((x >> 4) + dx, (z >> 4) + dz);
-                        self.streaming.load_full_chunk(&mut self.world, key);
+                    for dx in -1..=1 {
+                        for dz in -1..=1 {
+                            let key = ((x >> 4) + dx, (z >> 4) + dz);
+                            self.streaming.load_full_chunk(&mut self.world, key);
+                        }
                     }
                     self.place_bonus_chest([x, y, z])?;
                 }
@@ -5048,16 +5072,18 @@ mod tests {
                 disable_rail_duplication: true,
                 disable_carpet_duplication: false,
                 disable_gravity_block_duplication: false,
+                disable_tnt_duplication: false,
             })
         );
         assert_eq!(
             parse_exploits(
-                "[exploits]\ndisable_rail_duplication = true\ndisable_carpet_duplication = true\ndisable_gravity_block_duplication = true\n"
+                "[exploits]\ndisable_rail_duplication = true\ndisable_carpet_duplication = true\ndisable_gravity_block_duplication = true\ndisable_tnt_duplication = true\n"
             ),
             Ok(Exploits {
                 disable_rail_duplication: true,
                 disable_carpet_duplication: true,
                 disable_gravity_block_duplication: true,
+                disable_tnt_duplication: true,
             })
         );
         for bad in [
