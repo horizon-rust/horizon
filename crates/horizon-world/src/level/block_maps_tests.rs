@@ -154,8 +154,7 @@ fn the_block_maps_drive_fire_weathering_waxing_and_scraping_until_a_reload_remov
 
 /// A mod's own oxidation chain (a block that is not a weathering copper class, only in the
 /// `neoforge:oxidizables` map) is cleaned by lightning as vanilla's copper is: the struck block
-/// walks back to the chain's start, and a waxed twin of the `neoforge:waxables` map starts the
-/// walks without changing.
+/// walks back to the chain's start.
 #[test]
 #[ignore = "daily"]
 fn lightning_cleans_a_chain_that_only_the_oxidizables_map_names() {

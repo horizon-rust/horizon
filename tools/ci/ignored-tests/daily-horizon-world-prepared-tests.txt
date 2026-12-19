@@ -230,4 +230,3 @@ horizon-world worldgen::generator::tests::ring_positions_are_shared_by_seed_and_
 horizon-world worldgen::generator::tests::stronghold_rings_match_vanilla lib daily resources
 horizon-world worldgen::generator::tests::worker_reuse_matches_fresh_workers_on_overworld_bundle lib daily resources
 horizon-world worldgen::generator::tests::world_presets_use_their_own_noise_settings lib daily resources
-horizon-world level::tick::block_maps_tests::lightning_cleans_a_chain_that_only_the_oxidizables_map_names lib daily resources
