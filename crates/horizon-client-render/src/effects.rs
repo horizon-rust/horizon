@@ -869,7 +869,7 @@ mod tests {
         let mut convert = |e: &EffectInstance,
                            _: i32,
                            _: &mut Vec<EffectAction>,
-                           dispatch: bool| match (dispatch, e.id) {
+                           dispatch: bool| match (dispatch, &*e.id) {
             (true, "bad_omen") => OmenTick::Add(EffectInstance::new("raid_omen", 600, e.amplifier)),
             _ => OmenTick::Continue,
         };
@@ -1024,8 +1024,8 @@ mod tests {
             if !dispatch {
                 return OmenTick::Continue;
             }
-            seen.push((e.id, t));
-            match (e.id, t) {
+            seen.push((e.id.clone(), t));
+            match (&*e.id, t) {
                 ("ruby:glow", 2) => OmenTick::Remove,
                 _ => OmenTick::Continue,
             }
@@ -1038,7 +1038,10 @@ mod tests {
             ("ruby:glow", 2),
             ("ruby:bleed", 2),
         ];
-        assert_eq!(seen, ticks);
+        assert_eq!(
+            seen.iter().map(|(id, t)| (&**id, *t)).collect::<Vec<_>>(),
+            ticks
+        );
         assert!(fx.get("ruby:glow").is_none());
         assert_eq!(fx.get("ruby:bleed").unwrap().duration, -1);
     }
@@ -1109,7 +1112,7 @@ mod tests {
         assert!(lasting.is_empty());
         assert_eq!(now, vec![EffectAction::Heal(8.0)]);
         let (lasting, _) = PlayerEffects::potion_effects(Some("minecraft:long_swiftness"), 0.25);
-        assert_eq!((lasting[0].id, lasting[0].duration), ("speed", 2400));
+        assert_eq!((&*lasting[0].id, lasting[0].duration), ("speed", 2400));
         let (lasting, _) = PlayerEffects::potion_effects(Some("minecraft:turtle_master"), 1.0);
         assert_eq!(lasting.len(), 2);
         let mut fx = PlayerEffects::default();

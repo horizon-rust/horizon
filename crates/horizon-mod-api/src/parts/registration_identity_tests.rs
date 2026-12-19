@@ -82,7 +82,7 @@ mod block_tests {
         assert_eq!(block_id(air).as_deref(), Some("minecraft:air"));
         let ordered: Vec<_> = block_keys()
             .into_iter()
-            .filter_map(|key| block_id(key))
+            .filter_map(block_id)
             .collect();
         assert_eq!(
             ordered,
@@ -164,7 +164,7 @@ mod key_order_tests {
         .unwrap();
         let ordered: Vec<_> = super::block_keys()
             .into_iter()
-            .filter_map(|key| mod_vocab::__private::parts_installation::block_id(key))
+            .filter_map(mod_vocab::__private::parts_installation::block_id)
             .collect();
         assert_eq!(
             ordered,

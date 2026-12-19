@@ -4411,9 +4411,9 @@ pub(crate) mod tests {
         let Some(root) = resources() else {
             return;
         };
-        let registry = horizon_world::level::data::load_registry(&root).unwrap();
+        let registry =
+            std::sync::Arc::new(horizon_world::level::data::load_registry(&root).unwrap());
         let facts = crate::blocks::BlockFacts::load(&root, &registry).unwrap();
-        let registry = std::sync::Arc::new(registry);
         let occlusion = crate::models::load_occlusion(&root, registry.clone()).unwrap();
 
         let plain_visibility = crate::models::load_visibility(&root, &registry).unwrap();
