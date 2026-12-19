@@ -1265,6 +1265,16 @@ impl Game<'_> {
     /// Whether every chunk the level's saved tickets make block ticking is a
     /// ticking chunk (lit, with its neighbours loaded).
     fn ticket_chunks_ready(&self, portal: &[((i32, i32), i32)]) -> bool {
+        // A capped portal no longer contributes any ticking chunks below.
+        // Wait for its own FULL destination before announcing server readiness.
+        if self.exploits.disable_vanilla_chunk_loaders
+            && self.tickets.timed_tickets().any(|ticket| {
+                ticket.level < i32::from(horizon_client::ticket_levels::FULL)
+                    && !self.world.chunks.get(&ticket.chunk).is_some_and(|c| c.lit)
+            })
+        {
+            return false;
+        }
         // Forced chunks are checked two chunks out (their ticket block ticks one).
         let levels = self.tickets.levels();
         self.streaming
