@@ -22,13 +22,6 @@ pub(super) struct WorldRequest {
     structure_seed_salt: i64,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct WorldSeeds {
-    pub feature_seed_salt: i64,
-    pub seed: i64,
-    pub structure_salt: i64,
-}
-
 pub(super) struct PreparedWorld {
     pub save_root: PathBuf,
     /// The levels' shapes, from the world's dimension types.
@@ -406,11 +399,11 @@ impl WorldRequest {
             &save_root,
             dim,
             shape,
-            WorldSeeds {
-                seed: level.seed,
+            horizon_world::worldgen::decoration::DecorationSeeds::salted(
+                level.seed,
                 feature_seed_salt,
-                structure_salt: structure_seed_salt,
-            },
+            ),
+            structure_seed_salt,
             &level.enabled_features,
             biomes.clone(),
             None,
@@ -1289,7 +1282,8 @@ pub(super) fn make_streaming(
     world_root: &std::path::Path,
     dim: Dim,
     shape: horizon_client::chunk::LevelShape,
-    seeds: WorldSeeds,
+    seeds: horizon_world::worldgen::decoration::DecorationSeeds,
+    structure_salt: i64,
     enabled_features: &[String],
     biomes: Arc<Biomes>,
     runtime: Option<&super::runtime_levels::Generate>,
@@ -1301,11 +1295,7 @@ pub(super) fn make_streaming(
     Option<Arc<VanillaTerrain>>,
     horizon_core::identifier::Identifier,
 )> {
-    let WorldSeeds {
-        seed,
-        structure_salt,
-        feature_seed_salt,
-    } = seeds;
+    let (seed, feature_seed_salt) = (seeds.world_seed, seeds.feature_seed_salt);
     let mut save = SaveDir::for_world(world_root, dim.id(), shape)?;
     save.enable_trusted_fluid_load();
     if let Some(tables) = same_world.and_then(|open| open.tables.get()) {

@@ -1005,11 +1005,11 @@ impl Game<'_> {
             &self.world_root,
             dim,
             self.level_shapes.get(dim.id()),
-            super::world_loading::WorldSeeds {
+            horizon_world::worldgen::decoration::DecorationSeeds::salted(
                 seed,
-                feature_seed_salt: self.levels.feature_seed_salt(),
-                structure_salt: self.levels.structure_seed_salt(),
-            },
+                self.levels.feature_seed_salt(),
+            ),
+            self.levels.structure_seed_salt(),
             &self.level.enabled_features,
             biomes,
             generate.as_ref(),

@@ -1692,7 +1692,7 @@ const ADMIN_FEEDBACK_PROPERTY: &str = "horizon-admin-feedback-to-ops";
 const FEATURE_SEED_SALT_PROPERTY: &str = "horizon-feature-seed-salt";
 const STRUCTURE_SEED_SALT_PROPERTY: &str = "horizon-structure-seed-salt";
 
-fn parse_seed_salt(raw: Option<&str>) -> std::result::Result<i64, &'static str> {
+fn parse_feature_seed_salt(raw: Option<&str>) -> std::result::Result<i64, &'static str> {
     let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(0);
     };
@@ -2660,7 +2660,7 @@ impl Game<'_> {
         // `max-world-size` limits every level's border (`MinecraftServer.createLevels`): set before
         // the world's levels read their borders.
         self.levels.set_absolute_max_size(props.max_world_size);
-        let feature_seed_salt = parse_seed_salt(props.raw.get(FEATURE_SEED_SALT_PROPERTY))
+        let feature_seed_salt = parse_feature_seed_salt(props.raw.get(FEATURE_SEED_SALT_PROPERTY))
             .map_err(|why| {
                 format!(
                     "{FEATURE_SEED_SALT_PROPERTY}: {why}; use a decimal or 0x-prefixed hexadecimal 64-bit integer, or remove the line"
@@ -2674,7 +2674,7 @@ impl Game<'_> {
             );
         }
         let structure_seed_salt =
-            parse_seed_salt(props.raw.get(STRUCTURE_SEED_SALT_PROPERTY)).map_err(
+            parse_feature_seed_salt(props.raw.get(STRUCTURE_SEED_SALT_PROPERTY)).map_err(
                 |why| {
                     format!(
                         "{STRUCTURE_SEED_SALT_PROPERTY}: {why}; use a decimal or 0x-prefixed hexadecimal 64-bit integer, or remove the line"
@@ -4565,14 +4565,8 @@ mod tests {
                 "{owner}"
             );
         }
-        assert_eq!(
-            super::user_cache_legacy_owner_uuid_in(&cache, "ExpiredOwner"),
-            None
-        );
-        assert_eq!(
-            super::user_cache_legacy_owner_uuid_in(&cache, "NobodyHere"),
-            None
-        );
+        assert_eq!(super::user_cache_legacy_owner_uuid_in(&cache, "ExpiredOwner"), None);
+        assert_eq!(super::user_cache_legacy_owner_uuid_in(&cache, "NobodyHere"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6118,15 +6112,18 @@ mod force_upgrade_tests {
 
     #[test]
     fn feature_seed_salt_property_parses_decimal_hex_and_rejects_garbage() {
-        use super::parse_seed_salt;
-        assert_eq!(parse_seed_salt(None), Ok(0));
-        assert_eq!(parse_seed_salt(Some("   ")), Ok(0));
-        assert_eq!(parse_seed_salt(Some("-42")), Ok(-42));
+        use super::parse_feature_seed_salt;
+        assert_eq!(parse_feature_seed_salt(None), Ok(0));
+        assert_eq!(parse_feature_seed_salt(Some("   ")), Ok(0));
+        assert_eq!(parse_feature_seed_salt(Some("-42")), Ok(-42));
         assert_eq!(
-            parse_seed_salt(Some("0x5A17BEEF12345678")),
+            parse_feature_seed_salt(Some("0x5A17BEEF12345678")),
             Ok(0x5A17_BEEF_1234_5678_u64 as i64)
         );
-        assert_eq!(parse_seed_salt(Some("18446744073709551615")), Ok(-1));
-        assert!(parse_seed_salt(Some("not-a-salt")).is_err());
+        assert_eq!(
+            parse_feature_seed_salt(Some("18446744073709551615")),
+            Ok(-1)
+        );
+        assert!(parse_feature_seed_salt(Some("not-a-salt")).is_err());
     }
 }
