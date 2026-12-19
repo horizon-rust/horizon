@@ -364,6 +364,20 @@ impl Assets {
         RenderAssets::load_with(root, self, false)
     }
 }
+/// Puts the sprites mods' face sprite pickers name (`pickers`) in the block atlas, tile sheets no
+/// model names too, each on a layer of its own: a picker finds its faces by their sprites' layers
+/// and tells its sprites apart by index, so one with stone's pixels must not share stone's layer,
+/// nor two identical sprites one layer. Before any other texture bearing these names is inserted.
+pub(crate) fn insert_picker_sprites<'a>(
+    sprites: &mut crate::sprites::Sprites,
+    pickers: impl IntoIterator<Item = &'a str> + Clone,
+) -> Result<()> {
+    sprites.keep_apart(pickers.clone().into_iter().map(str::to_owned));
+    for name in pickers {
+        sprites.insert(name)?;
+    }
+    Ok(())
+}
 impl RenderAssets {
     pub fn load(root: &crate::resource_source::ResourceRoot, assets: &Assets) -> Result<Self> {
         Self::load_with(root, assets, true)
@@ -390,6 +404,7 @@ impl RenderAssets {
             sprites.insert(&format!("minecraft:block/{name}"))?;
         }
         if draws {
+            insert_picker_sprites(&mut sprites, crate::mesher::face_sprite_picker_sprites())?;
             for id in root.runtime_block_sprites() {
                 sprites.insert(id)?;
             }
