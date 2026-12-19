@@ -90,14 +90,31 @@ impl Game<'_> {
         &self,
         mount: Option<u32>,
     ) -> Option<horizon_world::loot::LootEntity> {
-        resolve_vehicle_loot_entity(
+        let mut e = resolve_vehicle_loot_entity(
             mount,
             &self.mobs,
             &self.boats,
             &self.carts,
             |id| self.cart_loaded_on_fire(id),
             |m| self.raid_at_mob(m),
-        )
+        )?;
+        // Any vehicle carries its saved `data` compound (`Entity.get(
+        // CUSTOM_DATA)`): a mob as `mob_loot_entity` fills it, a boat or
+        // cart as `custom_data_of` answers for those targets — empty when
+        // it has none, so an empty-data predicate still matches.
+        if let Some(id) = mount {
+            e.custom_data = Some(horizon_core::nbt::Tag::Compound(
+                self.persist
+                    .raw
+                    .get(&id)
+                    .and_then(|raw| match raw.get("data") {
+                        Some(horizon_core::nbt::Tag::Compound(data)) => Some(data.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
+            ));
+        }
+        Some(e)
     }
 }
 
