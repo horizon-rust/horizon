@@ -516,6 +516,10 @@ impl Game<'_> {
             g.with_attack(attack, |g| {
                 g.combat.refuse_player_hit = refused;
                 g.combat.projectile_attacker = shooter;
+                // `applyItemBlocking` reads the direct entity's pierce level, and
+                // a trident is an `AbstractArrow`: a dispensed Piercing trident
+                // passes a raised shield (`hurt_player_from` takes the flag back).
+                g.combat.piercing_hit = t.pierce_level > 0;
                 g.attack_hits_player(damage, from, "minecraft:trident");
                 g.combat.refuse_player_hit = false;
                 g.combat.projectile_attacker = None;
@@ -2118,6 +2122,52 @@ mod tests {
             assert_eq!(shoot(game, Some(3)), 3);
             // `(byte) pierceLevel`: past 127 the byte wraps.
             assert_eq!(shoot(game, Some(200)), -56);
+        });
+    }
+
+    /// `LivingEntity.applyItemBlocking` lets past a raised shield any
+    /// `AbstractArrow` whose pierce level is above 0, and a trident is one: a
+    /// dispensed Piercing trident hurts a guest holding up a shield, where a
+    /// plain one is blocked.
+    #[test]
+    #[ignore = "daily"]
+    fn a_piercing_trident_passes_a_guests_raised_shield() {
+        use horizon_core::geometry::Vec3;
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            let hit = |game: &mut crate::game::Game<'_>, conn: u32, pierce: i8| {
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(conn, |g| {
+                        g.loaded = true;
+                        g.load_timeout = 0;
+                        g.yaw = 0.0;
+                        g.offhand = Some(super::ItemStack::new("minecraft:shield", 1));
+                    })
+                    .unwrap();
+                game.as_guest(conn, |g| {
+                    g.using = Some((crate::game::shield::OFFHAND_SLOT, 20))
+                })
+                .unwrap();
+                // In front of the guest at (3, 64, 5), who faces +z.
+                let mut t =
+                    super::ThrownTrident::remote(90 + conn, Vec3::new(3.0, 64.5, 8.0), 0.0, 0.0);
+                t.previous = t.position;
+                t.pierce_level = pierce;
+                game.trident_hits_guest(&t, conn, 8.0, horizon_client::health::Attack::default());
+                game.lan.as_ref().unwrap().hub.guest(conn).unwrap().health
+            };
+            assert_eq!(hit(game, 12, 0), 20.0, "the shield blocks a plain trident");
+            assert_eq!(
+                hit(game, 13, 1),
+                12.0,
+                "a Piercing trident passes the shield"
+            );
         });
     }
 
