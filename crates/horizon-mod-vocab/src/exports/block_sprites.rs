@@ -1,4 +1,4 @@
 pub use crate::block::block_sprites::{
-    AtlasRegion, BlockSprites, FaceSprite, ItemSprite, ItemSprites, PlayerSkin, RuntimeSprite,
-    SpriteRef, TextureAtlas, TextureAtlasRegistration,
+    AtlasRegion, BlockModelQuad, BlockSprites, FaceSprite, ItemSprite, ItemSprites, PlayerSkin,
+    RuntimeSprite, SpriteRef, TextureAtlas, TextureAtlasRegistration,
 };
