@@ -379,6 +379,22 @@ pub trait PlayersClientHost {
     #[access(WorldOnly)]
     fn set_local_player_velocity(&mut self, velocity: [f64; 3]);
     /// Side: client.
+    /// For a client mod: puts the local player's feet at `position` (`Entity.setPos`: a
+    /// weighted ejector's plate centre before the throw), keeping its velocity, look and
+    /// on-ground flag, typically from `player_tick_pre`. Nothing is sent; the next move
+    /// packet tells the server, which checks it as any move. A non-finite position, a
+    /// spectator, a rider (its vehicle carries it) or no local player leave it where it is.
+    /// True when it moved.
+    #[access(WorldOnly)]
+    fn set_local_player_position(&mut self, position: [f64; 3]) -> bool;
+    /// Side: client.
+    /// For a client mod: turns the local player's view to `yaw` and `pitch` in degrees
+    /// (`Entity.setYRot` / `setXRot`: an ejector's elytra launch looks up 35 degrees), the
+    /// pitch held to -90..90, without sending a packet. A non-finite value or no local
+    /// player leave the view as it was. True when it turned.
+    #[access(WorldOnly)]
+    fn set_local_player_look(&mut self, yaw: f32, pitch: f32) -> bool;
+    /// Side: client.
     /// For a client mod: sets the local player's on-ground flag without sending any network
     /// packet (for predicted movement such as hover boots or conveyor lifts, typically called
     /// from `player_tick_pre`). A spectator or no local player is left alone.

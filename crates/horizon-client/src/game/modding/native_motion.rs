@@ -19,6 +19,16 @@ fn finite_velocity(velocity: [f64; 3]) -> Option<[f64; 3]> {
     velocity.iter().all(|v| v.is_finite()).then_some(velocity)
 }
 
+/// A finite position, or none.
+fn finite_position(position: [f64; 3]) -> Option<[f64; 3]> {
+    position.iter().all(|v| v.is_finite()).then_some(position)
+}
+
+/// A finite look with the pitch held to `-90..=90` (`Entity.setXRot` clamps), or none.
+fn clamped_look(yaw: f32, pitch: f32) -> Option<(f32, f32)> {
+    (yaw.is_finite() && pitch.is_finite()).then(|| (yaw, pitch.clamp(-90.0, 90.0)))
+}
+
 #[allow(dead_code)]
 impl Game<'_> {
     /// For a client mod: a push added to the local player's velocity, in blocks a tick, as an
@@ -48,6 +58,42 @@ impl Game<'_> {
         }
     }
 
+    /// For a client mod: puts the local player's feet at `position`, as `Entity.setPos` does
+    /// (nothing is sent: the next move packet tells the server), keeping its velocity, look and
+    /// on-ground flag. A non-finite position, a spectator, a rider (the vehicle carries it) or
+    /// no local player leave it where it is; true when it moved.
+    pub(super) fn set_local_player_position(&mut self, position: [f64; 3]) -> bool {
+        if self.riding.is_some() {
+            return false;
+        }
+        let Some(p) = self.player.as_mut() else {
+            return false;
+        };
+        let Some([x, y, z]) = finite_position(position) else {
+            return false;
+        };
+        if p.spectator {
+            return false;
+        }
+        p.position = horizon_core::geometry::Vec3::new(x, y, z);
+        true
+    }
+
+    /// For a client mod: turns the local player's view to `yaw` and `pitch` (degrees, the pitch
+    /// held to -90..90), as `Entity.setYRot`/`setXRot` do, without sending a packet. A
+    /// non-finite value or no local player leave the view as it was; true when it turned.
+    pub(super) fn set_local_player_look(&mut self, yaw: f32, pitch: f32) -> bool {
+        if self.player.is_none() {
+            return false;
+        }
+        let Some((yaw, pitch)) = clamped_look(yaw, pitch) else {
+            return false;
+        };
+        self.yaw = yaw;
+        self.pitch = pitch;
+        true
+    }
+
     /// For a client mod: sets the local player's on-ground flag directly without sending any
     /// network packet (typically called from `player_tick_pre`). A spectator or no local
     /// player is left alone.
@@ -73,6 +119,18 @@ mod motion_tests {
         assert_eq!(pushed([0.0; 3], [9.0, -9.0, 0.0]), Some([4.0, -4.0, 0.0]));
         assert_eq!(pushed([1.0; 3], [f32::NAN, 0.0, 0.0]), None);
         assert_eq!(pushed([1.0; 3], [0.0, f32::INFINITY, 0.0]), None);
+    }
+
+    #[test]
+    fn a_position_and_a_look_must_be_finite_and_the_pitch_stays_in_range() {
+        assert_eq!(finite_position([1.0, 2.0, 3.0]), Some([1.0, 2.0, 3.0]));
+        assert_eq!(finite_position([f64::NAN, 2.0, 3.0]), None);
+        assert_eq!(finite_position([1.0, f64::INFINITY, 3.0]), None);
+        assert_eq!(clamped_look(90.0, -35.0), Some((90.0, -35.0)));
+        assert_eq!(clamped_look(10.0, 200.0), Some((10.0, 90.0)));
+        assert_eq!(clamped_look(10.0, -200.0), Some((10.0, -90.0)));
+        assert_eq!(clamped_look(f32::NAN, 0.0), None);
+        assert_eq!(clamped_look(0.0, f32::NEG_INFINITY), None);
     }
 
     #[test]
