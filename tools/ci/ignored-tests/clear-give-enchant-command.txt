@@ -2,5 +2,8 @@
 horizon-client game::commands::clear_give_enchant_tests::clear_broadcasts_the_mods_craft_result lib daily game-boot
 horizon-client game::commands::clear_give_enchant_tests::clear_empties_the_menu_grid_and_tells_the_player lib daily game-boot
 horizon-client game::commands::clear_give_enchant_tests::clear_uses_the_inventory_grid_not_an_open_table lib daily game-boot
+horizon-client game::commands::clear_give_enchant_tests::effect_give_and_clear_reach_an_armor_stand lib daily game-boot
+horizon-client game::commands::clear_give_enchant_tests::enchant_an_empty_handed_stand_reports_no_item lib daily game-boot
 horizon-client game::commands::clear_give_enchant_tests::enchant_reaches_a_mobs_main_hand lib daily game-boot
+horizon-client game::commands::clear_give_enchant_tests::enchant_reaches_an_armor_stands_main_hand lib daily game-boot
 horizon-client game::commands::clear_give_enchant_tests::give_splits_by_the_max_stack_size_component lib daily game-boot

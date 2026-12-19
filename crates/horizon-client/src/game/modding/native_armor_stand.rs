@@ -57,6 +57,7 @@ mod tests {
     use mod_api::{ArmorStandFlags, ArmorStandPose, EntityRef};
 
     #[test]
+    #[ignore = "daily"]
     fn armor_stand_pose_and_flags_read_the_stand() {
         if std::env::var_os("HORIZON_TEST_RESOURCES").is_none() {
             return;

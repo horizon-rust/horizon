@@ -92,6 +92,7 @@ fn build_filter_checks_the_install_target_before_paging() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn unfiltered_shaders_show_their_api_without_allowing_an_incompatible_install() {
     with_game(&["0.2"], || {
         let mut index = sample();
@@ -120,6 +121,7 @@ fn unfiltered_shaders_show_their_api_without_allowing_an_incompatible_install() 
 }
 
 #[test]
+#[ignore = "daily"]
 fn unfiltered_shaders_skip_revoked_versions_across_api_lines() {
     with_game(&["0.2"], || {
         let mut index = sample();
@@ -355,6 +357,7 @@ fn removing_native_mod_does_not_remove_a_separate_content_file() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn companions_group_under_their_primary_card() {
     let mut index = sample();
     {

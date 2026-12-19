@@ -233,5 +233,25 @@
     "type": "OnceLock<Arc<dynStartupScreen>>",
     "category": "dispatch table",
     "reason": "One engine-installed startup-screen service; registration contexts carry this same resource to native and wasm mods, and retained progress handles use it after registration."
+  },
+  "content/crash.rs::RECOVERY_DEPTH": {
+    "type": "std::cell::Cell<u32>",
+    "category": "reentrancy guard",
+    "reason": "Per-thread depth of recoverable mod-callback scopes, so the crash panic hook logs a contained callback panic instead of writing a crash report."
+  },
+  "parts/capabilities.rs::InstalledProviders": {
+    "type": "InstalledProviders",
+    "category": "immutable cache",
+    "reason": "Immutable marker whose address names the registrar's capability-provider table to the game; it holds no data and never changes."
+  },
+  "parts/capabilities.rs::ACTIVE": {
+    "type": "RefCell<Vec<Discovery>>",
+    "category": "reentrancy guard",
+    "reason": "Per-thread stack of the capability discoveries in progress, so a discovery of the same level, block, side and provider from inside itself is refused."
+  },
+  "runtime.rs::LISTENED_BITS": {
+    "type": "[std::sync::atomic::AtomicBool;generated::HOOK_COUNT]",
+    "category": "set-once socket",
+    "reason": "Per-hook subscriber bits filled once by install before any tick, so listened answers with one relaxed load; production builds only."
   }
 }

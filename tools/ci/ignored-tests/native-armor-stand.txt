@@ -1,0 +1,2 @@
+# The armor stand pose and flag reads boot the game, so they run in the daily run (#18354).
+horizon-client game::native_armor_stand::tests::armor_stand_pose_and_flags_read_the_stand lib daily game-boot
