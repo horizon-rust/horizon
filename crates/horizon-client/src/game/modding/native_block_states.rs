@@ -418,12 +418,25 @@ pub(super) fn serialize(state: &BlockState) -> String {
     if state.properties.is_empty() {
         return state.name.clone();
     }
-    let properties: Vec<String> = state
+    // One allocation, sized for the whole string: mods ask this per block read.
+    let properties: usize = state
         .properties
         .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect();
-    format!("{}[{}]", state.name, properties.join(","))
+        .map(|(key, value)| key.len() + value.len() + 2)
+        .sum();
+    let mut out = String::with_capacity(state.name.len() + properties + 2);
+    out.push_str(&state.name);
+    out.push('[');
+    for (i, (key, value)) in state.properties.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(key);
+        out.push('=');
+        out.push_str(value);
+    }
+    out.push(']');
+    out
 }
 
 /// `Util.makeDescriptionId`: `<kind>.<namespace>.<path>`, `/` in the path as `.`.

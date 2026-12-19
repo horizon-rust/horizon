@@ -7,6 +7,33 @@ use std::sync::{LazyLock, Mutex};
 static READ: LazyLock<Mutex<HashMap<(PathBuf, String), mod_api::SettingValue>>> =
     LazyLock::new(Default::default);
 
+/// The same values by mod id, then key, for the typed getters a mod calls every tick or every
+/// block pick (`setting_bool` and the rest): a hit allocates nothing and builds no path (the
+/// data folder is the game folder, the working directory, so a path join and `getcwd` per call
+/// were most of the cost). Filled by a miss through `read_typed`; `store` forgets the key.
+type ByMod = HashMap<String, HashMap<String, mod_api::SettingValue>>;
+static HOT: LazyLock<Mutex<ByMod>> = LazyLock::new(Default::default);
+
+fn hot_get(owner: &str, key: &str) -> Option<mod_api::SettingValue> {
+    HOT.lock().ok()?.get(owner)?.get(key).copied()
+}
+
+fn hot_put(owner: &str, key: &str, value: mod_api::SettingValue) {
+    if let Ok(mut hot) = HOT.lock() {
+        hot.entry(owner.to_owned())
+            .or_default()
+            .insert(key.to_owned(), value);
+    }
+}
+
+fn hot_forget(owner: &str, key: &str) {
+    if let Ok(mut hot) = HOT.lock()
+        && let Some(keys) = hot.get_mut(owner)
+    {
+        keys.remove(key);
+    }
+}
+
 /// The typed reads of the settings a mod registered (`Registrar::register_setting`), for the
 /// mod whose hook or part is running (`crash::current_native_mod`): a mod reads only its own.
 // Native mods use these; nothing in Horizon does.
@@ -15,7 +42,12 @@ impl Game<'_> {
     /// The calling mod's setting `key` as kept in its data folder, or its default.
     fn own_setting(&self, key: &str) -> Option<mod_api::SettingValue> {
         let mod_id = mod_api::content::crash::current_native_mod()?;
-        read_typed(&self.native_data_dir(mod_id), mod_id, key)
+        if let Some(value) = hot_get(mod_id, key) {
+            return Some(value);
+        }
+        let value = read_typed(&self.native_data_dir(mod_id), mod_id, key)?;
+        hot_put(mod_id, key, value);
+        Some(value)
     }
     /// The calling mod's toggle `key`: the player's choice, else its default.
     pub(in crate::game) fn setting_bool(&self, key: &str) -> Option<bool> {
@@ -77,6 +109,7 @@ pub(super) fn store(dir: &Path, owner: &str, key: &str, value: &str) -> bool {
     if let Ok(mut read) = READ.lock() {
         read.remove(&(dir.to_path_buf(), key.to_owned()));
     }
+    hot_forget(owner, key);
     true
 }
 fn read_typed(dir: &Path, owner: &str, key: &str) -> Option<mod_api::SettingValue> {
@@ -114,6 +147,15 @@ mod tests {
             assert!(!store(&a, "a", "../b/secret", "stolen"));
             assert_eq!(read_raw(&a, "a", "../b/secret"), None);
             assert_eq!(fs::read_to_string(root.join("b/secret")).unwrap(), "secret");
+            assert!(store(&a, "a", "on", "true"));
+            assert_eq!(read_typed(&a, "a", "on"), Some(SettingValue::Toggle(true)));
+            // The per-mod table answers the same and forgets a key a write changes.
+            hot_put("a", "on", SettingValue::Toggle(true));
+            assert_eq!(hot_get("a", "on"), Some(SettingValue::Toggle(true)));
+            assert_eq!(hot_get("a", "missing"), None);
+            assert_eq!(hot_get("b", "on"), None);
+            assert!(store(&a, "a", "on", "false"));
+            assert_eq!(hot_get("a", "on"), None);
             assert!(store(&a, "a", "on", "true"));
             assert_eq!(read_typed(&a, "a", "on"), Some(SettingValue::Toggle(true)));
             fs::write(a.join("on"), "false").unwrap();
