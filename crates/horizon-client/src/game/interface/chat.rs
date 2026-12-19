@@ -2772,7 +2772,10 @@ pub(super) fn screenshot_saved_line(path: &std::path::Path, hdr: Option<&std::pa
 /// `ScreenshotEvent.getCancelMessage`: the listener's line, or the default reason. An empty literal is
 /// no line at all: a mod that took the pixels for itself leaves nothing in chat.
 pub(super) fn screenshot_cancel_line(message: Option<Text>) -> Option<Text> {
-    if message == Some(Text::literal("")) {
+    // The empty literal itself, by component: `Text` compares by rendered spans, which would also take a
+    // translation or other component that happens to render to nothing.
+    let empty = Text::literal("").component();
+    if message.as_ref().is_some_and(|m| m.component() == empty) {
         return None;
     }
     Some(message.unwrap_or_else(|| {
@@ -3034,6 +3037,10 @@ mod tests {
     fn canceled_screenshot_with_an_empty_message_posts_no_line() {
         assert_eq!(screenshot_cancel_line(Some(Text::literal(""))), None);
         assert!(screenshot_cancel_line(Some(Text::literal(" "))).is_some());
+        // A translation that renders to nothing is still a message the mod asked for.
+        let blank = Text::translate_with_fallback("u4.no_such_key", "", &[]);
+        assert!(blank.plain().is_empty());
+        assert!(screenshot_cancel_line(Some(blank)).is_some());
     }
 
     /// An F2 shot with an HDR copy links both files; one without links the SDR file alone,
