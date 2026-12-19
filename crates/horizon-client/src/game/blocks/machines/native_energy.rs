@@ -9,13 +9,20 @@ use horizon_core::nbt::{Compound, JavaString, Tag};
 use mod_api::{BlockSide, Transaction};
 use std::sync::Arc;
 
-/// The amount in `nbt`: the int `energy`, as `SimpleEnergyHandler` saves it;
-/// anything else, or a negative, reads as empty.
-fn read_energy(nbt: &Compound) -> i32 {
+/// The amount in `nbt`: the int `energy`, as `SimpleEnergyHandler` saves it, or a long, as a
+/// block entity holding more than an int saves it; anything else, or a negative, reads as empty.
+fn read_energy(nbt: &Compound) -> i64 {
     match nbt.get(&JavaString::from("energy")) {
-        Some(Tag::Int(energy)) => (*energy).max(0),
+        Some(Tag::Int(energy)) => i64::from(*energy).max(0),
+        Some(Tag::Long(energy)) => (*energy).max(0),
         _ => 0,
     }
+}
+
+/// `energy` as it is saved: an int, as `SimpleEnergyHandler` saves it, while one holds it, and
+/// a long only past that.
+fn energy_tag(energy: i64) -> Tag {
+    i32::try_from(energy).map_or(Tag::Long(energy), Tag::Int)
 }
 
 /// `SimpleEnergyHandler.insert`: the room left (none when the amount is
@@ -38,7 +45,7 @@ impl Game<'_> {
     /// The buffer of the mod block at `at` in the level in place and the energy it holds (its
     /// block entity's, and not the placeholder standing in while it ticks), if `at`'s side
     /// reaches a fill or a drain (none: every side does).
-    fn energy_buffer(&self, at: BlockSide) -> Option<(Arc<ModEnergyBuffer>, i32)> {
+    fn energy_buffer(&self, at: BlockSide) -> Option<(Arc<ModEnergyBuffer>, i64)> {
         if !self.level_in_place(at.level) {
             return None;
         }
@@ -72,21 +79,24 @@ impl Game<'_> {
             return 0;
         }
         let amount = i32::try_from(amount).unwrap_or(i32::MAX);
+        // A saved long past an int is over every buffer's capacity, so it takes no fill, and
+        // gives as much as a full int would: the limit and the ask are ints too.
+        let held = i32::try_from(energy).unwrap_or(i32::MAX);
         let (moved, after) = match insert {
             true => {
-                let moved = insert_amount(&buffer, energy, amount);
-                (moved, energy.saturating_add(moved))
+                let moved = insert_amount(&buffer, held, amount);
+                (moved, energy.saturating_add(i64::from(moved)))
             }
             false => {
-                let moved = extract_amount(&buffer, energy, amount);
-                (moved, energy - moved)
+                let moved = extract_amount(&buffer, held, amount);
+                (moved, energy - i64::from(moved))
             }
         };
         if moved > 0 {
             let [x, y, z] = at.pos;
             self.journal_block_entity((x, y, z));
             if let Some(BlockEntity::Mod(m)) = self.world.block_entities.get_mut(&(x, y, z)) {
-                m.nbt.insert(JavaString::from("energy"), Tag::Int(after));
+                m.nbt.insert(JavaString::from("energy"), energy_tag(after));
                 self.world.mark_dirty((x >> 4, z >> 4));
             }
         }
@@ -97,7 +107,7 @@ impl Game<'_> {
     /// isn't loaded, or the block entity ticking now, or where `at`'s side reaches neither a
     /// fill nor a drain.
     pub(in crate::game) fn energy_amount(&self, at: BlockSide) -> Option<u32> {
-        Some(self.energy_buffer(at)?.1.unsigned_abs())
+        Some(u32::try_from(self.energy_buffer(at)?.1).unwrap_or(u32::MAX))
     }
     /// The capacity of the buffer at `at` (`energy_amount`), 0 where none is.
     pub(in crate::game) fn energy_capacity(&self, at: BlockSide) -> u32 {
@@ -293,6 +303,21 @@ mod tests {
             JavaString::from("energy"),
             Tag::String(JavaString::from("lots")),
         );
+        assert_eq!(read_energy(&nbt), 0);
+    }
+
+    #[test]
+    fn the_amount_saves_as_an_int_while_one_holds_it_then_as_a_long_and_reads_back_whole() {
+        let mut nbt = Compound::new();
+        let past_int = i64::from(i32::MAX) + 1;
+        assert_eq!(energy_tag(750), Tag::Int(750));
+        assert_eq!(energy_tag(i64::from(i32::MAX)), Tag::Int(i32::MAX));
+        assert_eq!(energy_tag(past_int), Tag::Long(past_int));
+        for energy in [0, 750, i64::from(i32::MAX), past_int, 5_000_000_000] {
+            nbt.insert(JavaString::from("energy"), energy_tag(energy));
+            assert_eq!(read_energy(&nbt), energy);
+        }
+        nbt.insert(JavaString::from("energy"), Tag::Long(-5));
         assert_eq!(read_energy(&nbt), 0);
     }
 
