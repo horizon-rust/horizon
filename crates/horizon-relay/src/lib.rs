@@ -1030,7 +1030,7 @@ mod tests {
     fn mapped_addresses_become_ipv4() {
         assert_eq!(
             unmap("[::ffff:203.0.113.7]:5000".parse().unwrap()),
-            "203.0.113.7:5000".parse().unwrap()
+            "203.0.113.7:5000".parse::<SocketAddr>().unwrap()
         );
         let v6: SocketAddr = "[2001:db8::1]:5000".parse().unwrap();
         assert_eq!(unmap(v6), v6);

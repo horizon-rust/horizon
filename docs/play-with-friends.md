@@ -268,3 +268,24 @@ host's version), `host_unreachable`, `full`, `rate_limited`, `bad_request`.
   relay** with the short code; chat, movement and blocks both ways, then the ended invite.
 - Two machines over a tailnet with the code alone (`--role host` on one, `--role guest --code …` on the
   other).
+
+
+## Optional Atyha sharing
+
+In the official game, open a single-player world and go to **Play with Friends
+→ Share via Atyha**. Copy the resulting invite with **Copy Code** and send it
+privately. Your friend opens **Join a Friend**, pastes the whole `ATYHA-…` code
+and presses **Join**. No command line, dedicated game server, or manual router
+port is needed. **Start Sharing** still uses the existing transport and codes.
+
+Only choosing **Share via Atyha** starts its signaling connections. The host
+keeps the existing LAN world and account checks, but Atyha does not ask the
+router to open a port. The world is still shared on the local network as with
+Open to LAN. Stop sharing to end the code and the Atyha sessions.
+
+Atyha uses public Nostr relays for signaling and STUN for peer discovery.
+The Minecraft stream goes through WebRTC. Neither relay nor STUN is a game
+server; each can see connection metadata. If direct ICE cannot work across
+restrictive NATs, try standard sharing with a reachable relay or VPN. This
+mode does not bundle a TURN service. Official builds can omit the experimental
+transport by disabling the `atyha-friends` feature.

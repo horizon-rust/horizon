@@ -23,10 +23,19 @@ if-addrs = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.151"
 
+atyha = { git = "https://github.com/ngspades/atyha", rev = "5506a2344b55e9fa826101a0866134418b5b84ba", features = ["rtc"], optional = true }
+tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "signal", "time"], optional = true }
+
 [features]
+atyha-bridge = ["dep:atyha", "dep:tokio"]
+
 # Play with Friends in the game: the resolver of `friend:` addresses on the platform's hooks
 # (`game.rs`), which horizon-official registers. The launcher and the relay don't need it.
 game = ["dep:horizon-platform"]
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+futures-util = { version = "0.3", features = ["sink"] }
+tokio-tungstenite = "0.28"

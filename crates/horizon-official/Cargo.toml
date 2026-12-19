@@ -32,5 +32,9 @@ log = "0.4"
 # The build script runs on the host, but embeds resources based on the target OS.
 winresource = "0.1"
 
+[features]
+default = ["atyha-friends"]
+atyha-friends = ["horizon-game/atyha-friends", "horizon-friends/atyha-bridge"]
+
 [lints]
 workspace = true
