@@ -1878,7 +1878,10 @@ mod loaded_condition_tests {
         game.run_command(
             "execute in minecraft:the_nether if loaded 8 100 8 run scoreboard players set #s loadedtest 1",
         );
-        assert_eq!(game.score.board.score("#s", "loadedtest").unwrap().value, -99);
+        assert_eq!(
+            game.score.board.score("#s", "loadedtest").unwrap().value,
+            -99
+        );
     }
 }
 

@@ -221,7 +221,11 @@ impl LanHost {
     /// is here.
     pub(super) fn take_player_kit(&mut self, conn: u32, dim: super::Dim) -> Option<PlayerKit> {
         // Hidden virtual operators stay pinned to the server-thread hub and never hand off.
-        if self.hub.guest(conn).is_some_and(|g| g.is_virtual_operator()) {
+        if self
+            .hub
+            .guest(conn)
+            .is_some_and(|g| g.is_virtual_operator())
+        {
             return None;
         }
         let guest = self.hub.hand_guests(&[conn]).pop()?;

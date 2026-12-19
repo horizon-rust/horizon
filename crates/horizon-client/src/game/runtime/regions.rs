@@ -3516,9 +3516,7 @@ impl Game<'_> {
             .guests
             .iter()
             .filter(|g| {
-                host.hub.here(g)
-                    && !g.is_virtual_operator()
-                    && layout.of_chunk(g.chunk()).is_some()
+                host.hub.here(g) && !g.is_virtual_operator() && layout.of_chunk(g.chunk()).is_some()
             })
             .map(|g| g.conn)
             .collect();
@@ -6586,10 +6584,7 @@ pub(super) mod tests {
                     .insert(vop_conn, crate::game::lan_actions::GuestPlay::default());
             }
             let ow_shared = Arc::new(SetShared::default());
-            assert_eq!(
-                ow_shared.map.claim(42, (0, 0), Kind::Ticking),
-                Claim::Held
-            );
+            assert_eq!(ow_shared.map.claim(42, (0, 0), Kind::Ticking), Claim::Held);
             let mut spare = spare_game(home);
             spare.dim = Dim::Overworld;
             spare.regions.worker = true;
