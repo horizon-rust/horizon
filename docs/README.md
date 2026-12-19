@@ -39,6 +39,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 ## Dedicated server
 
 - [Host a server](hosting.md): install `horizon-server`, prepare the game files, first run, `server.toml`, the commands, the server mods in horizon-mods, the web panel, backups, services and Docker; what works today and what doesn't yet.
+- [Browser gateway](browser-gateway.md): the prototype WebSocket gateway that tunnels browser clients to allowlisted Minecraft servers (off by default).
 - [For server owners](owners.md): every `server.properties` key next to its `server.toml` field.
 - [A server's levels](server-levels.md): how the dedicated server and single player's server thread tick, save and travel between dimensions.
 - [The anticheat](anticheat.md): the dedicated server's own checks, on by default (`combat` and `ground` act, `timer` and `prediction` only log) and set in `server.toml`'s `[anticheat]`: violation levels, setback, alerts, kicks, the log, and how to write a check.

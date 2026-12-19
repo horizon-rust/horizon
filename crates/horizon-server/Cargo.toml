@@ -6,6 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 description = "Host a Horizon server: server.toml, the CLI and the supervisor that runs the game headless (docs/server.md)"
 
+[features]
+# The browser gateway (`horizon-server gateway`): a prototype that is never started unless asked
+# for, and not even built without this feature.
+browser-gateway = []
+
 [dependencies]
 horizon-platform = { path = "../horizon-platform", features = ["server-files", "world", "mod-runtime-process", "protocol"] }
 # Shared server configuration and launch command used by the native-mod launcher.

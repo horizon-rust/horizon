@@ -9,6 +9,8 @@ mod console;
 mod discord;
 mod engine;
 mod events;
+#[cfg(feature = "browser-gateway")]
+mod gateway;
 mod http;
 mod import_resources;
 mod init;
@@ -113,6 +115,15 @@ Usage: horizon-server [--dir DIR] <command>
 Settings live in server.toml; the server writes server.properties from it before every start.
 ";
 
+/// `gateway`'s help line: only a build with the feature has the command.
+#[cfg(feature = "browser-gateway")]
+const GATEWAY_HELP: &str = "  gateway [--config FILE]
+              A WebSocket endpoint for browser clients: each connection is tunnelled to a
+              Minecraft server allowlisted in gateway.toml (a prototype; off by default)
+";
+#[cfg(not(feature = "browser-gateway"))]
+const GATEWAY_HELP: &str = "";
+
 /// Run the server CLI with the process's arguments.
 pub fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -127,7 +138,7 @@ pub fn main() -> ExitCode {
     }
     let result = match args.first().map(String::as_str) {
         None | Some("help" | "-h" | "--help") => {
-            print!("{HELP}");
+            print!("{HELP}{GATEWAY_HELP}");
             Ok(())
         }
         Some("version" | "-V" | "--version") => {
@@ -150,6 +161,8 @@ pub fn main() -> ExitCode {
         Some("console") => console::run(&dir),
         Some("mcp") => mcp::serve(&dir),
         Some("panel") => cli::panel(&dir),
+        #[cfg(feature = "browser-gateway")]
+        Some("gateway") => gateway::command(&dir, &args[1..]),
         Some("backup") => cli::backup(&dir, args.get(1).map(String::as_str)),
         Some("backups") => cli::backups(&dir, args[1..].iter().any(|a| a == "--json")),
         Some("service") => service::command(&dir, &args[1..]),
