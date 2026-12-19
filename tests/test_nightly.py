@@ -411,7 +411,7 @@ class UntrustedBuildTests(unittest.TestCase):
         # 2026-12): each job, and each build leg, names one of GitHub's hosted images or the one Blacksmith Ubuntu
         # 22.04 image the Linux legs use (ephemeral, no secret, no cache; the exporters and smoke jobs that hold
         # secrets stay on GitHub), never a label or variable.
-        hosted = {"blacksmith-16vcpu-ubuntu-2204", "ubuntu-24.04", "windows-latest", "windows-11-vs2026-arm",
+        hosted = {"blacksmith-16vcpu-ubuntu-2204", "ubuntu-22.04-arm", "ubuntu-24.04", "windows-latest", "windows-11-vs2026-arm",
                   "macos-15"}
 
         def problems(game):
