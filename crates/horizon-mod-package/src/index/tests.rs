@@ -769,9 +769,16 @@ fn shader_packs_pass_the_game_s_own_check() {
 }
 
 #[test]
-fn previous_game_candidates_are_limited_to_the_26_4_transition() {
+fn previous_game_candidates_are_limited_to_the_26_4_and_26_3_pairs() {
     let index = sample();
     let mut project = index.project("coords_hud").unwrap().clone();
+    for source in ["26.4", "26.3"] {
+        project.versions[0].game = source.into();
+        project.kind = Kind::Mod;
+        assert!(index.installable(&project, "26.4.1").is_some(), "{source}");
+    }
+    project.versions[0].game = "26.2".into();
+    assert!(index.installable(&project, "26.4.1").is_none());
     project.versions[0].game = "26.3".into();
     for kind in [
         Kind::Mod,
