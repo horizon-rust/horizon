@@ -15,15 +15,39 @@ impl Game<'_> {
         self.fire_block_animate_tick(state, pos, random);
     }
 
-    /// Tell `block_animate_tick` listeners the tick's animate picks, in pick
-    /// order. Called only when a mod listens; the picks were collected
-    /// during `ClientLevel.animateTick`'s selection.
+    /// Whether anything wants the tick's animate picks: a `block_animate_tick` listener or a
+    /// `block_animate` part.
+    pub(in crate::game) fn block_animate_wanted() -> bool {
+        mod_api::__private::listened(mod_api::HookId::BlockAnimateTick)
+            || mod_api::__private::has_scoped_hook(mod_api::HookId::BlockAnimate)
+    }
+
+    /// Tell the tick's animate picks, in pick order, to the `block_animate_tick` listeners (every
+    /// pick) and to the `block_animate` parts attached to the pick's block (one numeric lookup
+    /// per pick, and nothing for a block no part is attached to). The picks were collected during
+    /// `ClientLevel.animateTick`'s selection.
     pub(in crate::game) fn fire_block_animate_picks(
         &mut self,
         picks: Vec<horizon_client::animate_tick::AnimatePick>,
     ) {
+        let listeners = mod_api::__private::listened(mod_api::HookId::BlockAnimateTick);
+        let parts = mod_api::__private::has_scoped_hook(mod_api::HookId::BlockAnimate);
         for mut pick in picks {
-            self.native_block_animate_tick(pick.state, pick.pos, &mut pick.random);
+            if listeners {
+                self.native_block_animate_tick(pick.state, pick.pos, &mut pick.random);
+            }
+            if parts
+                && crate::game::api_values::block_state::block_listens(
+                    mod_api::HookId::BlockAnimate,
+                    pick.state,
+                )
+            {
+                self.native_block_animate(super::fire::BlockAnimateCall {
+                    state: pick.state,
+                    pos: pick.pos,
+                    random: &mut pick.random,
+                });
+            }
         }
     }
 }

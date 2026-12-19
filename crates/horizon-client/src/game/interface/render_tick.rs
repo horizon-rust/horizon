@@ -701,8 +701,7 @@ impl Game<'_> {
         let eye = self.eye_position();
         // `block_animate_tick`: collect the picks only when a mod listens;
         // with no listener this is one check and the loop records nothing.
-        let mut animate_picks = mod_api::__private::listened(mod_api::HookId::BlockAnimateTick)
-            .then(|| Vec::with_capacity(1334));
+        let mut animate_picks = Self::block_animate_wanted().then(|| Vec::with_capacity(1334));
         if let Some(e) = eye {
             let inside_portal = self.client_portal_effect();
             self.screen_fx.tick_portal(inside_portal);

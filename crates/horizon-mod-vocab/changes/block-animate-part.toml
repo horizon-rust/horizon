@@ -1,0 +1,3 @@
+ids = ["hook:block_animate", "type:BlockAnimateEvent"]
+why = "block_animate_tick is told every random display-tick pick (up to 1,334 a tick, air and stone included) and each listening mod then looks the block up itself: with six mods listening that was 43 % of the client tick in a full Homestead pack (0.78 ms a tick on a desktop CPU). A block part answers only for the blocks it is attached to, and the game filters the picks with one numeric table lookup before any mod runs."
+migrate = "Additive. block_animate_tick is unchanged and still told every pick; a mod that animates known blocks moves its body to a BlockPart::block_animate attached with block_part / block_part_tag and drops its block_animate_tick listener. A mod that declares nothing keeps today's behaviour."
