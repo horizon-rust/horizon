@@ -248,7 +248,7 @@ pub struct NativeBinaryAbsent;
 pub const PREVIOUS_GAME: &str = "26.3";
 
 pub fn previous_game(source: &str, target: &str) -> bool {
-    source == PREVIOUS_GAME && target == "26.4"
+    source == PREVIOUS_GAME && target == horizon_core::version::VERSION_ID
 }
 
 impl Version {
