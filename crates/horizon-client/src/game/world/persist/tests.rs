@@ -3,6 +3,34 @@ use super::*;
 
 include!("position_load_tests.rs");
 
+#[test]
+fn raw_entity_data_does_not_restore_mob_flags_on_non_mobs() {
+    let raw = Tag::compound([
+        ("NoAI", Tag::Byte(1)),
+        ("PersistenceRequired", Tag::Byte(1)),
+        ("Invulnerable", Tag::Byte(1)),
+        ("data", Tag::compound([("NoAI", Tag::Byte(1))])),
+    ]);
+    for (kind, keep) in [
+        ("minecraft:falling_block", false),
+        ("minecraft:shulker_bullet", false),
+        ("minecraft:ender_dragon", true),
+        ("example:custom_entity", true),
+    ] {
+        let entity = Tag::compound([("id", Tag::String(kind.into()))]);
+        let saved = with_raw(entity, Some(&raw));
+        for key in ["NoAI", "PersistenceRequired"] {
+            assert_eq!(
+                saved.get(key),
+                keep.then_some(&Tag::Byte(1)),
+                "{kind} {key}"
+            );
+        }
+        assert_eq!(saved.get("Invulnerable"), raw.get("Invulnerable"));
+        assert_eq!(saved.get("data"), raw.get("data"));
+    }
+}
+
 /// `Entity.entityTags` is a HashSet: a loaded mob's tags are kept once,
 /// in the set's iteration order, which `/data get entity` and saves show
 /// (#15158, mob_command_damage_vibration).

@@ -460,6 +460,7 @@ pub(super) fn with_raw(mut modelled: Tag, raw: Option<&Tag>) -> Tag {
     // The overlay above restores the loaded compound's legacy keys; a 26.3
     // save carries only the current fields (see `strip_legacy_entity_keys`).
     entity_nbt::strip_legacy_entity_keys(&mut modelled);
+    entity_nbt::strip_raw_mob_flags(&mut modelled);
     modelled
 }
 
