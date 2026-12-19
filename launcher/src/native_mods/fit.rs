@@ -158,6 +158,7 @@ pub(super) fn judge_with_game_loader(
             http: _,
             websocket: _,
             microphone: _,
+            udp_socket: _,
         } = native;
         for (empty, table) in [
             (module.is_empty(), "[[native.module]]"),
