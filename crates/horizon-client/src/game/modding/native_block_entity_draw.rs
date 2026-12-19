@@ -388,6 +388,16 @@ pub(super) fn prepared_tint(rgb: u32) -> [f32; 4] {
     .map(|byte| byte as f32 / 255.0)
 }
 
+/// Whether the unrendered block entities of the visible sections are looked through for a part to draw: the world holds a mod
+/// block entity, or a part draws over a vanilla block entity (`Registrar::block_entity_render_part`). A jukebox has no vanilla
+/// renderer, so its part was only drawn while some mod block entity happened to be loaded.
+pub(super) fn scans_unrendered_block_entities(
+    has_mod_block_entities: bool,
+    part_hook: bool,
+) -> bool {
+    has_mod_block_entities || part_hook
+}
+
 /// An Iris pack (`pack_ids`) or one of Horizon's own packs owns the CPU entity stream.
 pub(super) fn prepared_route(
     iris_pack: bool,
@@ -2481,6 +2491,15 @@ mod tests {
             normal: [0; 4],
             glint_uv: [0.0, 0.0],
         }
+    }
+
+    #[test]
+    fn an_unrendered_vanilla_block_entity_is_scanned_for_parts_without_mod_block_entities() {
+        // the jukebox disc of Amendments: no vanilla renderer, no mod block entity loaded, one part listening
+        assert!(super::scans_unrendered_block_entities(false, true));
+        assert!(super::scans_unrendered_block_entities(true, false));
+        // nothing draws: the scan over furnaces and hoppers stays skipped
+        assert!(!super::scans_unrendered_block_entities(false, false));
     }
 
     #[test]

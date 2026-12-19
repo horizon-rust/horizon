@@ -6021,17 +6021,18 @@ impl Game<'_> {
             }
             // Mod block entities: their mods draw them (`native_block_entity_submit`),
             // culled by the bounds they give. A world without any (`has_mods`) has none
-            // to find among its other unrendered block entities (furnaces, hoppers...).
-            let mods = self
-                .world
-                .block_entities
-                .has_mods()
-                .then(|| {
-                    r.visible_block_entities(self.settings.chunk_fade)
-                        .filter(|(_, state)| !self.res.block_entity_render().renders(*state))
-                })
-                .into_iter()
-                .flatten();
+            // to find among its other unrendered block entities (furnaces, hoppers...)
+            // unless a part draws over a vanilla block entity (a jukebox has no renderer).
+            let mods = native_block_entity_draw::scans_unrendered_block_entities(
+                self.world.block_entities.has_mods(),
+                mod_api::__private::has_part_hook(mod_api::HookId::BlockEntitySubmit),
+            )
+            .then(|| {
+                r.visible_block_entities(self.settings.chunk_fade)
+                    .filter(|(_, state)| !self.res.block_entity_render().renders(*state))
+            })
+            .into_iter()
+            .flatten();
             let untemplated = self.untemplated_mod_block_entities(camera);
             self.mod_block_entity_geometry(
                 mods.chain(untemplated.iter()),
