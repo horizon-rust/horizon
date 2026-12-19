@@ -345,7 +345,7 @@ pub fn put_body(w: &mut W, body: &PlayerMotion) {
         fire_ticks,
         silent: _,
         glowing: _,
-        no_gravity: _,
+        no_gravity,
         air,
         respiration,
         position,
@@ -471,6 +471,7 @@ pub fn put_body(w: &mut W, body: &PlayerMotion) {
         *was_in_powder_snow,
         *leather_boots,
         *freeze_immune,
+        *no_gravity,
         *burn_from_stepping_immune,
         *server_copy,
         *replaying,
@@ -604,7 +605,7 @@ pub fn put_body(w: &mut W, body: &PlayerMotion) {
 
 /// [`put_body`] read onto `body` (a new one, for what wasn't written).
 pub fn get_body(r: &mut R, body: &mut PlayerMotion) -> Result<()> {
-    let mut bools = [false; 35];
+    let mut bools = [false; 36];
     for b in &mut bools {
         *b = r.bool()?;
     }
@@ -638,6 +639,7 @@ pub fn get_body(r: &mut R, body: &mut PlayerMotion) -> Result<()> {
         body.was_in_powder_snow,
         body.leather_boots,
         body.freeze_immune,
+        body.no_gravity,
         body.burn_from_stepping_immune,
         body.server_copy,
         body.replaying,
