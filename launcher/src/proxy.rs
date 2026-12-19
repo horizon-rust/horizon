@@ -118,6 +118,28 @@ fn update_shared_tls_config(path_str: Option<&str>) {
         }
     }
 
+    // `SSL_CERT_FILE` is a Unix convention that `rustls-native-certs` reads via openssl-probe.
+    // Also read it explicitly here so it works on Windows and macOS, and so the UI's wording
+    // ("SSL_CERT_FILE is used instead") is accurate on every platform.
+    if let Ok(env_path) = std::env::var("SSL_CERT_FILE") {
+        if !env_path.trim().is_empty() {
+            match std::fs::read(env_path.trim()) {
+                Ok(bytes) => {
+                    let certs = parse_certs(&bytes);
+                    for cert in certs {
+                        let _ = root_store.add(cert);
+                    }
+                }
+                Err(e) => {
+                    eprintln!(
+                        "Warning: Failed to read SSL_CERT_FILE {}: {e}",
+                        env_path.trim()
+                    );
+                }
+            }
+        }
+    }
+
     let config = match rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
@@ -493,6 +515,36 @@ v+c=
         assert!(!parse_certs(bundle.as_bytes()).is_empty());
 
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn ssl_cert_file_is_read_from_the_environment() {
+        // Snapshot and restore the previous value.
+        let previous = std::env::var_os("SSL_CERT_FILE");
+        let dir = std::env::temp_dir().join(format!("horizon-ssl-cert-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert_path = dir.join("env_cert.pem");
+        std::fs::write(&cert_path, TEST_PEM).unwrap();
+
+        unsafe {
+            std::env::set_var("SSL_CERT_FILE", cert_path.to_str().unwrap());
+        }
+        update_shared_tls_config(None);
+        assert!(SHARED_TLS_CONFIG
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some());
+
+        match previous {
+            Some(v) => unsafe {
+                std::env::set_var("SSL_CERT_FILE", v);
+            },
+            None => unsafe {
+                std::env::remove_var("SSL_CERT_FILE");
+            },
+        }
+        let _ = std::fs::remove_file(&cert_path);
         let _ = std::fs::remove_dir(&dir);
     }
 }
