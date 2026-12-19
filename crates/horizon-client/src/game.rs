@@ -10530,19 +10530,23 @@ impl Game<'_> {
                         ) {
                             return Ok(());
                         }
-                        let Some((wheel, _)) = scroll else {
-                            return Ok(());
-                        };
+                        #[cfg(not(all(target_os = "macos", feature = "horizon-extras")))]
+                        let wheel = scroll.map(|(wheel, _)| wheel);
                         // MC-266429, off by default: on macOS with Shift held,
                         // the wheel arrived horizontal and vanilla's negated
                         // value runs the hotbar backwards.
                         #[cfg(all(target_os = "macos", feature = "horizon-extras"))]
-                        let wheel = macos_shift_hotbar_scroll::adjusted_wheel(
-                            horizontal_steps,
-                            vertical_steps,
-                            self.has_shift_down(),
-                            self.settings.extras.macos_shift_hotbar_scroll_fix,
-                        );
+                        let wheel = scroll.map(|_| {
+                            macos_shift_hotbar_scroll::adjusted_wheel(
+                                horizontal_steps,
+                                vertical_steps,
+                                self.has_shift_down(),
+                                self.settings.extras.macos_shift_hotbar_scroll_fix,
+                            )
+                        });
+                        let Some(wheel) = wheel else {
+                            return Ok(());
+                        };
                         self.hotbar_wheel_step(wheel, vertical_steps);
                     }
                     if self.screen == Screen::Chat && d != 0.0 {
