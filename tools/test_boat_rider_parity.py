@@ -122,8 +122,11 @@ def main():
                                           HORIZON_API_DISCOVERY='http://127.0.0.1:9'),
                          stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
             except subprocess.CalledProcessError:
-                log.flush()
-                print((work / 'rust.log').read_text(encoding='utf-8')[-4000:])
+                try:
+                    log.flush()
+                    print((work / "rust.log").read_text(encoding="utf-8", errors="replace")[-4000:])
+                except OSError:
+                    pass
                 raise
     native = json.loads((work / 'vanilla.json').read_text(encoding='utf-8'))
     rust = json.loads((work / 'rust.json').read_text(encoding='utf-8'))

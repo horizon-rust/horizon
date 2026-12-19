@@ -75,10 +75,12 @@ def start(directory, fixture=None, armed_by=None):
 def join(port, out):
     """A real client in a thread: it joins, chats and leaves, or loses its server."""
     report = out / 'report.json'
+    client_log = out / f'client-{uuid.uuid4().hex}.log'
+    client_log.touch(exist_ok=False)
 
     def run():
         try:
-            with (out / 'client.log').open('w') as log:
+            with client_log.open('w') as log:
                 run_game([str(c) for c in [binary(), '--headless', '--resources', lab.RESOURCES, '--render-distance', 2, '--server',
                                            f'127.0.0.1:{port}', '--name', PLAYER]],
                          cwd=out, env=lab.game_env(HORIZON_NET_REPORT=report), stdout=log,
@@ -87,7 +89,7 @@ def join(port, out):
             pass
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
-    return thread
+    return thread, client_log
 
 
 def offline_uuid(name):
@@ -150,12 +152,14 @@ def crash(directory, fixture, port, out, trigger):
         server.console(f'summon minecraft:item 2 {y} 0 {{Item:{{id:"minecraft:diamond",count:3}},NoGravity:1b,PickupDelay:32767s}}')
         server.console(f'say PLACED-{y}')
         server.wait_for(rf'\[Server\] PLACED-{y}')
-        client = join(port, out)
+        client, client_log = join(port, out)
         try:
             server.wait_for(rf'{PLAYER} joined the game', timeout=300)
         except AssertionError as error:
-            log = out / 'client.log'
-            tail = log.read_text(errors='replace')[-3000:] if log.exists() else 'no client log'
+            try:
+                tail = client_log.read_text(encoding='utf-8', errors='replace')[-3000:]
+            except OSError:
+                tail = 'no client log'
             raise AssertionError(f'{error}\nclient.log:\n{tail}') from None
         server.console(f'give {PLAYER} minecraft:diamond {trigger["give"]}')
         server.console(f'say GIVEN-{y}')
