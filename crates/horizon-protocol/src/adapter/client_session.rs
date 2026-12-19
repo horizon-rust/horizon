@@ -921,6 +921,9 @@ impl ClientSession {
                 if self.version.at_most(ServerVersion::V1_21_4) {
                     step_1_21_4::entity_data(kind, d, self.version.ids());
                 }
+                if self.version.at_most(ServerVersion::V1_21_4) {
+                    step_1_21_4::minecart_display_up_to_1_21_4(kind, d);
+                }
                 // A horse's saddle is a bit of its flags: keep the other bits and set that one while it is saddled.
                 if self.version.at_most(ServerVersion::V1_21_4)
                     && step_1_21_4::is_saddled_by_flags(kind)
@@ -2081,13 +2084,13 @@ mod tests {
         r.varint().unwrap();
         let out = play::SetEntityData::read(&mut r).unwrap();
         assert!(
-            out.values.contains(&(8, serializer::INT, Value::Int(97))),
+            out.values.contains(&(11, serializer::INT, Value::Int(97))),
             "{:?}",
             out.values
         );
         assert!(
             out.values
-                .contains(&(10, serializer::BOOLEAN, Value::Bool(true)))
+                .contains(&(13, serializer::BOOLEAN, Value::Bool(true)))
         );
     }
 
