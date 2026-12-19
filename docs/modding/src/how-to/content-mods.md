@@ -460,6 +460,11 @@ The flagged states are also climbable, like scaffolding, without adding the bloc
 `#minecraft:climbable`. For movement, the flag takes the place of `collision_shapes`; the outline,
 rendering and lighting are unchanged.
 
+`"scaffolding_collision_fixed": "<property>"` (native: `scaffolding_collision_fixed` on `mod_api::Block`) names a
+boolean state property of a block with `scaffolding_collision`: the states where it is true keep their declared
+collision (the template's, or `collision_shapes`) instead of the contextual rule, and stay climbable. Create's
+scaffolding uses it for its `bottom` states (a fixed upper half slab).
+
 `"dynamic_shape": true` (native: `dynamic_shape` on `mod_api::Block`) lets the block's parts answer its
 outline, collision and ray-face shape per position from the block entity's data, with
 `BlockPart::block_entity_shape` (`BlockEntityShapeEvent { pos, state, kind, nbt, shape }`, `kind` a

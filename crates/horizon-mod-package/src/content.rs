@@ -612,6 +612,8 @@ struct BlockFile {
     #[serde(default)]
     scaffolding_collision: bool,
     #[serde(default)]
+    scaffolding_collision_fixed: Option<String>,
+    #[serde(default)]
     block_entity_type: Option<String>,
     #[serde(default)]
     dynamic_shape: bool,
@@ -708,6 +710,9 @@ pub struct Block {
     /// Whether this block uses scaffolding-style collision (stand on top, climb up, descend
     /// through like vanilla scaffolding).
     pub scaffolding_collision: bool,
+    /// A boolean state property whose `true` states keep their declared collision shape in place
+    /// of the scaffolding rule (needs `scaffolding_collision`).
+    pub scaffolding_collision_fixed: Option<String>,
     /// A block entity type, of this mod or another's (`supplementaries:sack`), this block's
     /// entities are made of: the block picks that type's factory, as NeoForge's `newBlockEntity`
     /// does, instead of inheriting its template's. Refused for a block another type's
@@ -1695,6 +1700,7 @@ impl Content {
                 sign_text_glow: file.sign_text_glow,
                 base_block: file.base_block,
                 scaffolding_collision: file.scaffolding_collision,
+                scaffolding_collision_fixed: file.scaffolding_collision_fixed,
                 block_entity_type: file.block_entity_type,
                 dynamic_shape: file.dynamic_shape,
             };
@@ -2205,6 +2211,16 @@ fn check_block(file: &Block) -> Result<(), String> {
     }
     if let Some(light) = &file.state_light {
         light.check()?;
+    }
+    if let Some(name) = &file.scaffolding_collision_fixed {
+        if !file.scaffolding_collision {
+            return Err("scaffolding_collision_fixed needs scaffolding_collision".into());
+        }
+        if !state_name(name) {
+            return Err(format!(
+                "scaffolding_collision_fixed {name:?} is lower case letters, digits and underscores"
+            ));
+        }
     }
     for (name, property) in &file.state_properties {
         if !state_name(name) {
@@ -3021,6 +3037,7 @@ capabilities = ["registries"]
                 sign_text_glow: None,
                 base_block: None,
                 scaffolding_collision: false,
+                scaffolding_collision_fixed: None,
                 block_entity_type: None,
                 dynamic_shape: false,
             }]

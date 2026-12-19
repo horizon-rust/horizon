@@ -128,7 +128,7 @@ impl<'r> BlockCollisionRegistry<'r> {
             });
             if let Some(rule) = ScaffoldingCollision::from_state(state)? {
                 contextual.insert(id, ContextualRule::Scaffolding(rule));
-            } else if cached.is_scaffolding_collision(id) {
+            } else if cached.is_scaffolding_collision(id) && !cached.is_scaffolding_fixed(id) {
                 contextual.insert(
                     id,
                     ContextualRule::Scaffolding(ScaffoldingCollision::supported()),
@@ -364,6 +364,123 @@ mod tests {
     use super::*;
     use crate::collision_context::CollisionContext;
     use horizon_core::position::BlockPos;
+
+    /// A mod block with scaffolding collision whose `bottom` states keep the collision they
+    /// declare (`scaffolding_collision_fixed`): the half slab, whatever the entity's context; the
+    /// other states stay scaffolding (a rule that reads the context).
+    #[test]
+    fn scaffolding_states_flagged_fixed_keep_their_declared_collision() {
+        use horizon_core::nbt::Tag;
+        let text = |s: &str| Tag::String(s.into());
+        let state = |bottom: &str| {
+            Tag::compound([
+                ("id", text("test:metal_scaffolding")),
+                ("properties", Tag::compound([("bottom", text(bottom))])),
+            ])
+        };
+        let states = vec![state("false"), state("true")];
+        let registry = BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+            ("states", Tag::List(states.clone())),
+            (
+                "defaults",
+                Tag::Compound(
+                    [("test:metal_scaffolding".into(), Tag::Int(0))]
+                        .into_iter()
+                        .collect(),
+                ),
+            ),
+        ]))
+        .unwrap();
+        let shape = |shape: &VoxelShape| {
+            let sizes = shape.sizes();
+            let mut bits = Vec::new();
+            for z in 0..sizes[2] {
+                for y in 0..sizes[1] {
+                    for x in 0..sizes[0] {
+                        bits.push(u8::from(shape.is_full(x as i32, y as i32, z as i32)));
+                    }
+                }
+            }
+            let (min, max) = shape.discrete_bounds();
+            let axes = shape.cube_coordinate_axes();
+            let mut fields = vec![
+                ("occupied", Tag::ByteArray(bits)),
+                ("cube", Tag::Byte(i8::from(shape.is_cube()))),
+                (
+                    "cube_axes",
+                    Tag::Byte((axes[0] as i8) | ((axes[1] as i8) << 1) | ((axes[2] as i8) << 2)),
+                ),
+                ("discrete_min", Tag::IntArray(min.to_vec())),
+                ("discrete_max", Tag::IntArray(max.to_vec())),
+            ];
+            for (axis, name) in [(Axis::X, "x"), (Axis::Y, "y"), (Axis::Z, "z")] {
+                fields.push((
+                    name,
+                    Tag::LongArray(
+                        shape
+                            .coordinates(axis)
+                            .iter()
+                            .map(|v| v.to_bits() as i64)
+                            .collect(),
+                    ),
+                ));
+            }
+            Tag::compound(fields)
+        };
+        let half = VoxelShape::from_box(Aabb::new(
+            Vec3::new(0.0, 0.5, 0.0),
+            Vec3::new(1.0, 1.0, 1.0),
+        ))
+        .unwrap();
+        let table = |fixed: Option<Vec<i32>>| {
+            let mut entries = vec![
+                ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+                ("states", Tag::List(states.clone())),
+                (
+                    "shapes",
+                    Tag::List(vec![shape(&VoxelShape::empty()), shape(&half)]),
+                ),
+                ("cached_shapes", Tag::IntArray(vec![0, 1])),
+                ("scaffolding_collision", Tag::IntArray(vec![0, 1])),
+            ];
+            if let Some(fixed) = fixed {
+                entries.push(("scaffolding_fixed", Tag::IntArray(fixed)));
+            }
+            Tag::compound(entries)
+        };
+        // Both states are scaffolding without the flag.
+        let plain = BlockCollisionRegistry::new(Arc::new(
+            CachedCollisionRegistry::from_nbt(&table(None), &registry).unwrap(),
+        ))
+        .unwrap();
+        assert!(plain.has_context_rule(BlockStateId(0)));
+        assert!(plain.has_context_rule(BlockStateId(1)));
+        // The `bottom` state keeps its declared half slab; the other state still reads the context.
+        let cached = CachedCollisionRegistry::from_nbt(&table(Some(vec![1])), &registry).unwrap();
+        assert!(cached.is_scaffolding_fixed(BlockStateId(1)));
+        assert!(!cached.is_scaffolding_fixed(BlockStateId(0)));
+        assert!(cached.is_scaffolding_collision(BlockStateId(1)), "still climbable");
+        let fixed = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
+        assert!(fixed.has_context_rule(BlockStateId(0)));
+        assert!(!fixed.has_context_rule(BlockStateId(1)));
+        let kept = fixed
+            .cached_shapes()
+            .cached_shape(BlockStateId(1))
+            .unwrap()
+            .expect("the half slab");
+        assert!(!kept.is_empty());
+        assert_eq!(kept.discrete_bounds(), half.discrete_bounds());
+        // A fixed state outside the scaffolding list is refused.
+        let mut stray = table(Some(vec![1]));
+        if let Tag::Compound(entries) = &mut stray {
+            entries.insert(
+                "scaffolding_collision".into(),
+                Tag::IntArray(vec![0]),
+            );
+        }
+        assert!(CachedCollisionRegistry::from_nbt(&stray, &registry).is_err());
+    }
 
     #[test]
     fn supported_scaffolding_collision_supports_from_above_and_opens_when_descending() {

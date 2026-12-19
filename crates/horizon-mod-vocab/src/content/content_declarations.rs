@@ -272,6 +272,12 @@ pub struct Block {
     /// Whether this block uses scaffolding-style collision (stand on top when above and not
     /// descending; climb up and descend through like vanilla scaffolding).
     pub scaffolding_collision: bool,
+    /// With `scaffolding_collision`: a boolean state property of the block, the template's or a
+    /// declared one (`bottom` of a scaffolding template). The states where it is `true` keep the
+    /// collision the block declares for them (`collision_shapes`, else `shapes`) in place of the
+    /// scaffolding rule, and stay climbable. Create's metal scaffolding: a `bottom` one, with
+    /// nothing under it, always collides as its fixed upper half slab.
+    pub scaffolding_collision_fixed: Option<String>,
     /// A block entity type of another mod (or this one's) whose entities this block creates, as a
     /// content file's `block_entity_type` (`supplementaries:sack`); the template's when unset.
     pub block_entity_type: Option<String>,
@@ -353,6 +359,7 @@ impl Default for Block {
             sign_text_glow: None,
             base_block: None,
             scaffolding_collision: false,
+            scaffolding_collision_fixed: None,
             block_entity_type: None,
             dynamic_shape: false,
         }

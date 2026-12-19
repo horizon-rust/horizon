@@ -270,6 +270,8 @@ impl Collision {
             contexts,
             outline_edges,
             scaffolding_collision,
+            // World generation never collides with a scaffolding (`scaffolding_collision_fixed`).
+            scaffolding_fixed: Default::default(),
             dynamic_shape,
         })
     }

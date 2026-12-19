@@ -67,6 +67,9 @@ pub struct CachedCollisionRegistry<'r> {
     pub(crate) contexts: HashMap<BlockStateId, [Option<usize>; 9]>,
     pub(crate) outline_edges: HashMap<usize, Vec<[f64; 6]>>,
     pub(crate) scaffolding_collision: std::collections::HashSet<BlockStateId>,
+    /// The `scaffolding_collision` states that keep their declared collision shape
+    /// (`scaffolding_collision_fixed`): not the scaffolding rule, still climbable.
+    pub(crate) scaffolding_fixed: std::collections::HashSet<BlockStateId>,
     /// The declared mod block states whose shapes come from the block entity
     /// (`dynamic_shape`), with the index of the shape they declare, which stands when nothing
     /// answers. These states have no entry in `state_shapes`, so every reader of the cached
@@ -301,6 +304,22 @@ impl<'r> CachedCollisionRegistry<'r> {
                 scaffolding_collision.insert(BlockStateId(state as u32));
             }
         }
+        let mut scaffolding_fixed = std::collections::HashSet::new();
+        if let Some(states) = tag.get("scaffolding_fixed") {
+            let Tag::IntArray(states) = states else {
+                return Err(invalid("scaffolding_fixed is not an int array"));
+            };
+            for &state in states {
+                let id = BlockStateId(u32::try_from(state).unwrap_or(u32::MAX));
+                if state < 0
+                    || state as usize >= registry.len()
+                    || !scaffolding_collision.contains(&id)
+                {
+                    return Err(invalid("scaffolding_fixed state is not a scaffolding state"));
+                }
+                scaffolding_fixed.insert(id);
+            }
+        }
         let mut state_shapes = state_shapes.clone();
         let mut dynamic_shape = HashMap::new();
         if let Some(states) = tag.get("dynamic_shape") {
@@ -326,6 +345,7 @@ impl<'r> CachedCollisionRegistry<'r> {
             contexts,
             outline_edges,
             scaffolding_collision,
+            scaffolding_fixed,
             dynamic_shape,
         })
     }
@@ -346,6 +366,12 @@ impl<'r> CachedCollisionRegistry<'r> {
     /// Whether `state` is a declared mod block using scaffolding-style collision.
     pub fn is_scaffolding_collision(&self, state: BlockStateId) -> bool {
         self.scaffolding_collision.contains(&state)
+    }
+    /// Whether `state` uses scaffolding-style collision except that it keeps the collision shape
+    /// it declares (`scaffolding_collision_fixed`: Create's `bottom` scaffolding), so the
+    /// contextual scaffolding rule does not apply to it.
+    pub fn is_scaffolding_fixed(&self, state: BlockStateId) -> bool {
+        self.scaffolding_fixed.contains(&state)
     }
     pub fn has_context_shapes(&self, state: BlockStateId) -> bool {
         self.contexts.contains_key(&state)

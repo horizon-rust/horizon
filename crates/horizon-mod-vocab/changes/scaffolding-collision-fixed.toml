@@ -1,0 +1,2 @@
+ids = ["field:Block::scaffolding_collision_fixed"]
+why = "Create's scaffolding has two collisions: the vanilla contextual one (full top face above it, nothing inside) and, in its bottom states, a fixed upper half slab (MetalScaffoldingBlock.getCollisionShape). A block flagged scaffolding_collision answered the contextual rule for every state. scaffolding_collision_fixed names a boolean state property: the states where it is true keep their declared collision and stay climbable."

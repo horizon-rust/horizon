@@ -806,6 +806,37 @@ fn resolve_state_values<'a, 's, T>(
     Ok(selected)
 }
 
+/// Whether the boolean state property `name`, the template's or a declared one, is `true` in each
+/// of a block's states, in `order`.
+fn resolve_flags<'a>(
+    name: &str,
+    block: &str,
+    states: &Range<u32>,
+    order: &[(u32, u32)],
+    combos: &[Vec<(String, String)>],
+    properties: impl Fn(u32) -> Option<&'a J>,
+) -> Result<Vec<bool>> {
+    order
+        .iter()
+        .map(|&(state, combo)| {
+            let value = combos[combo as usize]
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+                .or_else(|| match properties(states.start + state).and_then(|p| p.get(name)) {
+                    Some(J::Str(value)) => Some(value.as_str()),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("{block}: state lacks property {name}"))?;
+            match value {
+                "true" => Ok(true),
+                "false" => Ok(false),
+                _ => Err(format!("{block}: property {name} is not boolean").into()),
+            }
+        })
+        .collect()
+}
+
 fn resolve_shapes<'a>(
     spec: &BlockShapes,
     block: &str,
@@ -1078,6 +1109,8 @@ struct NewBlock<'a> {
     custom_dampening: bool,
     context_shapes: BTreeMap<String, Vec<VoxelShape>>,
     state_light: Option<Vec<u8>>,
+    /// With `scaffolding_collision_fixed`: whether each state keeps its declared collision.
+    scaffolding_fixed: Option<Vec<bool>>,
     default: u32,
     /// The declared state properties' combinations, every property at its
     /// default first (one empty combination when the block declares none):
@@ -1803,6 +1836,13 @@ impl<'a> Plan<'a> {
                             .map(|values| values.into_iter().copied().collect())
                     })
                     .transpose()?;
+                let scaffolding_fixed = decl
+                    .scaffolding_collision_fixed
+                    .as_deref()
+                    .map(|name| {
+                        resolve_flags(name, &decl.id, &states, &order, &combos, properties)
+                    })
+                    .transpose()?;
                 // The lookup from (template state, combination) to the state's row.
                 let mut rows = vec![u32::MAX; if extension { states.len() * combos.len() } else { order.len() }];
                 for (position, &(state, combo)) in order.iter().enumerate() {
@@ -1848,6 +1888,7 @@ impl<'a> Plan<'a> {
                     custom_dampening: rules.custom_dampening.contains(&decl.template),
                     context_shapes,
                     state_light,
+                    scaffolding_fixed,
                     default,
                     combos,
                     order,
@@ -2160,7 +2201,9 @@ impl<'a> Plan<'a> {
                 row.set("outline", J::Arr(boxes));
                 row.set("outline_edges", J::Arr(shape_edges(shape)));
             }
-            if b.decl.scaffolding_collision || b.decl.dynamic_shape {
+            let scaffolding = b.decl.scaffolding_collision
+                && !b.scaffolding_fixed.as_ref().is_some_and(|f| f[state_index]);
+            if scaffolding || b.decl.dynamic_shape {
                 row.set("full_collision", J::Bool(false));
             } else if let Some(shapes) = b.collision_shapes.as_ref().or(b.shapes.as_ref()) {
                 let shape = &shapes[state_index];
@@ -2865,6 +2908,20 @@ impl<'a> Plan<'a> {
             }
             if !scaffolding.is_empty() {
                 root.insert("scaffolding_collision".into(), Tag::IntArray(scaffolding));
+            }
+            // The flagged states that keep the collision they declare (`scaffolding_collision_fixed`).
+            let mut fixed = Vec::new();
+            for block in &self.blocks {
+                if let Some(flags) = &block.scaffolding_fixed {
+                    for (offset, flag) in flags.iter().enumerate() {
+                        if *flag {
+                            fixed.push((block.rename.first as usize + offset) as i32);
+                        }
+                    }
+                }
+            }
+            if !fixed.is_empty() {
+                root.insert("scaffolding_fixed".into(), Tag::IntArray(fixed));
             }
             let mut dynamic = Vec::new();
             for block in &self.blocks {

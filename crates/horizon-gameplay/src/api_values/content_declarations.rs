@@ -184,6 +184,7 @@ impl TryIntoEngine<()> for mod_api::Block {
             sign_text_glow: self.sign_text_glow,
             base_block: self.base_block.clone(),
             scaffolding_collision: self.scaffolding_collision,
+            scaffolding_collision_fixed: self.scaffolding_collision_fixed.clone(),
             block_entity_type: self.block_entity_type.clone(),
             dynamic_shape: self.dynamic_shape,
         })
