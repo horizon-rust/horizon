@@ -3870,15 +3870,7 @@ impl Hub {
             self.broadcast_light_changes(ctx.world);
             self.broadcast_block_changes(ctx.world);
         });
-        // ServerGamePacketListenerImpl.tick: the actions handled since the last tick are
-        // acknowledged after the block changes they made were sent, so a client's predicted
-        // blocks settle on the server's states.
-        for g in self.guests.iter().filter(|g| self.here(g)) {
-            let sequence = g.ack_up_to.replace(-1);
-            if sequence >= 0 {
-                g.send(&C::BlockChangedAck(play::BlockChangedAck { sequence }));
-            }
-        }
+        self.send_acknowledgements(ctx.world);
         crate::spans::time("lan_containers", || self.sync_containers(ctx.world));
         self.node_sight_dirty |= self.sync_shared_names();
         self.sync_hidden();
@@ -5373,6 +5365,36 @@ impl Hub {
         self.entities
             .get(&self.config.dimension)
             .is_some_and(|l| l.tracks(id))
+    }
+
+    /// A hide takes effect at broadcast, even though the next sweep removes the pair.
+    /// Keep the usual allocation-free send for tracked entities nobody has hidden.
+    pub fn entity_event_viewers(
+        &self,
+        id: i32,
+        fresh_uuid: impl FnOnce() -> Option<u128>,
+    ) -> Option<crate::fast_hash::FxHashSet<u32>> {
+        let dimension = &self.config.dimension;
+        let tracked = self
+            .entities
+            .get(dimension)
+            .and_then(|level| level.tracked_uuid(id));
+        if let Some(uuid) = tracked
+            && !self.guests.iter().any(|g| g.tracker.entity_hidden(uuid))
+        {
+            return None;
+        }
+        let uuid = tracked
+            .or_else(|| self.guests.find_entity(id, |_| true).map(|g| g.uuid))
+            .or_else(fresh_uuid);
+        Some(
+            self.guests
+                .iter()
+                .filter(|g| self.here(g) || g.views_level(dimension))
+                .filter(|g| !uuid.is_some_and(|uuid| g.tracker.entity_hidden(uuid)))
+                .map(|g| g.conn)
+                .collect(),
+        )
     }
 
     /// All entities as one client sees them: the world's and the other players.
@@ -7097,6 +7119,34 @@ impl Hub {
         }
         let cells = self.support_cells(i, self.guests[i].position);
         self.send_support_cells(self.guests[i].conn, cells.as_slice(), ctx);
+    }
+
+    /// ServerGamePacketListenerImpl.tick: the actions handled since the last tick are
+    /// acknowledged after the block changes they made were sent, so a client's predicted
+    /// blocks settle on the server's states.
+    ///
+    /// A client that predicted a break dropped the block's block entity with it, and ignores
+    /// block entity data until the acknowledgement puts the block back, with a new, empty one.
+    /// So a refused break's block entity goes out again here, after the acknowledgement, and its
+    /// synced attachments with the next `flush_attachment_sync`. NeoForge's
+    /// client asks `onDestroyedByPlayer` itself and never predicts such a break; ours can't.
+    pub(super) fn send_acknowledgements(&mut self, world: &World) {
+        let mut snapshots = Vec::new();
+        for g in self.guests.iter().filter(|g| self.here(g)) {
+            let sequence = g.ack_up_to.replace(-1);
+            if sequence >= 0 {
+                g.send(&C::BlockChangedAck(play::BlockChangedAck { sequence }));
+            }
+            for (level, pos) in g.corrected_blocks.take() {
+                if g.placed_in(&level)
+                    && let Some(data) = self.corrected_block_entity(g, world, pos)
+                {
+                    g.send(&data);
+                    queue_snapshots(&mut snapshots, g.uuid, [Holder::BlockEntity(pos)]);
+                }
+            }
+        }
+        self.attachment_snapshots.append(&mut snapshots);
     }
 
     /// Acknowledge a block interaction (ClientboundBlockChangedAckPacket).
