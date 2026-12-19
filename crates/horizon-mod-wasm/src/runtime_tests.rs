@@ -1058,9 +1058,19 @@ fn nested_load_calls_do_not_extend_the_outer_deadline() {
         let entered = Cell::new(false);
         let mut random = Random(|| {
             entered.set(true);
-            // Busy-spinning exhausts the outer CPU budget so a nested Load cannot replenish it.
-            let spin_until = Instant::now() + Duration::from_millis(150);
-            while Instant::now() < spin_until {
+            // Busy-spinning exhausts the outer thread CPU budget so a nested Load cannot replenish it.
+            let cpu_start = thread_cpu();
+            let spin_cap = Instant::now() + Duration::from_secs(4);
+            while Instant::now() < spin_cap {
+                let exhausted = matches!(
+                    cpu_start,
+                    Some(start)
+                        if thread_cpu()
+                            .is_some_and(|now| now.saturating_sub(start) >= Duration::from_millis(150))
+                );
+                if exhausted {
+                    break;
+                }
                 std::hint::spin_loop();
             }
             for _ in 0..1000 {
