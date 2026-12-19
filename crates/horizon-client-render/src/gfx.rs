@@ -16755,6 +16755,16 @@ mod tests {
         assert!(!want_packed_layout(false, false, false, true));
         assert!(!want_packed_layout(true, false, false, false));
     }
+
+    #[test]
+    fn texture_limit_rejects_empty_and_oversized_textures() {
+        assert!(!texture_within_limit("test", 0, 16, 8192));
+        assert!(!texture_within_limit("test", 16, 0, 8192));
+        assert!(texture_within_limit("test", 16, 16, 8192));
+        assert!(texture_within_limit("test", 8192, 8192, 8192));
+        assert!(!texture_within_limit("test", 8193, 16, 8192));
+        assert!(!texture_within_limit("test", 16, 8193, 8192));
+    }
     /// #16769: a graphics driver that never answers the device search must end the
     /// start with a message, not hold it on the boot screen forever.
     #[test]
@@ -20485,15 +20495,5 @@ mod shader_game_time_tests {
         let state = (-game_time * 24_000.0 / 375.0).floor() as i32;
         assert_eq!(state, 16);
         assert_ne!((state >> 1) & 8, 0);
-    }
-
-    #[test]
-    fn texture_limit_rejects_empty_and_oversized_textures() {
-        assert!(!texture_within_limit("test", 0, 16, 8192));
-        assert!(!texture_within_limit("test", 16, 0, 8192));
-        assert!(texture_within_limit("test", 16, 16, 8192));
-        assert!(texture_within_limit("test", 8192, 8192, 8192));
-        assert!(!texture_within_limit("test", 8193, 16, 8192));
-        assert!(!texture_within_limit("test", 16, 8193, 8192));
     }
 }
