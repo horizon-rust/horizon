@@ -2936,14 +2936,17 @@ impl Game<'_> {
         // container's `components`/`lock`, another type's unmodelled keys);
         // merge the tag it was loaded with back in, as a chunk save does.
         let source = self.world.block_entity_source(key);
-        Some(horizon_client::save::full_block_entity_data(
+        let mut saved = horizon_client::save::full_block_entity_data(
             key,
             entity,
             block,
             source,
             self.world.block_name(key),
             self.world.block_lock(key),
-        ))
+        );
+        // `BlockEntity.collectImplicitComponents`: what a mod block entity puts on its drop.
+        self.add_mod_entity_components(pos, &mut saved);
+        Some(saved)
     }
     /// `CampfireBlock.isSmokeyPos` at `pos` from this game's own readers:
     /// a loot place is captured for every roll, so it must not build a

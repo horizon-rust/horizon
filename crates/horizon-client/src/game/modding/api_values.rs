@@ -1178,6 +1178,29 @@ impl super::Game<'_> {
             Self::native_block_entity_update_tag(pos, level, &api, tag);
         }
     }
+    /// `BlockEntity.collectImplicitComponents` of the mod block entity at `pos`: what its
+    /// Part adds goes over the `components` of `saved`, the entity's full saved tag. Any
+    /// other block entity, and one whose Part adds nothing, leaves `saved` as it is.
+    pub(in crate::game) fn add_mod_entity_components(
+        &self,
+        pos: [i32; 3],
+        saved: &mut horizon_core::nbt::Tag,
+    ) {
+        if !mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityCollectComponents) {
+            return;
+        }
+        let Some(crate::containers::BlockEntity::Mod(entity)) =
+            self.world.block_entities.get(&(pos[0], pos[1], pos[2]))
+        else {
+            return;
+        };
+        let (Some(level), Ok(api)) = (self.level(self.dim.id()), entity.try_into_api()) else {
+            return;
+        };
+        let mut added = None;
+        Self::native_block_entity_collect_components(pos, level, &api, &mut added);
+        merge_components(saved, added);
+    }
     pub(in crate::game) fn api_block_entity_submit(
         &self,
         pos: [i32; 3],
@@ -2349,3 +2372,55 @@ pub(crate) use loot_values::{dispatch_loot_condition, dispatch_loot_function};
 #[cfg(test)]
 #[path = "api_values/small_values.rs"]
 mod small_values;
+
+/// `added` over the `components` of the saved block entity `saved`: the hook's values win.
+fn merge_components(
+    saved: &mut horizon_core::nbt::Tag,
+    added: Option<horizon_core::nbt::Compound>,
+) {
+    use horizon_core::nbt::Tag;
+    let Some(added) = added.filter(|added| !added.is_empty()) else {
+        return;
+    };
+    let mut components = match saved.get("components") {
+        Some(Tag::Compound(existing)) => existing.clone(),
+        _ => Default::default(),
+    };
+    components.extend(added);
+    if let Tag::Compound(saved) = saved {
+        saved.insert("components".into(), Tag::Compound(components));
+    }
+}
+
+#[cfg(test)]
+mod collect_components_tests {
+    use super::merge_components;
+    use horizon_core::nbt::{Compound, Tag, parse_snbt};
+
+    fn saved() -> Tag {
+        parse_snbt("{id:\"test:bin\",x:1,y:2,z:3,components:{\"minecraft:custom_name\":\"Bin\",\"test:energy\":1}}")
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn hook_components_go_over_the_stored_ones() {
+        let mut tag = saved();
+        let added = Compound::from([("test:energy".into(), Tag::Int(40))]);
+        merge_components(&mut tag, Some(added));
+        let components = tag.get("components").unwrap();
+        assert_eq!(components.get("test:energy"), Some(&Tag::Int(40)));
+        assert_eq!(
+            components.get("minecraft:custom_name"),
+            Some(&Tag::String("Bin".into()))
+        );
+    }
+
+    #[test]
+    fn no_answer_leaves_the_saved_tag_as_it_was() {
+        let mut tag = saved();
+        merge_components(&mut tag, None);
+        merge_components(&mut tag, Some(Compound::new()));
+        assert_eq!(tag, saved());
+    }
+}
