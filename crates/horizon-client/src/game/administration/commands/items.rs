@@ -182,9 +182,7 @@ impl Game<'_> {
                     {
                         add(Slot::Block(*p, i));
                     }
-                    if (9..36).contains(&i)
-                        && matches_name(name, &format!("inventory.{}", i - 9))
-                    {
+                    if (9..36).contains(&i) && matches_name(name, &format!("inventory.{}", i - 9)) {
                         add(Slot::Block(*p, i));
                     }
                 }
@@ -534,7 +532,9 @@ impl Game<'_> {
                 .edit_cart_slots(*id, |slots| slots.get(*i).cloned().flatten())
                 .flatten(),
             Slot::Block(p, i) => {
-                if *i == 0 && let Some(tag) = self.pot_tag(*p) {
+                if *i == 0
+                    && let Some(tag) = self.pot_tag(*p)
+                {
                     let had_loot = self
                         .pot_data(*p)
                         .is_some_and(|t| t.get("LootTable").is_some());

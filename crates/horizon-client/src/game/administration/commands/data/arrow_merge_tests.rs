@@ -294,8 +294,9 @@ fn a_data_edit_adopts_can_break_on_a_non_arrow_projectile() {
                 .clone()
         };
         assert_eq!(live(game).can_break, None);
-        let predicate =
-            horizon_core::nbt::parse_snbt("{blocks:\"minecraft:chorus_flower\"}").unwrap().0;
+        let predicate = horizon_core::nbt::parse_snbt("{blocks:\"minecraft:chorus_flower\"}")
+            .unwrap()
+            .0;
         assert!(game.run_command(&format!(
             "data merge entity {uuid} {{can_break:{{blocks:\"minecraft:chorus_flower\"}}}}"
         )));
@@ -307,7 +308,9 @@ fn a_data_edit_adopts_can_break_on_a_non_arrow_projectile() {
         assert!(game.run_command(&format!(
             "data modify entity {uuid} can_break set value {{blocks:\"minecraft:stone\"}}"
         )));
-        let stone = horizon_core::nbt::parse_snbt("{blocks:\"minecraft:stone\"}").unwrap().0;
+        let stone = horizon_core::nbt::parse_snbt("{blocks:\"minecraft:stone\"}")
+            .unwrap()
+            .0;
         assert_eq!(live(game).can_break, Some(stone));
         // Removing the key clears the predicate (`orElse(null)`), and the
         // save no longer writes one back.

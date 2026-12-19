@@ -178,7 +178,10 @@ mod tests {
                 .convert_to(&villager, "minecraft:witch", params, false, |_, _| {})
                 .unwrap();
             assert_eq!(game.last_hurt_by_player.get(&witch), Some(&credit));
-            assert!(!game.last_hurt_by_player.contains_key(&500), "moved, not copied");
+            assert!(
+                !game.last_hurt_by_player.contains_key(&500),
+                "moved, not copied"
+            );
         });
     }
 

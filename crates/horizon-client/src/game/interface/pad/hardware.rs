@@ -574,8 +574,7 @@ impl Pads {
                     if !self.devices.gamecontroller {
                         self.devices.gamecontroller = true;
                         fallback.log_adopted(name.as_deref());
-                        if let Some(name) = name.as_deref()
-                        {
+                        if let Some(name) = name.as_deref() {
                             if !self.devices.gc_heard.contains(&name.to_owned()) {
                                 self.devices.gc_heard.push(name.to_owned());
                             }
@@ -1217,10 +1216,11 @@ impl Game<'_> {
     fn trigger_feels(&self) -> (TriggerFeel, TriggerFeel) {
         let using = match self.using {
             Some((slot, ticks)) => match self.stack_in(slot) {
-                Some(s) if self
-                    .items()
-                    .get(&s.item)
-                    .is_some_and(|i| i.is("minecraft:bow")) =>
+                Some(s)
+                    if self
+                        .items()
+                        .get(&s.item)
+                        .is_some_and(|i| i.is("minecraft:bow")) =>
                 {
                     TriggerFeel::Draw(gamepad::bow_power(ticks))
                 }

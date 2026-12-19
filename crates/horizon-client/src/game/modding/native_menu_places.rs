@@ -620,7 +620,13 @@ impl Game<'_> {
                 (backed.initialized
                     && backed.window == open.window
                     && mod_api::__private::menu_listens(HookId::MenuSlotChanged, &open.registry_id))
-                .then_some((conn, guest.uuid, open.window, open.size, backed.places.len()))
+                .then_some((
+                    conn,
+                    guest.uuid,
+                    open.window,
+                    open.size,
+                    backed.places.len(),
+                ))
             })
             .collect();
         menus.sort_unstable_by_key(|&(conn, ..)| conn);
@@ -700,7 +706,8 @@ impl Game<'_> {
             {
                 return false;
             }
-            let Some(mod_api::MenuSlotBacking::Place(place)) = self.menu_slot_backing(menu, write.slot)
+            let Some(mod_api::MenuSlotBacking::Place(place)) =
+                self.menu_slot_backing(menu, write.slot)
             else {
                 return false;
             };
@@ -738,9 +745,7 @@ impl Game<'_> {
                     self.queue_menu_refresh(conn, uuid);
                 }
             }
-            ItemPlace::EntitySlot { .. }
-            | ItemPlace::Equipment { .. }
-            | ItemPlace::Mod { .. } => {
+            ItemPlace::EntitySlot { .. } | ItemPlace::Equipment { .. } | ItemPlace::Mod { .. } => {
                 let Some(lan) = self.lan.as_ref() else {
                     return;
                 };

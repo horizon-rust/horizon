@@ -410,7 +410,10 @@ fn an_unknown_item_leaves_the_rest_of_the_ender_chest_readable() {
     with_guests(|game| {
         let b = game.players().server_players()[1];
         let pearls = api_item(game, r#"{id:"minecraft:ender_pearl",count:16}"#).unwrap();
-        assert_eq!(b.set_ender_chest_slot(game, 1, Some(pearls.clone())), Ok(()));
+        assert_eq!(
+            b.set_ender_chest_slot(game, 1, Some(pearls.clone())),
+            Ok(())
+        );
         let host = game.lan.as_mut().unwrap();
         let index = host.hub.guests.iter().position(|g| g.conn == 13).unwrap();
         host.hub.guests.update(index, |g| {

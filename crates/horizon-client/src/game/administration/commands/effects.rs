@@ -263,14 +263,10 @@ impl Game<'_> {
                     Some(m) => m.retain_effects(|x| e.is_some_and(|e| x.id != namespaced(e.id))),
                     None => false,
                 },
-                (Target::Stand(id), e) => {
-                    match self.armor_stands.iter_mut().find(|a| a.id == id) {
-                        Some(a) => {
-                            a.retain_effects(|x| e.is_some_and(|e| x.id != namespaced(e.id)))
-                        }
-                        None => false,
-                    }
-                }
+                (Target::Stand(id), e) => match self.armor_stands.iter_mut().find(|a| a.id == id) {
+                    Some(a) => a.retain_effects(|x| e.is_some_and(|e| x.id != namespaced(e.id))),
+                    None => false,
+                },
                 _ => continue,
             };
             tracker.track(t, changed);

@@ -660,9 +660,7 @@ impl Game<'_> {
                     }
                     horizon_client::mobs::apply_mob_pushes(m, &mut pushes);
                     horizon_client::mobs::blocks_changed(m, &path_changes);
-                    if !resuming
-                        && let Some((id, _)) = mobs[i].last_hurt_mob
-                    {
+                    if !resuming && let Some((id, _)) = mobs[i].last_hurt_mob {
                         // LivingEntity.baseTick: lastHurtMob is a live object,
                         // not the selected opponent or the last damage source.
                         // Check the live mob list rather than the tick-start

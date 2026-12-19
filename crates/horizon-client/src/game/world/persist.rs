@@ -525,10 +525,7 @@ fn collect_tag_uuids(tag: &Tag, out: &mut horizon_client::fast_hash::FxHashSet<[
         }
     }
 }
-fn tag_overlaps_uuids(
-    tag: &Tag,
-    uuids: &horizon_client::fast_hash::FxHashSet<[i32; 4]>,
-) -> bool {
+fn tag_overlaps_uuids(tag: &Tag, uuids: &horizon_client::fast_hash::FxHashSet<[i32; 4]>) -> bool {
     if entity_nbt::uuid(tag).is_some_and(|u| uuids.contains(&u)) {
         return true;
     }

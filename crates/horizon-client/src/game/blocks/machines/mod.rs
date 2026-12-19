@@ -11,6 +11,8 @@ pub(in crate::game) mod cauldron_contents;
 #[cfg(test)]
 mod contents_changed_tests;
 mod crafter;
+#[cfg(test)]
+mod faces_follow_facing_tests;
 pub(in crate::game) mod native_energy;
 pub(in crate::game) mod native_fluids;
 pub(in crate::game) mod native_items;
@@ -19,8 +21,6 @@ mod prepare_block_craft_tests;
 mod screen;
 #[cfg(test)]
 mod tank_reopen_tests;
-#[cfg(test)]
-mod faces_follow_facing_tests;
 use horizon_client::{
     Result,
     block_contact::sweep_movement_segments,
@@ -5016,11 +5016,11 @@ mod stack_size_tests {
         use crate::game::api_values::{TryIntoEngine, install_parts};
         use horizon_client::containers::{ModBlockEntity, ModContainer};
         use horizon_world::registry::BlockStateId;
+        use mod_api::BlockState as ApiBlockState;
         use mod_api::{
             BlockEntityPart, BlockKey, BlockPart, BlockPos as ApiBlockPos, CanPlaceItemEvent,
             Hooks, ItemKey, ModEntry, Mods, Registrar, RegistrationContext,
         };
-        use mod_api::BlockState as ApiBlockState;
         use std::sync::{Arc, Mutex};
 
         struct StateAwareFilter {

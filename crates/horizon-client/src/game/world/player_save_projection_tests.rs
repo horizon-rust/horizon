@@ -313,9 +313,15 @@ fn player_on_ground_is_saved_live() {
         game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 200.0, 8.5)).unwrap());
         game.level.on_ground = false;
         game.player.as_mut().unwrap().ground.on_ground = true;
-        assert_eq!(game.player_nbt().unwrap().get("OnGround"), Some(&Tag::Byte(1)));
+        assert_eq!(
+            game.player_nbt().unwrap().get("OnGround"),
+            Some(&Tag::Byte(1))
+        );
         assert_eq!(game.level.player_tag().get("OnGround"), Some(&Tag::Byte(1)));
         game.player.as_mut().unwrap().ground.on_ground = false;
-        assert_eq!(game.player_nbt().unwrap().get("OnGround"), Some(&Tag::Byte(0)));
+        assert_eq!(
+            game.player_nbt().unwrap().get("OnGround"),
+            Some(&Tag::Byte(0))
+        );
     });
 }

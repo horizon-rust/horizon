@@ -754,11 +754,7 @@ fn an_overlay_fires_init_pre_before_init_post() {
         game.open_sign_editor((0, 64, 0), true);
         assert_eq!(
             take(&log),
-            [
-                "opening sign_editor",
-                "pre sign_editor",
-                "post sign_editor"
-            ]
+            ["opening sign_editor", "pre sign_editor", "post sign_editor"]
         );
     });
 }

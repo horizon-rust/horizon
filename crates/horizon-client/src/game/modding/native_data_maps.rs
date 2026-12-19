@@ -286,17 +286,18 @@ fn merge_value(existing: &mut Value, incoming: Value, merger: DataMapMerger) {
             (Value::Object(old), Value::Object(new)) => merge_deep_object(old, new),
             (slot, new) => *slot = new,
         },
-        DataMapMerger::Sum | DataMapMerger::Min | DataMapMerger::Max => match (&*existing, &incoming)
-        {
-            (Value::Number(old), Value::Number(new)) => {
-                if let Some(merged) = merge_numbers(old, new, merger) {
-                    *existing = merged;
-                } else {
-                    *existing = incoming;
+        DataMapMerger::Sum | DataMapMerger::Min | DataMapMerger::Max => {
+            match (&*existing, &incoming) {
+                (Value::Number(old), Value::Number(new)) => {
+                    if let Some(merged) = merge_numbers(old, new, merger) {
+                        *existing = merged;
+                    } else {
+                        *existing = incoming;
+                    }
                 }
+                _ => *existing = incoming,
             }
-            _ => *existing = incoming,
-        },
+        }
         _ => *existing = incoming,
     }
 }
@@ -1462,14 +1463,13 @@ mod tests {
                 vec!["wood".to_owned(), "fuel".to_owned()],
             )),
         ];
-        let summarize = |items: Vec<
-            Result<(String, Vec<String>), mod_api::DataMapEntryDecodeError>,
-        >| {
-            items
-                .iter()
-                .map(|item| item.clone().map_err(|error| error.entry))
-                .collect::<Vec<_>>()
-        };
+        let summarize =
+            |items: Vec<Result<(String, Vec<String>), mod_api::DataMapEntryDecodeError>>| {
+                items
+                    .iter()
+                    .map(|item| item.clone().map_err(|error| error.entry))
+                    .collect::<Vec<_>>()
+            };
 
         // Server-side decoded walk reports malformed coal while apple and stick arrive.
         let server_items: Vec<_> =
@@ -1479,7 +1479,10 @@ mod tests {
         assert_eq!(summarize(server_items), expected);
 
         // Sync across the wire (encode -> chunk -> reassemble -> decode -> client DataMaps).
-        let snapshot = server_maps.sync_snapshot().unwrap().expect("synced snapshot");
+        let snapshot = server_maps
+            .sync_snapshot()
+            .unwrap()
+            .expect("synced snapshot");
         let encoded = snapshot.encode().expect("encodes");
         let mut decoded_snapshot = None;
         let mut transfer = horizon_client::data_maps_net::Assembly::default();

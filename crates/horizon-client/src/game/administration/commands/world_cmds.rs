@@ -1898,23 +1898,24 @@ impl Game<'_> {
         match target {
             Target::Mob(id) => {
                 let m = self.mobs.iter().find(|m| m.id == id && !m.removed)?;
-                m.extra.live.read(
-                    &catalog,
-                    &m.kind.id,
-                    attribute,
-                    ValueKind::Base,
-                    || {
+                m.extra
+                    .live
+                    .read(&catalog, &m.kind.id, attribute, ValueKind::Base, || {
                         crate::entity_nbt::attribute_entries(m)
                             .into_iter()
                             .map(|(_, entry)| entry)
                             .collect()
-                    },
-                )
+                    })
             }
             Target::Stand(id) => {
                 let a = self.armor_stands.iter().find(|a| a.id == id)?;
-                a.live
-                    .read(&catalog, "minecraft:armor_stand", attribute, ValueKind::Base, Vec::new)
+                a.live.read(
+                    &catalog,
+                    "minecraft:armor_stand",
+                    attribute,
+                    ValueKind::Base,
+                    Vec::new,
+                )
             }
             _ => None,
         }
@@ -2082,8 +2083,7 @@ impl Game<'_> {
                 let removed = self.write_attribute(target, attribute, write);
                 if removed != Some(true) {
                     if removed == Some(false) {
-                        let _ =
-                            self.write_attribute(target, attribute, AttributeWrite::Base(base));
+                        let _ = self.write_attribute(target, attribute, AttributeWrite::Base(base));
                     }
                     return Err(no_modifier());
                 }

@@ -912,9 +912,11 @@ mod main_dimension_tests {
         assert_eq!(json["horizon"]["sky"]["hide_sun"], true);
         assert_eq!(json["horizon"]["sky"]["hide_moon"], false);
         assert_eq!(json["horizon"]["sky"]["hide_sunrise"], true);
-        assert!(dimension_type(&DimensionSettings::default())
-            .get("horizon")
-            .is_none());
+        assert!(
+            dimension_type(&DimensionSettings::default())
+                .get("horizon")
+                .is_none()
+        );
     }
 
     #[test]

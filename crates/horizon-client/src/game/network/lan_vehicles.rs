@@ -1847,12 +1847,8 @@ mod controller_tests {
             }
         }
         let start = Vec3::new(4.5, 200.0, 4.5);
-        game.boats.push(crate::game::boats::Boat::new(
-            7,
-            "oak".into(),
-            start,
-            0.0,
-        ));
+        game.boats
+            .push(crate::game::boats::Boat::new(7, "oak".into(), start, 0.0));
         game.lan_host(
             super::super::lan::LanSettings {
                 port: 0,
