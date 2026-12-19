@@ -471,6 +471,159 @@ fn an_explicit_mod_type_settles_a_colliding_menu_kind() {
     );
 }
 
+/// A mod's data slots are i32, but `ContainerSetData` carries a short. When a
+/// value is outside it, or was, a Horizon guest is sent the broadcast's changed
+/// slots whole on `horizon:menu_data` before their shorts, so it never holds a
+/// short in between; a vanilla guest gets the shorts alone. A change the short
+/// cannot show (by a multiple of 65536) still goes out.
+#[test]
+fn a_mod_data_slot_outside_the_short_goes_whole_to_a_horizon_guest() {
+    use crate::containers::{BlockEntity, ModBlockEntity, ModBlockEntityFields, ModMenuType};
+    use horizon_core::nbt::Tag;
+    use horizon_protocol::menu_data;
+    let mut sync = SyncData::empty();
+    sync.builtin.registries.insert(
+        "minecraft:menu".to_string(),
+        horizon_protocol::registry::Ids::from_names(vec!["minecraft:generic_9x1".to_string()]),
+    );
+    let (mut hub, rx) = hub_with_sync(sync);
+    hub.guests.update(0, |g| g.brand = "horizon".into());
+    let pos = (0, 64, 0);
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    world.block_entities.insert(
+        pos,
+        BlockEntity::Mod(Box::new(ModBlockEntity::new(
+            "test:machine".into(),
+            ModBlockEntityFields {
+                items: vec![None; 9],
+                data: vec![7, 100_000, -70_000],
+                ..Default::default()
+            },
+        ))),
+    );
+    let mod_type: &'static ModMenuType = Box::leak(Box::new(ModMenuType {
+        id: "minecraft:generic_9x1",
+        slots: 9,
+        data_slots: 3,
+        results: Vec::new(),
+        inputs: Vec::new(),
+        crafting: None,
+        links: None,
+        player_equipment: false,
+    }));
+    hub.open_container(
+        1,
+        "minecraft:generic_9x1",
+        Some(mod_type),
+        Tag::String("test".into()),
+        pos,
+        Slots::Block(pos),
+        vec![None; 9],
+        Some(vec![9]),
+    );
+    let window = hub.guests[0].menu.as_ref().expect("the mod menu").window;
+    packets_sent(&rx);
+    // The whole values' payloads and the shorts, as `(container, id, value)`,
+    // in the order they went out.
+    let sync_sent = |hub: &mut Hub, world: &World| {
+        hub.sync_containers(world);
+        let sent = packets_sent(&rx);
+        let shorts: Vec<(i32, i16, i16)> = sent
+            .iter()
+            .filter_map(|packet| match packet {
+                C::ContainerSetData(data) => Some((data.container, data.id, data.value)),
+                _ => None,
+            })
+            .collect();
+        let wide: Vec<menu_data::Values> = sent
+            .iter()
+            .filter_map(|packet| match packet {
+                C::CustomPayload(p) if p.channel == menu_data::CHANNEL => {
+                    Some(menu_data::decode(&p.data).unwrap())
+                }
+                _ => None,
+            })
+            .collect();
+        let first_short = sent
+            .iter()
+            .position(|packet| matches!(packet, C::ContainerSetData(_)));
+        let last_wide = sent.iter().rposition(
+            |packet| matches!(packet, C::CustomPayload(p) if p.channel == menu_data::CHANNEL),
+        );
+        if let (Some(short), Some(wide)) = (first_short, last_wide) {
+            assert!(
+                wide < short,
+                "the whole values go before the shorts: {sent:?}"
+            );
+        }
+        (wide, shorts)
+    };
+    let set = |world: &mut World, data: Vec<i32>| {
+        let Some(BlockEntity::Mod(e)) = world.block_entities.get_mut(&pos) else {
+            panic!("the machine");
+        };
+        e.data = data;
+    };
+
+    assert_eq!(
+        sync_sent(&mut hub, &world),
+        (
+            vec![menu_data::Values {
+                window,
+                slots: vec![(0, 7), (1, 100_000), (2, -70_000)],
+            }],
+            vec![(window, 0, 7), (window, 1, -31_072), (window, 2, -4_464)],
+        ),
+        "every changed slot whole, then the shorts a vanilla client could store"
+    );
+
+    set(&mut world, vec![7, 100_000 + 65_536, -1]);
+    assert_eq!(
+        sync_sent(&mut hub, &world),
+        (
+            vec![menu_data::Values {
+                window,
+                slots: vec![(1, 165_536), (2, -1)],
+            }],
+            vec![(window, 1, -31_072), (window, 2, -1)],
+        ),
+        "a change the short cannot show still goes out, and -1 went from outside to inside"
+    );
+
+    set(&mut world, vec![7, -31_072, 5]);
+    assert_eq!(
+        sync_sent(&mut hub, &world),
+        (
+            vec![menu_data::Values {
+                window,
+                slots: vec![(1, -31_072), (2, 5)],
+            }],
+            vec![(window, 1, -31_072), (window, 2, 5)],
+        ),
+        "-31072 fits, but the 165536 before it had the same short"
+    );
+
+    set(&mut world, vec![8, -31_072, 6]);
+    assert_eq!(
+        sync_sent(&mut hub, &world),
+        (Vec::new(), vec![(window, 0, 8), (window, 2, 6)]),
+        "values inside the short that were inside it go as shorts alone"
+    );
+    assert_eq!(
+        sync_sent(&mut hub, &world),
+        (Vec::new(), Vec::new()),
+        "nothing changed, nothing sent"
+    );
+
+    hub.guests.update(0, |g| g.brand = "vanilla".into());
+    set(&mut world, vec![8, 200_000, 6]);
+    assert_eq!(
+        sync_sent(&mut hub, &world),
+        (Vec::new(), vec![(window, 1, 3_392)]),
+        "a vanilla guest gets the short alone"
+    );
+}
+
 /// The registered half of the collision above: with a mod menu type actually
 /// registered under the opened kind — visible to a by-kind lookup — an
 /// explicit `mod_type: None` still opens a stock menu. A hub that fell back
