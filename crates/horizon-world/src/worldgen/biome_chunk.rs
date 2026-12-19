@@ -22,15 +22,65 @@ pub struct BiomeChunk<T> {
     sections: Vec<[T; 64]>,
 }
 
-/// A chunk's baked 16×16×16 biome sections. The generator keeps this dense
-/// representation until the client-side paletted section is made.
+/// A chunk's baked 16×16×16 biome sections, compact until the client-side
+/// paletted section is made.
 #[derive(Clone, Debug)]
 pub struct BlockBiomeChunk<T> {
     position: ChunkPos,
     min_y: i32,
     height: i32,
-    sections: Vec<[T; 4096]>,
-    uniform_sections: Vec<bool>,
+    sections: Vec<BlockBiomeSection<T>>,
+}
+
+/// One baked section. Most sections hold a single biome and a few hold a
+/// handful, so only a section with more than 256 distinct biomes keeps one
+/// value per block.
+#[derive(Clone, Debug)]
+enum BlockBiomeSection<T> {
+    Uniform(T),
+    /// Distinct biomes and one index into them per block.
+    Paletted(Vec<T>, Box<[u8; 4096]>),
+    Dense(Box<[T; 4096]>),
+}
+
+impl<T: Clone + PartialEq> BlockBiomeSection<T> {
+    /// Compact a section as baked: one value per block.
+    fn from_dense(values: Box<[T; 4096]>) -> Self {
+        let mut palette: Vec<T> = Vec::new();
+        let mut indices = Box::new([0u8; 4096]);
+        for (slot, value) in indices.iter_mut().zip(values.iter()) {
+            let id = match palette.iter().position(|known| known == value) {
+                Some(id) => id,
+                None if palette.len() < 256 => {
+                    palette.push(value.clone());
+                    palette.len() - 1
+                }
+                None => return Self::Dense(values),
+            };
+            *slot = id as u8;
+        }
+        if palette.len() == 1 {
+            return Self::Uniform(palette.swap_remove(0));
+        }
+        palette.shrink_to_fit();
+        Self::Paletted(palette, indices)
+    }
+    fn get(&self, index: usize) -> &T {
+        match self {
+            Self::Uniform(value) => value,
+            Self::Paletted(palette, indices) => &palette[usize::from(indices[index])],
+            Self::Dense(values) => &values[index],
+        }
+    }
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Uniform(_) => 0,
+            Self::Paletted(palette, _) => {
+                palette.capacity() * std::mem::size_of::<T>() + std::mem::size_of::<[u8; 4096]>()
+            }
+            Self::Dense(_) => std::mem::size_of::<[T; 4096]>(),
+        }
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum BiomeFillError<E> {
@@ -170,9 +220,14 @@ impl<T: Clone> BiomeChunk<T> {
     }
 }
 
-impl<T: Clone> BlockBiomeChunk<T> {
+impl<T: Clone + PartialEq> BlockBiomeChunk<T> {
     pub fn heap_bytes(&self) -> usize {
-        self.sections.capacity() * std::mem::size_of::<[T; 4096]>()
+        self.sections.capacity() * std::mem::size_of::<BlockBiomeSection<T>>()
+            + self
+                .sections
+                .iter()
+                .map(BlockBiomeSection::heap_bytes)
+                .sum::<usize>()
     }
     pub fn new(
         position: ChunkPos,
@@ -187,35 +242,40 @@ impl<T: Clone> BlockBiomeChunk<T> {
             min_y,
             height,
             sections: (0..section_count)
-                .map(|_| std::array::from_fn(|_| default.clone()))
+                .map(|_| BlockBiomeSection::Uniform(default.clone()))
                 .collect(),
-            uniform_sections: vec![true; section_count],
         })
     }
     pub fn position(&self) -> ChunkPos {
         self.position
     }
-    pub fn section(&self, index: usize) -> Option<&[T; 4096]> {
-        self.sections.get(index)
+    /// The biome of every block of section `index`, in x, then z, then y order of the
+    /// section's 16×16×16 array (`y << 8 | z << 4 | x`).
+    pub fn section(&self, index: usize) -> Option<impl Iterator<Item = &T>> {
+        let section = self.sections.get(index)?;
+        Some((0..4096).map(move |i| section.get(i)))
     }
     /// Returns the single biome of `index` when every block in that section shares it.
     pub fn uniform_section(&self, index: usize) -> Option<&T> {
-        self.uniform_sections
-            .get(index)
-            .copied()
-            .filter(|&uniform| uniform)
-            .and_then(|_| self.sections.get(index).map(|section| &section[0]))
+        match self.sections.get(index)? {
+            BlockBiomeSection::Uniform(value) => Some(value),
+            _ => None,
+        }
     }
     pub fn biome(&self, block: [i32; 3]) -> &T {
         let y = block[1].clamp(self.min_y, self.min_y + self.height - 1);
         let section = ((y - self.min_y) >> 4) as usize;
-        &self.sections[section][index_block(block[0], y, block[2])]
+        self.sections[section].get(index_block(block[0], y, block[2]))
     }
+    /// Rebuilds the whole section: not for per-block loops.
     pub fn set(&mut self, block: [i32; 3], value: T) {
         let y = block[1].clamp(self.min_y, self.min_y + self.height - 1);
         let section = ((y - self.min_y) >> 4) as usize;
-        self.sections[section][index_block(block[0], y, block[2])] = value;
-        self.uniform_sections[section] = false;
+        let index = index_block(block[0], y, block[2]);
+        let slot = &mut self.sections[section];
+        let mut values: Box<[T; 4096]> = Box::new(std::array::from_fn(|i| slot.get(i).clone()));
+        values[index] = value;
+        *slot = BlockBiomeSection::from_dense(values);
     }
 }
 
@@ -276,7 +336,6 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
     const CELL_SPAN: [(usize, usize); 5] = [(0, 2), (2, 6), (6, 10), (10, 14), (14, 16)];
     let section_count = (height / 16) as usize;
     let mut sections = Vec::with_capacity(section_count);
-    let mut uniform_sections = Vec::with_capacity(section_count);
 
     for sec_idx in 0..section_count {
         let qy_base = sec_idx * 4;
@@ -285,12 +344,11 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
             (0..6).all(|qz| (qy_base..qy_base + 6).all(|qy| &noise[idx(qx, qy, qz)] == first))
         });
         if section_uniform {
-            sections.push(std::array::from_fn(|_| first.clone()));
-            uniform_sections.push(true);
+            sections.push(BlockBiomeSection::Uniform(first.clone()));
             continue;
         }
 
-        let mut sec: [T; 4096] = std::array::from_fn(|_| first.clone());
+        let mut sec: Box<[T; 4096]> = Box::new(std::array::from_fn(|_| first.clone()));
         for (cy_cell, &(ly0, ly1)) in CELL_SPAN.iter().enumerate() {
             let cy = qy_base + cy_cell;
             for (cz_cell, &(lz0, lz1)) in CELL_SPAN.iter().enumerate() {
@@ -345,8 +403,7 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
                 }
             }
         }
-        sections.push(sec);
-        uniform_sections.push(false);
+        sections.push(BlockBiomeSection::from_dense(sec));
     }
 
     Ok(BlockBiomeChunk {
@@ -354,7 +411,6 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
         min_y,
         height,
         sections,
-        uniform_sections,
     })
 }
 
@@ -603,6 +659,53 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_sections_read_back_like_the_zoomed_quart_biomes() {
+        let pos = ChunkPos::new(2, 9);
+        let seed = 7;
+        let quart_biome = |q: [i32; 3]| (q[0] + q[2] + q[1] / 3).rem_euclid(4) as u32;
+        let mut baked = bake_block_biomes(pos, 0, 32, seed, quart_biome).unwrap();
+        let zoom = BiomeZoom::new(seed);
+        let expected =
+            |x: i32, y: i32, z: i32| quart_biome(zoom.quart_at_block(BlockPos::new(x, y, z)));
+        baked.set([33, 20, 150], 9);
+        for si in 0..2 {
+            let values: Vec<u32> = baked.section(si).unwrap().copied().collect();
+            for (i, value) in values.iter().enumerate() {
+                let (x, z, y) = (
+                    pos.x * 16 + (i & 15) as i32,
+                    pos.z * 16 + ((i >> 4) & 15) as i32,
+                    si as i32 * 16 + (i >> 8) as i32,
+                );
+                let want = if [x, y, z] == [33, 20, 150] {
+                    9
+                } else {
+                    expected(x, y, z)
+                };
+                assert_eq!(*value, want, "section {si} index {i}");
+            }
+        }
+        assert_eq!(baked.uniform_section(1), None);
+    }
+
+    #[test]
+    fn from_dense_keeps_every_value_at_the_palette_limit() {
+        for distinct in [1usize, 2, 256, 257, 4096] {
+            let dense: Box<[u32; 4096]> =
+                Box::new(std::array::from_fn(|i| (i * 7 % distinct) as u32 + 1000));
+            let section = BlockBiomeSection::from_dense(dense.clone());
+            match (distinct, &section) {
+                (1, BlockBiomeSection::Uniform(_)) => {}
+                (2 | 256, BlockBiomeSection::Paletted(..)) => {}
+                (257 | 4096, BlockBiomeSection::Dense(_)) => {}
+                _ => panic!("{distinct} distinct values stored as {section:?}"),
+            }
+            for i in 0..4096 {
+                assert_eq!(*section.get(i), dense[i], "{distinct} distinct, index {i}");
             }
         }
     }
