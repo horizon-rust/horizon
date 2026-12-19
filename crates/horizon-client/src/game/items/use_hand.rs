@@ -1083,7 +1083,9 @@ impl Game<'_> {
         // negative amount's split grew the stack by |amount| — except
         // i32::MIN, whose wrapping negation in vanilla `grow(-amount)`
         // stays i32::MIN and empties the stack instead.
-        if !self.creative && let Some(i) = arrow_slot {
+        if !self.creative
+            && let Some(i) = arrow_slot
+        {
             let cell = self.stack_in_mut(i);
             if let Some(s) = cell.as_mut() {
                 if ammo_use > 0 && !first_empty {

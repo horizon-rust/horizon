@@ -3,7 +3,7 @@ pub use client::client_session::{
     ClientTabListEntry, ClientTitles, ItemUse,
 };
 pub use client::client_session::{ClientDialogInput, ClientDialogInputKind, ClientDialogView};
+pub use client::client_session::{ClientFishingHook, ClientLectern};
 pub use client::client_session::{
     ClientWaypointEntry, ClientWaypointId, ClientWaypointTarget, ClientWaypoints,
 };
-pub use client::client_session::{ClientFishingHook, ClientLectern};

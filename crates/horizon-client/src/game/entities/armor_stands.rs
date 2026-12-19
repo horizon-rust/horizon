@@ -1742,13 +1742,7 @@ impl Game<'_> {
             // sets, so it would gate the snowflake away while the stand
             // still travels sideways.
             let known = a.position.subtract(a.previous);
-            self.entity_powder_snow_particles(
-                a.previous,
-                a.position,
-                a.bounds(),
-                known,
-                true,
-            );
+            self.entity_powder_snow_particles(a.previous, a.position, a.bounds(), known, true);
         }
         // LivingEntity.aiStep calls pushEntities after travel. The stand's
         // own doPush is empty; only this shove runs.
@@ -2607,11 +2601,7 @@ impl Game<'_> {
                 .props
                 .get(&stack.item)
                 .and_then(|p| p.glint);
-            let has_trim = stack
-                .extra
-                .as_ref()
-                .and_then(|e| e.trim.as_ref())
-                .is_some();
+            let has_trim = stack.extra.as_ref().and_then(|e| e.trim.as_ref()).is_some();
             let (overlay, trim_overlay) = horizon_client::mobs::render::armor_glint_overlays(
                 stack.has_foil(item_glint),
                 has_trim,

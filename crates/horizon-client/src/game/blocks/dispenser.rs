@@ -2886,10 +2886,9 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let predicate =
-                horizon_core::nbt::parse_snbt("{blocks:\"minecraft:chorus_flower\"}")
-                    .unwrap()
-                    .0;
+            let predicate = horizon_core::nbt::parse_snbt("{blocks:\"minecraft:chorus_flower\"}")
+                .unwrap()
+                .0;
             let stack_with = |item: &str| {
                 let mut stack = ItemStack::new(item, 1);
                 stack

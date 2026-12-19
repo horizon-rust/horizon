@@ -1965,8 +1965,8 @@ pub(super) mod interact_vibration_tests {
     #[ignore = "daily"]
     fn a_content_mods_bow_draws_and_shoots() {
         let Some(_) = with_game("minecraft:bow", |game| {
-            let dir = std::env::temp_dir()
-                .join(format!("horizon-content-bow-{}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("horizon-content-bow-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("datapacks/bows/data/ruby/tags/item")).unwrap();
             std::fs::write(
@@ -2005,9 +2005,7 @@ pub(super) mod interact_vibration_tests {
             assert_eq!(game.item_use_animation(&bow), UseAnimation::Bow);
             assert_eq!(game.use_duration(&bow), 72_000);
             assert!(
-                super::super::remote::item_has_use(
-                    game.items().get("ruby:electric_bow").unwrap()
-                ),
+                super::super::remote::item_has_use(game.items().get("ruby:electric_bow").unwrap()),
                 "remote use accepts content bows"
             );
             *game.held_mut() = Some(bow.clone());
@@ -2023,10 +2021,7 @@ pub(super) mod interact_vibration_tests {
                 "the mod's bow shoots"
             );
             assert_eq!(game.stats.get("used", "ruby:electric_bow"), used_before + 1);
-            assert_eq!(
-                game.stats.get("used", "minecraft:bow"),
-                vanilla_before
-            );
+            assert_eq!(game.stats.get("used", "minecraft:bow"), vanilla_before);
             std::fs::remove_dir_all(&dir).unwrap();
         }) else {
             panic!("prepared resources failed to load")

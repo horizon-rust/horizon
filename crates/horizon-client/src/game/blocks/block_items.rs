@@ -1652,9 +1652,10 @@ mod styled_name_model_tests {
                 .default_state("minecraft:chest")
                 .unwrap();
             game.world.set(2, 64, 2, chest_state).unwrap();
-            game.world
-                .block_entities
-                .insert((2, 64, 2), BlockEntity::for_block("minecraft:chest").unwrap());
+            game.world.block_entities.insert(
+                (2, 64, 2),
+                BlockEntity::for_block("minecraft:chest").unwrap(),
+            );
             // Initial save seals the chunk at 0 diamonds.
             let initial = game.collect_chunk_provenance([(0, 0)]).unwrap();
             game.publish_provenance_census(Pass::Save, &initial);
@@ -1701,7 +1702,8 @@ mod styled_name_model_tests {
             assert!(
                 alerts
                     .iter()
-                    .any(|a| matches!(a.kind, AlertKind::CountInflation) && a.item.as_ref() == "minecraft:diamond"),
+                    .any(|a| matches!(a.kind, AlertKind::CountInflation)
+                        && a.item.as_ref() == "minecraft:diamond"),
                 "genuine chunk diamond inflation must still alert: {alerts:?}"
             );
         });
@@ -1800,9 +1802,7 @@ mod styled_name_model_tests {
     #[test]
     #[ignore = "daily"]
     fn provenance_eager_save_defers_seal_until_write_persists_and_skips_failed_write() {
-        use horizon_client::save::{
-            Backend, BackendChunk, BackendContext, BackendRecord, SaveDir,
-        };
+        use horizon_client::save::{Backend, BackendChunk, BackendContext, BackendRecord, SaveDir};
         use horizon_core::provenance::{AlertKind, Loaded, Pass};
         use std::sync::{Condvar, Mutex};
 
@@ -1913,9 +1913,10 @@ mod styled_name_model_tests {
                 .default_state("minecraft:chest")
                 .unwrap();
             game.world.set(2, 64, 2, chest_state).unwrap();
-            game.world
-                .block_entities
-                .insert((2, 64, 2), BlockEntity::for_block("minecraft:chest").unwrap());
+            game.world.block_entities.insert(
+                (2, 64, 2),
+                BlockEntity::for_block("minecraft:chest").unwrap(),
+            );
 
             // Initial save seals the chunk at 48 diamonds.
             game.world
@@ -1976,14 +1977,18 @@ mod styled_name_model_tests {
             let current_24 = game.collect_chunk_provenance([(0, 0)]).unwrap();
             game.publish_provenance_census(Pass::Load, &current_24);
             sink.alerts(&mut alerts);
-            assert!(alerts.is_empty(), "unexpected alerts after completed save: {alerts:?}");
+            assert!(
+                alerts.is_empty(),
+                "unexpected alerts after completed save: {alerts:?}"
+            );
 
             game.publish_provenance_census(Pass::Load, &initial_48);
             sink.alerts(&mut alerts);
             assert!(
                 alerts
                     .iter()
-                    .any(|a| matches!(a.kind, AlertKind::CountInflation) && a.item.as_ref() == "minecraft:diamond"),
+                    .any(|a| matches!(a.kind, AlertKind::CountInflation)
+                        && a.item.as_ref() == "minecraft:diamond"),
                 "completed eager save must seal 24 so reloading 48 raises CountInflation: {alerts:?}"
             );
         });

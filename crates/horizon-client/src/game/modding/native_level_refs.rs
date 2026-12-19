@@ -1005,8 +1005,8 @@ impl Game<'_> {
             point: hit.point,
             inside: hit.inside,
         };
-        let (state, sound, loot, durability, particle, .., update_from_neighbors) =
-            self.block_transform_in(
+        let (state, sound, loot, durability, particle, .., update_from_neighbors) = self
+            .block_transform_in(
                 stack,
                 &hit,
                 super::TransformContext {
@@ -1033,9 +1033,12 @@ impl Game<'_> {
                 random: horizon_core::random::LegacyRandom::new(0),
             };
             let mut ticks = horizon_world::level::Ticks::default();
-            self.res
-                .behaviours()
-                .update_from_neighbour_shapes(&mut view, &mut ticks, block_pos(pos), state)
+            self.res.behaviours().update_from_neighbour_shapes(
+                &mut view,
+                &mut ticks,
+                block_pos(pos),
+                state,
+            )
         } else {
             state
         };
@@ -1192,14 +1195,17 @@ impl Game<'_> {
     /// not conduct, which the state's static flag alone cannot say. The flag
     /// answers where the level has no handle or the chunk is not held.
     pub(in crate::game) fn own_block_conducts_redstone(&self, pos: [i32; 3]) -> bool {
-        let flag = self.res.behaviours().facts(self.world.block(pos[0], pos[1], pos[2])).flags
+        let flag = self
+            .res
+            .behaviours()
+            .facts(self.world.block(pos[0], pos[1], pos[2]))
+            .flags
             & horizon_world::level::data::state_flags::CONDUCTOR
             != 0;
         let Some(level) = self.level(self.dim.id()) else {
             return flag;
         };
-        self.level_is_redstone_conductor(level, pos)
-            .unwrap_or(flag)
+        self.level_is_redstone_conductor(level, pos).unwrap_or(flag)
     }
     /// Validate `level`, `pos` and `state` for a read-only block query on either side,
     /// guarding against nested queries.

@@ -419,8 +419,7 @@ impl Game<'_> {
                                 && r == revision
                             {
                                 if f <= from && next_y.is_none_or(|y| from <= y) {
-                                    return next_y
-                                        .map(|y| (y, RandomTickMaskUpdate::Keep));
+                                    return next_y.map(|y| (y, RandomTickMaskUpdate::Keep));
                                 }
                                 // The next section up in a chunk no block has
                                 // changed in since it was read: the cursor's

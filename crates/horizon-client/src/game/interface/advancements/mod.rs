@@ -290,11 +290,10 @@ impl adv::World for View<'_, '_> {
     fn entity_view(&self, who: Who) -> Option<EntityView> {
         use super::commands::Target;
         match who {
-            Who::Player => self
-                .0
-                .player
-                .as_ref()
-                .map(|_| self.0.entity_view_asking(Target::Player, adv::FactsAsked::ALL)),
+            Who::Player => self.0.player.as_ref().map(|_| {
+                self.0
+                    .entity_view_asking(Target::Player, adv::FactsAsked::ALL)
+            }),
             Who::Mob(id) => self
                 .0
                 .mobs

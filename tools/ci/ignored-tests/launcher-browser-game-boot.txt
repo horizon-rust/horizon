@@ -1,0 +1,4 @@
+# Shader browser tests that ask a game for its shader API (with_game), so they run in the daily run (#18354).
+horizon-launcher browser::horizon::tests::unfiltered_shaders_show_their_api_without_allowing_an_incompatible_install lib daily game-boot
+horizon-launcher browser::horizon::tests::unfiltered_shaders_skip_revoked_versions_across_api_lines lib daily game-boot
+horizon-launcher browser::horizon::tests::companions_group_under_their_primary_card lib daily game-boot

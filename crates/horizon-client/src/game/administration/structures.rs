@@ -112,13 +112,13 @@ pub(super) fn reaching(
         if !wanted(id) {
             continue;
         }
-        let starts: &[Arc<StructureStart>] =
-            if matches!(&resolved, Some((key, _)) if *key == (*sx, *sz)) {
-                &resolved.as_ref().expect("just checked").1
-            } else {
-                resolved = Some(((*sx, *sz), starts(*sx, *sz)?));
-                &resolved.as_ref().expect("just resolved").1
-            };
+        let starts: &[Arc<StructureStart>] = if matches!(&resolved, Some((key, _)) if *key == (*sx, *sz))
+        {
+            &resolved.as_ref().expect("just checked").1
+        } else {
+            resolved = Some(((*sx, *sz), starts(*sx, *sz)?));
+            &resolved.as_ref().expect("just resolved").1
+        };
         for start in starts {
             if *start.name != **id {
                 continue;
@@ -128,8 +128,7 @@ pub(super) fn reaching(
             // A position outside every piece's made box is in none of them
             // unless a piece settles off its made box, so only then (or
             // inside that union) is the scan worth its placed-box reads.
-            let in_piece = (start.has_settling_piece
-                || start.pieces_bounding_box.is_inside(pos))
+            let in_piece = (start.has_settling_piece || start.pieces_bounding_box.is_inside(pos))
                 && start
                     .pieces
                     .iter()

@@ -205,10 +205,11 @@ impl Game<'_> {
                     // while we hold exclusive access to its game, guarded against panics.
                     if let Some(w) = slot.game.as_deref_mut() {
                         let scope = w.regions.pass_owner.scope();
-                        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            w.take_save_ask(save);
-                            w.try_save_region_if_due()
-                        }));
+                        let outcome =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                w.take_save_ask(save);
+                                w.try_save_region_if_due()
+                            }));
                         drop(scope);
                         match outcome {
                             Ok(RegionSaveStep::Ok) => {
@@ -570,7 +571,11 @@ mod tests {
         };
         a.absorb(&mut b, true);
         assert_eq!(a.saved, 3, "merged saved is min");
-        assert_eq!(a.due, Some((7, true)), "merged due is max round and OR flush");
+        assert_eq!(
+            a.due,
+            Some((7, true)),
+            "merged due is max round and OR flush"
+        );
         assert!(a.resave, "merged resave is OR");
         assert_eq!(b.saved, 0);
         assert_eq!(b.due, None);

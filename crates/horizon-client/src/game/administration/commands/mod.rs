@@ -4147,8 +4147,7 @@ impl Game<'_> {
             .map_or(self.lan_acting.is_some() || self.player.is_some(), |s| {
                 s.origin_player
             });
-        let players: Vec<(u128, String)> = if source_is_player
-            && let Some(acting) = self.lan_acting
+        let players: Vec<(u128, String)> = if source_is_player && let Some(acting) = self.lan_acting
         {
             self.lan
                 .as_ref()
@@ -4194,10 +4193,7 @@ impl Game<'_> {
                         .and_then(|h| h.hub.node_hidden.get(&uuid).cloned())
                 {
                     self.kept_node_answer(&node, viewer)
-                        && !self
-                            .lan
-                            .as_ref()
-                            .is_some_and(|h| h.hub.is_refreshing(uuid))
+                        && !self.lan.as_ref().is_some_and(|h| h.hub.is_refreshing(uuid))
                 } else {
                     false
                 };
@@ -4254,9 +4250,7 @@ impl Game<'_> {
     fn source_chat_sender(&mut self) -> u128 {
         match self.command_source {
             Some(source) => match source.entity {
-                Some(Target::Guest(conn)) => {
-                    self.command_guest(conn).map_or(0, |guest| guest.uuid)
-                }
+                Some(Target::Guest(conn)) => self.command_guest(conn).map_or(0, |guest| guest.uuid),
                 Some(Target::Player) => self.acting_chat_sender(),
                 _ => 0,
             },

@@ -908,9 +908,7 @@ impl Game<'_> {
                 pack_tags
                     .get("worldgen/structure")
                     .unwrap_or(&HashMap::new()),
-                pack_tags
-                    .get("worldgen/biome")
-                    .unwrap_or(&HashMap::new()),
+                pack_tags.get("worldgen/biome").unwrap_or(&HashMap::new()),
             )),
         };
         // After the variant load: filtering its entries records condition errors.

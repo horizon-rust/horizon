@@ -555,7 +555,10 @@ mod tests {
             queue(game, Event::Reconfigured(1, registries));
             game.poll_remote().unwrap();
             list(game);
-            queue(game, Event::Packet(Box::new(player_chat(0, "after restart"))));
+            queue(
+                game,
+                Event::Packet(Box::new(player_chat(0, "after restart"))),
+            );
             game.poll_remote().unwrap();
             horizon_client::social::set_chat_friends_only(was_only);
             assert!(game.remote.is_some(), "still connected");

@@ -1140,13 +1140,13 @@ impl Game<'_> {
                 "chat.square_brackets",
                 &[Text::translate(&format!("{key}.link"), &[])],
             )
-                .with_style(&Style {
-                    click: Some(ClickEvent::OpenUrl(
-                        "https://bugs.mojang.com/browse/MCPE-28723".into(),
-                    )),
-                    hover: Some(std::sync::Arc::new(Text::literal("MCPE-28723"))),
-                    ..Style::default()
-                });
+            .with_style(&Style {
+                click: Some(ClickEvent::OpenUrl(
+                    "https://bugs.mojang.com/browse/MCPE-28723".into(),
+                )),
+                hover: Some(std::sync::Arc::new(Text::literal("MCPE-28723"))),
+                ..Style::default()
+            });
             return Text::translate(&format!("{key}.message"), &[me, link]);
         }
         // `getLocalizedDeathMessage`: the causing entity's name, or the

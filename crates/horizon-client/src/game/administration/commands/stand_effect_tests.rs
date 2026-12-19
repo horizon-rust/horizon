@@ -58,7 +58,10 @@ fn effect_give_applies_to_a_stand_and_counts_it_beside_a_mob() {
     let stand_uuid = "0000006f-0000-0000-0000-000000000001";
     // `tracker.sendFeedback(... RESPONSE_GIVE ...)`: the stand is one of the
     // two recipients a multi-target give counts.
-    let (ok, said) = run(&mut game, "effect give @e[tag=sfx] minecraft:saturation infinite");
+    let (ok, said) = run(
+        &mut game,
+        "effect give @e[tag=sfx] minecraft:saturation infinite",
+    );
     assert!(ok, "{said}");
     assert!(said.contains("2 targets"), "{said}");
     let stand = &game.armor_stands[0];
@@ -108,8 +111,7 @@ fn saved_burning_time(game: &Game<'_>) -> Option<horizon_core::nbt::Tag> {
     tag.get("attributes")
         .and_then(|attrs| match attrs {
             horizon_core::nbt::Tag::List(list) => list.iter().find(|a| {
-                horizon_client::save::text(a.get("id")).as_deref()
-                    == Some("minecraft:burning_time")
+                horizon_client::save::text(a.get("id")).as_deref() == Some("minecraft:burning_time")
             }),
             _ => None,
         })

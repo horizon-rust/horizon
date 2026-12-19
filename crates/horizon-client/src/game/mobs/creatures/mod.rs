@@ -34,11 +34,11 @@ pub(in crate::game) mod section_steps;
 #[path = "../../creatures/spawn_egg_mob_tests.rs"]
 mod spawn_egg_mob_tests;
 #[cfg(test)]
-#[path = "../../creatures/spawn_eggs_tests.rs"]
-mod spawn_eggs_tests;
-#[cfg(test)]
 #[path = "../../creatures/spawn_egg_tests.rs"]
 mod spawn_egg_tests;
+#[cfg(test)]
+#[path = "../../creatures/spawn_eggs_tests.rs"]
+mod spawn_eggs_tests;
 #[cfg(test)]
 #[path = "../../creatures/spectator_view_tests.rs"]
 mod spectator_view_tests;
@@ -2560,8 +2560,7 @@ impl Game<'_> {
                 .iter_mut()
                 .find(|m| m.id == victim && m.species() == Species::Villager)
             {
-                horizon_client::mobs::villager::ext_mut(m)
-                    .stamp_pending_hurt_by_player(uuid);
+                horizon_client::mobs::villager::ext_mut(m).stamp_pending_hurt_by_player(uuid);
             }
         }
     }
@@ -3331,11 +3330,10 @@ impl Game<'_> {
                         // The bounds its `ExplosionSource` carried (the mob
                         // itself may be out of the list by now); a source
                         // found among the mobs still standing lends its own.
-                        let source_bounds = self
-                            .combat
-                            .explosion_source_bounds
-                            .take()
-                            .or_else(|| self.mobs.iter().find(|m| m.id == id).map(|m| m.bounds()));
+                        let source_bounds =
+                            self.combat.explosion_source_bounds.take().or_else(|| {
+                                self.mobs.iter().find(|m| m.id == id).map(|m| m.bounds())
+                            });
                         source = source.with_event(crate::game::sculk::BlastEventSource {
                             exploding: noted,
                             source_bounds,
@@ -3389,12 +3387,12 @@ impl Game<'_> {
                     // `damage_type` id is dropped by vanilla, leaving the
                     // spear's own source.
                     if self.combat.hit_landed {
-                        let damage_type =
-                            if self.health_resources.damage.id(damage_type).is_some() {
-                                damage_type
-                            } else {
-                                "minecraft:spear"
-                            };
+                        let damage_type = if self.health_resources.damage.id(damage_type).is_some()
+                        {
+                            damage_type
+                        } else {
+                            "minecraft:spear"
+                        };
                         self.stab_post_attack(attacker, target, damage_type);
                     }
                 }
@@ -3628,15 +3626,11 @@ impl Game<'_> {
                     // player target is the one the alerting mob saw when it sent this, not
                     // the receiver's nearest, nor whom an earlier alert in the batch rebound
                     // the alerting mob to.
-                    let previous_angry = self
-                        .mobs
-                        .iter()
-                        .find(|m| m.id == mob)
-                        .and_then(|m| {
-                            (m.extra.anger > 0)
-                                .then_some(m.extra.piglin.angry_at)
-                                .flatten()
-                        });
+                    let previous_angry = self.mobs.iter().find(|m| m.id == mob).and_then(|m| {
+                        (m.extra.anger > 0)
+                            .then_some(m.extra.piglin.angry_at)
+                            .flatten()
+                    });
                     let accepted = self.set_event_ai_target(mob, Some(target), player);
                     // `PiglinAi.setAngerTarget` where the recipient is a
                     // piglin or brute (see `apply_piglin_anger_target`).
@@ -6469,7 +6463,11 @@ impl Game<'_> {
 
     /// `LivingEntity.setLastHurtMob` for a mob's own attack or projectile.
     fn set_mob_hurt_target(&mut self, attacker: u32, target: Option<u32>) {
-        if let Some(m) = self.mobs.iter_mut().find(|m| m.id == attacker && !m.removed) {
+        if let Some(m) = self
+            .mobs
+            .iter_mut()
+            .find(|m| m.id == attacker && !m.removed)
+        {
             m.last_hurt_mob = target.map(|id| (id, m.age as i32));
         }
     }
@@ -7347,10 +7345,7 @@ impl Game<'_> {
                                 .iter()
                                 .find(|g| {
                                     (own_id != 0 && g.entity_id == own_id)
-                                        || host
-                                            .hub
-                                            .singleplayer_owner
-                                            .is_some_and(|o| o == g.uuid)
+                                        || host.hub.singleplayer_owner.is_some_and(|o| o == g.uuid)
                                 })
                                 .map(|g| g.conn)
                         {
@@ -13024,16 +13019,14 @@ mod projectile_can_break_tests {
             }
             // A supported list entry matches independently of an unsupported
             // sibling; an unsupported entry never matches on its own.
-            let unsupported_stone = horizon_core::nbt::parse_snbt(
-                "{blocks:\"minecraft:stone\",nbt:{x:1}}",
-            )
-            .unwrap()
-            .0;
-            let unsupported_chorus = horizon_core::nbt::parse_snbt(
-                "{blocks:\"minecraft:chorus_flower\",nbt:{x:1}}",
-            )
-            .unwrap()
-            .0;
+            let unsupported_stone =
+                horizon_core::nbt::parse_snbt("{blocks:\"minecraft:stone\",nbt:{x:1}}")
+                    .unwrap()
+                    .0;
+            let unsupported_chorus =
+                horizon_core::nbt::parse_snbt("{blocks:\"minecraft:chorus_flower\",nbt:{x:1}}")
+                    .unwrap()
+                    .0;
             snowball.can_break = Some(horizon_core::nbt::Tag::List(vec![
                 predicate("chorus_flower"),
                 unsupported_stone,

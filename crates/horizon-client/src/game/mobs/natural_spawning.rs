@@ -379,12 +379,7 @@ impl SpawnScratch {
     ) -> i32 {
         self.track(players);
         self.prepare(players);
-        let (dense, origin, w, h) = (
-            self.union_dense,
-            self.grid_origin,
-            self.grid_w,
-            self.grid_h,
-        );
+        let (dense, origin, w, h) = (self.union_dense, self.grid_origin, self.grid_w, self.grid_h);
         let Self {
             candidates,
             tracker,

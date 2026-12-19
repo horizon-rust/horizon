@@ -221,7 +221,11 @@ impl LanHost {
     /// is here.
     pub(super) fn take_player_kit(&mut self, conn: u32, dim: super::Dim) -> Option<PlayerKit> {
         // Hidden virtual operators stay pinned to the server-thread hub and never hand off.
-        if self.hub.guest(conn).is_some_and(|g| g.is_virtual_operator()) {
+        if self
+            .hub
+            .guest(conn)
+            .is_some_and(|g| g.is_virtual_operator())
+        {
             return None;
         }
         let guest = self.hub.hand_guests(&[conn]).pop()?;
@@ -3663,8 +3667,11 @@ impl Game<'_> {
                         // waited for before the placement.
                         let missing = self.spawn_area_missing(feet);
                         if !missing.is_empty() {
-                            self.spawn_wait
-                                .extend(missing.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
+                            self.spawn_wait.extend(
+                                missing
+                                    .into_iter()
+                                    .map(|chunk| (super::Dim::Overworld, chunk)),
+                            );
                             self.pending_spawns.push((
                                 conn,
                                 state,
@@ -3769,10 +3776,7 @@ impl Game<'_> {
             return;
         }
         if self.is_dedicated_server()
-            && let Some(g) = self
-                .lan
-                .as_ref()
-                .and_then(|host| host.hub.guest(conn))
+            && let Some(g) = self.lan.as_ref().and_then(|host| host.hub.guest(conn))
         {
             // The broadcast join message (the nameToIdCache add already
             // happened in the Joined arm, dedicated or integrated alike).
@@ -3797,24 +3801,15 @@ impl Game<'_> {
             );
             // A held player is not announced: it is not in the world yet.
             if g.held {
-                super::dedicated::log(
-                    "INFO",
-                    &horizon_client::lan::arrivals::held_line(&g.name),
-                );
+                super::dedicated::log("INFO", &horizon_client::lan::arrivals::held_line(&g.name));
             } else if let Some(old) = renamed {
                 let line = Text::translate(
                     "multiplayer.player.joined.renamed",
                     &[Text::literal(g.name.clone()), Text::literal(old)],
                 );
-                super::dedicated::log(
-                    "INFO",
-                    &format!("System chat: {}", line.plain()),
-                );
+                super::dedicated::log("INFO", &format!("System chat: {}", line.plain()));
             } else {
-                super::dedicated::log(
-                    "INFO",
-                    &format!("System chat: {} joined the game", g.name),
-                );
+                super::dedicated::log("INFO", &format!("System chat: {} joined the game", g.name));
             }
         } else if placed && self.player.is_some() {
             // The host's chat hears of the newcomer as the guests do.
@@ -3843,9 +3838,11 @@ impl Game<'_> {
         }
         let pending = std::mem::take(&mut self.pending_spawns);
         for (conn, mut state, entities, spawn, renamed, chosen, returning) in pending {
-            let waiting = self.lan.as_ref().and_then(|host| host.hub.guest(conn)).is_some_and(|g| {
-                !g.disconnect_pending && !g.placed
-            });
+            let waiting = self
+                .lan
+                .as_ref()
+                .and_then(|host| host.hub.guest(conn))
+                .is_some_and(|g| !g.disconnect_pending && !g.placed);
             if !waiting {
                 continue;
             }
@@ -3871,10 +3868,20 @@ impl Game<'_> {
             };
             let missing = self.spawn_area_missing(feet);
             if !missing.is_empty() {
-                self.spawn_wait
-                    .extend(missing.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
-                self.pending_spawns
-                    .push((conn, state, entities, spawn, renamed, Some(feet), returning));
+                self.spawn_wait.extend(
+                    missing
+                        .into_iter()
+                        .map(|chunk| (super::Dim::Overworld, chunk)),
+                );
+                self.pending_spawns.push((
+                    conn,
+                    state,
+                    entities,
+                    spawn,
+                    renamed,
+                    Some(feet),
+                    returning,
+                ));
                 continue;
             }
             if returning || self.place_new_guest_at(conn, feet) {
@@ -5863,13 +5870,11 @@ mod tests {
                     }
                 }
                 let host = game.lan.take().unwrap();
-                game.lan =
-                    game.lan_process_events(host, [], &[], [1000.5, 64.0, 1000.5]);
+                game.lan = game.lan_process_events(host, [], &[], [1000.5, 64.0, 1000.5]);
                 assert!(game.lan.as_ref().unwrap().hub.guest(13).unwrap().placed);
                 assert_eq!(*heard.lock().unwrap(), [false, true]);
                 let host = game.lan.take().unwrap();
-                game.lan =
-                    game.lan_process_events(host, [], &[], [1000.5, 64.0, 1000.5]);
+                game.lan = game.lan_process_events(host, [], &[], [1000.5, 64.0, 1000.5]);
                 assert_eq!(
                     *heard.lock().unwrap(),
                     [false, true],
@@ -6027,10 +6032,8 @@ mod tests {
             // `a_deferred_join_announces_its_login_once_when_placed`).
             for x in -2..=2 {
                 for z in -2..=2 {
-                    game.streaming.insert_remote(
-                        &mut game.world,
-                        horizon_client::chunk::Chunk::empty(x, z),
-                    );
+                    game.streaming
+                        .insert_remote(&mut game.world, horizon_client::chunk::Chunk::empty(x, z));
                 }
             }
             let host = game.lan.take().unwrap();

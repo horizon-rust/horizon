@@ -195,8 +195,8 @@ impl Game<'_> {
                 );
                 return Ok(());
             }
-            let slot_icons = resolve_screen_slot_icons_in(&self.gui.atlas.sprites, menu, &screen)
-                .ok_or(())?;
+            let slot_icons =
+                resolve_screen_slot_icons_in(&self.gui.atlas.sprites, menu, &screen).ok_or(())?;
             self.mod_screen = Some(OpenNativeScreen {
                 layout_revision: {
                     static NEXT: std::sync::atomic::AtomicU64 =

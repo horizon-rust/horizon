@@ -1,9 +1,4 @@
 {
-  "__private/points.rs::OPEN": {
-    "type": "Mutex<Open>",
-    "category": "dispatch table",
-    "reason": "Temporary points exception pending #2697: open injection-listener routing and seal state remain in the unchanged points module."
-  },
   "__private/render_registrations.rs::BLOCK_TINT_SOURCES": {
     "type": "OnceLock<BTreeMap<String,Arc<[TintLayer]>>>",
     "category": "installed render lookup",
@@ -54,12 +49,32 @@
     "category": "crash owner",
     "reason": "The one addition to #2587: call and frame ownership stay local to avoid indirect callbacks on every subscribed dispatch."
   },
+  "command/owners.rs::RUN_OWNER": {
+    "type": "Cell<Option<&'staticstr>>",
+    "category": "dispatch table",
+    "reason": "The one mod run_mod_command is dispatched to while the game runs a vanilla root a mod has taken; set around that dispatch only."
+  },
+  "command/owners.rs::USAGE_OWNERS": {
+    "type": "RefCell<Vec<&'staticstr>>",
+    "category": "dispatch table",
+    "reason": "Per-thread owners of each register_commands output entry, by index, recorded while a mod's command listener runs and taken by the game after dispatch."
+  },
   "content/registry_keys.rs::ENCHANTMENTS": {
     "type": "std::sync::LazyLock<std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>>,>",
     "category": "Parts lookup table",
     "reason": "Resolved engine registry identity lookup, replaced on registry reload; it stores installed slot mappings, not authoring requests."
   },
-  "content/registry_keys.rs::MENUS": {
+  "content/registry_keys.rs::ACTIVE_TICK_EFFECTS": {
+    "type": "std::cell::RefCell<Vec<EffectKey>>",
+    "category": "reentrancy guard",
+    "reason": "Per-thread stack of effect keys whose tick is active on this thread, scoped by ActiveTickEffectsGuard, so ticket effects know the effect they run under."
+  },
+  "content/registry_keys.rs::EFFECT_OWNERS": {
+    "type": "std::sync::LazyLock<std::sync::RwLock<std::collections::HashMap<u32,&'staticstr>>,>",
+    "category": "Parts lookup table",
+    "reason": "Declaring mod id recorded per content-mod effect key so apply_effect_tick routes only to that mod; installed identity bookkeeping, not authoring requests."
+  },
+  "content/registry_keys.rs::resolved_menus::FALLBACK": {
     "type": "std::sync::LazyLock<std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>>,>",
     "category": "Parts lookup table",
     "reason": "Resolved engine registry identity lookup, replaced on registry reload; it stores installed slot mappings, not authoring requests."
@@ -189,6 +204,11 @@
     "category": "immutable cache",
     "reason": "Immutable vanilla reload-boundary identifier, allocated once and shared by anchor declarations."
   },
+  "world/phase.rs::PHASE_REFUSAL": {
+    "type": "std::cell::RefCell<PhaseRefusalState>",
+    "category": "reentrancy guard",
+    "reason": "Per-thread phase-refusal depth and latched refusal, so contain_phase_refusals distinguishes a refusal unwind from an unrelated mod panic."
+  },
   "world/ticket_controller.rs::TEST_CONTROLLERS": {
     "type": "std::cell::Cell<Option<&'static[ControllerInfo]>>",
     "category": "Parts lookup table",
@@ -213,5 +233,25 @@
     "type": "OnceLock<Arc<dynStartupScreen>>",
     "category": "dispatch table",
     "reason": "One engine-installed startup-screen service; registration contexts carry this same resource to native and wasm mods, and retained progress handles use it after registration."
+  },
+  "content/crash.rs::RECOVERY_DEPTH": {
+    "type": "std::cell::Cell<u32>",
+    "category": "reentrancy guard",
+    "reason": "Per-thread depth of recoverable mod-callback scopes, so the crash panic hook logs a contained callback panic instead of writing a crash report."
+  },
+  "parts/capabilities.rs::InstalledProviders": {
+    "type": "InstalledProviders",
+    "category": "immutable cache",
+    "reason": "Immutable marker whose address names the registrar's capability-provider table to the game; it holds no data and never changes."
+  },
+  "parts/capabilities.rs::ACTIVE": {
+    "type": "RefCell<Vec<Discovery>>",
+    "category": "reentrancy guard",
+    "reason": "Per-thread stack of the capability discoveries in progress, so a discovery of the same level, block, side and provider from inside itself is refused."
+  },
+  "runtime.rs::LISTENED_BITS": {
+    "type": "[std::sync::atomic::AtomicBool;generated::HOOK_COUNT]",
+    "category": "set-once socket",
+    "reason": "Per-hook subscriber bits filled once by install before any tick, so listened answers with one relaxed load; production builds only."
   }
 }

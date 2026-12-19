@@ -313,9 +313,10 @@ impl Game<'_> {
     /// a swing starts, and cleared the moment `tick_hand` expires it, even on
     /// a tick whose model update is skipped.
     fn sync_swing_mirror(&mut self) {
-        let swing_right_arm = self.swing.swinging().then(|| {
-            (self.swing.attack_hand() == Hand::Main) != self.settings.main_hand_left
-        });
+        let swing_right_arm = self
+            .swing
+            .swinging()
+            .then(|| (self.swing.attack_hand() == Hand::Main) != self.settings.main_hand_left);
         let swing_stab = self.swing.current.is_some_and(|c| c.animation.kind == 2);
         if let Some(m) = self.player_model.as_mut() {
             m.extra.swing_right_arm = swing_right_arm;
@@ -1242,7 +1243,11 @@ impl Game<'_> {
         if self.block_is_empty_lectern_at(pos) {
             return false;
         }
-        let id = &*self.res.facts().get(self.world.block(pos[0], pos[1], pos[2])).name;
+        let id = &*self
+            .res
+            .facts()
+            .get(self.world.block(pos[0], pos[1], pos[2]))
+            .name;
         let name = id.trim_start_matches("minecraft:");
         match name {
             // BlockBehaviour.getMenuProvider.
