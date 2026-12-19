@@ -10150,6 +10150,8 @@ impl Game<'_> {
                 | WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
                 | WindowEvent::CursorMoved { .. }
+                // Android's touch screen: winit reports it as `Touch`, not as a mouse.
+                | WindowEvent::Touch(_)
         ) {
             self.last_input = Instant::now();
         }
