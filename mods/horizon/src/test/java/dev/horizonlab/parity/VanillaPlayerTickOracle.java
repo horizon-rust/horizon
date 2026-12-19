@@ -326,7 +326,8 @@ public final class VanillaPlayerTickOracle {
 
     public static void main(String[] args) throws Exception {
         var scene = newScene(Scene.class);
-        if (args.length > 1) counts(Path.of(args[1]));
+        boolean sleep = args.length > 2 && args[2].equals("sleep");
+        if (args.length > 1 && !sleep) counts(Path.of(args[1]));
         var out = new StringBuilder("[");
         for (var row : CASES) {
             var actor = new Actor(scene);
@@ -345,7 +346,7 @@ public final class VanillaPlayerTickOracle {
         }
         out.append(']');
         Files.writeString(Path.of(args[0]), out + "\n");
-        if (args.length > 1) {
+        if (sleep) {
             // The sleeper's tick (Player.tick's bed-rule branch, then
             // LivingEntity's bed-gone check): a standing bed whose rule
             // refuses stops the sleep at counter 100, a missing bed wakes
