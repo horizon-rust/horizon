@@ -1,6 +1,6 @@
 ids = [
     "method:MenusRegistrar::inventory_slot",
-    "method:ItemsBackendMut::notice_place_write",
+    "call:BackendMut::notice_place_write",
     "type:InventorySlotDefinition",
     "trait:InventorySlot",
 ]
