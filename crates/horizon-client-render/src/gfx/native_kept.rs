@@ -826,6 +826,12 @@ impl super::NativeFrame {
         self.last = old.last;
         self.frame_gap = old.frame_gap;
     }
+
+    /// Another world or dimension came in: last frame's camera says nothing about the next
+    /// frame, however soon it comes.
+    pub(in crate::gfx) fn forget_last_frame(&mut self) {
+        self.last = None;
+    }
 }
 
 /// Resets that clear the world resources too.
