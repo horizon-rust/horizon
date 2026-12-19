@@ -494,9 +494,21 @@ impl Game<'_> {
             g.with_attack(attack, |g| {
                 g.combat.refuse_player_hit = refused;
                 g.combat.projectile_attacker = shooter;
-                g.attack_hits_player(damage, from, "minecraft:trident");
+                let hurt = g.attack_hits_player(damage, from, "minecraft:trident");
                 g.combat.refuse_player_hit = false;
                 g.combat.projectile_attacker = None;
+                // `ThrownTrident.onHitEntity` on a hurt player victim: the
+                // trident stack's own post-attack effects land on them, in
+                // their own game (as the generic path's guest scope does).
+                if hurt {
+                    g.projectile_weapon_post_attack(
+                        Some(Who::Player),
+                        &t.stack,
+                        Who::Player,
+                        "minecraft:trident",
+                        "minecraft:trident",
+                    );
+                }
             })
         });
     }
@@ -1237,6 +1249,7 @@ impl Game<'_> {
                             at,
                         )
                     });
+                    let hit_at = clip.map(|(at, _, _)| at);
                     let clip = clip.map(|(at, block, face)| (back_off(at, flight), block, face));
                     if canceled_block && let Some((stop, _, _)) = clip {
                         t.position = stop;
@@ -1256,6 +1269,19 @@ impl Game<'_> {
                         );
                         if t.stack.enchantment_level("minecraft:channeling") > 0 {
                             self.channel_rod_hit(from, flight, t.guest);
+                        }
+                        // `ThrownTrident.hitBlockEnchantmentEffects`: the
+                        // stack's datapack hit-block effects at the struck
+                        // block, as on the generic trident path.
+                        if let Some(at) = hit_at {
+                            self.hit_block_enchantment_effects(
+                                &t.stack,
+                                block,
+                                at,
+                                "minecraft:trident",
+                                owner.map(|_| Who::Player),
+                                owner.and_then(|c| c.guest),
+                            );
                         }
                         // 0.05 back along signum(movement), stopped, stuck, shaking.
                         t.position = stop;
@@ -1696,12 +1722,7 @@ mod tests {
             let mut mob = Mob::new(4246, kind, Vec3::new(2.5, 64.0, 2.5), 0.0);
             mob.no_ai = true;
             game.mobs.push(mob);
-            let mut t = super::ThrownTrident::remote(
-                4347,
-                Vec3::new(1.5, 64.5, 2.5),
-                0.0,
-                0.0,
-            );
+            let mut t = super::ThrownTrident::remote(4347, Vec3::new(1.5, 64.5, 2.5), 0.0, 0.0);
             t.stack.enchant("minecraft:fire_aspect", 1);
             t.velocity = Vec3::new(1.0, 0.0, 0.0);
             t.owner_uuid = None;
@@ -1733,10 +1754,8 @@ mod tests {
         use serde_json::json;
         use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
-            let root = std::env::temp_dir().join(format!(
-                "horizon-trident-attacker-{}",
-                std::process::id()
-            ));
+            let root = std::env::temp_dir()
+                .join(format!("horizon-trident-attacker-{}", std::process::id()));
             let pack = root.join("datapacks/postattack");
             let definitions = pack.join("data/trident_test/enchantment");
             std::fs::create_dir_all(&definitions).unwrap();
@@ -1818,7 +1837,12 @@ mod tests {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
             game.level.player_uuid = Some([92, 0, 0, 1]);
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-            let drowned = game.res.mob_types().get("minecraft:drowned").unwrap().clone();
+            let drowned = game
+                .res
+                .mob_types()
+                .get("minecraft:drowned")
+                .unwrap()
+                .clone();
             // The mob owner, far from every victim's path.
             let mut owner_mob = Mob::new(9101, drowned, Vec3::new(0.5, 64.0, 20.5), 0.0);
             owner_mob.no_ai = true;
@@ -1826,37 +1850,38 @@ mod tests {
             let owner_uuid = [91, 0, 0, 1];
             game.persist.uuids.insert(9101, owner_uuid);
 
-            let throw =
-                |game: &mut super::Game<'_>, victim_id: u32, trident_id: u32, feet: Vec3, owner: Option<[i32; 4]>| {
-                    let mut mob = Mob::new(victim_id, pig.clone(), feet, 0.0);
-                    mob.no_ai = true;
-                    let mut chest = super::ItemStack::new("minecraft:iron_chestplate", 1);
-                    chest.enchant("trident_test:thornback", 1);
-                    finalize::set_item_stack(&mut mob, finalize::CHEST, chest);
-                    game.mobs.push(mob);
-                    let mut t = super::ThrownTrident::remote(
-                        trident_id,
-                        Vec3::new(feet.x - 1.0, feet.y + 0.5, feet.z),
-                        0.0,
-                        0.0,
-                    );
-                    t.stack.enchant("trident_test:drowned_hot", 1);
-                    t.velocity = Vec3::new(1.0, 0.0, 0.0);
-                    t.owner_uuid = owner;
-                    game.tridents.push(t);
-                    game.tickets.update(None);
-                    game.tick_tridents();
-                };
-            let mob_health =
-                |game: &super::Game<'_>, id: u32| {
-                    game.mobs.iter().find(|m| m.id == id).unwrap().health
-                };
+            let throw = |game: &mut super::Game<'_>,
+                         victim_id: u32,
+                         trident_id: u32,
+                         feet: Vec3,
+                         owner: Option<[i32; 4]>| {
+                let mut mob = Mob::new(victim_id, pig.clone(), feet, 0.0);
+                mob.no_ai = true;
+                let mut chest = super::ItemStack::new("minecraft:iron_chestplate", 1);
+                chest.enchant("trident_test:thornback", 1);
+                finalize::set_item_stack(&mut mob, finalize::CHEST, chest);
+                game.mobs.push(mob);
+                let mut t = super::ThrownTrident::remote(
+                    trident_id,
+                    Vec3::new(feet.x - 1.0, feet.y + 0.5, feet.z),
+                    0.0,
+                    0.0,
+                );
+                t.stack.enchant("trident_test:drowned_hot", 1);
+                t.velocity = Vec3::new(1.0, 0.0, 0.0);
+                t.owner_uuid = owner;
+                game.tridents.push(t);
+                game.tickets.update(None);
+                game.tick_tridents();
+            };
+            let mob_health = |game: &super::Game<'_>, id: u32| {
+                game.mobs.iter().find(|m| m.id == id).unwrap().health
+            };
             let mob_fire = |game: &super::Game<'_>, id: u32| {
                 game.mobs.iter().find(|m| m.id == id).unwrap().fire_ticks
             };
-            let player_health = |game: &super::Game<'_>| {
-                game.player.as_ref().unwrap().health.health()
-            };
+            let player_health =
+                |game: &super::Game<'_>| game.player.as_ref().unwrap().health.health();
 
             // Player-owned: the ignite's drowned-attacker requirement
             // refuses, and the thornback answers this game's player.
@@ -1887,11 +1912,7 @@ mod tests {
                 Some(owner_uuid),
             );
             assert!(mob_health(game, 9202) < 10.0, "the hit itself landed");
-            assert_eq!(
-                mob_fire(game, 9202),
-                80,
-                "attacker is the drowned owner"
-            );
+            assert_eq!(mob_fire(game, 9202), 80, "attacker is the drowned owner");
             assert!(
                 mob_health(game, 9101) < owner_before,
                 "thornback lands on the mob owner"
@@ -2264,7 +2285,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_partial_survival_pickup_does_not_duplicate_a_stacked_trident() {
-        use crate::game::native_projectiles::impact_probe::{with_probe, Action};
+        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
         use horizon_core::geometry::Vec3;
         use horizon_core::nbt::Tag;
 
@@ -2280,12 +2301,7 @@ mod tests {
             trident_stack
                 .data_mut()
                 .set_other("minecraft:max_stack_size", Some(Tag::Int(64)));
-            let mut trident = super::ThrownTrident::remote(
-                17,
-                Vec3::new(0.5, 65.0, 0.5),
-                0.0,
-                0.0,
-            );
+            let mut trident = super::ThrownTrident::remote(17, Vec3::new(0.5, 65.0, 0.5), 0.0, 0.0);
             trident.stack = trident_stack;
             trident.pickup = super::Pickup::Allowed;
             let catcher = super::Catcher {
