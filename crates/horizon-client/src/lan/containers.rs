@@ -1485,9 +1485,10 @@ impl Hub {
             let Slots::Block(pos) = m.slots else {
                 return;
             };
+            let mut mod_data = false;
             // AbstractFurnaceBlockEntity.dataAccess, BrewingStandBlockEntity.dataAccess,
             // CrafterBlockEntity.containerData.
-            let data = match world.block_entities.get(&pos) {
+            let data: Vec<i32> = match world.block_entities.get(&pos) {
                 Some(BlockEntity::Furnace(f)) => vec![
                     f.lit_remaining,
                     f.lit_total,
@@ -1508,6 +1509,7 @@ impl Hub {
                 // `ContainerData` has as many as it declares, all sent on open
                 // (`sendInitialData`), 0 where the tick set none.
                 Some(BlockEntity::Mod(e)) if m.mod_type.is_some() || !e.data.is_empty() => {
+                    mod_data = true;
                     let mut data = e.data.clone();
                     if let Some(t) = m.mod_type {
                         data.resize(t.data_slots, 0);
@@ -1515,13 +1517,10 @@ impl Hub {
                     data
                 }
                 _ => return,
-            }
-            .into_iter()
-            .map(|v| v as i16)
-            .collect::<Vec<i16>>();
+            };
             m.sent_data.resize(data.len(), None);
             let window = m.window;
-            let changed: Vec<(usize, i16)> = data
+            let changed: Vec<(usize, i32)> = data
                 .iter()
                 .enumerate()
                 .filter(|&(k, v)| m.sent_data[k] != Some(*v))
@@ -1530,11 +1529,29 @@ impl Hub {
             for &(k, value) in &changed {
                 m.sent_data[k] = Some(value);
             }
+            // ContainerSetData's value is a short, but a mod's data slots are
+            // i32: a value outside the short follows whole on
+            // `horizon:menu_data`, after the shorts.
+            let mut wide = Vec::new();
             for (k, value) in changed {
+                let (short, whole) = horizon_protocol::menu_data::short(value);
+                if whole && mod_data && k < horizon_protocol::menu_data::MAX_SLOTS {
+                    wide.push((k as u16, value));
+                }
                 g.send(&C::ContainerSetData(play::ContainerSetData {
                     container: window,
                     id: k as i16,
-                    value,
+                    value: short,
+                }));
+            }
+            if !wide.is_empty() {
+                let values = horizon_protocol::menu_data::Values {
+                    window,
+                    slots: wide,
+                };
+                g.send(&C::CustomPayload(CustomPayload {
+                    channel: horizon_protocol::menu_data::CHANNEL.into(),
+                    data: horizon_protocol::menu_data::encode(&values),
                 }));
             }
         });

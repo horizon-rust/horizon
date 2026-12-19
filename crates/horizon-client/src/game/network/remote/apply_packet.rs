@@ -77,6 +77,10 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_protocol::anvil_cost::CHANNEL => {
                 self.remote_anvil_wide_cost(&p.data);
             }
+            // A mod menu's data slot values the shorts cannot hold, after those shorts.
+            C::CustomPayload(p) if p.channel == horizon_protocol::menu_data::CHANNEL => {
+                self.receive_menu_data(&p.data);
+            }
             // The server's recipes its native mods asked to send.
             C::CustomPayload(p) if p.channel == horizon_client::lan::recipes::CONTENT_CHANNEL => {
                 self.remote_recipe_content(&p.data);
@@ -1828,7 +1832,8 @@ impl Game<'_> {
             C::ContainerSetData(p) if self.remote_station_open(p.container) => {
                 self.remote_station_data(usize::try_from(p.id).unwrap_or(usize::MAX), p.value);
             }
-            C::ContainerSetData(p) if self.native_screen_data(p.container, p.id, p.value) => {}
+            C::ContainerSetData(p)
+                if self.native_screen_data(p.container, p.id, i32::from(p.value)) => {}
             C::ContainerSetData(p) => {
                 let v = i32::from(p.value);
                 match self

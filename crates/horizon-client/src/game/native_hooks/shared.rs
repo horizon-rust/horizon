@@ -985,7 +985,7 @@ impl OpenNativeScreen {
     }
     /// Data slot `id` of window `window`'s menu: false for another window's
     /// (an old or replaced one), which this screen leaves alone.
-    fn set_data(&mut self, window: i32, id: i16, value: i16) -> bool {
+    fn set_data(&mut self, window: i32, id: i16, value: i32) -> bool {
         if window != self.window {
             return false;
         }
@@ -994,7 +994,7 @@ impl OpenNativeScreen {
             if self.data.len() <= i {
                 self.data.resize(i + 1, 0);
             }
-            self.data[i] = i32::from(value);
+            self.data[i] = value;
         }
         true
     }
@@ -3985,15 +3985,29 @@ impl Game<'_> {
         let c = self.world.block_entities.mod_container(state)?;
         mod_menu(c.menu.as_deref()?).map(|(menu, _)| menu)
     }
-    /// A data slot of window `window`'s menu (`ContainerSetData`); false
-    /// when no mod screen is showing for that window.
-    pub(super) fn native_screen_data(&mut self, window: i32, id: i16, value: i16) -> bool {
+    /// A data slot of window `window`'s menu (`ContainerSetData`, or
+    /// `horizon:menu_data` for a value its short cannot hold); false when no
+    /// mod screen is showing for that window.
+    pub(super) fn native_screen_data(&mut self, window: i32, id: i16, value: i32) -> bool {
         if self.shown_native_screen().is_none() {
             return false;
         }
         self.mod_screen
             .as_mut()
             .is_some_and(|s| s.set_data(window, id, value))
+    }
+    /// `horizon:menu_data`, after its menu's `ContainerSetData` shorts: the
+    /// values of the open mod screen's data slots those shorts cannot hold.
+    pub(super) fn receive_menu_data(&mut self, data: &[u8]) {
+        let Ok(values) = horizon_protocol::menu_data::decode(data) else {
+            log::debug!("Horizon: a bad menu data payload");
+            return;
+        };
+        for (id, value) in values.slots {
+            if !self.native_screen_data(values.window, id as i16, value) {
+                return;
+            }
+        }
     }
     /// Where the open mod screen puts container slot `slot`.
     pub(super) fn native_screen_slot(&self, slot: usize) -> Option<(f32, f32)> {
@@ -6162,6 +6176,29 @@ mod tests {
         assert!(s.set_data(4, 1, 7));
         assert!(!s.set_data(3, 1, 99));
         assert_eq!(s.data, [0, 7]);
+    }
+    /// A data slot keeps an i32 the `ContainerSetData` short cannot hold, as
+    /// `horizon:menu_data` sends it after that short.
+    #[test]
+    fn mod_screen_data_keeps_a_value_outside_the_short() {
+        let mut s = super::OpenNativeScreen {
+            layout_revision: 0,
+            key: (0, 0, 0),
+            window: 4,
+            block_origin: None,
+            block: Some("gtmod:machine".into()),
+            screen: mod_api::Screen::default(),
+            player_equipment: false,
+            slot_icons: Vec::new(),
+            data: Vec::new(),
+            extra: None,
+        };
+        let (short, whole) = horizon_protocol::menu_data::short(100_000);
+        assert!(whole);
+        assert!(s.set_data(4, 0, i32::from(short)));
+        assert!(s.set_data(4, 0, 100_000));
+        assert!(s.set_data(4, 2, i32::MIN));
+        assert_eq!(s.data, [100_000, 0, i32::MIN]);
     }
 
     #[test]

@@ -81,6 +81,7 @@ fn uses_registered_payload_codec(channel: &str, play: bool, clientbound: bool) -
         | crate::anvil_cost::CHANNEL
         | crate::head_rotation_sync::CHANNEL
         | crate::map_custom_data::CHANNEL
+        | crate::menu_data::CHANNEL
         | crate::passage_sync::CHANNEL
         | "horizon:recipe_content"
         | "horizon:selector_tokens" => play && clientbound,
@@ -238,6 +239,7 @@ mod tests {
             ("horizon:general_entity", [false, false, false, true]),
             ("horizon:menu_extra", [true, true, false, true]),
             ("horizon:anvil_cost", [false, false, false, true]),
+            ("horizon:menu_data", [false, false, false, true]),
             ("horizon:map_custom_data", [false, false, false, true]),
             ("horizon:passage_sync", [false, false, false, true]),
             ("horizon:passage_cross", [false, false, true, false]),
