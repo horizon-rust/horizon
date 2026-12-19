@@ -142,6 +142,9 @@ pub(super) struct Parked {
     pub(super) block_ticks: Ticks,
     tick_chunks: TickChunkMembership,
     tickets: ChunkTickets,
+    /// The warm tier's sweep over this level's columns (`Game::tier_terrain`): its queue, cold
+    /// ages and packed set are this level's coordinates, so they park with it.
+    terrain_tiers: horizon_client::terrain_tiers::TerrainTiers,
     random_tick_sections: RandomTickSections,
     postprocess_ready: horizon_client::postprocess_ready::PostprocessReady,
     level_events: Vec<LevelEvent>,
@@ -660,6 +663,20 @@ impl Levels {
         }
     }
 
+    /// Clears far-LOD decoded chunk and region-header caches in every parked level.
+    pub(super) fn clear_lod_caches(&self) {
+        for level in self.parked.values() {
+            level.save.clear_lod_caches();
+        }
+    }
+
+    /// Evicts expired far-LOD decoded chunks in every parked level.
+    pub(super) fn prune_expired_lod_decoded(&self) {
+        for level in self.parked.values() {
+            level.save.prune_expired_lod_decoded();
+        }
+    }
+
     /// Clear every parked level and dimensions recorded as heard open.
     pub(super) fn clear(&mut self) {
         self.parked.clear();
@@ -1017,6 +1034,7 @@ impl Game<'_> {
             block_ticks,
             tick_chunks: Default::default(),
             tickets,
+            terrain_tiers: Default::default(),
             random_tick_sections: Default::default(),
             postprocess_ready: Default::default(),
             level_events: Vec::new(),
@@ -1278,6 +1296,7 @@ impl Game<'_> {
         swap(&mut self.block_ticks, &mut p.block_ticks);
         swap(&mut self.tick_chunks, &mut p.tick_chunks);
         swap(&mut self.tickets, &mut p.tickets);
+        swap(&mut self.terrain_tiers, &mut p.terrain_tiers);
         swap(&mut self.random_tick_sections, &mut p.random_tick_sections);
         swap(&mut self.postprocess_ready, &mut p.postprocess_ready);
         swap(&mut self.level_events, &mut p.level_events);
@@ -1596,6 +1615,10 @@ impl Game<'_> {
     }
 
     fn tick_server_body(&mut self, paused: bool) -> Result<()> {
+        // The server's legacy combat rule is latched once per tick: a window toggling the
+        // option mid-tick applies from the next one, so one hit keeps one rule.
+        self.legacy_combat
+            .set(horizon_hooks::server_rules::legacy_combat());
         // `tickRateManager.tick()` once per server tick, before any level
         // (each `ServerLevel.tick` only reads `runsNormally`), and the native
         // `ServerTickStart` before that level work (NeoForge's

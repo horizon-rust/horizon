@@ -293,10 +293,26 @@ fn near_moving_piston<T>(pistons: &[([i32; 3], T)], player: [f64; 3]) -> bool {
     })
 }
 
-fn text(s: &str, color: &str) -> Tag {
+/// The chat alert: one short line (`[AC] Steve failed prediction (VL 7.0), sent back`), with the
+/// full detail in its hover text. `outcome` is what was done, or empty.
+fn alert_component(name: &str, check: &str, vl: f32, outcome: &str, hover: &str) -> Tag {
+    let comma = if outcome.is_empty() { "" } else { ", " };
+    let line = format!("{name} failed {check} (VL {vl:.1}){comma}{outcome}");
+    let body = Tag::compound([
+        ("text", Tag::String(JavaString::from(line.as_str()))),
+        ("color", Tag::String(JavaString::from("gray"))),
+        (
+            "hover_event",
+            Tag::compound([
+                ("action", Tag::String(JavaString::from("show_text"))),
+                ("value", Tag::String(JavaString::from(hover))),
+            ]),
+        ),
+    ]);
     Tag::compound([
-        ("text", Tag::String(JavaString::from(s))),
-        ("color", Tag::String(JavaString::from(color))),
+        ("text", Tag::String(JavaString::from("[AC] "))),
+        ("color", Tag::String(JavaString::from("red"))),
+        ("extra", Tag::List(vec![body])),
     ])
 }
 
@@ -457,7 +473,7 @@ impl Hub {
         }
     }
 
-    /// ServerboundAttackPacket on entity `target`: `combat`. Returns whether the attack is dropped.
+    /// ServerboundAttackPacket on entity `target`: `combat` and `reach`. Returns whether the attack is dropped.
     pub(super) fn anticheat_attack(
         &mut self,
         i: usize,
@@ -467,7 +483,60 @@ impl Hub {
         let Some(ac) = self.anticheat.as_deref() else {
             return false;
         };
-        if !ac.config.runs(Check::Combat) {
+        let runs_reach = ac.config.runs(Check::Reach);
+        let runs_combat = ac.config.runs(Check::Combat);
+        if !runs_reach && !runs_combat {
+            return false;
+        }
+        if runs_reach {
+            let attacker = &self.guests[i];
+            if let Some(victim) = self
+                .guests
+                .iter()
+                .find(|g| g.entity_id == target && g.placed && g.dimension == attacker.dimension)
+            {
+                let dims = victim.dimensions();
+                let eye_h = f64::from(attacker.dimensions().eye_height);
+                let input = horizon_anticheat::combat::ReachInput {
+                    attacker_eye: [
+                        attacker.position[0],
+                        attacker.position[1] + eye_h,
+                        attacker.position[2],
+                    ],
+                    target_pos: victim.position,
+                    target_half_width: f64::from(dims.width) * 0.5,
+                    target_height: f64::from(dims.height),
+                    creative: attacker.creative(),
+                    ping_ms: attacker
+                        .latency
+                        .load(Ordering::Relaxed)
+                        .clamp(0, i32::from(u16::MAX)) as u16,
+                };
+                if let Some(foul) = horizon_anticheat::combat::check_reach(input, &ac.config.reach)
+                {
+                    let detail = format!(
+                        "attacked target {target} at {:.2} blocks (allowed {:.2})",
+                        foul.observed, foul.allowed
+                    );
+                    if self.flag_with_obs(
+                        i,
+                        Check::Reach,
+                        1.0,
+                        &detail,
+                        foul.observed,
+                        foul.allowed,
+                        events,
+                        None,
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+        let Some(ac) = self.anticheat.as_deref() else {
+            return false;
+        };
+        if !runs_combat {
             return false;
         }
         let now_ms = ac.now_ms(self.ticks);
@@ -862,6 +931,11 @@ impl Hub {
         } else {
             ""
         };
+        let outcome = if lag_suppressed {
+            "suppressed (lag)"
+        } else {
+            action.trim_start_matches(", ")
+        };
         let log_line = format!("{name} failed {} ({ctx}): {detail}{action}", check.name());
         ac.write_log(&log_line);
 
@@ -878,11 +952,15 @@ impl Hub {
             );
             events.push(HostEvent::Warn(format!("[Anticheat] {mod_summary}")));
             if send_alerts {
-                let content = Tag::compound([
-                    ("text", Tag::String(JavaString::from("[Anticheat] "))),
-                    ("color", Tag::String(JavaString::from("red"))),
-                    ("extra", Tag::List(vec![text(&mod_summary, "gray")])),
-                ]);
+                let hover = format!(
+                    "{name} failed {}\nVL {:.1}, {}, conf {:.0}%, ping {}ms\n{detail}{action}",
+                    check.name(),
+                    v.vl,
+                    v.severity.as_str(),
+                    v.confidence * 100.0,
+                    ping_ms,
+                );
+                let content = alert_component(&name, check.name(), v.vl, outcome, &hover);
                 self.system_message_to_guests(
                     content,
                     |o| o.permission >= alert_level,
@@ -912,10 +990,20 @@ impl Hub {
                     g.moves.truncate(keep);
                     if let Some(last) = g.moves.last() {
                         g.on_ground = last.on_ground;
+                        g.horizontal_collision = last.horizontal_collision;
+                        g.vertical_collision = last.vertical_collision;
+                        g.vertical_collision_below = last.vertical_collision_below;
                         g.rests_on_ground = last.rests_on_ground;
                         g.known_movement = last.delta();
                     } else {
                         g.on_ground = at_start && g.moves_from_ground || stationary && g.on_ground;
+                        g.horizontal_collision = at_start && g.moves_origin.horizontal_collision
+                            || stationary && g.horizontal_collision;
+                        g.vertical_collision = at_start && g.moves_origin.vertical_collision
+                            || stationary && g.vertical_collision;
+                        g.vertical_collision_below = at_start
+                            && g.moves_origin.vertical_collision_below
+                            || stationary && g.vertical_collision_below;
                         g.rests_on_ground = at_start && g.moves_origin.rests_on_ground
                             || stationary && g.rests_on_ground;
                         g.known_movement = [0.0; 3];
@@ -1123,6 +1211,26 @@ mod tests {
                 if msg.contains("[Anticheat]") && msg.contains("conf") && msg.contains("ping")
         )));
         drop(op_rx);
+    }
+
+    #[test]
+    fn alert_is_one_short_line_with_the_detail_on_hover() {
+        let hover = "Steve failed prediction\nVL 7.0\nmoved up to 0.110 blocks off";
+        let alert = alert_component("Steve", "prediction", 7.0, "sent back", hover);
+        let Some(Tag::List(extra)) = alert.get("extra") else {
+            panic!("alert has extra");
+        };
+        let string = |t: Option<&Tag>| match t {
+            Some(Tag::String(s)) => s.to_string_lossy(),
+            other => panic!("not a string: {other:?}"),
+        };
+        assert_eq!(
+            string(extra[0].get("text")),
+            "Steve failed prediction (VL 7.0), sent back"
+        );
+        let hover_event = extra[0].get("hover_event").expect("hover event");
+        assert_eq!(string(hover_event.get("action")), "show_text");
+        assert_eq!(string(hover_event.get("value")), hover);
     }
 
     #[test]

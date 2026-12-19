@@ -281,6 +281,17 @@ pub mod entity_pixel_test;
 mod fluid;
 mod prepared_model;
 #[cfg(feature = "test-support")]
+thread_local! {
+    static FAIL_CLASSIC_PACK_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make the next classic pack build on this thread fail to start.
+#[cfg(feature = "test-support")]
+pub fn fail_next_classic_pack_thread() {
+    FAIL_CLASSIC_PACK_THREAD.with(|flag| flag.set(true));
+}
+
+#[cfg(feature = "test-support")]
 pub use prepared_model::fail_next_prepared_upload;
 pub use prepared_model::{
     PreparedInstanceBuilder, PreparedModelDraw, PreparedModelInstance, PreparedModelVertex,
@@ -1085,6 +1096,9 @@ struct SectionGpu {
     /// while its instance carries a fade (`drawn_faded`), and GPU culling's
     /// pass leaves it out.
     gpu_fading: bool,
+    /// First upload in this column's lifetime, also kept by key for empty
+    /// sections and remeshes. Visible draws already have the resident slot.
+    uploaded: Option<Instant>,
     /// When it came in over the far terrain it replaces (drawn whole at once,
     /// `fade`): a section new where far tiles are drawn, which skips vanilla's
     /// fade-in. Meshed again, it stays as it was.
@@ -1412,6 +1426,13 @@ impl ShrinkGate {
         left == COMPACT_BUDGET && self.0.is_none_or(|at| now >= at)
     }
 }
+
+/// Vanilla's `GlobalSettingsUniform.update` uses signed remainder. GUI packs
+/// such as GameUI encode screen state in negative `GameTime` values.
+pub fn shader_game_time(game_time: i64, partial: f32) -> f32 {
+    ((game_time % 24_000) as f32 + partial) / 24_000.0
+}
+
 pub struct Frame<'a> {
     pub camera: DVec3,
     pub yaw: f32,
@@ -6707,7 +6728,11 @@ impl Renderer {
         fading: Option<Instant>,
     ) {
         self.ray_mark(key);
-        let section = section.map(|section| SectionGpu { fading, ..section });
+        let section = section.map(|section| SectionGpu {
+            uploaded: self.section_uploaded.get(&key).copied(),
+            fading,
+            ..section
+        });
         self.set_detail(key, section.is_some() || mesh.empty);
         if let Some(mut section) = section {
             let sections = self.layout.sections();
@@ -6965,6 +6990,7 @@ impl Renderer {
             flat_id,
             gpu_id: None,
             gpu_fading: false,
+            uploaded: None,
             fading: None,
             leaving: None,
             animated_layers,
@@ -7840,6 +7866,12 @@ impl Renderer {
                     self.light_revision += 1;
                 }
                 self.section_uploaded.remove(&key);
+                // A column retained over far terrain no longer fades in.
+                if (retiring || !self.lods.is_empty())
+                    && let Some(section) = self.sections.find_mut(key)
+                {
+                    section.uploaded = None;
+                }
                 if retiring {
                     // Distant tiles still leave its column out: drawn until they don't.
                     self.lod_retiring.insert(key);
@@ -8605,7 +8637,15 @@ impl Renderer {
         };
         self.retire_pack_loading();
         // wgpu validates each of the pack's modules again, and runs its backend, on this thread.
-        let thread = horizon_shaders::spawn_on_glsl_stack("Shader pack", build);
+        #[cfg(feature = "test-support")]
+        let fail = FAIL_CLASSIC_PACK_THREAD.with(|flag| flag.replace(false));
+        #[cfg(not(feature = "test-support"))]
+        let fail = false;
+        let thread = if fail {
+            Err(std::io::Error::other("injected shader pack thread failure"))
+        } else {
+            horizon_shaders::spawn_on_glsl_stack("Shader pack", build)
+        };
         match thread {
             Ok(thread) => {
                 // The last pack doesn't draw this dimension meanwhile.
@@ -8660,6 +8700,10 @@ impl Renderer {
     /// background.
     pub fn shader_pack_loading(&self) -> bool {
         self.pack_loading.is_some() || self.native_pack_loader.is_loading()
+    }
+    /// Whether the classic shader pack has a running build.
+    pub fn classic_shader_pack_loading(&self) -> bool {
+        self.pack_loading.is_some()
     }
     /// Whether a Horizon native shader pack is still building in the background
     /// (`load_native_shader_pack`).
@@ -10960,12 +11004,11 @@ impl Renderer {
                 0
             }
         };
-        let uploaded = &self.section_uploaded;
-        let visibility = move |key: SectionKey| {
+        let visibility = move |section: &SectionGpu| {
             if !fading_in {
                 return 1.0;
             }
-            section_visibility(uploaded.get(&key), fade_ms, now)
+            section_visibility(section.uploaded.as_ref(), fade_ms, now)
         };
         self.origins.reserve(
             visible.len()
@@ -10992,9 +11035,10 @@ impl Renderer {
             }
         } else {
             for v in &visible {
-                let code = fade_code(sections.get(v.slot), &v.key);
+                let section = sections.get(v.slot);
+                let code = fade_code(section, &v.key);
                 self.origins
-                    .push(section_instance(v.origin, code, visibility(v.key)));
+                    .push(section_instance(v.origin, code, visibility(section)));
             }
             for v in &visible_lods {
                 self.origins.push(lod::instance(v.origin, v.fade));
@@ -11003,13 +11047,17 @@ impl Renderer {
                 self.origins.push(lod::instance(v.origin, v.fade));
             }
             for v in &shadow_visible {
-                self.origins
-                    .push(section_instance(v.origin, 0, visibility(v.key)));
+                self.origins.push(section_instance(
+                    v.origin,
+                    0,
+                    visibility(sections.get(v.slot)),
+                ));
             }
             for v in self.world_views.sections.sections() {
-                let code = fade_code(sections.get(v.slot), &v.key);
+                let section = sections.get(v.slot);
+                let code = fade_code(section, &v.key);
                 self.origins
-                    .push(section_instance(v.origin, code, visibility(v.key)));
+                    .push(section_instance(v.origin, code, visibility(section)));
             }
         }
         if !self.origins.is_empty() {
@@ -12865,7 +12913,7 @@ impl Renderer {
                                 let code = fade_code(section, &v.key);
                                 Some((
                                     section.flat_id?,
-                                    section_instance(v.origin, code, visibility(v.key)),
+                                    section_instance(v.origin, code, visibility(section)),
                                 ))
                             })
                             .chain(visible_lods.iter().filter_map(|v| {
@@ -12897,7 +12945,7 @@ impl Renderer {
                     let code = fade_code(section, &v.key);
                     Some((
                         section.flat_id?,
-                        section_instance(v.origin, code, visibility(v.key)),
+                        section_instance(v.origin, code, visibility(section)),
                     ))
                 }),
             );
@@ -18097,6 +18145,7 @@ mod tests {
             flat_id: None,
             gpu_id: None,
             gpu_fading: false,
+            uploaded: None,
             fading,
             leaving: None,
             animated_layers: Box::new([]),
@@ -20379,5 +20428,33 @@ mod pack_loading_tests {
             }
         }
         assert!(retired.handles.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod shader_game_time_tests {
+    use super::shader_game_time;
+
+    /// Java's `%` keeps the sign: a positive game time wraps to a day, a negative one stays
+    /// negative, partial tick included.
+    #[test]
+    fn game_time_keeps_its_sign_as_javas_remainder_does() {
+        assert_eq!(shader_game_time(30_000, 0.5), 6_000.5 / 24_000.0);
+        assert_eq!(shader_game_time(0, 0.0), 0.0);
+        assert_eq!(shader_game_time(-750, 0.0), -750.0 / 24_000.0);
+        assert_eq!(shader_game_time(-24_001, 0.0), -1.0 / 24_000.0);
+        assert_eq!(shader_game_time(-24_001, 0.5), -0.5 / 24_000.0);
+    }
+
+    /// A GUI pack that reads its screen state from a negative GameTime (GameUI's Hexo shaders:
+    /// `floor(-GameTime * 24000 / 375)`) reads what the server set: game time -6100 is state 16,
+    /// whose flag 8 hides the container's background.
+    #[test]
+    fn a_gui_pack_reads_the_state_a_negative_game_time_carries() {
+        let game_time = shader_game_time(-6_100, 0.0);
+        assert!(game_time < 0.0);
+        let state = (-game_time * 24_000.0 / 375.0).floor() as i32;
+        assert_eq!(state, 16);
+        assert_ne!((state >> 1) & 8, 0);
     }
 }
