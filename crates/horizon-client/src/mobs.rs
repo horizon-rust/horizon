@@ -1420,6 +1420,11 @@ pub struct Extra {
     /// Nautilus ATTACK_TARGET_COOLDOWN saved slot: None is absent,
     /// Some(MAX) is permanent, otherwise the remaining lifetime. The value is `counter`.
     pub nautilus_attack_cooldown_ttl: Option<i64>,
+    /// Nautilus: the hits `NautilusAi.setAngerTarget` still has to test, in the
+    /// order they landed, each with its player attacker's UUID.
+    pub nautilus_hits: Vec<(Who, Option<[i32; 4]>)>,
+    /// Nautilus: the UUID `ANGRY_AT` holds when `angry_at` is `Who::Player`.
+    pub angry_player: Option<[i32; 4]>,
     pub counter2: i32,
     pub home: Option<[i32; 3]>,
     /// A copper golem's `openedChestPos`.
@@ -4996,6 +5001,7 @@ impl Mob {
             self.knockback(level, f64::from(0.4f32), dx, dz, &source, amount);
         }
         ai::after_hurt(self, &source);
+        nautilus::after_hurt(self, &source, level.attack().player_uuid);
         if self.health <= 0.0 {
             self.health = 0.0;
             // `LivingEntity.hurtServer`: a killing blow is taken by a

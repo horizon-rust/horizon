@@ -21,11 +21,14 @@ use std::collections::HashMap;
 // `variant` the zombie's variant (0 temperate, 1 warm), `anim_ticks` the
 // dash cooldown and `flag2` dashing, `counter` the attack target cooldown,
 // `counter2` the charge cooldown, `anger` the ticks left of `ANGRY_AT`
-// (at `ai.last_hurt_by`), `ints[1]` the rider's breath effect given,
-// `scratch[1]` a dash whose sound is still to play.
+// (at `angry_at`, a player by `angry_player`), `ints[1]` the rider's breath
+// effect given, `nautilus_hits` the hits `setAngerTarget` still has to test
+// (`after_hurt`), `scratch[1]` a dash whose sound is still to play.
 const DASH_COOLDOWN: i32 = 40;
 const TIME_BETWEEN_ATTACKS: i32 = 80;
 const ANGER_DURATION: i32 = 400;
+/// The hits [`after_hurt`] queues for the brain at most.
+const MAX_QUEUED_HITS: usize = 16;
 const ATTACK_TARGET_COOLDOWN: &str = "minecraft:attack_target_cooldown";
 /// `ZombieNautilusVariants`: the variant keys in index order.
 pub const VARIANTS: [&str; 2] = ["temperate", "warm"];
@@ -353,8 +356,13 @@ pub fn ai_step(
     if m.extra.counter2 > 0 {
         m.extra.counter2 -= 1;
     }
+    set_anger_target(m, w);
     if m.extra.anger > 0 {
         m.extra.anger -= 1;
+        if m.extra.anger == 0 {
+            m.extra.angry_at = None;
+            m.extra.angry_player = None;
+        }
     }
     if m.ai.target.is_none()
         && m.alive()
@@ -438,9 +446,74 @@ fn in_water_at(w: &MobWorld, p: Vec3) -> bool {
 }
 /// `AbstractNautilus.isAggravated`: the brain holds an `ANGRY_AT` or an
 /// `ATTACK_TARGET` memory. Horizon keeps those as the anger timer (whose
-/// target is `last_hurt_by`) and the current attack target.
+/// target is `angry_at`) and the current attack target.
 pub fn aggravated(m: &Mob) -> bool {
     m.extra.anger > 0 || m.ai.target.is_some()
+}
+/// `Sensor.isEntityAttackableIgnoringLineOfSight`: combat conditions within
+/// the follow range, without the line-of-sight test and without a selector
+/// (the world border is only `NautilusAi.ATTACK_TARGET_CONDITIONS`').
+fn attackable_ignoring_sight(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
+    combat_target(m, w, who, Some(m.attrs.follow_range), false)
+}
+/// `TargetingConditions.forCombat().test` with an optional `range` and line
+/// of sight: alive and seen by anyone, `canAttack` (`canBeSeenAsEnemy`, which
+/// refuses an invulnerable target) and not allied, within `max(range * visibility, 2)` (no visibility scaling for
+/// the current `ATTACK_TARGET`, `Sensor`'s `IGNORE_INVISIBILITY` variant).
+fn combat_target(m: &mut Mob, w: &MobWorld, who: Who, range: Option<f64>, sight: bool) -> bool {
+    // `TargetingConditions.test` refuses the targeter itself: the charge scan
+    // walks the body's own box, which holds the nautilus too.
+    if who == Who::Mob(m.id) {
+        return false;
+    }
+    let Some(t) = w.target_info(who) else {
+        return false;
+    };
+    if !t.alive || !t.can_be_seen_as_enemy || m.spares_target(w, who) {
+        return false;
+    }
+    match who {
+        // `TargetingConditions.test`'s `targeter.canAttack(target)` and
+        // `isAlliedTo` read the player the tick selected, the one
+        // `player_in_range` measures and `target_info` describes.
+        Who::Player => {
+            let Some(p) = w.selected_player() else {
+                return false;
+            };
+            // `Player.canBeSeenAsEnemy`: not the `invulnerable` ability, nor
+            // `Entity.isInvulnerable`.
+            if p.creative || p.spectator || p.invulnerable || p.allies.contains(&m.id) {
+                return false;
+            }
+            match range {
+                Some(r) => m.player_in_range(w, r, sight, m.ai.target != Some(Who::Player)),
+                None => !sight || m.sees(w, who),
+            }
+        }
+        Who::Mob(id) => {
+            // `LivingEntity.canBeSeenAsEnemy`: `Entity.isInvulnerable`, the
+            // `Invulnerable` flag or its temporary window.
+            if w.seen(id).is_some_and(|s| s.invulnerable) {
+                return false;
+            }
+            // `targeter.isAlliedTo(target)`: a team mate is not a combat target
+            // (`Entity.isAlliedTo`).
+            if crate::scoreboard::teams_allied(w.teams.of(Who::Mob(m.id)), w.teams.of(who)) {
+                return false;
+            }
+            // `Sensor.isEntityAttackableIgnoringLineOfSight`: the current `ATTACK_TARGET`'s range
+            // ignores its visibility, any other's is scaled by it (`TargetingConditions.test`).
+            let far = range.is_some_and(|r| {
+                let reach = if m.ai.target == Some(who) {
+                    r.max(2.0) * r.max(2.0)
+                } else {
+                    w.reach_sqr(id, m, r)
+                };
+                m.distance_sqr(t.position) > reach
+            });
+            !far && (!sight || m.sees(w, who))
+        }
+    }
 }
 /// `NautilusAi.findNearestValidAttackTarget`: whoever it is angry at, else
 /// now and then (a coin flip every 2400 to 3600 ticks) the nearest pufferfish.
@@ -452,12 +525,14 @@ fn find_target(
     if m.extra.in_love > 0 || !m.fluids.in_water || m.is_baby() || m.extra.tame {
         return None;
     }
+    // `ANGRY_AT` filtered, not erased: a target out of range or out of the
+    // water now is chased again once it is back, while the 400 ticks last.
     if m.extra.anger > 0
-        && let Some(who) = m.ai.last_hurt_by
-        && let Some(t) = w.target_info(who)
-        && t.alive
-        && !(t.is_player && (t.creative || !t.can_be_seen_as_enemy))
-        && in_water_at(w, t.position)
+        && let Some(who) = m.extra.angry_at
+        && angry_at_is_seen(m, w, who)
+        && w.target_info(who)
+            .is_some_and(|t| in_water_at(w, t.position))
+        && attackable_ignoring_sight(m, w, who)
     {
         return Some(who);
     }
@@ -482,11 +557,95 @@ fn find_target(
     })
     .map(|s| Who::Mob(s.id))
 }
-/// `hurtServer`: `NautilusAi.setAngerTarget` for 400 ticks.
-pub fn after_hurt(m: &mut Mob, source: &super::Damage) {
-    if source.attacker.is_some() {
-        m.extra.anger = ANGER_DURATION + 1;
+/// `AbstractNautilus.hurtServer`: a hit with a living source entity (any
+/// damage type) goes to `NautilusAi.setAngerTarget`, which needs the world:
+/// queued for the next brain tick in the order the hits landed, a player's
+/// with their UUID, as the warden keeps its hits.
+pub fn after_hurt(m: &mut Mob, source: &super::Damage, player: Option<[i32; 4]>) {
+    if !is_nautilus(m.species()) || m.extra.client_side {
+        return;
     }
+    let Some(who) = source.attacker else { return };
+    // A brain that never ticks (NoAI) never empties the queue: keep the
+    // latest hits only.
+    if m.extra.nautilus_hits.len() >= MAX_QUEUED_HITS {
+        m.extra.nautilus_hits.remove(0);
+    }
+    let player = player.filter(|_| who == Who::Player);
+    m.extra.nautilus_hits.push((who, player));
+}
+/// `NautilusAi.setAngerTarget` for each hit `after_hurt` queued, in order:
+/// `ANGRY_AT` for 400 ticks, only at a target
+/// `Sensor.isEntityAttackableIgnoringLineOfSight` accepts; any other hit
+/// leaves the anger as it was. A player's hit is tested against that
+/// player: while the tick sees another, it and the hits after it wait for
+/// the tick that sees them (`lan_mobs::player_for` picks them first); a
+/// player who has left the level takes their hit with them.
+fn set_anger_target(m: &mut Mob, w: &MobWorld) {
+    let selected = w.selected_player_identity().map(|(uuid, _)| uuid);
+    let mut hits = std::mem::take(&mut m.extra.nautilus_hits).into_iter();
+    while let Some((who, player)) = hits.next() {
+        if let (Some(uuid), Some(selected)) = (player, selected)
+            && uuid != selected
+        {
+            if w.player_by_uuid(uuid).is_some() {
+                m.extra.nautilus_hits.push((who, player));
+                m.extra.nautilus_hits.extend(hits);
+                return;
+            }
+            continue;
+        }
+        if attackable_ignoring_sight(m, w, who) {
+            m.extra.angry_at = Some(who);
+            m.extra.angry_player = player;
+            m.extra.anger = ANGER_DURATION + 1;
+        }
+    }
+}
+/// `ANGRY_AT` holds its player's UUID: `Who::Player` names them only while
+/// the tick sees that player, not whoever else it selected.
+fn angry_at_is_seen(m: &Mob, w: &MobWorld, who: Who) -> bool {
+    who != Who::Player
+        || match (m.extra.angry_player, w.selected_player_identity()) {
+            (Some(uuid), Some((selected, _))) => uuid == selected,
+            _ => true,
+        }
+}
+/// The players a nautilus's tick must see, first to last: those its queued
+/// hits name, then the one it is angry at while the anger lasts.
+pub fn named_players(m: &Mob) -> impl Iterator<Item = [i32; 4]> + '_ {
+    let angry = (m.extra.anger > 0 && m.extra.angry_at == Some(Who::Player))
+        .then_some(m.extra.angry_player)
+        .flatten();
+    m.extra
+        .nautilus_hits
+        .iter()
+        .filter_map(|hit| hit.1)
+        .chain(angry)
+}
+/// `AbstractNautilus.onSyncedDataUpdated(DASH)`: a dash that starts while the
+/// clock is idle runs for 40 ticks, and DASH is the flag the model reads.
+pub fn set_dashing(m: &mut Mob, dashing: bool) {
+    if m.age > 0 && m.extra.anim_ticks == 0 {
+        m.extra.anim_ticks = DASH_COOLDOWN;
+    }
+    m.extra.flag2 = dashing;
+}
+/// `NautilusAi.ATTACK_TARGET_CONDITIONS` (`ChargeAttack.chargeTargeting`):
+/// combat conditions with no range, in sight, and a selector that wants the
+/// target's whole box in the world border (`WorldBorder.isWithinBounds(AABB)`).
+fn charge_target(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
+    let Some(t) = w.target_info(who) else {
+        return false;
+    };
+    let (lo, hi, edge) = (t.bounds.min_position(), t.bounds.max_position(), 1.0e-5f32);
+    if w.border.is_some_and(|b| {
+        !b.is_within_bounds(lo.x, lo.z, 0.0)
+            || !b.is_within_bounds(hi.x - f64::from(edge), hi.z - f64::from(edge), 0.0)
+    }) {
+        return false;
+    }
+    combat_target(m, w, who, None, true)
 }
 /// `ChargeAttack(80, ..., speed, 2, 12, 11, dash)`: rush straight at the
 /// target and ram it once.
@@ -582,7 +741,32 @@ impl Goal for Charge {
         };
         m.turn_to([t.position.x, t.eye_y, t.position.z], 360.0, 360.0);
         m.velocity = self.velocity;
-        if !m.bounds().intersects(t.bounds) {
+        // `level.getEntities(..., body.getBoundingBox(), chargeTargeting, ..., 1)`:
+        // the first entity in the nautilus' own box, not the remembered target.
+        let mut hit = None;
+        for s in cx.w.others_near(m.bounds()) {
+            if !s.bounds.intersects(m.bounds()) {
+                continue;
+            }
+            let who = Who::Mob(s.id);
+            if charge_target(m, cx.w, who) {
+                hit = Some((who, s.vehicle == Some(m.id)));
+                break;
+            }
+        }
+        if hit.is_none()
+            && let Some(p) = cx.w.selected_player()
+            && p.bounds.intersects(m.bounds())
+            && charge_target(m, cx.w, Who::Player)
+        {
+            // `hasPassenger(entity)`: this player rides this nautilus, not
+            // just anyone riding it.
+            hit = Some((Who::Player, p.riding_vehicle == Some(m.id)));
+        }
+        let Some((who, passenger)) = hit else {
+            return;
+        };
+        if passenger {
             return;
         }
         // dealDamageToTarget and dealKnockBack (causeExtraKnockback along its facing).
@@ -988,7 +1172,7 @@ mod hostile_target_tests {
     use std::sync::Arc;
 
     /// A pool from x -8 to 8, with a stone wall at x = 3 when `wall`.
-    fn pool(
+    pub(super) fn pool(
         wall: bool,
     ) -> impl FnOnce(&mut crate::world::World, &horizon_world::registry::BlockRegistry) {
         move |world, registry| {
@@ -1063,6 +1247,10 @@ mod hostile_target_tests {
         assert!(beyond.iter().all(Option::is_none), "{beyond:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "nautilus_target_tests.rs"]
+mod target_tests;
 
 #[cfg(test)]
 mod cooldown_memory_tests {

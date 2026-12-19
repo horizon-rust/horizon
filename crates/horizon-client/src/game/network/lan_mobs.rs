@@ -49,6 +49,24 @@ pub(super) fn player_for(
             }
         }
     }
+    // A nautilus's queued hits and its `ANGRY_AT` name their player by UUID:
+    // its tick sees that player, not the last one to hit it or the nearest.
+    // Its anger keeps them while they are in play, as `choose` keeps a target.
+    if horizon_client::mobs::nautilus::is_nautilus(m.species()) {
+        let pending = m.extra.nautilus_hits.len();
+        for (i, uuid) in horizon_client::mobs::nautilus::named_players(m).enumerate() {
+            let hit = i < pending;
+            let keep = |v: &PlayerView| {
+                v.uuid == uuid && (hit || v.hidden || v.alive && !v.creative && !v.spectator)
+            };
+            if host.is_some_and(keep) {
+                return (None, true);
+            }
+            if let Some((conn, _)) = guests.iter().find(|(_, v)| keep(v)) {
+                return (Some(*conn), true);
+            }
+        }
+    }
     // A tame cat reads its owner wherever they are while they sleep, or just
     // woke up (`CatRelaxOnOwnerGoal` uses `getOwner`, not the nearest player).
     if m.species() == Species::Cat
@@ -66,7 +84,8 @@ pub(super) fn player_for(
     // Neutral mob anger (`NeutralMob` keeps the angry-at UUID) outlasts the
     // 100 ticks of `getLastHurtByMob`: while it lasts, the mob keeps that
     // player, not whoever is nearest.
-    let angry = m.extra.angry_at == Some(Who::Player)
+    // A nautilus's anger names its player by UUID, handled above.
+    let angry = (m.extra.angry_at == Some(Who::Player) && m.extra.angry_player.is_none())
         || (m.species() == Species::Bee
             && horizon_client::mobs::bee::get(m).and_then(|b| b.angry_at) == Some(Who::Player));
     let targeting = m.ai.target == Some(Who::Player)
@@ -1251,6 +1270,54 @@ mod tests {
         assert_eq!(player_for(&wolf, None, &guests, Some(7)).0, Some(7));
         wolf.extra.angry_at = None;
         assert_eq!(player_for(&wolf, None, &guests, Some(7)).0, Some(8));
+    }
+
+    /// A nautilus's `ANGRY_AT` and its queued hits name their player by UUID:
+    /// its tick sees that player, not the last guest to hit it (`bound`) nor
+    /// the nearest, while the anger lasts and the player is in play.
+    #[test]
+    fn a_nautilus_sees_the_player_its_anger_and_hits_name() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.local/horizon-client")
+            .join(horizon_core::VANILLA_VERSION);
+        let Ok(types) = horizon_client::mobs::MobTypes::load(&root) else {
+            return;
+        };
+        let kind = std::sync::Arc::new(types.types["minecraft:nautilus"].clone());
+        let mut m = Mob::new(1, kind, MOB, 0.0);
+        let (a, b) = ([1, 0, 0, 1], [2, 0, 0, 2]);
+        let guest = |x, uuid| {
+            let mut v = view(x, false);
+            v.uuid = uuid;
+            v
+        };
+        let guests = vec![(7, guest(2.0, b)), (8, guest(9.0, a))];
+        m.age = 500;
+        m.extra.anger = 300;
+        m.extra.angry_at = Some(Who::Player);
+        m.extra.angry_player = Some(a);
+        // Guest 7 hit it last, out of its range: the anger stays on guest 8.
+        m.ai.last_hurt_by = Some(Who::Player);
+        m.ai.last_hurt_by_time = 450;
+        assert_eq!(player_for(&m, None, &guests, Some(7)), (Some(8), true));
+        // A creative angry player is not held; once the anger ends, nor is a
+        // survival one.
+        let creative = vec![(7, guest(2.0, b)), (8, view_with(9.0, true, a))];
+        assert_eq!(player_for(&m, None, &creative, Some(8)).0, Some(7));
+        m.extra.anger = 0;
+        m.ai.last_hurt_by = None;
+        assert_eq!(player_for(&m, None, &guests, Some(8)).0, Some(7));
+        // A queued hit by guest 7 comes first, creative or not: its test must
+        // read that player.
+        m.extra.nautilus_hits.push((Who::Player, Some(b)));
+        let creative = vec![(7, view_with(2.0, true, b)), (8, guest(9.0, a))];
+        assert_eq!(player_for(&m, None, &creative, Some(8)), (Some(7), true));
+    }
+
+    fn view_with(x: f64, creative: bool, uuid: [i32; 4]) -> PlayerView {
+        let mut v = view(x, creative);
+        v.uuid = uuid;
+        v
     }
 
     /// arismoko/horizon#3806 cases 1 to 3: a mob's player target, host or guest, is kept tick
