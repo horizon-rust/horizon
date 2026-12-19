@@ -5362,6 +5362,8 @@ impl Game<'_> {
         let mut hits = Vec::new();
         // Shulker bullets a fire hurt destroyed in their tick.
         let mut burned = Vec::new();
+        // Fireballs that re-ignited themselves in their tick.
+        let mut thawed = Vec::new();
         // The breezes that deflected a projectile, and where.
         let mut deflections: Vec<(u32, [f64; 3])> = Vec::new();
         let mut arrow_events = Vec::new();
@@ -5612,6 +5614,9 @@ impl Game<'_> {
                     if p.take_fire_destroyed() {
                         burned.push(p.clone());
                     }
+                    if p.kind.is_item_fireball() {
+                        thawed.push(p.id);
+                    }
                     // AbstractHurtingProjectile.tick ends with createParticleTrail.
                     if super::remote_projectiles::has_smoke_trail(&p.kind) {
                         trails.push(p.position);
@@ -5820,6 +5825,13 @@ impl Game<'_> {
             horizon_client::join_seq::RestoreOrder::SpawnsFirst,
         );
         section_steps::finish(self, section_steps);
+        // `AbstractHurtingProjectile.tick` ignites a fireball every tick, and
+        // `Entity.igniteForTicks` clears its freeze.
+        for id in thawed {
+            if let Some(horizon_core::nbt::Tag::Compound(raw)) = self.persist.raw.get_mut(&id) {
+                raw.remove(&"TicksFrozen".into());
+            }
+        }
         for mut p in burned {
             // `ShulkerBullet.hurtServer`: the hurt sound and crit burst, then
             // `destroy` (its entity_damage game event) as the bullet goes.

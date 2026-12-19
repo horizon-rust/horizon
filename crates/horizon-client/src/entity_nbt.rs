@@ -225,6 +225,14 @@ pub fn count_down_fire(tag: &mut Tag) {
         put_map(c, "Fire", Tag::Short(ticks - 1));
     }
 }
+/// `Entity.processPortalCooldown` for an entity Horizon keeps as its loaded
+/// compound, outside the portal pass: one tick off a positive `PortalCooldown`.
+pub fn count_down_portal_cooldown(tag: &mut Tag) {
+    let cooldown = tag.get("PortalCooldown").and_then(int_value).unwrap_or(0);
+    if cooldown > 0 {
+        put(tag, "PortalCooldown", Tag::Int(cooldown - 1));
+    }
+}
 /// `Entity.baseTick` of a fire-immune entity (an `AreaEffectCloud`): a positive
 /// `Fire` is cleared on its tick, while a loaded 0 or negative value stays.
 pub fn clear_positive_fire(tag: &mut Tag) {

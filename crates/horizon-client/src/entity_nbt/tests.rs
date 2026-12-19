@@ -3275,6 +3275,23 @@ fn a_loaded_fire_counts_down_and_a_cloud_clears_it() {
     assert_eq!(cleared("{Age:5}"), None);
 }
 
+/// `Entity.processPortalCooldown` takes one tick off a positive
+/// `PortalCooldown`; 0, a negative value and an absent field stay.
+#[test]
+fn a_loaded_portal_cooldown_counts_down_to_zero() {
+    let ticked = |snbt: &str| {
+        let mut tag = horizon_core::nbt::parse_snbt(snbt).unwrap().0;
+        super::count_down_portal_cooldown(&mut tag);
+        tag.get("PortalCooldown").cloned()
+    };
+    assert_eq!(ticked("{PortalCooldown:250}"), Some(Tag::Int(249)));
+    assert_eq!(ticked("{PortalCooldown:1}"), Some(Tag::Int(0)));
+    assert_eq!(ticked("{PortalCooldown:0}"), Some(Tag::Int(0)));
+    assert_eq!(ticked("{PortalCooldown:-5}"), Some(Tag::Int(-5)));
+    assert_eq!(ticked("{PortalCooldown:3b}"), Some(Tag::Int(2)));
+    assert_eq!(ticked("{Age:5}"), None);
+}
+
 #[test]
 fn armor_stand_body_yaw_nbt_load_and_override() {
     let tag = horizon_core::nbt::parse_snbt("{Pos:[1.0d,64.0d,2.0d],Rotation:[135.0f,10.0f]}")

@@ -187,6 +187,102 @@ fn merged_portal_cooldowns_reach_live_rockets_and_tridents() {
     }
 }
 
+/// The kinds the portal pass does not walk still run `Entity.handlePortal`:
+/// `AreaEffectCloud`, `EvokerFangs` and `EyeOfEnder` through `Entity.baseTick`,
+/// `EndCrystal` from its own `tick`. Their saved `PortalCooldown` counts down
+/// once a tick, and counts from a merged value (`/data merge` takes no crystal).
+#[test]
+#[ignore = "daily"]
+fn kinds_outside_the_portal_pass_count_their_cooldown_down() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    let kinds = [
+        ("area_effect_cloud", "Duration:600,Radius:1f"),
+        ("evoker_fangs", "Warmup:100"),
+        ("eye_of_ender", "NoGravity:1b"),
+        ("end_crystal", "ShowBottom:0b"),
+    ];
+    for (n, (kind, fields)) in kinds.into_iter().enumerate() {
+        let n = n as i32 + 10;
+        assert!(
+            game.run_command(&format!(
+                "summon {kind} 12.5 104 12.5 {{{fields},PortalCooldown:10,UUID:[I;24725,0,0,{n}]}}"
+            )),
+            "{kind}"
+        );
+    }
+    let cooldowns = |game: &mut Game<'_>| {
+        [10, 11, 12, 13].map(|n| {
+            let target = game.target_with_uuid([24725, 0, 0, n]).unwrap();
+            match game
+                .command_target_nbt(target)
+                .unwrap()
+                .get("PortalCooldown")
+            {
+                Some(Tag::Int(cooldown)) => *cooldown,
+                other => panic!("{n}: {other:?}"),
+            }
+        })
+    };
+    assert_eq!(cooldowns(&mut game), [10; 4], "loaded");
+    step(&mut game, 3);
+    assert_eq!(cooldowns(&mut game), [7; 4], "after 3 ticks");
+    for n in 10..13 {
+        assert!(game.run_command(&format!(
+            "data merge entity 00006095-0000-0000-0000-{n:012x} {{PortalCooldown:2}}"
+        )));
+    }
+    assert_eq!(cooldowns(&mut game), [2, 2, 2, 7], "the merged value");
+    step(&mut game, 1);
+    assert_eq!(cooldowns(&mut game), [1, 1, 1, 6], "after the merge");
+    step(&mut game, 6);
+    assert_eq!(cooldowns(&mut game), [0; 4], "expired");
+}
+
+/// What a tick does to a loaded `Fire` and `TicksFrozen` reaches `/data get`
+/// and the chunk save: `EndCrystal` is fire immune and resets its `Fire`, an
+/// `ExperienceOrb` burns down, and a `Fireball` re-ignites itself, which clears
+/// its freeze (`Entity.igniteForTicks`).
+#[test]
+#[ignore = "daily"]
+fn a_ticked_fire_and_freeze_are_saved_over_the_loaded_ones() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    for command in [
+        "summon end_crystal 4.5 104 12.5 {Fire:300s,UUID:[I;24725,0,0,20]}",
+        "summon experience_orb 8.5 104 12.5 \
+         {Fire:300s,Invulnerable:1b,NoGravity:1b,UUID:[I;24725,0,0,21]}",
+        "summon fireball 12.5 104 12.5 {TicksFrozen:60,UUID:[I;24725,0,0,22]}",
+    ] {
+        assert!(game.run_command(command), "{command}");
+    }
+    let read = |game: &mut Game<'_>, n: i32| {
+        let target = game.target_with_uuid([24725, 0, 0, n]).unwrap();
+        let tag = game.command_target_nbt(target).unwrap();
+        (tag.get("Fire").cloned(), tag.get("TicksFrozen").cloned())
+    };
+    let fire = |ticks| Some(Tag::Short(ticks));
+    assert_eq!(read(&mut game, 20), (fire(300), None), "crystal loaded");
+    assert_eq!(read(&mut game, 21), (fire(300), None), "orb loaded");
+    let frozen = Some(Tag::Int(60));
+    assert_eq!(read(&mut game, 22), (fire(0), frozen), "fireball loaded");
+    step(&mut game, 1);
+    assert_eq!(read(&mut game, 20), (fire(0), None), "crystal ticked");
+    assert_eq!(read(&mut game, 21), (fire(299), None), "orb ticked");
+    assert_eq!(read(&mut game, 22), (fire(20), None), "fireball ticked");
+
+    let keys = std::collections::HashSet::from([(0, 0)]);
+    let saved = game.save_orb(0, &keys).unwrap().1;
+    assert_eq!(saved.get("Fire"), Some(&Tag::Short(299)), "orb chunk save");
+    let saved = game.save_projectile(0, &keys).unwrap().1;
+    assert_eq!(saved.get("TicksFrozen"), None, "fireball chunk save");
+
+    let merge = "data merge entity 00006095-0000-0000-0000-000000000015 {Fire:50s}";
+    assert!(game.run_command(merge));
+    step(&mut game, 1);
+    assert_eq!(read(&mut game, 21), (fire(49), None), "orb after a merge");
+}
+
 /// A falling block keeps its cooldown in its own portal state: a merged
 /// `PortalCooldown` reaches it, and the command read writes the live value.
 #[test]
