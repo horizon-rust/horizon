@@ -2490,6 +2490,10 @@ struct Game<'a> {
     fangs: fangs::FangState,
     /// The local player as a model (third person, the inventory).
     player_model: Option<Mob>,
+    /// Whether a player model may still carry a pose a mod set (`set_player_pose`) in an earlier
+    /// frame: set while a mod listens, so the frame after the last listener left clears them once.
+    /// Each window's own, since splitscreen windows share the thread.
+    players_posed: bool,
     block_entity_tick_key: Option<block_entity_tick_items::Key>,
     block_entity_tick_items: Option<Box<block_entity_tick_items::Scope>>,
     /// Shapes a block entity published from inside its own tick (`block_entity_tick_shapes`).
@@ -9162,16 +9166,19 @@ impl Game<'_> {
         );
         let _projection_frame = world_camera_active.then(|| self.activate_projection_frame());
         pr.lap("pr_projection");
-        // Held-arm poses for this frame's draws, extracted before the HUD builds
-        // its inventory preview of the player model, so the preview and the
-        // world geometry pose the arms the same way.
         // Local player skin override is resolved once here; the HUD's skin resolution
         // re-applies it (see `reapply_local_player_skin_override`) so previews and
         // world/hand extraction below all draw the override, and it is restored after
         // the hand.
+        // Held-arm poses for this frame's draws, extracted before the HUD builds
+        // its inventory preview of the player model, so the preview and the
+        // world geometry pose the arms the same way.
+        // The mods' `set_player_pose`: each player model's body for this frame, before any is
+        // drawn, the inventory's preview of the player in the HUD as much as the entity pass.
         if !title {
             self.extract_arm_poses();
             self.apply_local_player_skin_override();
+            self.pose_players(alpha as f32);
         }
         // GUI hooks project against this frame's camera, including its bob/spin and FOV.
         let mut hud = self.prepare_frame_hud(size, reload_frame);
@@ -12368,6 +12375,7 @@ impl<'a> Game<'a> {
             requested_camera_type: Default::default(),
             fangs: Default::default(),
             player_model: None,
+            players_posed: false,
         };
         game.reset_entity_residency();
         Ok(game)
