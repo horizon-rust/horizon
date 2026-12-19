@@ -591,7 +591,7 @@ fn convert_command_preserves_feature_gated_mod_and_datapack_item_tags_both_ways(
         if include_server_tag {
             chunk.set(2, y, 0, 7); // minecraft:chest
         }
-        let mut full_tag = save::encode_with(&chunk, registry, &biomes, Some(&tables), shape);
+        let mut full_tag = save::encode_with(&chunk, &registry, &biomes, Some(&tables), shape);
         let lock_chest = |x: i32, z: i32, item_tag: &str| {
             Tag::compound([
                 ("id", Tag::String("minecraft:chest".into())),
