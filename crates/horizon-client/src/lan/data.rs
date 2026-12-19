@@ -687,6 +687,39 @@ fn pack_entries(
     }
 }
 
+/// A mod's level with a held time runs on a clock of its own, named after it (or by the type's
+/// `default_clock`): no client has that clock, so its empty data (`WorldClock.DIRECT_CODEC`)
+/// is always sent.
+fn mod_world_clocks(
+    mods: &[horizon_world::worldgen::overrides::ModDimension],
+    entries: &mut Vec<((String, String), Value, bool)>,
+) {
+    for dimension in mods {
+        let Ok(fields) = serde_json::from_str::<Value>(&dimension.dimension_type) else {
+            continue;
+        };
+        if fields.get("fixed_time").and_then(Value::as_i64).is_none() {
+            continue;
+        }
+        let named = match &fields["default_clock"] {
+            Value::String(id) => Some(id.as_str()),
+            Value::Object(o) => o.get("id").and_then(Value::as_str),
+            _ => None,
+        };
+        let Some((ns, path)) = named.unwrap_or(&dimension.id).split_once(':') else {
+            continue;
+        };
+        if entries.iter().any(|((n, p), ..)| n == ns && p == path) {
+            continue;
+        }
+        entries.push((
+            (ns.to_owned(), path.to_owned()),
+            Value::Object(Default::default()),
+            true,
+        ));
+    }
+}
+
 /// The mods' dimension types, below the packs': the overworld's with the
 /// mod's fields over it. No client knows them, so their data is always sent.
 fn mod_dimension_types(
@@ -1082,6 +1115,13 @@ impl SyncData {
                     let (ns, p) = id.split_once(':').unwrap_or(("minecraft", &id));
                     entries.push(((ns.to_owned(), p.to_owned()), v, true));
                 }
+            }
+            if *key == "minecraft:world_clock" {
+                // A mod's level with a held time runs on a clock of its own; no client has it.
+                mod_world_clocks(
+                    horizon_world::worldgen::overrides::mod_dimensions(),
+                    &mut entries,
+                );
             }
             condition_filter::filter(
                 &mut entries,
@@ -2571,6 +2611,36 @@ mod tests {
             serde_json::json!({"min_y":0,"height":64})
         );
         assert!(!entry("overworld").2);
+    }
+
+    #[test]
+    fn a_held_time_levels_clock_is_sent() {
+        use horizon_world::worldgen::overrides::ModDimension;
+        let dimension = |id: &str, ty: &str| ModDimension {
+            id: id.into(),
+            stem: String::new(),
+            dimension_type: ty.into(),
+            sea_level: None,
+        };
+        let mut entries = vec![(
+            ("minecraft".to_owned(), "overworld".to_owned()),
+            Value::Object(Default::default()),
+            false,
+        )];
+        mod_world_clocks(
+            &[
+                dimension(
+                    "test:noon",
+                    r#"{"fixed_time":6000,"default_clock":"test:noon"}"#,
+                ),
+                dimension("test:plain", r#"{"has_fixed_time":true}"#),
+            ],
+            &mut entries,
+        );
+        assert_eq!(entries.len(), 2);
+        let (_, clock, sent) = entries.iter().find(|((_, p), ..)| p == "noon").unwrap();
+        assert!(*sent, "no client knows a mod's clock");
+        assert_eq!(*clock, Value::Object(Default::default()));
     }
 
     #[test]
