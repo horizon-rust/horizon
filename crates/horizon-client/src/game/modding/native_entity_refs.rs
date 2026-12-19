@@ -3401,7 +3401,7 @@ pub(super) mod tests {
                 };
                 let level = horizon_client::health::DamageLevel::of(
                     &mut game.world,
-                    registry,
+                    &registry,
                     None,
                     Some(&game.pack.block_registries),
                     &game.damage_hooks,
@@ -3604,7 +3604,7 @@ pub(super) mod tests {
             assert_eq!(game.level_block_state(level, [0, 127, 0]), Some(stone));
             assert_eq!(
                 game.level_block(level, [0, 127, 0])
-                    .and_then(mod_api::__private::block_key_id),
+                    .and_then(mod_api::__private::block_key_id).as_deref(),
                 Some("minecraft:stone")
             );
             assert!(game.native_level_write_allowed(level, [0, 127, 0]));

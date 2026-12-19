@@ -4401,7 +4401,7 @@ mod tests {
                 game.tick_hopper(hopper);
             }
             game.save_level(true).unwrap();
-            let mut loaded = game.save.load(0, 0, registry, world_biomes!(game)).unwrap();
+            let mut loaded = game.save.load(0, 0, &registry, world_biomes!(game)).unwrap();
             let slots = |pos| {
                 loaded
                     .block_entities

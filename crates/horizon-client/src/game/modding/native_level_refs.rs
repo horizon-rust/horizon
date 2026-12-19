@@ -3286,7 +3286,7 @@ mod tests {
             game.save
                 .save(
                     &[game.world.chunks.get(&(0, 0)).unwrap().clone()],
-                    registry,
+                    &registry,
                     game.res.biomes(),
                 )
                 .unwrap();
@@ -3294,7 +3294,7 @@ mod tests {
             let shape = game.world.shape;
             game.native_levels_closing();
             let save = SaveDir::new(root, shape);
-            let chunk = save.load(0, 0, registry, game.res.biomes()).unwrap();
+            let chunk = save.load(0, 0, &registry, game.res.biomes()).unwrap();
             game.world = World::new(registry.default_state("minecraft:air").unwrap(), 0);
             game.world.chunks.insert((0, 0), Arc::new(chunk));
             game.save = Arc::new(save);
@@ -3667,9 +3667,9 @@ mod tests {
             // A validation is shown one controller's tickets, whichever mod hears it.
             let seen = SEEN.take();
             let quarry_seen = vec![[1, 64, 1], [9, 64, 9]];
-            assert!(seen.contains(&("machines:quarry", quarry_seen.clone())));
-            assert!(seen.contains(&("machines:drill", vec![[1, 64, 1]])));
-            assert!(seen.contains(&("other:vault", vec![[1, 64, 1]])));
+            assert!(seen.contains(&("machines:quarry".to_string(), quarry_seen.clone())));
+            assert!(seen.contains(&("machines:drill".to_string(), vec![[1, 64, 1]])));
+            assert!(seen.contains(&("other:vault".to_string(), vec![[1, 64, 1]])));
             assert!(
                 seen.iter().all(|(id, _)| *id != "machines:plain"),
                 "never asked"

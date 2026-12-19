@@ -6500,7 +6500,7 @@ pub(super) mod fake_action_tests {
             let level = game.level(game.dim.id()).unwrap();
             assert_eq!(
                 game.level_block(level, [0, 64, 0])
-                    .and_then(mod_api::__private::block_key_id),
+                    .and_then(mod_api::__private::block_key_id).as_deref(),
                 Some("minecraft:water")
             );
             assert_eq!(
@@ -6721,7 +6721,7 @@ pub(super) mod fake_action_tests {
             let level = game.level(game.dim.id()).unwrap();
             assert_eq!(
                 game.level_block(level, [2, 64, 2])
-                    .and_then(mod_api::__private::block_key_id),
+                    .and_then(mod_api::__private::block_key_id).as_deref(),
                 Some("minecraft:water")
             );
             place(game, [1, 64, 0], "minecraft:chest");
@@ -6750,7 +6750,7 @@ pub(super) mod fake_action_tests {
             );
             assert_eq!(
                 game.level_block(level, [1, 65, 0])
-                    .and_then(mod_api::__private::block_key_id),
+                    .and_then(mod_api::__private::block_key_id).as_deref(),
                 Some("minecraft:oak_log")
             );
             assert_eq!(
@@ -6945,7 +6945,7 @@ pub(super) mod fake_action_tests {
                     let level = game.level(game.dim.id()).unwrap();
                     assert_eq!(
                         game.level_block(level, [1, 64, 0])
-                            .and_then(mod_api::__private::block_key_id),
+                            .and_then(mod_api::__private::block_key_id).as_deref(),
                         Some("minecraft:air")
                     );
                     assert_eq!(held(game, 2), Some(ItemStack::new("minecraft:diamond", 1)));
@@ -7278,7 +7278,7 @@ pub(super) mod fake_action_tests {
                 Ok(ActionOutcome::Consumed)
             );
             assert_eq!(
-                level_block(game, pos).and_then(mod_api::__private::block_key_id),
+                level_block(game, pos).and_then(mod_api::__private::block_key_id).as_deref(),
                 Some("minecraft:air")
             );
             // Air breaks nothing; bedrock, which no digging breaks (destroy time -1), stays;
@@ -7293,7 +7293,7 @@ pub(super) mod fake_action_tests {
                 Ok(ActionOutcome::Passed)
             );
             assert_eq!(
-                level_block(game, [-1, 63, 0]).and_then(mod_api::__private::block_key_id),
+                level_block(game, [-1, 63, 0]).and_then(mod_api::__private::block_key_id).as_deref(),
                 Some("minecraft:bedrock")
             );
             place(game, [3, 64, 3], "minecraft:stone");
@@ -7314,7 +7314,7 @@ pub(super) mod fake_action_tests {
                 Ok(ActionOutcome::Consumed)
             );
             assert_eq!(
-                level_block(game, [1, 63, 0]).and_then(mod_api::__private::block_key_id),
+                level_block(game, [1, 63, 0]).and_then(mod_api::__private::block_key_id).as_deref(),
                 Some("minecraft:air")
             );
         });
@@ -7330,7 +7330,7 @@ pub(super) mod fake_action_tests {
                     "game mode {mode}, holding {item:?}"
                 );
                 assert_eq!(
-                    level_block(game, pos).and_then(mod_api::__private::block_key_id),
+                    level_block(game, pos).and_then(mod_api::__private::block_key_id).as_deref(),
                     Some("minecraft:stone")
                 );
             });
@@ -7418,7 +7418,7 @@ pub(super) mod fake_action_tests {
             let level = game.level(game.dim.id()).unwrap();
             assert_eq!(
                 game.level_block(level, [1, 64, 0])
-                    .and_then(mod_api::__private::block_key_id),
+                    .and_then(mod_api::__private::block_key_id).as_deref(),
                 Some("minecraft:oak_sign")
             );
         });
@@ -7695,7 +7695,7 @@ pub(super) mod fake_action_tests {
                 let level = game.level(game.dim.id()).unwrap();
                 assert_eq!(
                     game.level_block(level, [10, 64, 0])
-                        .and_then(mod_api::__private::block_key_id),
+                        .and_then(mod_api::__private::block_key_id).as_deref(),
                     Some("minecraft:oak_log")
                 );
                 assert_eq!(
@@ -7715,7 +7715,7 @@ pub(super) mod fake_action_tests {
                 );
                 assert_eq!(
                     game.level_block(level, far)
-                        .and_then(mod_api::__private::block_key_id),
+                        .and_then(mod_api::__private::block_key_id).as_deref(),
                     Some("minecraft:air")
                 );
             });

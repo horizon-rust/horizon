@@ -101,9 +101,9 @@ impl Game<'_> {
             self.potions.effects.list.retain(|e| &*e.id != def.id);
         } else if let Some(m) = self.mob_index.get_mut(&mut self.mobs, p.id as u32) {
             let id = horizon_client::brewing::namespaced(def.id);
-            m.extra.effects.retain(|e| &*e.id != &*id);
-            m.extra.ambient_effects.retain(|x| &**x != &*id);
-            m.extra.hidden_effects.retain(|x| &**x != &*id);
+            m.extra.effects.retain(|e| *e.id != *id);
+            m.extra.ambient_effects.retain(|x| **x != *id);
+            m.extra.hidden_effects.retain(|x| **x != *id);
         }
     }
     /// ClientPacketListener.handleUpdateMobEffect (`LivingEntity.forceAddEffect`): the effect
@@ -122,8 +122,8 @@ impl Game<'_> {
             if let Some(m) = self.mob_index.get_mut(&mut self.mobs, p.id as u32) {
                 let id = horizon_client::brewing::namespaced(def.id);
                 m.load_effect(horizon_client::mobs::StoredEffect::from_instance(&id, &e));
-                m.extra.ambient_effects.retain(|x| &**x != &*id);
-                m.extra.hidden_effects.retain(|x| &**x != &*id);
+                m.extra.ambient_effects.retain(|x| **x != *id);
+                m.extra.hidden_effects.retain(|x| **x != *id);
                 if e.ambient {
                     m.extra.ambient_effects.push(std::sync::Arc::from(&*id));
                 }

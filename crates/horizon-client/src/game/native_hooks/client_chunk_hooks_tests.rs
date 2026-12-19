@@ -359,9 +359,13 @@ fn a_client_reports_the_piston_replay_before_the_matching_update() {
                 // Both writes to the arm cell are deferred until the replay finishes.
                 game.world.set(3, 63, z, stone).unwrap();
                 game.world.set(3, 64, z, torch).unwrap();
-                expected.push(("minecraft:torch", "minecraft:air", false));
+                expected.push(("minecraft:torch".to_string(), "minecraft:air".to_string(), false));
             }
-            expected.push(("minecraft:air", "minecraft:moving_piston", false));
+            expected.push((
+                "minecraft:air".to_string(),
+                "minecraft:moving_piston".to_string(),
+                false,
+            ));
             game.handle_packet(C::BlockEvent(play::BlockEvent {
                 pos: [2, 64, z],
                 b0: 0,

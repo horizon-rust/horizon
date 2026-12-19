@@ -110,7 +110,7 @@ fn a_block_part_hears_a_piston_destroy_it_before_the_move_overwrites_its_cells()
                 .add_empty_chunk(ChunkPos::new(0, 0))
                 .unwrap();
             let registry = game.pack.assets.registry.clone();
-            let piston = state(registry, "minecraft:piston", &[("facing", "east")]);
+            let piston = state(&registry, "minecraft:piston", &[("facing", "east")]);
             let [power, torch_state, stone, dirt] = [
                 "minecraft:redstone_block",
                 "minecraft:torch",

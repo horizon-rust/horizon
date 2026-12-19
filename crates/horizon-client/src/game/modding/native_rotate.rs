@@ -180,7 +180,7 @@ mod tests {
                 horizon_world::native_worldgen_hooks::publish_context(Arc::new(
                     load.worldgen_context([]),
                 ));
-                f(game, registry, &index);
+                f(game, &registry, &index);
             });
         });
     }

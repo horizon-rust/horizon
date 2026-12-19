@@ -280,7 +280,7 @@ fn every_started_server_stops_and_saves_even_when_startup_or_ticks_fail() {
                         if config_panic {
                             let registry = game.pack.assets.registry.clone();
                             let chunk =
-                                game.save.load(0, 0, registry, world_biomes!(game)).unwrap();
+                                game.save.load(0, 0, &registry, world_biomes!(game)).unwrap();
                             assert_eq!(
                                 chunk.block(1, 64, 1),
                                 registry.default_state("minecraft:stone").unwrap()

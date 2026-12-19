@@ -1385,14 +1385,14 @@ mod tests {
                 host.block_item(mod_platform::__private::part_tests::block_key(
                     "minecraft:stone"
                 ))
-                .and_then(mod_api::__private::item_key_id),
+                .and_then(mod_api::__private::item_key_id).as_deref(),
                 Some("minecraft:stone")
             );
             assert_eq!(
                 host.block_item(mod_platform::__private::part_tests::block_key(
                     "minecraft:water"
                 ))
-                .and_then(mod_api::__private::item_key_id),
+                .and_then(mod_api::__private::item_key_id).as_deref(),
                 Some("minecraft:air")
             );
             let item = |id| mod_api::__private::item_key(id).unwrap();

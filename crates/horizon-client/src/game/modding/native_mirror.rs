@@ -148,7 +148,7 @@ mod tests {
                 // `/place template … clockwise_90 left_right`, as a template places a state:
                 // LEFT_RIGHT turns north to south, then CLOCKWISE_90 turns south to west.
                 let place = |name: &str| {
-                    let state = facing(registry, name, "north");
+                    let state = facing(&registry, name, "north");
                     let pos = [4, 64, 2];
                     let mirrored = transforms.mirror_at(state, pos, Mirror::LeftRight);
                     transforms.rotate_at(mirrored, pos, Rotation::Clockwise90)
@@ -156,16 +156,16 @@ mod tests {
                 // No part answers for the blast furnace: the game's own mirror and rotation.
                 assert_eq!(
                     place("minecraft:blast_furnace"),
-                    facing(registry, "minecraft:blast_furnace", "west")
+                    facing(&registry, "minecraft:blast_furnace", "west")
                 );
                 // The part's east, then the game's rotation of it.
                 assert_eq!(
                     place("minecraft:furnace"),
-                    facing(registry, "minecraft:furnace", "south")
+                    facing(&registry, "minecraft:furnace", "south")
                 );
                 // `rotate` is asked with the state `mirror` answered.
                 let east = index
-                    .to_api(facing(registry, "minecraft:furnace", "east"))
+                    .to_api(facing(&registry, "minecraft:furnace", "east"))
                     .unwrap();
                 assert_eq!(
                     *TURNED.lock().unwrap_or_else(PoisonError::into_inner),
@@ -173,12 +173,12 @@ mod tests {
                 );
                 let asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 let north = index
-                    .to_api(facing(registry, "minecraft:furnace", "north"))
+                    .to_api(facing(&registry, "minecraft:furnace", "north"))
                     .unwrap();
                 assert_eq!(asked, [(north, [4, 64, 2], StructureMirror::LeftRight)]);
                 // A state of another block, and a panicking part, keep the game's state.
                 for name in ["minecraft:smoker", "minecraft:lectern"] {
-                    assert_eq!(place(name), facing(registry, name, "west"));
+                    assert_eq!(place(name), facing(&registry, name, "west"));
                 }
             });
         });

@@ -81,9 +81,9 @@ fn stateful_creation_uses_actual_state_and_preserves_existing_entity() {
         let registry = game.pack.assets.registry.clone();
         let default = registry.default_state(BLOCK).unwrap();
         let populated =
-            crate::game::native_hooks::with_property(registry, default, "rotation", "1").unwrap();
+            crate::game::native_hooks::with_property(&registry, default, "rotation", "1").unwrap();
         let empty =
-            crate::game::native_hooks::with_property(registry, default, "rotation", "2").unwrap();
+            crate::game::native_hooks::with_property(&registry, default, "rotation", "2").unwrap();
         assert_ne!(
             populated, default,
             "the factory must see a non-default state"

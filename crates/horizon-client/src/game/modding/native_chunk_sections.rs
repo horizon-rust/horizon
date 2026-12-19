@@ -419,7 +419,7 @@ mod tests {
             let mut saved = Chunk::empty(3, 3);
             saved.lit = true;
             game.save
-                .save(&[Arc::new(saved)], registry, game.res.biomes())
+                .save(&[Arc::new(saved)], &registry, game.res.biomes())
                 .unwrap();
             let wait = |game: &mut super::Game<'_>, id: u64| {
                 for _ in 0..500 {
@@ -446,7 +446,7 @@ mod tests {
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let erased = level.delete_chunks(game, &[(3, 3), (0, 0)]).unwrap();
             assert_eq!(erased, 1, "the loaded chunk stays");
-            assert!(game.save.load(3, 3, registry, game.res.biomes()).is_none());
+            assert!(game.save.load(3, 3, &registry, game.res.biomes()).is_none());
         });
     }
 

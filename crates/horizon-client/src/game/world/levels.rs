@@ -3541,7 +3541,7 @@ mod tests {
             horizon_client::save::LevelShape::NETHER,
         );
         for x in [0, 1] {
-            let chunk = save.load(x, 0, registry, world_biomes!(game)).unwrap();
+            let chunk = save.load(x, 0, &registry, world_biomes!(game)).unwrap();
             assert_eq!(chunk.block(1, 70, 2), gold);
         }
     }

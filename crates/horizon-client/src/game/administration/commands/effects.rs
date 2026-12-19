@@ -260,13 +260,13 @@ impl Game<'_> {
                     .for_player(t, |g| g.remove_player_effects(Some(e.index)))
                     .unwrap_or(false),
                 (Target::Mob(id), e) => match self.mobs.iter_mut().find(|m| m.id == id) {
-                    Some(m) => m.retain_effects(|x| e.is_some_and(|e| &*x.id != &*namespaced(e.id))),
+                    Some(m) => m.retain_effects(|x| e.is_some_and(|e| *x.id != *namespaced(e.id))),
                     None => false,
                 },
                 (Target::Stand(id), e) => {
                     match self.armor_stands.iter_mut().find(|a| a.id == id) {
                         Some(a) => {
-                            a.retain_effects(|x| e.is_some_and(|e| &*x.id != &*namespaced(e.id)))
+                            a.retain_effects(|x| e.is_some_and(|e| *x.id != *namespaced(e.id)))
                         }
                         None => false,
                     }

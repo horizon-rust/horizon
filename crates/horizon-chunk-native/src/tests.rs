@@ -335,7 +335,11 @@ fn native_world_savedir_round_trip_and_simultaneous_open() {
         guard = fs::read(world.join("level.dat")).unwrap();
         let other = SaveDir::for_world(&world, dimension, SHAPE).unwrap();
         first
-            .save_later(&[Arc::clone(&expected)], fixture_tables().0.clone(), &biomes)
+            .save_later(
+                &[Arc::clone(&expected)],
+                fixture_tables().0.clone(),
+                &biomes,
+            )
             .unwrap();
         first.flush().unwrap();
         load(&other, &expected);
@@ -774,7 +778,7 @@ impl ChunkGenerator for StartsProbe {
 }
 
 fn persistent(save: Arc<SaveDir>) -> Persistent<StartsProbe> {
-    let context = context();
+    context();
     Persistent {
         inner: Arc::default(),
         save,

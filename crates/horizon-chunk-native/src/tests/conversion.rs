@@ -1,4 +1,4 @@
-use super::{SHAPE, TARGET, change, chunk, context, part, proto};
+use super::{SHAPE, TARGET, change, chunk, context, fixture_tables, part, proto};
 use crate::convert::{self, Format, Options, Outcome, Phase, Progress, convert_dimension};
 use crate::{NativeBackend, STORE_DIR, factory};
 use horizon_chunk_store::vfs::{RealVfs, SyncMode};

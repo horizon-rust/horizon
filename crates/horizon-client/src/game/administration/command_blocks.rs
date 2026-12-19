@@ -276,7 +276,7 @@ pub(super) fn set_powered(
     let (was, auto) = (c.powered, c.auto);
     c.powered = powered;
     if command_block::power_schedules(mode, was, powered, auto) {
-        mark_condition_met(world, &registry, pos);
+        mark_condition_met(world, registry, pos);
     }
     Some((was, auto))
 }

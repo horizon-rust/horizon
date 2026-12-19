@@ -305,7 +305,7 @@ mod tests {
             let mut saved = Chunk::empty(3, 3);
             saved.lit = true;
             game.save
-                .save(&[Arc::new(saved)], registry, game.res.biomes())
+                .save(&[Arc::new(saved)], &registry, game.res.biomes())
                 .unwrap();
             game.save.flush().unwrap();
             let stamp = game.level_saved_chunk_modified(level, [3, 3]).unwrap();
@@ -326,7 +326,7 @@ mod tests {
                 .unwrap();
             assert!(copy.path().join("region/r.0.0.mca").is_file());
             game.save.flush().unwrap();
-            assert!(game.save.load(3, 3, registry, game.res.biomes()).is_none());
+            assert!(game.save.load(3, 3, &registry, game.res.biomes()).is_none());
             assert_eq!(game.level_saved_chunk_modified(level, [3, 3]), None);
         });
     }

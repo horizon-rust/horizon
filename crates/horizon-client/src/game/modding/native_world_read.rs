@@ -498,7 +498,7 @@ mod tests {
             let api = api_fluid_state(engine).unwrap();
             assert_eq!(api.is_empty(), kind == FluidKind::Empty);
             assert_eq!(api.is_source(), engine.is_source());
-            assert_eq!(mod_api::__private::fluid_id(api.fluid), Some(kind.name()));
+            assert_eq!(mod_api::__private::fluid_id(api.fluid).as_deref(), Some(kind.name()));
         }
         let source = api_fluid_state(EngineFluidState::new(FluidKind::Water, 8, true)).unwrap();
         let flowing =
@@ -1026,12 +1026,12 @@ mod tests {
 
             assert_eq!(
                 host.fluid_bucket("minecraft:flowing_water")
-                    .and_then(mod_api::__private::item_key_id),
+                    .and_then(mod_api::__private::item_key_id).as_deref(),
                 Some("minecraft:water_bucket")
             );
             assert_eq!(
                 host.fluid_bucket("lava")
-                    .and_then(mod_api::__private::item_key_id),
+                    .and_then(mod_api::__private::item_key_id).as_deref(),
                 Some("minecraft:lava_bucket")
             );
             assert_eq!(host.fluid_bucket("minecraft:empty"), None);
@@ -1039,12 +1039,12 @@ mod tests {
 
             assert_eq!(
                 host.bucket_fluid(mod_api::__private::item_key("minecraft:water_bucket").unwrap())
-                    .and_then(mod_api::__private::fluid_id),
+                    .and_then(mod_api::__private::fluid_id).as_deref(),
                 Some("minecraft:water")
             );
             assert_eq!(
                 host.bucket_fluid(mod_api::__private::item_key("minecraft:lava_bucket").unwrap())
-                    .and_then(mod_api::__private::fluid_id),
+                    .and_then(mod_api::__private::fluid_id).as_deref(),
                 Some("minecraft:lava")
             );
             assert_eq!(
