@@ -7,6 +7,7 @@ mod __private {
     pub use crate::wire::wire_types::registry_entry_key_slot;
     // hidden: load-owned key resolution, used by the game at the registry boundaries
     pub use crate::content::registry_keys::declared_fluid_ids;
+    pub use crate::content::registry_keys::fluid_slot;
     pub use crate::content::registry_keys::world_fluid_key;
     pub use crate::content::registry_keys::{
         block_definitions, block_key, effect_index, effect_owner, resolve_block_keys,

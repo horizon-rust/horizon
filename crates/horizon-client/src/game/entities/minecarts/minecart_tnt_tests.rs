@@ -301,6 +301,37 @@ fn lava_hurts_a_cart_once_on_its_first_tick() {
     assert_eq!(cart.fall_distance, 2.0, "the tick's branch halves the fall");
 }
 
+/// A cauldron has two block passes but no `isInLava` pass. A TNT cart
+/// survives both hits so we can also observe the unhalved fall.
+#[test]
+fn a_lava_cauldron_primes_a_cart_without_fluid_immersion() {
+    let mut resources = None;
+    let Some(mut game) = server(&mut resources) else {
+        return;
+    };
+    game.world.chunks.insert(
+        (0, 0),
+        std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+    );
+    let lava = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:lava_cauldron")
+        .unwrap();
+    game.world.set(8, 64, 8, lava).unwrap();
+    let mut cart = Minecart::new(42, CartKind::Tnt, Vec3::new(8.5, 64.5, 8.5));
+    cart.first_tick = false;
+    cart.no_gravity = true;
+    cart.fall_distance = 4.0;
+    game.carts.push(cart);
+    game.tick_carts();
+    let cart = &game.carts[0];
+    assert!(cart.fuse >= 0);
+    assert_eq!(cart.damage, 80.0);
+    assert_eq!(cart.fall_distance, 4.0);
+}
+
 /// The same first-tick lava gate through the unridden server loop: the tick
 /// records `first_tick_now` before clearing `first_tick`, and the tick-end
 /// lava pass reads it (`tick_carts_now`), rather than a caller passing it.

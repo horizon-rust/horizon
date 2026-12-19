@@ -142,9 +142,12 @@ impl Game<'_> {
         &self,
         encoder: &mut horizon_client::lan::chunks::ChunkEncoder,
     ) {
-        encoder.mod_update_tag = Some(|pos, entity| {
+        if let Some(level) = self.level(self.dim.id()) {
+            encoder.mod_level = level;
+        }
+        encoder.mod_update_tag = Some(|pos, level, entity| {
             let mut tag = None;
-            Game::api_block_entity_update_tag(pos, entity, &mut tag);
+            Game::api_block_entity_update_tag(pos, level, entity, &mut tag);
             tag
         });
         let registry = self.pack.assets.registry;
