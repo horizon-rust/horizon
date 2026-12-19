@@ -335,12 +335,12 @@ fn native_world_savedir_round_trip_and_simultaneous_open() {
         guard = fs::read(world.join("level.dat")).unwrap();
         let other = SaveDir::for_world(&world, dimension, SHAPE).unwrap();
         first
-            .save_later(&[Arc::clone(&expected)], context.registry, &biomes)
+            .save_later(&[Arc::clone(&expected)], fixture_tables().0.clone(), &biomes)
             .unwrap();
         first.flush().unwrap();
         load(&other, &expected);
         other
-            .save_later(&[Arc::clone(&second)], context.registry, &biomes)
+            .save_later(&[Arc::clone(&second)], fixture_tables().0.clone(), &biomes)
             .unwrap();
         other.flush().unwrap();
         load(&first, &second);
@@ -451,7 +451,8 @@ fn a_rejected_native_chunk_keeps_its_delta_and_only_it_needs_another_save() {
     let save = SaveDir::with_backend(dir.path().to_owned(), SHAPE, backend.clone());
     let mut target = chunk(TARGET, 1);
     let write = |chunks: &[Arc<Chunk>]| {
-        save.save_later(chunks, context.registry, &biomes).unwrap();
+        save.save_later(chunks, fixture_tables().0.clone(), &biomes)
+            .unwrap();
         save.flush().unwrap();
     };
     write(&[Arc::new(target.clone())]);
@@ -778,7 +779,7 @@ fn persistent(save: Arc<SaveDir>) -> Persistent<StartsProbe> {
         inner: Arc::default(),
         save,
         registry: Arc::new(Assets {
-            registry: context.registry,
+            registry: fixture_tables().0.clone(),
             properties: Properties::for_tests(&[
                 (true, false, false, false),
                 (false, false, true, true),
@@ -857,12 +858,12 @@ fn assert_read_failure_preserves_autosave_records(
     let replacements = [Arc::new(chunk(TARGET, 8)), Arc::new(chunk(ANCHOR, 9))];
     let queue_autosave = || {
         (
-            save.save_later(&replacements, context.registry, &biomes),
+            save.save_later(&replacements, fixture_tables().0.clone(), &biomes),
             save.save_entities_later(vec![(TARGET, Vec::new())]),
         )
     };
     let writer = backend.writer.lock().unwrap();
-    save.save_later(&replacements[1..], context.registry, &biomes)
+    save.save_later(&replacements[1..], fixture_tables().0.clone(), &biomes)
         .unwrap();
     vfs.set_faults(FaultPlan {
         ops: Op::Read.bit(),
