@@ -2267,8 +2267,9 @@ pub struct ArmorStand {
     pub join: crate::join_seq::JoinSeq,
     pub fire_ticks: i32,
     pub health: f32,
-    /// `LivingEntity.deathTime`: ticks since the health ran out, counted by
-    /// `tickDeath` while the stand is dead but not yet removed.
+    /// `LivingEntity.deathTime`: ticks since health ran out, counted by
+    /// `tickDeath` while the stand is dead but not yet removed. A dead riding
+    /// stand remains mounted through its death animation.
     pub death_time: i32,
     /// `LivingEntity.hurtTime`: counted down in `baseTick` while above 0.
     pub hurt_time: i32,
