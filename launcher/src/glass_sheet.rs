@@ -894,13 +894,22 @@ impl Launcher {
                                 .flex_1()
                                 .min_w_0()
                                 .child(
-                                    ui::text(14.5, FontWeight::SEMIBOLD, ink::FULL)
-                                        .child(tr("Delete this instance")),
+                                    ui::text(14.5, FontWeight::SEMIBOLD, ink::FULL).child(
+                                        if editing.kind == InstanceKind::Default {
+                                            tr("Remove this instance")
+                                        } else {
+                                            tr("Delete this instance")
+                                        },
+                                    ),
                                 )
                                 .child(
-                                    ui::text(13., FontWeight::NORMAL, ink::NOTE).mt(px(2.)).child(
-                                        tr("Its mods, settings and worlds go to the Trash. Back up worlds you want to keep first."),
-                                    ),
+                                    ui::text(13., FontWeight::NORMAL, ink::NOTE)
+                                        .mt(px(2.))
+                                        .child(if editing.kind == InstanceKind::Default {
+                                            tr("Removes it from the launcher list. Horizon's shared game folder stays on disk.")
+                                        } else {
+                                            tr("Its mods, settings and worlds go to the Trash. Back up worlds you want to keep first.")
+                                        }),
                                 ),
                         )
                         .child(delete),

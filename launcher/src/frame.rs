@@ -1384,7 +1384,13 @@ impl Launcher {
             } else {
                 tr("Create a desktop shortcut")
             },
-            if confirm {
+            if instance.kind == InstanceKind::Default {
+                if confirm {
+                    tr("Click again to remove (folder stays)")
+                } else {
+                    tr("Remove…")
+                }
+            } else if confirm {
                 tr("Click again to delete")
             } else {
                 tr("Delete…")
@@ -1464,8 +1470,8 @@ impl Launcher {
                     },
                 )),
             );
-        // Horizon's own instance can't be deleted, nor one while a game runs.
-        let can_delete = instance.kind != InstanceKind::Default
+        // Horizon's own instance can be removed once another instance exists; none while a game runs.
+        let can_delete = (instance.kind != InstanceKind::Default || self.instances.list.len() > 1)
             && self.client.is_none()
             && self.starting_client.is_none();
         let gone = instance.id.clone();

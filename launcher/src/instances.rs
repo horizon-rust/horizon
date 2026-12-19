@@ -292,6 +292,10 @@ fn is_zero(n: &u64) -> bool {
 struct Store {
     #[serde(default)]
     instances: BTreeMap<String, Meta>,
+    /// Whether the player removed the default "Horizon" instance from the list.
+    /// Ignored when no other instances exist, so the launcher always has at least one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    default_hidden: bool,
 }
 
 impl Store {
@@ -490,7 +494,24 @@ fn list_in(game_home: &Path, data: &Path) -> Vec<Instance> {
             Err(e) => eprintln!("Horizon: instances.json is not saved: {e}"),
         }
     }
-    list_with_store(game_home, own.unwrap_or_default(), &mut store, true)
+    let was_hidden = store.default_hidden;
+    let list = list_with_store(game_home, own.unwrap_or_default(), &mut store, true);
+    if was_hidden && !store.default_hidden {
+        let restore = || {
+            let _lock = lock_store(data)?;
+            let mut saved = Store::load(data)?;
+            // The checked listing fails on an unreadable folder instead of reading it as empty.
+            list_checked_with_store(game_home, &mut saved)?;
+            if saved.default_hidden {
+                return Ok(());
+            }
+            saved.save(data)
+        };
+        if let Err(e) = restore() {
+            eprintln!("Horizon: instances.json is not saved: {e}");
+        }
+    }
+    list
 }
 
 fn own_folders(game_home: &Path) -> Result<Option<Vec<String>>, String> {
@@ -574,9 +595,16 @@ fn list_with_packs(
     ports: Vec<modpacks::Listed>,
     packs: Vec<registry_pack::Installed>,
 ) -> Vec<Instance> {
+    let show_default =
+        !store.default_hidden || (own.is_empty() && ports.is_empty() && packs.is_empty());
+    // Once nothing else is left the default is back for good, however the last one went.
+    if show_default {
+        store.default_hidden = false;
+    }
     // One allocation for the result: growing by doubling would retain the
     // overshoot and hold the old and new buffers together at the last realloc.
-    let mut out = Vec::with_capacity(1 + own.len() + ports.len() + packs.len());
+    let mut out =
+        Vec::with_capacity(usize::from(show_default) + own.len() + ports.len() + packs.len());
     // A copied registry pack keeps its id, and a manually named instance
     // can share an id with a port, a pack or the default. Only the last
     // occurrence can take the saved meta. Compare borrowed (prefix, id)
@@ -584,7 +612,8 @@ fn list_with_packs(
     let mut last = Vec::new();
     if take {
         let mut seen = std::collections::HashSet::new();
-        let ids = std::iter::once(("", DEFAULT))
+        let default_iter = show_default.then_some(("", DEFAULT)).into_iter();
+        let ids = default_iter
             .chain(own.iter().map(|id| match id.split_once(':') {
                 Some(pair @ ("port" | "pack", _)) => pair,
                 _ => ("", id.as_str()),
@@ -594,15 +623,17 @@ fn list_with_packs(
         last.extend(ids.rev().map(|id| seen.insert(id)));
     }
     let mut take_next = || last.pop().unwrap_or(false);
-    out.push(instance_at(
-        store,
-        DEFAULT.into(),
-        NameFallback::Text("Horizon"),
-        Kind::Default,
-        game_home.to_path_buf(),
-        game_home.to_path_buf(),
-        take_next(),
-    ));
+    if show_default {
+        out.push(instance_at(
+            store,
+            DEFAULT.into(),
+            NameFallback::Text("Horizon"),
+            Kind::Default,
+            game_home.to_path_buf(),
+            game_home.to_path_buf(),
+            take_next(),
+        ));
+    }
     out.extend(own.into_iter().map(|slug| {
         let dir = game_home.join(OWN).join(&slug);
         instance_at(
@@ -626,7 +657,8 @@ fn list_with_packs(
             .map(|pack| registry_instance(store, take_next(), pack)),
     );
     // The lowercased keys are computed once per instance, not per comparison.
-    out[1..].sort_by_cached_key(|i| {
+    let sort_start = usize::from(show_default);
+    out[sort_start..].sort_by_cached_key(|i| {
         (
             i.group.as_deref().map(str::to_lowercase),
             i.name.to_lowercase(),
@@ -942,15 +974,25 @@ pub fn find(query: &str) -> Result<Instance, String> {
 
 /// Read saved metadata before launching. A damaged store cannot select an unpinned default.
 pub fn for_launch(query: Option<&str>) -> Result<Instance, String> {
-    let all = launch_instances()?;
+    let mut all = launch_instances()?;
     let instance = match query {
         Some(query) => take_in(all, query),
         None => {
             let settings = backend::Settings::load_checked()?;
-            let id = settings.instance.as_deref().unwrap_or(DEFAULT);
-            all.into_iter()
-                .find(|i| i.id == id)
-                .ok_or_else(|| instance_unavailable(id))
+            match settings.instance.as_deref() {
+                Some(id) => all
+                    .into_iter()
+                    .find(|i| i.id == id)
+                    .ok_or_else(|| instance_unavailable(id)),
+                None => {
+                    let pos = all.iter().position(|i| i.id == DEFAULT).unwrap_or(0);
+                    if pos < all.len() {
+                        Ok(all.swap_remove(pos))
+                    } else {
+                        Err(instance_unavailable(DEFAULT))
+                    }
+                }
+            }
         }
     }?;
     ready(instance)
@@ -1036,8 +1078,13 @@ fn position_in(all: &[Instance], query: &str) -> Result<usize, String> {
     let q = query.trim();
     all.iter()
         .position(|i| i.id == q)
-        .or_else(|| all.iter().position(|i| folded_name_eq(&i.name, q)))
-        .or_else(|| all.iter().position(|i| bare_id(&i.id) == q))
+        // The default's id is reserved: with the default removed it names nothing, not an
+        // instance that happens to be called the same.
+        .or_else(|| {
+            let other = |i: &Instance| q != DEFAULT && folded_name_eq(&i.name, q);
+            all.iter().position(other)
+        })
+        .or_else(|| all.iter().position(|i| q != DEFAULT && bare_id(&i.id) == q))
         .ok_or_else(|| format!("No instance {q}: horizon-launcher instance list shows them"))
 }
 
@@ -1054,8 +1101,9 @@ fn take_in(mut all: Vec<Instance>, query: &str) -> Result<Instance, String> {
 }
 
 /// Moves an instance's folder to the Trash (where the player can get it back, worlds and all)
-/// and forgets it: its choices, and the selection when Play started it. Horizon's own instance,
-/// the game's home, stays.
+/// and forgets it: its choices, and the selection when Play started it. Horizon's own instance
+/// is removed from the launcher list without deleting the shared game home, as long as at least
+/// one other instance exists.
 pub fn delete(query: &str) -> Result<Instance, String> {
     let (gone, store_saved, selection_saved) = delete_with_selection(query)?;
     // The deletion stands either way: failed follow-up saves are reported,
@@ -1084,15 +1132,32 @@ pub fn delete(query: &str) -> Result<Instance, String> {
 pub type DeleteOutcome = (Instance, Result<(), String>, Result<(), String>);
 
 pub fn delete_with_selection(query: &str) -> Result<DeleteOutcome, String> {
+    delete_with_selection_mode(query, false)
+}
+
+/// Like [`delete_with_selection`], but matches only an exact instance id (for the GUI, so a
+/// confirmed click can never rebind to another instance by display name).
+pub fn delete_id_with_selection(id: &str) -> Result<DeleteOutcome, String> {
+    delete_with_selection_mode(id, true)
+}
+
+fn delete_with_selection_mode(query: &str, exact_id: bool) -> Result<DeleteOutcome, String> {
     let (gone, store_saved) = delete_in(
         &backend::game_home(),
         &backend::data_dir(),
         query,
+        exact_id,
         &crate::desktop_seams::to_trash,
     )?;
     let mut settings = backend::Settings::load();
-    let selection_saved = if settings.instance.as_ref() == Some(&gone.id) {
-        settings.instance = None;
+    let was_selected = settings.instance.as_ref() == Some(&gone.id)
+        || (gone.kind == Kind::Default && settings.instance.is_none());
+    let selection_saved = if was_selected {
+        let next = list()
+            .into_iter()
+            .next()
+            .and_then(|i| (i.kind != Kind::Default).then_some(i.id));
+        settings.instance = next;
         settings.save()
     } else {
         Ok(())
@@ -1109,25 +1174,44 @@ fn delete_in(
     game_home: &Path,
     data: &Path,
     query: &str,
+    exact_id: bool,
     trash: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Result<(Instance, Result<(), String>), String> {
     let _lock = lock_store(data)?;
     let mut store = Store::load(data)?;
     let own = own_folders(game_home)?.unwrap_or_default();
-    let instance = take_in(list_with_store(game_home, own, &mut store, false), query)?;
+    let mut all = list_with_store(game_home, own, &mut store, false);
+    let remaining_count = all.len().saturating_sub(1);
+    let instance = if exact_id {
+        let q = query.trim();
+        let pos = all
+            .iter()
+            .position(|i| i.id == q)
+            .ok_or_else(|| instance_unavailable(q))?;
+        all.swap_remove(pos)
+    } else {
+        take_in(all, query)?
+    };
     if instance.kind == Kind::Default {
-        return Err(format!(
-            "{} is the game's own folder: it can't be deleted.",
-            instance.name
-        ));
+        if remaining_count == 0 {
+            return Err(crate::i18n::trf(
+                "{name} is your only instance: create another instance before removing it.",
+                &[("name", &instance.name)],
+            ));
+        }
+        store.default_hidden = true;
+        store.instances.remove(DEFAULT);
+        store.save(data)?;
+        return Ok((instance, Ok(())));
     }
     trash(&instance.work)
         .map_err(|e| format!("{} could not go to the Trash: {e}", instance.name))?;
-    let saved = if store.instances.remove(&instance.id).is_some() {
-        store.save(data)
-    } else {
-        Ok(())
-    };
+    let mut dirty = store.instances.remove(&instance.id).is_some();
+    if remaining_count == 0 && store.default_hidden {
+        store.default_hidden = false;
+        dirty = true;
+    }
+    let saved = if dirty { store.save(data) } else { Ok(()) };
     Ok((instance, saved))
 }
 
