@@ -1201,6 +1201,12 @@ impl Game<'_> {
                                     .map(|guest| guest.conn)
                             })
                             .ok_or("command harness: owner is not connected")?;
+                        // The oracle's player has no connection, so a `/tp` never
+                        // leaves it waiting on a client; this guest's client
+                        // accepts the teleport before it clicks.
+                        if let Some(host) = g.lan.as_mut() {
+                            host.hub.update_guest(conn, |p| p.awaiting_teleport = None);
+                        }
                         g.lan_guest_packet(
                             conn,
                             horizon_protocol::packets::play::Serverbound::UseItemOn(
