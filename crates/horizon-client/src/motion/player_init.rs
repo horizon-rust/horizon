@@ -87,6 +87,7 @@ impl PlayerMotion {
             pitch: 0.0,
             fall_flying: false,
             sleeping: false,
+            wake_sleeping_pending: false,
             fall_fly_ticks: 0,
             glide_ending: false,
             server_owns_glide: false,

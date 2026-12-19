@@ -754,7 +754,8 @@ impl LivingFallWorld for FallCall<'_, '_, '_, '_> {
         });
         let resources = self.world.health;
         let rules = self.world.scene.health_rules;
-        self.world.player.hurt(
+        let sleeping = self.world.player.sleeping;
+        let outcome = self.world.player.hurt_blocking(
             &mut crate::health::DamageLevel::of(
                 self.world.scene,
                 self.world.assets.registry,
@@ -766,7 +767,13 @@ impl LivingFallWorld for FallCall<'_, '_, '_, '_> {
             rules,
             resources.landing_source(self.source),
             amount,
+            None,
+            sleeping,
         )?;
+        // LivingEntity.hurtServer stops sleep as for the environment's hits.
+        if outcome.wake_sleeping {
+            self.world.player.wake_sleeping_pending = true;
+        }
         Ok(())
     }
 }

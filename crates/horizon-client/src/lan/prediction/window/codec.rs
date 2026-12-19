@@ -378,6 +378,7 @@ pub fn put_body(w: &mut W, body: &PlayerMotion) {
         pitch,
         fall_flying,
         sleeping,
+        wake_sleeping_pending,
         fall_fly_ticks,
         glide_ending,
         server_owns_glide,
@@ -456,6 +457,7 @@ pub fn put_body(w: &mut W, body: &PlayerMotion) {
         *glider,
         *fall_flying,
         *sleeping,
+        *wake_sleeping_pending,
         *glide_ending,
         *server_owns_glide,
         *sprinting,
@@ -604,7 +606,7 @@ pub fn put_body(w: &mut W, body: &PlayerMotion) {
 
 /// [`put_body`] read onto `body` (a new one, for what wasn't written).
 pub fn get_body(r: &mut R, body: &mut PlayerMotion) -> Result<()> {
-    let mut bools = [false; 35];
+    let mut bools = [false; 36];
     for b in &mut bools {
         *b = r.bool()?;
     }
@@ -623,6 +625,7 @@ pub fn get_body(r: &mut R, body: &mut PlayerMotion) -> Result<()> {
         body.glider,
         body.fall_flying,
         body.sleeping,
+        body.wake_sleeping_pending,
         body.glide_ending,
         body.server_owns_glide,
         body.sprinting,

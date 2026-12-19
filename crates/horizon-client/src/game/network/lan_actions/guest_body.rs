@@ -217,7 +217,7 @@ impl Game<'_> {
                 .as_ref()
                 .map_or(0, |s| s.enchantment_level("minecraft:respiration") as i32);
             let Some(player) = game.player.as_mut() else {
-                return (Vec::new(), None);
+                return (Vec::new(), None, false);
             };
             player.fluids.boat = boat;
             player.respiration = respiration;
@@ -340,6 +340,7 @@ impl Game<'_> {
                 && mod_api::__private::listened(mod_api::HookId::LivingBreathe)
             {
                 let step = w.decide_air();
+                let wake_pending_before_breathe = w.player.wake_sleeping_pending;
                 let mut early_events = std::mem::take(&mut w.player.events);
                 let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     step.map(|step| (step, game.fire_player_breathing(step)))
@@ -356,7 +357,7 @@ impl Game<'_> {
                     Err(payload) => std::panic::resume_unwind(payload),
                 };
                 let Some(player) = game.player.as_mut() else {
-                    return (early_events, None);
+                    return (early_events, None, wake_pending_before_breathe);
                 };
                 let mut w = MotionWorld {
                     entities: &[],
@@ -384,6 +385,8 @@ impl Game<'_> {
             };
             let _ = w.apply_fire_contact();
             let _ = w.server_hazards_tick(in_wall);
+            // After every hazard above: fire contact and the hazards tick can mark it too.
+            let wake_pending = std::mem::take(&mut w.player.wake_sleeping_pending);
             // LivingEntity.aiStep: a Riptide spin counts down on the server's
             // copy too, or it would stay in the spin pose (eye 0.4) for good.
             // LivingEntity.tick: a changed scale rebuilds the box. Player.tick
@@ -441,7 +444,7 @@ impl Game<'_> {
             soul = game.tick_soul_speed(force_location_effects);
             game.handle_shoulder_entities();
             let Some(player) = game.player.as_mut() else {
-                return (Vec::new(), None);
+                return (Vec::new(), None, wake_pending);
             };
             let _ = player.peaceful_regeneration(&game.loop_context, rules);
             let _ = player.food_tick(
@@ -481,7 +484,7 @@ impl Game<'_> {
             // events and marked velocity through the existing guest path.
             game.touch_pufferfish();
             let Some(player) = game.player.as_mut() else {
-                return (events, None);
+                return (events, None, wake_pending);
             };
             // Landing damage from this travel reaches the tracker too.
             events.append(&mut player.events);
@@ -544,9 +547,9 @@ impl Game<'_> {
                     }
                 });
             }
-            (events, velocity)
+            (events, velocity, wake_pending)
         });
-        let Some((events, marked)) = events else {
+        let Some((events, marked, wake_pending)) = events else {
             return;
         };
         if let Some(host) = self.lan.as_mut() {
@@ -554,6 +557,11 @@ impl Game<'_> {
         }
         #[cfg(test)]
         TRACE.with_borrow_mut(|trace| trace.push((conn, merged)));
+        // Environmental damage woke the sleeper during the tick above: stand
+        // the guest up now that the turn's borrow is released.
+        if wake_pending && let Some(gi) = self.guest_index(conn) {
+            self.wake_guest(gi, true, true);
+        }
         if let Some((at, velocity)) = soul
             && let Some(host) = self.lan.as_ref()
         {

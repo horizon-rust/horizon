@@ -1118,9 +1118,10 @@ impl PlayerMotion {
         rules: HealthRules,
         source: DamageTypeId,
         amount: f32,
+        sleeping: bool,
     ) -> Result<bool> {
         Ok(self
-            .hurt_blocking(level, resources, rules, source, amount, None)?
+            .hurt_blocking(level, resources, rules, source, amount, None, sleeping)?
             .hurt)
     }
     pub fn hurt_blocking(
@@ -1131,9 +1132,10 @@ impl PlayerMotion {
         source: DamageTypeId,
         amount: f32,
         blocking: Option<Blocking>,
+        sleeping: bool,
     ) -> Result<BlockOutcome> {
         self.hurt_caused_by(
-            level, resources, rules, source, amount, blocking, false, 0, false,
+            level, resources, rules, source, amount, blocking, false, 0, false, sleeping,
         )
     }
     /// [`hurt_blocking`](Self::hurt_blocking) from a source whose hit was a
@@ -1148,9 +1150,10 @@ impl PlayerMotion {
         source: DamageTypeId,
         amount: f32,
         blocking: Option<Blocking>,
+        sleeping: bool,
     ) -> Result<BlockOutcome> {
         self.hurt_caused_by(
-            level, resources, rules, source, amount, blocking, false, 0, true,
+            level, resources, rules, source, amount, blocking, false, 0, true, sleeping,
         )
     }
     /// `hurt_blocking` from a source whose causing entity is a living
@@ -1168,6 +1171,7 @@ impl PlayerMotion {
         living_cause: bool,
         causing: i32,
         creative_source: bool,
+        sleeping: bool,
     ) -> Result<BlockOutcome> {
         let hit = self.start_hurt(
             level,
@@ -1181,6 +1185,7 @@ impl PlayerMotion {
             creative_source,
             false,
             true,
+            sleeping,
             None,
         )?;
         self.finish_hurt(level, resources, rules, hit)
@@ -1204,12 +1209,15 @@ impl PlayerMotion {
         creative_source: bool,
         helmet: bool,
         can_harm_player: bool,
+        sleeping: bool,
         armor_weapon: Option<ArmorWeapon>,
     ) -> Result<PausedHurt> {
         let mut hit = PausedHurt {
             pending: None,
             invulnerability_checked: None,
             can_harm_player,
+            sleeping,
+            wake_sleeping: false,
             selected: None,
             inner: None,
             source,
@@ -1319,6 +1327,7 @@ impl PlayerMotion {
             knockback: hit.knocked,
             canceled: hit.canceled,
             dealt: hit.dealt,
+            wake_sleeping: hit.wake_sleeping,
             shoulders_to_remove: hit.shoulders_to_remove,
         };
         // A motion-tick hurt has no Game funnel to respawn at: record the
@@ -1453,6 +1462,8 @@ impl PlayerMotion {
             totem_item: hit.totem_item.take(),
             canceled: hit.canceled,
             dealt: hit.dealt,
+            sleeping: hit.sleeping,
+            wake_sleeping: hit.wake_sleeping,
             shoulders_to_remove: hit.shoulders_to_remove,
         };
         let result = run(
@@ -1477,6 +1488,7 @@ impl PlayerMotion {
         hit.totem_item = environment.totem_item;
         hit.canceled = environment.canceled;
         hit.dealt = environment.dealt;
+        hit.wake_sleeping = environment.wake_sleeping;
         hit.shoulders_to_remove = environment.shoulders_to_remove;
         Ok(result)
     }
@@ -1588,6 +1600,12 @@ pub(crate) struct Environment<'a> {
     pub(crate) canceled: bool,
     /// The damage `ENTITY_HURT_PLAYER` is told of.
     pub(crate) dealt: f32,
+    /// The victim sleeps (`LivingEntity.isSleeping`), snapshotted at the
+    /// hit's start for `hurtServer`'s stop-sleeping.
+    pub(crate) sleeping: bool,
+    /// `hurtServer` stopped the sleeper's sleep: the game wakes them
+    /// before the damage lands.
+    pub(crate) wake_sleeping: bool,
     /// Set when the hit reaches `removeEntitiesOnShoulder`: the shoulder
     /// compounds live in the game, which respawns them at that step.
     pub(crate) shoulders_to_remove: bool,
@@ -1633,6 +1651,12 @@ pub struct PausedHurt {
     totem_item: Option<crate::items::ItemStack>,
     canceled: bool,
     dealt: f32,
+    /// The sleeper's snapshot at the hit's start, for the pipeline's
+    /// `hurtServer` stop-sleeping.
+    sleeping: bool,
+    /// The pipeline stopped the sleeper's sleep: the game wakes them
+    /// before the damage lands.
+    wake_sleeping: bool,
     /// `Player.hurtServer` reached `removeEntitiesOnShoulder` (offset 48):
     /// the game takes the shoulder parrots off at that step.
     shoulders_to_remove: bool,
@@ -1645,6 +1669,11 @@ impl PausedHurt {
     /// Whether the hit reached `Player.removeEntitiesOnShoulder`.
     pub fn shoulders_to_remove(&self) -> bool {
         self.shoulders_to_remove
+    }
+    /// `LivingEntity.hurtServer` stopped the sleeper's sleep for this hit:
+    /// the game wakes them before the damage lands.
+    pub fn wake_sleeping(&self) -> bool {
+        self.wake_sleeping
     }
 }
 /// `LivingEntity.applyItemBlocking` inputs for a raised `BlocksAttacks` item:
@@ -1735,6 +1764,9 @@ pub struct BlockOutcome {
     pub canceled: bool,
     /// The damage `ENTITY_HURT_PLAYER` is told of: past the block and the helmet.
     pub dealt: f32,
+    /// `hurtServer` stopped the sleeper's sleep for this hit: the caller
+    /// wakes them (the funnel cannot reach the bed itself).
+    pub wake_sleeping: bool,
     /// The hit reached `Player.removeEntitiesOnShoulder` (hurtServer offset
     /// 48, before difficulty scaling): shoulder parrots come off even when
     /// the hit was refused later or peaceful scaling zeroed it.
@@ -2081,9 +2113,10 @@ impl HurtWorld for Environment<'_> {
         Ok(canceled)
     }
     fn sleeping(&mut self, _: &mut State) -> io::Result<bool> {
-        Ok(false)
+        Ok(self.sleeping)
     }
     fn stop_sleeping(&mut self, _: &mut State) -> io::Result<()> {
+        self.wake_sleeping = true;
         Ok(())
     }
     fn use_item(&mut self, _: &mut State) -> io::Result<()> {
@@ -2469,7 +2502,7 @@ mod tests {
         let id = health.damage.id("minecraft:mob_attack").unwrap();
         let mut hit = |amount| {
             player
-                .hurt_blocking(level, health, rules, id, amount, None)
+                .hurt_blocking(level, health, rules, id, amount, None, false)
                 .unwrap()
         };
         let first = hit(1.0);
@@ -2521,17 +2554,17 @@ mod tests {
         let attack = health.damage.id("minecraft:mob_attack").unwrap();
         assert!(
             player
-                .hurt(&mut level.level(), health, rules, attack, 2.0)
+                .hurt(&mut level.level(), health, rules, attack, 2.0, false)
                 .unwrap()
         );
         assert!(
             player
-                .hurt(&mut level.level(), health, rules, attack, 4.0)
+                .hurt(&mut level.level(), health, rules, attack, 4.0, false)
                 .unwrap()
         );
         assert!(
             !player
-                .hurt(&mut level.level(), health, rules, attack, 3.0)
+                .hurt(&mut level.level(), health, rules, attack, 3.0, false)
                 .unwrap()
         );
         let seen = SEEN.lock().unwrap();
@@ -2594,7 +2627,18 @@ mod tests {
         };
         let id = health.damage.id("minecraft:mob_attack").unwrap();
         let o = player
-            .hurt_caused_by(level, health, rules, id, 4.0, Some(shield), true, 0, false)
+            .hurt_caused_by(
+                level,
+                health,
+                rules,
+                id,
+                4.0,
+                Some(shield),
+                true,
+                0,
+                false,
+                false,
+            )
             .unwrap();
         assert_eq!(o.blocked, 3.0, "Easy scales 4 to 3 before the shield");
         assert!(o.fully_blocked && !o.knockback);
@@ -2652,6 +2696,7 @@ mod tests {
                     false,
                     0,
                     false,
+                    false,
                 )
                 .unwrap()
         };
@@ -2705,6 +2750,7 @@ mod tests {
                     living,
                     0,
                     false,
+                    false,
                 )
                 .unwrap();
             before - player.health.health()
@@ -2736,7 +2782,7 @@ mod tests {
         player.set_health(1.0, false).unwrap();
         let (health, rules) = (&resources.health, super::HealthRules::default());
         let id = health.damage.id("minecraft:arrow").unwrap();
-        let hurt = player.hurt(level, health, rules, id, 5.0).unwrap();
+        let hurt = player.hurt(level, health, rules, id, 5.0, false).unwrap();
         assert!(hurt, "the arrow must hurt");
         assert_eq!(player.health.health(), 0.0, "the health must be spent");
         assert!(player.health.dead_or_dying(), "the player must be dead");
@@ -2873,14 +2919,14 @@ mod tests {
             p
         };
         let mut kept = player(9011);
-        assert!(!kept.hurt(level, health, rules, id, 5.0).unwrap());
+        assert!(!kept.hurt(level, health, rules, id, 5.0, false).unwrap());
         assert_eq!((kept.health.health(), kept.health.hurt.cooldown), (20.0, 0));
         let mut doubled = player(9012);
-        assert!(doubled.hurt(level, health, rules, id, 5.0).unwrap());
+        assert!(doubled.hurt(level, health, rules, id, 5.0, false).unwrap());
         assert_eq!(doubled.health.health(), 10.0);
         // The causing mob when it is known, else 0.
-        let hurt =
-            player(9013).hurt_caused_by(level, health, rules, id, 5.0, None, false, 44, false);
+        let hurt = player(9013)
+            .hurt_caused_by(level, health, rules, id, 5.0, None, false, 44, false, false);
         assert!(hurt.unwrap().hurt);
         assert_eq!(seen(9011), [("minecraft:arrow 0".to_owned(), 5.0)]);
         assert_eq!(seen(9013), [("minecraft:arrow 44".to_owned(), 5.0)]);
@@ -3053,13 +3099,13 @@ mod tests {
         let id = health.damage.id("minecraft:out_of_world").unwrap();
         player.client_loaded = false;
         assert!(
-            !player.hurt(level, health, rules, id, 4.0).unwrap(),
+            !player.hurt(level, health, rules, id, 4.0, false).unwrap(),
             "an unloaded client must not take void damage"
         );
         assert_eq!(player.health.health(), 20.0);
         player.client_loaded = true;
         assert!(
-            player.hurt(level, health, rules, id, 4.0).unwrap(),
+            player.hurt(level, health, rules, id, 4.0, false).unwrap(),
             "a loaded client takes the void's 4.0"
         );
         assert_eq!(player.health.health(), 16.0);
@@ -3135,7 +3181,11 @@ mod tests {
         // `minecraft:fall` is in the tag: neither instance is read.
         let (mut bypassing, bypassing_handles) = armoured(&resources);
         let fall = health.damage.id("minecraft:fall").unwrap();
-        assert!(bypassing.hurt(level, health, rules, fall, 5.0).unwrap());
+        assert!(
+            bypassing
+                .hurt(level, health, rules, fall, 5.0, false)
+                .unwrap()
+        );
         assert_eq!(
             states(&bypassing, &bypassing_handles),
             [(7.0, true, 0.0), (7.0, true, 0.0)],
@@ -3151,7 +3201,11 @@ mod tests {
         // values, so the hit recomputes them and the record reads them back.
         let (mut meeting, meeting_handles) = armoured(&resources);
         let attack = health.damage.id("minecraft:mob_attack").unwrap();
-        assert!(meeting.hurt(level, health, rules, attack, 5.0).unwrap());
+        assert!(
+            meeting
+                .hurt(level, health, rules, attack, 5.0, false)
+                .unwrap()
+        );
         assert_eq!(
             states(&meeting, &meeting_handles),
             [(7.0, false, 7.0), (7.0, false, 7.0)],

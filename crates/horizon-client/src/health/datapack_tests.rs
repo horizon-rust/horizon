@@ -133,7 +133,7 @@ fn datapack_damage_uses_custom_identity_armor_fire_and_reloaded_tags() {
     let mut armored = player();
     assert!(
         armored
-            .hurt(&mut test_level.level(), &open, rules, id, 4.0)
+            .hurt(&mut test_level.level(), &open, rules, id, 4.0, false)
             .unwrap()
     );
     assert_eq!(armored.health.health(), 16.0);
@@ -143,7 +143,7 @@ fn datapack_damage_uses_custom_identity_armor_fire_and_reloaded_tags() {
     resistant.status.fire_resistance = true;
     assert!(
         !resistant
-            .hurt(&mut test_level.level(), &open, rules, id, 4.0)
+            .hurt(&mut test_level.level(), &open, rules, id, 4.0, false)
             .unwrap()
     );
     assert_eq!(resistant.health.health(), 20.0);
@@ -157,7 +157,7 @@ fn datapack_damage_uses_custom_identity_armor_fire_and_reloaded_tags() {
     after.status.fire_resistance = true;
     assert!(
         after
-            .hurt(&mut test_level.level(), &reload, rules, id, 4.0)
+            .hurt(&mut test_level.level(), &reload, rules, id, 4.0, false)
             .unwrap()
     );
     assert!(
@@ -205,7 +205,7 @@ fn a_hit_borrowing_the_status_flags_lands_as_one_owning_them() {
                 p.status.resistance = resistance;
                 let mut level = TestLevel::new(0);
                 let hurt = p
-                    .hurt(&mut level.level(), &health, rules, id, amount)
+                    .hurt(&mut level.level(), &health, rules, id, amount, false)
                     .unwrap();
                 (
                     hurt,

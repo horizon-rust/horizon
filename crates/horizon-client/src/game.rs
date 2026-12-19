@@ -7962,6 +7962,21 @@ impl Game<'_> {
         }
     }
     fn tick_sleep(&mut self) {
+        // Environmental damage woke the sleeper during the motion tick (lava, fire,
+        // drowning, freezing): stand up now, before the bed-rule checks below.
+        if self
+            .player
+            .as_ref()
+            .is_some_and(|p| p.wake_sleeping_pending)
+        {
+            if let Some(p) = self.player.as_mut() {
+                p.wake_sleeping_pending = false;
+            }
+            if self.sleeping.is_some() {
+                self.wake_up(true, true);
+                return;
+            }
+        }
         self.sleep_timer = tick_sleep_timer(self.sleep_timer, self.sleeping.is_some());
         if let Some(head) = self.sleeping {
             // LivingEntity.tick's checkBedExists: a sleeper whose bed is

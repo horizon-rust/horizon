@@ -1207,6 +1207,7 @@ impl Game<'_> {
                     // The blast's causing entity.
                     attacker.map_or(0, |(id, _)| *id as i32),
                     false,
+                    self.sleeping.is_some(),
                 )
             {
                 outcome = o;
@@ -1227,6 +1228,11 @@ impl Game<'_> {
             if let Some(p) = self.player.as_mut() {
                 p.shoulder_removal_pending = false;
             }
+        }
+        // `hurtServer` stopped the sleeper's sleep for this blast: stand
+        // them up before the push, so the push lands on the standing body.
+        if outcome.wake_sleeping {
+            self.wake_up(true, true);
         }
         if !spectator {
             let mut push = [dir[0] * power, dir[1] * power, dir[2] * power];
@@ -3979,6 +3985,39 @@ mod explicit_source_tests {
                 assert_eq!(game.combat.explicit_explosion_cause.is_some(), nested);
             }
         });
+    }
+
+    /// `ServerExplosion.hurtEntities` runs the player's `hurtServer`: blast
+    /// damage stops a sleeper's sleep (#11322's funnel fix).
+    #[test]
+    #[ignore = "daily"]
+    fn blast_damage_wakes_a_sleeper() {
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        game.world.day_time = 18000;
+        let registry = game.pack.assets.registry;
+        let bed_part = |part: &str| {
+            let mut state = registry
+                .state(registry.default_state("minecraft:red_bed").unwrap())
+                .unwrap()
+                .clone();
+            state.properties.insert("part".into(), part.into());
+            registry.id(&state).unwrap()
+        };
+        game.world.set(2, 64, 3, bed_part("foot")).unwrap();
+        game.world.set(2, 64, 2, bed_part("head")).unwrap();
+        game.player = Some(
+            crate::motion::PlayerMotion::new(game.motion, Vec3::new(2.5, 64.0, 3.5)).unwrap(),
+        );
+        game.try_sleep([2, 64, 2]);
+        assert_eq!(game.sleeping, Some([2, 64, 2]), "the player lay in the bed");
+        game.explode(None, [2.5, 64.5, 2.5], 4.0, ExplosionSource::default())
+            .unwrap();
+        assert!(game.sleeping.is_none(), "the blast woke the sleeper");
+        assert!(
+            game.player.as_ref().unwrap().health.health() < 20.0,
+            "the blast hurt the sleeper"
+        );
     }
 }
 

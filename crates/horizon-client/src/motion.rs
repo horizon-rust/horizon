@@ -523,6 +523,10 @@ pub struct PlayerMotion {
     pub fall_flying: bool,
     /// Asleep in a bed (`LivingEntity.isSleeping`): the sleeping pose.
     pub sleeping: bool,
+    /// An environmental hit this tick woke the sleeper (`hurtServer`'s
+    /// stop-sleeping): the owning tick stands them up (`tick_sleep` locally,
+    /// the guest loop for guests) before the bed-rule checks.
+    pub wake_sleeping_pending: bool,
     pub fall_fly_ticks: i32,
     /// The server saw the glide end last tick (`updateFallFlying`'s `canGlide`
     /// failed): the cleared flag reaches the client at its next tick.
@@ -2051,7 +2055,7 @@ impl MotionWorld<'_, '_, '_> {
             crate::health::HealthEvent::FreezeDamage(1.0),
         ));
         let rules = self.scene.health_rules;
-        self.player.hurt(
+        let outcome = self.player.hurt_blocking(
             &mut crate::health::DamageLevel::of(
                 self.scene,
                 self.assets.registry,
@@ -2063,7 +2067,12 @@ impl MotionWorld<'_, '_, '_> {
             rules,
             id,
             1.0,
+            None,
+            self.player.sleeping,
         )?;
+        if outcome.wake_sleeping {
+            self.player.wake_sleeping_pending = true;
+        }
         Ok(())
     }
     /// `Entity.applyEffectsFromBlocks` for the blocks Horizon's player reacts
@@ -2700,7 +2709,7 @@ impl MotionWorld<'_, '_, '_> {
                 crate::health::HealthEvent::SweetBerryBushDamage(1.0),
             ));
             let rules = self.scene.health_rules;
-            self.player.hurt(
+            let outcome = self.player.hurt_blocking(
                 &mut crate::health::DamageLevel::of(
                     self.scene,
                     self.assets.registry,
@@ -2712,7 +2721,12 @@ impl MotionWorld<'_, '_, '_> {
                 rules,
                 id,
                 1.0,
+                None,
+                self.player.sleeping,
             )?;
+            if outcome.wake_sleeping {
+                self.player.wake_sleeping_pending = true;
+            }
         }
         Ok(())
     }
@@ -2814,7 +2828,7 @@ impl MotionWorld<'_, '_, '_> {
                         .id("minecraft:fly_into_wall")
                         .ok_or("missing fly_into_wall damage type")?;
                     let rules = self.scene.health_rules;
-                    self.player.hurt(
+                    let outcome = self.player.hurt_blocking(
                         &mut crate::health::DamageLevel::of(
                             self.scene,
                             self.assets.registry,
@@ -2826,7 +2840,12 @@ impl MotionWorld<'_, '_, '_> {
                         rules,
                         id,
                         dmg,
+                        None,
+                        self.player.sleeping,
                     )?;
+                    if outcome.wake_sleeping {
+                        self.player.wake_sleeping_pending = true;
+                    }
                     if self.player.server_copy {
                         self.player.wall_hit_events = Some(first..self.player.events.len());
                     }

@@ -319,6 +319,11 @@ impl FoodWorld for TickWorld<'_> {
             totem_item: None,
             canceled: false,
             dealt: 0.0,
+            // The hunger copy carries no sleeping snapshot (and so cannot
+            // wake a sleeper for starvation damage yet); the main damage
+            // pipeline snapshots it from the game instead.
+            sleeping: false,
+            wake_sleeping: false,
             shoulders_to_remove: false,
         };
         let hurt =

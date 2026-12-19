@@ -427,6 +427,7 @@ mod durability_tests {
                     knockback: false,
                     canceled: false,
                     dealt: 0.0,
+                    wake_sleeping: false,
                     shoulders_to_remove: false,
                 },
                 (None, false),
@@ -468,6 +469,7 @@ mod durability_tests {
                         knockback: false,
                         canceled: false,
                         dealt: 0.0,
+                        wake_sleeping: false,
                         shoulders_to_remove: false,
                     },
                     (None, false),
@@ -540,6 +542,7 @@ mod durability_tests {
                     knockback: false,
                     canceled: false,
                     dealt: 0.0,
+                    wake_sleeping: false,
                     shoulders_to_remove: false,
                 },
                 (None, false),
@@ -634,6 +637,7 @@ mod blocked_hit_use_tests {
             knockback: false,
             canceled: false,
             dealt: 0.0,
+            wake_sleeping: false,
             shoulders_to_remove: false,
         };
         assert_eq!(game.stats.get("used", "minecraft:shield"), 0);

@@ -146,6 +146,83 @@ fn sleeping_in_a_straw_bed_awards_its_own_statistic() {
     assert_eq!(game.stats.get("custom", "minecraft:sleep_in_bed"), 1);
     assert_eq!(game.stats.get("custom", "minecraft:sleep_in_straw_bed"), 1);
 }
+/// `Player.tick`: when the bed rule stops letting the sleeper sleep (the
+/// day has come), they wake, with the gentle fade kept.
+#[test]
+#[ignore = "daily"]
+fn a_sleeper_wakes_when_the_bed_rule_stops_letting_them_sleep() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    game.world.day_time = 18000;
+    let head = place_bed(&mut game, 2, "minecraft:red_bed");
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 64.0, 3.5)).unwrap());
+    game.try_sleep(head);
+    assert_eq!(game.sleeping, Some(head), "the player lay in the bed");
+    game.world.day_time = 6000;
+    game.tick_sleep();
+    assert!(game.sleeping.is_none(), "day waking the sleeper");
+    assert_eq!(game.sleep_timer, 100, "a gentle wake keeps the fade");
+}
+
+/// `LivingEntity.hurtServer`: eligible damage stops sleep before it lands.
+#[test]
+#[ignore = "daily"]
+fn damage_wakes_a_sleeper_before_it_lands() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    game.world.day_time = 18000;
+    let head = place_bed(&mut game, 2, "minecraft:red_bed");
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 64.0, 3.5)).unwrap());
+    game.try_sleep(head);
+    assert_eq!(game.sleeping, Some(head), "the player lay in the bed");
+    game.hurt_player_by("minecraft:generic", 1.0);
+    assert!(game.sleeping.is_none(), "the hit woke the sleeper");
+    assert_eq!(game.sleep_timer, 0, "a forceful wake leaves no fade");
+}
+
+/// Environmental damage lands during the motion tick, after the hurt
+/// funnel's own wake had its chance: `tick_sleep` stands the marked
+/// sleeper up (`hurtServer`'s stop-sleeping).
+#[test]
+#[ignore = "daily"]
+fn environmental_damage_wake_stands_the_sleeper_up_in_tick_sleep() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    game.world.day_time = 18000;
+    let head = place_bed(&mut game, 2, "minecraft:red_bed");
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 64.0, 3.5)).unwrap());
+    game.try_sleep(head);
+    assert_eq!(game.sleeping, Some(head), "the player lay in the bed");
+    game.player.as_mut().unwrap().wake_sleeping_pending = true;
+    game.tick_sleep();
+    assert!(
+        game.sleeping.is_none(),
+        "the marked wake stood the sleeper up"
+    );
+    assert_eq!(game.sleep_timer, 0, "a forceful wake leaves no fade");
+    assert!(
+        !game.player.as_ref().unwrap().wake_sleeping_pending,
+        "the mark is consumed"
+    );
+}
+
+/// `LivingEntity.hurtServer`: a hit refused before the damage lands (here
+/// the invulnerable ability) does not stop sleep.
+#[test]
+#[ignore = "daily"]
+fn damage_refused_for_an_invulnerable_sleeper_leaves_them_asleep() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    game.world.day_time = 18000;
+    let head = place_bed(&mut game, 2, "minecraft:red_bed");
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 64.0, 3.5)).unwrap());
+    game.try_sleep(head);
+    assert_eq!(game.sleeping, Some(head), "the player lay in the bed");
+    game.player.as_mut().unwrap().invulnerable = true;
+    game.hurt_player_by("minecraft:generic", 1.0);
+    assert_eq!(game.sleeping, Some(head), "the refused hit left the sleeper asleep");
+    assert_eq!(game.player.as_ref().unwrap().health.health(), 20.0);
+}
 
 /// `ServerPlayer.startSleepInBed` fires `slept_in_bed` only when the bed's rule
 /// can set the respawn point (`canSetSpawn`). A straw bed never sets it, so the

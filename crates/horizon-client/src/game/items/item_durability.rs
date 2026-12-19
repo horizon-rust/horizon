@@ -96,6 +96,7 @@ impl Game<'_> {
                     creative_source,
                     helmet,
                     !self.combat.refuse_player_hit,
+                    self.sleeping.is_some(),
                     armor_weapon,
                 )?
         };
@@ -105,6 +106,14 @@ impl Game<'_> {
         // damage, even when the hit is refused later or scaled to zero.
         if hit.shoulders_to_remove() {
             self.remove_entities_on_shoulder();
+        }
+        // `LivingEntity.hurtServer` stops sleep before the damage lands:
+        // the hit's first half asked for it past its guards. Waking stands
+        // the player up, so location-gated protection is refreshed at the
+        // stand position before the hit is reduced below.
+        if hit.wake_sleeping() {
+            self.wake_up(true, true);
+            self.refresh_armor_protection();
         }
         if let Some(damage) = hit.helmet_damage() {
             let hit_source = hit.source(attack);

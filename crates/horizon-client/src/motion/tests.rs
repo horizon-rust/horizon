@@ -1775,7 +1775,14 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
             .unwrap();
         assert!(
             player
-                .hurt(level, &resources.health, Default::default(), source, 1.0)
+                .hurt(
+                    level,
+                    &resources.health,
+                    Default::default(),
+                    source,
+                    1.0,
+                    false
+                )
                 .unwrap()
         );
         assert_eq!(
@@ -1794,7 +1801,14 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
         player.events.clear();
         assert!(
             !player
-                .hurt(level, &resources.health, Default::default(), source, 1.0)
+                .hurt(
+                    level,
+                    &resources.health,
+                    Default::default(),
+                    source,
+                    1.0,
+                    false
+                )
                 .unwrap()
         );
         assert!(
@@ -1815,7 +1829,14 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
         player.events.clear();
         assert!(
             !player
-                .hurt(level, &resources.health, Default::default(), source, 1.0)
+                .hurt(
+                    level,
+                    &resources.health,
+                    Default::default(),
+                    source,
+                    1.0,
+                    false
+                )
                 .unwrap()
         );
         assert!(
@@ -1835,7 +1856,8 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
                 Default::default(),
                 source,
                 2.0,
-                None
+                None,
+                false
             )
             .unwrap()
             .hurt
@@ -1852,7 +1874,14 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
     let mut dying = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5)).unwrap();
     assert!(
         dying
-            .hurt(level, &resources.health, Default::default(), source, 100.0)
+            .hurt(
+                level,
+                &resources.health,
+                Default::default(),
+                source,
+                100.0,
+                false
+            )
             .unwrap()
     );
     assert!(dying.health.dead_or_dying());
@@ -1895,6 +1924,7 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
             source,
             4.0,
             Some(shield.clone()),
+            false,
         )
         .unwrap();
     assert!(!outcome.hurt && outcome.sound && outcome.blocked == 4.0);
@@ -1918,7 +1948,14 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
     }
     assert!(
         player
-            .hurt(level, &resources.health, Default::default(), source, 4.0)
+            .hurt(
+                level,
+                &resources.health,
+                Default::default(),
+                source,
+                4.0,
+                false
+            )
             .unwrap()
     );
     assert_eq!(player.health.hurt_animation_time, 10);
@@ -1931,7 +1968,8 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
                 Default::default(),
                 source,
                 4.0,
-                Some(shield)
+                Some(shield),
+                false
             )
             .unwrap()
             .hurt
@@ -3287,6 +3325,53 @@ fn resident_bubble_columns_and_nautilus_preserve_their_air_rules() {
     w.tick_environment_damage().unwrap();
     assert_eq!(w.player.air, -15);
     assert_eq!(w.player.health.health(), 18.0);
+}
+
+/// `LivingEntity.hurtServer` through environmental damage: drowning a
+/// sleeper marks the wake for the owning tick (lava, fire, drowning and
+/// freezing all route through these hits), while a refused hit
+/// (invulnerable) marks nothing.
+#[test]
+#[ignore = "daily"]
+fn environmental_damage_marks_a_sleeping_player_to_wake() {
+    let Some(v) = crate::test_fixtures::vanilla() else {
+        return;
+    };
+    let (assets, render, binding, resources) = (&v.assets, &v.render, &v.collision, &v.motion);
+    let mut scene = World::test_scene(assets, render, 3).unwrap();
+    let water = assets.registry.default_state("minecraft:water").unwrap();
+    scene.set(20, 4, 20, water).unwrap();
+    scene.set(20, 5, 20, water).unwrap();
+    let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5)).unwrap();
+    let mut w = MotionWorld {
+        tag_items: None,
+        block_registries: None,
+        loop_context: crate::test_resources::server_loop_context(),
+        damage_hooks: &crate::health::DamageHooks::NONE,
+        entities: &[],
+        player: &mut player,
+        scene: &mut scene,
+        assets,
+        collision_binding: binding,
+        resources,
+        health: &resources.health,
+    };
+    w.player.sleeping = true;
+    w.player.air = -19;
+    w.fluid_base_tick().unwrap();
+    w.tick_environment_damage().unwrap();
+    assert_eq!(w.player.health.health(), 18.0, "drowning hurt the sleeper");
+    assert!(w.player.wake_sleeping_pending, "the hit marks the wake");
+    w.player.wake_sleeping_pending = false;
+    w.player.invulnerable = true;
+    w.player.air = -19;
+    w.fluid_base_tick().unwrap();
+    w.tick_environment_damage().unwrap();
+    assert_eq!(w.player.health.health(), 18.0);
+    assert!(
+        !w.player.wake_sleeping_pending,
+        "a refused hit marks no wake"
+    );
 }
 
 #[test]

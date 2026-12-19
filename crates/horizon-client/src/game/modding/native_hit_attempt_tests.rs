@@ -285,6 +285,7 @@ fn hit_attempts_reach_the_listener_once_including_refusals() {
                     id,
                     2.0,
                     Some(shield),
+                    false,
                 )
                 .unwrap();
             assert_eq!(outcome.blocked, 2.0);

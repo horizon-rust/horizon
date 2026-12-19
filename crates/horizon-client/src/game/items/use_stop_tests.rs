@@ -201,6 +201,7 @@ fn axe_disabled_shield_posts_finish() {
                 knockback: false,
                 canceled: false,
                 dealt: 0.0,
+                wake_sleeping: false,
                 shoulders_to_remove: false,
             },
             (None, false),

@@ -26,7 +26,7 @@ impl MotionWorld<'_, '_, '_> {
             .id(source)
             .ok_or("missing environment damage type")?;
         let rules = self.scene.health_rules;
-        let hurt = self.player.hurt(
+        let outcome = self.player.hurt_blocking(
             &mut crate::health::DamageLevel::of(
                 self.scene,
                 self.assets.registry,
@@ -38,8 +38,13 @@ impl MotionWorld<'_, '_, '_> {
             rules,
             id,
             damage,
+            None,
+            self.player.sleeping,
         )?;
-        Ok(hurt)
+        if outcome.wake_sleeping {
+            self.player.wake_sleeping_pending = true;
+        }
+        Ok(outcome.hurt)
     }
     pub(super) fn tick_remaining_fire(&mut self) -> Result<()> {
         if self.player.spectator {
@@ -173,7 +178,7 @@ impl MotionWorld<'_, '_, '_> {
                 .id("minecraft:out_of_world")
                 .ok_or("missing environment damage type")?;
             let rules = self.scene.health_rules;
-            self.player.hurt(
+            let outcome = self.player.hurt_blocking(
                 &mut crate::health::DamageLevel::of(
                     self.scene,
                     self.assets.registry,
@@ -185,7 +190,12 @@ impl MotionWorld<'_, '_, '_> {
                 rules,
                 id,
                 4.0,
+                None,
+                self.player.sleeping,
             )?;
+            if outcome.wake_sleeping {
+                self.player.wake_sleeping_pending = true;
+            }
         }
         if in_wall {
             self.environment_hurt("minecraft:in_wall", 1.0)?;

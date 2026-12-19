@@ -1376,6 +1376,10 @@ impl Game<'_> {
             return;
         };
         let mut shoulders_to_remove = false;
+        // `hurtServer` stops a sleeper's sleep; the wake itself is the
+        // game's, applied below once the hit is done (the hit has already
+        // been reduced as the pipeline reduced it).
+        let mut wake = false;
         match action {
             EffectAction::Heal(amount) => {
                 let max = p.attribute("minecraft:max_health").unwrap_or(20.0) as f32;
@@ -1394,10 +1398,12 @@ impl Game<'_> {
                         id,
                         amount,
                         None,
+                        self.sleeping.is_some(),
                     )
                 {
                     canceled = o.canceled;
                     shoulders_to_remove = o.shoulders_to_remove;
+                    wake = o.wake_sleeping;
                 }
 
                 self.combat.forget_noted(canceled);
@@ -1412,8 +1418,10 @@ impl Game<'_> {
                         id,
                         1.0,
                         None,
+                        self.sleeping.is_some(),
                     )
                 {
+                    wake = o.wake_sleeping;
                     shoulders_to_remove = o.shoulders_to_remove;
                 }
             }
@@ -1436,6 +1444,9 @@ impl Game<'_> {
             if let Some(p) = self.player.as_mut() {
                 p.shoulder_removal_pending = false;
             }
+        }
+        if wake {
+            self.wake_up(true, true);
         }
     }
     /// The local player's effects (`tick_mob_effects`), then the potions

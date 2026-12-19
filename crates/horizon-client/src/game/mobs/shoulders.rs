@@ -571,7 +571,7 @@ mod mod_parrot_tests {
         game.player
             .as_mut()
             .unwrap()
-            .hurt(level, &game.health_resources, rules, id, amount)
+            .hurt(level, &game.health_resources, rules, id, amount, false)
             .unwrap()
     }
 

@@ -1,0 +1,7 @@
+# Sleep wake-up (#11322 remainder): the bed rule stopping (day) and eligible damage wake a sleeper.
+horizon-client game::stats::player_stat_award_tests::a_sleeper_wakes_when_the_bed_rule_stops_letting_them_sleep lib daily resources
+horizon-client game::stats::player_stat_award_tests::damage_wakes_a_sleeper_before_it_lands lib daily resources
+horizon-client game::stats::player_stat_award_tests::damage_refused_for_an_invulnerable_sleeper_leaves_them_asleep lib daily resources
+horizon-client game::explosion::explicit_source_tests::blast_damage_wakes_a_sleeper lib daily resources
+horizon-client game::stats::player_stat_award_tests::environmental_damage_wake_stands_the_sleeper_up_in_tick_sleep lib daily resources
+horizon-client-lib motion::tests::environmental_damage_marks_a_sleeping_player_to_wake lib daily resources

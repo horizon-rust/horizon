@@ -447,6 +447,7 @@ pub fn main() -> Result<()> {
                         world.scene.health_rules,
                         source,
                         amount,
+                        false,
                     )?;
                 }
                 "seed" => {
