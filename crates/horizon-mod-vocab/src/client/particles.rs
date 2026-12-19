@@ -57,10 +57,6 @@ pub struct ParticleOptions {
     pub legacy_entity_effect: Option<bool>,
     /// Older trails choose their lifetime in the provider rather than on the wire.
     pub legacy_trail_lifetime: bool,
-    /// Four numbers a mod's own particle type carries to its provider: they are `ModParticle::state`
-    /// when the particle spawns, and travel with a server-sent particle (as `f32`). Zero for a
-    /// type that sets none, and for every vanilla type.
-    pub data: [f32; 4],
 }
 impl ParticleOptions {
     /// Construct an option for a retained vanilla or custom sprite-provider key.
@@ -69,7 +65,6 @@ impl ParticleOptions {
             ty,
             legacy_entity_effect: None,
             legacy_trail_lifetime: false,
-            data: [0.0; 4],
             block: None,
             color: [1.0; 4],
             scale: 1.0,

@@ -14,7 +14,6 @@ fn finite(options: &ApiOptions) -> bool {
     options.color.into_iter().all(f32::is_finite)
         && options.to_color.into_iter().all(f32::is_finite)
         && options.scale.is_finite()
-        && options.data.into_iter().all(f32::is_finite)
         && options
             .trail
             .as_ref()
@@ -98,7 +97,8 @@ impl<C: ParticleItems + ?Sized> TryIntoEngine<C> for ApiOptions {
             vibration: self.vibration.clone(),
             legacy_entity_effect: self.legacy_entity_effect,
             legacy_trail_lifetime: self.legacy_trail_lifetime,
-            data: self.data,
+            // The mod API options carry no data; a spawn call that has some sets it afterwards.
+            data: [0.0; 4],
         })
     }
 }
@@ -132,7 +132,6 @@ impl TryIntoApi for EngineOptions {
             vibration: self.vibration.clone(),
             legacy_entity_effect: self.legacy_entity_effect,
             legacy_trail_lifetime: self.legacy_trail_lifetime,
-            data: self.data,
         })
     }
 }
