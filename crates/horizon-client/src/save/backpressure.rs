@@ -44,9 +44,9 @@ mod tests {
 
     #[test]
     fn backpressure_unblocks_below_cap_without_draining_queue() {
-        static REGISTRY: OnceLock<BlockRegistry> = OnceLock::new();
+        static REGISTRY: OnceLock<Arc<BlockRegistry>> = OnceLock::new();
         let (registry, biomes) = loot_tests::fixture();
-        let registry = REGISTRY.get_or_init(|| registry);
+        let registry = REGISTRY.get_or_init(|| Arc::new(registry)).clone();
         let biomes = Arc::new(biomes);
 
         let dir =

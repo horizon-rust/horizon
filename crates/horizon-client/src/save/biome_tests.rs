@@ -174,15 +174,18 @@ fn an_exhausted_biome_table_refuses_every_save_before_touching_the_world() {
         assert!(error.to_string().contains("65536"), "{error}");
     };
     refused(
-        save.save(&[Arc::new(Chunk::empty(1, 0))], registry, &biomes)
+        save.save(&[Arc::new(Chunk::empty(1, 0))], &registry, &biomes)
             .unwrap_err(),
     );
     refused(
-        save.save_later(&[Arc::new(Chunk::empty(1, 0))], registry, &biomes)
+        save.save_later(&[Arc::new(Chunk::empty(1, 0))], registry.clone(), &biomes)
             .unwrap_err(),
     );
     let _ = save.flush();
-    refused(save.save_protos(Vec::new(), registry, &biomes).unwrap_err());
+    refused(
+        save.save_protos(Vec::new(), registry.clone(), &biomes)
+            .unwrap_err(),
+    );
     // A record that reaches the writer thread is refused too, without a file.
     let encoding = Arc::new(Encoding {
         provenance: false,

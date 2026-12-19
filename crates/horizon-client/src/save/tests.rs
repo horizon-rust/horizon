@@ -467,7 +467,7 @@ fn transient_mod_tickets_hold_chunks_without_reopening_them_on_restart() {
     tickets.insert(block.clone());
     tickets.insert(entity.clone());
     assert!(tickets.holds((8, 9)));
-    save.save_mod_tickets(&tickets, |_| Some("test:teleport"))
+    save.save_mod_tickets(&tickets, |_| Some("test:teleport".to_string()))
         .unwrap();
     let mut loaded = save.load_mod_tickets(|_| Some(0));
     loaded.sort();
@@ -6169,9 +6169,11 @@ fn far_terrain_reads_and_keeps_bobby_chunks() {
     file.write(ChunkPos::new(-1, 5), &record.unwrap()).unwrap();
     drop(file);
     let before = fs::read(&region).unwrap();
-    let registry = &assets.registry;
-    let decode: DecodeChunk =
-        Box::new(move |root| decode_lit(root, registry, &biomes, ColumnLayout::VANILLA, true));
+    let registry = assets.registry.clone();
+    let decode_registry = registry.clone();
+    let decode: DecodeChunk = Box::new(move |root| {
+        decode_lit(root, &decode_registry, &biomes, ColumnLayout::VANILLA, true)
+    });
     let terrain = ServerTerrain::with_bobby(own.clone(), Some(Bobby::new(bobby, decode, &facts)));
     let mut upright = registry
         .state(registry.default_state("minecraft:oak_log").unwrap())
@@ -6225,7 +6227,7 @@ fn far_terrain_reads_a_real_bobby_cache() {
         .expect("biomes"),
     );
     let facts = crate::blocks::BlockFacts::load(&resources, &assets.registry).expect("facts");
-    let registry = &assets.registry;
+    let registry = assets.registry.clone();
     let levels = [
         ("127.0.0.1", -9030034075591913594),
         ("127.0.0.1", 4696776658964135993),
@@ -6250,8 +6252,9 @@ fn far_terrain_reads_a_real_bobby_cache() {
             std::env::temp_dir().join(format!("horizon-real-bobby-{seed}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&own);
         let biomes = biomes.clone();
+        let registry = registry.clone();
         let decode: DecodeChunk =
-            Box::new(move |root| decode_lit(root, registry, &biomes, ColumnLayout::VANILLA, true));
+            Box::new(move |root| decode_lit(root, &registry, &biomes, ColumnLayout::VANILLA, true));
         let terrain = ServerTerrain::with_bobby(own.clone(), Some(Bobby::new(dir, decode, &facts)));
         let read = chunks
             .iter()

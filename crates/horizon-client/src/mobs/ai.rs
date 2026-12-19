@@ -5233,7 +5233,7 @@ mod poison_effect_tests {
         let pig_kind = Arc::new(data.types.get("minecraft:pig").unwrap().clone());
         let mut pig = Mob::new(1, pig_kind, Vec3::new(0.0, 4.0, 0.0), 0.0);
         pig.add_effect("poison", 100, 0);
-        assert_eq!(pig.extra.effects[0].id, "minecraft:poison");
+        assert_eq!(pig.extra.effects[0].id, "minecraft:poison".into());
         let initial_pig_health = pig.health;
         tick_effects(
             &mut pig,
@@ -5659,7 +5659,7 @@ mod poison_effect_tests {
                 pig.extra
                     .effects
                     .iter()
-                    .any(|e| e.id == effect && e.duration > 0),
+                    .any(|e| e.id == effect.into() && e.duration > 0),
                 "{effect} kept after the totem fired"
             );
         }
@@ -9740,9 +9740,9 @@ mod hidden_speed_causal_tests {
             m.extra
                 .effects
                 .iter()
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (e.id.clone(), e.duration, e.amplifier))
                 .collect::<Vec<_>>(),
-            [("minecraft:speed", 1, 1)]
+            [("minecraft:speed".into(), 1, 1)]
         );
         assert_eq!(m.extra.effect_chains[0].duration, -1);
         tick_effects(
@@ -9756,9 +9756,9 @@ mod hidden_speed_causal_tests {
             m.extra
                 .effects
                 .iter()
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (e.id.clone(), e.duration, e.amplifier))
                 .collect::<Vec<_>>(),
-            [("minecraft:speed", -1, 0)]
+            [("minecraft:speed".into(), -1, 0)]
         );
         tick_effects(
             &mut m,
@@ -9771,9 +9771,9 @@ mod hidden_speed_causal_tests {
             m.extra
                 .effects
                 .iter()
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (e.id.clone(), e.duration, e.amplifier))
                 .collect::<Vec<_>>(),
-            [("minecraft:speed", -1, 0)]
+            [("minecraft:speed".into(), -1, 0)]
         );
         assert!(m.extra.effect_chains.is_empty());
     }
@@ -9791,8 +9791,8 @@ mod hidden_speed_causal_tests {
                 count: i32,
                 amp: i32,
             ) -> bool {
-                let (id, mob) = (m.extra.effects[0].id, m.id);
-                assert_eq!((id, mob, amp), ("h202:cancel", 202, 1));
+                let (id, mob) = (m.extra.effects[0].id.clone(), m.id);
+                assert_eq!((id, mob, amp), ("h202:cancel".into(), 202, 1));
                 assert!(count == 1 || count == 17);
                 self.0.set(self.0.get() + 1);
                 false
@@ -9806,7 +9806,7 @@ mod hidden_speed_causal_tests {
                 // A loaded subtree can accompany an infinite active instance.
                 m.extra.effects[0].duration = -1;
                 let h = crate::effects::EffectInstance {
-                    id: "h202:cancel",
+                    id: "h202:cancel".into(),
                     registry_index: Some(0),
                     client_blend: (false, false),
                     duration: 200,

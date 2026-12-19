@@ -33,7 +33,7 @@ fn rules() -> Option<ItemRules> {
         eprintln!("skipping resource-backed bundle check: {}", root.display());
         return None;
     }
-    let registry = horizon_world::level::data::load_registry(&root).ok()?;
+    let registry = std::sync::Arc::new(horizon_world::level::data::load_registry(&root).ok()?);
     let facts = crate::blocks::BlockFacts::load(&root, &registry).ok()?;
     Items::load(
         &root,

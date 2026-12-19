@@ -2615,7 +2615,7 @@ impl ArmorStand {
     }
     /// Whether `effect` (namespaced) is active on the stand.
     pub fn has_effect(&self, effect: &str) -> bool {
-        self.effects.iter().any(|e| &*e.id == &*effect)
+        self.effects.iter().any(|e| *e.id == *effect)
     }
     /// `LivingEntity.addEffect` for a stand, as `Mob::add_effect_with` stores
     /// it: `MobEffectInstance.update`'s rules for one already there, hidden
@@ -2642,7 +2642,7 @@ impl ArmorStand {
         mut incoming: crate::effects::EffectInstance,
     ) -> bool {
         incoming.id = effect.into();
-        let index = self.effects.iter().position(|e| &*e.id == &*effect);
+        let index = self.effects.iter().position(|e| *e.id == *effect);
         let mut active = if let Some(i) = index {
             let stored = &self.effects[i];
             let mut active = crate::effects::EffectInstance {
@@ -2656,9 +2656,9 @@ impl ArmorStand {
                 client_blend: (false, false),
                 hidden: None,
             };
-            active.ambient = self.ambient_effects.iter().any(|h| &**h == effect);
-            active.visible = !self.hidden_effects.iter().any(|h| &**h == effect);
-            if let Some(i) = self.effect_chains.iter().position(|e| &*e.id == &*effect) {
+            active.ambient = self.ambient_effects.iter().any(|h| **h == *effect);
+            active.visible = !self.hidden_effects.iter().any(|h| **h == *effect);
+            if let Some(i) = self.effect_chains.iter().position(|e| *e.id == *effect) {
                 active.hidden = Some(Box::new(self.effect_chains.remove(i)));
             }
             active
@@ -2675,11 +2675,11 @@ impl ArmorStand {
                 .effects
                 .push(crate::mobs::StoredEffect::from_instance(effect, &active)),
         }
-        self.ambient_effects.retain(|h| &**h != effect);
+        self.ambient_effects.retain(|h| **h != *effect);
         if active.ambient {
             self.ambient_effects.push(effect.into());
         }
-        self.hidden_effects.retain(|h| &**h != effect);
+        self.hidden_effects.retain(|h| **h != *effect);
         if !active.visible {
             self.hidden_effects.push(effect.into());
         }
@@ -2740,14 +2740,14 @@ impl ArmorStand {
             if duration != -1 && duration <= 0 {
                 continue;
             }
-            if let Some(hidden) = self.effect_chains.iter_mut().find(|e| &*e.id == &*effect) {
+            if let Some(hidden) = self.effect_chains.iter_mut().find(|e| *e.id == *effect) {
                 hidden.tick_down();
             }
             if duration > 0 {
                 self.effects[slot].duration -= 1;
             }
             if self.effects[slot].duration == 0
-                && let Some(chain) = self.effect_chains.iter().position(|e| &*e.id == &*effect)
+                && let Some(chain) = self.effect_chains.iter().position(|e| *e.id == *effect)
             {
                 let mut hidden = self.effect_chains.remove(chain);
                 self.effects[slot] = crate::mobs::StoredEffect::from_instance(&effect, &hidden);
@@ -4880,7 +4880,7 @@ mod slime_bounce_tests {
         let registry = &v.assets.registry;
         let file = horizon_world::registry::BlockTableFile::open(
             &v.root.join("movement-properties.nbt"),
-            registry,
+            registry.clone(),
         )
         .unwrap();
         let properties = horizon_world::movement_properties::MovementProperties::from_table(
@@ -4922,7 +4922,7 @@ mod slime_bounce_tests {
         let fluids = crate::motion::FluidResources::new(assets, facts).unwrap();
         let file = horizon_world::registry::BlockTableFile::open(
             &v.root.join("movement-properties.nbt"),
-            registry,
+            registry.clone(),
         )
         .unwrap();
         let properties = horizon_world::movement_properties::MovementProperties::from_table(
@@ -6393,8 +6393,8 @@ mod stand_effect_tests {
             .expect("promoted hidden speed");
         assert_eq!((speed.amplifier, speed.duration), (0, 198));
         assert_eq!(stand.effect_chains.len(), 0);
-        assert!(stand.ambient_effects.contains(&"minecraft:speed"));
-        assert!(stand.hidden_effects.contains(&"minecraft:speed"));
+        assert!(stand.ambient_effects.contains(&"minecraft:speed".into()));
+        assert!(stand.hidden_effects.contains(&"minecraft:speed".into()));
         assert_eq!(
             stand
                 .effects

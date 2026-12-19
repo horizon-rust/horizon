@@ -158,12 +158,14 @@ fn emitters() -> Vec<Emitter> {
 /// every step is collision-free flight and expiry.
 fn with_empty_level<R>(f: impl FnOnce(&ParticleLevel) -> R) -> R {
     let states = || Tag::List(vec![Tag::String("minecraft:air".into())]);
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(DATA_VERSION)),
-        ("states", states()),
-        ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
-    ]))
-    .unwrap();
+    let registry = std::sync::Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("states", states()),
+            ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+        ]))
+        .unwrap(),
+    );
     let cached = CachedCollisionRegistry::from_nbt(
         &Tag::compound([
             ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -171,7 +173,7 @@ fn with_empty_level<R>(f: impl FnOnce(&ParticleLevel) -> R) -> R {
             ("shapes", Tag::List(vec![])),
             ("cached_shapes", Tag::IntArray(vec![-1])),
         ]),
-        &registry,
+        registry.clone(),
     )
     .unwrap();
     let collision = BlockCollisionRegistry::new(std::sync::Arc::new(cached)).unwrap();

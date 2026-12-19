@@ -756,7 +756,7 @@ fn provenance_save_dir_preserves_real_containers_and_shulker_contents_only_on_di
         "minecraft:furnace",
         "minecraft:shulker_box",
     ];
-    let registry = Box::leak(Box::new(test_registry(&beds, false)));
+    let registry = Arc::new(test_registry(&beds, false));
     let biomes = test_biomes(&["plains"]);
     let mut chunk = Chunk::empty(0, 0);
     let mut sword = ItemStack::new("minecraft:diamond_sword", 1);

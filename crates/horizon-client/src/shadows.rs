@@ -305,7 +305,7 @@ mod tests {
             );
             return;
         }
-        let registry = data::load_registry(&root).unwrap();
+        let registry = std::sync::Arc::new(data::load_registry(&root).unwrap());
         let facts = BlockFacts::load(&root, &registry).unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let mut world = World::new(facts.air, 0);
@@ -381,7 +381,7 @@ mod tests {
             eprintln!("skipping resource-backed shadow check: {}", root.display());
             return;
         }
-        let registry = data::load_registry(&root).unwrap();
+        let registry = std::sync::Arc::new(data::load_registry(&root).unwrap());
         let facts = BlockFacts::load(&root, &registry).unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let mut world = World::new(facts.air, 0);

@@ -540,7 +540,7 @@ fn saved_far_view_uses_resident_faces_and_preserves_the_save() {
     let exposed = get(hub.far.as_mut().unwrap(), &world, true);
     assert_eq!(section_state(&exposed, CHEST), 2);
     assert_eq!(exposed.chunk.block_entities.len(), 1);
-    let saved = save.load_far(12, 0, registry, &biomes).unwrap();
+    let saved = save.load_far(12, 0, &registry, &biomes).unwrap();
     assert_eq!(saved.block(x, y, z), BlockStateId(2));
     assert_eq!(saved.block_entities.len(), 1);
 }

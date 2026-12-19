@@ -177,7 +177,7 @@ fn hidden_effect_from_nbt(effect: &str, tag: &Tag) -> crate::effects::EffectInst
     instance.show_icon = number(tag.get("show_icon")).map_or(instance.visible, |v| v != 0);
     instance.hidden = tag
         .get("hidden_effect")
-        .map(|hidden| Box::new(hidden_effect_from_nbt(&effect, hidden)));
+        .map(|hidden| Box::new(hidden_effect_from_nbt(effect, hidden)));
     instance
 }
 /// Entity type ID (`id`).
@@ -2516,18 +2516,18 @@ fn mob_from_nbt_at(
             let mut stored = crate::mobs::StoredEffect::new(&effect, duration, amplifier);
             stored.show_icon = number(e.get("show_icon")).map_or(particles, |v| v != 0);
             m.load_effect(stored);
-            m.extra.effect_chains.retain(|e| &*e.id != &*effect);
+            m.extra.effect_chains.retain(|e| *e.id != *effect);
             if let Some(hidden) = e.get("hidden_effect") {
                 m.extra
                     .effect_chains
                     .push(hidden_effect_from_nbt(&effect, hidden));
             }
-            m.extra.hidden_effects.retain(|h| &**h != &*effect);
+            m.extra.hidden_effects.retain(|h| **h != *effect);
             if !particles {
                 m.extra.hidden_effects.push((&*effect).into());
             }
             // Details.CODEC: `ambient` defaults to false.
-            m.extra.ambient_effects.retain(|h| &**h != &*effect);
+            m.extra.ambient_effects.retain(|h| **h != *effect);
             if number(e.get("ambient")).is_some_and(|a| a != 0) {
                 m.extra.ambient_effects.push((&*effect).into());
             }
@@ -3462,7 +3462,7 @@ pub fn arrow_to_nbt(
     };
     let mut tag = base.tag(raw);
     // `SpectralArrow.addAdditionalSaveData` always writes its integer duration.
-    if &*base.id == "minecraft:spectral_arrow" {
+    if base.id == "minecraft:spectral_arrow" {
         put_tag(&mut tag, "Duration", Tag::Int(a.spectral_duration));
     }
     for (key, value) in [
@@ -4455,19 +4455,19 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
             let particles = number(e.get("show_particles")) != Some(0);
             let mut stored = crate::mobs::StoredEffect::new(&effect, duration, amplifier);
             stored.show_icon = number(e.get("show_icon")).map_or(particles, |v| v != 0);
-            a.effects.retain(|x| &*x.id != &*effect);
+            a.effects.retain(|x| *x.id != *effect);
             a.effects.push(stored);
-            a.effect_chains.retain(|x| &*x.id != &*effect);
+            a.effect_chains.retain(|x| *x.id != *effect);
             if let Some(hidden) = e.get("hidden_effect") {
                 a.effect_chains
                     .push(hidden_effect_from_nbt(&effect, hidden));
             }
-            a.hidden_effects.retain(|h| &**h != &*effect);
+            a.hidden_effects.retain(|h| **h != *effect);
             if !particles {
                 a.hidden_effects.push((&*effect).into());
             }
             // Details.CODEC: `ambient` defaults to false.
-            a.ambient_effects.retain(|h| &**h != &*effect);
+            a.ambient_effects.retain(|h| **h != *effect);
             if number(e.get("ambient")).is_some_and(|v| v != 0) {
                 a.ambient_effects.push((&*effect).into());
             }
@@ -5396,9 +5396,9 @@ mod mob_hidden_speed_tests {
             m.extra
                 .effects
                 .iter()
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (e.id.clone(), e.duration, e.amplifier))
                 .collect::<Vec<_>>(),
-            [("minecraft:speed", 40, 1)]
+            [("minecraft:speed".into(), 40, 1)]
         );
         let tag = saved(&m);
         let hidden = tag
@@ -5449,14 +5449,14 @@ mod mob_hidden_speed_tests {
         let h = &m.extra.effect_chains[0];
         assert_eq!(
             (
-                h.id,
+                h.id.clone(),
                 h.duration,
                 h.amplifier,
                 h.ambient,
                 h.visible,
                 h.show_icon
             ),
-            ("minecraft:speed", 200, 0, true, false, false)
+            ("minecraft:speed".into(), 200, 0, true, false, false)
         );
         m.extra.effect_chains[0].duration = 123;
         m.extra.effects[0].duration = 30;

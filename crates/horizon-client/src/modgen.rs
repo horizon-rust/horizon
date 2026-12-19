@@ -566,7 +566,7 @@ mod tests {
             &oasis_stem(),
             &generators(),
             &sources,
-            &assets.registry,
+            assets.registry.clone(),
             biomes.index.clone(),
             shape,
             2,
@@ -673,12 +673,12 @@ mod tests {
     #[test]
     fn a_generators_block_entity_data_becomes_the_chests_when_the_chunk_is_full() {
         use horizon_core::nbt::Tag;
-        let registry = Box::leak(Box::new(
+        let registry = Arc::new(
             BlockRegistry::from_facts_json(
                 &br#"{"states":[["minecraft:air",true,false,"","minecraft:air"],["minecraft:stone",true,false,"","minecraft:stone"],["minecraft:chest",false,false,"","minecraft:chest"]],"defaults":{"minecraft:air":0,"minecraft:stone":1,"minecraft:chest":2}}"#[..],
             )
             .unwrap(),
-        ));
+        );
         struct ChestGen;
         impl ModChunkGenerator for ChestGen {
             fn build_terrain(&self, chunk: &mut dyn ChunkAccess) {

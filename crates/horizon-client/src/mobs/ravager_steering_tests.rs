@@ -22,12 +22,14 @@ const CONTROLLED: u8 = MOVE | JUMP | LOOK;
 #[test]
 fn ravager_steering_follows_resolved_raiders_tag() {
     let states = vec![Tag::compound([("id", Tag::String("minecraft:air".into()))])];
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-        ("states", Tag::List(states.clone())),
-        ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
-    ]))
-    .unwrap();
+    let registry = Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+            ("states", Tag::List(states.clone())),
+            ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+        ]))
+        .unwrap(),
+    );
     let sound: Arc<str> = Arc::from("");
     let facts = crate::blocks::BlockFacts {
         states: vec![crate::blocks::StateFacts {
@@ -109,7 +111,7 @@ fn ravager_steering_follows_resolved_raiders_tag() {
                     ("shapes", Tag::List(vec![empty_shape])),
                     ("cached_shapes", Tag::IntArray(vec![0])),
                 ]),
-                &registry,
+                registry.clone(),
             )
             .unwrap(),
         ))
@@ -146,7 +148,7 @@ fn ravager_steering_follows_resolved_raiders_tag() {
                 )]),
             ),
         ]),
-        &registry,
+        registry.clone(),
     )
     .unwrap();
     let movement = properties.bind(&Default::default()).unwrap();

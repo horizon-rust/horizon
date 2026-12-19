@@ -487,12 +487,18 @@ fn declared_shapes_reach_render_and_worldgen_occlusion() {
             .should_render_face(stone, open, Direction::East, false)
             .unwrap()
     );
-    let collisions =
-        BlockTableFile::open(&root.join("worldgen/blocks/cached-collision.nbt"), registry).unwrap();
+    let collisions = BlockTableFile::open(
+        &root.join("worldgen/blocks/cached-collision.nbt"),
+        registry.clone(),
+    )
+    .unwrap();
     let collisions =
         CachedCollisionRegistry::from_table(collisions.table("collision").unwrap()).unwrap();
-    let properties =
-        BlockTableFile::open(&root.join("worldgen/blocks/block-properties.nbt"), registry).unwrap();
+    let properties = BlockTableFile::open(
+        &root.join("worldgen/blocks/block-properties.nbt"),
+        registry.clone(),
+    )
+    .unwrap();
     let properties =
         BlockPropertiesRegistry::from_table(properties.table("properties").unwrap(), &collisions)
             .unwrap();

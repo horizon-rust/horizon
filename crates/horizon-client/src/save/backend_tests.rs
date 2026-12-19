@@ -112,14 +112,14 @@ fn rest_codec_reconstructs_the_non_section_chunk_data() {
     });
     chunk.saved = Some(Arc::new(extras));
 
-    let encoded = encode_with(&chunk, registry, biomes, Some(&tables), shape);
-    let rest = encode_rest(&chunk, registry, biomes, Some(&tables), shape);
+    let encoded = encode_with(&chunk, &registry, biomes, Some(&tables), shape);
+    let rest = encode_rest(&chunk, &registry, biomes, Some(&tables), shape);
     assert_eq!(rest.tag.get("sections"), Some(&Tag::List(Vec::new())));
     assert!(rest.tag.get("Heightmaps").is_none());
     assert!(rest.tag.get("block_ticks").is_none());
     assert!(rest.tag.get("fluid_ticks").is_none());
     assert_eq!(
-        encode_rest_saved(&chunk, registry, biomes, Some(&tables), shape, None).tag,
+        encode_rest_saved(&chunk, &registry, biomes, Some(&tables), shape, None).tag,
         rest.tag
     );
 
@@ -136,7 +136,7 @@ fn rest_codec_reconstructs_the_non_section_chunk_data() {
             ("sections", encoded.tag.get("sections").unwrap().clone()),
         ]),
     };
-    let mut restored = decode_with(&sections, registry, biomes, Some(&tables), shape.column())
+    let mut restored = decode_with(&sections, &registry, biomes, Some(&tables), shape.column())
         .expect("sections decode");
     let mut rest = rest;
     // A backend stores tick lists separately and puts them back before decode_rest.
@@ -145,8 +145,8 @@ fn rest_codec_reconstructs_the_non_section_chunk_data() {
             put(&mut rest.tag, key, ticks.clone());
         }
     }
-    decode_rest(&rest, &mut restored, registry, Some(&tables));
-    let expected = decode_with(&encoded, registry, biomes, Some(&tables), shape.column())
+    decode_rest(&rest, &mut restored, &registry, Some(&tables));
+    let expected = decode_with(&encoded, &registry, biomes, Some(&tables), shape.column())
         .expect("full record decodes");
     let saved = expected.saved.as_ref().unwrap();
     assert_eq!(saved.block_entities.len(), 1);
@@ -1075,7 +1075,7 @@ fn a_panicking_write_fails_the_flush_instead_of_hanging() {
         LevelShape::OVERWORLD,
         Arc::new(PanickingStore),
     ));
-    let tag = || Record::Tag(Arc::new(encode(&Chunk::empty(0, 0), registry(), biomes())));
+    let tag = || Record::Tag(Arc::new(encode(&Chunk::empty(0, 0), &registry(), biomes())));
     save.queue(Folder::Region, vec![((0, 0), tag())], false)
         .unwrap();
     save.queue(Folder::Entities, vec![((0, 0), tag())], false)

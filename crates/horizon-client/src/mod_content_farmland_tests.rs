@@ -189,7 +189,8 @@ fn farmland_base_reaches_drying_cover_and_trample() {
     let assets = Assets::load(&root).unwrap();
     let registry = &assets.registry;
     let behaviours = Behaviours::load(registry, &root).unwrap();
-    let table = BlockTableFile::open(&root.join("movement-properties.nbt"), registry).unwrap();
+    let table =
+        BlockTableFile::open(&root.join("movement-properties.nbt"), registry.clone()).unwrap();
     let properties = MovementProperties::from_table(table.table("movement").unwrap()).unwrap();
     let landing = crate::landing::load(&root, &properties).unwrap();
     let air = registry.default_state("minecraft:air").unwrap();

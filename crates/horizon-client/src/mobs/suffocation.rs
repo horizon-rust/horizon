@@ -11,7 +11,7 @@ use std::{
 
 /// The predicates installed by Blocks' registrations. Predicate evaluation,
 /// including full-shape tests and block entities, stays in SuffocationRegistry.
-pub fn bind<'r>(
+pub fn bind(
     collision: Arc<BlockCollisionRegistry>,
     causes_suffocation: &BTreeSet<String>,
 ) -> io::Result<SuffocationRegistry> {

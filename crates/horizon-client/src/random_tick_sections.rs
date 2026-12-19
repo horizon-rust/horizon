@@ -774,7 +774,7 @@ mod tick_parity {
             );
             return;
         }
-        let registry = data::load_registry(&root).unwrap();
+        let registry = Arc::new(data::load_registry(&root).unwrap());
         let (mut facts, behaviours) = BlockFacts::load_pair(&root, &registry).unwrap();
         let grass = registry.default_state("minecraft:grass_block").unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();

@@ -3032,21 +3032,21 @@ fn a_stand_saves_and_loads_its_active_effects() {
         stand
             .effects
             .iter()
-            .map(|e| (e.id, e.duration, e.amplifier, e.show_icon))
+            .map(|e| (e.id.clone(), e.duration, e.amplifier, e.show_icon))
             .collect::<Vec<_>>(),
-        [("minecraft:speed", 40, 1, true)]
+        [("minecraft:speed".into(), 40, 1, true)]
     );
     let hidden = &stand.effect_chains[0];
     assert_eq!(
         (
-            hidden.id,
+            hidden.id.clone(),
             hidden.duration,
             hidden.amplifier,
             hidden.ambient,
             hidden.visible,
             hidden.show_icon
         ),
-        ("minecraft:speed", 200, 0, true, false, false)
+        ("minecraft:speed".into(), 200, 0, true, false, false)
     );
     let saved = armor_stand_to_nbt(&stand, [0; 4], None);
     let first = match saved.get("active_effects") {
@@ -3068,9 +3068,9 @@ fn a_stand_saves_and_loads_its_active_effects() {
         restored
             .effects
             .iter()
-            .map(|e| (e.id, e.duration, e.amplifier))
+            .map(|e| (e.id.clone(), e.duration, e.amplifier))
             .collect::<Vec<_>>(),
-        [("minecraft:speed", 40, 1)]
+        [("minecraft:speed".into(), 40, 1)]
     );
     assert_eq!(restored.effect_chains.len(), 1);
     assert_eq!(restored.effect_chains[0].duration, 200);

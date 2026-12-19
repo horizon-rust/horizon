@@ -118,7 +118,7 @@ fn recheck_displaced_report_refusal_keeps_last_reported_at_guest_position() {
     use std::sync::Arc;
 
     let (registry, table) = air_only();
-    let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
+    let cached = CachedCollisionRegistry::from_nbt(&table, registry.clone()).unwrap();
     let collision = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
     let world = World::new(BlockStateId(0), 0);
     let border = crate::worldborder::WorldBorder::default();
@@ -166,7 +166,7 @@ fn recheck_displaced_report_refusal_restores_horizontal_collision_flag() {
     use std::sync::Arc;
 
     let (registry, table) = air_only();
-    let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
+    let cached = CachedCollisionRegistry::from_nbt(&table, registry.clone()).unwrap();
     let collision = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
     let world = World::new(BlockStateId(0), 0);
     let border = crate::worldborder::WorldBorder::default();
