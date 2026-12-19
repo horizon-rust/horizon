@@ -4914,9 +4914,10 @@ const INLINE_RELIGHT_MAX: usize = 4096;
 const UPDATE_PERIOD: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Whether a mesh job may be admitted for the current in-flight work: cold
-/// (no mesh timing estimate yet) and an empty pool always admit, otherwise
-/// the priced in-flight work may take at most half a 20 Hz tick per worker
-/// (25 ms each) before more is queued.
+/// (no mesh timing estimate yet) and an empty workload (no job in flight yet,
+/// so an oversized first job always runs) admit, otherwise the in-flight jobs
+/// plus this candidate may take at most half a 20 Hz tick per worker (25 ms
+/// each) before more is queued.
 fn mesh_admission_fits(in_flight: usize, estimate: Option<u64>, workers: usize) -> bool {
     let Some(estimate) = estimate else {
         return true;
@@ -4924,7 +4925,7 @@ fn mesh_admission_fits(in_flight: usize, estimate: Option<u64>, workers: usize) 
     if in_flight == 0 {
         return true;
     }
-    (in_flight as u128).saturating_mul(estimate as u128)
+    ((in_flight as u128) + 1).saturating_mul(estimate as u128)
         <= (workers as u128).saturating_mul(25_000_000)
 }
 
@@ -5164,6 +5165,7 @@ fn submit_mesh_candidates(
     let mut remaining = room;
     let mut submitted = 0usize;
     let mut resolved = 0usize;
+    let mut in_flight = in_flight_jobs;
     let mut order_buf = [0i32; SectionMask::CAPACITY];
     for &(dist, x, z, sections) in &*candidates {
         if remaining == 0 {
@@ -5203,7 +5205,9 @@ fn submit_mesh_candidates(
                 continue;
             }
             if is_air(sy) {
-                meshing.remove(&(x, sy, z));
+                if meshing.remove(&(x, sy, z)).is_some() {
+                    in_flight = in_flight.saturating_sub(1);
+                }
                 *sequence += 1;
                 compile_started.insert((x, sy, z), *sequence);
                 uploads.push(((x, sy, z), SectionMesh::default()));
@@ -5214,11 +5218,7 @@ fn submit_mesh_candidates(
                 leftover.insert(sy as usize);
                 continue;
             }
-            if !mesh_admission_fits(
-                in_flight_jobs + submitted,
-                job_stats::ewma_nanos(5),
-                workers,
-            ) {
+            if !mesh_admission_fits(in_flight + submitted, job_stats::ewma_nanos(5), workers) {
                 gated = true;
                 leftover.insert(sy as usize);
                 continue;
@@ -7008,10 +7008,13 @@ mod tests {
         let ms = |n: u64| Some(n * 1_000_000);
         assert!(mesh_admission_fits(100, None, 7), "cold admits");
         assert!(mesh_admission_fits(0, ms(500), 7), "empty pool admits");
-        assert!(mesh_admission_fits(5, ms(30), 7), "5*30ms fits 7*25ms");
-        assert!(!mesh_admission_fits(6, ms(30), 7), "6*30ms exceeds 7*25ms");
-        assert!(mesh_admission_fits(100, ms(1), 7), "100*1ms fits 175ms");
-        assert!(!mesh_admission_fits(1, ms(200), 7), "one heavy job exceeds");
+        assert!(mesh_admission_fits(4, ms(30), 7), "5*30ms fits 7*25ms");
+        assert!(!mesh_admission_fits(5, ms(30), 7), "6*30ms exceeds 7*25ms");
+        assert!(mesh_admission_fits(100, ms(1), 7), "101*1ms fits 175ms");
+        assert!(
+            !mesh_admission_fits(1, ms(200), 7),
+            "1 in flight plus a heavy candidate exceeds"
+        );
         assert!(mesh_admission_fits(0, ms(200), 7), "empty pool admits");
     }
 
@@ -7031,7 +7034,7 @@ mod tests {
                 if gated {
                     while remaining > 0
                         && mesh_admission_fits(
-                            queued + slots.iter().filter(|&&s| s > 0).count() + 1,
+                            queued + slots.iter().filter(|&&s| s > 0).count(),
                             estimate,
                             WORKERS,
                         )
