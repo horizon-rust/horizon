@@ -536,6 +536,42 @@ impl Upscaling {
     }
 }
 
+/// Which temporal upscaler / anti-aliasing resolve backend runs when TAA is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UpscalingBackend {
+    /// Horizon's built-in TAA resolver (default).
+    #[default]
+    Taa,
+    /// Built-in MIT-licensed AMD FSR 3.1.4 temporal upscaler (falls back to TAA on OpenGL).
+    Fsr31,
+}
+
+impl UpscalingBackend {
+    pub const ALL: [Self; 2] = [Self::Taa, Self::Fsr31];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Taa => "taa",
+            Self::Fsr31 => "fsr31",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Taa => "TAA",
+            Self::Fsr31 => "FSR-style",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "taa" => Some(Self::Taa),
+            "fsr31" | "fsr3" | "fsr" => Some(Self::Fsr31),
+            _ => None,
+        }
+    }
+}
+
 /// The Screenshot Quality choices, times the game's resolution.
 pub const SCREENSHOT_QUALITIES: [u32; 4] = [1, 2, 4, 8];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -886,6 +922,15 @@ pub fn flat_pipeline_offered() -> bool {
     FLAT_PIPELINE_OFFERED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static FSR3_UPSCALING_OFFERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+pub fn offer_fsr3_upscaling(offered: bool) {
+    FSR3_UPSCALING_OFFERED.store(offered, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn fsr3_upscaling_offered() -> bool {
+    FSR3_UPSCALING_OFFERED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Backend selected by the on-device terrain autotuner for `TerrainPipelineMode::Auto`,
 /// displayed as `Auto (MDI)`, `Auto (Flat)`, or `Auto (Mesh)` in Graphics Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1031,6 +1076,8 @@ pub struct Graphics {
     pub msaa4x: bool,
     /// TAA upscaling; anything but `Native` comes with `taa` on.
     pub upscaling: Upscaling,
+    /// Which temporal upscaling backend runs while TAA is on (`Taa` by default).
+    pub upscaling_backend: UpscalingBackend,
     /// How much the upscaled picture is sharpened, 0..=100 (percent of the most).
     pub upscaling_sharpness: u32,
     /// F2 screenshots at this many times the game's resolution: 1, 2, 4 or 8.
@@ -1144,6 +1191,7 @@ impl Default for Graphics {
             taa: false,
             msaa4x: false,
             upscaling: Upscaling::Native,
+            upscaling_backend: UpscalingBackend::Taa,
             upscaling_sharpness: 85,
             screenshot_quality: 1,
             frame_generation: FrameGeneration::Off,
@@ -1320,6 +1368,11 @@ impl Graphics {
                 "taa" => g.taa = flag(g.taa),
                 "msaa4x" => g.msaa4x = flag(g.msaa4x),
                 "upscaling" => g.upscaling = Upscaling::parse(value),
+                "upscalingBackend" => {
+                    if let Some(backend) = UpscalingBackend::parse(value) {
+                        g.upscaling_backend = backend;
+                    }
+                }
                 "upscalingSharpness" => {
                     g.upscaling_sharpness = number(g.upscaling_sharpness).min(100)
                 }
@@ -1386,7 +1439,7 @@ impl Graphics {
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
+            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingBackend:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
@@ -1429,6 +1482,7 @@ impl Graphics {
             bool_text(self.fxaa),
             bool_text(self.taa),
             self.upscaling.name(),
+            self.upscaling_backend.key(),
             self.upscaling_sharpness,
             self.screenshot_quality,
             self.frame_generation.name(),
@@ -1833,6 +1887,7 @@ mod tests {
             taa: true,
             msaa4x: false,
             upscaling: Upscaling::Balanced,
+            upscaling_backend: UpscalingBackend::Taa,
             upscaling_sharpness: 40,
             screenshot_quality: 4,
             frame_generation: FrameGeneration::Fsr31,
@@ -2222,5 +2277,28 @@ mod tests {
         assert_eq!(g.battery_limit(260, false, true), 30);
         assert_eq!(g.battery_limit(260, true, false), 30);
         assert_eq!(g.battery_limit(10, true, false), 10);
+    }
+
+    #[test]
+    fn upscaling_backend_defaults_to_taa_and_roundtrips_independently() {
+        let defaults = Graphics::parse("");
+        assert_eq!(defaults.upscaling_backend, UpscalingBackend::Taa);
+
+        let g = Graphics {
+            upscaling_backend: UpscalingBackend::Fsr31,
+            upscaling: Upscaling::Quality,
+            frame_generation: FrameGeneration::Off,
+            ..Default::default()
+        };
+        let roundtrip = Graphics::parse(&g.serialize());
+        assert_eq!(roundtrip.upscaling_backend, UpscalingBackend::Fsr31);
+        assert_eq!(roundtrip.upscaling, Upscaling::Quality);
+        assert_eq!(roundtrip.frame_generation, FrameGeneration::Off);
+        assert_eq!(UpscalingBackend::parse("taa"), Some(UpscalingBackend::Taa));
+        assert_eq!(
+            UpscalingBackend::parse("fsr31"),
+            Some(UpscalingBackend::Fsr31)
+        );
+        assert_eq!(UpscalingBackend::parse("unknown"), None);
     }
 }

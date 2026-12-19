@@ -217,6 +217,15 @@ and `optical_flow.rs` and `interpolation.rs` follow the SDK's
 Inc., under the MIT license, whose text heads each file. AMD and FidelityFX are AMD's
 trademarks; Horizon is not affiliated with AMD.
 
+## AMD FidelityFX SDK (FSR 3.1.4 temporal upscaler)
+
+`crates/horizon-client-render/src/gfx/fsr3_upscale.wgsl` and `fsr3_upscale.rs` implement a
+built-in WGSL temporal upscaler adapted from the
+[AMD FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) 1.1.4
+(`sdk/src/components/fsr3upscaler`, MIT license). Copyright (C) 2024 Advanced Micro Devices,
+Inc., under the MIT license, whose text heads `fsr3_upscale.wgsl`. AMD and FidelityFX are
+AMD's trademarks; Horizon is not affiliated with AMD.
+
 ## Mod loader logos
 
 The launcher shows the logo of the mod loader an instance plays with, and offers the logos as

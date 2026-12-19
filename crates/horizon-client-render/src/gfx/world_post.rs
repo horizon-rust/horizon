@@ -12,6 +12,7 @@ use glam::{DMat4, DVec3, Mat4, Vec2};
 use std::cell::Cell;
 
 use super::world_warp::{WarpedMotion, WorldWarp};
+use crate::graphics::UpscalingBackend;
 
 /// The least a world is scaled to when memory runs out.
 const MIN_SCALE: f32 = 0.25;
@@ -48,6 +49,8 @@ struct History {
     history: [wgpu::TextureView; 2],
     resolve: [wgpu::BindGroup; 2],
     show: [wgpu::BindGroup; 2],
+    /// Lazily allocated only when `UpscalingBackend::Fsr31` is selected and supported.
+    fsr3: Option<Option<super::fsr3_upscale::Fsr3Target>>,
     external: Option<ExternalOutput>,
 }
 
@@ -257,6 +260,12 @@ pub struct Post {
     jitter_on: bool,
     target: Option<WorldTarget>,
     taa_resources: Option<TaaResources>,
+    fsr3: Option<super::fsr3_upscale::Fsr3Resources>,
+    fsr3_backend: Option<wgpu::Backend>,
+    fsr3_supported: bool,
+    fsr3_linear_light: bool,
+    backend: UpscalingBackend,
+    last_active_backend: Cell<UpscalingBackend>,
     /// Frames jittered so far (the Halton index), and which history the next resolve writes.
     taa_frame: u32,
     /// The last TAA frame's unjittered `view_proj` and camera, `None` once a frame ran without it.
@@ -466,6 +475,12 @@ impl Post {
             jitter_on: false,
             target: None,
             taa_resources,
+            fsr3: None,
+            fsr3_backend: None,
+            fsr3_supported: false,
+            fsr3_linear_light: false,
+            backend: UpscalingBackend::Taa,
+            last_active_backend: Cell::new(UpscalingBackend::Taa),
             taa_frame: 0,
             taa_previous: None,
             taa_this_frame: bytemuck::Zeroable::zeroed(),
@@ -492,6 +507,38 @@ impl Post {
     pub(super) fn reset_temporal_sequence(&mut self) {
         self.forget_history();
         self.taa_frame = 0;
+    }
+
+    pub fn init_fsr3(&mut self, device: &wgpu::Device, backend: wgpu::Backend, linear_light: bool) {
+        self.fsr3_backend = Some(backend);
+        self.fsr3_supported =
+            super::fsr3_upscale::Fsr3Resources::is_supported(backend, &device.limits());
+        self.fsr3_linear_light = linear_light;
+    }
+
+    pub fn set_fsr3_linear_light(&mut self, linear_light: bool) {
+        if self.fsr3_linear_light != linear_light {
+            self.fsr3_linear_light = linear_light;
+            if self.backend == UpscalingBackend::Fsr31 {
+                self.reset_temporal_sequence();
+            }
+        }
+    }
+
+    pub fn supports_fsr3(&self) -> bool {
+        self.fsr3_supported
+    }
+
+    pub fn set_upscaling_backend(&mut self, backend: UpscalingBackend) {
+        if self.backend != backend {
+            self.backend = backend;
+            if backend != UpscalingBackend::Fsr31
+                && let Some(taa) = self.target.as_mut().and_then(|t| t.taa.as_mut())
+            {
+                taa.fsr3 = None;
+            }
+            self.reset_temporal_sequence();
+        }
     }
 
     /// Holds TAA's upscaling at 1 (`held`) or lets the Upscaling setting apply again. Set
@@ -572,11 +619,16 @@ impl Post {
             return Mat4::IDENTITY;
         }
         self.taa_frame = self.taa_frame.wrapping_add(1);
-        let (size, _) = self.sizes(window, false);
+        let (size, output) = self.sizes(window, false);
         // Halton (2, 3) over 8 frames per output pixel (FSR's count), in rendered
         // pixels around the centre.
-        let upscale = if self.taa_on { self.taa_upscale() } else { 1.0 };
-        let phases = (8.0 * upscale * upscale).ceil() as u32;
+        let phases =
+            if self.taa_on && self.backend == UpscalingBackend::Fsr31 && self.fsr3_supported {
+                super::fsr3_upscale::halton_phase_count(size, output)
+            } else {
+                let upscale = if self.taa_on { self.taa_upscale() } else { 1.0 };
+                (8.0 * upscale * upscale).ceil() as u32
+            };
         let i = self.taa_frame % phases + 1;
         let offset = Vec2::new(halton(i, 2), halton(i, 3)) - 0.5;
         let jitter = offset * 2.0 / Vec2::new(size[0] as f32, size[1] as f32);
@@ -678,6 +730,16 @@ impl Post {
             self.target = None;
             return None;
         }
+        if self.backend == UpscalingBackend::Fsr31
+            && self.fsr3.is_none()
+            && self.fsr3_supported
+            && let Some(backend) = self.fsr3_backend
+        {
+            self.fsr3 = super::fsr3_upscale::Fsr3Resources::new(device, backend);
+            if self.fsr3.is_none() {
+                self.fsr3_supported = false;
+            }
+        }
         // The old target goes first: a slider drag would otherwise hold the old and the new
         // targets together, and the sum is what runs a small GPU out of memory.
         loop {
@@ -688,6 +750,37 @@ impl Post {
                 .as_ref()
                 .is_some_and(|t| t.size == size && t.taa.as_ref().map(|h| h.size) == history_size)
             {
+                if self.backend == UpscalingBackend::Fsr31
+                    && let Some(fsr3) = self.fsr3.as_ref()
+                    && let Some(target) = self.target.as_mut()
+                    && let Some(taa) = target.taa.as_mut()
+                    && taa.fsr3.is_none()
+                {
+                    let built = fsr3.build_target(
+                        device,
+                        &target.color,
+                        &target.depth,
+                        target.size,
+                        taa.size,
+                        |view| {
+                            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("Horizon post"),
+                                layout: &self.layout,
+                                entries: &[
+                                    wgpu::BindGroupEntry {
+                                        binding: 0,
+                                        resource: wgpu::BindingResource::TextureView(view),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 1,
+                                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                                    },
+                                ],
+                            })
+                        },
+                    );
+                    taa.fsr3 = Some(built);
+                }
                 break;
             }
             self.target = None;
@@ -806,6 +899,14 @@ impl Post {
                     })
                 });
                 let show = [0, 1].map(|i| self.bind(device, &history[i]));
+                let fsr3 = (self.backend == UpscalingBackend::Fsr31)
+                    .then_some(self.fsr3.as_ref())
+                    .flatten()
+                    .map(|fsr3| {
+                        fsr3.build_target(device, &color, &depth, size, output, |view| {
+                            self.bind(device, view)
+                        })
+                    });
                 let external = crate::render_slots::upscale::is_installed().then(|| {
                     let ext_usage = wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING
@@ -827,6 +928,7 @@ impl Post {
                     history,
                     resolve,
                     show,
+                    fsr3,
                     external,
                 })
             });
@@ -1003,12 +1105,41 @@ impl Post {
         if self.external_was_active.replace(false) {
             frame.reset = true;
         }
+        if self.backend == UpscalingBackend::Fsr31
+            && !frame.motion.is_warped()
+            && let Some(fsr3) = self.fsr3.as_ref()
+            && let Some(fsr3_target) = taa.fsr3.as_ref().and_then(|t| t.as_ref())
+        {
+            if self.last_active_backend.replace(UpscalingBackend::Fsr31) != UpscalingBackend::Fsr31
+            {
+                frame.reset = true;
+            }
+            let shown = fsr3.resolve(
+                uploads,
+                encoder,
+                fsr3_target,
+                frame.render_size,
+                frame.output_size,
+                frame.jitter_pixels,
+                frame.reproject,
+                frame.reset,
+                frame.index,
+                self.sharpness,
+                self.fsr3_linear_light,
+                timing,
+            );
+            // FSR 3.1.4 already applies RCAS sharpening internally.
+            return (shown, false, true);
+        }
+        if self.last_active_backend.replace(UpscalingBackend::Taa) != UpscalingBackend::Taa {
+            frame.reset = true;
+        }
         let shown = res.resolve(uploads, encoder, &frame, taa, timing);
         (shown, false, false)
     }
 
-    /// Draw the scaled world onto `screen`, through an external upscaler or TAA when this frame's
-    /// `jitter` had it on.
+    /// Draw the scaled world onto `screen`, through an external upscaler, FSR 3.1.4, or TAA when
+    /// this frame's `jitter` had it on.
     pub fn finish(
         &self,
         device: &wgpu::Device,
@@ -1056,13 +1187,18 @@ impl Post {
         encoder: &mut wgpu::CommandEncoder,
         mut timing: Option<&mut super::pack_timing::PassTiming>,
     ) -> Option<wgpu::TextureView> {
-        // Made only for a frame TAA resolves.
+        // Made only for a frame TAA/FSR resolves.
         let sharpened = (self.taa_frame().is_some() && self.taa_upscale() > 1.0)
             .then(|| self.resolved(device))
             .flatten();
         let target = self.target.as_ref()?;
         let (res, frame, taa) = self.taa_frame()?;
         let frame_index = frame.index;
+        let fsr3_view = taa
+            .fsr3
+            .as_ref()
+            .and_then(|t| t.as_ref())
+            .map(|t| t.output_view.clone());
         let (shown, external_handled, skip_sharpen) = self.resolve_upscaler(
             device,
             queue,
@@ -1077,6 +1213,9 @@ impl Post {
         let Some(sharpened) = sharpened.filter(|_| !skip_sharpen) else {
             if external_handled {
                 return taa.external.as_ref().map(|ext| ext.view.clone());
+            }
+            if skip_sharpen && let Some(view) = fsr3_view {
+                return Some(view);
             }
             return Some(taa.history[(frame_index % 2) as usize].clone());
         };
@@ -1563,6 +1702,47 @@ mod tests {
         assert!(post.will_replace_target(window, false, false));
         assert!(post.prepare(&device, window, false, false).is_none());
         assert!(!post.will_replace_target(window, false, false));
+    }
+
+    #[test]
+    fn fsr3_is_lazy_when_taa_selected_and_disabled_on_gl() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((device, _)) = test_device() else {
+            return;
+        };
+        let mut post = Post::new(&device, wgpu::TextureFormat::Rgba16Float);
+        post.init_fsr3(&device, wgpu::Backend::Gl, false);
+        assert!(!post.supports_fsr3());
+
+        if !post.supports_taa() {
+            return;
+        }
+        post.taa = true;
+        post.upscale = 1.5;
+        let window = [64, 36];
+        post.jitter(window, true, false, Mat4::IDENTITY, DVec3::ZERO, None);
+        let _ = post.prepare(&device, window, true, false);
+        assert!(
+            post.fsr3.is_none(),
+            "FSR-style pipelines must stay uncompiled while TAA is active"
+        );
+        assert!(
+            post.target
+                .as_ref()
+                .and_then(|t| t.taa.as_ref())
+                .is_some_and(|h| h.fsr3.is_none()),
+            "FSR-style target must stay unallocated while TAA is active"
+        );
+        post.set_upscaling_backend(UpscalingBackend::Fsr31);
+        assert!(post.taa_previous.is_none());
+        post.set_upscaling_backend(UpscalingBackend::Taa);
+        assert!(
+            post.target
+                .as_ref()
+                .and_then(|t| t.taa.as_ref())
+                .is_some_and(|h| h.fsr3.is_none()),
+            "switching back to TAA must drop History::fsr3"
+        );
     }
 
     static EXTERNAL_SEEN_LINEAR_LIGHT: std::sync::atomic::AtomicBool =

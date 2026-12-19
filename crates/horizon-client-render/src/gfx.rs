@@ -809,6 +809,7 @@ pub(crate) mod upload;
 mod upload_retry;
 use upload_retry::UploadRetries;
 pub mod cube_capture;
+mod fsr3_upscale;
 mod view;
 mod view_sections;
 mod visbuffer;
@@ -5505,7 +5506,9 @@ impl Renderer {
         crate::graphics::offer_gpu_culling(gpu_culling_offer);
         crate::mesher::meshlet::pack_meshlets(mesh_terrain.is_some());
         let depth = Self::depth(&device, &config);
-        let world_post = world_post::Post::new(&device, frame_format);
+        let mut world_post = world_post::Post::new(&device, frame_format);
+        world_post.init_fsr3(&device, adapter.get_info().backend, linear_light);
+        crate::graphics::offer_fsr3_upscaling(world_post.supports_fsr3());
         let uploads = upload::Uploads::new(&device);
         let section_uploads = upload::Uploads::with_chunk(&device, SECTION_UPLOAD_CHUNK);
         let stars = stars::Stars::new(&device, (frame_format, linear_light));
@@ -8252,6 +8255,10 @@ impl Renderer {
         self.world_post.antialias = antialias && !taa;
         self.world_post.taa = taa;
         self.world_post.upscale = if taa { upscale.clamp(1.0, 4.0) } else { 1.0 };
+    }
+
+    pub fn set_upscaling_backend(&mut self, backend: crate::graphics::UpscalingBackend) {
+        self.world_post.set_upscaling_backend(backend);
     }
     /// Runs `post` over the world from now on (`None`: no pack), for the dimension `dimension`;
     /// `block_ids` gives each source state its model and fluid material ids (two values
@@ -15554,6 +15561,8 @@ impl Renderer {
             // Where TAA upscales (`Capabilities::engine_upscale`), it sharpens the history
             // at the history's size, in the frame's encoding, before the decode and the
             // `[tonemap]`; elsewhere its upscaling is held (`hold_upscale`).
+            self.world_post
+                .set_fsr3_linear_light(self.output.frame.linear_light);
             let engine_resolve = self.executor.is_some_and(|c| c.engine_resolve);
             let taa_resolved = engine_resolve
                 .then(|| {
@@ -15631,6 +15640,8 @@ impl Renderer {
             let onto = (&view_target, &target_texture, generated);
             fg_made = self.draw_generated(&mut encoder, frame, &camera, &overlay, onto);
         } else if scaled.is_some() {
+            self.world_post
+                .set_fsr3_linear_light(self.output.frame.linear_light);
             self.world_post.finish(
                 &self.device,
                 &self.queue,
