@@ -1954,6 +1954,10 @@ impl MotionWorld<'_, '_, '_> {
         let (position, ground, collision) = (p.position, p.ground, p.collision);
         let (history, fall_distance, steps) =
             (std::mem::take(&mut p.history), p.fall_distance, p.steps);
+        // The copy's landing must not end the wind charge impulse context:
+        // a burst at jump touchdown launches the real player, whose landing
+        // still measures from the impact point (#25258).
+        let impulse = p.impulse;
         let events = p.events.len();
         p.server_copy = true;
         let travelled = self.player_travel(Vec3::ZERO);
@@ -1961,6 +1965,7 @@ impl MotionWorld<'_, '_, '_> {
         p.server_copy = false;
         (p.position, p.ground, p.collision) = (position, ground, collision);
         (p.history, p.fall_distance, p.steps) = (history, fall_distance, steps);
+        p.impulse = impulse;
         // The wall hit is the server's own: its sound and damage events stay.
         let kept: Vec<_> = p
             .wall_hit_events
