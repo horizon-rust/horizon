@@ -645,20 +645,15 @@ impl Game<'_> {
     /// the side effects of each (a shrieker summoning a warden, drops, game
     /// events) happen before the next tick runs, as they do inline in vanilla.
     pub(super) fn tick_scheduled(&mut self) -> Result<()> {
-        for fluids in [false, true] {
-            let mut laps = horizon_client::spans::laps();
-            let name = if fluids { "tb_fluids" } else { "tb_scheduled" };
-            if !self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, fluids)) {
-                laps.lap(name);
-                continue;
-            }
+        let mut laps = horizon_client::spans::laps();
+        if self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, false)) {
             loop {
                 // Due ticks run against one level while each leaves nothing for
                 // the game to apply (level events, spilled items or orbs): the
                 // next one would see the same level built again.
                 let more = self.with_level(|b, level, ticks| {
                     loop {
-                        let more = b.scheduled_step(level, ticks, fluids);
+                        let more = b.scheduled_step(level, ticks, false);
                         if !more || !level.events.is_empty() || !level.spill.is_empty() {
                             break more;
                         }
@@ -671,9 +666,11 @@ impl Game<'_> {
                     break;
                 }
             }
-            self.with_level(|b, _, ticks| b.scheduled_finish(ticks, fluids));
-            laps.lap(name);
+            self.with_level(|b, _, ticks| b.scheduled_finish(ticks, false));
         }
+        laps.lap("tb_scheduled");
+        self.tick_scheduled_fluids()?;
+        laps.lap("tb_fluids");
         self.sync_dirty_tick_chunks();
         Ok(())
     }
