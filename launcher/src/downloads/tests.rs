@@ -247,11 +247,9 @@ async fn segmented_transfers_validate_and_fallback_without_corrupt_output() {
     assert!(server.state.peak.load(Relaxed) <= 3);
     assert!(engine.progress().retried > 0);
     let requests = server.state.requests.lock().unwrap();
-    assert!(
-        requests
-            .iter()
-            .any(|(p, r)| p == "/file" && r.is_some_and(|(a, _)| a > 0))
-    );
+    assert!(requests
+        .iter()
+        .any(|(p, r)| p == "/file" && r.is_some_and(|(a, _)| a > 0)));
 }
 #[tokio::test]
 #[ignore = "daily"]
@@ -266,15 +264,13 @@ async fn transient_disconnect_resumes_only_validated_ranges() {
         .await
         .unwrap();
     assert_eq!(fs::read(&artifact.path).await.unwrap(), body);
-    assert!(
-        server
-            .state
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, r)| r.is_some_and(|(start, _)| start == 8192))
-    );
+    assert!(server
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, r)| r.is_some_and(|(start, _)| start == 8192)));
     assert!(engine.progress().retried > 0);
 }
 #[tokio::test]
@@ -296,13 +292,11 @@ async fn corrupt_cache_is_repaired_duplicates_coalesce_and_bad_hashes_never_publ
     assert_eq!(server.state.requests.lock().unwrap().len(), 1);
     assert_eq!(fs::read(&artifact.path).await.unwrap(), body);
     let bad = server.artifact(&dir.path().join("bad"), "/corrupt", &body);
-    assert!(
-        engine
-            .download(&bad, &cancel)
-            .await
-            .unwrap_err()
-            .contains("SHA-1")
-    );
+    assert!(engine
+        .download(&bad, &cancel)
+        .await
+        .unwrap_err()
+        .contains("SHA-1"));
     assert!(!bad.path.exists());
     engine.download(&artifact, &cancel).await.unwrap();
     assert_eq!(server.state.requests.lock().unwrap().len(), 2);
@@ -334,12 +328,10 @@ async fn cancellation_and_inactivity_release_resources_and_cleanup() {
         ..config()
     })
     .unwrap();
-    assert!(
-        engine
-            .download(&stalled, &AtomicBool::new(false))
-            .await
-            .is_err()
-    );
+    assert!(engine
+        .download(&stalled, &AtomicBool::new(false))
+        .await
+        .is_err());
     assert!(!stalled.path.exists());
 }
 #[tokio::test]
@@ -360,16 +352,14 @@ async fn rate_limits_wait_and_permanent_failures_do_not_retry() {
         .unwrap();
     assert!(start.elapsed() >= Duration::from_secs(1));
     assert_eq!(engine.progress().retried, 1);
-    assert!(
-        engine
-            .download(
-                &server.artifact(&dir.path().join("gone"), "/missing", &body),
-                &cancel
-            )
-            .await
-            .unwrap_err()
-            .contains("404")
-    );
+    assert!(engine
+        .download(
+            &server.artifact(&dir.path().join("gone"), "/missing", &body),
+            &cancel
+        )
+        .await
+        .unwrap_err()
+        .contains("404"));
     assert_eq!(engine.progress().retried, 1);
 }
 #[test]
@@ -451,13 +441,11 @@ async fn missing_or_malformed_hashes_never_reuse_cache_or_start_a_request() {
         }
         for hash in ["", "abc", &"g".repeat(40)] {
             artifact.sha1 = hash.into();
-            assert!(
-                engine
-                    .download(&artifact, &AtomicBool::new(false))
-                    .await
-                    .unwrap_err()
-                    .contains("SHA-1")
-            );
+            assert!(engine
+                .download(&artifact, &AtomicBool::new(false))
+                .await
+                .unwrap_err()
+                .contains("SHA-1"));
         }
         assert_eq!(artifact.path.exists(), cached);
     }
@@ -735,15 +723,13 @@ async fn unknown_size_disconnect_restarts_without_appending_the_whole_response()
         .await
         .unwrap();
     assert_eq!(fs::read(&artifact.path).await.unwrap(), body);
-    assert!(
-        server
-            .state
-            .requests
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(_, range)| range.is_none())
-    );
+    assert!(server
+        .state
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(_, range)| range.is_none()));
 }
 #[test]
 fn cancelled_install_does_not_cancel_independent_metadata() {
@@ -902,16 +888,12 @@ async fn changing_proxy_routes_never_reuses_a_previous_hosts_keepalive_pool() {
     assert_eq!(direct.state.accepted.load(Relaxed), 1);
     assert_eq!(proxy_a.state.accepted.load(Relaxed), 1);
     assert_eq!(proxy_b.state.accepted.load(Relaxed), 1);
-    assert!(
-        proxy_a.state.requests.lock().unwrap()[0]
-            .0
-            .starts_with("http://")
-    );
-    assert!(
-        engine
-            .client_for_proxy(Some("socks3://127.0.0.1:9".into()))
-            .is_err()
-    );
+    assert!(proxy_a.state.requests.lock().unwrap()[0]
+        .0
+        .starts_with("http://"));
+    assert!(engine
+        .client_for_proxy(Some("socks3://127.0.0.1:9".into()))
+        .is_err());
 }
 
 /// Poisons `lock` with a scoped thread that panics holding it, as a panicking launcher thread would.

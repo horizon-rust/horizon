@@ -16,8 +16,8 @@
 //! own — the setting in `settings.json`, kept in memory so a request doesn't read the file — and
 //! hands the address to the parts that build their agents.
 use crate::backend::Settings;
-use rustls::RootCertStore;
 use rustls::pki_types::CertificateDer;
+use rustls::RootCertStore;
 use std::io::BufReader;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -80,20 +80,11 @@ pub fn validate_cert_file(path_str: &str) -> Result<(), String> {
     if !path.exists() || !path.is_file() {
         return Err("Certificate file not found.".to_string());
     }
-    let bytes =
-        std::fs::read(path).map_err(|_| "Certificate file cannot be read.".to_string())?;
+    let bytes = std::fs::read(path).map_err(|_| "Certificate file cannot be read.".to_string())?;
     if parse_certs(&bytes).is_empty() {
         return Err("Invalid or non-CA certificate file.".to_string());
     }
     Ok(())
-}
-
-/// The ring-backed provider for the shared TLS config we build ourselves.
-/// rustls deprecated `ClientConfig::builder` in favour of an explicit
-/// provider; ring is the provider this crate enables.
-#[allow(deprecated)]
-fn ring_provider() -> rustls::crypto::CryptoProvider {
-    rustls::crypto::ring::default_provider()
 }
 
 fn update_shared_tls_config(path_str: Option<&str>) {
@@ -127,8 +118,10 @@ fn update_shared_tls_config(path_str: Option<&str>) {
         }
     }
 
-    let config = match rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
-        .with_safe_default_protocol_versions()
+    let config = match rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
     {
         Ok(builder) => builder
             .with_root_certificates(root_store)

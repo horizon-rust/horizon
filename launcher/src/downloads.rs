@@ -21,16 +21,16 @@
 //! directory is swept once before use for stale or mismatched partials (and legacy partials
 //! whose owning process has exited).
 use crate::i18n::{tr, trf};
-use futures_util::{StreamExt, stream};
-use reqwest::{Client, Response, StatusCode, Url, header};
+use futures_util::{stream, StreamExt};
+use reqwest::{header, Client, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        Arc, Mutex, OnceLock, Weak,
     },
     time::{Duration, Instant, SystemTime},
 };
