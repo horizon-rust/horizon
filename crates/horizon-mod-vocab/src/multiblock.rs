@@ -507,8 +507,9 @@ pub struct CuboidPattern {
 }
 
 impl CuboidPattern {
-    /// The largest side accepted on any axis, frame included. It bounds one search to at
-    /// most `MAX_SIDE³` visited blocks.
+    /// The largest side accepted on any axis, frame included. It bounds one search: the
+    /// bounds it follows stay within `MAX_SIDE` on each axis, and it reads each block in
+    /// them and in the layer around them at most twice.
     pub const MAX_SIDE: i32 = 64;
 
     /// A cuboid between `min` and `max` outer sides (`[x, y, z]`, frame included) whose
@@ -559,9 +560,10 @@ impl CuboidPattern {
     ///
     /// The search follows the frame and face blocks connected to `origin` and takes their
     /// bounds as the cuboid, then checks every cell inside those bounds. It returns `None`
-    /// when `origin` is not a frame or face block, the bounds fall outside the size limits,
-    /// a cell doesn't match its part, or a cell can't be read. A frame or face block that
-    /// touches the cuboid from outside stretches the bounds, so the cuboid isn't found.
+    /// when `origin` is not a frame or face block of the cuboid, the bounds fall outside the
+    /// size limits, a cell doesn't match its part, or a block in the bounds or next to the
+    /// frame and faces can't be read. A frame or face block that touches the cuboid from
+    /// outside stretches the bounds, so the cuboid isn't found.
     pub fn find(&self, world: &dyn PatternWorld, origin: [i32; 3]) -> Option<CuboidMatch> {
         self.find_with(
             origin,
@@ -572,8 +574,9 @@ impl CuboidPattern {
 
     /// Find the cuboid that the frame or face block at `origin` belongs to in `level`.
     ///
-    /// Reads through `LevelRef::block_state` and never loads chunks: an unloaded cell inside
-    /// the bounds makes it return `None`. See [`CuboidPattern::find`] for the rules.
+    /// Reads through `LevelRef::block_state` and never loads chunks: an unloaded block in
+    /// the bounds or next to the frame and faces makes it return `None`. See
+    /// [`CuboidPattern::find`] for the rules.
     pub fn find_level(
         &self,
         level: LevelRef,
@@ -597,7 +600,9 @@ impl CuboidPattern {
             |state: BlockState| matches(&self.frame, state) || matches(&self.faces, state);
         let (low, high) = self.shell_bounds(origin, &read, &is_shell)?;
         let size = cuboid_size(low, high);
-        if (0..3).any(|axis| size[axis] < self.min[axis] || size[axis] > self.max[axis]) {
+        if (0..3).any(|axis| size[axis] < self.min[axis] || size[axis] > self.max[axis])
+            || outer_planes(origin, low, high) == 0
+        {
             return None;
         }
         let mut shell = Vec::new();
@@ -629,7 +634,8 @@ impl CuboidPattern {
     }
 
     /// The bounds of the frame and face blocks connected to `origin` through their faces,
-    /// or `None` if `origin` isn't one or the bounds grow past `max` on any axis.
+    /// or `None` if `origin` isn't one, a block next to one can't be read, or the bounds grow
+    /// past `max` on any axis. Each block is read once.
     fn shell_bounds(
         &self,
         origin: [i32; 3],
@@ -650,10 +656,9 @@ impl CuboidPattern {
                     continue;
                 };
                 next[axis] = coordinate;
-                if seen.contains(&next) || !read(next).is_some_and(is_shell) {
+                if !seen.insert(next) || !is_shell(read(next)?) {
                     continue;
                 }
-                seen.insert(next);
                 low[axis] = low[axis].min(coordinate);
                 high[axis] = high[axis].max(coordinate);
                 if cuboid_size(low, high)[axis] > self.max[axis] {

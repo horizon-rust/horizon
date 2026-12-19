@@ -209,13 +209,40 @@ fn refuses_an_unreadable_cell_or_an_origin_off_the_shell() {
         pattern.find(&world, [40, 0, 0]).is_none(),
         "origin isn't loaded"
     );
+
+    let mut beside = World::tank(low, high);
+    beside.blocks.remove(&[-1, 0, 0]);
+    assert!(
+        pattern.find(&beside, low).is_none(),
+        "a block next to the frame can't be read, so the frame could go on there"
+    );
+}
+
+/// An inside block that matches the frame or faces still isn't an origin, even when the
+/// inside may hold anything.
+#[test]
+fn an_inside_block_is_no_origin_even_when_it_matches_the_shell() {
+    let (low, high) = ([0, 0, 0], [2, 2, 2]);
+    let mut world = World::tank(low, high);
+    world.set([1, 1, 1], CASING);
+    let pattern = CuboidPattern::new(
+        [3, 3, 3],
+        [18, 18, 18],
+        CellMatcher::Block(CASING),
+        CellMatcher::Tag(format!("#{FACES_TAG}")),
+        CellMatcher::Any,
+    )
+    .expect("valid limits");
+    assert!(pattern.find(&world, [1, 1, 1]).is_none());
+    let found = pattern.find(&world, low).expect("found from a corner");
+    assert!(found.is_interior([1, 1, 1]));
 }
 
 #[test]
 fn a_frame_block_touching_from_outside_stretches_the_bounds() {
     let (low, high) = ([0, 0, 0], [3, 3, 3]);
     let mut world = World::tank(low, high);
-    world.set([4, 0, 0], CASING);
+    world.set([4, 0, 0], CASING).set([5, 0, 0], AIR);
     assert!(tank_pattern().find(&world, low).is_none());
 }
 
