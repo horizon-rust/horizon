@@ -430,7 +430,8 @@ pub struct NativeFrame {
     pub reads_opaque: bool,
     /// Last frame's view-projection, camera, time and jitter (`write`).
     last: Option<LastFrame>,
-    /// Recent seconds between frames (`eased_frame_gap`), 0 before the second frame.
+    /// Recent seconds between frames under the wall clock (`eased_frame_gap`), 0 before the
+    /// second frame and after a reset.
     frame_gap: f32,
     /// The eased eye light (block, sky) and being in water and lava (`write`); NaN until the
     /// first frame sets them.
@@ -565,7 +566,7 @@ const PAUSE_FRAMES: f32 = 4.0;
 const FRAME_GAP_EASE: f32 = 0.5;
 
 /// Seconds after which a frame no longer follows the last one, for a recent frame time of
-/// `recent` seconds.
+/// `recent` seconds: at least half a second and at least four recent frame times.
 fn pause_gap(recent: f32) -> f32 {
     MAX_FRAME_GAP.max(PAUSE_FRAMES * recent)
 }
@@ -1187,7 +1188,7 @@ impl NativeFrame {
         // each other. A scripted clock's frames follow each other however long one takes to
         // draw.
         let gap_limit = pause_gap(self.frame_gap);
-        if let Some((_, _, time, _)) = last {
+        if let (Some((_, _, time, _)), None) = (last, timing) {
             self.frame_gap = eased_frame_gap(self.frame_gap, (now - time).as_secs_f32());
         }
         match carried(self.last, now, timing.is_some(), gap_limit) {
@@ -1240,6 +1241,7 @@ impl NativeFrame {
             epochs.note(horizon_shader_api::kept::REASON_RESET);
         }
         self.last = None;
+        self.frame_gap = 0.0;
         self.frames = 0;
         self.wetness = (0.0, None);
         self.start = std::time::Instant::now();
