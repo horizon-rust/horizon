@@ -64,16 +64,45 @@ pub struct Anticheat {
     pub recorder: Option<Box<super::recorder::Recorder>>,
 }
 
+// Only log bounded, single-token labels. Client-supplied values are never authoritative.
+fn client_context(guest: &Guest) -> String {
+    fn label(value: &str) -> String {
+        if value.is_empty() {
+            return "unknown".into();
+        }
+        value
+            .chars()
+            .take(80)
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    }
+    let version = guest
+        .sender
+        .older_client
+        .unwrap_or(horizon_protocol::adapter::ServerVersion::Current);
+    format!(
+        "brand={} version={} build={}",
+        label(&guest.brand),
+        version.name(),
+        label(guest.sender.client_build().unwrap_or_default())
+    )
+}
+
 impl Anticheat {
     pub fn new(config: Config) -> Self {
         let recorder = config.recorder.enabled.then(|| {
             let mut settings = config.clone();
             (settings.log, settings.recorder.dir) = (String::new(), String::new());
             let settings = format!("{settings:#?}");
-            Box::new(super::recorder::Recorder::new(
-                config.recorder.clone(),
-                settings,
-            ))
+            let mut recorder = super::recorder::Recorder::new(config.recorder.clone(), settings);
+            recorder.start_writer();
+            Box::new(recorder)
         });
         Self {
             recorder,
@@ -115,7 +144,7 @@ impl Anticheat {
             replayed_ticks_this_tick: 0,
             tick_budget_start: Instant::now(),
             budget_skips: 0,
-            recorder: None,
+            recorder: self.recorder.as_deref().map(|r| Box::new(r.for_region())),
         }
     }
 
@@ -435,7 +464,16 @@ impl Hub {
             });
             if runs_pred && let Some(pings) = overdue {
                 let detail = format!("left the server's last {pings} pings unanswered");
-                self.flag(i, Check::Prediction, 5.0, &detail, events);
+                if !ac.config.prediction.log_only_unanswered {
+                    self.flag(i, Check::Prediction, 5.0, &detail, events);
+                } else if let Some(ac) = self.anticheat.as_deref_mut() {
+                    let guest = &self.guests[i];
+                    ac.write_log(&format!(
+                        "{} {detail}; log only {}",
+                        guest.name,
+                        client_context(guest)
+                    ));
+                }
             }
         }
         let Some(ac) = self.anticheat.as_deref() else {
@@ -904,7 +942,16 @@ impl Hub {
         let restricted = v.restrict && !lag_suppressed;
         if let Some(recorder) = ac.recorder.as_deref_mut() {
             let conn = self.guests[i].conn;
-            recorder.flag(conn, check.name(), weight, v.vl, restricted, false, ticks);
+            recorder.flag(
+                conn,
+                check.name(),
+                weight,
+                v.vl,
+                restricted,
+                false,
+                ticks,
+                v.alert,
+            );
         }
         let ctx = FlagContext {
             player_id: uuid,
@@ -937,7 +984,7 @@ impl Hub {
             action.trim_start_matches(", ")
         };
         let log_line = format!("{name} failed {} ({ctx}): {detail}{action}", check.name());
-        ac.write_log(&log_line);
+        ac.write_log(&format!("{log_line} {}", client_context(&self.guests[i])));
 
         let send_alerts = ac.config.alerts;
         let alert_level = ac.config.alert_level;
