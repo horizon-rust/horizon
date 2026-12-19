@@ -791,6 +791,38 @@ pub(super) fn load_resources_with_source(
             .map(|state| state.name.as_str());
         level_mods::set_block_namespaces(Some(level_mods::mod_namespaces(names)));
     }
+    // The namespaces of the mod entries in the persistent registries: item stacks, chunk
+    // entities, block entities, fluids and mob effects hold these ids, and the data-driven
+    // world registries (mob variants, biomes, trims, ...) are named by id in saved data and item
+    // components. A world can lose them when the mod that registered them is gone. Recorded
+    // beside `BlockNamespaces` and checked against a world before it opens (`level_mods`).
+    {
+        use horizon_client::save::level_mods;
+        use horizon_protocol::registry::Builtin;
+        let path = Builtin::find(resolved.prepared()).ok_or("registries.json not found")?;
+        // The content overlay already added the mods' entries to this report.
+        let builtin = Builtin::load(&path)?;
+        // Registries whose ids can be saved in world or player data; network-only registries
+        // such as menus are left out.
+        let persistent = [
+            "minecraft:item",
+            "minecraft:entity_type",
+            "minecraft:block_entity_type",
+            "minecraft:fluid",
+            "minecraft:mob_effect",
+        ];
+        let names = persistent
+            .iter()
+            .filter_map(|registry| builtin.get(registry))
+            .flat_map(|ids| ids.names.iter().map(String::as_str));
+        let mut namespaces = level_mods::mod_namespaces(names);
+        namespaces.extend(level_mods::registry_entry_namespaces(
+            resolved.data_changes(),
+        ));
+        namespaces.sort();
+        namespaces.dedup();
+        level_mods::set_registry_namespaces(Some(namespaces));
+    }
     if let Some(folder) = launch_world {
         world_loading::preload_launch_world(
             folder,
