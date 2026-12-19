@@ -103,7 +103,7 @@ pub(crate) fn check_namespace(name: &str, manifest: &Manifest) -> Result<(), Str
     let atlas = top == "assets" && namespace == "minecraft" && rest.starts_with("atlases/");
     // A vanilla item's model definition (`assets/minecraft/items/<item>.json`, one flat file per item): the
     // way to change how a vanilla item is drawn (use and eating animations, per-state models). The models
-    // and textures it names stay in the mod's own namespace.
+    // and textures it names may be the mod's own or vanilla's; the check does not restrict them.
     let item_definition = top == "assets"
         && namespace == "minecraft"
         && rest
