@@ -1058,6 +1058,11 @@ fn nested_load_calls_do_not_extend_the_outer_deadline() {
         let entered = Cell::new(false);
         let mut random = Random(|| {
             entered.set(true);
+            // Busy-spinning exhausts the outer CPU budget so a nested Load cannot replenish it.
+            let spin_until = Instant::now() + Duration::from_millis(150);
+            while Instant::now() < spin_until {
+                std::hint::spin_loop();
+            }
             for _ in 0..1000 {
                 epoch.increment_epoch();
             }
@@ -2069,7 +2074,7 @@ fn a_guest_call_that_answers_nothing_names_why() {
             100,
             &mut Limits::new("a+b".into(), 64)
         ),
-        "epoch deadline: the call ran past its budget of 100 ms of thread CPU time"
+        "epoch deadline: the call ran past its budget of 100 ms of thread CPU time or the wall-clock backstop"
     );
     assert_eq!(
         fault_reason(
@@ -2486,7 +2491,8 @@ fn hook_budget_counts_cpu_time_not_wall_time() {
         Some(Duration::from_millis(100)),
         Duration::from_millis(100)
     ));
-    // The wall-clock backstop ends a blocking host call even with no CPU spent.
+    // The wall-clock backstop interrupts at the next guest epoch check after a host call returns;
+    // it cannot end a synchronous host call while it is blocked.
     assert!(!deadline_continue(
         100,
         Some(Duration::ZERO),

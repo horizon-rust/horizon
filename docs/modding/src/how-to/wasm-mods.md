@@ -262,7 +262,8 @@ and named on the Mods page.
 
 The game limits execution time, memory and table usage. A hook call's time budget counts the
 thread's CPU time, not wall time, so a thread the OS leaves unscheduled does not spend the
-budget; a wall-clock backstop still ends a call blocked in a host call. A trap or limit hit
+budget; a wall-clock backstop interrupts at the next guest epoch check after a host call returns
+and cannot end a synchronous host call while it is blocked. A trap or limit hit
 disables the affected group. APIs marked `Not on wasm` in their Rust documentation cannot be used by wasm mods.
 
 ### Memory

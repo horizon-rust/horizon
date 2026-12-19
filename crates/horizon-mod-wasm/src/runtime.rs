@@ -520,8 +520,9 @@ fn thread_cpu() -> Option<std::time::Duration> {
 }
 /// Whether a call past its epoch deadline may continue: hook budgets count
 /// thread CPU time, so a descheduled thread does not spend its budget, with a
-/// wall-clock backstop so a blocking host call still ends. Load budgets and
-/// platforms without a thread CPU clock keep wall-time semantics.
+/// wall-clock backstop that interrupts at the next guest epoch check after a
+/// host call returns; it cannot end a synchronous host call while it is blocked.
+/// Load budgets and platforms without a thread CPU clock keep wall-time semantics.
 fn deadline_continue(
     budget: u64,
     cpu: Option<std::time::Duration>,
@@ -555,7 +556,7 @@ fn fault_reason(error: &wasmtime::Error, budget: u64, limits: &mut Limits) -> St
                 )
             } else {
                 format!(
-                    "epoch deadline: the call ran past its budget of {budget} ms of thread CPU time"
+                    "epoch deadline: the call ran past its budget of {budget} ms of thread CPU time or the wall-clock backstop"
                 )
             }
         }
