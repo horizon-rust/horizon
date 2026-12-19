@@ -589,6 +589,11 @@ fn judged(bench: &mut Bench) {
 /// trident of `level` (`TridentItem.releaseUsing` on the client: the push along the look, the
 /// spin, the lift off the ground), and the game telling the record of the launch once the hub has
 /// heard the release. The keys are `keys`. Whether it lifted.
+/// Vanilla Riptide's `trident_spin_attack_strength`: 1.5, plus 0.75 per level above the first.
+fn spin_strength(level: u8) -> f64 {
+    1.5 + 0.75 * f64::from(level.max(1) - 1)
+}
+
 fn riptide(
     bench: &mut Bench,
     pilot: &mut Pilot,
@@ -601,7 +606,9 @@ fn riptide(
     for k in 0..n {
         let (_, yaw) = pilot.next(rng);
         if k == release {
-            let push = Launch::new(level, yaw, 0.0, false).push().map(|v| v * 1.02);
+            let push = Launch::new(spin_strength(level), yaw, 0.0, false)
+                .push()
+                .map(|v| v * 1.02);
             let c = &mut bench.client;
             c.velocity = c.velocity.add_vector(Vec3::new(push[0], push[1], push[2]));
             c.auto_spin_attack_ticks = i32::from(launch::SPIN);
@@ -629,7 +636,7 @@ fn riptide(
     bench.serve(packets);
     bench.hub.guests.update(0, |g| {
         if let Some(record) = g.record.as_mut() {
-            record.launched(level, lift);
+            record.launched(spin_strength(level), lift);
         }
     });
     lift

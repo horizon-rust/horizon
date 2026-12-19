@@ -25,7 +25,7 @@ use horizon_core::geometry::Vec3;
 use std::io::{Read, Write};
 
 /// The layout of the file. A build reads only its own.
-pub const FORMAT: u32 = 7;
+pub const FORMAT: u32 = 8;
 
 const MAGIC: &[u8; 8] = b"HZACWIN\0";
 
@@ -42,7 +42,7 @@ pub enum Op {
     TickEnd(u8, bool),
     Used(i32),
     Judged(i32, Option<(f32, bool)>),
-    Launched(u8, bool),
+    Launched(f64, bool),
     Released,
     Changed(u64, Change),
     Wore(Worn),
@@ -76,7 +76,7 @@ impl Op {
             }
             Self::Used(sequence) => record.used(*sequence),
             Self::Judged(sequence, slowed) => record.judged(*sequence, *slowed),
-            Self::Launched(level, lift) => record.launched(*level, *lift),
+            Self::Launched(strength, lift) => record.launched(*strength, *lift),
             Self::Released => record.released(),
             Self::Changed(tick, change) => record.changed(*tick, *change),
             Self::Wore(worn) => record.wore(worn.clone()),
@@ -154,9 +154,9 @@ impl Op {
             }
             Self::Clear => w.u8(12),
             Self::Lost => w.u8(13),
-            Self::Launched(level, lift) => {
+            Self::Launched(strength, lift) => {
                 w.u8(14);
-                w.u8(*level);
+                w.f64(*strength);
                 w.bool(*lift);
             }
             Self::Released => w.u8(15),
@@ -196,7 +196,7 @@ impl Op {
             11 => Self::Teleported(r.three()?, r.bool()?, r.opt(R::bool)?),
             12 => Self::Clear,
             13 => Self::Lost,
-            14 => Self::Launched(r.u8()?, r.bool()?),
+            14 => Self::Launched(r.f64()?, r.bool()?),
             15 => Self::Released,
             16 => Self::Judged(r.i32()?, r.opt(|r| Ok((r.f32()?, r.bool()?)))?),
             17 => Self::Lag(super::LagCredit {

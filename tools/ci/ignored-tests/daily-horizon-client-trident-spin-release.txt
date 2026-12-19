@@ -1,0 +1,1 @@
+horizon-client game::trident::tests::trident_release_only_throws_at_zero_spin_strength lib daily resources

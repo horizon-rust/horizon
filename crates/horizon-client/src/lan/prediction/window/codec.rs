@@ -845,8 +845,8 @@ pub fn put_tick(w: &mut W, t: &ClientTick) {
     w.opt(position, W::three);
     w.opt(flags, W::u8);
     w.opt(seen, W::u64);
-    w.opt(launch, |w, (level, lift)| {
-        w.u8(level);
+    w.opt(launch, |w, (strength, lift)| {
+        w.f64(strength);
         w.bool(lift);
     });
     w.opt(used, W::bool);
@@ -865,7 +865,7 @@ pub fn get_tick(r: &mut R) -> Result<ClientTick> {
         position: r.opt(R::three)?,
         flags: r.opt(R::u8)?,
         seen: r.opt(R::u64)?,
-        launch: r.opt(|r| Ok((r.u8()?, r.bool()?)))?,
+        launch: r.opt(|r| Ok((r.f64()?, r.bool()?)))?,
         used: r.opt(R::bool)?,
         slowed: r.opt(|r| Ok((r.f32()?, r.bool()?)))?,
     })

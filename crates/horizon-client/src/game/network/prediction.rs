@@ -136,7 +136,7 @@ impl Game<'_> {
             && host.play.get(&conn).and_then(|play| play.using()).is_none()
             && let Some(charge) = host.hub.guest(conn).and_then(|g| g.riptide_charge)
         {
-            using = format!("minecraft:trident (the client's, riptide {})", charge.level);
+            using = format!("minecraft:trident (the client's, spin {})", charge.strength);
         }
         let tick = host.hub.ticks;
         let dim = self.dim.id();
@@ -394,7 +394,7 @@ impl Game<'_> {
     /// sends no second use: one that was refused sends the next four ticks later, and the charge
     /// starts again from it).
     pub(super) fn guest_riptide_used(&mut self, conn: u32, off_hand: bool) {
-        let level = self
+        let strength = self
             .lan
             .as_ref()
             .and_then(|host| host.hub.guest(conn))
@@ -408,17 +408,17 @@ impl Game<'_> {
             .filter(|stack| {
                 &*stack.item == "minecraft:trident" && !self.trident_next_damage_will_break(stack)
             })
-            .map_or(0, |stack| stack.enchantment_level("minecraft:riptide"));
-        let wet = level > 0 && self.guest_may_be_wet(conn);
+            .map_or(0.0, |stack| f64::from(self.trident_spin_strength(stack)));
+        let wet = strength > 0.0 && self.guest_may_be_wet(conn);
         let Some(host) = self.lan.as_mut() else {
             return;
         };
         let _ = host.hub.update_guest(conn, |g| {
             // Counted from the tick the hub heard the use in.
             let since = g.record.as_deref().and_then(|record| record.used_at());
-            g.riptide_charge = since.filter(|_| level > 0).map(|since| Charge {
+            g.riptide_charge = since.filter(|_| strength > 0.0).map(|since| Charge {
                 since,
-                level: level.min(255) as u8,
+                strength,
                 off_hand,
                 wet,
             });
@@ -429,8 +429,8 @@ impl Game<'_> {
     /// release: the charge ends, in a launch the client may have made when it lasted
     /// (`Charge::full`) and was raised wet, a Riptide trident is still in that hand
     /// ([`Self::charged_trident`]) and not one use from breaking, the player rides nothing and may
-    /// be wet. The launch is that trident's level. Whether the server's copy spins is its own
-    /// matter.
+    /// be wet. The launch is that trident's spin strength. Whether the server's copy spins is
+    /// its own matter.
     pub(super) fn guest_riptide_released(&mut self, conn: u32) {
         let Some(charge) = self
             .lan
@@ -440,15 +440,17 @@ impl Game<'_> {
         else {
             return;
         };
-        let level = self
+        let strength = self
             .lan
             .as_ref()
             .and_then(|host| host.hub.guest(conn))
             .filter(|g| charge.wet && g.vehicle.is_none())
             .and_then(|g| Self::charged_trident(g, &charge))
             .filter(|stack| !self.trident_next_damage_will_break(stack))
-            .map_or(0, |stack| stack.enchantment_level("minecraft:riptide"));
-        if level == 0 || !self.guest_may_be_wet(conn) {
+            .map_or(0.0, |stack| f64::from(self.trident_spin_strength(stack)));
+        if strength.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+            || !self.guest_may_be_wet(conn)
+        {
             return;
         }
         let Some(host) = self.lan.as_mut() else {
@@ -460,16 +462,16 @@ impl Game<'_> {
                 return;
             };
             if charge.full(at) {
-                let (level, lift) = (level.min(255) as u8, g.on_ground);
+                let lift = g.on_ground;
                 g.riptide_launch = Some(Told {
                     at,
-                    level,
+                    strength,
                     lift,
                     from: g.position,
                     look: None,
                 });
                 if let Some(record) = g.record.as_deref_mut() {
-                    record.launched(level, lift);
+                    record.launched(strength, lift);
                 }
             }
         });
