@@ -1533,6 +1533,8 @@ pub fn finish_tick(
         Species::Allay => super::allay::tick(m, w, events),
         Species::Panda => super::panda::tick(m, w, events),
         Species::Villager => super::villager::tick(m, w.game_time),
+        // The head shake of a wandering trader counts down as a villager's does.
+        Species::WanderingTrader => super::villager::count_down_unhappy(m),
         // Vex.tick: gravity off on every tick, AI or not.
         Species::Vex => m.no_gravity = true,
         _ => {}

@@ -117,7 +117,7 @@ pub fn hears_jukebox(m: &Mob, pos: [f64; 3]) -> bool {
 
 /// `Allay.setDancing`: only under `isEffectiveAi()` (so `NoAI` never changes
 /// it), and a panicking allay does not start.
-fn set_dancing(m: &mut Mob, dancing: bool) {
+pub fn set_dancing(m: &mut Mob, dancing: bool) {
     if m.no_ai || dancing && super::goals::should_panic(m) {
         return;
     }

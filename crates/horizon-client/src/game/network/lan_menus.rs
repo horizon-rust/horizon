@@ -35,6 +35,12 @@ pub(in crate::game) struct GuestMenus {
     /// no block or it takes a click: those hooks (`prepare_item_craft`...) can't open another,
     /// which would take this one's place and lose its inputs.
     pub(in crate::game) station_busy: bool,
+    /// A drag of this guest's player view has reached the target's open menu: its remaining
+    /// packets go there too (`lan_view_extra_click`).
+    pub(in crate::game) view_drag: bool,
+    /// The target's menu slots (window numbers) that drag has added so far, so a mod's `inventory_drag`
+    /// veto at its end is asked with them: the hub's own drag was canceled when the drag reached the target.
+    pub(in crate::game) view_drag_slots: Vec<i32>,
 }
 
 impl GuestMenus {

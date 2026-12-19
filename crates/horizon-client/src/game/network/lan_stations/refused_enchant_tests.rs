@@ -67,7 +67,7 @@ fn a_refused_guest_turn_rolls_back_the_whole_enchant() {
         // Inside guest 12's own turn a second turn for 12 is refused, so
         // lan_enchant's as_guest cannot start.
         game.as_guest(12, |game| {
-            game.lan_enchant(gi, &mut gs, button);
+            game.lan_enchant(gi, gi, &mut gs, button);
         })
         .unwrap();
 

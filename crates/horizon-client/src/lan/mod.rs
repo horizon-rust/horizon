@@ -54,6 +54,7 @@ pub mod packet_counts;
 mod payload_bounds_tests;
 pub mod ping_ledger;
 pub mod player_shown;
+pub mod player_view;
 pub mod playerdata;
 pub mod prediction;
 pub mod provenance;

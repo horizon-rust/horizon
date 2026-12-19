@@ -152,6 +152,92 @@ impl Game<'_> {
         self.player_menu_opening(conn);
         Some(window)
     }
+    /// `open_menu` for a menu that shows `target`'s live inventory or ender chest: the hub keeps its
+    /// slots in step with the target's, runs the vanilla click rules on them and writes the result
+    /// back at once. Refused, with the old menu left as it was, when the target or the viewer is
+    /// not here or the viewer asks for their own inventory.
+    pub(super) fn open_player_view(
+        &mut self,
+        viewer: u128,
+        target: u128,
+        kind: mod_api::PlayerViewKind,
+        title: Text,
+        replace: MenuReplace,
+    ) -> Result<Option<i32>, mod_api::PlayerViewRefusal> {
+        use horizon_client::lan::player_view::ViewKind;
+        let kind = match kind {
+            mod_api::PlayerViewKind::Inventory => ViewKind::Inventory,
+            mod_api::PlayerViewKind::EnderChest => ViewKind::EnderChest,
+        };
+        self.open_view(viewer, target, kind, title, replace)
+    }
+    /// `open_player_view` for the inventory with the cursor stack and the crafting grid
+    /// `extras` names shown in a sixth row.
+    pub(super) fn open_player_view_extras(
+        &mut self,
+        viewer: u128,
+        target: u128,
+        extras: mod_api::PlayerViewExtras,
+        title: Text,
+        replace: MenuReplace,
+    ) -> Result<Option<i32>, mod_api::PlayerViewRefusal> {
+        use horizon_client::lan::player_view::ViewKind;
+        use mod_api::PlayerViewExtras as Extras;
+        let kind = ViewKind::InventoryExtras {
+            cursor: matches!(
+                extras,
+                Extras::Cursor | Extras::CursorAndCrafting | Extras::Workstation
+            ),
+            crafting: matches!(extras, Extras::Crafting | Extras::CursorAndCrafting),
+            workstation: matches!(extras, Extras::Workstation),
+        };
+        self.open_view(viewer, target, kind, title, replace)
+    }
+    /// The opening both player-view calls share.
+    fn open_view(
+        &mut self,
+        viewer: u128,
+        target: u128,
+        kind: horizon_client::lan::player_view::ViewKind,
+        title: Text,
+        replace: MenuReplace,
+    ) -> Result<Option<i32>, mod_api::PlayerViewRefusal> {
+        use horizon_client::lan::player_view::ViewRefusal;
+        use mod_api::PlayerViewRefusal as Refusal;
+        if self.remote.is_some() {
+            return Err(Refusal::Client);
+        }
+        let conn = self.native_conn(viewer).ok_or(Refusal::NoViewer)?;
+        let title = component_nbt(&title.component());
+        // A title the client could not read (a string past 65535 bytes) is refused before any window
+        // opens, as the merchant window does.
+        if horizon_protocol::buf::check_network_nbt(&title).is_err() {
+            return Err(Refusal::Title(mod_api::text::TextFormError::Malformed));
+        }
+        let host = self.lan.as_ref().ok_or(Refusal::NoViewer)?;
+        host.hub
+            .check_player_view(conn, target, kind)
+            .map_err(|refusal| match refusal {
+                ViewRefusal::NoViewer => Refusal::NoViewer,
+                ViewRefusal::NoTarget => Refusal::NoTarget,
+                ViewRefusal::OwnInventory => Refusal::OwnInventory,
+            })?;
+        // The workstation the target has open, as the view first shows it.
+        if let Some(target) = self.native_conn(target) {
+            self.lan_sync_station_view(target);
+        }
+        self.close_for_open(conn, replace);
+        let window = self
+            .lan
+            .as_mut()
+            .ok_or(Refusal::NoViewer)?
+            .hub
+            .open_player_view(conn, target, kind, title);
+        if window.is_some() {
+            self.player_menu_opening(conn);
+        }
+        Ok(window)
+    }
     /// [`Self::open_menu`] for a hopper's menu (`minecraft:hopper`, 5 slots).
     pub(super) fn open_hopper_menu(
         &mut self,
@@ -287,6 +373,11 @@ impl Game<'_> {
         }
         let conn = self.native_conn(uuid).ok_or(MenuItemsRefusal::NoPlayer)?;
         let host = self.lan.as_mut().ok_or(MenuItemsRefusal::NoPlayer)?;
+        // A player view mirrors another player's storage and is refreshed from it every tick: a write
+        // would report success and be overwritten, so it is refused as a menu that is not the mod's own.
+        if host.hub.view_of_player(uuid).is_some() {
+            return Err(MenuItemsRefusal::NotOpen);
+        }
         if host.hub.provenance_on() {
             for stack in items.iter_mut().flatten() {
                 stack.edit_provenance(&mut |id| *id = horizon_core::provenance::StackId::NONE);
