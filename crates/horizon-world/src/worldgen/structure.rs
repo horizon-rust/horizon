@@ -5,7 +5,6 @@ pub mod enhanced_terrain;
 pub mod features;
 pub mod formations;
 pub mod fortress;
-pub mod frontier;
 pub mod jigsaw;
 pub mod legacy;
 pub mod mansion;

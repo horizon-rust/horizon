@@ -19,10 +19,10 @@ pub(super) struct WorldRequest {
     /// Optional dedicated-server salt mixed into placed-feature decoration seeding (`0` = vanilla).
     feature_seed_salt: i64,
     /// Optional server salt for frontier-safe structure placement (`horizon-structure-seed-salt`).
-    pub structure_seed_salt: i64,
+    structure_seed_salt: i64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(super) struct WorldSeeds {
     pub feature_seed_salt: i64,
     pub seed: i64,
@@ -1251,45 +1251,6 @@ pub(super) fn structure_references_file(
     ))
 }
 
-fn structure_salt_frontier_file(world_root: &std::path::Path, id: &str) -> PathBuf {
-    world_root.join("data").join(format!(
-        "horizon_structure_salt_frontier_{}.bin",
-        id.replace(':', "_")
-    ))
-}
-
-fn load_or_create_structure_frontier(
-    world_root: &std::path::Path,
-    dim: Dim,
-    save: &SaveDir,
-) -> Result<Arc<horizon_world::worldgen::structure::frontier::StructureSaltFrontier>> {
-    use horizon_world::worldgen::structure::frontier::{
-        FRONTIER_MARGIN_CHUNKS, StructureSaltFrontier,
-    };
-    let path = structure_salt_frontier_file(world_root, dim.id());
-    if path.exists() {
-        let bytes = std::fs::read(&path)?;
-        let frontier = StructureSaltFrontier::from_bytes(&bytes)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        return Ok(Arc::new(frontier));
-    }
-    let saved = save.saved_chunk_positions()?;
-    let saved_count = saved.len();
-    let frontier = StructureSaltFrontier::from_saved_chunks(saved, FRONTIER_MARGIN_CHUNKS);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("bin.tmp");
-    std::fs::write(&tmp, frontier.to_bytes())?;
-    std::fs::rename(&tmp, &path)?;
-    log::info!(
-        "Horizon: created structure salt frontier for {} ({saved_count} saved chunks, {} frontier regions, margin ±{FRONTIER_MARGIN_CHUNKS} chunks)",
-        dim.id(),
-        frontier.region_count()
-    );
-    Ok(Arc::new(frontier))
-}
-
 /// Where `inner` keeps the structure references an explorer map skips, and how it reads a
 /// saved chunk's.
 fn keep_structure_references(
@@ -1363,6 +1324,19 @@ pub(super) fn make_streaming(
         save.set_provenance(open.provenance_on());
     }
     let save = Arc::new(save);
+    let configure_seeds = |inner: &VanillaTerrain| -> Result<()> {
+        if feature_seed_salt != 0 {
+            inner.set_feature_seed_salt(feature_seed_salt);
+        }
+        if structure_salt != 0 {
+            inner.set_spread_seed(save.structure_seed_selector(
+                world_root,
+                dim.id(),
+                structure_salt,
+            )?);
+        }
+        Ok(())
+    };
     if dim == Dim::End {
         // Migrate before any chunk reader can cache the old block entities. A side file it
         // can't read stays where it is and costs only its old exits: the End still opens.
@@ -1517,18 +1491,7 @@ pub(super) fn make_streaming(
         .filter(|_| automatic_structures || flat_decorates)
         .cloned()
     {
-        if feature_seed_salt != 0 {
-            inner.set_feature_seed_salt(feature_seed_salt);
-        }
-        if structure_salt != 0 {
-            let frontier = load_or_create_structure_frontier(world_root, dim, &save)?;
-            inner.set_structure_salting(
-                horizon_world::worldgen::structure::frontier::StructureSalting::new(
-                    structure_salt,
-                    frontier,
-                ),
-            );
-        }
+        configure_seeds(&inner)?;
         if automatic_structures {
             inner.search_rings_behind();
         }
@@ -1610,21 +1573,10 @@ pub(super) fn make_streaming(
                 res.threads(),
             ),
             ModLevel::Staged(mut inner) => {
-                if feature_seed_salt != 0 {
-                    inner.set_feature_seed_salt(feature_seed_salt);
-                }
+                configure_seeds(&inner)?;
                 inner.add_mod_signs(res.facts());
                 register_sea_level(inner.sea_level());
                 let inner = Arc::new(inner);
-                if structure_salt != 0 {
-                    let frontier = load_or_create_structure_frontier(world_root, dim, &save)?;
-                    inner.set_structure_salting(
-                        horizon_world::worldgen::structure::frontier::StructureSalting::new(
-                            structure_salt,
-                            frontier,
-                        ),
-                    );
-                }
                 inner.load_structure_mobs_behind();
                 keep_structure_references(&inner, world_root, dim, &save);
                 locator = Some(inner.clone());
@@ -1684,20 +1636,9 @@ pub(super) fn make_streaming(
             builtin_generator_id("noise")
         };
         inner.add_mod_signs(res.facts());
-        if feature_seed_salt != 0 {
-            inner.set_feature_seed_salt(feature_seed_salt);
-        }
+        configure_seeds(&inner)?;
         register_sea_level(inner.sea_level());
         let inner = Arc::new(inner);
-        if structure_salt != 0 {
-            let frontier = load_or_create_structure_frontier(world_root, dim, &save)?;
-            inner.set_structure_salting(
-                horizon_world::worldgen::structure::frontier::StructureSalting::new(
-                    structure_salt,
-                    frontier,
-                ),
-            );
-        }
         // The first mob a fresh chunk generates needs the mob data: read it now,
         // off the server's tick (#13857). The End's chunks generate none.
         if dim != Dim::End {

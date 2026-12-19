@@ -3,14 +3,11 @@
 //! When `horizon-structure-seed-salt` is enabled on an existing world, any chunk
 //! within [`FRONTIER_MARGIN_CHUNKS`] of a pre-existing saved chunk stays on the
 //! unsalted vanilla structure seed forever, while chunks outside the frozen
-//! frontier use `world_seed ^ salt`. Because vanilla's structure reference scan
-//! radius is 8 chunks, a 10-chunk margin guarantees:
-//! - Every pre-existing structure (including one whose start chunk was not yet
-//!   saved when its outer pieces decorated a saved neighbor) finishes 100% intact.
-//! - Every newly salted structure lies at least 11 chunks away from every
-//!   pre-existing saved chunk and can never clip against saved terrain.
+//! frontier use the alternate random-spread seed. Dedicated-server policy
+//! lives here alongside the dimension store that freezes the boundary.
 
 use horizon_core::{fast_hash::FxHashMap, position::ChunkPos};
+use horizon_world::worldgen::structure::start::SpreadSeed;
 use std::sync::Arc;
 
 /// Chebyshev chunk margin around pre-existing saved chunks.
@@ -23,12 +20,13 @@ const RECORD_BYTES: usize = 8 + 16 * 8; // (rx: i32, rz: i32, words: [u64; 16])
 
 /// Frozen set of chunks that stay on the unsalted vanilla structure seed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StructureSaltFrontier {
+struct StructureSaltFrontier {
     margin: u32,
     regions: FxHashMap<(i32, i32), [u64; 16]>,
 }
 
 impl StructureSaltFrontier {
+    #[cfg(test)]
     /// Empty frontier (brand-new world: every chunk is eligible for salting).
     pub fn empty() -> Self {
         Self {
@@ -39,11 +37,8 @@ impl StructureSaltFrontier {
 
     /// Build a frontier containing every chunk within Chebyshev distance `margin`
     /// (`|dx| <= margin && |dz| <= margin`) of any chunk in `saved_chunks`.
-    pub fn from_saved_chunks(
-        saved_chunks: impl IntoIterator<Item = ChunkPos>,
-        margin: i32,
-    ) -> Self {
-        let margin = margin.clamp(0, 31);
+    fn from_saved_chunks(saved_chunks: impl IntoIterator<Item = ChunkPos>) -> Self {
+        let margin = FRONTIER_MARGIN_CHUNKS;
         let mut raw: FxHashMap<(i32, i32), [u32; 32]> = FxHashMap::default();
         for chunk in saved_chunks {
             let rx = chunk.x.div_euclid(32);
@@ -138,18 +133,6 @@ impl StructureSaltFrontier {
         (words[bit / 64] & (1u64 << (bit % 64))) != 0
     }
 
-    pub fn region_count(&self) -> usize {
-        self.regions.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.regions.is_empty()
-    }
-
-    pub fn margin(&self) -> u32 {
-        self.margin
-    }
-
     /// Deterministic binary encoding: `HZSF` + version + margin + count + sorted region bitmaps.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut entries: Vec<((i32, i32), [u64; 16])> =
@@ -212,31 +195,66 @@ impl StructureSaltFrontier {
     }
 }
 
-/// Immutable per-dimension structure seed salting configuration.
-#[derive(Clone, Debug)]
-pub struct StructureSalting {
-    pub salt: i64,
-    pub frontier: Arc<StructureSaltFrontier>,
+struct StructureSalting {
+    salt: i64,
+    frontier: StructureSaltFrontier,
 }
 
-impl StructureSalting {
-    pub fn new(salt: i64, frontier: Arc<StructureSaltFrontier>) -> Self {
-        Self { salt, frontier }
+impl std::fmt::Debug for StructureSalting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StructureSalting").finish_non_exhaustive()
+    }
+}
+
+impl SpreadSeed for StructureSalting {
+    fn alternate(&self, world_seed: i64) -> i64 {
+        world_seed ^ self.salt
     }
 
-    #[inline]
-    pub fn is_salted_chunk(&self, chunk: ChunkPos) -> bool {
+    fn applies(&self, chunk: ChunkPos) -> bool {
         self.salt != 0 && !self.frontier.contains(chunk)
     }
+}
 
-    #[inline]
-    pub fn seed_for(&self, world_seed: i64, chunk: ChunkPos) -> i64 {
-        if self.is_salted_chunk(chunk) {
-            world_seed ^ self.salt
-        } else {
-            world_seed
+/// Freeze the existing dimension once, before any new chunks can be saved.
+pub(super) fn structure_seed_selector(
+    save: &horizon_client_lib::save::SaveDir,
+    world_root: &std::path::Path,
+    dimension: &str,
+    salt: i64,
+) -> super::Result<Arc<dyn SpreadSeed>> {
+    let path = save.root.join("data/horizon_structure_salt_frontier.bin");
+    let read = |file: &std::path::Path| -> super::Result<StructureSaltFrontier> {
+        let bytes = std::fs::read(file)?;
+        let frontier = StructureSaltFrontier::from_bytes(&bytes)
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+        if frontier.margin != FRONTIER_MARGIN_CHUNKS as u32 {
+            return Err(format!("invalid frontier margin in {}", file.display()).into());
         }
-    }
+        Ok(frontier)
+    };
+    let frontier = if path.try_exists()? {
+        read(&path)?
+    } else {
+        // Earlier builds stored the three built-in dimensions under the world root.
+        // Custom ids used a lossy encoding and cannot safely share that lookup.
+        let legacy = world_root.join("data").join(format!(
+            "horizon_structure_salt_frontier_{}.bin",
+            dimension.replace(':', "_")
+        ));
+        let frontier = if matches!(
+            dimension,
+            "minecraft:overworld" | "minecraft:the_nether" | "minecraft:the_end"
+        ) && legacy.try_exists()?
+        {
+            read(&legacy)?
+        } else {
+            StructureSaltFrontier::from_saved_chunks(save.saved_chunk_positions()?)
+        };
+        horizon_client_lib::save::write_durable(&path, &frontier.to_bytes())?;
+        frontier
+    };
+    Ok(Arc::new(StructureSalting { salt, frontier }))
 }
 
 #[cfg(test)]
@@ -252,7 +270,7 @@ mod tests {
             ChunkPos::new(-33, 64),
         ];
         let margin = FRONTIER_MARGIN_CHUNKS;
-        let frontier = StructureSaltFrontier::from_saved_chunks(saved, margin);
+        let frontier = StructureSaltFrontier::from_saved_chunks(saved);
 
         for origin in saved {
             for dx in -(margin + 2)..=(margin + 2) {
@@ -273,26 +291,27 @@ mod tests {
 
     #[test]
     fn frontier_binary_roundtrip_and_salting_predicate() {
-        let frontier = StructureSaltFrontier::from_saved_chunks(
-            [ChunkPos::new(-5, 31), ChunkPos::new(100, -100)],
-            FRONTIER_MARGIN_CHUNKS,
-        );
+        let frontier = StructureSaltFrontier::from_saved_chunks([
+            ChunkPos::new(-5, 31),
+            ChunkPos::new(100, -100),
+        ]);
         let bytes = frontier.to_bytes();
         let decoded = StructureSaltFrontier::from_bytes(&bytes).expect("roundtrip");
         assert_eq!(decoded, frontier);
         assert!(StructureSaltFrontier::from_bytes(&bytes[..bytes.len() - 1]).is_err());
         assert!(StructureSaltFrontier::from_bytes(b"NOPE000000000000").is_err());
 
-        let salting = StructureSalting::new(0x5A17_0000_1234_5678, Arc::new(decoded));
-        // Within margin of (-5, 31): stays unsalted
-        assert_eq!(salting.seed_for(42, ChunkPos::new(5, 41)), 42);
-        // Outside margin: salted
-        assert_eq!(
-            salting.seed_for(42, ChunkPos::new(6, 41)),
-            42 ^ 0x5A17_0000_1234_5678
-        );
-        // Salt 0 always stays vanilla
-        let off = StructureSalting::new(0, Arc::new(StructureSaltFrontier::empty()));
-        assert_eq!(off.seed_for(42, ChunkPos::new(999, 999)), 42);
+        let salting = StructureSalting {
+            salt: 123,
+            frontier: decoded,
+        };
+        assert!(!salting.applies(ChunkPos::new(5, 41)));
+        assert!(salting.applies(ChunkPos::new(6, 41)));
+        assert_eq!(salting.alternate(42), 81);
+        let off = StructureSalting {
+            salt: 0,
+            frontier: StructureSaltFrontier::empty(),
+        };
+        assert!(!off.applies(ChunkPos::new(999, 999)));
     }
 }

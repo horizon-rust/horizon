@@ -3,6 +3,7 @@
 pub mod convert;
 mod factory;
 mod gate;
+mod structure_frontier;
 
 use horizon_chunk_codec::{
     ChunkCodec, Codec, DeltaCodec, DurableLoad, PreparedSave, SavePlan, SaveRecord, encode_tag,

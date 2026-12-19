@@ -6,12 +6,11 @@ use super::{
     generator::{ChunkWork, GeneratorData, GeneratorError, shard_of},
     structure::{
         StructureResources,
-        frontier::StructureSalting,
         jigsaw::PoolPiece,
         start::{
-            Piece, Rings, StartContext, StartPlacement, StructureDef, StructureKind,
-            StructureRegistry, StructureStart, beardifier, create_starts, create_starts_salted,
-            may_start_with_seed, trim_starts, try_generate,
+            Piece, Rings, StartContext, StructureDef, StructureKind, StructureRegistry,
+            StructureStart, beardifier, create_starts, create_starts_with_saved, may_start,
+            trim_starts, try_generate,
         },
         stronghold::RingSearch,
     },
@@ -66,8 +65,6 @@ pub(super) struct StructureState {
     /// The level's chunk shaper, whose `keeps_piece` trims every new start
     /// (`chunk_shaper::chunk_shaper_for`).
     piece_filter: OnceLock<Arc<dyn horizon_core::chunk_shape::ChunkShaper>>,
-    /// Optional frontier-safe structure placement salting (`horizon-structure-seed-salt`).
-    salting: OnceLock<StructureSalting>,
 }
 
 /// Chunk generation resolves just the searches that can affect a start.
@@ -434,7 +431,6 @@ impl StructureState {
             ring_seed: None,
             fixed_biome: false,
             piece_filter: OnceLock::new(),
-            salting: OnceLock::new(),
         }))
     }
     /// `FlatLevelGeneratorSettings.structureOverrides`: only the structure sets named
@@ -579,13 +575,14 @@ impl StructureState {
                 continue;
             }
             for &(s, _) in &set.structures {
-                let may = super::structure::start::may_start(
+                let may = may_start(
                     &self.registry,
                     &self.resources,
                     &self.bindings,
                     context,
                     s,
                     chunk,
+                    self.registry.placement_seed(set, seed, chunk),
                 );
                 checks.push((self.registry.structures[s].name.clone(), may));
             }
@@ -662,7 +659,7 @@ impl StructureState {
                                 bounding_box,
                                 orientation,
                                 chunk,
-                                context.seed(),
+                                self.saved_layout_seed(index, context, chunk),
                             );
                         return Some(Arc::new(StructureStart::new(
                             index,
@@ -787,13 +784,6 @@ impl StructureState {
     pub(super) fn set_piece_filter(&self, shaper: Arc<dyn horizon_core::chunk_shape::ChunkShaper>) {
         let _ = self.piece_filter.set(shaper);
     }
-    /// Install frontier-safe structure seed salting before workers run.
-    pub(super) fn set_structure_salting(&self, salting: StructureSalting) {
-        let _ = self.salting.set(salting);
-    }
-    pub(super) fn structure_salting(&self) -> Option<&StructureSalting> {
-        self.salting.get()
-    }
     /// `starts` trimmed by the level's chunk shaper, when it has one.
     fn trimmed(&self, starts: Vec<StructureStart>) -> Vec<StructureStart> {
         match self.piece_filter.get() {
@@ -860,6 +850,47 @@ impl StructureState {
         );
         super::structure_terrain::answer(&request)
     }
+    /// Saved monuments store the structure id. If a data pack reuses that
+    /// id in different placements, replay candidate checks in generation order.
+    fn saved_layout_seed(
+        &self,
+        index: usize,
+        context: &mut impl StartContext,
+        chunk: ChunkPos,
+    ) -> i64 {
+        let seed = context.seed();
+        if self.registry.spread_seed.get().is_none()
+            || !matches!(
+                self.registry.structures[index].kind,
+                StructureKind::Monument(_)
+            )
+        {
+            return seed;
+        }
+        let mut sets = self
+            .possible_sets
+            .iter()
+            .map(|&i| &self.registry.sets[i])
+            .filter(|set| set.structures.iter().any(|&(s, _)| s == index))
+            .peekable();
+        let Some(&first) = sets.peek() else {
+            return seed;
+        };
+        let effective = self.registry.placement_seed(first, seed, chunk);
+        if sets
+            .clone()
+            .all(|set| set.spacing().is_some() == first.spacing().is_some())
+        {
+            return effective;
+        }
+        let rings = self.rings_for(context, chunk);
+        sets.find(|set| {
+            self.registry
+                .is_structure_chunk(set, seed, chunk.x, chunk.z, &rings)
+        })
+        .map_or(seed, |set| self.registry.placement_seed(set, seed, chunk))
+    }
+
     /// `build_starts` for a chunk with no starts built or saved: they are
     /// built now, on `context`'s biomes and heights. With `new` false only the
     /// starts the chunk saved are kept and no other is made.
@@ -895,10 +926,6 @@ impl StructureState {
             return Some(found);
         }
         let saved = self.saved.get().and_then(|source| source(chunk));
-        let saved_seed = self
-            .salting
-            .get()
-            .map_or_else(|| context.seed(), |s| s.seed_for(context.seed(), chunk));
         let saved = saved
             .iter()
             .flat_map(|starts| starts.iter())
@@ -913,7 +940,7 @@ impl StructureState {
                     &self.registry.structures[index],
                     chunk,
                     tag,
-                    saved_seed,
+                    self.saved_layout_seed(index, context, chunk),
                     &self.resources,
                     &self.bindings,
                 )
@@ -922,14 +949,13 @@ impl StructureState {
         // Saved starts stay whole: their blocks are in the saved chunks already, and neighbours
         // still need every piece of them. Only new starts are trimmed to the shaper, each as it
         // is made, so the saved ones are told apart by origin rather than by place in the list.
-        let starts = create_starts_salted(
-            (&self.registry, &self.resources, &self.bindings),
+        let starts = create_starts_with_saved(
+            &self.registry,
+            &self.resources,
+            &self.bindings,
             context,
-            StartPlacement {
-                possible_sets: possible,
-                rings: &rings,
-                salting: self.salting.get(),
-            },
+            possible,
+            &rings,
             chunk,
             saved,
             |start| self.trimmed(vec![start]).pop(),
@@ -957,7 +983,7 @@ impl StructureState {
                 context,
                 index,
                 chunk,
-                true,
+                None,
             ),
             Answer::NoStructures => None,
             Answer::Terrain(terrain) => try_generate(
@@ -967,7 +993,7 @@ impl StructureState {
                 &mut LandContext::new(context, terrain, &self.biome_names),
                 index,
                 chunk,
-                true,
+                None,
             ),
         }
     }
@@ -1052,7 +1078,7 @@ impl StructureState {
                 if this.starts.get((chunk.x, chunk.z)).is_none()
                     && !context.is_old_chunk(chunk)
                     && !wanted_structures.iter().any(|&s| {
-                        may_start_with_seed(
+                        may_start(
                             &this.registry,
                             &this.resources,
                             &this.bindings,
@@ -1122,33 +1148,11 @@ impl StructureState {
                                 continue;
                             }
                             let (sx, sz) = (cx + spacing * dx, cz + spacing * dz);
-                            let salting = self.salting.get().filter(|s| s.salt != 0);
-                            let mut candidates = [(ChunkPos::new(0, 0), 0i64); 2];
-                            let mut count = 0usize;
-                            if let Some(salting) = salting {
-                                if let Some(c) = self.registry.potential_chunk(set, seed, sx, sz)
-                                    && salting.frontier.contains(c)
-                                {
-                                    candidates[count] = (c, seed);
-                                    count += 1;
-                                }
-                                let salted_seed = seed ^ salting.salt;
-                                if let Some(c) =
-                                    self.registry.potential_chunk(set, salted_seed, sx, sz)
-                                    && !salting.frontier.contains(c)
-                                {
-                                    candidates[count] = (c, salted_seed);
-                                    count += 1;
-                                }
-                            } else if let Some(c) = self.registry.potential_chunk(set, seed, sx, sz)
+                            for (c, eff_seed) in self.registry.spread_candidates(set, seed, sx, sz)
                             {
-                                candidates[count] = (c, seed);
-                                count += 1;
-                            }
-                            for &(c, eff_seed) in &candidates[..count] {
                                 if !self.registry.candidate_allows_start(
                                     set,
-                                    eff_seed,
+                                    seed,
                                     c.x,
                                     c.z,
                                     spread_rings,
@@ -1652,7 +1656,6 @@ mod tests {
             ring_seed: None,
             fixed_biome: false,
             piece_filter: OnceLock::new(),
-            salting: OnceLock::new(),
             ring_zone_reach: None,
             biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
         };
@@ -1888,7 +1891,6 @@ mod tests {
             ring_seed: None,
             fixed_biome: false,
             piece_filter: OnceLock::new(),
-            salting: OnceLock::new(),
             ring_zone_reach: None,
             biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
         };
@@ -2754,7 +2756,6 @@ mod tests {
                 ring_seed: None,
                 fixed_biome: false,
                 piece_filter: OnceLock::new(),
-                salting: OnceLock::new(),
                 ring_zone_reach: None,
                 biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
             }
@@ -3116,7 +3117,6 @@ mod tests {
                 ring_seed: None,
                 fixed_biome: false,
                 piece_filter: OnceLock::new(),
-                salting: OnceLock::new(),
                 ring_zone_reach: None,
                 biome_names: crate::worldgen::structure_terrain::BiomeNames::new(&[]),
             }

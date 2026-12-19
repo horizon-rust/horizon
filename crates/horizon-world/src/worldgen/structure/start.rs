@@ -26,7 +26,6 @@ use std::{
 use {
     super::{
         StructureResources,
-        frontier::StructureSalting,
         jigsaw::{
             JigsawConfig, JigsawContext, PlaceFeature, PoolPiece, Pools, Projection,
             lay_out_children, place_start,
@@ -363,6 +362,13 @@ fn jigsaw_in_range(
         && horizontal <= 128 - edge_needed
 }
 
+/// Alternate seed for random-spread cells. A cell can straddle the boundary:
+/// each candidate must be checked at its own position, including in exclusions.
+pub trait SpreadSeed: Send + Sync + std::fmt::Debug {
+    fn alternate(&self, world_seed: i64) -> i64;
+    fn applies(&self, chunk: ChunkPos) -> bool;
+}
+
 /// All structures and structure sets of a resource bundle, in registry
 /// (identifier) order.
 #[derive(Debug)]
@@ -375,6 +381,7 @@ pub struct StructureRegistry {
     /// with no noise spawn target) is chunk 0 0, until the generator gives
     /// its structure state the origin it has.
     origin: ChunkPos,
+    pub(in crate::worldgen) spread_seed: std::sync::OnceLock<Arc<dyn SpreadSeed>>,
     candidate_selectors: Option<Box<LevelSelectors>>,
 }
 impl StructureRegistry {
@@ -600,6 +607,7 @@ impl StructureRegistry {
             sets: out,
             pools: Pools::new(pools),
             origin: ChunkPos::new(0, 0),
+            spread_seed: Default::default(),
             candidate_selectors: None,
         })
     }
@@ -753,6 +761,42 @@ impl StructureRegistry {
             gz.wrapping_mul(spacing).wrapping_add(sz),
         ))
     }
+    pub(in crate::worldgen) fn placement_seed(
+        &self,
+        set: &StructureSet,
+        world_seed: i64,
+        chunk: ChunkPos,
+    ) -> i64 {
+        if set.spacing().is_some()
+            && let Some(selector) = self.spread_seed.get()
+            && selector.applies(chunk)
+        {
+            return selector.alternate(world_seed);
+        }
+        world_seed
+    }
+
+    pub(in crate::worldgen) fn spread_candidates(
+        &self,
+        set: &StructureSet,
+        seed: i64,
+        x: i32,
+        z: i32,
+    ) -> impl Iterator<Item = (ChunkPos, i64)> {
+        let alternate = self
+            .spread_seed
+            .get()
+            .map(|s| s.alternate(seed))
+            .filter(|&other| other != seed);
+        std::iter::once(seed)
+            .chain(alternate)
+            .filter_map(move |candidate_seed| {
+                let chunk = self.potential_chunk(set, candidate_seed, x, z)?;
+                (self.placement_seed(set, seed, chunk) == candidate_seed)
+                    .then_some((chunk, candidate_seed))
+            })
+    }
+
     pub fn is_structure_chunk(
         &self,
         set: &StructureSet,
@@ -785,7 +829,9 @@ impl StructureRegistry {
             // `RandomSpreadStructurePlacement.isPlacementChunk` uses the
             // same cell candidate as locate, including for recursive exclusions.
             Placement::RandomSpread { .. } => {
-                self.potential_chunk(set, seed, x, z) == Some(ChunkPos::new(x, z))
+                let chunk = ChunkPos::new(x, z);
+                let effective = self.placement_seed(set, seed, chunk);
+                self.potential_chunk(set, effective, x, z) == Some(chunk)
             }
             Placement::ConcentricRings { .. } => rings
                 .get(&set.name)
@@ -823,7 +869,16 @@ impl StructureRegistry {
         {
             return false;
         }
-        if set.frequency < 1. && !reduce(set.reduction, seed, set.salt, x, z, set.frequency) {
+        if set.frequency < 1.
+            && !reduce(
+                set.reduction,
+                self.placement_seed(set, seed, ChunkPos::new(x, z)),
+                set.salt,
+                x,
+                z,
+                set.frequency,
+            )
+        {
             return false;
         }
         match set.exclusion.as_ref().filter(|_| zones) {
@@ -878,7 +933,7 @@ impl StructureRegistry {
                 separation,
                 ..
             } if spacing > 0 && (0..spacing).contains(&separation) => {
-                // Each `spacing x spacing` sector produces at most one candidate chunk.
+                // Each `spacing x spacing` sector produces at most one candidate per seed.
                 let limit = spacing - separation;
                 let min_gx = min_x.div_euclid(spacing);
                 let max_gx = max_x.div_euclid(spacing);
@@ -888,7 +943,9 @@ impl StructureRegistry {
                 // increasing (`0 <= sx < spacing`). Within one `gx` sector, `sx`
                 // varies with `gz` when `limit > 1`, so sort that column's
                 // in-range candidates by `(x, z)` before recursing.
-                let sort_column = can_recurse && limit > 1 && min_gz < max_gz;
+                let sort_column = can_recurse
+                    && limit > 1
+                    && (min_gz < max_gz || self.spread_seed.get().is_some());
                 let mut column = Vec::new();
                 for gx in min_gx..=max_gx {
                     if sort_column {
@@ -907,17 +964,17 @@ impl StructureRegistry {
                         } else {
                             gz.wrapping_mul(spacing)
                         };
-                        let Some(ChunkPos { x: px, z: pz }) =
-                            self.potential_chunk(other, seed, cx, cz)
-                        else {
-                            continue;
-                        };
-                        if (min_x..=max_x).contains(&px) && (min_z..=max_z).contains(&pz) {
-                            if sort_column {
-                                column.push((px, pz));
-                            } else if self.candidate_allows_start(other, seed, px, pz, rings, zones)
-                            {
-                                return true;
+                        for (ChunkPos { x: px, z: pz }, _) in
+                            self.spread_candidates(other, seed, cx, cz)
+                        {
+                            if (min_x..=max_x).contains(&px) && (min_z..=max_z).contains(&pz) {
+                                if sort_column {
+                                    column.push((px, pz));
+                                } else if self
+                                    .candidate_allows_start(other, seed, px, pz, rings, zones)
+                                {
+                                    return true;
+                                }
                             }
                         }
                     }
@@ -1245,101 +1302,6 @@ pub fn create_starts(
         Some,
     )
 }
-struct SaltedStartContext<'a, C: StartContext> {
-    inner: &'a mut C,
-    seed: i64,
-}
-
-impl<C: StartContext> JigsawContext for SaltedStartContext<'_, C> {
-    fn min_y(&self) -> i32 {
-        self.inner.min_y()
-    }
-    fn max_y(&self) -> i32 {
-        self.inner.max_y()
-    }
-    fn base_height(&mut self, x: i32, z: i32, kind: HeightmapType) -> i32 {
-        self.inner.base_height(x, z, kind)
-    }
-    fn column_has_valid_biome(&mut self, x: i32, z: i32, min_y: i32, max_y: i32) -> bool {
-        self.inner.column_has_valid_biome(x, z, min_y, max_y)
-    }
-}
-
-impl<C: StartContext> StartContext for SaltedStartContext<'_, C> {
-    fn is_old_chunk(&self, chunk: ChunkPos) -> bool {
-        self.inner.is_old_chunk(chunk)
-    }
-    fn saved_starts(&self, chunk: ChunkPos) -> Vec<crate::worldgen::blending::SavedStart> {
-        self.inner.saved_starts(chunk)
-    }
-    fn seed(&self) -> i64 {
-        self.seed
-    }
-    fn sea_level(&self) -> i32 {
-        self.inner.sea_level()
-    }
-    fn generator_min_y(&self) -> i32 {
-        self.inner.generator_min_y()
-    }
-    fn base_column(&mut self, x: i32, z: i32, kind: HeightmapType) -> Vec<bool> {
-        self.inner.base_column(x, z, kind)
-    }
-    fn base_columns(&mut self, x: i32, z: i32, kinds: &[HeightmapType]) -> Vec<Vec<bool>> {
-        self.inner.base_columns(x, z, kinds)
-    }
-    fn base_columns_by(
-        &mut self,
-        x: i32,
-        z: i32,
-        count: usize,
-        kind: &dyn Fn(usize) -> HeightmapType,
-    ) -> Vec<Vec<bool>> {
-        self.inner.base_columns_by(x, z, count, kind)
-    }
-    fn noise_column(&mut self, x: i32, z: i32) -> NoiseColumn {
-        self.inner.noise_column(x, z)
-    }
-    fn noise_column_into(&mut self, x: i32, z: i32, column: &mut dyn NoiseColumnTarget) {
-        self.inner.noise_column_into(x, z, column)
-    }
-    fn cold_enough_to_snow(&mut self, biome: BiomeId, pos: [i32; 3]) -> bool {
-        self.inner.cold_enough_to_snow(biome, pos)
-    }
-    fn generation(&self) -> WorldGenerationContext {
-        self.inner.generation()
-    }
-    fn noise_biome(&mut self, quart: [i32; 3]) -> BiomeId {
-        self.inner.noise_biome(quart)
-    }
-    fn noise_biomes(&mut self, quarts: &[[i32; 3]]) -> Vec<BiomeId> {
-        self.inner.noise_biomes(quarts)
-    }
-    fn set_valid_biomes(&mut self, biomes: Option<&BTreeSet<BiomeId>>) {
-        self.inner.set_valid_biomes(biomes)
-    }
-}
-
-/// Effective structure placement & layout seed for `set` at `chunk`.
-/// Only `RandomSpread` sets outside the frozen frontier are salted;
-/// `ConcentricRings` (Strongholds) and `DimensionOrigin` always stay vanilla.
-pub(crate) fn placement_seed(
-    world_seed: i64,
-    set: &StructureSet,
-    salting: Option<&StructureSalting>,
-    chunk: ChunkPos,
-) -> i64 {
-    match (salting, &set.placement) {
-        (Some(s), Placement::RandomSpread { .. }) => s.seed_for(world_seed, chunk),
-        _ => world_seed,
-    }
-}
-
-pub(crate) struct StartPlacement<'a> {
-    pub possible_sets: &'a [usize],
-    pub rings: &'a Rings,
-    pub salting: Option<&'a StructureSalting>,
-}
-
 /// Saved starts replace generation of their placement set; all other sets retain their
 /// usual placement checks, weighted choices and generation fallback. Each newly generated start
 /// passes through `new_start` (a chunk shaper's trim) before it joins the list; saved starts
@@ -1353,38 +1315,12 @@ pub(crate) fn create_starts_with_saved(
     possible_sets: &[usize],
     rings: &Rings,
     chunk: ChunkPos,
-    saved: Vec<StructureStart>,
-    new_start: impl Fn(StructureStart) -> Option<StructureStart>,
-) -> Vec<StructureStart> {
-    create_starts_salted(
-        (registry, resources, bindings),
-        context,
-        StartPlacement {
-            possible_sets,
-            rings,
-            salting: None,
-        },
-        chunk,
-        saved,
-        new_start,
-    )
-}
-
-pub(crate) fn create_starts_salted(
-    (registry, resources, bindings): (
-        &StructureRegistry,
-        &StructureResources,
-        &FeatureBlockBindings<'_>,
-    ),
-    context: &mut impl StartContext,
-    placement: StartPlacement<'_>,
-    chunk: ChunkPos,
     mut saved: Vec<StructureStart>,
     new_start: impl Fn(StructureStart) -> Option<StructureStart>,
 ) -> Vec<StructureStart> {
     let world_seed = context.seed();
     let mut starts = Vec::new();
-    for &set_index in placement.possible_sets {
+    for &set_index in possible_sets {
         let set = &registry.sets[set_index];
         let before = starts.len();
         while let Some(i) = saved
@@ -1396,8 +1332,7 @@ pub(crate) fn create_starts_salted(
         if starts.len() != before {
             continue;
         }
-        let seed = placement_seed(world_seed, set, placement.salting, chunk);
-        if !registry.is_structure_chunk(set, seed, chunk.x, chunk.z, placement.rings) {
+        if !registry.is_structure_chunk(set, world_seed, chunk.x, chunk.z, rings) {
             continue;
         }
         // Part of the set's placement in YUNG's mods; checked here, where the
@@ -1410,19 +1345,16 @@ pub(crate) fn create_starts_salted(
         {
             continue;
         }
-        let mut salted_ctx = SaltedStartContext {
-            inner: context,
-            seed,
-        };
+        let seed = registry.placement_seed(set, world_seed, chunk);
         if set.structures.len() == 1 {
             if let Some(start) = try_generate(
                 registry,
                 resources,
                 bindings,
-                &mut salted_ctx,
+                context,
                 set.structures[0].0,
                 chunk,
-                false,
+                Some(seed),
             ) {
                 starts.extend(new_start(start));
             }
@@ -1440,10 +1372,10 @@ pub(crate) fn create_starts_salted(
                 registry,
                 resources,
                 bindings,
-                &mut salted_ctx,
+                context,
                 selected.0,
                 chunk,
-                false,
+                Some(seed),
             ) {
                 starts.extend(new_start(start));
                 break;
@@ -1511,7 +1443,7 @@ fn pick_structure(options: &[(usize, i32)], random: &mut impl RandomSource) -> O
 /// `Structure.generate` of one structure for one chunk: what the chunk's
 /// structure set would build there, or, for `/place structure`, the start this
 /// structure builds in any chunk (the set's placement is not consulted, and
-/// `any_biome` is vanilla's `biome -> true` predicate there).
+/// a missing placement seed means vanilla's `biome -> true` predicate there).
 pub(crate) fn try_generate(
     registry: &StructureRegistry,
     resources: &StructureResources,
@@ -1519,10 +1451,17 @@ pub(crate) fn try_generate(
     context: &mut impl StartContext,
     structure: usize,
     chunk: ChunkPos,
-    any_biome: bool,
+    placement_seed: Option<i64>,
 ) -> Option<StructureStart> {
     match generate(
-        registry, resources, bindings, context, structure, chunk, any_biome, false,
+        registry,
+        resources,
+        bindings,
+        context,
+        structure,
+        chunk,
+        placement_seed,
+        false,
     )? {
         Generated::Start(start) => Some(start),
         Generated::Stub => None,
@@ -1540,27 +1479,19 @@ pub(crate) fn may_start(
     context: &mut impl StartContext,
     structure: usize,
     chunk: ChunkPos,
-) -> bool {
-    generate(
-        registry, resources, bindings, context, structure, chunk, false, true,
-    )
-    .is_some()
-}
-
-pub(crate) fn may_start_with_seed(
-    registry: &StructureRegistry,
-    resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
-    context: &mut impl StartContext,
-    structure: usize,
-    chunk: ChunkPos,
     seed: i64,
 ) -> bool {
-    let mut salted = SaltedStartContext {
-        inner: context,
-        seed,
-    };
-    may_start(registry, resources, bindings, &mut salted, structure, chunk)
+    generate(
+        registry,
+        resources,
+        bindings,
+        context,
+        structure,
+        chunk,
+        Some(seed),
+        true,
+    )
+    .is_some()
 }
 /// What [`generate`] made: the start, or with `stub_only` only that it may start.
 enum Generated {
@@ -1575,7 +1506,7 @@ fn generate(
     context: &mut impl StartContext,
     structure: usize,
     chunk: ChunkPos,
-    any_biome: bool,
+    placement_seed: Option<i64>,
     stub_only: bool,
 ) -> Option<Generated> {
     let def = &registry.structures[structure];
@@ -1584,8 +1515,9 @@ fn generate(
     if stub_only && !vanilla_jigsaw {
         return Some(Generated::Stub);
     }
+    let any_biome = placement_seed.is_none();
     context.set_valid_biomes((!any_biome).then_some(&def.biomes));
-    let seed = context.seed();
+    let seed = placement_seed.unwrap_or_else(|| context.seed());
     let mut random = WorldgenRandom::new(LegacyRandom::new(0));
     random.set_large_feature_seed(seed, chunk.x, chunk.z);
     let (position, pieces) = match &def.kind {
@@ -2463,6 +2395,53 @@ mod tests {
         assert!(r.is_structure_chunk(&r.sets[set(&r, "t:other")], 0, 2, 2, &Rings::new()));
         assert!(r.is_structure_chunk(&r.sets[set(&r, "t:origin")], 0, 2, 2, &Rings::new()));
         assert!(!r.is_structure_chunk(&r.sets[set(&r, "t:origin")], 0, 3, 2, &Rings::new()));
+    }
+
+    #[test]
+    fn spread_exclusions_use_each_candidates_own_seed() {
+        #[derive(Debug)]
+        struct Boundary;
+        impl SpreadSeed for Boundary {
+            fn alternate(&self, _: i64) -> i64 {
+                123456789
+            }
+            fn applies(&self, chunk: ChunkPos) -> bool {
+                chunk.x.abs() > 10 || chunk.z.abs() > 10
+            }
+        }
+        let r = registry(
+            &[("t:s", json!({"type": "minecraft:igloo", "biomes": []}))],
+            &[
+                (
+                    "t:source",
+                    json!({"structures": [{"structure": "t:s", "weight": 1}],
+                    "placement": {"type": "minecraft:random_spread", "spacing": 8,
+                        "separation": 0, "salt": 4,
+                        "exclusion_zone": {"other_set": "t:target", "chunk_count": 2}}}),
+                ),
+                (
+                    "t:target",
+                    json!({"structures": [{"structure": "t:s", "weight": 1}],
+                    "placement": {"type": "minecraft:random_spread", "spacing": 8,
+                        "separation": 0, "salt": 0}}),
+                ),
+            ],
+        );
+        r.spread_seed.set(Arc::new(Boundary)).unwrap();
+        let rings = Rings::new();
+        let source = &r.sets[0];
+        let target = &r.sets[1];
+        // The target cell has two valid candidates. Only the original one
+        // at (9,7) falls within two chunks of the alternate source at (11,5).
+        assert!(r.is_structure_chunk(target, 0, 9, 7, &rings));
+        assert!(r.is_structure_chunk(target, 0, 11, 0, &rings));
+        assert!(!r.is_structure_chunk(source, 0, 11, 5, &rings));
+        let located: Vec<_> = r
+            .spread_candidates(source, 0, 8, 0)
+            .filter(|(p, _)| r.candidate_allows_start(source, 0, p.x, p.z, &rings, true))
+            .map(|(p, _)| p)
+            .collect();
+        assert!(!located.contains(&ChunkPos::new(11, 5)));
     }
 
     #[test]

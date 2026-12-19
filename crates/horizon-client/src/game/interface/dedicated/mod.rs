@@ -38,24 +38,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const STRUCTURE_SEED_SALT_PROPERTY: &str = "horizon-structure-seed-salt";
-
-/// Parse an optional 64-bit salt from `server.properties` (decimal `i64`/`u64` or `0x` hex).
-/// Missing or blank values return `0` (vanilla). Never logs the secret value itself.
-fn parse_structure_seed_salt(raw: Option<&str>) -> std::result::Result<i64, &'static str> {
-    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(0);
-    };
-    if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
-        return u64::from_str_radix(hex, 16)
-            .map(|v| v as i64)
-            .map_err(|_| "invalid hexadecimal 64-bit integer");
-    }
-    raw.parse::<i64>()
-        .or_else(|_| raw.parse::<u64>().map(|v| v as i64))
-        .map_err(|_| "invalid 64-bit integer")
-}
-
 mod backup_recovery;
 pub(in crate::game) mod ban_screen;
 mod biome_regions;
@@ -1708,8 +1690,9 @@ const OVERLOAD_WARNING_INTERVAL: Duration = Duration::from_secs(15);
 const ADMIN_FEEDBACK_PROPERTY: &str = "horizon-admin-feedback-to-ops";
 /// Optional 64-bit salt mixed into placed-feature decoration seeding (`0` / unset = vanilla).
 const FEATURE_SEED_SALT_PROPERTY: &str = "horizon-feature-seed-salt";
+const STRUCTURE_SEED_SALT_PROPERTY: &str = "horizon-structure-seed-salt";
 
-fn parse_feature_seed_salt(raw: Option<&str>) -> std::result::Result<i64, &'static str> {
+fn parse_seed_salt(raw: Option<&str>) -> std::result::Result<i64, &'static str> {
     let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(0);
     };
@@ -2677,7 +2660,7 @@ impl Game<'_> {
         // `max-world-size` limits every level's border (`MinecraftServer.createLevels`): set before
         // the world's levels read their borders.
         self.levels.set_absolute_max_size(props.max_world_size);
-        let feature_seed_salt = parse_feature_seed_salt(props.raw.get(FEATURE_SEED_SALT_PROPERTY))
+        let feature_seed_salt = parse_seed_salt(props.raw.get(FEATURE_SEED_SALT_PROPERTY))
             .map_err(|why| {
                 format!(
                     "{FEATURE_SEED_SALT_PROPERTY}: {why}; use a decimal or 0x-prefixed hexadecimal 64-bit integer, or remove the line"
@@ -2691,7 +2674,7 @@ impl Game<'_> {
             );
         }
         let structure_seed_salt =
-            parse_structure_seed_salt(props.raw.get(STRUCTURE_SEED_SALT_PROPERTY)).map_err(
+            parse_seed_salt(props.raw.get(STRUCTURE_SEED_SALT_PROPERTY)).map_err(
                 |why| {
                     format!(
                         "{STRUCTURE_SEED_SALT_PROPERTY}: {why}; use a decimal or 0x-prefixed hexadecimal 64-bit integer, or remove the line"
@@ -4582,8 +4565,14 @@ mod tests {
                 "{owner}"
             );
         }
-        assert_eq!(super::user_cache_legacy_owner_uuid_in(&cache, "ExpiredOwner"), None);
-        assert_eq!(super::user_cache_legacy_owner_uuid_in(&cache, "NobodyHere"), None);
+        assert_eq!(
+            super::user_cache_legacy_owner_uuid_in(&cache, "ExpiredOwner"),
+            None
+        );
+        assert_eq!(
+            super::user_cache_legacy_owner_uuid_in(&cache, "NobodyHere"),
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -6129,35 +6118,15 @@ mod force_upgrade_tests {
 
     #[test]
     fn feature_seed_salt_property_parses_decimal_hex_and_rejects_garbage() {
-        use super::parse_feature_seed_salt;
-        assert_eq!(parse_feature_seed_salt(None), Ok(0));
-        assert_eq!(parse_feature_seed_salt(Some("   ")), Ok(0));
-        assert_eq!(parse_feature_seed_salt(Some("-42")), Ok(-42));
+        use super::parse_seed_salt;
+        assert_eq!(parse_seed_salt(None), Ok(0));
+        assert_eq!(parse_seed_salt(Some("   ")), Ok(0));
+        assert_eq!(parse_seed_salt(Some("-42")), Ok(-42));
         assert_eq!(
-            parse_feature_seed_salt(Some("0x5A17BEEF12345678")),
+            parse_seed_salt(Some("0x5A17BEEF12345678")),
             Ok(0x5A17_BEEF_1234_5678_u64 as i64)
         );
-        assert_eq!(
-            parse_feature_seed_salt(Some("18446744073709551615")),
-            Ok(-1)
-        );
-        assert!(parse_feature_seed_salt(Some("not-a-salt")).is_err());
-    }
-
-    #[test]
-    fn structure_seed_salt_property_parses_decimal_hex_and_rejects_garbage() {
-        use super::parse_structure_seed_salt;
-        assert_eq!(parse_structure_seed_salt(None), Ok(0));
-        assert_eq!(parse_structure_seed_salt(Some("  ")), Ok(0));
-        assert_eq!(parse_structure_seed_salt(Some("-99")), Ok(-99));
-        assert_eq!(
-            parse_structure_seed_salt(Some("0x5A17BEEF12345678")),
-            Ok(0x5A17_BEEF_1234_5678_u64 as i64)
-        );
-        assert_eq!(
-            parse_structure_seed_salt(Some("18446744073709551615")),
-            Ok(-1)
-        );
-        assert!(parse_structure_seed_salt(Some("garbage")).is_err());
+        assert_eq!(parse_seed_salt(Some("18446744073709551615")), Ok(-1));
+        assert!(parse_seed_salt(Some("not-a-salt")).is_err());
     }
 }

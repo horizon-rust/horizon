@@ -3249,7 +3249,7 @@ pub trait Backend: Send + Sync {
     fn region_chunks(&self, rx: i32, rz: i32) -> Result<Vec<(i32, i32)>>;
     /// Every chunk coordinate persisted in this dimension store (for one-time frontier snapshots).
     fn saved_chunk_positions(&self) -> Result<Vec<(i32, i32)>> {
-        Ok(Vec::new())
+        Err("dimension backend cannot enumerate saved chunks".into())
     }
 }
 
@@ -3266,6 +3266,20 @@ static BACKEND_FACTORY: OnceLock<BackendFactory> = OnceLock::new();
 /// Register the factory used by [`SaveDir::for_world`]. It can be set once before a world opens.
 pub fn set_backend_factory(factory: BackendFactory) -> bool {
     BACKEND_FACTORY.set(factory).is_ok()
+}
+
+/// A platform can select an alternate placement seed from the saved dimension.
+pub type SpreadSeedFactory =
+    fn(
+        &SaveDir,
+        &Path,
+        &str,
+        i64,
+    ) -> Result<Arc<dyn horizon_world::worldgen::structure::start::SpreadSeed>>;
+static SPREAD_SEED_FACTORY: OnceLock<SpreadSeedFactory> = OnceLock::new();
+
+pub fn set_spread_seed_factory(factory: SpreadSeedFactory) -> bool {
+    SPREAD_SEED_FACTORY.set(factory).is_ok()
 }
 
 /// Target format for the installed offline world converter.
@@ -4133,8 +4147,21 @@ impl SaveDir {
     fn region_path(&self, folder: &str, rx: i32, rz: i32) -> PathBuf {
         region_path(&self.root, folder, rx, rz)
     }
+    /// Resolve the platform selector before generation starts.
+    pub fn structure_seed_selector(
+        &self,
+        world: &Path,
+        dimension: &str,
+        salt: i64,
+    ) -> Result<Arc<dyn horizon_world::worldgen::structure::start::SpreadSeed>> {
+        let factory = SPREAD_SEED_FACTORY
+            .get()
+            .ok_or("no structure seed selector installed")?;
+        factory(self, world, dimension, salt)
+    }
+
     /// Every chunk coordinate already persisted on disk for this dimension.
-    /// Reads only the 4 KiB Anvil location header per `.mca` file (zero chunk decompression),
+    /// Reads only the 4 KiB Anvil location header per region file,
     /// or queries the native chunk store index when a backend is active.
     pub fn saved_chunk_positions(&self) -> Result<Vec<ChunkPos>> {
         if let Some(backend) = &self.backend {
@@ -4167,18 +4194,15 @@ impl SaveDir {
             let (Ok(rx), Ok(rz)) = (rx_s.parse::<i32>(), rz_s.parse::<i32>()) else {
                 continue;
             };
-            let mut file = match fs::File::open(entry.path()) {
-                Ok(f) => f,
-                Err(_) => continue,
-            };
-            if std::io::Read::read_exact(&mut file, &mut header).is_err() {
-                continue;
-            }
+            let mut file = fs::File::open(entry.path())?;
+            std::io::Read::read_exact(&mut file, &mut header)?;
             for (slot, &chunk_bytes) in header.as_chunks::<4>().0.iter().enumerate() {
                 if u32::from_be_bytes(chunk_bytes) != 0 {
                     let lx = (slot & 31) as i32;
                     let lz = (slot >> 5) as i32;
-                    out.push(ChunkPos::new(rx * 32 + lx, rz * 32 + lz));
+                    let x = rx.checked_mul(32).ok_or("region x out of range")?;
+                    let z = rz.checked_mul(32).ok_or("region z out of range")?;
+                    out.push(ChunkPos::new(x + lx, z + lz));
                 }
             }
         }
