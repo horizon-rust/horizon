@@ -231,13 +231,16 @@ fn pull_hooked(velocity: Vec3, hook: Vec3, owner: Vec3) -> Vec3 {
     )
 }
 /// Minecarts a hook can catch. `AbstractMinecart.isPickable` is true while the
-/// cart exists, and `Projectile.canHitEntity` skips the vehicle the owner rides.
+/// cart exists, and `Projectile.canHitEntity` skips anything sharing the
+/// owner's root vehicle (`Entity.isPassengerOfSameVehicle`), which the
+/// caller supplies as `shares_root` so a cart slot-linked under the owner's
+/// vehicle is skipped too.
 fn minecart_hook_targets<'a>(
     carts: impl Iterator<Item = &'a super::minecarts::Minecart> + 'a,
-    own_vehicle: Option<u32>,
+    shares_root: impl Fn((u32, Option<u32>)) -> bool + 'a,
 ) -> impl Iterator<Item = (u32, Aabb)> + 'a {
     carts
-        .filter(move |c| Some(c.id) != own_vehicle)
+        .filter(move |c| !shares_root((c.id, None)))
         .map(|c| (c.id, c.bounds()))
 }
 horizon_mod_runtime::impl_attachment_lifetime!(Hook);
@@ -659,7 +662,22 @@ impl Game<'_> {
         self.swing_arm();
         true
     }
-    /// The boat the hook's owner rides (`Entity.isPassengerOfSameVehicle`).
+    /// The hook's owner and the vehicle it rides, for
+    /// `Projectile.canHitEntity`'s root-vehicle comparison
+    /// (`Entity.isPassengerOfSameVehicle`): the acting guest when a guest's
+    /// hook is flying, else this player.
+    fn hook_owner(&self) -> (u32, Option<u32>) {
+        let id = match self.lan_acting {
+            None => self.own_entity_id() as u32,
+            Some(conn) => self
+                .lan
+                .as_ref()
+                .and_then(|h| h.hub.guests.iter().find(|g| g.conn == conn))
+                .map_or(0, |g| g.entity_id as u32),
+        };
+        (id, self.own_vehicle())
+    }
+    /// The vehicle the hook's owner rides directly.
     fn own_vehicle(&self) -> Option<u32> {
         match self.lan_acting {
             None => self.riding,
@@ -671,6 +689,64 @@ impl Game<'_> {
                     .and_then(|g| g.vehicle)
             }),
         }
+    }
+    /// The vehicle `id` rides directly, from every place a hook target or an
+    /// intermediate vehicle can keep it: a mob's mount (resident or retained
+    /// off-level), an armor stand's vehicle, a player's ride, or the saved
+    /// passenger slots linking a boat, minecart or primed TNT under its
+    /// vehicle (`link_loaded_passenger`).
+    fn hook_direct_vehicle(&self, id: u32) -> Option<u32> {
+        if let Some(vehicle) = self.mob_object(id).and_then(|m| m.extra.mount) {
+            return Some(vehicle);
+        }
+        if let Some(vehicle) = self
+            .armor_stands
+            .iter()
+            .find(|a| a.id == id)
+            .and_then(|a| a.vehicle)
+        {
+            return Some(vehicle);
+        }
+        if let Some(host) = self.lan.as_ref()
+            && let Some(vehicle) = host
+                .hub
+                .guests
+                .iter()
+                .find(|g| g.entity_id as u32 == id)
+                .and_then(|g| g.vehicle)
+        {
+            return Some(vehicle);
+        }
+        if id != 0
+            && u32::try_from(self.own_entity_id()).ok() == Some(id)
+            && let Some(vehicle) = self.riding
+        {
+            return Some(vehicle);
+        }
+        self.slot_passenger_vehicle(id)
+    }
+    /// `Entity.getRootVehicle` of the entity `own_id` riding `vehicle`, over
+    /// every list above: the bottom of its stack (itself when it rides
+    /// nothing), following non-mob intermediates instead of stopping at
+    /// them. The bound only guards a broken loop: an acyclic stack is at
+    /// most as deep as the entities and vehicles there are.
+    fn hook_root_vehicle(&self, own_id: u32, vehicle: Option<u32>) -> u32 {
+        let bound = self.mobs.len()
+            + self.armor_stands.len()
+            + self.boats.len()
+            + self.carts.len()
+            + self.tnts.len()
+            + self.creatures.hook_targets.len()
+            + self.persist.off_level.len()
+            + self.persist.passenger_slots.len()
+            + 2;
+        let (mut root, mut next) = (own_id, vehicle.or_else(|| self.hook_direct_vehicle(own_id)));
+        for _ in 0..=bound {
+            let Some(v) = next else { break };
+            root = v;
+            next = self.hook_direct_vehicle(v);
+        }
+        root
     }
     /// `FishingHook.retrieve`: the rod damage it costs.
     fn retrieve_hook(&mut self, rod: &ItemStack) -> u32 {
@@ -1153,40 +1229,67 @@ impl Game<'_> {
                 let entity_end = border.map_or(block_end, |b| b.at);
                 let block_hit = block_hit.filter(|_| border.is_none());
                 let owner = self.lan_acting;
-                let own_vehicle = self.own_vehicle();
+                let hook_owner = self.hook_owner();
+                // `Projectile.canHitEntity`: nothing sharing the owner's
+                // root vehicle is hit — not the vehicle itself, nor a fellow
+                // passenger on it, nor the owner. A target's own vehicle is
+                // its direct one where it has one (a stand's, a guest's), and
+                // the root walk follows non-mob intermediates (a stand, a
+                // slot-linked boat/cart/TNT) instead of stopping at them.
+                let owner_root = self.hook_root_vehicle(hook_owner.0, hook_owner.1);
+                let shares_root = |target: (u32, Option<u32>)| {
+                    self.hook_root_vehicle(target.0, target.1) == owner_root
+                };
+                let guest_vehicle = |conn: Option<u32>| {
+                    conn.and_then(|c| {
+                        self.lan
+                            .as_ref()
+                            .and_then(|h| h.hub.guests.iter().find(|g| g.conn == c))
+                            .and_then(|g| g.vehicle)
+                    })
+                };
                 let hit = first_entity_hit(
                     h.position,
                     entity_end,
                     entity_hit_margin(h.tick_count),
                     self.mobs
                         .iter()
-                        .filter(|m| m.alive() && Some(m.id) != own_vehicle)
+                        .filter(|m| m.alive() && !shares_root((m.id, m.extra.mount)))
                         .map(|m| (m.id, m.bounds()))
                         .chain(
                             self.creatures
                                 .hook_targets
                                 .iter()
-                                .filter(|t| t.conn != owner)
+                                .filter(|t| {
+                                    t.conn != owner && !shares_root((t.id, guest_vehicle(t.conn)))
+                                })
                                 .map(|t| (t.id, t.bounds)),
                         )
                         .chain(
                             self.armor_stands
                                 .iter()
-                                .filter(|a| a.health > 0.0 && !a.marker)
+                                .filter(|a| {
+                                    a.health > 0.0
+                                        && !a.marker
+                                        && !shares_root((a.id, a.vehicle))
+                                })
                                 .map(|a| (a.id, a.bounds())),
                         )
                         .chain(
                             self.boats
                                 .iter()
-                                .filter(|b| Some(b.id) != own_vehicle)
+                                .filter(|b| !shares_root((b.id, None)))
                                 .map(|b| (b.id, b.bounds())),
                         )
-                        .chain(minecart_hook_targets(self.carts.iter(), own_vehicle))
+                        .chain(minecart_hook_targets(self.carts.iter(), &shares_root))
+                        // `FishingHook.canHitEntity` exempts a live ItemEntity
+                        // from the root-vehicle rule: a dropped item is hooked
+                        // even where it shares the owner's root vehicle.
                         .chain(self.dropped.iter().map(|i| (i.id, i.bounds())))
                         .chain(
                             self.tnts
                                 .iter()
-                                .filter(|t| t.id != 0)
+                                .filter(|t| t.id != 0 && !shares_root((t.id, None)))
                                 .map(|t| (t.id, t.bounds())),
                         ),
                 );
@@ -2914,7 +3017,9 @@ mod tests {
         use super::super::minecarts::{CartKind, Minecart};
         let cart = Minecart::new(7, CartKind::Rideable, Vec3::new(0.6, 0.0, 0.0));
         let ridden = Minecart::new(3, CartKind::Chest, Vec3::new(0.2, 0.0, 0.0));
-        let boxes = super::minecart_hook_targets([&cart, &ridden].into_iter(), Some(3));
+        let boxes = super::minecart_hook_targets([&cart, &ridden].into_iter(), |target| {
+            super::super::spear::shares_root_vehicle(&[], (1, Some(3)), target)
+        });
         assert_eq!(
             first_entity_hit(Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), 0.0, boxes).map(|(id, _)| id),
             Some(7)
@@ -3037,3 +3142,7 @@ mod fishing_catch_tests;
 #[cfg(test)]
 #[path = "fishing_tests/remote_pull_tests.rs"]
 mod remote_pull_tests;
+
+#[cfg(test)]
+#[path = "fishing_tests/root_vehicle_tests.rs"]
+mod root_vehicle_tests;
