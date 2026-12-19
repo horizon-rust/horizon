@@ -78,10 +78,11 @@ def join(port, out):
 
     def run():
         try:
-            run_game([str(c) for c in [binary(), '--resources', lab.RESOURCES, '--render-distance', 2, '--server',
-                                       f'127.0.0.1:{port}', '--name', PLAYER]],
-                     cwd=out, env=lab.game_env(HORIZON_NET_REPORT=report), stdout=subprocess.DEVNULL,
-                     stderr=subprocess.STDOUT, timeout=120)
+            with (out / 'client.log').open('w') as log:
+                run_game([str(c) for c in [binary(), '--headless', '--resources', lab.RESOURCES, '--render-distance', 2, '--server',
+                                           f'127.0.0.1:{port}', '--name', PLAYER]],
+                         cwd=out, env=lab.game_env(HORIZON_NET_REPORT=report), stdout=log,
+                         stderr=subprocess.STDOUT, timeout=120)
         except subprocess.TimeoutExpired:
             pass
     thread = threading.Thread(target=run, daemon=True)
@@ -150,7 +151,12 @@ def crash(directory, fixture, port, out, trigger):
         server.console(f'say PLACED-{y}')
         server.wait_for(rf'\[Server\] PLACED-{y}')
         client = join(port, out)
-        server.wait_for(rf'{PLAYER} joined the game', timeout=300)
+        try:
+            server.wait_for(rf'{PLAYER} joined the game', timeout=300)
+        except AssertionError as error:
+            log = out / 'client.log'
+            tail = log.read_text(errors='replace')[-3000:] if log.exists() else 'no client log'
+            raise AssertionError(f'{error}\nclient.log:\n{tail}') from None
         server.console(f'give {PLAYER} minecraft:diamond {trigger["give"]}')
         server.console(f'say GIVEN-{y}')
         server.wait_for(rf'\[Server\] GIVEN-{y}')

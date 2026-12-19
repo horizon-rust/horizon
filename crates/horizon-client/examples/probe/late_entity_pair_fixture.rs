@@ -15,7 +15,9 @@ use std::io::Write;
 
 fn dump(out: &mut impl Write, index: usize, phase: &str, packets: &mut Vec<Body>) -> Result<()> {
     let mut encoded = Vec::new();
-    for bytes in packets.drain(..) {
+    // A body can be a run of several packets: decode each on its own.
+    let bodies: Vec<Body> = packets.drain(..).collect();
+    for bytes in Body::flatten(&bodies) {
         let mut r = Reader::new(&bytes);
         let id = r.varint()?;
         let payload = r.rest();
