@@ -90,25 +90,25 @@ pub(super) fn merge(
     left_sdl_linux: bool,
     right_sdl_linux: bool,
 ) -> PadState {
-    let mut out = PadState::default();
-
-    out.left = if left_sdl_linux {
-        unrotate_left_linux(left.left)
-    } else {
-        left.left
+    let mut out = PadState {
+        left: if left_sdl_linux {
+            unrotate_left_linux(left.left)
+        } else {
+            left.left
+        },
+        right: if right_sdl_linux {
+            unrotate_right_linux(right.left)
+        } else if right.right != [0.0; 2] {
+            right.right
+        } else {
+            right.left
+        },
+        triggers: [
+            left.triggers[0].max(left.triggers[1]),
+            right.triggers[0].max(right.triggers[1]),
+        ],
+        ..Default::default()
     };
-    out.right = if right_sdl_linux {
-        unrotate_right_linux(right.left)
-    } else if right.right != [0.0; 2] {
-        right.right
-    } else {
-        right.left
-    };
-
-    out.triggers = [
-        left.triggers[0].max(left.triggers[1]),
-        right.triggers[0].max(right.triggers[1]),
-    ];
 
     // Left Joy-Con directional buttons.
     if left_sdl_linux {
@@ -199,15 +199,19 @@ mod tests {
 
     #[test]
     fn merges_linux_sideways_sticks_to_separate_upright_sticks() {
-        let mut left = PadState::default();
         // Pushing left stick upright-forward (+y): raw a1 = -1 -> stick[0] = -1.
         // Pushing left stick upright-right (+x): raw a0 = +1 -> stick[1] = +1.
-        left.left = [-1.0, 0.5];
+        let left = PadState {
+            left: [-1.0, 0.5],
+            ..Default::default()
+        };
 
-        let mut right = PadState::default();
         // Pushing right stick upright-forward (+y): raw a1 = -1 -> stick[0] = +1.
         // Pushing right stick upright-right (+x): raw a0 = +1 -> stick[1] = -1.
-        right.left = [0.75, -0.25];
+        let right = PadState {
+            left: [0.75, -0.25],
+            ..Default::default()
+        };
 
         let merged = merge(&left, &right, true, true);
         assert_eq!(merged.left, [0.5, 1.0]);
@@ -216,11 +220,15 @@ mod tests {
 
     #[test]
     fn merges_non_linux_sticks_without_rotation() {
-        let mut left = PadState::default();
-        left.left = [0.2, 0.8];
+        let left = PadState {
+            left: [0.2, 0.8],
+            ..Default::default()
+        };
 
-        let mut right = PadState::default();
-        right.left = [-0.4, 0.6];
+        let right = PadState {
+            left: [-0.4, 0.6],
+            ..Default::default()
+        };
 
         let merged = merge(&left, &right, false, false);
         assert_eq!(merged.left, [0.2, 0.8]);
