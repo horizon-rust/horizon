@@ -641,6 +641,7 @@ impl Game<'_> {
             sneaking: self.keys.held(Mapping::Sneak),
             item: stack.item.to_string(),
             can_use_game_master_blocks: self.can_use_game_master_blocks(),
+            dispenser_facing: None,
         };
         let outcome = if self.player_place_canceled(&ctx) {
             PlaceOutcome::Failed

@@ -1,0 +1,2 @@
+ids = ["field:PlacementContext::dispenser_facing"]
+why = "A block a dispenser places (`DirectionalPlaceContext`) used to see only a yaw and a pitch of 0 like a player looking level, so a mod block whose placement reads vanilla's nearest looking direction could not tell a dispenser facing up or down (where the context answers the facing itself and north as the horizontal direction). `PlacementContext::dispenser_facing` is Some(the dispenser's facing) for such a placement and None for a player's."

@@ -604,6 +604,7 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
                 sneaking: false,
                 item: (*name).into(),
                 can_use_game_master_blocks: false,
+                dispenser_facing: None,
             };
             assert!(
                 matches!(b.place_block(&mut level,&mut Ticks::default(),&ctx),PlaceOutcome::Placed{state,..} if state==target)
@@ -1527,6 +1528,7 @@ fn content_root_loads_with_every_table() {
                 sneaking: false,
                 item: "ruby:ruby_sword".into(),
                 can_use_game_master_blocks: false,
+                dispenser_facing: None,
             };
             let denied = independent_behaviours.place_block(&mut level, &mut Ticks::new(1), &ctx);
             assert!(matches!(denied, PlaceOutcome::Failed));
@@ -3903,6 +3905,7 @@ fn content_wall_pairs_place_each_forms_own_state() {
             sneaking: false,
             item: item.into(),
             can_use_game_master_blocks: false,
+            dispenser_facing: None,
         };
         let outcome = b.place_block(&mut level, &mut Ticks::default(), &ctx);
         match expected {

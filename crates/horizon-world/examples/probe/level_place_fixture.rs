@@ -103,6 +103,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             sneaking: case["sneak"].as_bool().unwrap(),
             item: case["item"].as_str().unwrap().to_owned(),
             can_use_game_master_blocks: false,
+            dispenser_facing: None,
         };
         match behaviours.placement_preview(&mut level, &mut ticks, &ctx) {
             Some(preview) => {

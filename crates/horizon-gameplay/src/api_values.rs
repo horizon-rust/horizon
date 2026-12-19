@@ -871,6 +871,7 @@ impl TryIntoApi for horizon_world::level::PlacementContext {
         snapshot.pitch = self.pitch;
         snapshot.sneaking = self.sneaking;
         snapshot.replace_clicked = self.replace_clicked;
+        snapshot.dispenser_facing = self.dispenser_facing;
         Ok(snapshot)
     }
 }

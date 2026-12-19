@@ -1958,6 +1958,7 @@ impl World<'_> {
             sneaking: false,
             item: format!("minecraft:{item}"),
             can_use_game_master_blocks: false,
+            dispenser_facing: None,
         };
         self.f
             .behaviours
@@ -4824,6 +4825,7 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
         item: String,
         sneaking: bool,
         replace_clicked: bool,
+        dispenser_facing: Option<Direction>,
         fluid: FluidState,
     }
     struct Placer {
@@ -4870,6 +4872,7 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
                 item: context.item.clone(),
                 sneaking: context.sneaking,
                 replace_clicked: context.replace_clicked,
+                dispenser_facing: context.dispenser_facing,
                 fluid,
             });
             if self.b.block(state) == self.block {
@@ -4936,6 +4939,7 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
         sneaking: false,
         item: "minecraft:furnace".into(),
         can_use_game_master_blocks: false,
+        dispenser_facing: None,
     };
     // The hook's state, not the one vanilla's furnace placement computes.
     assert_eq!(
@@ -5009,6 +5013,7 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
         sneaking: false,
         item: "minecraft:furnace".into(),
         can_use_game_master_blocks: false,
+        dispenser_facing: Some(Direction::East),
     };
     assert!(b.directional_can_place(&mut level, &mut ticks, &dispenser));
     let outcome = b.place_block(&mut level, &mut ticks, &dispenser);
@@ -5025,6 +5030,16 @@ fn the_level_chooses_the_state_a_block_is_placed_in() {
     assert_eq!(pos, front);
     assert_eq!(item, "minecraft:furnace");
     assert!(replace_clicked, "the front block is air: it is replaced");
+    // The dispenser's facing reaches the hook's context (engine/dispenser-placement-direction).
+    assert_eq!(
+        level.asked.borrow()[0].dispenser_facing,
+        Some(Direction::East)
+    );
+    // A player's placement carries none.
+    level.asked.borrow_mut().clear();
+    let _ = b.state_for_placement(&mut level, &mut ticks, furnace_block, &ctx);
+    assert_eq!(level.asked.borrow()[0].dispenser_facing, None);
+    level.asked.borrow_mut().clear();
     // A made-up id is not trusted, nor is another block's state: the block
     // places as vanilla's would.
     level.answer = Some(Some(BlockStateId(u32::MAX)));
@@ -5130,6 +5145,7 @@ fn survive_hooks_answer_for_the_block() {
             sneaking: false,
             item: item.into(),
             can_use_game_master_blocks: false,
+            dispenser_facing: None,
         };
         b.place_block(level, ticks, &ctx)
     };
@@ -5200,6 +5216,7 @@ fn a_level_can_answer_what_makes_a_campfire_signal() {
             sneaking: false,
             item: "minecraft:campfire".into(),
             can_use_game_master_blocks: false,
+            dispenser_facing: None,
         };
         let b = w.b();
         assert!(matches!(

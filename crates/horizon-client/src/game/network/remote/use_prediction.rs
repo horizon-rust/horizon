@@ -126,6 +126,7 @@ impl Game<'_> {
             sneaking: self.remote_shift_down(),
             item: stack.item.to_string(),
             can_use_game_master_blocks: self.can_use_game_master_blocks(),
+            dispenser_facing: None,
         };
         self.with_level(|b, level, _| {
             let mut level = DryLevel::new(level);
@@ -277,6 +278,7 @@ impl Game<'_> {
             sneaking: self.remote_shift_down(),
             item: stack.item.to_string(),
             can_use_game_master_blocks: self.can_use_game_master_blocks(),
+            dispenser_facing: None,
         };
         self.with_level(|b, level, _| {
             let mut level = DryLevel::new(level);

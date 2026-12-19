@@ -1133,6 +1133,7 @@ impl Behaviours {
             sneaking: ctx.sneaking,
             item: ctx.item.clone(),
             replace_clicked: true,
+            dispenser_facing: None,
         };
         inner.replace_clicked = sim.can_be_replaced(sim.state(ctx.clicked_pos), &inner);
         if !inner.replace_clicked {

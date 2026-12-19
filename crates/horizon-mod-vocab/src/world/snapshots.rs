@@ -27,6 +27,11 @@ pub struct PlacementContext {
     pub item: Option<ItemKey>,
     /// Whether the clicked block itself is replaced.
     pub replace_clicked: bool,
+    /// The way the dispenser faces when a dispenser places the block (`DirectionalPlaceContext`,
+    /// whose `getNearestLookingDirection` is this direction, up and down too, and whose
+    /// `getHorizontalDirection` is north for a dispenser facing up or down); `None` for a player's
+    /// placement. `yaw` and `pitch` are a view of it only.
+    pub dispenser_facing: Option<Direction>,
 }
 
 impl PlacementContext {
@@ -44,6 +49,7 @@ impl PlacementContext {
             sneaking: false,
             item,
             replace_clicked: false,
+            dispenser_facing: None,
         }
     }
 }

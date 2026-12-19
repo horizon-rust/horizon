@@ -1923,6 +1923,7 @@ impl Game<'_> {
             sneaking: false,
             item: stack.item.to_string(),
             can_use_game_master_blocks: false,
+            dispenser_facing: Some(facing),
         };
         // DirectionalPlaceContext places at the front block or nowhere.
         if !self.with_level(|b, level, ticks| b.directional_can_place(level, ticks, &ctx)) {

@@ -5791,6 +5791,7 @@ fn placement_preview_checks_obstruction_without_changing_the_level() {
             sneaking: false,
             item: item.into(),
             can_use_game_master_blocks: false,
+            dispenser_facing: None,
         };
         for (client_side, obstructed, loaded, ceiling) in [
             (true, false, true, 320),

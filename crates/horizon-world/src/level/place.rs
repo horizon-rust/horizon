@@ -37,6 +37,10 @@ pub struct PlaceContext {
     /// `Player.canUseGameMasterBlocks` (creative operator); gates command,
     /// structure, jigsaw and test blocks.
     pub can_use_game_master_blocks: bool,
+    /// Set when a dispenser places the block (`DirectionalPlaceContext`): the way it faces.
+    /// `yaw` and `pitch` stay as a player's view of that facing; a block that reads Create's
+    /// context (`getNearestLookingDirection` is the facing, up and down too) asks this instead.
+    pub dispenser_facing: Option<Direction>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +100,10 @@ pub struct PlacementContext {
     /// Whether the clicked block is replaceable (`replacingClickedOnBlock`),
     /// i.e. whether the block goes into the clicked position.
     pub replace_clicked: bool,
+    /// Set when a dispenser places the block: the way the dispenser faces
+    /// (`DirectionalPlaceContext.direction`), which the view above only approximates for a
+    /// dispenser facing up or down.
+    pub dispenser_facing: Option<Direction>,
 }
 
 /// `Direction.orderedByNearest(entity)`.
@@ -1640,6 +1648,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             sneaking: input.sneaking,
             item: input.item.clone(),
             replace_clicked: true,
+            dispenser_facing: input.dispenser_facing,
         };
         ctx.replace_clicked = self.can_be_replaced(self.state(input.clicked_pos), &ctx);
         if !ctx.replace_clicked {
@@ -1846,6 +1855,7 @@ impl Behaviours {
             sneaking: ctx.sneaking,
             item: ctx.item.clone(),
             replace_clicked: true,
+            dispenser_facing: ctx.dispenser_facing,
         };
         sim.can_be_replaced(sim.state(ctx.clicked_pos), &inner)
     }
@@ -1888,6 +1898,7 @@ impl Behaviours {
             sneaking: input.sneaking,
             item: input.item.clone(),
             replace_clicked: true,
+            dispenser_facing: input.dispenser_facing,
         };
         ctx.replace_clicked = sim.can_be_replaced(sim.state(input.clicked_pos), &ctx);
         if !ctx.replace_clicked {
@@ -1915,6 +1926,7 @@ mod placed_against_tests {
                 sneaking: false,
                 item: String::new(),
                 can_use_game_master_blocks: false,
+                dispenser_facing: None,
             };
             let [x, y, z] = face.normal();
             // A solid clicked block puts the new block beside it.

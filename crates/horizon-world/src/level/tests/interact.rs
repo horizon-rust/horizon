@@ -110,6 +110,7 @@ fn a_cactus_flower_follows_a_shulker_boxs_live_support_shape() {
             sneaking: false,
             item: "minecraft:cactus_flower".into(),
             can_use_game_master_blocks: false,
+            dispenser_facing: None,
         };
         let outcome = w.b().place_block(&mut w.level, &mut w.ticks, &ctx);
         (outcome, w.get(flower_pos))

@@ -101,6 +101,7 @@ fn a_soils_answer_comes_before_the_plants_may_place_on() {
             sneaking: false,
             item: "minecraft:dandelion".into(),
             can_use_game_master_blocks: false,
+            dispenser_facing: None,
         };
         b.place_block(level, ticks, &ctx)
     };
