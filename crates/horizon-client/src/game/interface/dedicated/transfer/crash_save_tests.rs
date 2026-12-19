@@ -1,11 +1,29 @@
 use super::*;
 use crate::game::lan_particles::tests::test_hub;
+use crate::game::{lan::write_arrival_progress, stats};
+use horizon_client::advancements::Tree;
+use horizon_client::lan::{guest::Guest, hub::Hub, playerdata};
 use horizon_client::{advancements::Progress, items::ItemStack, save};
 use horizon_core::nbt::Tag;
 use std::fs;
+use std::path::Path;
 
 const UUID: u128 = 1;
 const ARRIVAL: [f64; 3] = [9.5, 68.0, 7.5];
+
+fn commit_arrival(
+    hub: &mut Hub,
+    world: &Path,
+    uuid: u128,
+    id: u128,
+    write_records: impl FnOnce(&Guest) -> Result<(), String>,
+) -> Result<(String, bool), String> {
+    let index = hub.imported_arrival(uuid, id)?;
+    let guest = hub.guests.take_for_save(index);
+    let written = playerdata::save_now_disk(&guest, world, hub.provenance_on())
+        .and_then(|()| write_records(&guest));
+    finish_arrival(hub, index, guest, id, written)
+}
 
 fn reopen(world: &Path, arrived: bool, advanced: bool, jumps: i32) {
     let uuid = [0, 0, 0, 1];
@@ -72,7 +90,10 @@ fn handover_retries_each_interrupted_commit_before_source_release() {
     previous.custom("jump", 1);
     let guest = &target.guests[0];
     playerdata::save_now(guest, world).unwrap();
-    write_arrival_records(world, Some(uuid), &tree, guest, Some(&previous)).unwrap();
+    let write_json = |dir: &str, json: &Value| {
+        stats::write_player_json(&stats::player_json(world, dir, uuid), json)
+    };
+    write_arrival_progress(&tree, guest, Some(&previous), write_json).unwrap();
 
     source.guests.update(0, |g| {
         g.position = ARRIVAL;
@@ -104,7 +125,7 @@ fn handover_retries_each_interrupted_commit_before_source_release() {
     });
     let counters = stats::Stats::from_json(imported.stats.as_ref().unwrap());
     let id = imported.handover;
-    let write = |g: &Guest| write_arrival_records(world, Some(uuid), &tree, g, Some(&counters));
+    let write = |g: &Guest| write_arrival_progress(&tree, g, Some(&counters), write_json);
 
     // Block the next staging path. Each retry advances one file. A restart
     // sees a new inventory with old progress, then old stats alone, even

@@ -37,6 +37,10 @@ fn portal_arrival_still_pending_after_destination_commit() {
         transferred: None,
         tnt_used_portal: false,
     };
+    let write_arrivals = |arrivals: &[Arrival]| {
+        let root = Tag::compound([("arrivals", Tag::List(arrival_tags(arrivals)))]);
+        save::write_dat(&file, root)
+    };
     let pending = || {
         let tag = save::read_dat(&file).unwrap();
         let Some(Tag::List(entries)) = tag.get("arrivals") else {
@@ -47,7 +51,7 @@ fn portal_arrival_still_pending_after_destination_commit() {
             .map(|a| arrival_from_tag(a).unwrap())
             .collect::<Vec<_>>()
     };
-    write_arrivals(&file, &[arrival]).unwrap();
+    write_arrivals(&[arrival]).unwrap();
     let mut waiting = pending();
     assert_eq!(waiting.len(), 1);
     let mut restored = waiting.pop().unwrap();
@@ -62,7 +66,7 @@ fn portal_arrival_still_pending_after_destination_commit() {
         .unwrap();
     let blocked = file.with_extension("dat_new");
     std::fs::create_dir(&blocked).unwrap();
-    assert!(write_arrivals(&file, &[]).is_err());
+    assert!(write_arrivals(&[]).is_err());
     let waiting = pending();
     assert_eq!(waiting.len(), 1);
     assert_eq!(entity_nbt::uuid(&waiting[0].tag), Some(uuid));
@@ -72,7 +76,7 @@ fn portal_arrival_still_pending_after_destination_commit() {
     assert_eq!(entity_nbt::position(&landed[0]), Some(exit));
     assert_eq!(landed[0].get("PortalCooldown"), Some(&Tag::Int(300)));
     std::fs::remove_dir(blocked).unwrap();
-    write_arrivals(&file, &[]).unwrap();
+    write_arrivals(&[]).unwrap();
     assert!(pending().is_empty());
     assert_eq!(open().try_load_entities(2, 0).unwrap(), landed);
 }

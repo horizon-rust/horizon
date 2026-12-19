@@ -2423,19 +2423,20 @@ impl Game<'_> {
         if !self.portals.dirty || self.remote.is_some() || self.regions.link.is_some() {
             return;
         }
-        if write_arrivals(&self.arrivals_path(), &self.portals.arrivals).is_ok() {
+        let list = arrival_tags(&self.portals.arrivals);
+        let root = Tag::compound([("arrivals", Tag::List(list))]);
+        if horizon_client::save::write_dat(&self.arrivals_path(), root).is_ok() {
             self.portals.dirty = false;
         }
     }
 }
 
-fn write_arrivals(path: &std::path::Path, arrivals: &[Arrival]) -> Result<()> {
-    let list = arrivals
+fn arrival_tags(arrivals: &[Arrival]) -> Vec<Tag> {
+    arrivals
         .iter()
         .filter(|a| !arrival_unsaved(a))
         .map(arrival_tag)
-        .collect();
-    horizon_client::save::write_dat(path, Tag::compound([("arrivals", Tag::List(list))]))
+        .collect()
 }
 
 /// Portal arrivals on their way from one game of a server to another (a region's, the server thread's).
