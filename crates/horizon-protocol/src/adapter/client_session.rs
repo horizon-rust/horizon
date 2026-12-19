@@ -420,6 +420,9 @@ impl ClientSession {
     /// version has no such packet.
     pub fn serverbound(&self, id: i32, payload: Vec<u8>) -> Result<Option<(i32, Vec<u8>)>> {
         let state = self.reading();
+        if self.version == ServerVersion::V26_4 {
+            return self.serverbound_26_4(state, id, payload);
+        }
         // 26.3's punch took over the older swing of the main hand; an off-hand swing has no packet there.
         if state == State::Play && id == swing_id(self.version) {
             let hand = Reader::new(&payload).varint()?;
@@ -509,6 +512,8 @@ impl ClientSession {
                 w.bytes(r.rest());
                 w.data
             }
+            // 26.4.1 named a game rule by registry id; the client names it by identifier.
+            (State::Play, sb::SET_GAME_RULE) => super::translate::game_rule_up(&payload)?,
             (State::Play, sb::SET_CARRIED_ITEM) => {
                 self.hold(i32::from(Reader::new(&payload).i16()?));
                 payload
@@ -546,6 +551,55 @@ impl ClientSession {
     /// has no such packet, or nothing it could show for what the packet names, so nothing is sent. A packet
     /// that becomes several (a wooden boat, 1.21.1 and older) gives only the first here: the connection uses
     /// [`Self::clientbound_all`].
+    /// A 26.4 client's packet: the pinned layout, but for the game rule and the core pack it names.
+    fn serverbound_26_4(
+        &self,
+        state: State,
+        id: i32,
+        payload: Vec<u8>,
+    ) -> Result<Option<(i32, Vec<u8>)>> {
+        use packet_ids::{configuration::serverbound as cfg, login::serverbound as login};
+        let Some(pinned) = self.version.serverbound_id_up(state, id) else {
+            return Ok(None);
+        };
+        let next = match (state, pinned) {
+            (State::Login, login::LOGIN_ACKNOWLEDGED) => State::Configuration,
+            (State::Configuration, cfg::FINISH_CONFIGURATION) => State::Play,
+            (State::Play, packet_ids::play::serverbound::CONFIGURATION_ACKNOWLEDGED) => {
+                State::Configuration
+            }
+            _ => state,
+        };
+        self.reading.store(to_u8(next), Ordering::Release);
+        let payload = match (state, pinned) {
+            (State::Configuration, cfg::SELECT_KNOWN_PACKS) => {
+                synced::core_pack_up(self.version, &payload)?
+            }
+            (State::Play, packet_ids::play::serverbound::SET_GAME_RULE) => {
+                super::translate::game_rule_up(&payload)?
+            }
+            _ => payload,
+        };
+        Ok(Some((pinned, payload)))
+    }
+
+    /// A packet for a 26.4 client: the pinned layout, but for the core pack the server names.
+    fn clientbound_26_4(&self, state: State, id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
+        let Some(mapped) = self.version.clientbound_id_down(state, id) else {
+            return Ok(None);
+        };
+        let payload = match (state, id) {
+            (State::Configuration, packet_ids::configuration::clientbound::SELECT_KNOWN_PACKS) => {
+                synced::core_pack_down(self.version, payload)?
+            }
+            _ => payload.to_vec(),
+        };
+        let mut w = Writer::new();
+        w.varint(mapped);
+        w.bytes(&payload);
+        Ok(Some(w.data))
+    }
+
     pub fn clientbound(&self, body: &[u8]) -> Result<Option<Vec<u8>>> {
         Ok(self.translate(body)?.0)
     }
@@ -577,7 +631,7 @@ impl ClientSession {
         body: &[u8],
     ) -> Result<(Option<Vec<u8>>, Vec<Vec<u8>>)> {
         use packet_ids::play::clientbound as cb;
-        if state != State::Play {
+        if state != State::Play || self.version == ServerVersion::V26_4 {
             return Ok((self.clientbound_in(state, body)?, Vec::new()));
         }
         let mut r = Reader::new(body);
@@ -757,6 +811,9 @@ impl ClientSession {
             _ => state,
         };
         self.writing.store(to_u8(next), Ordering::Release);
+        if self.version == ServerVersion::V26_4 {
+            return self.clientbound_26_4(state, id, payload);
+        }
         if state == State::Play
             && self.version != ServerVersion::Current
             && !self.menu_data_fits(id, payload)?
