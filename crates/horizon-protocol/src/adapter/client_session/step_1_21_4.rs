@@ -86,6 +86,10 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
             Some(p) => p,
             None => return Ok(None),
         },
+        cb::COMMAND_SUGGESTIONS => match command_suggestions_down(payload).ok().flatten() {
+            Some(p) => p,
+            None => return Ok(None),
+        },
         cb::SET_PLAYER_TEAM => team_down(payload)?,
         // The show flag is the last field; 1.21.4 has none. (The display text was
         // already converted by `layout_26_2::advancements`, which rewrites this packet
@@ -95,6 +99,38 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
         cb::BLOCK_ENTITY_DATA => block_entity_data_down(payload)?,
         cb::CHUNKS_BIOMES => chunks_biomes_down(payload)?,
         _ => return Ok(None),
+    }))
+}
+
+/// A suggestion's optional tooltip is network NBT in both layouts, but 1.21.4 reads
+/// the older event names. Splice only changed tooltips: the request id, replacement
+/// range, suggestion text and all other bytes stay as sent.
+fn command_suggestions_down(payload: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut r = Reader::new(payload);
+    r.varint()?; // request id
+    r.varint()?; // replacement start
+    r.varint()?; // replacement length
+    let count = r.count(r.remaining() / 2)?; // at least a string length and a tooltip flag
+    let mut out: Option<Writer> = None;
+    let mut copied = 0;
+    for _ in 0..count {
+        r.string(32767)?;
+        if r.bool()? {
+            let start = r.position();
+            let original = r.nbt()?;
+            let mut tooltip = original.clone();
+            text::component_down(&mut tooltip);
+            if tooltip != original {
+                let w = out.get_or_insert_with(Writer::new);
+                w.bytes(&payload[copied..start]);
+                w.nbt(&tooltip);
+                copied = r.position();
+            }
+        }
+    }
+    Ok(out.map(|mut w| {
+        w.bytes(&payload[copied..]);
+        w.data
     }))
 }
 
@@ -708,6 +744,54 @@ mod tests {
             translate::client_layout_v1_21_4::chunk_up(&older).unwrap(),
             newer
         );
+    }
+
+    #[test]
+    fn command_suggestion_tooltips_follow_the_client_text_format() {
+        use super::super::{ClientSession, to_u8};
+        use std::sync::atomic::Ordering;
+
+        let nbt = |s| horizon_core::nbt::parse_snbt(s).unwrap().0;
+        let modern = nbt(
+            r#"{text:"tip",hover_event:{action:"show_text",value:{text:"details"}},extra:[{text:"copy",click_event:{action:"copy_to_clipboard",value:"name"}}]}"#,
+        );
+        let legacy = nbt(
+            r#"{text:"tip",hoverEvent:{action:"show_text",contents:{text:"details"}},extra:[{text:"copy",clickEvent:{action:"copy_to_clipboard",value:"name"}}]}"#,
+        );
+        let plain = nbt(r#""plain tooltip""#);
+        let packet = |id, styled: &horizon_core::nbt::Tag| {
+            let mut w = Writer::new();
+            for value in [id, 764, 12, 4, 3] {
+                w.varint(value);
+            }
+            w.string("first");
+            w.bool(false);
+            w.string("second");
+            w.bool(true);
+            w.nbt(styled);
+            w.string("third");
+            w.bool(true);
+            w.nbt(&plain);
+            w.data
+        };
+        let id = packet_ids::play::clientbound::COMMAND_SUGGESTIONS;
+        for version in [
+            ServerVersion::V1_20_6,
+            ServerVersion::V1_21_4,
+            ServerVersion::V1_21_5,
+            ServerVersion::Current,
+        ] {
+            let session = ClientSession::new(version);
+            session.writing.store(to_u8(State::Play), Ordering::Release);
+            let actual = session.clientbound(&packet(id, &modern)).unwrap().unwrap();
+            let mapped = version.clientbound_id_down(State::Play, id).unwrap();
+            let tooltip = if version.at_most(ServerVersion::V1_21_4) {
+                &legacy
+            } else {
+                &modern
+            };
+            assert_eq!(actual, packet(mapped, tooltip), "{version:?}");
+        }
     }
 
     fn string(s: &str) -> Tag {
