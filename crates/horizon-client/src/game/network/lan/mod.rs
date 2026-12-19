@@ -3407,7 +3407,7 @@ impl Game<'_> {
                     return true;
                 }
                 host.hub
-                    .queued_entity_event(id, event, queued.before_pairing.as_ref());
+                    .queued_entity_event(id, event, queued.viewers.as_ref());
                 false
             });
             host.hub.far_level(&self.save);
@@ -4077,19 +4077,12 @@ impl Game<'_> {
     /// `Level.broadcastEntityEvent` for the guests.
     pub(super) fn lan_entity_event(&mut self, id: i32, event: i8, at: [f64; 3]) {
         if self.audio.capture.is_some() {
-            let before_pairing = self.lan.as_ref().and_then(|host| {
-                let hub = &host.hub;
-                (!hub.tracks(id)).then(|| {
-                    hub.guests
-                        .iter()
-                        .filter(|g| hub.here(g) || g.views_level(&hub.config.dimension))
-                        .map(|g| g.conn)
-                        .collect()
-                })
+            let viewers = self.lan.as_ref().and_then(|host| {
+                host.hub.entity_event_viewers(id, || self.known_mob_uuid(id as u32))
             });
             self.lan_entity_events.push(super::QueuedEntityEvent {
                 packet: (id, event),
-                before_pairing,
+                viewers,
             });
         }
         // Event 16: zombie villagers play their cure sound on each client.
@@ -4333,7 +4326,7 @@ impl Game<'_> {
         for queued in self.lan_entity_events.drain(..) {
             let (id, event) = queued.packet;
             host.hub
-                .queued_entity_event(id, event, queued.before_pairing.as_ref());
+                .queued_entity_event(id, event, queued.viewers.as_ref());
         }
         for (level, kind, pos, data) in std::mem::take(&mut self.lan_global_events) {
             host.hub.global_level_event(level, kind, pos, data);

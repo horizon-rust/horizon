@@ -79,6 +79,7 @@ fn a_late_pair_gets_the_event_before_unpairing_in_the_same_pass() {
         .hub
         .set_entity_hidden_from(1, uuid, true)
         .unwrap();
+    game.lan_entity_event(COW as i32, 2, AT);
     game.tick_lan(true);
     assert_eq!(cow_packets(&rx), [Spawn, Event(18), Remove]);
 }

@@ -998,9 +998,8 @@ struct QueuedLevelEvent {
 #[derive(Debug)]
 struct QueuedEntityEvent {
     packet: (i32, i8),
-    /// Connections already watching this level when a new entity emitted
-    /// its event, before the tracker could send its first AddEntity.
-    before_pairing: Option<horizon_client::fast_hash::FxHashSet<u32>>,
+    /// Connections eligible at broadcast when pairing or visibility is pending.
+    viewers: Option<horizon_client::fast_hash::FxHashSet<u32>>,
 }
 
 /// Physical and scaled GUI dimensions last reported by `window_resize`.
