@@ -1408,9 +1408,8 @@ pub const GAME_RULES: [&str; 59] = [
     "minecraft:water_source_conversion",
 ];
 /// A game rule by its registry id. `GAME_RULES` must follow the registry: when vanilla adds a rule, the escape id
-/// (`GAME_RULES.len()`) moves up one.
-///  A rule outside the vanilla registry (a mod's) goes as the id one past
-/// it followed by its identifier, which a vanilla server refuses like any id it lacks.
+/// (`GAME_RULES.len()`) moves up one. A rule outside the vanilla registry (a mod's) goes as the id one past it
+/// followed by its identifier, which a vanilla server refuses like any id it lacks.
 pub struct GameRuleId;
 impl Codec<String> for GameRuleId {
     fn read(r: &mut Reader) -> Result<String> {

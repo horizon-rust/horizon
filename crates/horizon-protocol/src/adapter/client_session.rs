@@ -547,10 +547,6 @@ impl ClientSession {
         Ok(Some((pinned, payload)))
     }
 
-    /// A packet body (VarInt id + payload) the server sends, as the client numbers it. `None`: the client
-    /// has no such packet, or nothing it could show for what the packet names, so nothing is sent. A packet
-    /// that becomes several (a wooden boat, 1.21.1 and older) gives only the first here: the connection uses
-    /// [`Self::clientbound_all`].
     /// A 26.4 client's packet: the pinned layout, but for the game rule and the core pack it names.
     fn serverbound_26_4(
         &self,
@@ -600,6 +596,10 @@ impl ClientSession {
         Ok(Some(w.data))
     }
 
+    /// A packet body (VarInt id + payload) the server sends, as the client numbers it. `None`: the client
+    /// has no such packet, or nothing it could show for what the packet names, so nothing is sent. A packet
+    /// that becomes several (a wooden boat, 1.21.1 and older) gives only the first here: the connection uses
+    /// [`Self::clientbound_all`].
     pub fn clientbound(&self, body: &[u8]) -> Result<Option<Vec<u8>>> {
         Ok(self.translate(body)?.0)
     }
@@ -2558,6 +2558,32 @@ mod tests {
         assert!(ServerVersion::V1_21_8.shows_item(75));
         assert!(!ServerVersion::V1_21_8.shows_item(84));
         assert!(ServerVersion::Current.shows_item(84));
+    }
+
+    /// A 26.4 client names a game rule by identifier and its core pack as "26.4"; the pinned 26.4.1 reads the rule
+    /// by registry id (an unknown rule behind the escape id 59) and the pack as "26.4.1". Bytes built by hand.
+    #[test]
+    fn a_26_4_client_sends_the_rule_by_identifier_and_its_core_pack_by_its_release() {
+        let s = ClientSession::new(ServerVersion::V26_4);
+        s.reading.store(to_u8(State::Play), Ordering::Release);
+        let sent = b"\x02\x18minecraft:keep_inventory\x04true\x0amymod:rule\x011".to_vec();
+        let (id, body) = s
+            .serverbound(packet_ids::play::serverbound::SET_GAME_RULE, sent)
+            .unwrap()
+            .unwrap();
+        assert_eq!(id, packet_ids::play::serverbound::SET_GAME_RULE);
+        assert_eq!(body, b"\x02\x12\x04true\x3b\x0amymod:rule\x011");
+
+        s.reading.store(to_u8(State::Configuration), Ordering::Release);
+        let (id, body) = s
+            .serverbound(
+                packet_ids::configuration::serverbound::SELECT_KNOWN_PACKS,
+                b"\x01\x09minecraft\x04core\x0426.4".to_vec(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(id, packet_ids::configuration::serverbound::SELECT_KNOWN_PACKS);
+        assert_eq!(body, b"\x01\x09minecraft\x04core\x0626.4.1");
     }
 
     /// 26.4's water (1) and lava (2) reach 26.3 as water (2) and lava (4) with their flowing forms (1, 3), which
