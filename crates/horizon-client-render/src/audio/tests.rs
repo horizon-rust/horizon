@@ -1347,6 +1347,13 @@ fn a_mod_sound_moves_and_changes_pitch_on_the_same_instance() {
 fn a_repeating_mod_sound_waits_between_its_repeats_and_plays_again() {
     use mod_api::SoundState::*;
     let mut audio = live_audio();
+    // Seed the cache so each start attaches synchronously: with no file to
+    // decode, the decoder thread's failed attach would otherwise race the
+    // tick loop and can stop the repeat's fresh channel before tick 30.
+    audio.backend.cache.lock().unwrap().insert(
+        "minecraft:gui/button".to_owned(),
+        Some((Arc::new(vec![0.0; 64]), 48_000, 1)),
+    );
     let ctx = TickContext::default();
     let click = mod_api::SoundPlay::ui("minecraft:ui.button.click").looping(2);
     let sound = audio.play_mod_sound(&click, 0);

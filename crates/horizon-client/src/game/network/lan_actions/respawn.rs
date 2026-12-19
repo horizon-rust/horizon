@@ -727,7 +727,7 @@ impl Game<'_> {
             kind: "minecraft:player".into(),
             position: at,
             sneaking: g.sneaking,
-            input_sneak: g.input & 32 != 0,
+            input: horizon_client::advancements::InputView::from_flags(g.input),
             gamemode: Some(
                 match g.game_mode {
                     1 => "creative",
@@ -758,7 +758,7 @@ impl Game<'_> {
                         kind: "minecraft:player".into(),
                         position: g.position,
                         sneaking: g.sneaking,
-                        input_sneak: g.input & 32 != 0,
+                        input: horizon_client::advancements::InputView::from_flags(g.input),
                         ..Default::default()
                     })
                     .or_else(|| {
@@ -927,7 +927,7 @@ impl Game<'_> {
                 kind: "minecraft:player".into(),
                 position: g.position,
                 sneaking: g.sneaking,
-                input_sneak: g.input & 32 != 0,
+                input: horizon_client::advancements::InputView::from_flags(g.input),
                 ..Default::default()
             })
             .or_else(|| {
