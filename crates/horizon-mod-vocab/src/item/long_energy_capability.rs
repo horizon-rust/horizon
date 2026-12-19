@@ -7,8 +7,8 @@
 use crate::content::resource::{Ends, move_once};
 use crate::{
     BlockSide, Capability, CapabilityKey, Direction, ENERGY, ENTITY_ENERGY, ENTITY_ENERGY_LONG,
-    EnergyHandler, EntityCapabilityKey, EntityRef, ITEM_ENERGY, ItemCapabilityKey, ItemPlace,
-    Overanswered, ServerHost, Transaction,
+    EnergyHandler, EntityCapabilityKey, EntityRef, HostTransaction, ITEM_ENERGY, ItemCapabilityKey,
+    ItemPlace, Overanswered, ServerHost, Transaction,
 };
 use std::marker::PhantomData;
 
@@ -211,10 +211,11 @@ impl LongEnergyHandler for WideningEnergyHandler {
 /// A [`LongEnergyHandler`] seen as an [`EnergyHandler`], as [`ENERGY`] answers where only
 /// [`ENERGY_LONG`] does: its amount and capacity saturate at `u32::MAX`, as NeoForge's
 /// `getAmountAsInt` and `getCapacityAsInt` saturate at `Integer.MAX_VALUE`. Each move forwards
-/// the request whole and narrows the answer the same way, so an answer within the request comes
-/// back exactly. An answer past a request of `u32::MAX` narrows to the request itself, so a 64-bit
-/// handler answering more than that is not caught as [`Overanswered`] through this view; a
-/// [`move_long_energy`] catches it.
+/// the request whole and narrows the answer the same way, so an honest handler's answer comes
+/// back exactly. A handler answering more than it was asked reaches the caller's
+/// [`Overanswered`] check, which this view cannot show for a request of `u32::MAX`: there the
+/// call runs in a transaction of its own, and an answer past the request aborts it, putting
+/// back what the handler changed, and reads as 0.
 // no wire: a mod-side handler, invoked where it was built; never crosses the boundary.
 // exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct ClampingEnergyHandler {
@@ -234,11 +235,31 @@ impl EnergyHandler for ClampingEnergyHandler {
         saturated(self.inner.capacity(host))
     }
     fn insert(&self, host: &mut dyn ServerHost, tx: &Transaction, amount: u32) -> u32 {
-        saturated(self.inner.insert(host, tx, u64::from(amount)))
+        contained(host, tx, amount, |host, tx, amount| {
+            self.inner.insert(host, tx, amount)
+        })
     }
     fn extract(&self, host: &mut dyn ServerHost, tx: &Transaction, amount: u32) -> u32 {
-        saturated(self.inner.extract(host, tx, u64::from(amount)))
+        contained(host, tx, amount, |host, tx, amount| {
+            self.inner.extract(host, tx, amount)
+        })
     }
+}
+
+/// `step`'s answer to a request of `amount`, saturated to `u32`. A request of `u32::MAX` runs in
+/// a nested transaction that aborts on an answer past it, which could not otherwise show in a
+/// `u32`: the answer then reads 0 and the handler's changes are put back.
+fn contained(
+    host: &mut dyn ServerHost,
+    tx: &Transaction,
+    amount: u32,
+    step: impl Fn(&mut dyn ServerHost, &Transaction, u64) -> u64,
+) -> u32 {
+    if amount < u32::MAX {
+        return saturated(step(host, tx, u64::from(amount)));
+    }
+    host.transaction(|host, tx| u32::try_from(step(host, tx, u64::from(amount))).map_err(|_| ()))
+        .unwrap_or(0)
 }
 
 /// [`move_energy`](crate::move_energy) in 64-bit amounts: moves up to `max` energy out of `from`

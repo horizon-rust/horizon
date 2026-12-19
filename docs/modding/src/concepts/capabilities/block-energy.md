@@ -81,8 +81,10 @@ either key is reached through both:
 - Through a 64-bit key, a 32-bit handler is wrapped in `WideningEnergyHandler`: it
   reads exactly and moves at most `u32::MAX` per call.
 - Through a 32-bit key, a 64-bit handler is wrapped in `ClampingEnergyHandler`: its
-  amount and capacity saturate at `u32::MAX`, and each insert and extract moves
-  exactly what the 64-bit handler reports.
+  amount and capacity saturate at `u32::MAX`, and each insert and extract is exact for
+  an honest handler. A handler that answers more than a `u32::MAX` request has that
+  call rolled back and reads as 0; any other over-answer reaches the caller's
+  `Overanswered` check.
 - The wrapped answer keeps its owning mod, so an `Overanswered` still names it.
 - Where neither key answers, both lookups return `None`.
 
@@ -107,7 +109,6 @@ a 32-bit one without overflowing at `u64::MAX`.
 The game's `ModEnergyBuffer` stays 32-bit. `ENERGY_LONG` has no game provider of
 its own and reaches the buffer widened through `ENERGY`'s answer, so a provider
 that overrides the buffer on `ENERGY` ahead of the game is seen through both keys.
-The buffer saves its amount as the int `energy`. A long saved there is read
-whole: it takes no fill and drains as a full buffer does, and the buffer writes a
-long back only while the amount is still past `i32::MAX`, which its `i32`
-capacity never fills to. Implement `LongEnergyHandler` for storage past 2^31.
+The buffer saves its int `energy` as before. A machine that holds more than 2^31
+implements `LongEnergyHandler`, registers it on `ENERGY_LONG`, and saves its own
+amount (a long), as a `SimpleEnergyHandler`-style handler does.

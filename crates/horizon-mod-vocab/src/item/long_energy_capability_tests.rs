@@ -1,5 +1,6 @@
 use super::*;
-use crate::{HostTransaction, testing::FakeHost};
+use crate::prelude::BlockEntitiesHost;
+use crate::{BlockEntityRef, Compound, HostTransaction, Tag, testing::FakeHost};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -112,6 +113,46 @@ fn a_clamped_handler_saturates_its_readings_and_moves_exactly() {
     let went = host.transaction(|host, tx| Ok::<_, ()>(clamped.insert(host, tx, 12)));
     assert_eq!(went, Ok(12));
     assert_eq!((buffer.asked(), buffer.held()), (12, 17));
+}
+
+/// A handler that writes a journaled block entity, then answers one more than it was asked.
+struct Overanswering(BlockEntityRef);
+impl LongEnergyHandler for Overanswering {
+    fn amount(&self, _: &mut dyn ServerHost) -> u64 {
+        0
+    }
+    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
+        u64::MAX
+    }
+    fn insert(&self, host: &mut dyn ServerHost, _: &Transaction, amount: u64) -> u64 {
+        let written: Compound = [("energy".into(), Tag::Int(9))].into_iter().collect();
+        assert_eq!(self.0.merge_data(host, written), Ok(true));
+        amount + 1
+    }
+    fn extract(&self, _: &mut dyn ServerHost, _: &Transaction, amount: u64) -> u64 {
+        amount + 1
+    }
+}
+
+#[test]
+fn a_clamped_overanswer_to_a_u32_max_request_is_rolled_back_and_reads_zero() {
+    let mut fake = FakeHost::new();
+    let level = fake.level.level();
+    fake.level.block_entity([0, 64, 0]);
+    let battery = fake.block_entity(level, [0, 64, 0]).unwrap();
+    let clamped = ClampingEnergyHandler::new(Box::new(Overanswering(battery.clone())));
+    let host: &mut dyn ServerHost = &mut fake;
+    let went = host.transaction(|host, tx| Ok::<_, ()>(clamped.insert(host, tx, u32::MAX)));
+    assert_eq!(went, Ok(0));
+    assert_eq!(battery.data(&fake), Some(Compound::new()));
+    let host: &mut dyn ServerHost = &mut fake;
+    let came = host.transaction(|host, tx| Ok::<_, ()>(clamped.extract(host, tx, u32::MAX)));
+    assert_eq!(came, Ok(0));
+    // Below `u32::MAX` the answer is the caller's to check, so it shows.
+    let went = host.transaction(|host, tx| Ok::<_, ()>(clamped.insert(host, tx, 5)));
+    assert_eq!(went, Ok(6));
+    let came = host.transaction(|host, tx| Ok::<_, ()>(clamped.extract(host, tx, 5)));
+    assert_eq!(came, Ok(6));
 }
 
 #[test]
