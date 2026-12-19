@@ -807,6 +807,31 @@ pub(super) struct Maps {
     /// Block names already warned for an out-of-range `BlockPart::map_color` answer.
     bad_color_warned: HashSet<Arc<str>>,
 }
+/// A map made by an item transaction. Only the game running the transaction can
+/// see its data until the outermost commit.
+pub(super) struct ReservedMap {
+    id: i32,
+    previous: Option<i32>,
+}
+
+impl ReservedMap {
+    pub(super) fn commit(self, maps: &mut Maps) {
+        maps.data.publish(self.id);
+    }
+
+    pub(super) fn abort(self, maps: &mut Maps) {
+        maps.data.discard(self.id);
+        if maps.last_id == Some(self.id) {
+            maps.last_id = self.previous;
+        }
+        // Never roll back past an id handed out concurrently by another region.
+        if let Some(pool) = &maps.pool {
+            use std::sync::atomic::Ordering::SeqCst;
+            let _ = pool.compare_exchange(self.id, self.id - 1, SeqCst, SeqCst);
+        }
+    }
+}
+
 impl Default for Maps {
     fn default() -> Self {
         Self {
@@ -1401,6 +1426,12 @@ impl Game<'_> {
                 }
             }
         }
+    }
+    pub(super) fn reserve_map(&mut self, data: MapData) -> (i32, ReservedMap) {
+        let previous = self.maps.last_id;
+        let id = self.next_map_id();
+        self.maps.data.stage(id, data);
+        (id, ReservedMap { id, previous })
     }
     /// Registers `data` under a free map id.
     pub(super) fn new_map_id(&mut self, data: MapData) -> i32 {

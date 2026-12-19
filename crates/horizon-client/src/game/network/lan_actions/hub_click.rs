@@ -528,6 +528,24 @@ impl Game<'_> {
                     _ => None,
                 })
                 .map(|id| (id, game.provenance_entity_uuid(id)));
+            let Some(mut prepared) = host.hub.prepare_click(conn, p, &game.world) else {
+                return (Vec::new(), None, None, Vec::new());
+            };
+            let listens = mod_api::__private::listened(mod_api::HookId::ItemStackedOnOther);
+            let maps = listens.then(|| {
+                let guest = host.hub.guest(conn).expect("prepared guest click");
+                game.level_maps(
+                    guest
+                        .inventory
+                        .iter()
+                        .chain(&guest.armor)
+                        .chain(&guest.craft_grid)
+                        .chain([&guest.offhand, &guest.carried, &guest.craft_result])
+                        .chain(prepared.container().unwrap_or_default())
+                        .flatten(),
+                )
+            });
+            let crafted = std::cell::RefCell::new(Vec::new());
             // The game is lent to the click as the mods' `menu_slot_rules` (their read-only `Host`).
             // `self.lan` is `None` meanwhile: what a hook reads of the LAN host answers as if none
             // were open.
@@ -535,10 +553,9 @@ impl Game<'_> {
                 world_items!(game),
                 &world_stations!(game).enchantments,
                 Some(&*game),
+                maps.as_ref().map(|m| m as &dyn horizon_client::menu::Maps),
+                &crafted,
             );
-            let Some(mut prepared) = host.hub.prepare_click(conn, p, &game.world) else {
-                return (Vec::new(), None, None);
-            };
             let before = prepared.container().map(<[_]>::to_vec);
             // The game is whole here: `game` can be read or written while the hub clicks.
             let (outcome, observed) =
@@ -561,9 +578,26 @@ impl Game<'_> {
             if let Some(observed) = &observed {
                 observed.mark_reidentified_chunks(&mut game.world);
             }
-            (thrown, heard.map(|heard| (heard, takes)), observed)
+            // This packet click is not a storage transaction. finish_click has committed
+            // the cursor and slots; the subsequent take notifications cannot veto it.
+            if let Some(maps) = maps {
+                game.register_made_maps(maps);
+            }
+            (
+                thrown,
+                heard.map(|heard| (heard, takes)),
+                observed,
+                crafted.into_inner(),
+            )
         })
-        .map(|(thrown, heard, observed)| {
+        .map(|(thrown, heard, observed, crafted)| {
+            if !crafted.is_empty() {
+                self.as_guest(conn, |g| {
+                    for (item, count) in crafted {
+                        g.award_stat("crafted", &item, count);
+                    }
+                });
+            }
             if let Some(((player, (menu, pos)), takes)) = heard {
                 for (slot, taken, left) in takes {
                     self.native_menu_slot_take(player, &menu, pos, slot, &taken, left.as_ref());
@@ -1583,6 +1617,89 @@ mod quarantine_tests {
                 ),
                 "{alerts:#?}"
             );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn window_zero_offhand_map_handout_derives_id_and_credits_crafted() {
+        use horizon_core::nbt::{JavaString, Tag};
+
+        struct HandOutScaledMap(i32);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for HandOutScaledMap {
+            fn item_stacked_on_other(
+                &self,
+                _: &dyn mod_api::LoopContext,
+                event: &mut mod_api::ItemStackedOnOtherEvent<'_, '_>,
+            ) -> mod_api::Flow {
+                let Some(mut stack) = event.event.clicked.item() else {
+                    return mod_api::Flow::Continue;
+                };
+                stack
+                    .set_components(
+                        [
+                            (JavaString::from("minecraft:map_id"), Tag::Int(self.0)),
+                            (
+                                JavaString::from("minecraft:map_post_processing"),
+                                Tag::String("scale".into()),
+                            ),
+                        ]
+                        .into(),
+                    )
+                    .unwrap();
+                event.event.carried.set(Some(stack));
+                event.event.cancellation_result = true;
+                mod_api::Flow::Cancel
+            }
+        }
+
+        crate::entry::install_client_hooks();
+        with_guests(|game| {
+            use crate::game::maps::MapData;
+
+            let source = game.new_map_id(MapData::fresh(0.0, 0.0, 1, "minecraft:overworld"));
+            let mut held_map = ItemStack::new("minecraft:filled_map", 1);
+            held_map.data_mut().map_id = Some(source);
+            let uuid = {
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                let gi = hub.guests.iter().position(|g| g.conn == 12).unwrap();
+                hub.guests.update(gi, |guest| {
+                    guest.inventory.fill(None);
+                    guest.carried = None;
+                    guest.offhand = Some(held_map);
+                });
+                hub.guests[gi].uuid
+            };
+            let mut crafted_before = 0;
+            assert!(game.native_as_player(uuid, |g| {
+                crafted_before = g.stats.get("crafted", "minecraft:filled_map");
+            }));
+            let mods = vec![mod_api::ModEntry::new(
+                "hand_out_scaled_map",
+                Box::new(HandOutScaledMap(source)),
+            )];
+            let click = play::ContainerClick {
+                container: 0,
+                state: 0,
+                slot: 45,
+                button: 0,
+                input: 0,
+                changed: vec![],
+                carried: None,
+            };
+            mod_platform::testing::with_mods(mods.into(), || {
+                let _ = game.lan_hub_click(12, &click);
+            });
+            let carried = guest_carried(game).expect("mod handed out a carried map");
+            assert_eq!(carried.data().unwrap().map_id, Some(source + 1));
+            assert_eq!(carried.data().unwrap().map_post_processing, None);
+            assert_eq!(game.map(source + 1).unwrap().scale, 2);
+            let mut crafted_after = 0;
+            assert!(game.native_as_player(uuid, |g| {
+                crafted_after = g.stats.get("crafted", "minecraft:filled_map");
+            }));
+            assert_eq!(crafted_after - crafted_before, 1);
         });
     }
 
