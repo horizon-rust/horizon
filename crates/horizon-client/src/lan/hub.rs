@@ -7635,6 +7635,75 @@ impl Hub {
         true
     }
 
+    /// `player_set_display_score`: a score under `target`'s name in `viewer`'s client only, in the Tab
+    /// list (slot 0) or below the name (slot 2). The client gets one objective per slot, made on the
+    /// first score; a removal leaves it in place. False when a player is not online or the slot is
+    /// neither 0 nor 2.
+    pub fn set_display_score(
+        &mut self,
+        viewer: u128,
+        slot: u8,
+        target: u128,
+        score: Option<i32>,
+    ) -> bool {
+        if slot != 0 && slot != 2 {
+            return false;
+        }
+        let Some(index) = self
+            .guests
+            .iter()
+            .position(|g| g.uuid == viewer && g.participates_online())
+        else {
+            return false;
+        };
+        let Some(holder) = self.online_name(target) else {
+            return false;
+        };
+        // Commands take only `[A-Za-z0-9_.+-]` in a name, so the space keeps this client-only
+        // objective apart from every world objective.
+        let objective = format!("horizon slot {slot}");
+        let mut packets = Vec::new();
+        match score {
+            Some(value) => {
+                if self
+                    .guests
+                    .update(index, |g| g.display_objectives.insert(slot))
+                {
+                    packets.push(C::SetObjective(play::SetObjective {
+                        name: objective.clone(),
+                        method: 0,
+                        display: Some((
+                            crate::scoreboard::component_tag(
+                                &crate::text::Text::literal("").component(),
+                            ),
+                            0,
+                            None,
+                        )),
+                    }));
+                }
+                packets.push(C::SetDisplayObjective(play::SetDisplayObjective {
+                    slot: i32::from(slot),
+                    objective: objective.clone(),
+                }));
+                packets.push(C::SetScore(play::SetScore {
+                    owner: holder,
+                    objective,
+                    score: value,
+                    display: None,
+                    number_format: None,
+                }));
+            }
+            None => packets.push(C::ResetScore(play::ResetScore {
+                owner: holder,
+                objective: Some(objective),
+            })),
+        }
+        for packet in &packets {
+            self.guests[index].send(packet);
+        }
+        true
+    }
+
     /// Paper's `Player.setPlayerListName`: `name` in place of the player's name in the Tab
     /// list (None: the nickname or real name again), sent to everyone at once
     /// (`ClientboundPlayerInfoUpdatePacket` `UPDATE_DISPLAY_NAME`) and kept for a rejoin.
