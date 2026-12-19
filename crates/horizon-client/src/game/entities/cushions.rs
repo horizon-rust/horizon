@@ -715,16 +715,22 @@ impl Game<'_> {
     /// the same free-position branch as from a removed vehicle, not beside it.
     /// True when it did.
     pub(super) fn dismount_in_portal(&mut self, vehicle: Vec3) -> bool {
+        if !self.in_portal(vehicle) {
+            return false;
+        }
+        self.dismount_removed_vehicle(vehicle.y);
+        true
+    }
+
+    /// Whether the block a vehicle at `vehicle` stands in (`blockPosition`) is
+    /// in `#minecraft:portals`.
+    pub(in crate::game) fn in_portal(&self, vehicle: Vec3) -> bool {
         let pos = [
             vehicle.x.floor() as i32,
             vehicle.y.floor() as i32,
             vehicle.z.floor() as i32,
         ];
-        if !self.named_block_in_tag("minecraft:portals", &self.block_name(pos)) {
-            return false;
-        }
-        self.dismount_removed_vehicle(vehicle.y);
-        true
+        self.named_block_in_tag("minecraft:portals", &self.block_name(pos))
     }
 
     /// `Entity.positionRider` for the mobs (and other players) sitting on a

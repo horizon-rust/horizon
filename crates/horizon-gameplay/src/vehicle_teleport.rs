@@ -4,10 +4,14 @@ use horizon_core::geometry::{Aabb, Axis, Vec3, VoxelShape, block_floor_height};
 
 /// The first safe standing spot around a cart. Otherwise return its top and
 /// whether there is headroom to change the rider's pose to standing there.
+/// `floor` gives the shape a cell beside the cart stands on
+/// (`DismountHelper.nonClimbableShape`); `collision` the plain one the ceiling
+/// above the cart is read from.
 pub fn cart_dismount(
     cart: &Minecart,
     stand_width: f64,
     stand_height: f64,
+    floor: impl Fn([i32; 3]) -> VoxelShape,
     collision: impl Fn([i32; 3]) -> VoxelShape,
     can_dismount: impl Fn(Aabb) -> bool,
 ) -> (Vec3, bool) {
@@ -31,13 +35,13 @@ pub fn cart_dismount(
     for dy in [0, 1, -1] {
         for (dx, dz) in offsets {
             let p = [bx + dx, by + dy, bz + dz];
-            let shape = collision(p);
-            let below = collision([p[0], p[1] - 1, p[2]]);
-            let floor = block_floor_height(&shape, || &below);
-            if !floor.is_infinite() && floor < 1.0 {
+            let shape = floor(p);
+            let below = floor([p[0], p[1] - 1, p[2]]);
+            let height = block_floor_height(&shape, || &below);
+            if !height.is_infinite() && height < 1.0 {
                 let at = Vec3::new(
                     f64::from(p[0]) + 0.5,
-                    f64::from(p[1]) + floor,
+                    f64::from(p[1]) + height,
                     f64::from(p[2]) + 0.5,
                 );
                 let bounds = Aabb::new(

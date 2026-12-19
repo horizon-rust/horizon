@@ -2388,6 +2388,14 @@ impl Game<'_> {
         if let Some(vehicle) = self.mob_object_mut(v) {
             vehicle.extra.rider = remaining;
         }
+        // `LivingEntity.dismountVehicle`: a cart standing in a portal lets the
+        // rider off in place, as a removed vehicle does.
+        let removed_y = removed_y.or_else(|| {
+            let cart = cart
+                .filter(|cart| cart.id == v)
+                .or_else(|| self.cart_object(v))?;
+            self.in_portal(cart.position).then_some(cart.position.y)
+        });
         let setdown = if let Some(y) = removed_y {
             self.mob_object(rider).map(|mob| {
                 (
