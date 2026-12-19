@@ -100,6 +100,8 @@ fn mob_thorns_melee_projectiles_and_non_attacks() {
                 target: 42,
                 amount: 1.0,
                 source,
+                weapon: false,
+                motion: None,
             }])
             .unwrap();
             check_answer(g, slot, true);
@@ -115,6 +117,8 @@ fn mob_thorns_melee_projectiles_and_non_attacks() {
                     effect: "minecraft:poison",
                     ticks: 20,
                     amplifier: 0,
+                    weapon: false,
+                    motion: None,
                 },
                 1 => MobEvent::CubeHurtMob {
                     cube: 41,
@@ -139,6 +143,8 @@ fn mob_thorns_melee_projectiles_and_non_attacks() {
                         target: 42,
                         amount: 1.0,
                         source,
+                        weapon: false,
+                        motion: None,
                     }
                 }
             };
@@ -430,7 +436,7 @@ fn player_thorns_answer_attacks_not_bare_hurts() {
             };
             let answers = match case {
                 0 => {
-                    g.handle_mob_events(vec![MobEvent::AttackPlayer(1.0, at, 41)])
+                    g.handle_mob_events(vec![MobEvent::AttackPlayer(1.0, at, 41, None)])
                         .unwrap();
                     true
                 }

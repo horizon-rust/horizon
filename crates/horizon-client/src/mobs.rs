@@ -1776,10 +1776,6 @@ pub struct Mob {
     /// `LivingEntity.currentImpulseContextResetGraceTime`: ticks left to keep
     /// the impulse context after a wind charge or mace impulse.
     pub impulse_grace_time: i32,
-    /// `LivingEntity.currentImpulseImpactPos`: the point fall damage is
-    /// measured from while the impulse context stands (`storeNullable`
-    /// `current_explosion_impact_pos`, absent when null).
-    pub impulse_impact_pos: Option<Vec3>,
     pub age: u32,
     pub limb_position: f32,
     pub limb_speed: f32,
@@ -1790,6 +1786,13 @@ pub struct Mob {
     pub max_swell: i32,
     pub ambient_timer: i32,
     pub fall_distance: f64,
+    /// `LivingEntity.currentImpulseImpactPos`: where the impulse that waives
+    /// fall damage (`setIgnoreFallDamageFromCurrentImpulse`, a mace smash's
+    /// `MaceItem.hurtEnemy`) was struck. A fall is credited only the part
+    /// below this point while `impulse_grace_time` runs; a landing at or
+    /// below it resets the context. Saved beside the grace time
+    /// (`current_explosion_impact_pos`), as vanilla's `LivingEntity` does.
+    pub impulse_impact: Option<Vec3>,
     /// `Entity.stuckSpeedMultiplier`: the next move is scaled by it.
     pub stuck_multiplier: Vec3,
     /// `Entity.pistonDeltas` and `pistonDeltasGameTime`: how far a moving
@@ -2251,7 +2254,14 @@ pub enum MobEvent {
         source: Option<u32>,
         state: horizon_world::registry::BlockStateId,
     },
-    AttackPlayer(f32, [f64; 3], u32),
+    /// A melee blow on the player by `attacker`. With `Some(motion)` it is
+    /// `Mob.doHurtTarget`'s: the amount is the pre-enchantment base damage
+    /// and the game runs `EnchantmentHelper.modifyDamage` and the weapon's
+    /// attack bonus over it before the hit. `None` paths (a hoglin's throw, a
+    /// nautilus dash) already carry their final amount. `motion` is the
+    /// attacker's `(fall_distance, fall_flying)` when the blow was struck,
+    /// before this tick's travel may grow or reset the fall.
+    AttackPlayer(f32, [f64; 3], u32, Option<(f64, bool)>),
     /// `Bee.doHurtTarget`: a sting that lands leaves its stinger and poisons.
     Sting {
         target: Who,
@@ -2269,6 +2279,10 @@ pub enum MobEvent {
         effect: &'static str,
         ticks: i32,
         amplifier: i32,
+        /// As [`MobEvent::AttackPlayer`]'s last field: `Some` runs the
+        /// weapon's damage effects over the base amount in the game, with
+        /// the attacker's fall state when the blow was struck.
+        motion: Option<(f64, bool)>,
     },
     /// Damage of a given type to the player (guardian lasers, thorns, a
     /// ravager's roar, a goat's ram).
@@ -2377,11 +2391,19 @@ pub enum MobEvent {
         amount: f32,
         source: Damage,
     },
-    /// An attack that runs post-attack effects when the hit lands.
+    /// An attack that runs post-attack effects when the hit lands. `weapon`
+    /// is `Mob.doHurtTarget`'s: the amount is the pre-enchantment base and
+    /// the game runs the held weapon's damage effects and attack bonus
+    /// over it; the paths that compute their own final amount (a hoglin's
+    /// throw, a goat's ram, a spear stab) leave it false.
     AttackMob {
         target: u32,
         amount: f32,
         source: Damage,
+        weapon: bool,
+        /// As [`MobEvent::AttackPlayer`]'s last field: the attacker's fall
+        /// state when the blow was struck.
+        motion: Option<(f64, bool)>,
     },
     /// A melee hit on another mob whose effect rides the hit:
     /// `CaveSpider`, `Husk` and `WitherSkeleton.doHurtTarget` add it inside
@@ -2394,6 +2416,43 @@ pub enum MobEvent {
         effect: &'static str,
         ticks: i32,
         amplifier: i32,
+        /// As [`MobEvent::AttackMob`]'s `weapon`.
+        weapon: bool,
+        /// As [`MobEvent::AttackMob`]'s `motion`.
+        motion: Option<(f64, bool)>,
+    },
+    /// `ItemStack.hurtEnemy` of a mob's mace smash (`MaceItem.hurtEnemy`),
+    /// inside `Mob.doHurtTarget`'s `if (wasHurt)`: only if the attack event
+    /// before it hurt (`combat.hit_landed`), the attacker's fall stops, its
+    /// fall damage is waived, the smash sounds and the creatures around
+    /// `target` are knocked away. `fall` is the attacker's fall distance
+    /// when the blow was struck.
+    MaceHurtEnemyIfHit {
+        attacker: u32,
+        target: Who,
+        fall: f64,
+        /// The impact position the tick recorded with the blow
+        /// (`calculateImpactPosition`): a blow that did not land takes its
+        /// impulse context back.
+        impact: [f64; 3],
+        /// The attacker's vertical velocity before the tick stopped its
+        /// fall for this blow: a blow that did not land puts the removed
+        /// fall-speed delta back (its fall was never stopped in vanilla).
+        fall_velocity_y: f64,
+        /// The impulse context (`impulse_impact`, `impulse_grace_time`)
+        /// before the tick recorded this blow's: a blow that did not land
+        /// restores it, so an earlier context the blow reused survives.
+        prev_impulse: Option<[f64; 3]>,
+        prev_grace: i32,
+    },
+    /// `LivingEntity.postPiercingAttack` at the end of `Mob.doHurtTarget`,
+    /// unconditional on the blow landing: the held weapon's
+    /// `post_piercing_attack` effects (Lunge's dash) on the attacker.
+    /// `player_target` routes it with a guest's blow, so the dash's wear
+    /// cannot break the weapon before that blow reads it.
+    PostPiercingAttack {
+        attacker: u32,
+        player_target: bool,
     },
     /// `AbstractCubeMob.dealDamage` on the player (`playerTouch`): the hit,
     /// then, only when `hurtServer` let it land, the cube's
@@ -3043,10 +3102,12 @@ impl MobEvent {
             | Self::StabDismount { target }
             | Self::Ignite(target, _)
             | Self::IgniteIfHit(target, _)
+            | Self::MaceHurtEnemyIfHit { target, .. }
             | Self::IronGolemHit { target, .. }
             | Self::HoglinAttackTarget { target, .. }
             | Self::SetTarget { target, .. }
             | Self::PiglinAngerTarget { target, .. } => *target == Who::Player,
+            Self::PostPiercingAttack { player_target, .. } => *player_target,
             Self::Projectile(projectile) => matches!(
                 &projectile.kind,
                 crate::projectiles::ProjectileKind::ShulkerBullet {
@@ -4375,7 +4436,6 @@ impl Mob {
             invulnerable_time: 0,
             death_time: 0,
             impulse_grace_time: 0,
-            impulse_impact_pos: None,
             age: 0,
             limb_position: 0.0,
             limb_speed: 0.0,
@@ -4386,6 +4446,7 @@ impl Mob {
             // Mob.ambientSoundTime starts at 0.
             ambient_timer: 0,
             fall_distance: 0.0,
+            impulse_impact: None,
             stuck_multiplier: Vec3::ZERO,
             piston: Default::default(),
             persistent: false,
@@ -5170,7 +5231,7 @@ impl Mob {
             && self.last_hurt_mob.is_none()
             && self.ai.last_hurt_by_player_ref.is_none()
             && self.impulse_grace_time == 0
-            && self.impulse_impact_pos.is_none()
+            && self.impulse_impact.is_none()
             && !self.ai.swinging
             && self.velocity == Vec3::ZERO
             && self.position == self.previous

@@ -363,6 +363,8 @@ fn an_armed_mobs_hit_on_a_mob_tells_the_wielder() {
                 target: victim,
                 amount: 3.0,
                 source,
+                weapon: false,
+                motion: None,
             }])
             .unwrap();
 
@@ -402,7 +404,7 @@ fn an_armed_mobs_hit_on_a_player_tells_the_wielder_and_the_player() {
                 .unwrap()
                 .extra
                 .set_main_hand_stack(Some(enchanted_weapon("minecraft:iron_sword")));
-            game.handle_mob_events(vec![MobEvent::AttackPlayer(3.0, at, zombie)])
+            game.handle_mob_events(vec![MobEvent::AttackPlayer(3.0, at, zombie, None)])
                 .unwrap();
 
             let heard = listener.0.lock().unwrap();
@@ -513,6 +515,8 @@ fn an_armed_mobs_spear_stab_on_a_mob_runs_custom_post_attack_once() {
                     target: victim,
                     amount: 3.0,
                     source,
+                    weapon: false,
+                    motion: None,
                 },
                 MobEvent::StabPostAttack {
                     attacker,
