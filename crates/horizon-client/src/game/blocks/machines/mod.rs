@@ -4326,7 +4326,7 @@ mod tests {
             assert!(kept.stack_id.same_id(minted));
 
             // A tag left where the block is no longer a pot holds nothing.
-            let stone = (&game.pack.assets.registry)
+            let stone = game.pack.assets.registry
                 .default_state("minecraft:stone")
                 .unwrap();
             game.world.set(6, 64, 5, stone).unwrap();

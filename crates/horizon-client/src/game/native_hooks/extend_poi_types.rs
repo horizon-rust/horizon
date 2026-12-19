@@ -30,16 +30,16 @@ mod tests {
             let additions = [
                 (
                     "minecraft:home",
-                    StatePredicate::block(&*metadata, key("minecraft:hay_block"), &[]).unwrap(),
+                    StatePredicate::block(metadata, key("minecraft:hay_block"), &[]).unwrap(),
                 ),
                 (
                     "minecraft:home",
-                    StatePredicate::block(&*metadata, key("minecraft:bell"), &[]).unwrap(),
+                    StatePredicate::block(metadata, key("minecraft:bell"), &[]).unwrap(),
                 ),
                 (
                     "minecraft:meeting",
                     StatePredicate::block(
-                        &*metadata,
+                        metadata,
                         key("minecraft:red_bed"),
                         &[StateConstraint::new("part", "foot")],
                     )
@@ -47,12 +47,12 @@ mod tests {
                 ),
                 (
                     "minecraft:nowhere",
-                    StatePredicate::block(&*metadata, key("minecraft:stone"), &[]).unwrap(),
+                    StatePredicate::block(metadata, key("minecraft:stone"), &[]).unwrap(),
                 ),
                 (
                     "minecraft:armorer",
                     StatePredicate::tag(
-                        &*metadata,
+                        metadata,
                         &Tags,
                         mod_api::__private::tag_key(&Identifier::parse("minecraft:beds").unwrap())
                             .unwrap(),

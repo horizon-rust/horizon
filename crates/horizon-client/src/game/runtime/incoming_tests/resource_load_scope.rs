@@ -80,9 +80,9 @@ fn loader_workers_keep_owning_mod_sets_and_share_only_matching_numeric_payloads(
     });
     // Different Parts epochs keep different worker owners, even with the same Mods Arc.
     assert!(!Arc::ptr_eq(&loaded[0], &loaded[1]));
-    fn state<'a>(
-        registry: &'a horizon_world::registry::BlockRegistry,
-    ) -> &'a horizon_world::chunk::BlockState {
+    fn state(
+        registry: &horizon_world::registry::BlockRegistry,
+    ) -> &horizon_world::chunk::BlockState {
         registry
             .state(registry.default_state("minecraft:stone").unwrap())
             .unwrap()

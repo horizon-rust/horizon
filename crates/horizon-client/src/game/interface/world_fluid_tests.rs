@@ -149,7 +149,7 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
             assert_eq!(none, None);
             let filled =
                 game.with_level(|b, level, ticks| b.bucket_pickup(level, ticks, at, false));
-            assert_eq!(filled.as_deref(), Some("oily:oil_bucket"));
+            assert_eq!(filled, Some("oily:oil_bucket"));
             assert_eq!(game.world.block(4, 64, 4), air);
 
             // A save keeps both forms, by name.
@@ -179,7 +179,7 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
             assert_eq!(fluid_at(game, 17, 4).kind().name(), "oily:xp_flowing");
             let filled =
                 game.with_level(|b, level, ticks| b.bucket_pickup(level, ticks, xp_at, false));
-            assert_eq!(filled.as_deref(), Some("oily:xp_bucket"));
+            assert_eq!(filled, Some("oily:xp_bucket"));
             assert_eq!(game.world.block(16, 64, 4), air);
 
             use mod_api::{Host, HostFluidStates};

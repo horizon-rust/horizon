@@ -930,6 +930,7 @@ fn main() -> Result<(), Error> {
                     std::thread::scope(|s| {
                         for part in keys.chunks(keys.len().div_ceil(t)) {
                             let (saves, biomes) = (&saves, &biomes);
+                            let registry = Arc::clone(&registry);
                             s.spawn(move || {
                                 part.iter().for_each(|&(x, z)| {
                                     drop(black_box(saves.load(x, z, &registry, biomes)))
