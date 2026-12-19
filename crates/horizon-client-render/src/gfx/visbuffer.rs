@@ -1,5 +1,6 @@
-//! A visibility buffer for solid terrain, opt-in with `HORIZON_VISBUFFER=1` (read once, at
-//! startup): pass 1 rasterises the solid flat draws (near sections and far tiles, phase 1 and,
+//! A visibility buffer for solid terrain, opt-in with the Visibility Buffer setting
+//! (`Graphics::visibility_buffer`; `HORIZON_VISBUFFER=1` turns it on whatever the setting
+//! says): pass 1 rasterises the solid flat draws (near sections and far tiles, phase 1 and,
 //! with occlusion culling, phase 2) writing only depth and the ID of the quad each pixel shows
 //! (`visbuffer.wgsl`'s `vis_id`: arena page and quad); cutout and fading
 //! quads keep their alpha test and dither there, the rest never discard. Pass 2 is one
@@ -22,7 +23,7 @@ use super::pack_timing::PassTiming;
 /// Arena pages one resolve draw reads (`visbuffer.wgsl`'s `vis_page_0`...).
 pub const PAGE_SLOTS: u32 = 16;
 /// Arena pages an ID names (`visbuffer.wgsl`'s `vis_id`): frames with more draw without it.
-pub const MAX_PAGES: u32 = 64;
+pub const MAX_PAGES: u32 = 32;
 /// Maximum number of `PAGE_SLOTS`-page chunks addressable by `MAX_PAGES`.
 const MAX_CHUNKS: usize = (MAX_PAGES / PAGE_SLOTS) as usize;
 /// The resolve binds that many pages, the block tables and the origins by section id.
@@ -178,10 +179,56 @@ fn collect_sorted_pages(
     len
 }
 
-/// Whether the visibility buffer is asked for, and the device binds storage buffers enough.
-pub fn wanted(device: &wgpu::Device) -> bool {
+/// `HORIZON_VISBUFFER=1`: on whatever the setting says, and offered wherever it can run.
+fn forced() -> bool {
     std::env::var("HORIZON_VISBUFFER").as_deref() == Ok("1")
-        && device.limits().max_storage_buffers_per_shader_stage >= STORAGE_BUFFERS
+}
+
+/// Whether this device takes the visibility buffer, told to the settings' switch too
+/// (`graphics::offer_visibility_buffer`): one that draws vanilla frames flat and binds storage
+/// buffers enough, behind Metal, the one backend it was tried on. `HORIZON_VISBUFFER=1` offers
+/// it behind the others too.
+pub fn offer(device: &wgpu::Device, info: &wgpu::AdapterInfo, flat: Option<&Flat>) -> bool {
+    let offered = device.limits().max_storage_buffers_per_shader_stage >= STORAGE_BUFFERS
+        && match flat {
+            Some(flat) => {
+                forced() || (info.backend == wgpu::Backend::Metal && flat.min_sections == 0)
+            }
+            None => false,
+        };
+    crate::graphics::offer_visibility_buffer(offered);
+    offered
+}
+
+impl super::Renderer {
+    /// Switches the visibility buffer: the Visibility Buffer setting sets it
+    /// (`apply_ui_settings`, after every settings change and every new renderer). It turns on
+    /// only where it is offered (`offer`); unchanged, it does nothing. Its pipelines are made
+    /// when it is switched on and dropped when it is switched off: the frames after that draw
+    /// their solid terrain with the normal passes again.
+    pub fn set_visibility_buffer(&mut self, on: bool) {
+        let on = (on || forced()) && self.visbuf_offered;
+        if on == self.visbuf.is_some() {
+            return;
+        }
+        self.visbuf = self.flat.as_ref().filter(|_| on).map(|flat| {
+            log::info!("Horizon: solid terrain through a visibility buffer");
+            let sprite_constants = [
+                ("SPRITE_ARRAYS", self.terrain_sprites[0]),
+                ("SPRITE_SPLIT", self.terrain_sprites[1]),
+            ];
+            Visbuffer::new(
+                &self.device,
+                &self.terrain_layout,
+                flat,
+                (self.output.frame.format, self.output.frame.linear_light),
+                &sprite_constants,
+            )
+        });
+        if !on {
+            log::info!("Horizon: solid terrain through the normal passes");
+        }
+    }
 }
 
 pub struct Visbuffer {
@@ -837,8 +884,8 @@ mod tests {
         let mut out = [0u32; MAX_PAGES as usize];
         assert_eq!(collect_sorted_pages([], &mut out), 0);
 
-        let len = collect_sorted_pages([17, 2, 17, 0, MAX_PAGES, 63, 2, 100], &mut out);
-        assert_eq!(&out[..len], &[0, 2, 17, 63]);
+        let len = collect_sorted_pages([17, 2, 17, 0, MAX_PAGES, MAX_PAGES - 1, 2, 100], &mut out);
+        assert_eq!(&out[..len], &[0, 2, 17, MAX_PAGES - 1]);
     }
 
     #[test]

@@ -1976,9 +1976,10 @@ pub struct Renderer {
     ray_scene: Option<rt::scene::RayScene>,
     /// The compact layout is allowed (`HORIZON_PACKED_QUADS`, `set_packed_layout`).
     packed_on: bool,
-    /// The visibility buffer for flat frames' solid terrain (`visbuffer`,
-    /// `HORIZON_VISBUFFER=1`).
+    /// The visibility buffer for flat frames' solid terrain, while it is on, and whether this
+    /// device takes it (`visbuffer`: `set_visibility_buffer`, `offer`).
     visbuf: Option<visbuffer::Visbuffer>,
+    visbuf_offered: bool,
     /// Hardware task+mesh solid terrain (`mesh_shader`, `HORIZON_MESH_SHADER=1`).
     mesh_terrain: Option<surface_setup::mesh_shader::MeshTerrain>,
     /// Remaining frames to fall back to the legacy solid path after a mesh page-buffer OOM.
@@ -5330,21 +5331,7 @@ impl Renderer {
         // frames settle it for the picked pack (`follow_packed_layout`).
         let packed_quads = flat.is_some() && !pack_starts_wide && packed_wanted();
         packed::pack_quads(packed_quads);
-        let visbuf = flat
-            .as_ref()
-            .filter(|_| visbuffer::wanted(&device))
-            .map(|f| {
-                log::info!(
-                    "Horizon: solid terrain through a visibility buffer (HORIZON_VISBUFFER)"
-                );
-                visbuffer::Visbuffer::new(
-                    &device,
-                    &bindings,
-                    f,
-                    (frame_format, linear_light),
-                    &sprite_constants,
-                )
-            });
+        let visbuf_offered = visbuffer::offer(&device, &adapter.get_info(), flat.as_ref());
         let multi_draw = device
             .features()
             .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
@@ -5601,7 +5588,8 @@ impl Renderer {
             cull,
             cull_non_hiz_override,
             flat,
-            visbuf,
+            visbuf: None,
+            visbuf_offered,
             mesh_terrain,
             mesh_oom_fallback_frames: 0,
             sky,
