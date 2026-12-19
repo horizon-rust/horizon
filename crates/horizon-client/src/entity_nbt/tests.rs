@@ -3270,12 +3270,12 @@ fn armor_stand_body_yaw_nbt_load_and_override() {
     assert_eq!(stand.yaw, 135.0);
     assert_eq!(stand.body_yaw, 0.0);
     assert_eq!(stand.previous_body_yaw, 0.0);
-    // ArmorStand.setYBodyRot writes yBodyRotO, yRotO, yHeadRot, yHeadRotO
-    // without overwriting yBodyRot itself.
+    // 26.4 ArmorStand.setYBodyRot is snapToYRot: yBodyRot, yBodyRotO, yHeadRot and
+    // yHeadRotO, with yRot left alone.
     stand.set_body_yaw(42.5);
-    assert_eq!(stand.body_yaw, 0.0);
+    assert_eq!(stand.body_yaw, 42.5);
     assert_eq!(stand.previous_body_yaw, 42.5);
-    assert_eq!(stand.previous_yaw, 42.5);
+    assert_eq!(stand.yaw, 135.0);
     assert_eq!(stand.head_yaw, 42.5);
     assert_eq!(stand.previous_head_yaw, 42.5);
 }
