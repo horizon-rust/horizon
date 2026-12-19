@@ -92,11 +92,10 @@ impl Game<'_> {
             return;
         };
         let mut menu = Menu::new(Kind::Inventory);
-        let Some(result) = self.guest_menu_op(gi, &mut menu, |menu, env| {
+        let Some(()) = self.guest_menu_op(gi, &mut menu, |menu, env| {
             for (k, s) in grid.into_iter().enumerate() {
                 menu.set_slot(env, 1 + k, s);
             }
-            menu.slot(0).cloned()
         }) else {
             return;
         };
@@ -109,8 +108,8 @@ impl Game<'_> {
         };
         // The menu engine's result goes through `PrepareItemCraft` before the
         // guest's result slot keeps it, as a click's does.
-        let mut result = result;
-        self.native_prepare_item_craft(uuid, &name, None, &mut result);
+        self.prepare_menu_craft(uuid, &name, None, &mut menu);
+        let result = menu.slot(0).cloned();
         let Some(host) = self.lan.as_mut() else {
             return;
         };
