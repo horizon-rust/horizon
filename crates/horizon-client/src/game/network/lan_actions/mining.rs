@@ -29,6 +29,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
+        let ac_events = host.hub.anticheat_dig_stop(conn, pos, per_tick);
         let decision = {
             let play = host.play.entry(conn).or_default();
             play.dig_ended();
@@ -45,6 +46,9 @@ impl Game<'_> {
                     play.delayed = Some((pos, start));
                 }
             }
+        }
+        for ev in ac_events {
+            self.lan_log_event(ev);
         }
     }
 

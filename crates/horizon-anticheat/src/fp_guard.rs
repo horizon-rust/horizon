@@ -45,10 +45,20 @@ impl GraceReason {
                 Check::Timer | Check::Ground | Check::Prediction | Check::Blatant
             ),
             Self::Teleport | Self::GameModeChange => !matches!(check, Check::Timer),
-            Self::ChunkLoad => matches!(check, Check::Ground | Check::Prediction | Check::Blatant),
+            Self::ChunkLoad => {
+                matches!(
+                    check,
+                    Check::Ground | Check::Prediction | Check::Blatant | Check::Velocity
+                )
+            }
             Self::Knockback | Self::VehicleTransition => matches!(
                 check,
-                Check::Ground | Check::Prediction | Check::Blatant | Check::Reach
+                Check::Ground
+                    | Check::Prediction
+                    | Check::Blatant
+                    | Check::Velocity
+                    | Check::Reach
+                    | Check::Criticals
             ),
         }
     }

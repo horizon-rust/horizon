@@ -47,6 +47,15 @@ impl Hub {
                 dt_ms: 50,
             };
             g.anticheat.history.push(sample);
+            let dims = g.dimensions();
+            g.anticheat
+                .target_history
+                .push(horizon_anticheat::combat::TargetPosSample {
+                    tick,
+                    pos: p,
+                    half_width: f64::from(dims.width) * 0.5,
+                    height: f64::from(dims.height),
+                });
             if record_ticks {
                 g.record.get_or_insert_default().moved(pos, rot, flags);
             }

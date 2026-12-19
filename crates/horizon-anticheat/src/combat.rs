@@ -110,6 +110,155 @@ pub struct ReachFoul {
     pub allowed: f64,
 }
 
+/// Result when attacker's look ray misses the target's expanded hitbox.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HitboxFoul {
+    pub ray_miss_blocks: f64,
+}
+
+/// One historical target pose sample for lag-compensated reach/hitbox checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TargetPosSample {
+    pub tick: u64,
+    pub pos: [f64; 3],
+    pub half_width: f64,
+    pub height: f64,
+}
+
+const TARGET_HISTORY_CAP: usize = 20;
+
+/// Zero-allocation 1-second ring buffer of target positions for lag-compensated reach.
+#[derive(Clone, Copy, Debug)]
+pub struct TargetHistory {
+    samples: [TargetPosSample; TARGET_HISTORY_CAP],
+    head: usize,
+    len: usize,
+}
+
+impl Default for TargetHistory {
+    fn default() -> Self {
+        Self {
+            samples: [TargetPosSample::default(); TARGET_HISTORY_CAP],
+            head: 0,
+            len: 0,
+        }
+    }
+}
+
+impl TargetHistory {
+    pub fn push(&mut self, sample: TargetPosSample) {
+        if self.len < TARGET_HISTORY_CAP {
+            let idx = (self.head + self.len) % TARGET_HISTORY_CAP;
+            self.samples[idx] = sample;
+            self.len += 1;
+        } else {
+            self.samples[self.head] = sample;
+            self.head = (self.head + 1) % TARGET_HISTORY_CAP;
+        }
+    }
+
+    /// Evaluates reach against the minimum-distance sample in `[now_tick - ping_ticks - 1 ..= now_tick - ping_ticks + 1]`.
+    pub fn check_reach_lag_comp(
+        &self,
+        attacker_eye: [f64; 3],
+        now_tick: u64,
+        ping_ms: u16,
+        creative: bool,
+        attribute_reach: Option<f64>,
+        config: &crate::ReachConfig,
+    ) -> Option<ReachFoul> {
+        if self.len == 0 {
+            return None;
+        }
+        let ping_ticks = u64::from(ping_ms) / 50;
+        let target_tick = now_tick.saturating_sub(ping_ticks);
+        let lo = target_tick.saturating_sub(1);
+        let hi = target_tick.saturating_add(1);
+
+        let mut best: Option<ReachFoul> = None;
+        let mut any_in_window = false;
+        for k in 0..self.len {
+            let s = self.samples[(self.head + k) % TARGET_HISTORY_CAP];
+            if s.tick >= lo && s.tick <= hi {
+                any_in_window = true;
+                let res = check_reach_with_attr(
+                    ReachInput {
+                        attacker_eye,
+                        target_pos: s.pos,
+                        target_half_width: s.half_width,
+                        target_height: s.height,
+                        creative,
+                        ping_ms,
+                    },
+                    attribute_reach,
+                    config,
+                );
+                let foul = res?;
+                if best.is_none_or(|b| foul.observed < b.observed) {
+                    best = Some(foul);
+                }
+            }
+        }
+        if !any_in_window {
+            return None;
+        }
+        best
+    }
+}
+
+/// Checks whether a ray from `attacker_eye` along `(yaw_deg, pitch_deg)` misses the target's
+/// expanded AABB by more than `max_miss_blocks` (independent `HitboxAngle` signal).
+pub fn check_hitbox_ray(
+    attacker_eye: [f64; 3],
+    yaw_deg: f32,
+    pitch_deg: f32,
+    target_pos: [f64; 3],
+    target_half_width: f64,
+    target_height: f64,
+    max_miss_blocks: f64,
+) -> Option<HitboxFoul> {
+    if !yaw_deg.is_finite() || !pitch_deg.is_finite() {
+        return None;
+    }
+    let yaw = f64::from(yaw_deg).to_radians();
+    let pitch = f64::from(pitch_deg).to_radians();
+    let dir = [
+        -yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    ];
+    let center = [
+        target_pos[0],
+        target_pos[1] + target_height * 0.5,
+        target_pos[2],
+    ];
+    let to_center = [
+        center[0] - attacker_eye[0],
+        center[1] - attacker_eye[1],
+        center[2] - attacker_eye[2],
+    ];
+    let proj = (to_center[0] * dir[0] + to_center[1] * dir[1] + to_center[2] * dir[2]).max(0.0);
+    let closest = [
+        attacker_eye[0] + dir[0] * proj,
+        attacker_eye[1] + dir[1] * proj,
+        attacker_eye[2] + dir[2] * proj,
+    ];
+    let hw = target_half_width + 0.15;
+    let dx = (closest[0] - target_pos[0]).abs() - hw;
+    let dz = (closest[2] - target_pos[2]).abs() - hw;
+    let dy = if closest[1] < target_pos[1] - 0.15 {
+        (target_pos[1] - 0.15) - closest[1]
+    } else if closest[1] > target_pos[1] + target_height + 0.15 {
+        closest[1] - (target_pos[1] + target_height + 0.15)
+    } else {
+        0.0
+    };
+    let miss = (dx.max(0.0).powi(2) + dy.powi(2) + dz.max(0.0).powi(2)).sqrt();
+    (miss > max_miss_blocks).then_some(HitboxFoul {
+        ray_miss_blocks: miss,
+    })
+}
+
 /// Two-tier server-side combat reach check:
 /// - **Fast-path (O(1)):** squared center distance check; clearly in-range hits return `None`
 ///   without AABB clamping.
@@ -118,6 +267,14 @@ pub struct ReachFoul {
 ///
 /// Returns `None` silently if any coordinate or hitbox dimension is missing/non-finite.
 pub fn check_reach(input: ReachInput, config: &crate::ReachConfig) -> Option<ReachFoul> {
+    check_reach_with_attr(input, None, config)
+}
+
+pub fn check_reach_with_attr(
+    input: ReachInput,
+    attribute_reach: Option<f64>,
+    config: &crate::ReachConfig,
+) -> Option<ReachFoul> {
     if !input.attacker_eye.iter().all(|v| v.is_finite())
         || !input.target_pos.iter().all(|v| v.is_finite())
         || !input.target_half_width.is_finite()
@@ -128,11 +285,14 @@ pub fn check_reach(input: ReachInput, config: &crate::ReachConfig) -> Option<Rea
         return None;
     }
 
-    let base_reach = if input.creative {
+    let default_reach = if input.creative {
         config.creative_reach
     } else {
         config.survival_reach
     };
+    let base_reach = attribute_reach
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .map_or(default_reach, |r| r.max(default_reach));
     let lat_margin = ((f64::from(input.ping_ms) / 100.0) * config.latency_margin_per_100ms)
         .clamp(0.0, config.max_latency_margin);
     let allowed = base_reach + config.base_margin + lat_margin;

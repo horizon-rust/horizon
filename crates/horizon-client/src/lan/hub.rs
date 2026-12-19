@@ -6430,7 +6430,7 @@ impl Hub {
                     }
                 }
                 S::Punch(p) => {
-                    self.anticheat_swing(i);
+                    self.anticheat_swing(i, events);
                     events.push(HostEvent::Packet(conn, Box::new(S::Punch(p))));
                 }
                 S::ClientTickEnd(_) => {
@@ -6762,6 +6762,7 @@ impl Hub {
         let pos = pos.map(|p| self.guests[i].rebase_player_position(p));
         if self.anticheat.is_some() {
             self.anticheat_moved(i, pos, rot, flags);
+            self.anticheat_rotation(i, rot, events);
         }
         let repeated = self.guests.update(i, |g| {
             if pos.is_some() {

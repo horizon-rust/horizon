@@ -368,6 +368,9 @@ impl Game<'_> {
                     // only for a dig that takes more than one hit: a creative START
                     // and an instant one leave no block behind for a later STOP.
                     if matches!(start, Some(StartDig::Accepted)) {
+                        if let Some(host) = self.lan.as_mut() {
+                            host.hub.anticheat_dig_start(conn, pos);
+                        }
                         let one_hit = self
                             .as_guest(conn, |g| {
                                 let per_tick = g.destroy_progress(pos);
@@ -737,9 +740,19 @@ impl Game<'_> {
                 // An item put in a decorated pot: the ledger sees the hand and the pot.
                 let observation = self.provenance_pot_before(conn, hit.pos);
                 let using = self.guest_using(conn);
-                let _ = self.guest_use_item_on(conn, gi, hit, hand);
+                let placed = self.guest_use_item_on(conn, gi, hit, hand);
                 // A use this packet started (food that plants, a brush), for the prediction.
                 self.guest_block_use_judged(conn, p.sequence, hand, using);
+                if placed == Ok(true) {
+                    let ac_events = self
+                        .lan
+                        .as_mut()
+                        .map(|host| host.hub.anticheat_block_place(conn))
+                        .unwrap_or_default();
+                    for ev in ac_events {
+                        self.lan_log_event(ev);
+                    }
+                }
                 if let Some(host) = self.lan.as_mut() {
                     host.hub.guests.update(gi, |g| g.use_on_waiting = None);
                 }

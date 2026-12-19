@@ -84,8 +84,14 @@ impl CheckFamily {
     pub fn of(check: Check) -> Self {
         match check {
             Check::Timer => Self::Timer,
-            Check::Ground | Check::Prediction | Check::Blatant => Self::Movement,
-            Check::Combat | Check::Reach => Self::Combat,
+            Check::Ground | Check::Prediction | Check::Blatant | Check::Velocity => Self::Movement,
+            Check::Combat
+            | Check::Reach
+            | Check::Rotation
+            | Check::Autoclicker
+            | Check::Criticals => Self::Combat,
+            Check::WorldInteraction => Self::World,
+            Check::Inventory => Self::Inventory,
             Check::Packets => Self::Packets,
         }
     }
