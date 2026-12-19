@@ -151,9 +151,6 @@ impl Game<'_> {
         if self.mod_browser_press(right) {
             return;
         }
-        if !right && self.sort_press() {
-            return;
-        }
         // AbstractRecipeBookScreen lets the book handle its buttons before
         // AbstractContainerScreen starts a drag or chooses an outside slot.
         // Toggling it can move the inventory under the pointer before release.
@@ -201,9 +198,6 @@ impl Game<'_> {
                 }
                 None => {}
             }
-            return;
-        }
-        if self.tweak_press(slot, right, shift) {
             return;
         }
         if let Some(slot) = slot
@@ -263,13 +257,12 @@ impl Game<'_> {
             }
             return;
         }
-        self.click_inventory(right);
+        // The book already saw this press above; a second dispatch could
+        // place the recipe under a just-refused overlay click.
+        self.click_inventory_after_book(right);
     }
     /// Mouse movement while a quick craft drag is running.
     pub(super) fn inventory_drag_move(&mut self) {
-        if self.tweaks_on() && self.tweak_drag_move(self.inventory_target().0) {
-            return;
-        }
         let Some((ty, slots)) = self.inv_drag.clone() else {
             return;
         };
@@ -461,7 +454,6 @@ impl Game<'_> {
     pub(super) fn inventory_mouse_release(&mut self, right: bool) {
         use horizon_client::container_screen::{Release, Target};
         use horizon_client::menu::Input;
-        self.tweak_release();
         let (slot, outside) = self.inventory_target();
         let dragged = self.inv_drag.as_ref().is_some_and(|(_, s)| !s.is_empty());
         if self.extra_release_refused(slot, dragged) {

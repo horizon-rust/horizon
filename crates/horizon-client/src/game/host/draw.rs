@@ -448,6 +448,9 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
     fn set_glint(&mut self, glint: bool) {
         self.game.native_draw_set_glint(&mut *self.surface, glint)
     }
+    fn set_shade(&mut self, shade: bool) {
+        self.game.native_draw_set_shade(&mut *self.surface, shade)
+    }
     fn unlit(&mut self, on: bool) {
         self.game.native_draw_unlit(&mut *self.surface, on)
     }
@@ -457,6 +460,16 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
     fn quad(&mut self, sprite: &str, corners: [[f32; 3]; 4], uv: [f32; 4], tint: u32) -> bool {
         self.game
             .native_draw_quad(&mut *self.surface, sprite, corners, uv, tint)
+    }
+    fn textured_quad(
+        &mut self,
+        render_type: RenderTypeRef,
+        corners: [[f32; 3]; 4],
+        uv: [[f32; 2]; 4],
+        tint: u32,
+    ) -> bool {
+        self.game
+            .native_draw_textured_quad(&mut *self.surface, render_type, corners, uv, tint)
     }
     fn cube(
         &mut self,
@@ -546,8 +559,16 @@ impl BlockEntityDrawContext for GameBlockEntityDrawContext<'_, '_> {
         model: ModelRef,
         options: TerrainModelOptions<'_>,
     ) -> Result<(), TerrainModelError> {
+        self.terrain_model_colored(model, options, u32::MAX)
+    }
+    fn terrain_model_colored(
+        &mut self,
+        model: ModelRef,
+        options: TerrainModelOptions<'_>,
+        color: u32,
+    ) -> Result<(), TerrainModelError> {
         self.game
-            .native_draw_terrain_model(&mut *self.surface, model, options)
+            .native_draw_terrain_model(&mut *self.surface, model, options, color)
     }
     fn text_width(&self, text: &Text) -> Result<f32, mod_api::text::TextFormError> {
         let text = text.try_into_engine(&())?;
@@ -644,6 +665,10 @@ impl WorldDrawContext for GameWorldDrawContext<'_, '_> {
     ) -> Result<(), PipelineDrawError> {
         self.game
             .native_world_draw_pipeline_quads(&mut *self.surface, pipeline, quads)
+    }
+    fn pipeline_screen(&mut self, pipeline: RenderPipelineRef) -> Result<(), PipelineDrawError> {
+        self.game
+            .native_world_draw_pipeline_screen(&mut *self.surface, pipeline)
     }
     fn write_pipeline_buffer(
         &mut self,
