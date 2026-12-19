@@ -9,10 +9,12 @@
 //! between two ticks, on the server thread, so the player is never caught half-way through a
 //! tick. The rules are `lan/arrivals.rs`'s. All of them are refused while `server.toml`'s
 //! `[transfer]` is off, and those that bring a player in once the server has begun to stop.
-use crate::game::{Dim, Game};
-use horizon_client::lan::arrivals;
+use crate::game::{Dim, Game, stats};
+use horizon_client::advancements::Tree;
+use horizon_client::lan::{arrivals, guest::Guest, hub::Hub, playerdata};
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::Instant;
 
 impl Game<'_> {
@@ -377,23 +379,18 @@ impl Game<'_> {
         // An autosave of this player still in flight must not land after this write.
         // Its completion fires save hooks, so the Host must still see the server.
         let _ = self.finish_player_autosaves(true);
+        let records = self.records_uuid(self.lan.as_ref().expect("server host is present"), uuid);
         let host = self.lan.as_mut().expect("server host is present");
-        let i = host.hub.imported_arrival(uuid, id)?;
-        let g = host.hub.guests.take_for_save(i);
-        let provenance = host.hub.provenance_on();
-        let written =
-            horizon_client::lan::playerdata::save_now_disk(&g, &self.world_root, provenance)
-                .and_then(|()| {
-                    self.write_arrival_records(
-                        self.lan.as_ref().expect("server host is present"),
-                        &g,
-                    )
-                });
-        let name = g.name.clone();
-        let host = self.lan.as_mut().expect("server host is present");
-        host.hub.guests.insert(i, g);
-        written?;
-        let announced = host.hub.confirm_arrival(uuid, id)?;
+        let (name, announced) =
+            commit_arrival(&mut host.hub, &self.world_root, uuid, id, |guest| {
+                write_arrival_records(
+                    &self.world_root,
+                    records,
+                    &self.adv.tree,
+                    guest,
+                    host.play.get(&guest.conn).map(|play| &play.stats),
+                )
+            })?;
         if let Some(conn) = self
             .lan
             .as_ref()
@@ -486,3 +483,56 @@ impl Game<'_> {
         }
     }
 }
+
+/// Keep the imported guest held and available for a retry on any write failure.
+/// Only placement allows the proxy to release the source.
+fn commit_arrival(
+    hub: &mut Hub,
+    world: &Path,
+    uuid: u128,
+    id: u128,
+    write_records: impl FnOnce(&Guest) -> Result<(), String>,
+) -> Result<(String, bool), String> {
+    let i = hub.imported_arrival(uuid, id)?;
+    let guest = hub.guests.take_for_save(i);
+    let written = playerdata::save_now_disk(&guest, world, hub.provenance_on())
+        .and_then(|()| write_records(&guest));
+    let name = guest.name.clone();
+    hub.guests.insert(i, guest);
+    written?;
+    let announced = hub.confirm_arrival(uuid, id)?;
+    Ok((name, announced))
+}
+
+/// A held arrival's advancements and statistics, each synced and renamed
+/// into place before the proxy receives its confirmation.
+fn write_arrival_records(
+    world: &Path,
+    uuid: Option<[i32; 4]>,
+    tree: &Tree,
+    guest: &Guest,
+    statistics: Option<&stats::Stats>,
+) -> Result<(), String> {
+    if tree.list.is_empty() {
+        return Ok(());
+    }
+    let Some(uuid) = uuid else {
+        return Ok(());
+    };
+    let write = |dir: &str, json: &Value| {
+        stats::write_player_json(&stats::player_json(world, dir, uuid), json)
+    };
+    write(
+        "advancements",
+        &guest
+            .advancements
+            .to_json(tree, horizon_world::DATA_VERSION),
+    )?;
+    if let Some(stats) = statistics {
+        write("stats", &stats.to_json())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod crash_save_tests;

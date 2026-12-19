@@ -2119,7 +2119,7 @@ impl Game<'_> {
     }
     /// The file name of a player's advancements and statistics: an
     /// integrated server's owner keeps single player's.
-    fn records_uuid(&self, host: &LanHost, uuid: u128) -> Option<[i32; 4]> {
+    pub(super) fn records_uuid(&self, host: &LanHost, uuid: u128) -> Option<[i32; 4]> {
         if host.owner.as_ref().is_some_and(|o| o.uuid == uuid) {
             self.level.player_uuid
         } else {
@@ -2143,35 +2143,6 @@ impl Game<'_> {
         }
     }
 
-    /// The advancements and statistics files of a held arrival, before it is placed
-    /// (`player-confirm`): each through a new file, synced and renamed into place
-    /// (`save::write_durable`), so the reply's `ok` means both are on the disk whole.
-    pub(super) fn write_arrival_records(
-        &self,
-        host: &LanHost,
-        guest: &horizon_client::lan::guest::Guest,
-    ) -> std::result::Result<(), String> {
-        if self.adv.tree.list.is_empty() {
-            return Ok(());
-        }
-        let Some(uuid) = self.records_uuid(host, guest.uuid) else {
-            return Ok(());
-        };
-        let write = |dir: &str, json: &serde_json::Value| {
-            let path = super::stats::player_json(&self.world_root, dir, uuid);
-            super::stats::write_player_json(&path, json)
-        };
-        write(
-            "advancements",
-            &guest
-                .advancements
-                .to_json(&self.adv.tree, horizon_world::DATA_VERSION),
-        )?;
-        if let Some(play) = host.play.get(&guest.conn) {
-            write("stats", &play.stats.to_json())?;
-        }
-        Ok(())
-    }
     /// `PlayerAdvancements.load` and `ServerStatsCounter.parseLocal` of a
     /// network player who joined; every statistic goes out on the first
     /// request (`PlayerList.placeNewPlayer`'s `markAllDirty`).
