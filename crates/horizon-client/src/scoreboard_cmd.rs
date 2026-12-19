@@ -38,6 +38,11 @@ pub trait Env {
     fn sb_mut(&mut self) -> &mut Scoreboard;
     /// The holders a selector finds.
     fn select(&mut self, selector: &Selector) -> Vec<Holder>;
+    /// The scoreboard names of the holders a selector finds: what
+    /// [`Env::select`] answers, without the names shown in feedback.
+    fn select_names(&mut self, selector: &Selector) -> Vec<String> {
+        self.select(selector).into_iter().map(|h| h.name).collect()
+    }
     /// A holder from a plain name (a player, a UUID, or just a name).
     fn named(&mut self, name: &str) -> Holder;
     /// The executing entity; `player` is whether it is the player.
@@ -231,6 +236,37 @@ pub fn resolve_holders(
         }
         ScoreHolderArg::Name(n) => vec![env.named(n)],
         ScoreHolderArg::Selector(s) => env.select(s),
+    };
+    if found.is_empty() {
+        return Err(err("argument.entity.notfound.entity", &[]));
+    }
+    Ok(found)
+}
+/// [`holders`] for a caller that reads scores only (`execute if score`): the
+/// scoreboard names, with no feedback text or display name built per holder.
+pub fn holder_names(
+    ctx: &Context,
+    name: &str,
+    env: &mut dyn Env,
+    default_wildcard: bool,
+) -> CmdResult<Vec<String>> {
+    let Some(Arg::ScoreHolder(arg)) = ctx.get(name) else {
+        return Ok(Vec::new());
+    };
+    let found = match arg {
+        ScoreHolderArg::Wildcard => {
+            let tracked = if default_wildcard {
+                env.sb().tracked()
+            } else {
+                Vec::new()
+            };
+            if tracked.is_empty() {
+                return Err(err("argument.scoreHolder.empty", &[]));
+            }
+            return Ok(tracked);
+        }
+        ScoreHolderArg::Name(n) => vec![env.named(n).name],
+        ScoreHolderArg::Selector(s) => env.select_names(s),
     };
     if found.is_empty() {
         return Err(err("argument.entity.notfound.entity", &[]));

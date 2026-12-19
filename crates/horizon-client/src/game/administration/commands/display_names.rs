@@ -53,6 +53,19 @@ impl Game<'_> {
         let kind = horizon_client::command::args::normalize(&m.kind.id);
         with_entity_hover(shown, &kind, uuid, &name)
     }
+    /// The plain text of [`mob_command_name`](Self::mob_command_name) (the hover and the
+    /// insertion do not show in it), without building those components: what a score holder's
+    /// display name keeps.
+    pub(in crate::game) fn mob_display_plain(&self, id: u32) -> String {
+        let Some(m) = self.mob_by_id(id) else {
+            return self.mob_command_name(id).plain();
+        };
+        let name = m.command_name();
+        match self.mob_team_of(m) {
+            Some(team) => team.formatted_name(name).plain(),
+            None => name.plain(),
+        }
+    }
     /// `EnderDragon.getName`: its CustomName, else "Ender Dragon".
     fn dragon_name(&self, id: u32) -> Text {
         match self.persist_raw(id).and_then(|r| r.get("CustomName")) {

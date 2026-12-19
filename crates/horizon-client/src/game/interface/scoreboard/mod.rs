@@ -266,6 +266,20 @@ impl Game<'_> {
     }
     fn holder_for(&mut self, t: Target) -> Option<Holder> {
         let name = self.holder_name(t)?;
+        // A source that takes no output (a function's) never shows the holder's name in
+        // feedback; only the plain display a new score keeps is read. Build that alone, not the
+        // hover and insertion components around it.
+        if self.command_source.is_some_and(|s| s.silent) {
+            let plain = match t {
+                Target::Mob(id) => self.mob_display_plain(id),
+                other => self.target_name(other).plain(),
+            };
+            return Some(Holder {
+                text: Text::literal(&plain),
+                display: Some(literal(&plain)),
+                name,
+            });
+        }
         let shown = feedback_name(self.target_name(t), &name);
         Some(Holder {
             display: Some(literal(&shown.plain())),
@@ -344,6 +358,22 @@ impl Game<'_> {
             _ => Vec::new(),
         }
     }
+    /// `Entity.getTags().contains(tag)`, read in place: no list of the tags is built.
+    pub(super) fn has_tag(&self, t: Target, tag: &str) -> bool {
+        match self.saved_entity(t).and_then(|r| r.get("Tags")) {
+            Some(Tag::List(l)) => l
+                .iter()
+                .any(|t| matches!(t, Tag::String(s) if s.to_string_lossy() == tag)),
+            _ => false,
+        }
+    }
+    /// Whether `Entity.getTags()` is not empty.
+    pub(super) fn has_any_tag(&self, t: Target) -> bool {
+        match self.saved_entity(t).and_then(|r| r.get("Tags")) {
+            Some(Tag::List(l)) => l.iter().any(|t| matches!(t, Tag::String(_))),
+            _ => false,
+        }
+    }
     /// `Entity.get(CUSTOM_DATA)`: the `data` compound of the saved entity.
     /// An entity with no saved compound, or no `data` key, still has the empty
     /// component (`CustomData.EMPTY`), so that is what it answers.
@@ -396,13 +426,12 @@ impl Game<'_> {
                 }
             }
             if !s.tags.is_empty() {
-                let tags = self.tags_of(t);
                 for (tag, negated) in &s.tags {
                     let has = if tag.is_empty() {
                         // EntitySelectorOptions' empty-name predicate (lambda$bootStrap$43).
-                        tags.is_empty()
+                        !self.has_any_tag(t)
                     } else {
-                        tags.contains(tag)
+                        self.has_tag(t, tag)
                     };
                     if has == *negated {
                         ok = false;
@@ -886,12 +915,7 @@ impl Game<'_> {
         default_wildcard: bool,
     ) -> super::commands::R<Vec<String>> {
         let mut env = GameEnv { g: self };
-        Ok(
-            scoreboard_cmd::holders(ctx, name, &mut env, default_wildcard)?
-                .into_iter()
-                .map(|h| h.name)
-                .collect(),
-        )
+        scoreboard_cmd::holder_names(ctx, name, &mut env, default_wildcard)
     }
     pub(super) fn cmd_scoreboard(&mut self, id: &str, ctx: &Context) -> super::commands::R<i32> {
         let mut env = GameEnv { g: self };
@@ -1260,6 +1284,13 @@ impl Env for GameEnv<'_, '_> {
             .filter_map(|t| self.g.holder_for(t))
             .collect()
     }
+    fn select_names(&mut self, selector: &Selector) -> Vec<String> {
+        let found = self.g.select(selector);
+        found
+            .into_iter()
+            .filter_map(|t| self.g.holder_name(t))
+            .collect()
+    }
     fn named(&mut self, name: &str) -> Holder {
         if name.eq_ignore_ascii_case(self.g.acting_player_name()) && self.g.player.is_some() {
             return self
@@ -1516,3 +1547,6 @@ mod source_holder_tests;
 
 #[cfg(test)]
 mod selector_option_tests;
+
+#[cfg(test)]
+mod fast_selector_tests;

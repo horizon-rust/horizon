@@ -697,7 +697,9 @@ impl Game<'_> {
         // A selector with a spatial constraint reaches the level the command
         // runs in only; an unbounded one reaches every loaded level
         // (EntitySelector.findEntities).
-        let dims = if s.world_limited() {
+        // Only a selector of entities reads the other levels' entity lists: `@s` and the
+        // players-only tokens take their candidates from the level in place.
+        let dims = if s.world_limited() || s.kind == 's' || !s.include_entities {
             vec![source_dim]
         } else {
             self.loaded_dims()
@@ -768,10 +770,10 @@ impl Game<'_> {
         // the extra filter is a pure test of each candidate, so the ones of
         // another type leave first: `@e[type=marker,tag=…]` no longer reads
         // the tags of every falling block and item in the level.
-        let candidates = if !s.types.is_empty() && s.scores.is_empty() && s.teams.is_empty() {
+        let candidates = if !s.types.is_empty() {
             candidates
                 .into_iter()
-                .filter(|&t| self.selector_types_match(s, &self.target_type(t)))
+                .filter(|&t| self.selector_types_match(s, &self.target_type_cow(t)))
                 .collect()
         } else {
             candidates
@@ -790,13 +792,13 @@ impl Game<'_> {
             .into_iter()
             .filter_map(|t| {
                 let p = self.target_position(t)?;
-                let ty = self.target_type(t);
+                let ty = self.target_type_cow(t);
                 if !self.selector_types_match(s, &ty) {
                     return None;
                 }
                 if !s.include_entities
                     && !t.is_player()
-                    && s.types.iter().all(|(w, n)| *n || w != &ty)
+                    && s.types.iter().all(|(w, n)| *n || w.as_str() != &*ty)
                     && s.kind != 'e'
                     && s.kind != 'n'
                 {

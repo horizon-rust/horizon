@@ -247,6 +247,27 @@ impl Game<'_> {
                 .map(|row| [row.position.x, row.position.y, row.position.z]),
         }
     }
+    /// [`Self::target_type`] borrowed where the type is a constant or a mob's own id: a selector
+    /// asks every candidate's type, and most are one of those.
+    pub(in crate::game) fn target_type_cow(&self, t: Target) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
+        match t {
+            Target::Player | Target::Guest(_) => Cow::Borrowed("minecraft:player"),
+            Target::Mob(id) => match self.mob_by_id(id) {
+                Some(m) => horizon_client::command::args::normalized(&m.kind.id),
+                None => Cow::Borrowed(""),
+            },
+            Target::Item(_) => Cow::Borrowed("minecraft:item"),
+            Target::Orb(_) => Cow::Borrowed("minecraft:experience_orb"),
+            Target::Stand(_) => Cow::Borrowed("minecraft:armor_stand"),
+            Target::Painting(_) => Cow::Borrowed("minecraft:painting"),
+            Target::Other(id) => match self.others.iter().find(|o| o.id == id) {
+                Some(o) => Cow::Borrowed(o.kind.as_str()),
+                None => Cow::Borrowed(""),
+            },
+            other => Cow::Owned(self.target_type(other)),
+        }
+    }
     pub(in crate::game) fn target_type(&self, t: Target) -> String {
         match t {
             Target::Player | Target::Guest(_) => "minecraft:player".into(),
