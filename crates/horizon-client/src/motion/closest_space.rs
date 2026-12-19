@@ -19,7 +19,7 @@ pub fn closest_space_nudge(
     p: &PlayerMotion,
     world: &World,
     facts: &BlockFacts,
-    collision: &BlockCollisionRegistry<'_>,
+    collision: &BlockCollisionRegistry,
 ) -> [Option<f64>; 2] {
     use horizon_core::geometry::Axis;
     let mut out = [None; 2];

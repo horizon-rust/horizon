@@ -67,7 +67,7 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
                         .insert((cx, cz), Arc::new(Chunk::empty(cx, cz)));
                 }
             }
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let oil = registry.default_state("oily:oil").unwrap();
             let water = registry.default_state("minecraft:water").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
@@ -149,7 +149,7 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
             assert_eq!(none, None);
             let filled =
                 game.with_level(|b, level, ticks| b.bucket_pickup(level, ticks, at, false));
-            assert_eq!(filled, Some("oily:oil_bucket"));
+            assert_eq!(filled.as_deref(), Some("oily:oil_bucket"));
             assert_eq!(game.world.block(4, 64, 4), air);
 
             // A save keeps both forms, by name.
@@ -179,7 +179,7 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
             assert_eq!(fluid_at(game, 17, 4).kind().name(), "oily:xp_flowing");
             let filled =
                 game.with_level(|b, level, ticks| b.bucket_pickup(level, ticks, xp_at, false));
-            assert_eq!(filled, Some("oily:xp_bucket"));
+            assert_eq!(filled.as_deref(), Some("oily:xp_bucket"));
             assert_eq!(game.world.block(16, 64, 4), air);
 
             use mod_api::{Host, HostFluidStates};
@@ -189,7 +189,8 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
             assert_eq!(host.fluid_bucket("oily:xp_flowing"), Some(xp_bucket_key));
             assert_eq!(
                 host.bucket_fluid(xp_bucket_key)
-                    .and_then(mod_api::__private::fluid_id),
+                    .and_then(mod_api::__private::fluid_id)
+                    .as_deref(),
                 Some("oily:xp_still")
             );
             // Tank-only fluid without a bucket has no bucket or sounds.

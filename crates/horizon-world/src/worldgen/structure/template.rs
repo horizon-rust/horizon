@@ -748,10 +748,10 @@ mod save_tests {
 
     #[test]
     fn a_data_pack_template_is_found_and_others_stay_empty() {
-        let registry: &'static BlockRegistry = Box::leak(Box::new(registry()));
+        let registry = std::sync::Arc::new(registry());
         let transforms = transforms();
         let tag = save_nbt(
-            registry,
+            &registry,
             &transforms,
             [3, 1, 2],
             vec![BlockInfo {
@@ -770,7 +770,7 @@ mod save_tests {
             horizon_core::nbt::write_named(&named, horizon_core::nbt::Limits::templates()).unwrap();
         let file = crate::compression::Compression::Gzip.encode(&raw).unwrap();
         let resources = super::super::StructureResources::new(
-            registry,
+            registry.clone(),
             transforms,
             std::path::Path::new("/nonexistent"),
             Default::default(),
@@ -838,7 +838,7 @@ mod save_tests {
     /// state, block-entity data), the entities, and the jigsaw data derived
     /// from the block entities.
     fn both_ways(tag: &Tag) -> (StructureTemplate, StructureTemplate) {
-        let registry: &'static BlockRegistry = Box::leak(Box::new(registry()));
+        let registry = std::sync::Arc::new(registry());
         let transforms = transforms();
         let named = horizon_core::nbt::NamedTag {
             name: "".into(),
@@ -847,8 +847,8 @@ mod save_tests {
         let raw =
             horizon_core::nbt::write_named(&named, horizon_core::nbt::Limits::templates()).unwrap();
         let limits = horizon_core::nbt::Limits::templates();
-        let tree = StructureTemplate::from_nbt(tag, registry, &transforms);
-        let streamed = StructureTemplate::from_bytes(&raw, limits, registry, &transforms).unwrap();
+        let tree = StructureTemplate::from_nbt(tag, &registry, &transforms);
+        let streamed = StructureTemplate::from_bytes(&raw, limits, &registry, &transforms).unwrap();
         assert_eq!(format!("{tree:?}"), format!("{streamed:?}"));
         for palette in 0..tree.palettes().len() {
             assert_eq!(
@@ -1011,7 +1011,7 @@ mod save_tests {
     /// truncated or altered file is accepted by one decoder iff by the other.
     #[test]
     fn streamed_and_tree_reads_refuse_the_same_bytes() {
-        let registry: &'static BlockRegistry = Box::leak(Box::new(registry()));
+        let registry = std::sync::Arc::new(registry());
         let transforms = transforms();
         let mut nbt = Compound::new();
         nbt.insert("id".into(), Tag::String("minecraft:chest".into()));
@@ -1060,10 +1060,11 @@ mod save_tests {
             }
             for bytes in cases {
                 let tree = horizon_core::nbt::read_named(&bytes, limits);
-                let streamed = StructureTemplate::from_bytes(&bytes, limits, registry, &transforms);
+                let streamed =
+                    StructureTemplate::from_bytes(&bytes, limits, &registry, &transforms);
                 assert_eq!(tree.is_ok(), streamed.is_ok(), "{} bytes", bytes.len());
                 if let (Ok((tree, _)), Ok(streamed)) = (tree, streamed) {
-                    let tree = StructureTemplate::from_nbt(&tree.tag, registry, &transforms);
+                    let tree = StructureTemplate::from_nbt(&tree.tag, &registry, &transforms);
                     assert_eq!(format!("{tree:?}"), format!("{streamed:?}"));
                 }
                 checked += 1;

@@ -30,7 +30,7 @@ fn scene<'a>(
     let mut game = server_game(resources);
     game.build_registries();
     game.set_allow_commands(true);
-    let registry = &game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let stone = registry.default_state("minecraft:stone").unwrap();
     let mut chunk = Chunk::empty(0, 0);
     for x in 0..16 {

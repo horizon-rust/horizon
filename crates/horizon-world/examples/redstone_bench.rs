@@ -704,7 +704,7 @@ fn main() -> BenchResult<()> {
         None => std::env::var("HORIZON_TEST_RESOURCES")
             .map_err(|_| format!("resource directory argument missing\n{}", usage()))?,
     };
-    let registry = load_registry(std::path::Path::new(&root))?;
+    let registry = std::sync::Arc::new(load_registry(std::path::Path::new(&root))?);
     let behaviours = Behaviours::load(&registry, std::path::Path::new(&root))?;
     let ids = Ids::load(&registry);
     // Warm the behaviours' lazy tables once, outside every phase.

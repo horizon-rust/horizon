@@ -746,7 +746,7 @@ impl Wire for crate::TicketController {
     const MIN: usize = 8;
     fn put(&self, out: &mut Writer) {
         out.put(&self.slot());
-        out.put(&self.id());
+        out.put(&*self.id());
     }
     fn take(input: &mut Reader<'_>) -> Result<Self, WireError> {
         let slot = input.take::<u32>()?;

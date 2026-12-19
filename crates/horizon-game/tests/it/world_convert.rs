@@ -46,7 +46,7 @@ const SYNTHETIC_BLOCKS: [&str; 8] = [
     "minecraft:chest",
 ];
 
-fn write_synthetic_resources(root: &Path) -> (&'static BlockRegistry, Biomes, SaveTables) {
+fn write_synthetic_resources(root: &Path) -> (Arc<BlockRegistry>, Biomes, SaveTables) {
     fs::create_dir_all(root.join("data/minecraft/worldgen/biome")).unwrap();
     fs::create_dir_all(root.join("data/minecraft/tags/item")).unwrap();
 
@@ -192,7 +192,7 @@ fn write_synthetic_resources(root: &Path) -> (&'static BlockRegistry, Biomes, Sa
     .unwrap();
 
     let assets = Assets::load(root).unwrap();
-    let registry = assets.registry;
+    let registry = assets.registry.clone();
     let tables = SaveTables::new(&assets);
     let biomes = Biomes::load_for_server(
         &horizon_client::resource_source::ResourceRoot::directory(root.to_path_buf()),
@@ -219,7 +219,7 @@ fn read_record(dir: &Path, file: &str, pos: (i32, i32)) -> NamedTag {
 fn populate_dimension(
     dir: &Path,
     shape: LevelShape,
-    registry: &'static BlockRegistry,
+    registry: &BlockRegistry,
     biomes: &Biomes,
     tables: &SaveTables,
     marker: i64,
@@ -333,7 +333,8 @@ fn convert_command_round_trips_synthetic_world_and_refuses_invalid_worlds() {
         .enumerate()
         .map(|(i, &(id, shape))| {
             let dir = save::dimension_dir(&world, id);
-            let records = populate_dimension(&dir, shape, registry, &biomes, &tables, i as i64 + 1);
+            let records =
+                populate_dimension(&dir, shape, &registry, &biomes, &tables, i as i64 + 1);
             (id, records)
         })
         .collect();

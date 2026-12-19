@@ -17,7 +17,7 @@ fn bundle_completes_on_tick_200() {
             event: &mut mod_api::LivingEntityUseItemFinishEvent<'_>,
         ) {
             assert_eq!(
-                mod_api::__private::item_key_id(event.result.as_ref().unwrap().item()),
+                mod_api::__private::item_key_id(event.result.as_ref().unwrap().item()).as_deref(),
                 Some("minecraft:bundle")
             );
             self.0.fetch_add(1, Ordering::Relaxed);

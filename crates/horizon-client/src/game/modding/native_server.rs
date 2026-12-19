@@ -5355,7 +5355,7 @@ mod tests {
                         panic!("typed item")
                     };
                     assert_eq!(
-                        mod_api::__private::item_key_id(item.item()),
+                        mod_api::__private::item_key_id(item.item()).as_deref(),
                         Some("minecraft:stone")
                     );
                     assert_eq!(item.count(), 1);

@@ -73,7 +73,7 @@ mod tests {
             self.log.lock().unwrap().push((
                 mod_api::__private::item_key_id(event.stack.item())
                     .unwrap_or_default()
-                    .to_owned(),
+                    .to_string(),
                 event.at,
                 event.slot,
                 event.carried,

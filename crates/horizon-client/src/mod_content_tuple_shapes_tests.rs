@@ -291,7 +291,7 @@ fn declared_waterlogged_vegetation_uses_resolved_fluid_for_skylight() {
     );
     let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
     let assets = Assets::load(&root).unwrap();
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = BlockFacts::load(&root, registry).unwrap();
     let tables = LightTables::load(&root, registry, &facts).unwrap();
     // VegetationBlock checks fluid emptiness independently of the outline;
@@ -384,7 +384,7 @@ fn declared_shapes_reach_render_and_worldgen_occlusion() {
     );
     let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
     let assets = Assets::load(&root).unwrap();
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let stone = registry.default_state("minecraft:stone").unwrap();
     let full = registry.default_state("testmod:full").unwrap();
     let partial = registry.default_state("testmod:partial").unwrap();

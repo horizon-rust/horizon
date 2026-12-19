@@ -639,7 +639,7 @@ fn exhausted_ids_refuse_every_mod_spawn() {
             summon(game, "minecraft:pig", "{}").is_some()
         }),
         ("spawn_falling_block", |game, _| {
-            let sand = (game.pack.assets.registry)
+            let sand = (&game.pack.assets.registry)
                 .default_state("minecraft:sand")
                 .unwrap();
             let dimension = game.dim.id();
@@ -1045,7 +1045,7 @@ fn a_block_break_at_the_commit_never_announces_a_mob_the_transaction_removed() {
         // `After::FluidWrite` spawns them at the root commit (`commit_fluid_write`, `flush_spill`),
         // whose item join flushes joins as the commit's own effect.
         let at = [2, 65, 2];
-        let poppy = (game.pack.assets.registry)
+        let poppy = (&game.pack.assets.registry)
             .default_state("minecraft:poppy")
             .unwrap();
         game.world.set(at[0], at[1], at[2], poppy).unwrap();

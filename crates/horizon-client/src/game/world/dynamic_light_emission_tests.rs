@@ -92,7 +92,7 @@ fn with_lights(name: &str, test: impl FnOnce(&mut Game<'_>, LevelRef, States, De
         .prepared()
         .to_path_buf();
     with_game_at(root, |game| {
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let states = States {
             lamp: registry.default_state(LAMP).unwrap(),
             plain: registry.default_state(PLAIN).unwrap(),

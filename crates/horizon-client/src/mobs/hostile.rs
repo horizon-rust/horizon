@@ -415,7 +415,7 @@ pub fn creeper_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
                 .iter()
                 .map(|e| {
                     (
-                        e.id.strip_prefix("minecraft:").unwrap_or(e.id),
+                        e.id.strip_prefix("minecraft:").unwrap_or(&e.id).to_owned(),
                         e.duration,
                         e.amplifier,
                     )
@@ -424,8 +424,8 @@ pub fn creeper_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
             let color = horizon_client_core::potions::effects_color(
                 effects
                     .iter()
-                    .filter(|(id, ..)| !m.extra.hidden_effects.contains(id))
-                    .map(|(id, _, amp)| (*id, *amp)),
+                    .filter(|(id, ..)| !m.extra.hidden_effects.iter().any(|h| &**h == id.as_str()))
+                    .map(|(id, _, amp)| (id.as_str(), *amp)),
             );
             let hidden = effects
                 .iter()
@@ -433,9 +433,9 @@ pub fn creeper_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
                     m.extra
                         .hidden_effects
                         .iter()
-                        .any(|h| h.strip_prefix("minecraft:").unwrap_or(h) == *id)
+                        .any(|h| h.strip_prefix("minecraft:").unwrap_or(h) == id.as_str())
                 })
-                .map(|(id, ..)| *id)
+                .map(|(id, ..)| id.clone())
                 .collect();
             let ambient = effects
                 .iter()
@@ -443,9 +443,9 @@ pub fn creeper_tick(m: &mut Mob, events: &mut Vec<MobEvent>) {
                     m.extra
                         .ambient_effects
                         .iter()
-                        .any(|h| h.strip_prefix("minecraft:").unwrap_or(h) == *id)
+                        .any(|h| h.strip_prefix("minecraft:").unwrap_or(h) == id.as_str())
                 })
-                .map(|(id, ..)| *id)
+                .map(|(id, ..)| id.clone())
                 .collect();
             events.push(MobEvent::LingeringCloud {
                 at: [m.position.x, m.position.y, m.position.z],

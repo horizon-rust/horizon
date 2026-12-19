@@ -66,7 +66,7 @@ pub(super) struct Decoration {
     /// Placed features of each biome's generation settings, by BiomeId: a
     /// bit per FeatureIdentity.
     biome_features: Vec<Vec<u64>>,
-    bindings: FeatureBlockBindings<'static>,
+    bindings: FeatureBlockBindings,
     weather: Option<BiomeWeatherBindings>,
     blocks: FeatureBlocks,
     catalog: FeatureCatalog,
@@ -180,7 +180,7 @@ impl Decoration {
         let Some(resources) = &data.feature_resources else {
             return Ok(None);
         };
-        let registry = data.registry();
+        let registry = data.registry_arc();
         let mut feature_tags = TagDefinitions::default();
         for (name, json) in &resources.feature_tags {
             feature_tags.apply_json(name, "vanilla", json)?;
@@ -208,7 +208,7 @@ impl Decoration {
                 .with_block_properties(&blocks.properties)?
                 .with_state_providers(
                     StateProviderBindings::new(
-                        registry,
+                        registry.clone(),
                         data.integers().clone(),
                         &data.block_tags,
                     )?
@@ -217,7 +217,7 @@ impl Decoration {
                     .with_biomes(biomes),
                     StateProviderCatalog::from_resources(&resources.state_providers)?,
                     BlockPlacementBindings::new(
-                        registry,
+                        registry.clone(),
                         &blocks.properties,
                         &blocks.double_plants,
                         &blocks.mossy_carpets,
@@ -322,7 +322,7 @@ impl Decoration {
             features,
             biome_features,
             weather,
-            blocks: FeatureBlocks::from_registry(registry)?,
+            blocks: FeatureBlocks::from_registry(&registry)?,
             bindings,
             catalog,
             named: std::sync::Mutex::new(HashMap::new()),
@@ -472,7 +472,7 @@ impl Decoration {
                 center,
                 min_y,
                 16,
-                data.registry(),
+                data.registry_arc(),
                 data.block_states().clone(),
             )
             .map_err(|e| resource(e.to_string()))?;
@@ -832,7 +832,7 @@ struct World<'a> {
     starts: Vec<Arc<super::structure::start::StructureStart>>,
     biome_names: &'a [Arc<str>],
     blocks: Option<&'a BlockBehavior>,
-    region: TerrainRegion<'static, GenBlockStates>,
+    region: TerrainRegion<GenBlockStates>,
     biomes: BiomeRegion<BiomeId>,
     zone: GenerationWriteZone,
     center: ChunkPos,
@@ -1909,7 +1909,7 @@ mod tests {
 
     /// Air, a chest, a dispenser and a furnace: one randomizable container the
     /// worldgen callers place, three they do not, and one plain container.
-    fn registry() -> &'static BlockRegistry {
+    fn registry() -> std::sync::Arc<BlockRegistry> {
         let names = [
             "minecraft:air",
             "minecraft:chest",
@@ -1934,7 +1934,7 @@ mod tests {
             .collect();
         let facts = serde_json::json!({"states": rows, "defaults": defaults});
         let registry = BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap();
-        Box::leak(Box::new(registry))
+        std::sync::Arc::new(registry)
     }
 
     fn state(name: &str) -> crate::registry::BlockStateId {
@@ -1957,7 +1957,7 @@ mod tests {
         ] {
             let mut random = LegacyRandom::new(4);
             let nbt = loot_table_nbt(
-                registry(),
+                &registry(),
                 state(name),
                 "minecraft:chests/simple_dungeon",
                 &mut random,
@@ -1995,7 +1995,7 @@ mod tests {
             let mut random = LegacyRandom::new(4);
             assert!(
                 loot_table_nbt(
-                    registry(),
+                    &registry(),
                     state(name),
                     "minecraft:chests/simple_dungeon",
                     &mut random

@@ -39,11 +39,11 @@ pub(super) const POI: (i32, i32) = (-33, 4);
 pub(super) fn tables() -> BackendContext<'static> {
     static TABLES: OnceLock<SaveTables> = OnceLock::new();
     let mut context = context();
-    context.tables = Some(TABLES.get_or_init(|| save_tables(context.registry)));
+    context.tables = Some(TABLES.get_or_init(|| save_tables(super::fixture_tables().0.clone())));
     context
 }
 
-fn save_tables(registry: &'static BlockRegistry) -> SaveTables {
+fn save_tables(registry: Arc<BlockRegistry>) -> SaveTables {
     SaveTables::new(&Assets {
         registry,
         properties: Properties::for_tests(&[

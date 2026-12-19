@@ -184,7 +184,7 @@ impl Game<'_> {
         true
     }
     fn hive_with_honey(&self, state: BlockStateId, level: i32) -> Option<BlockStateId> {
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let mut s = registry.state(state)?.clone();
         s.properties
             .insert("honey_level".to_owned(), level.to_string());
@@ -529,7 +529,7 @@ mod honey_overflow_tests {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let hive = registry.default_state("minecraft:beehive").unwrap();
             let mut full = registry.state(hive).unwrap().clone();
             full.properties.insert("honey_level".into(), "5".into());

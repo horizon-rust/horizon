@@ -24,9 +24,7 @@ struct Rules;
 impl MenuPart for Rules {
     fn menu_slot_rules(&self, host: &dyn mod_api::Host, event: &mut MenuSlotRulesEvent<'_>) {
         SAW_GUEST.with(|saw| saw.borrow_mut().push(host.player(12).is_some()));
-        let item = mod_api::__private::item_key_id(event.stack.item())
-            .unwrap()
-            .to_owned();
+        let item = mod_api::__private::item_key_id(event.stack.item()).unwrap().to_string();
         ASKED.with(|asked| {
             asked
                 .borrow_mut()

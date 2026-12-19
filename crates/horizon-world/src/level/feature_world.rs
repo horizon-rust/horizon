@@ -575,7 +575,8 @@ mod level_get_height_tests {
     fn height_outside_the_world_edge_is_sea_level_plus_one() {
         let f = fixture();
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let data = GeneratorData::load(&root.join("worldgen"), &f.registry).expect("worldgen data");
+        let data =
+            GeneratorData::load(&root.join("worldgen"), f.registry.clone()).expect("worldgen data");
         let features = LiveFeatures::new(&data)
             .expect("features")
             .expect("feature bundle");

@@ -9,14 +9,14 @@ use std::{
     sync::OnceLock,
 };
 pub(super) struct Fixture {
-    pub(super) registry: BlockRegistry,
+    pub(super) registry: std::sync::Arc<BlockRegistry>,
     pub(super) behaviours: Behaviours,
 }
 pub(super) fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let root = crate::test_prepared::mandatory_prepared_root("block-behaviours.json");
-        let registry = data::load_registry(&root).expect("registry");
+        let registry = std::sync::Arc::new(data::load_registry(&root).expect("registry"));
         let behaviours = Behaviours::load(&registry, &root).expect("behaviours");
         Fixture {
             registry,

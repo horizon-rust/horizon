@@ -63,7 +63,7 @@ fn a_feature_checks_the_neighboring_quart_and_the_worlds_sea_level() {
         .unwrap_or_else(|| {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.3")
         });
-    let registry = Box::leak(Box::new(load_registry(&root).unwrap()));
+    let registry = std::sync::Arc::new(load_registry(&root).unwrap());
     let dir = root.join("worldgen");
     let read = |bundle: &str, name: &str| -> Value {
         let json = std::fs::read(dir.join(format!("{bundle}.json"))).unwrap();
@@ -86,7 +86,7 @@ fn a_feature_checks_the_neighboring_quart_and_the_worlds_sea_level() {
         biome["features"] = json!([["test:border"]]);
         packs.set("biomes", id, biome.to_string());
     }
-    let data = GeneratorData::load_with(&dir, registry, &packs).unwrap();
+    let data = GeneratorData::load_with(&dir, registry.clone(), &packs).unwrap();
     let mut settings = read("settings", "minecraft:overworld");
     settings["sea_level"] = json!(49);
     let stem = json!({

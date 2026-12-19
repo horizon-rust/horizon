@@ -130,7 +130,7 @@ impl SavedBody {
 /// An effect as last sent in ClientboundUpdateMobEffectPacket.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SentEffect {
-    pub id: &'static str,
+    pub id: std::sync::Arc<str>,
     pub amplifier: i32,
     pub flags: i8,
     pub duration: i32,

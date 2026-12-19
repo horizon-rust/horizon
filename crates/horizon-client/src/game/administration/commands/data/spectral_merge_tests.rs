@@ -64,7 +64,7 @@ fn a_merged_duration_restarts_a_spectral_arrows_glow() {
             m.extra
                 .effects
                 .iter()
-                .any(|e| e.id == "minecraft:glowing" && e.duration == 600 && e.amplifier == 0),
+                .any(|e| &*e.id == "minecraft:glowing" && e.duration == 600 && e.amplifier == 0),
             "{:?}",
             m.extra.effects
         );

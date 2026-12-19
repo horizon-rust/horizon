@@ -1632,7 +1632,7 @@ impl Game<'_> {
             let items = self.res.items();
             let glides = !a.on_ground
                 && a.vehicle.is_none()
-                && !a.effects.iter().any(|e| e.id == "minecraft:levitation")
+                && !a.effects.iter().any(|e| &*e.id == "minecraft:levitation")
                 && (0..horizon_items::equipment::SLOT_NAMES.len()).any(|s| {
                     a.equipment[s].as_ref().is_some_and(|stack| {
                         horizon_client::item_sync::can_glide_using(
@@ -1648,7 +1648,7 @@ impl Game<'_> {
         }
         let (world, registry, facts, collision, climbing) = (
             &self.world,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             self.res.facts(),
             self.collision,
             world_climbing!(self),
@@ -1757,7 +1757,7 @@ impl Game<'_> {
         let saved = ["minecraft:on_fire", "minecraft:in_fire"]
             .map(|damage| self.saved_refuses_damage(id, damage, false));
         let tags = world_items!(self);
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let block_registries = &self.pack.block_registries;
         let hooks = &self.damage_hooks;
         if let Some(damage_type) = self.armor_stands[i].environment_tick_with_hook(

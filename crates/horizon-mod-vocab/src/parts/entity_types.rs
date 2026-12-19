@@ -142,8 +142,8 @@ pub enum GeneralEntityRegistrationError {
 }
 
 /// The general entity types mods declared.
-pub fn general_entity_type_declarations() -> &'static [GeneralEntityTypeDeclaration] {
-    installed().map_or(&[], |installed| &installed.general_entity_types)
+pub fn general_entity_type_declarations() -> InstalledField<[GeneralEntityTypeDeclaration]> {
+    InstalledField::from_installed(installed(), &[], |installed| &installed.general_entity_types)
 }
 
 /// Registration of general entity types: one frozen registry of

@@ -655,7 +655,7 @@ pub struct SaveTables {
 }
 impl SaveTables {
     pub fn new(assets: &crate::assets::Assets) -> Self {
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let mut block_names: Vec<String> = Vec::new();
         let mut default_state = Vec::with_capacity(registry.len());
         for id in 0..registry.len() {
@@ -2948,7 +2948,7 @@ fn write_region_batch(
                     BackendRecord::Chunk(
                         chunk,
                         BackendContext {
-                            registry: encoding.registry,
+                            registry: &encoding.registry,
                             biomes: &encoding.biomes,
                             tables: encoding.tables.as_deref(),
                             shape: encoding.shape,
@@ -3110,7 +3110,7 @@ enum Record {
 }
 /// What encoding a chunk needs, captured when it is queued.
 struct Encoding {
-    registry: &'static BlockRegistry,
+    registry: Arc<BlockRegistry>,
     biomes: Arc<Biomes>,
     tables: Option<Arc<SaveTables>>,
     shape: LevelShape,
@@ -3134,7 +3134,7 @@ impl Record {
             Record::Tag(t) => Some(t.clone()),
             Record::Chunk(c, e, blending) => Some(Arc::new(encode_saved(
                 c,
-                e.registry,
+                &e.registry,
                 &e.biomes,
                 e.tables.as_deref(),
                 e.shape,
@@ -3147,7 +3147,7 @@ impl Record {
             ))),
             Record::Proto(p, e) => Some(Arc::new(encode_proto(
                 p,
-                e.registry,
+                &e.registry,
                 &e.biomes,
                 e.tables.as_deref(),
                 e.shape,
@@ -3334,7 +3334,7 @@ impl WorldConvertTotals {
 pub struct WorldConvertRequest<'a> {
     pub world: &'a Path,
     pub into: WorldStorageFormat,
-    pub registry: &'static BlockRegistry,
+    pub registry: &'a BlockRegistry,
     pub biomes: &'a crate::biome::Biomes,
     pub tables: &'a SaveTables,
     pub shapes: &'a crate::chunk::LevelShapes,
@@ -4120,12 +4120,12 @@ impl SaveDir {
     pub fn save_mod_tickets(
         &self,
         tickets: &ModTickets,
-        id_of: impl Fn(u32) -> Option<&'static str>,
+        id_of: impl Fn(u32) -> Option<String>,
     ) -> Result<()> {
         let path = self.mod_tickets_path();
         let list: Vec<Tag> = tickets
             .to_save()
-            .filter_map(|t| Some(mod_ticket_to_nbt(t, id_of(t.controller)?)))
+            .filter_map(|t| Some(mod_ticket_to_nbt(t, &id_of(t.controller)?)))
             .collect();
         if list.is_empty() && !path.exists() {
             return Ok(());
@@ -4543,7 +4543,7 @@ impl SaveDir {
     pub fn save_protos(
         &self,
         protos: Vec<SavedProto>,
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         biomes: &Arc<Biomes>,
     ) -> Result<()> {
         biomes.ensure_saveable()?;
@@ -4724,7 +4724,7 @@ impl SaveDir {
     pub fn save_later(
         &self,
         chunks: &[Arc<Chunk>],
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         biomes: &Arc<Biomes>,
     ) -> Result<usize> {
         self.save_later_with_poi_claims(chunks, registry, biomes, None, None)
@@ -4734,7 +4734,7 @@ impl SaveDir {
     pub fn save_later_fenced(
         &self,
         chunks: &[Arc<Chunk>],
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         biomes: &Arc<Biomes>,
         fence: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<usize> {
@@ -4745,7 +4745,7 @@ impl SaveDir {
     pub fn save_later_with_poi_claims(
         &self,
         chunks: &[Arc<Chunk>],
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         biomes: &Arc<Biomes>,
         fence: Option<&std::sync::atomic::AtomicBool>,
         poi_taken: Option<Arc<HashMap<[i32; 3], i32>>>,
@@ -4760,7 +4760,7 @@ impl SaveDir {
     pub fn save_later_with_poi_claims_on_persisted(
         &self,
         chunks: &[Arc<Chunk>],
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         biomes: &Arc<Biomes>,
         fence: Option<&std::sync::atomic::AtomicBool>,
         poi_taken: Option<Arc<HashMap<[i32; 3], i32>>>,
@@ -7974,10 +7974,13 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         })
     }
     fn load(&self, x: i32, z: i32) -> Option<Chunk> {
+        let registry = self.registry.clone();
         self.save
             .tables
-            .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
-        let mut chunk = self.save.load(x, z, self.registry.registry, &self.biomes)?;
+            .get_or_init(move || Arc::new(SaveTables::new(&registry)));
+        let mut chunk = self
+            .save
+            .load(x, z, &self.registry.registry, &self.biomes)?;
         for s in &mut chunk.sections {
             Arc::make_mut(s).compact();
         }
@@ -8004,7 +8007,7 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         let mut proto = self.inner.proto(worker, x, z);
         if let Some(saved) = self
             .save
-            .load_proto(x, z, self.registry.registry, &self.biomes)
+            .load_proto(x, z, &self.registry.registry, &self.biomes)
         {
             self.inner.restore_proto(&mut proto, saved);
         }
@@ -8043,30 +8046,36 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         self.inner.proto_heap_bytes(proto)
     }
     fn save_protos(&self, protos: &[&crate::streaming::Proto]) {
+        let registry = self.registry.clone();
         self.save
             .tables
-            .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
+            .get_or_init(move || Arc::new(SaveTables::new(&registry)));
         let saved: Vec<SavedProto> = protos
             .iter()
             .filter_map(|p| self.inner.saved_proto(p))
             .collect();
         if let Err(e) = self
             .save
-            .save_protos(saved, self.registry.registry, &self.biomes)
+            .save_protos(saved, self.registry.registry.clone(), &self.biomes)
             && !e.is::<StorageFailed>()
         {
             log::warn!("Horizon: failed to save proto chunks: {e}");
         }
     }
     fn save_finished(&self, mut chunk: Chunk) {
+        let registry = self.registry.clone();
         self.save
             .tables
-            .get_or_init(|| Arc::new(SaveTables::new(&self.registry)));
+            .get_or_init(move || Arc::new(SaveTables::new(&registry)));
         let key = (chunk.x, chunk.z);
         let entities = std::mem::take(&mut chunk.entities);
         let saved = self
             .save
-            .save_later(&[Arc::new(chunk)], self.registry.registry, &self.biomes)
+            .save_later(
+                &[Arc::new(chunk)],
+                self.registry.registry.clone(),
+                &self.biomes,
+            )
             .and_then(|_| self.save.save_entities_later(vec![(key, entities)]));
         if let Err(e) = saved
             && !e.is::<StorageFailed>()

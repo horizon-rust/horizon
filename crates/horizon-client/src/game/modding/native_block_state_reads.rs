@@ -277,7 +277,7 @@ mod tests {
     #[ignore = "daily"]
     fn block_state_reads_answer_vanillas_facts_through_the_host() {
         with_guests(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| -> BlockState {
                 registry
                     .default_state(name)
@@ -536,7 +536,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             game.world
                 .set(5, 64, 5, registry.default_state("minecraft:stone").unwrap())
                 .unwrap();
@@ -613,7 +613,7 @@ mod tests {
         use mod_api::{BlockMetadata, LevelHost};
 
         super::super::native_entity_refs::tests::with_game(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| -> BlockState {
                 registry
                     .default_state(name)
@@ -695,7 +695,7 @@ mod tests {
             game.lan_acting_name = Some("Miner".into());
             game.lan_acting_permission = Some(0);
 
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone_id = registry.default_state("minecraft:stone").unwrap();
             let bedrock_id = registry.default_state("minecraft:bedrock").unwrap();
             let stone: BlockState = stone_id.try_into_api().unwrap();
@@ -957,7 +957,7 @@ mod tests {
     #[ignore = "daily"]
     fn block_state_collision_classifies_fixed_contextual_and_positional() {
         with_guests(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| -> BlockState {
                 registry
                     .default_state(name)
@@ -1027,7 +1027,7 @@ mod tests {
     #[ignore = "daily"]
     fn block_state_landing_reads_static_properties() {
         with_guests(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| -> BlockState {
                 registry
                     .default_state(name)
@@ -1069,7 +1069,7 @@ mod tests {
     #[ignore = "daily"]
     fn block_state_path_type_reads_static_classification() {
         with_guests(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| -> BlockState {
                 registry
                     .default_state(name)
@@ -1301,7 +1301,7 @@ mod tests {
                 game.resolve_parts().unwrap();
                 assert!(game.world.chunks.is_empty());
 
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let state = |name: &str| -> BlockState {
                     registry
                         .default_state(name)

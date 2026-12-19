@@ -13,6 +13,7 @@ use std::{
     collections::HashMap,
     io::{BufRead, Write},
     path::Path,
+    sync::Arc,
 };
 
 struct Cells {
@@ -141,7 +142,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cases = args.next().expect("case file");
     let output = args.next().expect("output file");
     let resources = Path::new(&resources);
-    let registry = load_registry(resources)?;
+    let registry = Arc::new(load_registry(resources)?);
     let behaviours = Behaviours::load(&registry, resources)?;
     let air = registry.default_state("minecraft:air").unwrap();
     let mut out = std::io::BufWriter::new(std::fs::File::create(output)?);

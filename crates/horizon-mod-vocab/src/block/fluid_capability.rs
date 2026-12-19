@@ -358,9 +358,10 @@ impl GameBucket {
         }
         let key = fluid.fluid().key()?;
         let id = crate::content::registry_keys::fluid_id(key)?;
-        let bucket = host.fluid_bucket(id)?;
+        let bucket = host.fluid_bucket(&id)?;
         let held = host.bucket_fluid(bucket)?;
-        if held != key && !host.fluid_is_same(id, crate::content::registry_keys::fluid_id(held)?) {
+        let held_id = crate::content::registry_keys::fluid_id(held)?;
+        if held != key && !host.fluid_is_same(&id, &held_id) {
             return None;
         }
         Some(bucket)

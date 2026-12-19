@@ -17,7 +17,7 @@ struct StateChangeLevel {
     /// `observe_block_state_change`: the x of the position and the new state, in the order
     /// heard.
     heard: RefCell<Vec<(i32, BlockStateId)>>,
-    registry: &'static BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
 }
 impl StateChangeLevel {
     fn east(&self) -> String {
@@ -74,7 +74,7 @@ fn state(f: &Fixture, name: &str) -> BlockStateId {
 fn a_state_change_is_heard_after_the_neighbours_settled_and_only_when_the_write_held() {
     let f = fixture();
     let b = &f.behaviours;
-    let registry: &'static BlockRegistry = &f.registry;
+    let registry = f.registry.clone();
     let mut level = StateChangeLevel {
         inner: TestLevel::new(b),
         fence: BlockPos::new(-1, 1, 0),
@@ -132,7 +132,7 @@ fn a_state_change_is_heard_after_the_neighbours_settled_and_only_when_the_write_
 fn a_nested_write_is_heard_after_the_updates_it_queued() {
     let f = fixture();
     let b = &f.behaviours;
-    let registry: &'static BlockRegistry = &f.registry;
+    let registry = f.registry.clone();
     let mut level = StateChangeLevel {
         inner: TestLevel::new(b),
         fence: BlockPos::new(-1, 1, 0),
@@ -169,7 +169,7 @@ fn a_nested_write_is_heard_after_the_updates_it_queued() {
 fn nested_writes_are_heard_in_the_order_they_were_made() {
     let f = fixture();
     let b = &f.behaviours;
-    let registry: &'static BlockRegistry = &f.registry;
+    let registry = f.registry.clone();
     let mut level = StateChangeLevel {
         inner: TestLevel::new(b),
         fence: BlockPos::new(-1, 1, 0),

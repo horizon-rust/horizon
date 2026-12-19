@@ -1114,7 +1114,7 @@ impl Game<'_> {
     /// the signal, as a book taken off does.
     fn reset_lectern_book_state(&mut self, key: (i32, i32, i32), has_book: bool, who: Option<Who>) {
         let state = self.world.block(key.0, key.1, key.2);
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         if let Some(mut s) = registry.state(state).cloned()
             && s.properties.contains_key("has_book")
         {
@@ -1141,7 +1141,7 @@ impl Game<'_> {
     }
     fn set_lectern_property(&mut self, key: (i32, i32, i32), name: &str, value: bool) {
         let state = self.world.block(key.0, key.1, key.2);
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let Some(mut s) = registry.state(state).cloned() else {
             return;
         };
@@ -2237,7 +2237,7 @@ mod lectern_signal_tests {
         page: i32,
     ) -> i32 {
         let key = (8, 64, 8);
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let default = registry.default_state("minecraft:lectern").unwrap();
         let mut state = registry.state(default).unwrap().clone();
         state
@@ -2249,7 +2249,7 @@ mod lectern_signal_tests {
             .block_entities
             .insert(key, BlockEntity::Lectern(Lectern { book, page }));
         let pos = BlockPos::new(key.0, key.1, key.2);
-        lectern_signal(&game.world, registry, state, pos).unwrap()
+        lectern_signal(&game.world, &registry, state, pos).unwrap()
     }
 
     /// `LecternBlock.getAnalogOutputSignal` reads the block entity only while
@@ -2288,7 +2288,7 @@ mod lectern_signal_tests {
             0,
             "the block state says the lectern holds no book"
         );
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let mut with_book = registry.state(state).unwrap().clone();
         with_book
             .properties

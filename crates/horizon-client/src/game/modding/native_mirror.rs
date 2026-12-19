@@ -115,7 +115,7 @@ mod tests {
         crate::game::api_values::install_parts(&mods).unwrap();
         mod_platform::testing::with_mods(mods, || {
             with_game(|game| {
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let transforms = game.state_transforms().unwrap();
                 // A server resolves its parts against its tags and publishes them.
                 game.options.dedicated = Some(Vec::new());

@@ -1843,7 +1843,7 @@ mod pot_patterns;
 impl BlockEntityRenderer {
     pub fn load(
         root: &ResourceRoot,
-        registry: &BlockRegistry,
+        registry: &std::sync::Arc<BlockRegistry>,
         defaults: &horizon_world::item_defaults::ItemDefaults,
     ) -> Result<Self> {
         let visibility = load_visibility(root.prepared(), registry)?;
@@ -5535,7 +5535,7 @@ mod tests {
             return;
         }
         let assets = Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let renderer = BlockEntityRenderer::load(
             &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),

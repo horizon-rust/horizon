@@ -110,8 +110,12 @@ pub fn install_input(input: super::installation::InstalledInput) {
             installed.tag_hook_bits[*hook as usize] = true;
         }
     }
+    static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    installed.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
     #[cfg(any(test, feature = "testing"))]
-    TEST_PARTS.set(Some(Box::leak(Box::new(installed))));
+    TEST_PARTS.with_borrow_mut(|slot| {
+        *slot = Some(InstalledGuard::Owned(std::sync::Arc::new(installed)));
+    });
     #[cfg(not(any(test, feature = "testing")))]
     if INSTALLED.set(installed).is_err() {
         log::warn!("Mod parts already installed; keeping the first table");

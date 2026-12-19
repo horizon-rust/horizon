@@ -52,7 +52,7 @@ impl Hooks for Observer {
         s.death_weapon = event
             .weapon
             .and_then(|w| mod_api::__private::item_key_id(w.item()))
-            .map(str::to_owned);
+            .map(|id| id.to_string());
         s.death_phase = phase;
         if self.cancel.load(Ordering::SeqCst) {
             Flow::Cancel

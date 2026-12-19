@@ -579,7 +579,7 @@ impl Game<'_> {
                             loaded.push(a.id.clone()); done.insert(a.id.clone(),g.adv.progress.done(a));
                         }
                         loaded.sort();
-                        Ok(json!({"health":p.health.health(),"poison_ticks":g.potions.effects.list.iter().find(|e|e.id=="poison").map_or(0,|e|e.duration),"loaded":loaded,"done":done}))
+                        Ok(json!({"health":p.health.health(),"poison_ticks":g.potions.effects.list.iter().find(|e|&*e.id=="poison").map_or(0,|e|e.duration),"loaded":loaded,"done":done}))
                     })?;
                     let record = json!({"cmd":format!("#player_state {}",op["label"].as_str().unwrap_or("")),"messages":[],"results":[],"state":state});
                     out.push_str(&record.to_string());

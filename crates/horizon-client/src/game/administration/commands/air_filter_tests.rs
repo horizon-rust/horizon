@@ -23,7 +23,7 @@ fn cave_air_and_void_air_are_air_to_the_command_filters() {
     assert!(game.run_command("fill 0 198 0 15 199 15 stone"));
 
     let (air, cave_air, void_air, stone) = {
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let id = |name: &str| registry.default_state(name).unwrap();
         (
             id("minecraft:air"),

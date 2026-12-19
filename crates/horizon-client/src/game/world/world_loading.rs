@@ -390,7 +390,7 @@ impl WorldRequest {
             &level.enabled_features,
             &pack.additional_data,
         );
-        overrides.validate_fill_layers(pack.assets.registry)?;
+        overrides.validate_fill_layers(&pack.assets.registry)?;
         let dim = Dim::from_id(&level.dimension);
         let shape = shapes.get(dim.id());
         let streaming_step = startup::step("world.make_streaming");
@@ -608,7 +608,7 @@ pub(super) fn preload_world_data(
     on_world_screens: bool,
     resources: &std::path::Path,
     data_source: &horizon_assets::resource_source::ResourceSource,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &Arc<horizon_world::registry::BlockRegistry>,
     item_data: &Arc<ItemData>,
 ) {
     let mut preload = PRELOAD.lock().unwrap_or_else(|e| e.into_inner());
@@ -618,6 +618,7 @@ pub(super) fn preload_world_data(
             let resources = resources.to_owned();
             let data_source = data_source.clone();
             let item_data = Arc::clone(item_data);
+            let registry = registry.clone();
             let spawned = horizon_guest_stack::builder()
                 .name("World data preload".into())
                 .spawn(move || {
@@ -678,7 +679,7 @@ pub(super) fn preload_launch_world(
     folder: &str,
     resources: &std::path::Path,
     data_source: &horizon_assets::resource_source::ResourceSource,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: Arc<horizon_world::registry::BlockRegistry>,
     biomes: Arc<horizon_client::biome::Biomes>,
     item_data: Arc<ItemData>,
     additional: &[Arc<horizon_client::datapack::DataPack>],
@@ -1220,7 +1221,7 @@ fn mod_terrain(
         &stem,
         generators,
         mod_biome_sources(),
-        terrain_resources.registry,
+        terrain_resources.registry.clone(),
         biomes.index.clone(),
         shape,
         seed,
@@ -1349,7 +1350,7 @@ pub(super) fn make_streaming(
     let terrain_resources = TerrainResources {
         data: Some(&pack.data_changes),
         dir: &worldgen_dir,
-        registry: pack.assets.registry,
+        registry: &pack.assets.registry,
         biomes: &biomes,
         item_data: &res.core.item_data,
     };
@@ -1366,7 +1367,7 @@ pub(super) fn make_streaming(
         .and_then(|s| {
             horizon_client::flatgen::FlatTerrain::from_settings(
                 s,
-                pack.assets.registry,
+                &pack.assets.registry,
                 res.biomes(),
                 shape,
             )
@@ -1378,7 +1379,7 @@ pub(super) fn make_streaming(
         .and_then(|s| {
             horizon_client::debugworld::DebugTerrain::from_settings(
                 s,
-                pack.assets.registry,
+                &pack.assets.registry,
                 res.biomes(),
                 shape,
             )
@@ -1453,7 +1454,7 @@ pub(super) fn make_streaming(
         // A level a mod opened with the default layers or with air alone.
         let flat = matches!(generate, super::runtime_levels::Generate::Flat);
         let inner = horizon_client::flatgen::FlatTerrain::of_layers(
-            pack.assets.registry,
+            &pack.assets.registry,
             res.biomes(),
             shape,
             flat,
@@ -1529,7 +1530,7 @@ pub(super) fn make_streaming(
             builtin_generator_id("flat"),
         )
     } else if options.test_terrain && dim == Dim::Overworld {
-        let inner = Arc::new(TestTerrain::new(pack.assets.registry, res.biomes())?);
+        let inner = Arc::new(TestTerrain::new(&pack.assets.registry, res.biomes())?);
         (
             Streaming::new(
                 Arc::new(Persistent {
@@ -1927,7 +1928,7 @@ mod tests {
             let mut chunk = horizon_client::chunk::Chunk::empty(8, 8);
             chunk.set_biome_cell(1, 20, 2, before.saved_id("gone_mod:highland"));
             let save = SaveDir::new(root.clone(), horizon_client::chunk::LevelShape::OVERWORLD);
-            save.save(&[Arc::new(chunk)], game.pack.assets.registry, &before)
+            save.save(&[Arc::new(chunk)], &game.pack.assets.registry, &before)
                 .unwrap();
             drop(save);
             let mut request = WorldRequest::new(
@@ -1951,7 +1952,7 @@ mod tests {
             game.save_level(true).unwrap();
             let reloaded = game
                 .save
-                .load(8, 8, game.pack.assets.registry, world_biomes!(game))
+                .load(8, 8, &game.pack.assets.registry, world_biomes!(game))
                 .unwrap();
             assert_eq!(
                 world_biomes!(game).saved_name(reloaded.biome(4, 16, 8)),
@@ -2211,7 +2212,7 @@ mod tests {
         let resources = TerrainResources {
             data: None,
             dir: &worldgen,
-            registry,
+            registry: &registry,
             biomes: &biomes,
             item_data: &item_data,
         };
@@ -2697,7 +2698,7 @@ mod unused_feature_preservation_tests {
         );
         // Labeled native preservation controls, not additional Java runtime coverage.
         overrides
-            .validate_fill_layers(loaded.pack.assets.registry)
+            .validate_fill_layers(&loaded.pack.assets.registry)
             .unwrap();
         // The existing winning-entry map still owns precedence, not the validation phase.
         overrides.set(
@@ -2706,12 +2707,12 @@ mod unused_feature_preservation_tests {
             r#"{"type":"minecraft:fill_layer","height":-1,"state":"minecraft:stone"}"#.into(),
         );
         let error = overrides
-            .validate_fill_layers(loaded.pack.assets.registry)
+            .validate_fill_layers(&loaded.pack.assets.registry)
             .unwrap_err();
         assert!(error.to_string().contains("controls:another_id"));
         overrides.set("features", "controls:another_id", leaf.into());
         overrides
-            .validate_fill_layers(loaded.pack.assets.registry)
+            .validate_fill_layers(&loaded.pack.assets.registry)
             .unwrap();
         let request = WorldRequest {
             save_root: root,

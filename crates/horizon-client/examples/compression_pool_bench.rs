@@ -73,7 +73,7 @@ fn light_chunk(x: i32, z: i32) -> Chunk {
     chunk
 }
 
-fn fixture_registry() -> Result<&'static BlockRegistry, Error> {
+fn fixture_registry() -> Result<std::sync::Arc<BlockRegistry>, Error> {
     let names: Vec<String> = STATES.iter().map(|s| s.to_string()).collect();
     let registry = BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -96,7 +96,7 @@ fn fixture_registry() -> Result<&'static BlockRegistry, Error> {
             ),
         ),
     ]))?;
-    Ok(Box::leak(Box::new(registry)))
+    Ok(std::sync::Arc::new(registry))
 }
 
 fn fixture_biomes(dir: &Path) -> Result<Arc<Biomes>, Error> {
@@ -245,12 +245,12 @@ fn run(args: &Args, root: &Path) -> Result<(), Error> {
     // Warmup repeat 0 is untimed.
     for repeat in 0..=args.repeats {
         let t0 = Instant::now();
-        save.save_later(&light_batch, registry, &biomes)?;
+        save.save_later(&light_batch, registry.clone(), &biomes)?;
         save.flush()?;
         let light_ms = t0.elapsed().as_secs_f64() * 1e3;
 
         let t1 = Instant::now();
-        save.save_later(&terrain_batch, registry, &biomes)?;
+        save.save_later(&terrain_batch, registry.clone(), &biomes)?;
         save.flush()?;
         let terrain_ms = t1.elapsed().as_secs_f64() * 1e3;
 
@@ -264,7 +264,7 @@ fn run(args: &Args, root: &Path) -> Result<(), Error> {
     let reloaded: Vec<Chunk> = keys
         .iter()
         .map(|&(x, z)| {
-            save.load(x, z, registry, &biomes)
+            save.load(x, z, &registry, &biomes)
                 .ok_or_else(|| format!("missing reloaded chunk ({x}, {z})"))
         })
         .collect::<Result<_, _>>()?;

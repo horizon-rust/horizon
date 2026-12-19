@@ -863,7 +863,7 @@ mod tests {
                     game.world
                         .chunks
                         .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-                    let registry = &game.pack.assets.registry;
+                    let registry = game.pack.assets.registry.clone();
                     let stone = registry.default_state("minecraft:stone").unwrap();
                     let fence = registry.default_state("minecraft:oak_fence").unwrap();
                     for x in 0..4 {

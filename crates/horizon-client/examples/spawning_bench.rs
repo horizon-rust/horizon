@@ -159,7 +159,7 @@ struct Shared<'a> {
     arcs: HashMap<String, Arc<MobType>>,
     biomes: &'a Biomes,
     structures: &'a StructureSpawns,
-    collision: &'a BlockCollisionRegistry<'a>,
+    collision: &'a BlockCollisionRegistry,
     air: BlockStateId,
     registries: &'a SpawnRegistries,
     enchantments: &'a Enchantments,
@@ -799,7 +799,7 @@ fn run_scenario(
         let counted: Vec<Counted<'_>> = snapshot
             .iter()
             .map(|e| Counted {
-                entity: &e.entity,
+                entity: e.entity.as_str().into(),
                 category: e.category,
                 block: e.block,
                 is_mob: true,
@@ -1035,7 +1035,7 @@ fn main() -> horizon_client::Result<()> {
         "usage: spawning_bench RESOURCES [--json] [--small] [--ticks N] [--iters N] [--seed N] [--repeats N] [--expect-hash NAME=HASH]... [--expect-creation-checksum HASH]",
     )?);
     let assets = Assets::load(root)?;
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = BlockFacts::load(root, registry)?;
     let resource_root =
         horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf());

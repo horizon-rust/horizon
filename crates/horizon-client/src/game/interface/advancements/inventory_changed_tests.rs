@@ -23,9 +23,7 @@ impl Hooks for Probe {
             .map(|s| {
                 s.as_ref().map(|s| {
                     (
-                        mod_api::__private::item_key_id(s.item())
-                            .unwrap()
-                            .to_owned(),
+                        mod_api::__private::item_key_id(s.item()).unwrap().to_string(),
                         s.count(),
                     )
                 })

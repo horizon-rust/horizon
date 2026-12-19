@@ -13,8 +13,8 @@ pub struct SpawnPlacementDeclaration {
 }
 
 /// The spawn rules mods declared.
-pub fn spawn_placement_declarations() -> &'static [SpawnPlacementDeclaration] {
-    installed().map_or(&[], |installed| &installed.spawn_placements)
+pub fn spawn_placement_declarations() -> InstalledField<[SpawnPlacementDeclaration]> {
+    InstalledField::from_installed(installed(), &[], |installed| &installed.spawn_placements)
 }
 
 /// Registrar operations for spawn placements.

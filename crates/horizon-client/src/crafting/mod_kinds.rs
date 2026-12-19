@@ -150,7 +150,7 @@ fn from_api(stack: mod_api::ItemStack) -> Option<ItemStack> {
     let (_, extra) = crate::item_data::decode_components(patch.as_ref());
     Some(ItemStack {
         stack_id: horizon_core::provenance::StackId::NONE,
-        item: item.into(),
+        item: (&*item).into(),
         count: stack.count(),
         damage: stack.damage(),
         extra,

@@ -66,7 +66,7 @@ fn effect_give_applies_to_a_stand_and_counts_it_beside_a_mob() {
         stand
             .effects
             .iter()
-            .any(|e| e.id == "minecraft:saturation" && e.duration == -1),
+            .any(|e| &*e.id == "minecraft:saturation" && e.duration == -1),
         "the stand holds the infinite saturation: {:?}",
         stand.effects
     );
@@ -75,7 +75,7 @@ fn effect_give_applies_to_a_stand_and_counts_it_beside_a_mob() {
             .extra
             .effects
             .iter()
-            .any(|e| e.id == "minecraft:saturation"),
+            .any(|e| &*e.id == "minecraft:saturation"),
         "the pig holds it too"
     );
     // A single-target give names the stand.

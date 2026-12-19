@@ -51,7 +51,7 @@ pub fn identity_name(identity: FluidIdentity) -> String {
     match identity {
         FluidIdentity::Resolved(key) => crate::content::registry_keys::fluid_id(key)
             .expect("resolved fluid key")
-            .to_owned(),
+            .to_string(),
         FluidIdentity::Unresolved(handle) => name(handle),
     }
 }

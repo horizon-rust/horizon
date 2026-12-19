@@ -45,7 +45,7 @@ impl Game<'_> {
             }
         }
         let transformers = Transformers::from_entries(
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             files.entries("block_transformer"),
             files.entries("worldgen/block_state_provider"),
         )?;
@@ -323,7 +323,7 @@ impl Game<'_> {
             on_world_screens,
             &self.options.resources,
             &self.pack.data_changes,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             &self.res.core.item_data,
         );
         if std::mem::take(&mut self.pending_pack_reload) {
@@ -395,7 +395,7 @@ impl Game<'_> {
         }
         if self.creation_job.is_none() {
             let dir = self.options.resources.join("worldgen");
-            let registry = self.pack.assets.registry;
+            let registry = self.pack.assets.registry.clone();
             // The chosen packs' worldgen over the game's own:
             // `applyNewPackConfig` reloads with the new pack config.
             let overrides = title
@@ -417,7 +417,7 @@ impl Game<'_> {
                 .name("world-creation".into())
                 .spawn(move || {
                     overrides
-                        .validate_fill_layers(registry)
+                        .validate_fill_layers(&registry)
                         .map_err(|e| format!("{data_pack_validation_failed}: {e}"))?;
                     horizon_client::vanillagen::shared_data_from(
                         &dir,
@@ -501,7 +501,7 @@ impl Game<'_> {
     ) -> &horizon_world::movement_properties::BoundMovementProperties {
         world_movement!(self)
     }
-    pub(super) fn world_climbing(&self) -> &horizon_world::climbing::ClimbingRegistry<'static> {
+    pub(super) fn world_climbing(&self) -> &horizon_world::climbing::ClimbingRegistry {
         world_climbing!(self)
     }
     pub(super) fn build_motion_tables(
@@ -509,9 +509,9 @@ impl Game<'_> {
         items: &Items,
     ) -> Result<(
         horizon_world::movement_properties::BoundMovementProperties,
-        horizon_world::climbing::ClimbingRegistry<'static>,
+        horizon_world::climbing::ClimbingRegistry,
     )> {
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let block_tag_set = |name: &str| -> std::collections::BTreeSet<String> {
             items
                 .block_tags
@@ -553,7 +553,7 @@ impl Game<'_> {
     }
     pub(super) fn mob_suffocation(
         &self,
-    ) -> &horizon_world::suffocation::SuffocationRegistry<'static> {
+    ) -> &horizon_world::suffocation::SuffocationRegistry {
         self.world_tables
             .as_ref()
             .map_or_else(|| self.res.suffocation(), |t| &t.suffocation)
@@ -686,7 +686,7 @@ impl Game<'_> {
                 && inputs.root == root
                 && inputs.content.same_generation(stack.content.source())
                 && inputs.conditions == conditions
-                && std::ptr::eq(inputs.registry, self.pack.assets.registry)
+                && Arc::ptr_eq(&inputs.registry, &self.pack.assets.registry)
         });
         let (items, bindings_match) = startup::time("world.items", || -> Result<_> {
             let mut items = if let Some(rest) = shared {
@@ -694,7 +694,7 @@ impl Game<'_> {
             } else {
                 Items::load(
                     root,
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     self.res.facts(),
                     &overlay,
                     self.res.item_defaults(),
@@ -983,7 +983,7 @@ impl Game<'_> {
         })?
         .into_iter()
         .collect();
-        mod_api::DatapackCandidate::build(declarations, &files)
+        mod_api::DatapackCandidate::build(&declarations, &files)
             .map(Some)
             .map_err(|error| {
                 format!(
@@ -1261,7 +1261,7 @@ impl Game<'_> {
     }
 
     pub(super) fn prepare_parts(&self, items: &Items) -> Result<PreparedParts> {
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let block_tags = &items.block_tags;
         let tags = self.block_tag_sets(items);
         let parts = mod_api::__private::prepare_parts(
@@ -1378,7 +1378,7 @@ impl Game<'_> {
             native_worldgen_parts::publish(
                 prepared.parts.as_ref(),
                 &prepared.block_states,
-                self.pack.assets.registry,
+                self.pack.assets.registry.clone(),
                 Arc::new(prepared.tags.clone()),
             );
         }

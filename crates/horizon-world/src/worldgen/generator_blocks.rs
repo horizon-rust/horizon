@@ -21,10 +21,10 @@ use std::{
 mod snapshot;
 
 pub(super) struct BlockBehavior {
-    pub(super) properties: BlockPropertiesRegistry<'static>,
-    pub(super) support: Arc<BlockSupportRegistry<'static>>,
-    pub(super) collision: Arc<BlockCollisionRegistry<'static>>,
-    pub(super) survival: BlockSurvivalRegistry<'static>,
+    pub(super) properties: BlockPropertiesRegistry,
+    pub(super) support: Arc<BlockSupportRegistry>,
+    pub(super) collision: Arc<BlockCollisionRegistry>,
+    pub(super) survival: BlockSurvivalRegistry,
     pub(super) double_plants: BTreeSet<String>,
     pub(super) mossy_carpets: BTreeSet<String>,
 }
@@ -119,10 +119,10 @@ fn rule(value: &Value) -> Option<SurvivalRule> {
 /// collisions) read on this one.
 fn read_tables(
     dir: &Path,
-    registry: &'static BlockRegistry,
+    registry: &Arc<BlockRegistry>,
 ) -> Result<snapshot::Tables, GeneratorError> {
-    let read = |name: &str| -> Result<BlockTableFile<'static>, GeneratorError> {
-        BlockTableFile::open(&dir.join(name), registry)
+    let read = |name: &str| -> Result<BlockTableFile, GeneratorError> {
+        BlockTableFile::open(&dir.join(name), registry.clone())
             .map_err(|e| resource(format!("{name}: {e}")))
     };
     std::thread::scope(|scope| {
@@ -152,7 +152,7 @@ impl BlockBehavior {
     /// ground they stand on (`Behaviours::states_asking_their_ground`), empty without them.
     pub(super) fn load(
         dir: &Path,
-        registry: &'static BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         tags: &BTreeMap<String, Vec<String>>,
         fluid_tags: &BTreeMap<String, Vec<String>>,
         asks_their_ground: BTreeSet<BlockStateId>,
@@ -189,7 +189,7 @@ impl BlockBehavior {
             fence_gates: serde_json::from_value(extra["fence_gates"].clone())?,
         };
         let survival = BlockSurvivalRegistry::new(
-            registry,
+            registry.clone(),
             &properties,
             support.clone(),
             collision.clone(),

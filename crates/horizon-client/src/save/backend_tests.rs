@@ -1,18 +1,20 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
-fn registry() -> &'static BlockRegistry {
-    static REGISTRY: OnceLock<BlockRegistry> = OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let facts: &[u8] = br#"{
+fn registry() -> Arc<BlockRegistry> {
+    static REGISTRY: OnceLock<Arc<BlockRegistry>> = OnceLock::new();
+    REGISTRY
+        .get_or_init(|| {
+            let facts: &[u8] = br#"{
                 "defaults": {"minecraft:air": 0, "minecraft:bell": 1},
                 "states": [
                     ["minecraft:air", true, false, "air", "minecraft:air"],
                     ["minecraft:bell", false, false, "bell", "minecraft:bell"]
                 ]
             }"#;
-        BlockRegistry::from_facts_json(facts).unwrap()
-    })
+            Arc::new(BlockRegistry::from_facts_json(facts).unwrap())
+        })
+        .clone()
 }
 
 fn biomes() -> &'static Arc<Biomes> {
@@ -280,7 +282,7 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     assert!(save.tables.set(Arc::new(tables())).is_ok());
     let mut previous = Chunk::empty(1, 0);
     previous.set(2, 70, 2, 1);
-    save.save(&[Arc::new(previous)], registry(), biomes())
+    save.save(&[Arc::new(previous)], &registry(), biomes())
         .unwrap();
     let old_poi = save.read_record("poi", 1, 0).unwrap();
     let mut chunks = [0, 1, 2].map(|x| {
@@ -304,7 +306,7 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     let on_disk = open();
     assert_eq!(on_disk.read_record("poi", 1, 0).unwrap(), old_poi);
     for x in [0, 1, 2] {
-        let stored = on_disk.load(x, 0, registry(), biomes()).unwrap();
+        let stored = on_disk.load(x, 0, &registry(), biomes()).unwrap();
         assert_eq!(stored.get(1, 70, 2), u32::from(x != 1));
         assert_eq!(stored.get(2, 70, 2), u32::from(x == 1));
         assert!(on_disk.read_record("poi", x, 0).is_some());
@@ -319,7 +321,7 @@ fn asynchronous_terrain_rejections_keep_old_poi_until_the_repair_is_durable() {
     assert_eq!(save.pending_writes(), 0);
     drop(save);
     let reopened = open();
-    let stored = reopened.load(1, 0, registry(), biomes()).unwrap();
+    let stored = reopened.load(1, 0, &registry(), biomes()).unwrap();
     assert_eq!(stored.get(1, 70, 2), 1);
     assert_ne!(reopened.read_record("poi", 1, 0).unwrap(), old_poi);
 }
@@ -332,7 +334,7 @@ fn skipped_terrain_never_publishes_claims_and_a_repair_cannot_change_its_receipt
     assert!(save.tables.set(Arc::new(tables())).is_ok());
     let mut previous = Chunk::empty(1, 0);
     previous.set(2, 70, 2, 1);
-    save.save(&[Arc::new(previous)], registry(), biomes())
+    save.save(&[Arc::new(previous)], &registry(), biomes())
         .unwrap();
     let old_poi = save.read_record("poi", 1, 0).unwrap();
     let mut chunk = Chunk::empty(1, 0);
@@ -365,7 +367,7 @@ fn skipped_terrain_never_publishes_claims_and_a_repair_cannot_change_its_receipt
     assert!(save.ensure_durable().is_err());
 
     // Let another producer repair the coordinate before the waiter runs.
-    save.save(&chunks, registry(), biomes()).unwrap();
+    save.save(&chunks, &registry(), biomes()).unwrap();
     save.flush_durable().unwrap();
     let errors = result.recv().unwrap();
     assert_eq!(errors.len(), 1);
@@ -376,7 +378,7 @@ fn skipped_terrain_never_publishes_claims_and_a_repair_cannot_change_its_receipt
     assert_ne!(reopened.read_record("poi", 1, 0).unwrap(), old_poi);
     assert_eq!(
         reopened
-            .load(1, 0, registry(), biomes())
+            .load(1, 0, &registry(), biomes())
             .unwrap()
             .get(1, 70, 2),
         1
@@ -409,7 +411,7 @@ fn an_unreadable_poi_record_is_not_overwritten_with_fresh_claims() {
         chunk.set(1, 70, 2, 1);
         Arc::new(chunk)
     });
-    let error = save.save(&chunks, registry(), biomes()).unwrap_err();
+    let error = save.save(&chunks, &registry(), biomes()).unwrap_err();
     assert!(error.to_string().contains("poi record 1,0"), "{error}");
     assert!(save.flush().is_ok());
     assert!(save.ensure_durable().is_err());
@@ -471,7 +473,7 @@ fn synchronous_forceload_generates_after_a_native_read_error() {
     });
     let facts = BlockFacts::load_with_behaviour_json(
         root.path(),
-        registry(),
+        &registry(),
         &serde_json::json!({
             "states": [[0, 0], [0, 0]],
             "blocks": [
@@ -604,7 +606,7 @@ fn save_dir_routes_chunks_entities_and_poi_through_the_backend() {
         .unwrap();
     save.flush().unwrap();
     let loaded = save
-        .load(0, 0, registry(), biomes)
+        .load(0, 0, &registry(), biomes)
         .expect("backend chunk loads");
     assert_same_chunk(&loaded, &chunk, LevelShape::OVERWORLD);
     assert!(backend.chunks.lock().unwrap().contains_key(&(0, 0)));
@@ -809,8 +811,8 @@ fn queued_backend_write_overrides_the_stored_chunk() {
     started
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
-    let queued = save.load(0, 0, registry(), biomes());
-    let far = save.load_far(0, 0, registry(), biomes());
+    let queued = save.load(0, 0, &registry(), biomes());
+    let far = save.load_far(0, 0, &registry(), biomes());
     release.send(()).unwrap();
     save.flush().unwrap();
     assert_eq!(queued.unwrap().get(1, 70, 2), 1);
@@ -833,13 +835,15 @@ fn backend_chunk_tags_decode_without_a_metadata_read() {
         .chunk_tags
         .lock()
         .unwrap()
-        .insert((0, 0), encode(&chunk, registry(), biomes()));
+        .insert((0, 0), encode(&chunk, &registry(), biomes()));
     assert_eq!(
-        save.load(0, 0, registry(), biomes()).unwrap().get(1, 70, 2),
+        save.load(0, 0, &registry(), biomes())
+            .unwrap()
+            .get(1, 70, 2),
         1
     );
     assert_eq!(
-        save.load_far(0, 0, registry(), biomes())
+        save.load_far(0, 0, &registry(), biomes())
             .unwrap()
             .get(1, 70, 2),
         1
@@ -862,11 +866,11 @@ fn native_backend_chunks_feed_far_loads_and_lod() {
     backend.seed_tag(
         "region",
         (0, 0),
-        encode_rest(&chunk, registry(), biomes(), None, save.shape),
+        encode_rest(&chunk, &registry(), biomes(), None, save.shape),
     );
     backend.chunks.lock().unwrap().insert((0, 0), chunk);
     assert_eq!(
-        save.load_far(0, 0, registry(), biomes())
+        save.load_far(0, 0, &registry(), biomes())
             .unwrap()
             .get(1, 70, 2),
         1
@@ -921,7 +925,7 @@ fn native_backend_chunks_intern_saved_fluid_names() {
         ))),
     ));
     backend.chunks.lock().unwrap().insert((0, 0), chunk);
-    assert!(save.load(0, 0, registry(), biomes()).is_some());
+    assert!(save.load(0, 0, &registry(), biomes()).is_some());
     assert!(mod_api::__private::lookup_unresolved_fluid(name).is_some());
 }
 
@@ -937,7 +941,7 @@ fn encoded_rest_uses_calculated_blending_when_the_range_matches() {
     let blending = BlendingData::unpack(-4, 20, Some(&[70.0; 16])).unwrap();
     let rest = encode_rest_saved(
         &chunk,
-        registry(),
+        &registry(),
         biomes(),
         None,
         LevelShape::OVERWORLD,
@@ -1015,7 +1019,7 @@ fn a_store_that_could_not_be_opened_fails_instead_of_falling_back() {
     chunk.set(1, 70, 2, 1);
     let dimension = "minecraft:overworld";
     let anvil = SaveDir::new(dimension_dir(root.path(), dimension), LevelShape::OVERWORLD);
-    let record = Record::Tag(Arc::new(encode(&chunk, registry(), biomes())));
+    let record = Record::Tag(Arc::new(encode(&chunk, &registry(), biomes())));
     super::write_region_records(
         &anvil.root,
         &anvil.regions,
@@ -1032,7 +1036,7 @@ fn a_store_that_could_not_be_opened_fails_instead_of_falling_back() {
     // The region file is still there and untouched.
     assert_eq!(
         anvil
-            .load(0, 0, registry(), biomes())
+            .load(0, 0, &registry(), biomes())
             .unwrap()
             .get(1, 70, 2),
         1

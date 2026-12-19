@@ -1603,7 +1603,7 @@ pub(super) mod tests {
 
     /// Resolve a fixture after registration or a late Parts reinstall from its loaded table.
     pub(in crate::game) fn resolve_parts(game: &super::Game<'_>) -> Result<(), String> {
-        crate::game::api_values::resolve_block_definitions(game.pack.assets.registry)?;
+        crate::game::api_values::resolve_block_definitions(&game.pack.assets.registry)?;
         mod_api::__private::resolve_items(game.items().registry_order.iter().map(|id| &**id))
             .map_err(|errors| format!("fixture item keys refused: {errors:?}"))?;
         game.resolve_parts().map_err(|error| error.to_string())
@@ -2091,7 +2091,7 @@ pub(super) mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let glass = registry.default_state("minecraft:glass").unwrap();
             let source = registry
                 .resolve(&horizon_world::chunk::BlockState {
@@ -2126,7 +2126,7 @@ pub(super) mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| registry.default_state(name).unwrap();
             let dandelion = state("minecraft:dandelion");
             let survives = |game: &mut super::super::Game<'_>, soil: &str| {
@@ -2178,7 +2178,7 @@ pub(super) mod tests {
             game.block_ticks
                 .add_empty_chunk(ChunkPos::new(0, 0))
                 .unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let pos = [5, 63, 4];
             // The dig's progress and the drops of a break by bare hand: (block, its hardness, what
             // vanilla drops by hand, and what the drop is). Vanilla's own rule: a block that
@@ -2242,7 +2242,7 @@ pub(super) mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let pos = [5, 63, 4];
             let lit = |lit: &str| {
                 registry
@@ -2334,7 +2334,7 @@ pub(super) mod tests {
         game.world
             .chunks
             .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let support = registry.default_state(support).unwrap();
         let lever = registry
             .resolve(&horizon_world::chunk::BlockState {
@@ -2441,7 +2441,7 @@ pub(super) mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let grass = registry.default_state("minecraft:grass_block").unwrap();
             game.world.set(0, 63, 0, grass).unwrap();
             let level = game.level(game.dim.id()).unwrap();
@@ -2502,7 +2502,7 @@ pub(super) mod tests {
         with_game(|game| {
             // A server with its stone floor and a bystander fake; the actor is made per call.
             crate::game::native_server::fake_action_tests::fake(game, None, 0);
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let dirt = registry.default_state("minecraft:dirt").unwrap();
             let copper = registry.default_state("minecraft:copper_block").unwrap();
             game.world.set(-2, 64, 0, dirt).unwrap();
@@ -2579,7 +2579,7 @@ pub(super) mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let farmland = registry.default_state("minecraft:farmland").unwrap();
             let wheat = registry.default_state("minecraft:wheat").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
@@ -2621,7 +2621,7 @@ pub(super) mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let grass = registry.default_state("minecraft:grass_block").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let sapling = registry.default_state("minecraft:oak_sapling").unwrap();
@@ -2825,7 +2825,7 @@ pub(super) mod tests {
         signal_reader_game_thread();
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let glass = registry.default_state("minecraft:glass").unwrap();
             let lever = |powered: &str| {
                 registry
@@ -2889,7 +2889,7 @@ pub(super) mod tests {
         tick_neighbours_and_on_place_game_thread();
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| registry.default_state(name).unwrap();
             for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
                 let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
@@ -3057,7 +3057,7 @@ pub(super) mod tests {
             mod_platform::__private::part_tests::install_parts_fixture(&mods).unwrap();
             with_game(|game| {
                 game.options.dedicated = Some(Vec::new());
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let glass = registry.default_state("minecraft:glass").unwrap();
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let redstone = registry.default_state("minecraft:redstone_block").unwrap();
@@ -3197,7 +3197,7 @@ pub(super) mod tests {
         });
         mod_platform::__private::part_tests::pathfindable_game_thread();
         with_game(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let asks = |name: &str, kind: PathComputationType| {
                 let state = registry.default_state(name).unwrap();
                 game.res.rest().mob_data.pathfindable(state, kind)
@@ -3235,7 +3235,7 @@ pub(super) mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let glass = registry.default_state("minecraft:glass").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let lamp_state = |lit: &str| {
@@ -3282,7 +3282,7 @@ pub(super) mod tests {
     /// the moving blocks of another.
     fn piston_pulls_above(game: &mut super::Game<'_>, y: i32, block: &str, above: &str) -> bool {
         use horizon_core::position::BlockPos;
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let state = |name: &str| registry.default_state(name).unwrap();
         let air = state("minecraft:air");
         game.with_level(|b, level, ticks| {
@@ -3383,7 +3383,7 @@ pub(super) mod tests {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| registry.default_state(name).unwrap();
             let (glass, stone, slime) = (
                 state("minecraft:glass"),
@@ -3434,7 +3434,7 @@ pub(super) mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let wire = registry.default_state("minecraft:redstone_wire").unwrap();
             let glass = registry.default_state("minecraft:glass").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
@@ -3470,7 +3470,7 @@ pub(super) mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| registry.default_state(name).unwrap();
             let stone = state("minecraft:stone");
             let torch = state("minecraft:torch");
@@ -5120,7 +5120,7 @@ pub(super) mod tests {
             // Four snow layers: the outline (visual shape) reaches 0.5, the
             // collision shape only 0.375, so a ray at 0.45 hits visually only.
             let snow = {
-                let registry = &game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let mut state = registry
                     .state(registry.default_state("minecraft:snow").unwrap())
                     .unwrap()
@@ -6090,7 +6090,7 @@ pub(super) mod tests {
                 // A resident item breaker keeps its full entity source on the
                 // primary event (cause is the item's id), not a living actor.
                 // The chorus flower's loot table requires `this` to be present.
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let end_stone = registry.default_state("minecraft:end_stone").unwrap();
                 let flower = registry.default_state("minecraft:chorus_flower").unwrap();
                 assert_eq!(
@@ -6745,7 +6745,7 @@ mod sculk_teleport_tests;
 pub(in crate::game) fn face_sturdy_in(
     world: &horizon_client::world::World,
     behaviours: &horizon_world::level::Behaviours,
-    collision: &horizon_world::block_collision::BlockCollisionRegistry<'_>,
+    collision: &horizon_world::block_collision::BlockCollisionRegistry,
     state: BlockStateId,
     pos: [i32; 3],
     face: BlockFace,

@@ -7,7 +7,7 @@ impl SaveDir {
     pub(super) fn encoding_for_save_later(
         &self,
         chunks: &[Arc<Chunk>],
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         biomes: &Arc<Biomes>,
     ) -> Result<Arc<Encoding>> {
         biomes.ensure_saveable()?;

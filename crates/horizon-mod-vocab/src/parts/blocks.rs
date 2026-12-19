@@ -261,12 +261,13 @@ impl BlocksCapabilityProviders for InstalledProviders {
         index: &mut u32,
     ) -> Option<(BlockProviderOf, &'static str, bool)> {
         use crate::content::registry_keys::{block_entity_type_name, block_id};
-        let keys = &installed()?.keys;
+        let installed = installed()?;
+        let keys = &installed.keys;
         let kind = kind.and_then(block_entity_type_name);
         let block = block.and_then(block_id);
         next_merged(
-            providers_at(&keys.capabilities, name, kind),
-            providers_at(&keys.block_capabilities, name, block),
+            providers_at(&keys.capabilities, name, kind.as_deref()),
+            providers_at(&keys.block_capabilities, name, block.as_deref()),
             index,
         )
     }

@@ -337,7 +337,7 @@ fn carry_over(from: &Mob, to: &mut Mob, copy_unfinalized_data: bool) {
     // effect restarts and refills the amount `onEffectStarted` grants, where
     // a plain load would leave the clamped amount to expire with the effect.
     for effect in &from.extra.effects {
-        to.add_effect(effect.id, effect.duration, effect.amplifier);
+        to.add_effect(&effect.id, effect.duration, effect.amplifier);
         // `new MobEffectInstance(effect)` copies its icon flag too.
         if let Some(copy) = to.extra.effects.iter_mut().find(|e| e.id == effect.id) {
             copy.show_icon = effect.show_icon;
@@ -350,7 +350,7 @@ fn carry_over(from: &Mob, to: &mut Mob, copy_unfinalized_data: bool) {
         .extra
         .effects
         .iter()
-        .any(|e| e.id == "minecraft:health_boost")
+        .any(|e| &*e.id == "minecraft:health_boost")
     {
         finalize::health_boost_changed(to);
     }

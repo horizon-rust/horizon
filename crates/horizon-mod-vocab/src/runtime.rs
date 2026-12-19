@@ -389,7 +389,7 @@ pub(crate) fn entered_parts<'a, P: ?Sized>(
                 crate::content::crash::ModCall {
                     id: attached.mod_id,
                     hook,
-                    part: Some(attached.type_name),
+                    part: Some(attached.type_name.into()),
                 },
             );
             &*attached.part

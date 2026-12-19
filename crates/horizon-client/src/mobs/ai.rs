@@ -172,7 +172,7 @@ mod inside_walk_tests {
                     mob.extra
                         .effects
                         .iter()
-                        .any(|effect| effect.id == "minecraft:wither" && effect.duration == 40),
+                        .any(|effect| &*effect.id == "minecraft:wither" && effect.duration == 40),
                     "the wither effect reached the mob's own list"
                 );
                 assert!(crate::block_contact::take_pending().is_empty());
@@ -600,7 +600,7 @@ impl Mob {
             self.extra
                 .effects
                 .iter()
-                .find(|e| e.id == id)
+                .find(|e| &*e.id == id)
                 .map(|e| e.amplifier)
         };
         let dig_speed = amplifier("minecraft:haste").max(amplifier("minecraft:conduit_power"));
@@ -1979,10 +1979,10 @@ fn apply_entity_write(
             // (the effect ticks don't check the mob again).
             if let Some(id) = mod_api::__private::effect_key_id(effect)
                 && m.species() != Species::Wither
-                && m.can_be_affected(id)
+                && m.can_be_affected(&id)
             {
                 m.extra.effects.push(crate::mobs::StoredEffect {
-                    id,
+                    id: (&*id).into(),
                     duration,
                     amplifier: i32::from(amplifier),
                     registry_index: mod_api::__private::effect_index(effect),
@@ -4764,7 +4764,7 @@ pub(crate) fn tick_effects(
         .extra
         .effects
         .iter()
-        .find(|e| e.id == "minecraft:health_boost")
+        .find(|e| &*e.id == "minecraft:health_boost")
         .map(|e| e.amplifier);
     for slot in 0..first {
         let Some(pos) = m
@@ -4775,7 +4775,10 @@ pub(crate) fn tick_effects(
         else {
             continue;
         };
-        let (effect, amp) = (m.extra.effects[pos].id, m.extra.effects[pos].amplifier);
+        let (effect, amp) = (
+            m.extra.effects[pos].id.clone(),
+            m.extra.effects[pos].amplifier,
+        );
         // MobEffectInstance.tickServer: an infinite (-1) effect times its
         // ticks by the mob's tickCount and never counts down.
         let infinite = m.extra.effects[pos].duration == -1;
@@ -4792,7 +4795,7 @@ pub(crate) fn tick_effects(
         let interval = |base: i32| base.wrapping_shr(amp as u32).max(1);
         // A refused mod effect is left at 0 ticks for the retain below.
         let mut expired = false;
-        match effect {
+        match &*effect {
             // PoisonMobEffect.applyEffectTick: hurts any mob above 1 HP. Only
             // `canBeAffected` (asked by addEffect) keeps poison off an undead
             // mob; one loaded with it from its saved data is hurt (#20836).
@@ -4812,7 +4815,7 @@ pub(crate) fn tick_effects(
                 m.apply_heal_or_harm(
                     context,
                     level,
-                    effect == "minecraft:instant_damage",
+                    &*effect == "minecraft:instant_damage",
                     m.kind.flags.undead,
                     amp,
                     1.0,
@@ -4868,25 +4871,25 @@ pub(crate) fn tick_effects(
                 && let Some(chain) = m.extra.effect_chains.iter().position(|e| e.id == effect)
             {
                 let mut hidden = m.extra.effect_chains.remove(chain);
-                if effect == "minecraft:absorption" {
+                if &*effect == "minecraft:absorption" {
                     m.absorption = m.absorption.min(4.0 * (hidden.amplifier + 1) as f32);
                 }
-                m.extra.effects[pos] = super::StoredEffect::from_instance(effect, &hidden);
+                m.extra.effects[pos] = super::StoredEffect::from_instance(&effect, &hidden);
                 m.extra.effects[pos].pass_slot = Some(slot);
                 m.bump_effects_revision();
                 if !structural_edit {
                     revision = m.effects_revision;
                 }
-                if effect == "minecraft:health_boost" {
+                if &*effect == "minecraft:health_boost" {
                     super::finalize::health_boost_changed(m);
                 }
                 m.extra.ambient_effects.retain(|e| *e != effect);
                 if hidden.ambient {
-                    m.extra.ambient_effects.push(effect);
+                    m.extra.ambient_effects.push(effect.clone());
                 }
                 m.extra.hidden_effects.retain(|e| *e != effect);
                 if !hidden.visible {
-                    m.extra.hidden_effects.push(effect);
+                    m.extra.hidden_effects.push(effect.clone());
                 }
                 if let Some(next) = hidden.hidden.take() {
                     m.extra.effect_chains.push(*next);
@@ -4929,7 +4932,7 @@ pub(crate) fn tick_effects(
         != m.extra
             .effects
             .iter()
-            .find(|e| e.id == "minecraft:health_boost")
+            .find(|e| &*e.id == "minecraft:health_boost")
             .map(|e| e.amplifier)
     {
         super::finalize::health_boost_changed(m);

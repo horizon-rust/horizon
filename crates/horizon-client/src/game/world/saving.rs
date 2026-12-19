@@ -237,7 +237,7 @@ impl Game<'_> {
             .save_chunk_tickets(self.streaming.commanded(), self.tickets.portal_tickets())?;
         self.save
             .save_mod_tickets(self.streaming.mod_tickets(), |slot| {
-                mod_api::TicketController::from_slot(slot).map(|c| c.id())
+                mod_api::TicketController::from_slot(slot).map(|c| c.id().to_string())
             })
     }
     pub(super) fn begin_closing_save(&mut self, quit: bool) -> Result<()> {
@@ -425,7 +425,7 @@ impl Game<'_> {
                         self.native_full_chunk_snapshots(&chunks);
                         self.save.save_later_with_poi_claims(
                             &chunks,
-                            self.pack.assets.registry,
+                            self.pack.assets.registry.clone(),
                             world_biomes!(self),
                             None,
                             Some(poi_claims.clone()),
@@ -819,7 +819,7 @@ impl Game<'_> {
         let fence = self.regions.abandoned.as_deref();
         self.save.save_later_with_poi_claims(
             &chunks,
-            self.pack.assets.registry,
+            self.pack.assets.registry.clone(),
             world_biomes!(self),
             fence,
             Some(poi_claims),

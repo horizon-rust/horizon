@@ -262,7 +262,7 @@ fn a_mobs_effect_packets_reach_that_mob() {
         let horse_effects = |game: &mut Game<'_>| {
             let m = game.mob_index.get(&game.mobs, 31).unwrap();
             (m.extra.effects.iter())
-                .map(|e| (e.id, e.duration, e.amplifier))
+                .map(|e| (&*e.id, e.duration, e.amplifier))
                 .collect::<Vec<_>>()
         };
         assert_eq!(horse_effects(game), [("minecraft:levitation", 200, 2)]);

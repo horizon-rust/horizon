@@ -122,13 +122,13 @@ fn background_snapshot_is_written_once_writes_are_awaited() {
     let base = fixture_dir("background");
     let (root, cache) = (base.0.join("resources"), base.0.join(".horizon-cache"));
     let (registry, behaviours) = fixture(&root);
-    let registry: &'static BlockRegistry = Box::leak(Box::new(registry));
+    let registry = Arc::new(registry);
     let stamps_before = stamps(&root);
-    let fresh = BlockFacts::load_with_behaviour_json(&root, registry, &behaviours).unwrap();
+    let fresh = BlockFacts::load_with_behaviour_json(&root, &registry, &behaviours).unwrap();
 
-    store_in_background(&cache, &root, registry, &fresh, &stamps_before).unwrap();
+    store_in_background(&cache, &root, &registry, &fresh, &stamps_before).unwrap();
     wait_for_writes();
-    let restored = load_in(&cache, &root, registry).expect("snapshot hit after waiting");
+    let restored = load_in(&cache, &root, &registry).expect("snapshot hit after waiting");
     assert_eq!(shown(&restored), shown(&fresh));
 }
 

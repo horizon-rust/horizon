@@ -905,13 +905,13 @@ mod tests {
 
     struct TransportResources {
         facts: crate::blocks::BlockFacts,
-        collision: Arc<horizon_world::block_collision::BlockCollisionRegistry<'static>>,
-        suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+        collision: Arc<horizon_world::block_collision::BlockCollisionRegistry>,
+        suffocation: horizon_world::suffocation::SuffocationRegistry,
         fluids: crate::motion::FluidResources,
         attributes: Arc<horizon_world::attributes::entity::Catalog>,
         movement: horizon_world::movement_properties::BoundMovementProperties,
         landing: horizon_world::block_landing::BlockLandingRegistry,
-        climbing: horizon_world::climbing::ClimbingRegistry<'static>,
+        climbing: horizon_world::climbing::ClimbingRegistry,
         data: crate::mobs::MobData,
         biomes: crate::biome::Biomes,
         block_tags: std::collections::HashMap<String, std::collections::HashSet<String>>,
@@ -919,7 +919,7 @@ mod tests {
     }
 
     struct TransportHarness {
-        registry: &'static horizon_world::registry::BlockRegistry,
+        registry: Arc<horizon_world::registry::BlockRegistry>,
         res: &'static TransportResources,
         world: crate::world::World,
         air: horizon_world::registry::BlockStateId,
@@ -1006,24 +1006,28 @@ mod tests {
             ];
             let states: Vec<Tag> = specs.iter().map(|(_, t, _)| t.clone()).collect();
 
-            static REGISTRY: OnceLock<BlockRegistry> = OnceLock::new();
-            let registry = REGISTRY.get_or_init(|| {
-                BlockRegistry::from_nbt(&Tag::compound([
-                    ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-                    ("states", Tag::List(states.clone())),
-                    (
-                        "defaults",
-                        Tag::compound([
-                            ("minecraft:air", Tag::Int(0)),
-                            ("minecraft:copper_chest", Tag::Int(1)),
-                            ("minecraft:chest", Tag::Int(4)),
-                            ("minecraft:barrel", Tag::Int(7)),
-                            ("minecraft:hopper", Tag::Int(8)),
-                        ]),
-                    ),
-                ]))
-                .unwrap()
-            });
+            static REGISTRY: OnceLock<Arc<BlockRegistry>> = OnceLock::new();
+            let registry = REGISTRY
+                .get_or_init(|| {
+                    Arc::new(
+                        BlockRegistry::from_nbt(&Tag::compound([
+                            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                            ("states", Tag::List(states.clone())),
+                            (
+                                "defaults",
+                                Tag::compound([
+                                    ("minecraft:air", Tag::Int(0)),
+                                    ("minecraft:copper_chest", Tag::Int(1)),
+                                    ("minecraft:chest", Tag::Int(4)),
+                                    ("minecraft:barrel", Tag::Int(7)),
+                                    ("minecraft:hopper", Tag::Int(8)),
+                                ]),
+                            ),
+                        ]))
+                        .unwrap(),
+                    )
+                })
+                .clone();
 
             static RESOURCES: OnceLock<TransportResources> = OnceLock::new();
             let res = RESOURCES.get_or_init(|| {
@@ -1122,7 +1126,7 @@ mod tests {
                                 ("shapes", Tag::List(vec![empty_shape, cube_shape])),
                                 ("cached_shapes", Tag::IntArray(cached_shapes)),
                             ]),
-                            registry,
+                            registry.clone(),
                         )
                         .unwrap(),
                     ))
@@ -1131,7 +1135,7 @@ mod tests {
                 let suffocation =
                     crate::mobs::suffocation::bind(collision.clone(), &BTreeSet::new()).unwrap();
                 let fluids = crate::motion::FluidResources::from_registry(
-                    registry,
+                    &registry,
                     &facts,
                     &BTreeSet::new(),
                 )
@@ -1171,7 +1175,7 @@ mod tests {
                             Tag::compound(block_names.iter().map(|n| (*n, block_move()))),
                         ),
                     ]),
-                    registry,
+                    registry.clone(),
                 )
                 .unwrap();
                 let movement = properties.bind(&Default::default()).unwrap();
@@ -1208,7 +1212,7 @@ mod tests {
                 );
                 let no_climbing = BTreeSet::new();
                 let climbing = horizon_world::climbing::ClimbingRegistry::new(
-                    registry,
+                    &registry,
                     &no_climbing,
                     &no_climbing,
                     &no_climbing,
@@ -1257,7 +1261,7 @@ mod tests {
                 professions: crate::mobs::villager::profession_table(),
                 loop_context: crate::test_resources::server_loop_context(),
                 world: &self.world,
-                registry: self.registry,
+                registry: &self.registry,
                 facts: &r.facts,
                 fluid_tables: &r.fluids,
                 attributes: &r.attributes,

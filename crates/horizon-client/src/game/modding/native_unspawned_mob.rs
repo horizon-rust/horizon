@@ -374,7 +374,7 @@ pub(in crate::game) fn spawn_group(group: &SpawnGroup) -> Option<Group> {
         SpawnGroup::Spider { effect } => Group::Spider(match effect {
             Some(id) => {
                 let def = horizon_client_core::potions::effect(&id.to_string())?;
-                Some(horizon_client_core::potions::namespaced(def.id))
+                Some(std::sync::Arc::from(horizon_client_core::potions::namespaced(def.id).into_owned().as_str()))
             }
             None => None,
         }),
@@ -987,7 +987,7 @@ mod tests {
                 },
             ),
             (
-                Group::Spider(Some("minecraft:speed")),
+                Group::Spider(Some(std::sync::Arc::from("minecraft:speed"))),
                 SpawnGroup::Spider {
                     effect: Some(id("minecraft:speed")),
                 },

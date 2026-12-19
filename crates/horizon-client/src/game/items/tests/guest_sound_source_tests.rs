@@ -192,7 +192,7 @@ fn a_guests_beehive_bottle_fill_is_not_sent_back_to_the_guest() {
     let mut resources = None;
     let mut game = guest_game(&mut resources);
     let hive = [2, 4, 3];
-    let registry = &game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let mut state = registry
         .state(registry.default_state("minecraft:beehive").unwrap())
         .unwrap()

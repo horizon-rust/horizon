@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Behaviours::set_cache_dir(dir.into());
     }
     let started = Instant::now();
-    let registry = load_registry(root)?;
+    let registry = std::sync::Arc::new(load_registry(root)?);
     eprintln!(
         "registry_ms={:.3}",
         started.elapsed().as_secs_f64() * 1000.0

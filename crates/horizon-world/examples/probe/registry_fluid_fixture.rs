@@ -78,8 +78,8 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .0
             .tag)
     };
-    let registry = BlockRegistry::from_nbt(&load("block-registry.nbt")?)?;
-    let support = BlockSupportRegistry::from_nbt(&load("cached-support.nbt")?, &registry)?;
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&load("block-registry.nbt")?)?);
+    let support = BlockSupportRegistry::from_nbt(&load("cached-support.nbt")?, registry.clone())?;
     let info: Value = serde_json::from_slice(&fs::read(dir.join("fluid-info.json"))?)?;
     let names = |v: &Value| -> BTreeSet<String> {
         v.as_array()

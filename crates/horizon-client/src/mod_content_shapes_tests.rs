@@ -30,7 +30,7 @@ fn content_shapes_drive_outline_and_collision() {
     );
     let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
     let assets = Assets::load(&root).unwrap();
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = BlockFacts::load(&root, registry).unwrap();
     let (named, _) = nbt::read_named(
         &fs::read(root.join("cached-collision.nbt")).unwrap(),
@@ -266,7 +266,7 @@ fn connecting_blocks_and_vanilla_fences_use_content_tags() {
     )
     .unwrap();
     let assets = Assets::load(&root).unwrap();
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let b = Behaviours::load(registry, &root).unwrap();
 
     struct Level {

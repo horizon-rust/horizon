@@ -386,11 +386,11 @@ mod sweep_tests {
                     .find_map(|event| match event {
                         horizon_client::motion::MotionEvent::InsideEffect {
                             id, duration, ..
-                        } => Some((*id, *duration)),
+                        } => Some((id.clone(), *duration)),
                         _ => None,
                     })
                     .expect("the wither effect crossed to the server");
-                assert_eq!(effect, ("minecraft:wither", 40));
+                assert_eq!(effect, ("minecraft:wither".into(), 40));
                 assert!(horizon_client::block_contact::take_pending().is_empty());
             });
         });
@@ -586,17 +586,17 @@ mod sweep_tests {
                     .filter_map(|event| match event {
                         horizon_client::motion::MotionEvent::InsideEffect {
                             id, duration, ..
-                        } => Some((*id, *duration)),
+                        } => Some((id.clone(), *duration)),
                         _ => None,
                     })
                     .collect();
                 assert_eq!(
                     effects,
                     vec![
-                        ("minecraft:wither", 40),
-                        ("minecraft:speed", 20),
-                        ("minecraft:wither", 40),
-                        ("minecraft:speed", 20),
+                        ("minecraft:wither".into(), 40),
+                        ("minecraft:speed".into(), 20),
+                        ("minecraft:wither".into(), 40),
+                        ("minecraft:speed".into(), 20),
                     ],
                     "each contact's writes flush in InsideEffect order: the FREEZE slot before the EXTINGUISH slot"
                 );

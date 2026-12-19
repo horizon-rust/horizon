@@ -4629,13 +4629,13 @@ impl Game<'_> {
     pub(in crate::game) fn max_stack_size(&self, item: mod_api::ItemKey) -> Option<u32> {
         self.res
             .items()
-            .get(mod_api::__private::item_key_id(item)?)
+            .get(&mod_api::__private::item_key_id(item)?)
             .map(|i| i.max_stack)
     }
     pub(in crate::game) fn max_damage(&self, item: mod_api::ItemKey) -> Option<u32> {
         self.res
             .items()
-            .get(mod_api::__private::item_key_id(item)?)
+            .get(&mod_api::__private::item_key_id(item)?)
             .map(|i| i.max_damage)
     }
     pub(in crate::game) fn item_key(&self, id: &mod_api::Identifier) -> Option<mod_api::ItemKey> {
@@ -4672,7 +4672,7 @@ impl Game<'_> {
             return false;
         }
         let state = self.world.block(pos[0], pos[1], pos[2]);
-        let Some(id) = property_change(self.pack.assets.registry, state, key, value) else {
+        let Some(id) = property_change(&self.pack.assets.registry, state, key, value) else {
             return false;
         };
         let at = BlockPos::new(pos[0], pos[1], pos[2]);
@@ -5219,7 +5219,8 @@ impl Game<'_> {
         mod_id: &str,
         name: &str,
     ) -> Option<(String, ClientModifiers)> {
-        let (_, registration) = mod_api::__private::key_mappings()
+        let mappings = mod_api::__private::key_mappings();
+        let (_, registration) = mappings
             .iter()
             .find(|(owner, mapping)| *owner == mod_id && mapping.id == name)?;
         let (key, modifiers) = self.settings.mods.binding(
@@ -5409,7 +5410,7 @@ impl Game<'_> {
         count: u32,
     ) -> Result<(), String> {
         let item = mod_api::__private::item_key_id(item).ok_or("unknown item key")?;
-        self.recipe_give(item, count)
+        self.recipe_give(&item, count)
     }
     /// Creative mode only: gives the player `stack`, preserving components, damage, and the
     /// stack's own `max_stack_size`, syncing changed slots immediately on a remote client, and

@@ -126,7 +126,7 @@ fn fluid_kind(fluid: &str) -> Option<FluidKind> {
 /// The world fluid a registered key names. None for a tank-only fluid, which has no world
 /// form, and for a key the registry doesn't hold.
 pub(super) fn engine_fluid_kind(fluid: FluidKey) -> Option<FluidKind> {
-    FluidKind::from_name(mod_api::__private::fluid_id(fluid)?)
+    FluidKind::from_name(&mod_api::__private::fluid_id(fluid)?)
 }
 
 /// The blocks around one position of a level, as `FluidState.getHeight` reads them: an unloaded
@@ -207,7 +207,7 @@ impl Game<'_> {
     /// The fluid state `state` holds (`BlockState.getFluidState`): water for a waterlogged state,
     /// the empty fluid for most. None for an id no state has.
     pub(super) fn state_fluid_state(&self, state: BlockStateId) -> Option<FluidState> {
-        state_fluid(self.res.behaviours(), self.pack.assets.registry, state)
+        state_fluid(self.res.behaviours(), &self.pack.assets.registry, state)
     }
 
     /// Whether `fluid` is in the fluid tag `tag` (`FluidState.is(TagKey)`, `minecraft:water` or
@@ -359,16 +359,16 @@ impl Game<'_> {
     /// bucket, mob buckets, non-bucket items, and ambiguous declarations.
     pub(super) fn bucket_fluid(&self, item: mod_api::ItemKey) -> Option<mod_api::FluidKey> {
         let id = mod_api::__private::item_key_id(item)?;
-        let fluid = match id {
+        let fluid = match &*id {
             "minecraft:water_bucket" => "minecraft:water",
             "minecraft:lava_bucket" => "minecraft:lava",
             _ => {
-                if let Some(fluid) = horizon_world::fluid::mod_fluid_of_bucket(id) {
+                if let Some(fluid) = horizon_world::fluid::mod_fluid_of_bucket(&id) {
                     return mod_api::__private::fluid_key(&fluid.get().id);
                 }
-                self.mod_declared_bucket(id)?;
+                self.mod_declared_bucket(&id)?;
                 return horizon_client::mod_content::declared_bucket_fluid(
-                    id,
+                    &id,
                     mod_api::__private::fluid_key,
                 );
             }
@@ -426,7 +426,7 @@ impl Game<'_> {
             self.levels.parked_world(dim)
         }
         .ok_or(NativeBlockReadError::UnavailableDimension)?;
-        read_block(world, self.pack.assets.registry, pos)
+        read_block(world, &self.pack.assets.registry, pos)
     }
 }
 
@@ -608,7 +608,7 @@ mod tests {
             let smelting = game.recipes_of_type("minecraft:smelting");
             let iron = smelting
                 .iter()
-                .find(|recipe| recipe.id == "minecraft:iron_ingot_from_smelting_raw_iron")
+                .find(|recipe| &*recipe.id == "minecraft:iron_ingot_from_smelting_raw_iron")
                 .expect("vanilla's smelting recipe of raw iron");
             assert_eq!(iron.json["cookingtime"], 200);
             assert_eq!(iron.cooking_time, Some(200));
@@ -619,7 +619,7 @@ mod tests {
             let shaped = game.recipes_of_type("minecraft:crafting");
             let bucket = shaped
                 .iter()
-                .find(|recipe| recipe.id == "minecraft:bucket")
+                .find(|recipe| &*recipe.id == "minecraft:bucket")
                 .expect("vanilla's bucket recipe");
             assert_eq!(bucket.ingredients.len(), 3, "its pattern's three cells");
             assert_eq!(bucket.results[0].item.as_ref(), "minecraft:bucket");
@@ -667,7 +667,7 @@ mod tests {
             let dir =
                 std::env::temp_dir().join(format!("horizon-tag-reads-{}", std::process::id()));
             game.session_lock = Some(horizon_client::save::SessionLock::acquire(&dir).unwrap());
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let water = registry.default_state("minecraft:water").unwrap();
             let slab = game
@@ -932,7 +932,7 @@ mod tests {
                 let hit = super::super::native_hooks::HitLevel::new(
                     horizon_client::health::DamageLevel::of(
                         &mut game.world,
-                        game.pack.assets.registry,
+                        &game.pack.assets.registry,
                         Some(world_items!(game)),
                         Some(&game.pack.block_registries),
                         &game.damage_hooks,
@@ -971,7 +971,7 @@ mod tests {
                 let hit = super::super::native_hooks::HitLevel::new(
                     horizon_client::health::DamageLevel::of(
                         &mut game.world,
-                        game.pack.assets.registry,
+                        &game.pack.assets.registry,
                         None,
                         None,
                         &game.damage_hooks,

@@ -39,9 +39,7 @@ impl ItemPart for Probe {
         event: &mut OnDroppedByPlayerEvent<'_>,
     ) -> Flow {
         let mut heard = self.0.lock().unwrap();
-        let item = mod_api::__private::item_key_id(event.stack.item())
-            .unwrap()
-            .to_owned();
+        let item = mod_api::__private::item_key_id(event.stack.item()).unwrap().to_string();
         heard
             .drops
             .push((event.player.uuid(), item, event.stack.count(), event.all));

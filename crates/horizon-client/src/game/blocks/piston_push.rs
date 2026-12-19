@@ -361,7 +361,7 @@ impl Game<'_> {
         {
             let (world, registry, facts, collision) = (
                 &self.world,
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 self.res.facts(),
                 self.collision,
             );
@@ -1415,7 +1415,7 @@ impl Game<'_> {
             let world = self.mob_world_base(&[]);
             let mut level = horizon_client::health::DamageLevel::lent(
                 &self.world,
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 &mut lent,
                 Some(world_items!(self)),
                 Some(&self.pack.block_registries),
@@ -1935,7 +1935,7 @@ mod order_tests {
         .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let moving = registry.default_state("minecraft:moving_piston").unwrap();
         let mut chunk = Chunk::empty(0, 0);
@@ -2060,7 +2060,7 @@ mod order_tests {
         .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let moving = registry.default_state("minecraft:moving_piston").unwrap();
         let mut chunk = Chunk::empty(0, 0);
@@ -2161,7 +2161,7 @@ mod order_tests {
         .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let moving = registry.default_state("minecraft:moving_piston").unwrap();
         let mut chunk = Chunk::empty(0, 0);
@@ -2253,7 +2253,7 @@ mod order_tests {
         .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let slime = registry.default_state("minecraft:slime_block").unwrap();
         let moving = registry.default_state("minecraft:moving_piston").unwrap();

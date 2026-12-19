@@ -83,7 +83,7 @@ fn pig(game: &Game<'_>, n: i32) -> Option<(i32, i32, f32)> {
         .mobs
         .iter()
         .find(|m| game.persist.uuid_of(m.id) == Some([0, 12183, 0, n]))?;
-    let speed = m.extra.effects.iter().find(|e| e.id == "minecraft:speed");
+    let speed = m.extra.effects.iter().find(|e| &*e.id == "minecraft:speed");
     Some((speed.map_or(0, |e| e.duration), m.hurt_time, m.health))
 }
 

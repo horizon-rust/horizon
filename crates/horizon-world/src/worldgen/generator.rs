@@ -216,7 +216,7 @@ fn joined<T>(thread: std::thread::JoinHandle<T>) -> T {
 /// heightmaps primed. Fluid positions scheduled for postprocessing are kept in
 /// `terrain.postprocessing()`.
 pub struct ProtoChunk {
-    pub terrain: TerrainChunk<'static, GenBlockStates>,
+    pub terrain: TerrainChunk<GenBlockStates>,
     biomes: Arc<BiomeChunk<BiomeId>>,
     data: Arc<GeneratorData>,
     decorated: bool,
@@ -672,7 +672,7 @@ impl SurfaceBiomeRegion {
 /// `NoiseGeneratorSettings`' `default_block` and `default_fluid`: a block state
 /// in 26.3's form, the id alone or `{"id", "properties"}`.
 fn state(
-    codec: &crate::registry::BlockStateJsonCodec<'_>,
+    codec: &crate::registry::BlockStateJsonCodec,
     raw: &Value,
 ) -> Result<BlockStateId, GeneratorError> {
     codec
@@ -719,7 +719,7 @@ where
         regions: Option<&RegionLayout>,
         coordinate_map: Option<std::sync::Arc<dyn horizon_core::density::CoordinateMap>>,
     ) -> Result<Self, GeneratorError> {
-        let registry = data.registry;
+        let registry = &data.registry;
         let root = random.fork_positional();
         let DecodedNoiseSettings {
             settings,
@@ -1228,7 +1228,7 @@ where
             pos,
             self.settings.level_min_y,
             self.settings.level_height,
-            data.registry,
+            data.registry.clone(),
             data.states.clone(),
         )
         .map_err(stage("noise"))?;
@@ -1346,7 +1346,7 @@ where
                     self.root
                         .from_hash_of("minecraft:aquifer")
                         .fork_positional(),
-                    RegistryAquiferBlockStates::new(data.registry).map_err(stage("aquifer"))?,
+                    RegistryAquiferBlockStates::new(&data.registry).map_err(stage("aquifer"))?,
                     volume,
                     context,
                 )
@@ -1606,7 +1606,7 @@ where
         use super::structure::start::NoiseBlock;
         let (min, height) = self.column_range();
         column.resize(min, height as usize);
-        let registry = self.data.registry;
+        let registry = &self.data.registry;
         self.noise_column(worker, x, z, &mut |y, state| {
             let props = self.data.states.get(state);
             let block = if props.is_air() {
@@ -1657,7 +1657,7 @@ where
         let context = &mut worker.column_context;
         context.reset();
         let mut aquifer: Box<dyn TerrainAquifer> = match &self.aquifer {
-            Some(samplers) => match RegistryAquiferBlockStates::new(self.data.registry)
+            Some(samplers) => match RegistryAquiferBlockStates::new(&self.data.registry)
                 .ok()
                 .and_then(|blocks| {
                     NoiseBasedAquifer::new(
@@ -2232,7 +2232,7 @@ pub(super) struct WorkerState {
     uniform_biomes: UniformSurfaceBiomes,
     /// Empty stand-in chunks recycled across decorated chunks so decoration
     /// does not allocate 9 throwaway `TerrainChunk`s per chunk.
-    pub(super) decor_standins: Vec<TerrainChunk<'static, GenBlockStates>>,
+    pub(super) decor_standins: Vec<TerrainChunk<GenBlockStates>>,
     /// Uniform-biome section cache recycled across decorated chunks.
     pub(super) decor_uniform_biomes: Vec<u32>,
 }
@@ -3990,8 +3990,11 @@ mod tests {
             ["minecraft:jigsaw", false, false, "x", {"id": "minecraft:jigsaw", "properties": {"orientation": "down_north"}}]
         ], "defaults": {"minecraft:stone": 0, "minecraft:jigsaw": 1}}"#;
         let (registry, _) = BlockRegistry::from_facts_json_bytes(facts).unwrap();
-        let codec =
-            crate::registry::BlockStateJsonCodec::new(&registry, Default::default()).unwrap();
+        let codec = crate::registry::BlockStateJsonCodec::new(
+            std::sync::Arc::new(registry),
+            Default::default(),
+        )
+        .unwrap();
         let read = |raw: Value| state(&codec, &raw).map(|id| id.0);
         assert_eq!(read(Value::from("minecraft:stone")).unwrap(), 0);
         assert_eq!(
@@ -4223,7 +4226,7 @@ mod tests {
         .expect("serialize synthetic block facts");
         let (registry, _) =
             BlockRegistry::from_facts_json_bytes(&facts_bytes).expect("build block registry");
-        let registry: &'static BlockRegistry = Box::leak(Box::new(registry));
+        let registry = std::sync::Arc::new(registry);
 
         let write_json = |rel: &str, value: &Value| {
             fs::write(
@@ -4318,8 +4321,8 @@ mod tests {
             "file/p",
             r#"{"values":["minecraft:lava"]}"#.into(),
         );
-        let data =
-            GeneratorData::load_with(dir.path(), registry, &ov).expect("load synthetic data");
+        let data = GeneratorData::load_with(dir.path(), registry.clone(), &ov)
+            .expect("load synthetic data");
 
         let resources = data.feature_resources.as_ref().expect("feature resources");
         assert_eq!(
@@ -4342,14 +4345,14 @@ mod tests {
     #[ignore = "daily"]
     fn a_level_stem_naming_an_unknown_generator_is_an_error() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+        let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
         let mut ov = WorldgenOverrides::default();
         ov.set(
             overrides::DIMENSIONS,
             "test:gone",
             r#"{"type":"minecraft:overworld","generator":{"type":"test:gone"}}"#.to_owned(),
         );
-        let data = GeneratorData::load_with(&root.join("worldgen"), registry, &ov).unwrap();
+        let data = GeneratorData::load_with(&root.join("worldgen"), registry.clone(), &ov).unwrap();
         let open = |dimension| {
             OverworldGenerator::for_world(data.clone(), 0, "minecraft:normal", dimension, false)
         };
@@ -4365,9 +4368,9 @@ mod tests {
     #[ignore = "daily"]
     fn a_pack_level_stem_names_taller_noise_which_clamps_to_the_build_height() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+        let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
         let dir = root.join("worldgen");
-        let vanilla = GeneratorData::load(&dir, registry).unwrap();
+        let vanilla = GeneratorData::load(&dir, registry.clone()).unwrap();
         let mut settings: Value =
             serde_json::from_str(&vanilla.settings["minecraft:overworld"]).unwrap();
         settings["noise"]["height"] = 2096.into();
@@ -4382,7 +4385,7 @@ mod tests {
             "minecraft:overworld",
             stem.to_string(),
         );
-        let packed = GeneratorData::load_with(&dir, registry, &ov).unwrap();
+        let packed = GeneratorData::load_with(&dir, registry.clone(), &ov).unwrap();
         assert!(packed.warnings().is_empty(), "{:?}", packed.warnings());
         let (asked, kept) = OverworldGenerator::new(packed, 0)
             .unwrap()
@@ -4400,8 +4403,8 @@ mod tests {
     #[ignore = "daily"]
     fn an_empty_noise_column_above_the_level_floor_has_the_level_min_y_as_base_height() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
+        let data = GeneratorData::load(&root.join("worldgen"), registry.clone()).unwrap();
         let preset: Value = serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
         let mut settings: Value =
             serde_json::from_str(&data.settings["minecraft:floating_islands"]).unwrap();
@@ -4434,8 +4437,8 @@ mod tests {
     #[ignore = "daily"]
     fn end_identity_surface_matches_normal_surface_and_rejects_custom_rules() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
+        let data = GeneratorData::load(&root.join("worldgen"), registry.clone()).unwrap();
         let preset: Value = serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
         let settings: Value = serde_json::from_str(&data.settings["minecraft:end"]).unwrap();
         let mut pipeline = Pipeline::new(
@@ -4718,10 +4721,10 @@ mod tests {
     #[ignore = "daily"]
     fn reduced_far_detail_paints_only_the_top_of_a_wide_column() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
+        let registry =
+            std::sync::Arc::new(crate::level::data::load_registry(&root).expect("registry"));
+        let data =
+            GeneratorData::load(&root.join("worldgen"), registry.clone()).expect("worldgen data");
         let generator = OverworldGenerator::without_structures(data, 1234).expect("generator");
         let mut worker = generator.worker();
         // The block a column holds at `y`, where its spans cover it.
@@ -4767,10 +4770,10 @@ mod tests {
     #[ignore = "daily"]
     fn far_surface_matches_undecorated_land_and_keeps_end_void() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
+        let registry =
+            std::sync::Arc::new(crate::level::data::load_registry(&root).expect("registry"));
+        let data =
+            GeneratorData::load(&root.join("worldgen"), registry.clone()).expect("worldgen data");
         let generator =
             OverworldGenerator::without_structures(data.clone(), 1234).expect("generator");
         let mut worker = generator.worker();
@@ -4864,10 +4867,9 @@ mod tests {
     #[ignore = "daily"]
     fn local_carver_cache_is_worker_owned_and_eviction_preserves_terrain() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        let registry =
+            std::sync::Arc::new(crate::level::data::load_registry(&root).expect("registry"));
+        let data = GeneratorData::load(&root.join("worldgen"), registry.clone()).unwrap();
         let generator = OverworldGenerator::new(data.clone(), 12345).unwrap();
         let mut first = generator.worker();
         let mut second = generator.worker();
@@ -4955,10 +4957,9 @@ mod tests {
     /// checkout has none: its callers are `#[ignore = "daily"]` tests.
     fn prepared_data() -> Arc<GeneratorData> {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
-        GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data")
+        let registry =
+            std::sync::Arc::new(crate::level::data::load_registry(&root).expect("registry"));
+        GeneratorData::load(&root.join("worldgen"), registry.clone()).expect("worldgen data")
     }
 
     /// A superflat world decorates with what `adjustGenerationSettings` keeps of its biome
@@ -5036,9 +5037,8 @@ mod tests {
     #[ignore = "daily"]
     fn a_pack_level_stem_with_a_flat_generator_opens_over_its_dimension_type() {
         let root = test_root();
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
+        let registry =
+            std::sync::Arc::new(crate::level::data::load_registry(&root).expect("registry"));
         let mut ov = WorldgenOverrides::default();
         ov.set(
             overrides::DIMENSION_TYPES,
@@ -5063,7 +5063,7 @@ mod tests {
         );
         ov.set(overrides::DIMENSIONS, "test:void", flat("test:deep", ""));
         ov.set(overrides::DIMENSIONS, "test:high", flat("test:high", stone));
-        let data = GeneratorData::load_with(&root.join("worldgen"), registry, &ov).unwrap();
+        let data = GeneratorData::load_with(&root.join("worldgen"), registry.clone(), &ov).unwrap();
         let open = |dimension| {
             OverworldGenerator::for_world(data.clone(), 0, "minecraft:normal", dimension, false)
         };
@@ -5135,10 +5135,10 @@ mod tests {
     #[ignore = "daily"]
     fn a_superflat_base_height_reads_layers_up_to_the_top_y_as_an_index() {
         let root = test_root();
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
+        let registry =
+            std::sync::Arc::new(crate::level::data::load_registry(&root).expect("registry"));
+        let data =
+            GeneratorData::load(&root.join("worldgen"), registry.clone()).expect("worldgen data");
         let settings = FlatSettings {
             layers: vec![
                 ("minecraft:bedrock".into(), 1),
@@ -5460,10 +5460,10 @@ mod tests {
     #[ignore = "daily"]
     fn released_caches_generate_the_same_chunks() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
+        let registry =
+            std::sync::Arc::new(crate::level::data::load_registry(&root).expect("registry"));
+        let data =
+            GeneratorData::load(&root.join("worldgen"), registry.clone()).expect("worldgen data");
         let preset: Value = serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
         let generator_json = &preset["dimensions"]["minecraft:overworld"]["generator"];
         let settings: Value =
@@ -5531,12 +5531,11 @@ mod tests {
     #[ignore = "daily"]
     fn a_chunk_shaper_keeps_structures_out_of_its_shape() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
+        let registry =
+            std::sync::Arc::new(crate::level::data::load_registry(&root).expect("registry"));
         let pipeline = || {
-            let data =
-                GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
+            let data = GeneratorData::load(&root.join("worldgen"), registry.clone())
+                .expect("worldgen data");
             let preset: Value =
                 serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
             let generator_json = preset["dimensions"]["minecraft:overworld"]["generator"].clone();
@@ -5718,7 +5717,7 @@ mod tests {
             chunk_shaper: Some(Arc::new(Columns)),
         };
         let mut worker = generator.worker();
-        let registry = generator.data().registry;
+        let registry = generator.data().registry_arc();
         let state = |name| registry.default_state(name).unwrap();
         let shaped = |worker: &mut GeneratorWorker, x| {
             let sample = worker.surface_sample(x, 0).expect("generated surface");
@@ -5758,10 +5757,10 @@ mod tests {
     #[ignore = "daily"]
     fn concurrent_neighbours_share_results_and_survive_invalidation() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry = Box::leak(Box::new(
-            crate::level::data::load_registry(&root).expect("registry"),
-        ));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
+        let registry =
+            std::sync::Arc::new(crate::level::data::load_registry(&root).expect("registry"));
+        let data =
+            GeneratorData::load(&root.join("worldgen"), registry.clone()).expect("worldgen data");
         let preset: Value = serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
         let generator_json = &preset["dimensions"]["minecraft:overworld"]["generator"];
         let settings: Value =
@@ -5867,8 +5866,8 @@ mod tests {
         let root = std::path::PathBuf::from(
             std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"),
         );
-        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
+        let data = GeneratorData::load(&root.join("worldgen"), registry.clone()).unwrap();
         for seed in [12345, 1234] {
             for (dimension, names) in [
                 (
@@ -6014,9 +6013,12 @@ mod tests {
     }
     /// The block registry the worldgen bundle needs. `GeneratorData` keeps it
     /// for as long as the generator lives, so it is shared, not freed.
-    static TEST_REGISTRY: std::sync::LazyLock<BlockRegistry> = std::sync::LazyLock::new(|| {
-        crate::level::data::load_registry(&test_root()).expect("registry")
-    });
+    static TEST_REGISTRY: std::sync::LazyLock<std::sync::Arc<BlockRegistry>> =
+        std::sync::LazyLock::new(|| {
+            std::sync::Arc::new({
+                crate::level::data::load_registry(&test_root()).expect("registry")
+            })
+        });
 
     /// The world presets with their own noise settings generate the terrain
     /// those settings describe: the amplified and large-biome presets are not
@@ -6025,8 +6027,8 @@ mod tests {
     #[ignore = "daily"]
     fn world_presets_use_their_own_noise_settings() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let data =
-            GeneratorData::load(&root.join("worldgen"), &TEST_REGISTRY).expect("worldgen data");
+        let data = GeneratorData::load(&root.join("worldgen"), TEST_REGISTRY.clone())
+            .expect("worldgen data");
         let surface = |preset: &str| {
             let generator = OverworldGenerator::for_world(
                 data.clone(),
@@ -6237,14 +6239,14 @@ mod tests {
 
     pub(super) struct SyntheticReuseFixture {
         pub(super) data: Arc<GeneratorData>,
-        registry: &'static BlockRegistry,
+        registry: std::sync::Arc<BlockRegistry>,
         _dir: TempDirGuard,
     }
 
     pub(super) fn build_synthetic_reuse_data() -> SyntheticReuseFixture {
         use horizon_core::geometry::{Axis, VoxelShape};
         use horizon_core::nbt::{JavaString, Limits, NamedTag, Tag, write_named};
-        static REGISTRY: OnceLock<&'static BlockRegistry> = OnceLock::new();
+        static REGISTRY: OnceLock<std::sync::Arc<BlockRegistry>> = OnceLock::new();
         static META: OnceLock<(
             Vec<Tag>,
             Vec<(bool, bool)>,
@@ -6417,10 +6419,10 @@ mod tests {
                 ),
             ]))
             .unwrap();
-            let _ = REGISTRY.set(Box::leak(Box::new(registry)));
+            let _ = REGISTRY.set(std::sync::Arc::new(registry));
             (states_nbt, flags, cached_shapes, block_props)
         });
-        let registry = *REGISTRY.get().unwrap();
+        let registry = REGISTRY.get().unwrap().clone();
 
         let guard = TempDirGuard::create("horizon-worker-reuse-test");
         let dir = guard.path();
@@ -7073,7 +7075,7 @@ mod tests {
             )],
         );
 
-        let data = GeneratorData::load(dir, registry).unwrap();
+        let data = GeneratorData::load(dir, registry.clone()).unwrap();
         assert!(data.warnings().is_empty(), "{:?}", data.warnings());
         SyntheticReuseFixture {
             data,
@@ -7375,7 +7377,7 @@ mod tests {
             bad_region[0].position(),
             min_y,
             16,
-            fixture.registry,
+            fixture.registry.clone(),
             fixture.data.block_states().clone(),
         )
         .unwrap();
@@ -7425,8 +7427,8 @@ mod tests {
     #[ignore = "daily"]
     fn worker_reuse_matches_fresh_workers_on_overworld_bundle() {
         let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
-        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
-        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
+        let data = GeneratorData::load(&root.join("worldgen"), registry.clone()).unwrap();
         let generator = OverworldGenerator::new(data, 12345).unwrap();
         let centers = [ChunkPos::new(0, 0), ChunkPos::new(3, 0)];
         let order_a = [1, 0];
@@ -7484,7 +7486,7 @@ mod tests {
         .expect("serialize synthetic block facts");
         let (registry, _) =
             BlockRegistry::from_facts_json_bytes(&facts_bytes).expect("build block registry");
-        let registry: &'static BlockRegistry = Box::leak(Box::new(registry));
+        let registry = std::sync::Arc::new(registry);
 
         let write_json = |rel: &str, value: &Value| {
             fs::write(
@@ -7727,8 +7729,8 @@ mod tests {
             )],
         );
 
-        let data =
-            GeneratorData::load(dir.path(), registry).expect("load synthetic generator data");
+        let data = GeneratorData::load(dir.path(), registry.clone())
+            .expect("load synthetic generator data");
         let plains_id = data.biome_id("minecraft:plains").expect("plains biome id");
         let grass_id = registry
             .default_state("minecraft:grass_block")
@@ -8039,7 +8041,7 @@ mod tests {
         .expect("serialize synthetic block facts");
         let (registry, _) =
             BlockRegistry::from_facts_json_bytes(&facts_bytes).expect("build block registry");
-        let registry: &'static BlockRegistry = Box::leak(Box::new(registry));
+        let registry = std::sync::Arc::new(registry);
         let state_count = registry.len();
 
         let write_json = |rel: &str, value: &Value| {
@@ -8483,8 +8485,8 @@ mod tests {
             )],
         );
 
-        let data =
-            GeneratorData::load(dir.path(), registry).expect("load synthetic generator data");
+        let data = GeneratorData::load(dir.path(), registry.clone())
+            .expect("load synthetic generator data");
         let seed = 0x005E_ED19_537A_i64;
         let new_generator = || {
             OverworldGenerator::for_world(

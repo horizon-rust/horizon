@@ -88,10 +88,10 @@ fn state_facts(name: &str, solid: bool) -> crate::blocks::StateFacts {
 }
 
 struct Shared {
-    registry: &'static BlockRegistry,
+    registry: Arc<BlockRegistry>,
     facts: crate::blocks::BlockFacts,
-    collision: Arc<BlockCollisionRegistry<'static>>,
-    suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+    collision: Arc<BlockCollisionRegistry>,
+    suffocation: horizon_world::suffocation::SuffocationRegistry,
     fluids: crate::motion::FluidResources,
     attributes: Arc<horizon_world::attributes::entity::Catalog>,
     movement: horizon_world::movement_properties::BoundMovementProperties,
@@ -99,7 +99,7 @@ struct Shared {
     data: crate::mobs::MobData,
     biomes: crate::biome::Biomes,
     block_tags: HashMap<String, HashSet<String>>,
-    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
+    climbing: horizon_world::climbing::ClimbingRegistry,
     lid_openers: HashMap<(i32, i32, i32), i32>,
     items: crate::items::Items,
 }
@@ -128,14 +128,14 @@ fn shared() -> &'static Shared {
             ("minecraft:lectern", Tag::Int(2)),
             ("minecraft:red_bed", Tag::Int(3)),
         ]);
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
+        let registry = Arc::new(
             BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
                 ("states", Tag::List(states.clone())),
                 ("defaults", defaults),
             ]))
             .unwrap(),
-        ));
+        );
         let facts = crate::blocks::BlockFacts {
             states: vec![
                 state_facts("minecraft:air", false),
@@ -160,7 +160,7 @@ fn shared() -> &'static Shared {
                         ("shapes", Tag::List(vec![empty_shape, full_shape])),
                         ("cached_shapes", Tag::IntArray(vec![0, 1, 1, 0])),
                     ]),
-                    registry,
+                    registry.clone(),
                 )
                 .unwrap(),
             ))
@@ -169,7 +169,7 @@ fn shared() -> &'static Shared {
         let suffocation =
             crate::mobs::suffocation::bind(collision.clone(), &BTreeSet::new()).unwrap();
         let fluids =
-            crate::motion::FluidResources::from_registry(registry, &facts, &BTreeSet::new())
+            crate::motion::FluidResources::from_registry(&registry, &facts, &BTreeSet::new())
                 .unwrap();
         let attributes = Arc::new(
             horizon_world::attributes::entity::Catalog::from_json(&serde_json::json!({
@@ -204,7 +204,7 @@ fn shared() -> &'static Shared {
                     ]),
                 ),
             ]),
-            registry,
+            registry.clone(),
         )
         .unwrap();
         let movement = properties.bind(&Default::default()).unwrap();
@@ -254,7 +254,7 @@ fn shared() -> &'static Shared {
         let _ = std::fs::remove_dir_all(&root);
         let no_climbing = BTreeSet::new();
         let climbing = horizon_world::climbing::ClimbingRegistry::new(
-            registry,
+            &registry,
             &no_climbing,
             &no_climbing,
             &no_climbing,
@@ -338,7 +338,7 @@ impl Fixture {
             professions: crate::mobs::villager::profession_table(),
             loop_context: crate::test_resources::server_loop_context(),
             world: &self.world,
-            registry: s.registry,
+            registry: &s.registry,
             facts: &s.facts,
             fluid_tables: &s.fluids,
             attributes: &s.attributes,
@@ -406,7 +406,7 @@ impl Fixture {
     pub fn damage_level<'a>(&'a self, lent: &'a mut crate::health::LentLevel) -> DamageLevel<'a> {
         DamageLevel::lent(
             &self.world,
-            self.shared.registry,
+            &self.shared.registry,
             lent,
             Some(&self.shared.items),
             None,

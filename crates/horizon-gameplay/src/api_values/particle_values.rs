@@ -63,9 +63,10 @@ impl<C: ParticleItems + ?Sized> TryIntoEngine<C> for ApiOptions {
             ),
             ParticleKind::Custom => (
                 ParticleType::Smoke,
-                Some(std::borrow::Cow::Borrowed(
+                Some(std::borrow::Cow::Owned(
                     mod_api::__private::particle_name(self.ty)
-                        .ok_or(ParticleValueError::UnknownProvider)?,
+                        .ok_or(ParticleValueError::UnknownProvider)?
+                        .to_string(),
                 )),
             ),
         };

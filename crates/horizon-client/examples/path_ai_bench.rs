@@ -301,8 +301,8 @@ struct Resources {
     types: horizon_client::mobs::MobTypes,
     biomes: Biomes,
     items: Items,
-    collision: Arc<horizon_world::block_collision::BlockCollisionRegistry<'static>>,
-    suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+    collision: Arc<horizon_world::block_collision::BlockCollisionRegistry>,
+    suffocation: horizon_world::suffocation::SuffocationRegistry,
     loop_context: &'static horizon_world::native_load_context::LoopContext,
     lid_openers: HashMap<(i32, i32, i32), i32>,
     empty_stands: [(u32, horizon_client::mobs::TargetInfo); 0],
@@ -310,7 +310,7 @@ struct Resources {
 
 fn load_resources(root: &Path) -> Result<Resources, String> {
     let assets = Assets::load(root).map_err(|e| format!("assets: {e:?}"))?;
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = BlockFacts::load(root, registry).map_err(|e| format!("facts: {e:?}"))?;
     let motion = MotionResources::load(root, &assets).map_err(|e| format!("motion: {e:?}"))?;
     let source = horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf());
@@ -331,7 +331,7 @@ fn load_resources(root: &Path) -> Result<Resources, String> {
     let collision =
         Arc::new(collisions::load(root, registry).map_err(|e| format!("collisions: {e:?}"))?);
     // `load` borrows the registry for 'static (it is leaked by Assets).
-    let collision: Arc<horizon_world::block_collision::BlockCollisionRegistry<'static>> = collision;
+    let collision: Arc<horizon_world::block_collision::BlockCollisionRegistry> = collision;
     let suffocation =
         horizon_client::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation)
             .map_err(|e| format!("suffocation bind: {e}"))?;

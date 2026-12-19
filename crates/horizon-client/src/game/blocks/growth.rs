@@ -126,12 +126,12 @@ impl Game<'_> {
 /// `Ok(None)` when the bundle has no features.
 fn build_live_features(
     resources: &std::path::Path,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: &std::sync::Arc<horizon_world::registry::BlockRegistry>,
     source: &horizon_assets::resource_source::ResourceSource,
     overrides: &horizon_world::worldgen::overrides::WorldgenOverrides,
 ) -> std::result::Result<Option<LiveFeatures>, String> {
     let data =
-        vanillagen::shared_data_from(&resources.join("worldgen"), overrides, registry, source)
+        vanillagen::shared_data_from(&resources.join("worldgen"), overrides, registry.clone(), source)
             .map_err(|e| e.to_string())?;
     LiveFeatures::new(&data).map_err(|e| e.to_string())
 }
@@ -164,7 +164,7 @@ fn live_features_for(
     }
     let built = build_live_features(
         &options.resources,
-        pack.assets.registry,
+        &pack.assets.registry,
         &pack.data_changes,
         overrides,
     )?
@@ -276,7 +276,7 @@ mod tests {
                     (0, 0),
                     std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
                 );
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let farmland = registry.default_state("minecraft:farmland").unwrap();
                 game.world.set(0, 63, 0, farmland).unwrap();
                 let block = registry.default_state(target).unwrap();
@@ -395,7 +395,7 @@ mod tests {
             Some(r#"{"type":"minecraft:no_op","config":{}}"#.to_owned())
         });
         let live = |overrides| {
-            build_live_features(&root, registry, &source, overrides)
+            build_live_features(&root, &registry, &source, overrides)
                 .unwrap()
                 .unwrap()
         };
@@ -496,8 +496,7 @@ mod tests {
         .unwrap();
         let (registry, flags) =
             horizon_world::registry::BlockRegistry::from_facts_json_bytes(&facts).unwrap();
-        let registry: &'static horizon_world::registry::BlockRegistry =
-            Box::leak(Box::new(registry));
+        let registry = std::sync::Arc::new(registry);
         std::fs::write(
             worldgen.join("block_flags.json"),
             serde_json::to_string(&flags).unwrap(),
@@ -533,7 +532,7 @@ mod tests {
         ] {
             std::fs::write(worldgen.join(format!("{bundle}.json")), "{}").unwrap();
         }
-        let data = horizon_world::worldgen::generator::GeneratorData::load(&worldgen, registry)
+        let data = horizon_world::worldgen::generator::GeneratorData::load(&worldgen, registry.clone())
             .expect("minimal worldgen data");
         let features = Arc::new(
             super::LiveFeatures::new(&data)

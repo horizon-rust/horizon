@@ -2,17 +2,18 @@
 pub use crate::dispatch_scope::ModGuard;
 use crate::dispatch_scope::backend;
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::sync::Arc;
 // Frame identity is part of crash ownership: converted-package scopes must be
 // hidden by nested native calls and must expire when their owning frame exits.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CrashOwner {
     call: Option<ModCall>,
     frame: u64,
     next_frame: u64,
 }
 thread_local! {
-    static CURRENT_CRASH_OWNER: Cell<CrashOwner> = const { Cell::new(CrashOwner {
+    static CURRENT_CRASH_OWNER: RefCell<CrashOwner> = const { RefCell::new(CrashOwner {
         call: None, frame: 0, next_frame: 0,
     }) };
 }
@@ -21,7 +22,7 @@ thread_local! {
 pub fn native_frame() -> Option<u64> {
     CURRENT_CRASH_OWNER
         .try_with(|owner| {
-            let frame = owner.get().frame;
+            let frame = owner.borrow().frame;
             (frame != 0).then_some(frame)
         })
         .ok()
@@ -31,8 +32,8 @@ pub fn native_frame() -> Option<u64> {
 pub(crate) fn push(call: ModCall) -> (u64, Option<ModCall>) {
     CURRENT_CRASH_OWNER
         .try_with(|owner| {
-            let mut current = owner.get();
-            let outer = (current.frame, current.call);
+            let mut current = owner.borrow_mut();
+            let outer = (current.frame, current.call.take());
             current.frame = match current.next_frame.checked_add(1) {
                 Some(next) => {
                     current.next_frame = next;
@@ -41,7 +42,6 @@ pub(crate) fn push(call: ModCall) -> (u64, Option<ModCall>) {
                 None => 0,
             };
             current.call = Some(call);
-            owner.set(current);
             outer
         })
         .unwrap_or((0, None))
@@ -49,22 +49,58 @@ pub(crate) fn push(call: ModCall) -> (u64, Option<ModCall>) {
 #[inline]
 pub(crate) fn pop(frame: u64, call: Option<ModCall>) {
     let _ = CURRENT_CRASH_OWNER.try_with(|owner| {
-        let mut current = owner.get();
+        let mut current = owner.borrow_mut();
         current.frame = frame;
         current.call = call;
-        owner.set(current);
     });
 }
 // no wire: process-local crash attribution uses static runtime identities; not a hook payload.
+/// A native part name retained by a call scope. Static type names stay borrowed;
+/// declaration ids are shared owned strings, released with the last scope or adapter.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ModCallPart {
+    Static(&'static str),
+    Owned(Arc<str>),
+}
+impl ModCallPart {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Static(name) => name,
+            Self::Owned(name) => name,
+        }
+    }
+}
+impl From<&'static str> for ModCallPart {
+    fn from(name: &'static str) -> Self {
+        Self::Static(name)
+    }
+}
+impl From<Arc<str>> for ModCallPart {
+    fn from(name: Arc<str>) -> Self {
+        Self::Owned(name)
+    }
+}
+impl std::ops::Deref for ModCallPart {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+impl std::fmt::Display for ModCallPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 /// A call into one hook of a native mod.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: the game builds it with a literal; mods only read it
 pub struct ModCall {
     /// The mod's `[mod] id`.
     pub id: &'static str,
     pub hook: &'static str,
-    /// The part's type (`std::any::type_name`), when the call is to one of the mod's parts.
-    pub part: Option<&'static str>,
+    /// The part's type (`std::any::type_name`) or declaration id, when the call is to one of
+    /// the mod's parts.
+    pub part: Option<ModCallPart>,
 }
 // no wire: process-local crash attribution uses static runtime identities; not a hook payload.
 /// A call into one package a native runtime hosts, beside the runtime's own [`ModCall`].
@@ -157,7 +193,7 @@ impl ConvertedPackage<'_> {
 /// The call currently attributed to the executing thread.
 pub fn current_native_call() -> Option<ModCall> {
     CURRENT_CRASH_OWNER
-        .try_with(|owner| owner.get().call)
+        .try_with(|owner| owner.borrow().call.clone())
         .ok()
         .flatten()
 }

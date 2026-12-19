@@ -3,7 +3,7 @@
 use crate::*;
 pub use mod_vocab::content::crash::{
     ConvertedCall, ConvertedPackage, ConvertedPackageGuard, ConvertedPackages, ConvertedScope,
-    ModCall, ModGuard,
+    ModCall, ModCallPart, ModGuard,
 };
 use std::cell::{Cell, RefCell};
 use std::sync::Mutex;

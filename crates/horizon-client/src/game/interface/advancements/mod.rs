@@ -134,7 +134,7 @@ pub(super) struct TravelMarks {
     /// `enteredNetherPosition`.
     pub(super) nether: Option<[f64; 3]>,
     /// The (effect, amplifier) pairs `EffectsChangedTrigger` last saw.
-    pub(super) effects: Vec<(&'static str, i32)>,
+    pub(super) effects: Vec<(std::sync::Arc<str>, i32)>,
     /// `PlayerEffects::changes` as the last tick saw it.
     pub(super) effect_changes: u32,
     /// `nether` and `blast` were read from the player's saved compound
@@ -930,7 +930,7 @@ impl Game<'_> {
             .list
             .iter()
             .map(|e| adv::EffectView {
-                id: horizon_client::brewing::namespaced(e.id).to_owned(),
+                id: horizon_client::brewing::namespaced(&e.id).into_owned(),
                 amplifier: e.amplifier,
                 duration: e.duration,
                 ambient: e.ambient,
@@ -1233,7 +1233,7 @@ impl Game<'_> {
         let nbt = self.adv.tree.tests_nbt().then(|| {
             let uuid = self.persist.uuids.get(&m.id).copied().unwrap_or_default();
             let raw = self.persist.raw.get(&m.id);
-            let registry = Some(self.pack.assets.registry);
+            let registry = Some(&*self.pack.assets.registry);
             let mut tag = horizon_client::entity_nbt::mob_to_nbt(m, uuid, raw, registry, |other| {
                 self.persist.uuid_of(other)
             });
@@ -1274,7 +1274,7 @@ impl Game<'_> {
                 .effects
                 .iter()
                 .map(|effect| adv::EffectView {
-                    id: horizon_client::brewing::namespaced(effect.id).to_owned(),
+                    id: horizon_client::brewing::namespaced(&effect.id).into_owned(),
                     amplifier: effect.amplifier,
                     duration: effect.duration,
                     ambient: m.extra.ambient_effects.contains(&effect.id),
@@ -2128,7 +2128,7 @@ impl Game<'_> {
             .effects
             .list
             .iter()
-            .any(|e| e.id == "levitation");
+            .any(|e| &*e.id == "levitation");
         match (levitating, self.adv.levitation) {
             (true, None) => {
                 let at = self
@@ -2281,12 +2281,12 @@ impl Game<'_> {
         }
     }
     /// The (effect, amplifier) pairs `marks.effects` compares.
-    fn effects_seen(&self) -> Vec<(&'static str, i32)> {
+    fn effects_seen(&self) -> Vec<(std::sync::Arc<str>, i32)> {
         self.potions
             .effects
             .list
             .iter()
-            .map(|e| (e.id, e.amplifier))
+            .map(|e| (e.id.clone(), e.amplifier))
             .collect()
     }
     /// `EffectsChangedTrigger` for a change the caller knows the source of;

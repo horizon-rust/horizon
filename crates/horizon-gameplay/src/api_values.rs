@@ -416,7 +416,7 @@ impl TryIntoEngine for mod_api::ItemResource {
 /// The write conversion below adds authoritative registry-dependent validation.
 pub fn stack_value(value: &ApiStack) -> Result<EngineStack, StackWriteError> {
     let id = mod_api::__private::item_key_id(value.item()).ok_or(StackWriteError::UnknownItem)?;
-    encode_stack(value, id.into())
+    encode_stack(value, (&*id).into())
 }
 
 fn encode_stack(
@@ -997,12 +997,14 @@ impl TryIntoApi for horizon_world::chunk::BlockState {
             .iter()
             .map(|(name, value)| mod_api::StateConstraint::new(name.clone(), value.clone()))
             .collect();
-        mod_api::BlockState::of(block_metadata_table()?, block, &properties)
+        mod_api::BlockState::of(&*block_metadata_table()?, block, &properties)
     }
 }
 
-pub fn block_metadata_table()
--> Result<&'static horizon_mod_runtime::block_definitions::Blocks, mod_api::BlockStateError> {
+pub fn block_metadata_table() -> Result<
+    mod_api::InstalledField<horizon_mod_runtime::block_definitions::Blocks>,
+    mod_api::BlockStateError,
+> {
     mod_api::__private::block_definitions().ok_or(mod_api::BlockStateError::Unavailable)
 }
 

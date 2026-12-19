@@ -48,7 +48,7 @@ fn generator(seed: i64) -> OverworldGenerator {
         "no worldgen bundle at {}",
         root.display()
     );
-    let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+    let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
     let mut ov = WorldgenOverrides::default();
     ov.set(
         "features",
@@ -67,7 +67,7 @@ fn generator(seed: i64) -> OverworldGenerator {
     let mut void: Value = serde_json::from_str(&biomes["minecraft:the_void"]).unwrap();
     void["features"][9] = serde_json::json!(["worldgen_test:gold_pillar"]);
     ov.set("biomes", "minecraft:the_void", void.to_string());
-    let data = GeneratorData::load_with(&root.join("worldgen"), registry, &ov).unwrap();
+    let data = GeneratorData::load_with(&root.join("worldgen"), registry.clone(), &ov).unwrap();
     let preset: Value = serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
     let mut generator = preset["dimensions"]["minecraft:overworld"]["generator"].clone();
     let settings: Value =
@@ -218,7 +218,7 @@ fn biome_marker_generator(
         "no worldgen bundle at {}",
         root.display()
     );
-    let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+    let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
     let mut ov = WorldgenOverrides::default();
     ov.set(
         "features",
@@ -248,7 +248,7 @@ fn biome_marker_generator(
             ov.set("biomes", name, biome.to_string());
         }
     }
-    let data = GeneratorData::load_with(&root.join("worldgen"), registry, &ov).unwrap();
+    let data = GeneratorData::load_with(&root.join("worldgen"), registry.clone(), &ov).unwrap();
     let preset: Value = serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
     let mut generator = preset["dimensions"]["minecraft:overworld"]["generator"].clone();
     let settings: Value =
@@ -359,7 +359,7 @@ fn a_mod_feature_reads_dimension_and_seed_during_decoration() {
         "no worldgen bundle at {}",
         root.display()
     );
-    let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+    let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
     let mut ov = WorldgenOverrides::default();
     ov.set(
         "features",
@@ -397,7 +397,7 @@ fn a_mod_feature_reads_dimension_and_seed_during_decoration() {
     let seed = 0x5EED_1234_i64;
     let center = ChunkPos::new(0, 0);
     with_test_types(&types, || {
-        let data = GeneratorData::load_with(&root.join("worldgen"), registry, &ov).unwrap();
+        let data = GeneratorData::load_with(&root.join("worldgen"), registry.clone(), &ov).unwrap();
         for dimension in ["minecraft:overworld", "minecraft:the_nether"] {
             seen.lock().unwrap().clear();
             let generator = OverworldGenerator::for_world(

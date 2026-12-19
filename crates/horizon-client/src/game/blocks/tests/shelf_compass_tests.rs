@@ -58,7 +58,7 @@ fn drawing_game<'a>(resources: &'a mut Option<std::sync::Arc<crate::game::Resour
 /// in the middle slot.
 fn place_shelf(game: &mut Game<'_>, pos: [i32; 3], facing: &str, stack: &ItemStack) {
     let state = {
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let mut state = registry
             .state(registry.default_state("minecraft:oak_shelf").unwrap())
             .unwrap()

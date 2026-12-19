@@ -671,7 +671,7 @@ fn the_spear_indicator_tests_a_camera_pick_against_the_players_reach() {
         // from farther away, within the local spear's range.
         add(game, 32, creeper, [0.5, 64.0, 5.5]);
         check(game, "near", true);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let air = registry.default_state("minecraft:air").unwrap();
         game.world.set(0, 65, 4, stone).unwrap();

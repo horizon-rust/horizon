@@ -1184,8 +1184,8 @@ struct TestResources {
     types: super::MobTypes,
     biomes: crate::biome::Biomes,
     items: crate::items::Items,
-    collision: std::sync::Arc<BlockCollisionRegistry<'static>>,
-    suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
+    collision: std::sync::Arc<BlockCollisionRegistry>,
+    suffocation: horizon_world::suffocation::SuffocationRegistry,
 }
 #[cfg(test)]
 impl TestResources {
@@ -1197,7 +1197,7 @@ impl TestResources {
             return None;
         }
         let assets = crate::assets::Assets::load(root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = BlockFacts::load(root, registry).unwrap();
         let motion = crate::motion::MotionResources::load(root, &assets).unwrap();
         let source = horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf());
@@ -1267,7 +1267,7 @@ fn run_test_world(
         collision,
         suffocation,
     } = resources;
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let air = registry.default_state("minecraft:air").unwrap();
     let mut world = crate::world::World::new(air, 0);
     build(&mut world, registry);

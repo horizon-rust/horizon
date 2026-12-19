@@ -10,7 +10,7 @@ fn cave_air_above_a_water_source_is_open_water_and_catches_treasure() {
     let mut resources = None;
     let mut game = crate::game::game_tests::tests::server_game(&mut resources);
     let (air, cave_air, void_air, water, stone) = {
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let id = |name: &str| registry.default_state(name).unwrap();
         (
             id("minecraft:air"),

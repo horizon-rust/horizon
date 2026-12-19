@@ -1777,7 +1777,7 @@ impl<'a> Game<'a> {
     /// entities; a `Misc` one is skipped by the count itself.
     pub(super) fn natural_counted(&self) -> Vec<Counted<'_>> {
         let mobs = self.mobs.iter().map(|m| Counted {
-            entity: &m.kind.id,
+            entity: m.kind.id.as_str().into(),
             category: Category::from_name(&m.kind.category),
             block: [
                 m.position.x.floor() as i32,
@@ -1788,7 +1788,7 @@ impl<'a> Game<'a> {
             persistent: m.persistent || horizon_client::mobs::ai::requires_custom_persistence(m),
         });
         let catalog = crate::game::general::general_type_catalog();
-        let general = self.resident_entities.general.rows.iter().map(|row| {
+        let general = self.resident_entities.general.rows.iter().map(move |row| {
             use mod_api::MobCategory as M;
             let category = match crate::game::general::mob_category(catalog.category(row.type_slot))
             {
@@ -1798,7 +1798,7 @@ impl<'a> Game<'a> {
                 _ => Category::Misc,
             };
             Counted {
-                entity: catalog.key(row.type_slot),
+                entity: catalog.key(row.type_slot).to_owned().into(),
                 category,
                 block: [
                     row.position.x.floor() as i32,

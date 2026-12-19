@@ -662,13 +662,13 @@ pub fn load_registry_with_flags(root: &Path) -> io::Result<(BlockRegistry, Vec<(
     Ok(loaded)
 }
 
-pub(super) fn load(registry: &BlockRegistry, root: &Path) -> io::Result<Behaviours> {
+pub(super) fn load(registry: &Arc<BlockRegistry>, root: &Path) -> io::Result<Behaviours> {
     cached(registry, root, || load_uncached(registry, root))
 }
 
 /// [`load`] with `block-behaviours.json` already parsed by the caller.
 pub(super) fn load_with_behaviour_json(
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
     root: &Path,
     behaviour: &Value,
 ) -> io::Result<Behaviours> {
@@ -680,7 +680,7 @@ pub(super) fn load_with_behaviour_json(
 /// [`load`] with the client's typed gameplay projection. The snapshot is
 /// still tried first: on a hit the projection is not needed.
 pub(super) fn load_with_gameplay<G: GameplayStateSource>(
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
     root: &Path,
     behaviour: &Value,
     gameplay_states: &[G],
@@ -693,9 +693,9 @@ pub(super) fn load_with_gameplay<G: GameplayStateSource>(
 /// [`load`] with the collision shapes already read by the caller: the game's
 /// collision registry resolved `cached-collision.nbt` before this load.
 pub(super) fn load_with_shapes(
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
     root: &Path,
-    shapes: &CachedCollisionRegistry<'_>,
+    shapes: &CachedCollisionRegistry,
 ) -> io::Result<Behaviours> {
     cached(registry, root, || {
         let behaviour = crate::json_file::read(&root.join("block-behaviours.json"))?;
@@ -705,11 +705,11 @@ pub(super) fn load_with_shapes(
 
 /// [`load_with_gameplay`] with the collision shapes already read by the caller.
 pub(super) fn load_with_gameplay_and_shapes<G: GameplayStateSource>(
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
     root: &Path,
     behaviour: &Value,
     gameplay_states: &[G],
-    shapes: &CachedCollisionRegistry<'_>,
+    shapes: &CachedCollisionRegistry,
 ) -> io::Result<Behaviours> {
     cached(registry, root, || {
         build_with_gameplay(registry, root, behaviour, gameplay_states, Some(shapes))
@@ -718,7 +718,7 @@ pub(super) fn load_with_gameplay_and_shapes<G: GameplayStateSource>(
 
 /// The snapshot when it matches, else `build` and refresh the snapshot.
 fn cached(
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
     root: &Path,
     build: impl FnOnce() -> io::Result<Behaviours>,
 ) -> io::Result<Behaviours> {
@@ -730,13 +730,13 @@ fn cached(
     Ok(behaviours)
 }
 
-fn load_uncached(registry: &BlockRegistry, root: &Path) -> io::Result<Behaviours> {
+fn load_uncached(registry: &Arc<BlockRegistry>, root: &Path) -> io::Result<Behaviours> {
     let behaviour = crate::json_file::read(&root.join("block-behaviours.json"))?;
     build_with_behaviour_json(registry, root, &behaviour)
 }
 
 fn build_with_behaviour_json(
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
     root: &Path,
     behaviour: &Value,
 ) -> io::Result<Behaviours> {
@@ -744,10 +744,10 @@ fn build_with_behaviour_json(
 }
 
 fn build_with_behaviour_json_and_shapes(
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
     root: &Path,
     behaviour: &Value,
-    shapes: Option<&CachedCollisionRegistry<'_>>,
+    shapes: Option<&CachedCollisionRegistry>,
 ) -> io::Result<Behaviours> {
     crate::gameplay_facts::with_states(root, false, |states| {
         build_with_gameplay(registry, root, behaviour, states, shapes)
@@ -783,11 +783,11 @@ fn shape_fingerprint(shape: &VoxelShape) -> u64 {
 }
 
 fn build_with_gameplay<G: GameplayStateSource>(
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
     root: &Path,
     behaviour: &Value,
     gameplay_states: &[G],
-    shared_shapes: Option<&CachedCollisionRegistry<'_>>,
+    shared_shapes: Option<&CachedCollisionRegistry>,
 ) -> io::Result<Behaviours> {
     let mut table = StateTable::new(registry)?;
     let props = Props::resolve(&mut table);
@@ -865,7 +865,7 @@ fn build_with_gameplay<G: GameplayStateSource>(
         Some(shapes) => shapes,
         None => {
             let collision_file =
-                BlockTableFile::open(&root.join("cached-collision.nbt"), registry)?;
+                BlockTableFile::open(&root.join("cached-collision.nbt"), registry.clone())?;
             loaded = CachedCollisionRegistry::from_table(collision_file.table("collision")?)?;
             &loaded
         }

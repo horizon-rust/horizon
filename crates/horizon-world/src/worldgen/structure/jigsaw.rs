@@ -127,7 +127,7 @@ impl PoolElement {
     fn decode(
         value: &Value,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
         inherited: Option<Projection>,
     ) -> Result<Self, DecodeError> {
         let kind = value["element_type"].as_str().unwrap_or_default();
@@ -562,7 +562,7 @@ impl Pools {
         &self,
         name: &str,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Option<Arc<Pool>> {
         if let Some(found) = self.decoded.read().unwrap().get(name) {
             return found.clone();
@@ -648,7 +648,7 @@ impl PoolPiece {
     pub fn from_saved(
         v: &Value,
         resources: &StructureResources,
-        bindings: &FeatureBlockBindings<'_>,
+        bindings: &FeatureBlockBindings,
     ) -> Result<Self, DecodeError> {
         let int = |v: &Value, key: &'static str| {
             v[key]
@@ -1068,7 +1068,7 @@ pub fn assemble(
     context: &mut impl JigsawContext,
     pools: &Pools,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     random: &mut impl RandomSource,
     position: [i32; 3],
 ) -> Option<([i32; 3], Vec<PoolPiece>)> {
@@ -1092,7 +1092,7 @@ pub fn assemble_drawing(
     context: &mut impl JigsawContext,
     pools: &Pools,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     random: &mut impl RandomSource,
     position: [i32; 3],
 ) -> Option<([i32; 3], Vec<PoolPiece>)> {
@@ -1123,7 +1123,7 @@ pub fn place_start(
     context: &mut impl JigsawContext,
     pools: &Pools,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     random: &mut impl RandomSource,
     position: [i32; 3],
 ) -> Option<PlacedStart> {
@@ -1212,7 +1212,7 @@ pub fn lay_out_children(
     context: &mut impl JigsawContext,
     pools: &Pools,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     random: &mut impl RandomSource,
 ) -> ([i32; 3], Vec<PoolPiece>) {
     let PlacedStart {
@@ -1252,7 +1252,7 @@ pub(super) fn add_children(
     context: &mut impl JigsawContext,
     pools: &Pools,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     random: &mut impl RandomSource,
     pieces: &mut Vec<PoolPiece>,
     container: BoundingBox,
@@ -1278,7 +1278,7 @@ fn add_children_drawing(
     context: &mut impl JigsawContext,
     pools: &Pools,
     resources: &StructureResources,
-    bindings: &FeatureBlockBindings<'_>,
+    bindings: &FeatureBlockBindings,
     random: &mut impl RandomSource,
     pieces: &mut Vec<PoolPiece>,
     container: BoundingBox,
@@ -1306,7 +1306,7 @@ struct Placer<'a, 'p> {
     config: &'a JigsawConfig<'a>,
     pools: &'a Pools,
     resources: &'a StructureResources,
-    bindings: &'a FeatureBlockBindings<'a>,
+    bindings: &'a FeatureBlockBindings,
     pieces: &'p mut Vec<PoolPiece>,
     /// SequencedPriorityIterator: highest priority first, FIFO within one.
     queue: BTreeMap<i32, VecDeque<PieceState>>,
@@ -1567,7 +1567,7 @@ mod tests {
 
     /// Structure resources over a registry of the three airs, enough for
     /// empty and single pool elements.
-    fn air_resources() -> (StructureResources, FeatureBlockBindings<'static>) {
+    fn air_resources() -> (StructureResources, FeatureBlockBindings) {
         use crate::registry::BlockRegistry;
         let (mut tag, _) = horizon_core::nbt::parse_snbt(
             r#"{DataVersion:0,states:[{id:"minecraft:air"},{id:"minecraft:cave_air"},
@@ -1576,15 +1576,15 @@ mod tests {
         )
         .unwrap();
         *tag.get_mut("DataVersion").unwrap() = horizon_core::nbt::Tag::Int(crate::DATA_VERSION);
-        let registry = Box::leak(Box::new(BlockRegistry::from_nbt(&tag).unwrap()));
+        let registry = std::sync::Arc::new(BlockRegistry::from_nbt(&tag).unwrap());
         let resources = StructureResources::new(
-            registry,
+            registry.clone(),
             Default::default(),
             std::path::Path::new("unused"),
             BTreeMap::new(),
             &BTreeMap::new(),
         );
-        let bindings = FeatureBlockBindings::new(registry, BTreeSet::new()).unwrap();
+        let bindings = FeatureBlockBindings::new(registry.clone(), BTreeSet::new()).unwrap();
         (resources, bindings)
     }
 

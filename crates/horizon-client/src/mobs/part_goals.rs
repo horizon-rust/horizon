@@ -173,7 +173,7 @@ pub fn attach(m: &mut Mob) {
         let _guard = enter_native_mod(ModCall {
             id: attached.mod_id(),
             hook: "register_goals",
-            part: Some(attached.type_name()),
+            part: Some(attached.type_name().into()),
         });
         let ai = &mut m.ai;
         let mut registrar = RegistrarFor {

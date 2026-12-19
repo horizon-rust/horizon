@@ -98,7 +98,7 @@ fn encode_limited(report: &Report, limit: usize) -> io::Result<Vec<u8>> {
                     kind: "HorizonModAggregate",
                     mod_id: id,
                     hook,
-                    part: part.unwrap_or("-"),
+                    part: part.as_deref().unwrap_or("-"),
                     count: a.count.to_string(),
                     total_ns: a.total.to_string(),
                     min_ns: a.min.to_string(),

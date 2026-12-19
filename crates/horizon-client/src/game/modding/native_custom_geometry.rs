@@ -1629,7 +1629,7 @@ mod tests {
         use horizon_world::registry::BlockStateId;
         use mod_api::{ModelError, TerrainModelOptions};
         super::super::native_entity_refs::tests::with_client_game(|game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone_id = registry.default_state("minecraft:stone").unwrap();
             let stained_glass_id = registry
                 .default_state("minecraft:red_stained_glass")

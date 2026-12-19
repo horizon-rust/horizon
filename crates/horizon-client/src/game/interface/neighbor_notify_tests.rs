@@ -28,7 +28,7 @@ fn a_cancelled_update_leaves_the_lamp_unlit() {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let power = registry.default_state("minecraft:redstone_block").unwrap();
             let lamp = registry.default_state("minecraft:redstone_lamp").unwrap();
             // Two redstone blocks set without updates, each with an unlit

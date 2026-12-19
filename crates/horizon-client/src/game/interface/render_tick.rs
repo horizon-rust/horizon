@@ -774,7 +774,7 @@ impl Game<'_> {
             facts,
             collision: self.collision,
             biomes,
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             raining_at: &raining_at,
             height_no_leaves: &height_no_leaves,
             firefly_bush_sounds,
@@ -1176,7 +1176,7 @@ mod tests {
             }
         }
         super::super::native_entity_refs::tests::with_game(|game| {
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let state = |name: &str| registry.default_state(name).unwrap();
             let (air, stone, dirt, fire) = (
                 state("minecraft:air"),

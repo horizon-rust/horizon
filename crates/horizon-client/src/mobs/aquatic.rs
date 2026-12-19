@@ -581,7 +581,7 @@ fn squid_step(m: &mut Mob, client: bool) {
                 .extra
                 .effects
                 .iter()
-                .find(|e| e.id == "minecraft:levitation" || e.id == "levitation")
+                .find(|e| &*e.id == "minecraft:levitation" || &*e.id == "levitation")
             {
                 0.05 * f64::from(effect.amplifier + 1)
             } else {

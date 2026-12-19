@@ -37,7 +37,7 @@ impl Game<'_> {
             let _guard = enter_native_mod(ModCall {
                 id: attached.mod_id(),
                 hook: "is_shearable",
-                part: Some(attached.type_name()),
+                part: Some(attached.type_name().into()),
             });
             let answer = attached
                 .part()
@@ -69,7 +69,7 @@ impl Game<'_> {
             let _guard = enter_native_mod(ModCall {
                 id: attached.mod_id(),
                 hook: "on_sheared",
-                part: Some(attached.type_name()),
+                part: Some(attached.type_name().into()),
             });
             attached.part().on_sheared(self, entity, player, &shears)
         };

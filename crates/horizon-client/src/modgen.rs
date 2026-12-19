@@ -24,7 +24,7 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 pub struct ModTerrain {
     generator_type: Identifier,
     generator: Arc<dyn ModChunkGenerator>,
-    registry: &'static BlockRegistry,
+    registry: Arc<BlockRegistry>,
     shape: LevelShape,
     biomes: Biomes,
     biome_ids: HashMap<String, u16>,
@@ -51,7 +51,7 @@ impl ModTerrain {
         stem: &serde_json::Value,
         generators: &ModChunkGenerators,
         sources: &ModBiomeSources,
-        registry: &'static BlockRegistry,
+        registry: Arc<BlockRegistry>,
         biome_ids: HashMap<String, u16>,
         shape: LevelShape,
         seed: i64,
@@ -168,8 +168,8 @@ struct Filling<'a> {
 }
 
 impl ChunkAccess for Filling<'_> {
-    fn registry(&self) -> &'static BlockRegistry {
-        self.terrain.registry
+    fn registry(&self) -> &BlockRegistry {
+        &self.terrain.registry
     }
     fn pos(&self) -> ChunkPos {
         self.pos
@@ -187,10 +187,10 @@ impl ChunkAccess for Filling<'_> {
         self.terrain.shape.height
     }
     fn state(&self, name: &str) -> BlockStateId {
-        block_state(self.terrain.registry, name, &[])
+        block_state(&self.terrain.registry, name, &[])
     }
     fn state_with(&self, name: &str, properties: &[(&str, &str)]) -> BlockStateId {
-        block_state(self.terrain.registry, name, properties)
+        block_state(&self.terrain.registry, name, properties)
     }
     fn set_block(&mut self, [x, y, z]: [i32; 3], state: BlockStateId) -> bool {
         let inside = x >> 4 == self.pos.x
@@ -318,13 +318,13 @@ mod tests {
     const STONE: BlockStateId = BlockStateId(1);
     const BEDROCK: BlockStateId = BlockStateId(2);
 
-    fn registry() -> &'static BlockRegistry {
-        Box::leak(Box::new(
+    fn registry() -> Arc<BlockRegistry> {
+        Arc::new(
             BlockRegistry::from_facts_json(
                 &br#"{"states":[["minecraft:air",true,false,"","minecraft:air"],["minecraft:stone",true,false,"","minecraft:stone"],["minecraft:bedrock",true,false,"","minecraft:bedrock"]],"defaults":{"minecraft:air":0,"minecraft:stone":1,"minecraft:bedrock":2}}"#[..],
             )
             .unwrap(),
-        ))
+        )
     }
 
     /// Stone over the chunk, `seed` blocks above the floor, and bedrock in
@@ -566,7 +566,7 @@ mod tests {
             &oasis_stem(),
             &generators(),
             &sources,
-            assets.registry,
+            &assets.registry,
             biomes.index.clone(),
             shape,
             2,
@@ -576,10 +576,10 @@ mod tests {
         let chunk = chunk(&terrain, 3, -2);
         let tables = crate::save::SaveTables::new(&assets);
         let saved =
-            crate::save::encode_with(&chunk, assets.registry, &biomes, Some(&tables), shape);
+            crate::save::encode_with(&chunk, &assets.registry, &biomes, Some(&tables), shape);
         let back = crate::save::decode_with(
             &saved,
-            assets.registry,
+            &assets.registry,
             &biomes,
             Some(&tables),
             shape.column(),

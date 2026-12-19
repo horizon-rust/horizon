@@ -108,25 +108,26 @@ impl BoundOcclusionFaces {
     }
 }
 
-pub struct BlockPropertiesRegistry<'r> {
-    pub(crate) registry: &'r BlockRegistry,
+pub struct BlockPropertiesRegistry {
+    pub(crate) registry: Arc<BlockRegistry>,
     pub(crate) definitions: BTreeMap<String, BlockDefinitionProperties>,
     pub(crate) states: Arc<[u8]>,
     pub(crate) occlusion_faces: BoundOcclusionFaces,
 }
-impl<'r> BlockPropertiesRegistry<'r> {
-    pub fn from_nbt(tag: &Tag, collisions: &CachedCollisionRegistry<'r>) -> io::Result<Self> {
+impl BlockPropertiesRegistry {
+    pub fn from_nbt(tag: &Tag, collisions: &CachedCollisionRegistry) -> io::Result<Self> {
         Self::from_table(
-            BlockTable::check(tag, collisions.registry(), "block property")?,
+            BlockTable::check(tag, collisions.registry_arc(), "block property")?,
             collisions,
         )
     }
     pub fn from_table(
-        table: BlockTable<'_, '_>,
-        collisions: &CachedCollisionRegistry<'r>,
+        table: BlockTable<'_>,
+        collisions: &CachedCollisionRegistry,
     ) -> io::Result<Self> {
-        let registry = collisions.registry();
-        if !std::ptr::eq(table.registry(), registry) {
+        let registry = collisions.registry_arc();
+        let registry_ref = &*registry;
+        if !std::ptr::eq(table.registry(), registry_ref) {
             return Err(invalid(
                 "block properties and collisions use other registries",
             ));
@@ -144,7 +145,7 @@ impl<'r> BlockPropertiesRegistry<'r> {
             let Tag::Byte(flags @ 0..=31) = flags else {
                 return Err(invalid("invalid block definition flags"));
             };
-            if registry.default_state(&name).is_none() {
+            if registry_ref.default_state(&name).is_none() {
                 return Err(invalid("unknown block definition properties"));
             }
             definitions.insert(
@@ -161,12 +162,12 @@ impl<'r> BlockPropertiesRegistry<'r> {
         let occlusion = CachedCollisionRegistry::from_table(
             table.nested("occlusion", "block occlusion shapes")?,
         )?;
-        let mut result = Vec::with_capacity(registry.len());
-        let mut faces = Vec::with_capacity(registry.len());
+        let mut result = Vec::with_capacity(registry_ref.len());
+        let mut faces = Vec::with_capacity(registry_ref.len());
         let mut face_cache = HashMap::new();
-        for id in 0..registry.len() {
+        for id in 0..registry_ref.len() {
             let id = BlockStateId(id as u32);
-            let state = registry.state(id).unwrap();
+            let state = registry_ref.state(id).unwrap();
             let properties = definitions
                 .get(&state.name)
                 .ok_or_else(|| invalid("missing block definition properties"))?;
@@ -220,8 +221,8 @@ impl<'r> BlockPropertiesRegistry<'r> {
     pub fn bind_occlusion_faces(&self) -> BoundOcclusionFaces {
         self.occlusion_faces.clone()
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
-        self.registry
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
     }
     pub fn definition(&self, name: &str) -> Option<BlockDefinitionProperties> {
         self.definitions.get(name).copied()

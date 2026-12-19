@@ -25,15 +25,15 @@ use horizon_world::{
 };
 
 /// The loaded world as the spawn searches query it.
-struct Columns<'a, 'r> {
+struct Columns<'a> {
     world: &'a World,
     properties: &'a Properties,
-    binding: &'a BlockCollisionRegistry<'r>,
+    binding: &'a BlockCollisionRegistry,
     has_ceiling: bool,
     /// `ChunkGenerator.getSpawnHeight` (64 for the vanilla generators).
     spawn_height: i32,
 }
-impl SpawnLevel for Columns<'_, '_> {
+impl SpawnLevel for Columns<'_> {
     fn min_y(&self) -> i32 {
         self.world.bottom_y()
     }
@@ -118,7 +118,7 @@ fn extras_spawn_chunk(
 }
 
 impl Game<'_> {
-    fn spawn_columns(&self) -> Columns<'_, '_> {
+    fn spawn_columns(&self) -> Columns<'_> {
         Columns {
             world: &self.world,
             properties: &self.pack.assets.properties,
@@ -139,7 +139,7 @@ impl Game<'_> {
         let flat = settings.as_ref().and_then(|s| {
             horizon_client::flatgen::FlatTerrain::from_settings(
                 s,
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 world_biomes!(self),
                 self.level_shapes.overworld,
             )
@@ -654,7 +654,7 @@ mod preset_spawn_tests {
             );
             let data = GeneratorData::load_with(
                 &game.options.resources.join("worldgen"),
-                game.pack.assets.registry,
+                game.pack.assets.registry.clone(),
                 &overrides,
             )
             .unwrap();

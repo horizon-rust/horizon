@@ -23,6 +23,7 @@ use horizon_core::nbt::Tag;
 use horizon_world::move_gate::MoveGate;
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// One general entity as a record: what save writes and load reads. The
 /// engine's live row (`GeneralRow`, stage 3) is built from a validated
@@ -605,7 +606,7 @@ impl GeneralTypeCatalog {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_CATALOG_OVERRIDE: std::cell::RefCell<Option<&'static GeneralTypeCatalog>> =
+    static TEST_CATALOG_OVERRIDE: std::cell::RefCell<Option<Arc<GeneralTypeCatalog>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -616,13 +617,13 @@ pub(in crate::game) fn with_test_general_catalog<R>(
     declarations: &[mod_api::__private::GeneralEntityTypeDeclaration],
     f: impl FnOnce() -> R,
 ) -> R {
-    let catalog: &'static GeneralTypeCatalog = Box::leak(Box::new(
+    let catalog = Arc::new(
         GeneralTypeCatalog::freeze(declarations).expect("test general catalog declarations"),
-    ));
-    struct Restore(Option<&'static GeneralTypeCatalog>);
+    );
+    struct Restore(Option<Arc<GeneralTypeCatalog>>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            TEST_CATALOG_OVERRIDE.with(|slot| *slot.borrow_mut() = self.0);
+            TEST_CATALOG_OVERRIDE.with(|slot| *slot.borrow_mut() = self.0.take());
         }
     }
     let previous = TEST_CATALOG_OVERRIDE.with(|slot| slot.borrow_mut().replace(catalog));
@@ -636,25 +637,32 @@ pub(in crate::game) fn with_test_general_catalog<R>(
 /// declarations' own address, so a process sees one build and a test thread
 /// that swaps its installed parts (`TEST_PARTS`) resolves the new set
 /// instead of the first one it touched.
-pub fn general_type_catalog() -> &'static GeneralTypeCatalog {
+pub fn general_type_catalog() -> Arc<GeneralTypeCatalog> {
     #[cfg(test)]
-    if let Some(catalog) = TEST_CATALOG_OVERRIDE.with(|slot| *slot.borrow()) {
+    if let Some(catalog) = TEST_CATALOG_OVERRIDE.with(|slot| slot.borrow().clone()) {
         return catalog;
     }
     thread_local! {
-        static CACHED: std::cell::RefCell<Option<(usize, &'static GeneralTypeCatalog)>> =
-            const { std::cell::RefCell::new(None) };
+        // The declarations are retained beside the catalog: their address
+        // is the cache key, and retaining them keeps a released game's
+        // address from answering for the next installation.
+        static CACHED: std::cell::RefCell<
+            Option<(
+                mod_api::InstalledField<[mod_api::__private::GeneralEntityTypeDeclaration]>,
+                Arc<GeneralTypeCatalog>,
+            )>,
+        > = const { std::cell::RefCell::new(None) };
     }
     let declarations = mod_api::__private::general_entity_type_declarations();
     let at = declarations.as_ptr() as usize;
     CACHED.with(|cached| {
-        if let Some((frozen_at, catalog)) = *cached.borrow()
-            && frozen_at == at
+        if let Some((frozen, catalog)) = &*cached.borrow()
+            && frozen.as_ptr() as usize == at
         {
-            return catalog;
+            return catalog.clone();
         }
-        let catalog = Box::leak(Box::new(
-            GeneralTypeCatalog::freeze(declarations).unwrap_or_else(|duplicate| {
+        let catalog = Arc::new(
+            GeneralTypeCatalog::freeze(&declarations).unwrap_or_else(|duplicate| {
                 // Unreachable: a duplicate key was already refused at
                 // registration — every mod declares through the one
                 // registrar `register_all` runs (`parts/shared.rs`), so the
@@ -662,8 +670,8 @@ pub fn general_type_catalog() -> &'static GeneralTypeCatalog {
                 // key and returns `Duplicate`, never reaching here.
                 unreachable!("duplicate general entity type at freeze: {duplicate}")
             }),
-        ));
-        *cached.borrow_mut() = Some((at, catalog));
+        );
+        *cached.borrow_mut() = Some((declarations, catalog.clone()));
         catalog
     })
 }

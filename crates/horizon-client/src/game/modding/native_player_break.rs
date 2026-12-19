@@ -599,10 +599,10 @@ mod tests {
         ) -> mod_api::Flow {
             let state_name = mod_api::__private::block_key_id(event.state.block())
                 .unwrap_or_default()
-                .to_owned();
+                .to_string();
             let against_name = mod_api::__private::block_key_id(event.placed_against.block())
                 .unwrap_or_default()
-                .to_owned();
+                .to_string();
             self.places.lock().unwrap().push((
                 event.placer,
                 [event.pos.x, event.pos.y, event.pos.z],

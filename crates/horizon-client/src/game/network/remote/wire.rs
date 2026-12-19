@@ -98,12 +98,12 @@ impl Game<'_> {
             return;
         };
         if self.remote.as_ref().is_some_and(|r| r.entity_id == p.id) {
-            self.potions.effects.list.retain(|e| e.id != def.id);
+            self.potions.effects.list.retain(|e| &*e.id != def.id);
         } else if let Some(m) = self.mob_index.get_mut(&mut self.mobs, p.id as u32) {
             let id = horizon_client::brewing::namespaced(def.id);
-            m.extra.effects.retain(|e| e.id != id);
-            m.extra.ambient_effects.retain(|x| *x != id);
-            m.extra.hidden_effects.retain(|x| *x != id);
+            m.extra.effects.retain(|e| &*e.id != &*id);
+            m.extra.ambient_effects.retain(|x| &**x != &*id);
+            m.extra.hidden_effects.retain(|x| &**x != &*id);
         }
     }
     /// ClientPacketListener.handleUpdateMobEffect (`LivingEntity.forceAddEffect`): the effect
@@ -121,21 +121,21 @@ impl Game<'_> {
         if self.remote.as_ref().is_none_or(|r| r.entity_id != p.id) {
             if let Some(m) = self.mob_index.get_mut(&mut self.mobs, p.id as u32) {
                 let id = horizon_client::brewing::namespaced(def.id);
-                m.load_effect(horizon_client::mobs::StoredEffect::from_instance(id, &e));
-                m.extra.ambient_effects.retain(|x| *x != id);
-                m.extra.hidden_effects.retain(|x| *x != id);
+                m.load_effect(horizon_client::mobs::StoredEffect::from_instance(&id, &e));
+                m.extra.ambient_effects.retain(|x| &**x != &*id);
+                m.extra.hidden_effects.retain(|x| &**x != &*id);
                 if e.ambient {
-                    m.extra.ambient_effects.push(id);
+                    m.extra.ambient_effects.push(std::sync::Arc::from(&*id));
                 }
                 if !e.visible {
-                    m.extra.hidden_effects.push(id);
+                    m.extra.hidden_effects.push(std::sync::Arc::from(&*id));
                 }
             }
             return;
         }
         let id = def.id;
         let list = &mut self.potions.effects.list;
-        match list.iter_mut().find(|x| x.id == id) {
+        match list.iter_mut().find(|x| &*x.id == id) {
             // forceAddEffect's copyBlendState: an updated effect keeps its fade.
             Some(existing) => {
                 e.client_blend = existing.client_blend;

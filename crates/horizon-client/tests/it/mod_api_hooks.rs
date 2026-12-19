@@ -333,7 +333,7 @@ fn an_anvil_update_is_changed_in_turn_and_cancel_stops_later_mods() {
                 update.output.map(|o| {
                     mod_api::__private::item_key_id(o.item())
                         .unwrap()
-                        .to_owned()
+                        .to_string()
                 }),
                 update.xp_cost,
                 update.material_cost,

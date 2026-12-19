@@ -602,7 +602,7 @@ impl Goal for Charge {
             m.extra
                 .effects
                 .iter()
-                .find(|x| x.id == e)
+                .find(|x| &*x.id == e)
                 .map_or(0, |x| x.amplifier + 1)
         };
         let boost = 0.25 * (level("minecraft:speed") - level("minecraft:slowness")) as f32;

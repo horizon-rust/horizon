@@ -26,19 +26,19 @@ enum Rule {
     Shulker,
 }
 
-pub struct SuffocationRegistry<'r> {
-    collisions: Arc<BlockCollisionRegistry<'r>>,
+pub struct SuffocationRegistry {
+    collisions: Arc<BlockCollisionRegistry>,
     rules: Vec<Rule>,
 }
-impl<'r> SuffocationRegistry<'r> {
-    pub fn collisions(&self) -> &BlockCollisionRegistry<'r> {
+impl SuffocationRegistry {
+    pub fn collisions(&self) -> &BlockCollisionRegistry {
         &self.collisions
     }
 
     /// Rebind after the causes_suffocation tag changes. Definition keys and tag
     /// members are canonical block identifiers from the same pinned registry.
     pub fn new(
-        collisions: Arc<BlockCollisionRegistry<'r>>,
+        collisions: Arc<BlockCollisionRegistry>,
         definitions: &BTreeMap<String, SuffocationDefinition>,
         causes_suffocation: &BTreeSet<String>,
     ) -> io::Result<Self> {
@@ -167,14 +167,14 @@ mod tests {
             ("minecraft:dynamic_block", Tag::Int(4)),
             ("minecraft:piston", Tag::Int(5)),
         ];
-        let registry: &'static BlockRegistry = Box::leak(Box::new(
+        let registry = std::sync::Arc::new(
             BlockRegistry::from_nbt(&Tag::compound([
                 ("DataVersion", Tag::Int(crate::DATA_VERSION)),
                 ("states", Tag::List(state_tags)),
                 ("defaults", Tag::compound(defaults)),
             ]))
             .expect("registry"),
-        ));
+        );
         let states = (0..registry.len())
             .map(|id| registry.state(BlockStateId(id as u32)).unwrap().to_nbt())
             .collect::<Vec<_>>();
@@ -205,7 +205,8 @@ mod tests {
             ("shapes", Tag::List(vec![empty, full])),
             ("cached_shapes", Tag::IntArray(vec![1, 0, 1, 1, -1, 1, 1])),
         ]);
-        let cached = CachedCollisionRegistry::from_nbt(&nbt, registry).expect("cached collisions");
+        let cached =
+            CachedCollisionRegistry::from_nbt(&nbt, registry.clone()).expect("cached collisions");
         let collisions =
             Arc::new(BlockCollisionRegistry::new(Arc::new(cached)).expect("collision registry"));
         let definitions = BTreeMap::from([

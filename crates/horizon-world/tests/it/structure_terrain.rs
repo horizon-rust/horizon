@@ -34,11 +34,11 @@ fn stronghold_rings_keep_the_first_terrain() {
         .unwrap_or_else(|| {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.3")
         });
-    let registry = Box::leak(Box::new(load_registry(&root).unwrap()));
+    let registry = std::sync::Arc::new(load_registry(&root).unwrap());
     let west = ChunkPos::new(-100, -125);
     let east = ChunkPos::new(131, -12);
     let positions = |first: ChunkPos, locate: bool| {
-        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        let data = GeneratorData::load(&root.join("worldgen"), registry.clone()).unwrap();
         let generator = OverworldGenerator::new(data, 1234).unwrap();
         let mut worker = generator.worker();
         if first == west && !locate {

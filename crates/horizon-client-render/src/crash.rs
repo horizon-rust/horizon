@@ -1282,7 +1282,7 @@ mod tests {
         let part = enter_native_mod(ModCall {
             id: "c",
             hook: "analog_output",
-            part: Some("c::Gauge"),
+            part: Some("c::Gauge".into()),
         });
         assert!(
             attributed("boom".into())

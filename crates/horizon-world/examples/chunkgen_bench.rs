@@ -60,7 +60,7 @@ fn tag(v: &Value) -> Tag {
         _ => panic!("invalid registry metadata"),
     }
 }
-fn registry(resources: &Path) -> Result<&'static BlockRegistry, Error> {
+fn registry(resources: &Path) -> Result<std::sync::Arc<BlockRegistry>, Error> {
     let facts: Value = serde_json::from_str(&fs::read_to_string(resources.join("facts.json"))?)?;
     let registry = BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -77,7 +77,7 @@ fn registry(resources: &Path) -> Result<&'static BlockRegistry, Error> {
         ),
         ("defaults", tag(&facts["defaults"])),
     ]))?;
-    Ok(Box::leak(Box::new(registry)))
+    Ok(std::sync::Arc::new(registry))
 }
 
 /// The material-stage fixture's chunk dump format.
@@ -722,7 +722,7 @@ fn main() -> Result<(), Error> {
     let start = Instant::now();
     let registry = registry(&resources)?;
     let (data, pack_names) = if datapacks.is_empty() {
-        let data = GeneratorData::load(&resources.join("worldgen"), registry)?;
+        let data = GeneratorData::load(&resources.join("worldgen"), registry.clone())?;
         (data, Vec::new())
     } else {
         // `vanillagen::biome_modifiers_over_packs`, which the game applies over
@@ -738,7 +738,7 @@ fn main() -> Result<(), Error> {
             &datapacks.iter().map(|p| p.as_path()).collect::<Vec<_>>(),
             None,
         )?;
-        let data = GeneratorData::load_with(&resources.join("worldgen"), registry, &ov)?;
+        let data = GeneratorData::load_with(&resources.join("worldgen"), registry.clone(), &ov)?;
         for warning in data.warnings() {
             eprintln!("data pack worldgen: {warning}");
         }

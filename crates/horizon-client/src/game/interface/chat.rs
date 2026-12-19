@@ -25,7 +25,7 @@ use horizon_world::registry::{BlockRegistry, BlockStateId};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 /// The tree the chat parses and completes with: `Remote::chat_tree`, which is
@@ -577,15 +577,21 @@ fn resource_ids(root: &Path) -> Arc<ResourceIds> {
 
 /// Every block's properties and their values, as `/setblock` completes them.
 pub(super) type BlockProperties = BTreeMap<String, Vec<(String, Vec<String>)>>;
-static BLOCK_PROPERTIES: Mutex<Vec<(usize, Arc<BlockProperties>)>> = Mutex::new(Vec::new());
+static BLOCK_PROPERTIES: Mutex<Vec<(Weak<BlockRegistry>, Arc<BlockProperties>)>> =
+    Mutex::new(Vec::new());
 
 /// `BlockProperties` of a block registry, listed once: a registry never
 /// changes once built, and walking its tens of thousands of states took
 /// about 30 ms of every world opening.
-pub(super) fn block_properties(registry: &'static BlockRegistry) -> Arc<BlockProperties> {
-    let key = std::ptr::from_ref(registry) as usize;
+pub(super) fn block_properties(registry: &Arc<BlockRegistry>) -> Arc<BlockProperties> {
     let mut cache = BLOCK_PROPERTIES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, properties)) = cache.iter().find(|(cached, _)| *cached == key) {
+    // A dead game's entry is dropped, so its address can never answer for a
+    // later registry that reuses it.
+    cache.retain(|(cached, _)| cached.strong_count() > 0);
+    if let Some((_, properties)) = cache
+        .iter()
+        .find(|(cached, _)| cached.ptr_eq(&Arc::downgrade(registry)))
+    {
         return properties.clone();
     }
     let mut blocks: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
@@ -607,7 +613,7 @@ pub(super) fn block_properties(registry: &'static BlockRegistry) -> Arc<BlockPro
             .map(|(k, v)| (k, v.into_iter().collect()))
             .collect(),
     );
-    cache.push((key, properties.clone()));
+    cache.push((Arc::downgrade(registry), properties.clone()));
     properties
 }
 
@@ -774,14 +780,14 @@ impl Game<'_> {
             return;
         }
         let dirs = [self.options.resources.clone(), self.ui.vanilla_root.clone()];
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let spawned = std::thread::Builder::new()
             .name("Registries preload".into())
             .spawn(move || {
                 horizon_threads::behind_server();
                 super::remote::builtin_registries(&dirs[0]);
                 resource_ids(&dirs[0]);
-                block_properties(registry);
+                block_properties(&registry);
                 for dir in &dirs {
                     if command_export(dir, true).is_some() {
                         break;
@@ -930,7 +936,7 @@ impl Game<'_> {
             .map(|k| horizon_client::command::args::normalize(k))
             .collect();
         reg.block_tags.sort();
-        reg.blocks = BlockProperties::clone(&block_properties(self.pack.assets.registry));
+        reg.blocks = BlockProperties::clone(&block_properties(&self.pack.assets.registry));
         reg.summonable = summonable_entities(&ids.entity_types, self.res.mob_types().keys());
         let mut types = ids.entity_types.clone();
         if types.is_empty() {
@@ -942,7 +948,7 @@ impl Game<'_> {
         // The mob effect registry: every effect `/effect` and the
         // `mob_effect` resource arguments accept.
         reg.effects = horizon_client::brewing::all_effects()
-            .map(|e| horizon_client::brewing::namespaced(e.id).to_owned())
+            .map(|e| horizon_client::brewing::namespaced(e.id).into_owned())
             .collect();
         reg.effects.sort();
         reg.enchantments = ids.enchantments.clone();

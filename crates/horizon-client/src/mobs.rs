@@ -149,9 +149,9 @@ pub use world::{TargetInfo, VisualShape, single_player_pos, visual_clip, visual_
 pub mod dragon_contacts;
 pub mod zombie_villager;
 /// A mob's stored active effect with its registry index resolved once at creation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct StoredEffect {
-    pub id: &'static str,
+    pub id: std::sync::Arc<str>,
     pub duration: i32,
     pub amplifier: i32,
     pub registry_index: Option<usize>,
@@ -171,9 +171,9 @@ impl PartialEq for StoredEffect {
 }
 impl StoredEffect {
     /// `new MobEffectInstance(effect, duration, amplifier)`: its icon shows.
-    pub fn new(id: &'static str, duration: i32, amplifier: i32) -> Self {
+    pub fn new(id: &str, duration: i32, amplifier: i32) -> Self {
         Self {
-            id,
+            id: id.into(),
             duration,
             amplifier,
             registry_index: horizon_client_core::potions::effect(id).map(|def| def.index),
@@ -182,9 +182,9 @@ impl StoredEffect {
         }
     }
     /// Copy a registered instance after an update or hidden-effect promotion, without resolving again.
-    pub fn from_instance(id: &'static str, instance: &crate::effects::EffectInstance) -> Self {
+    pub fn from_instance(id: &str, instance: &crate::effects::EffectInstance) -> Self {
         Self {
-            id,
+            id: id.into(),
             duration: instance.duration,
             amplifier: instance.amplifier,
             registry_index: instance.registry_index,
@@ -1440,10 +1440,10 @@ pub struct Extra {
     /// Hidden effect instances behind an active effect, keyed by effect id.
     pub effect_chains: Vec<crate::effects::EffectInstance>,
     /// The effects above given with `hideParticles`: no swirls for them.
-    pub hidden_effects: Vec<&'static str>,
+    pub hidden_effects: Vec<std::sync::Arc<str>>,
     /// The effects above that are ambient (`MobEffectInstance.isAmbient`: a beacon's), whose swirls
     /// are faint.
-    pub ambient_effects: Vec<&'static str>,
+    pub ambient_effects: Vec<std::sync::Arc<str>>,
     /// `LivingEntity.DATA_EFFECT_PARTICLES` and `DATA_EFFECT_AMBIENCE_ID` as a
     /// server gave them: the swirls around it, and whether they are all faint.
     pub effect_particles: Vec<crate::particles::ParticleOptions>,
@@ -2363,11 +2363,11 @@ pub enum MobEvent {
     /// creeper with its active effects `(id, remaining ticks, amplifier)`, in their mixed colour.
     LingeringCloud {
         at: [f64; 3],
-        effects: Vec<(&'static str, i32, i32)>,
+        effects: Vec<(String, i32, i32)>,
         /// The effects among them added hidden (`hideParticles`).
-        hidden: Vec<&'static str>,
+        hidden: Vec<String>,
         /// The effects among them that are ambient.
-        ambient: Vec<&'static str>,
+        ambient: Vec<String>,
         color: u32,
     },
     /// Damage that bypasses `EnchantmentHelper.doPostAttackEffects` (roars,
@@ -3371,7 +3371,7 @@ impl Mob {
                 .extra
                 .effects
                 .iter()
-                .map(|e| e.id.trim_start_matches("minecraft:"))
+                .map(|e| e.id.trim_start_matches("minecraft:").to_owned())
                 .collect(),
             hunted_recently: m.species() == Species::Piglin && m.extra.piglin.hunted_recently(),
             hurt_recently: m.species() == Species::Piglin && m.extra.piglin.hurt,
@@ -3841,7 +3841,7 @@ pub struct PlayerView {
     /// value (a guest view keeps the host's until guests report theirs).
     pub knockback_resistance: f64,
     /// The active effects, without namespace (`slowness`, `poison`...).
-    pub effects: Vec<&'static str>,
+    pub effects: Vec<String>,
     /// The player's UUID (villagers' gossip is keyed by it).
     pub uuid: [i32; 4],
     /// The mobs on the player's team (`isAlliedTo`): combat targeting leaves the player alone.
@@ -3887,7 +3887,7 @@ impl PlayerView {
     }
     /// `LivingEntity.hasEffect`, by id without namespace.
     pub fn has_effect(&self, effect: &str) -> bool {
-        self.effects.contains(&effect)
+        self.effects.iter().any(|h| &**h == effect)
     }
 }
 /// `Animal.finalizeSpawnChildFromBreeding`: draw only when mob drops are enabled.
@@ -3917,9 +3917,9 @@ pub struct MobWorld<'a> {
     pub attributes: &'a Arc<horizon_world::attributes::entity::Catalog>,
     pub movement: &'a horizon_world::movement_properties::BoundMovementProperties,
     /// `LivingEntity.onClimbable` tags plus open trapdoors and ladders, O(1) by `BlockStateId`.
-    pub climbing: &'a horizon_world::climbing::ClimbingRegistry<'a>,
-    pub collision: &'a BlockCollisionRegistry<'a>,
-    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry<'a>,
+    pub climbing: &'a horizon_world::climbing::ClimbingRegistry,
+    pub collision: &'a BlockCollisionRegistry,
+    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry,
     pub data: &'a MobData,
     pub player: Option<PlayerView>,
     /// Switchable per-tick player views, present only when target listeners
@@ -4835,7 +4835,7 @@ impl Mob {
                 .extra
                 .effects
                 .iter()
-                .find(|e| e.id == "minecraft:resistance")
+                .find(|e| &*e.id == "minecraft:resistance")
         {
             let remainder = 25i32.wrapping_sub(amp.wrapping_add(1).wrapping_mul(5));
             let before = amount;
@@ -5184,7 +5184,7 @@ impl Mob {
             && self.extra.effects.iter().all(|e| {
                 e.duration == -1
                     && matches!(
-                        e.id,
+                        &*e.id,
                         "minecraft:resistance"
                             | "minecraft:fire_resistance"
                             | "minecraft:water_breathing"
@@ -5240,7 +5240,7 @@ impl Mob {
         }
         for effect in &self.extra.effects {
             let amp = effect.amplifier;
-            match effect.id {
+            match &*effect.id {
                 "minecraft:speed" => v *= 1.0 + 0.2 * f64::from(amp + 1),
                 "minecraft:slowness" => v *= (1.0 - 0.15 * f64::from(amp + 1)).max(0.0),
                 _ => {}
@@ -5249,7 +5249,7 @@ impl Mob {
         v
     }
     pub fn has_effect(&self, effect: &str) -> bool {
-        self.extra.effects.iter().any(|e| e.id == effect)
+        self.extra.effects.iter().any(|e| &*e.id == &*effect)
     }
     /// `LivingEntity.isCurrentlyGlowing`: the Glowing effect or the `Glowing` tag (on a
     /// server's client, `glowing` holds shared flag 6 instead).
@@ -5270,8 +5270,8 @@ impl Mob {
         let mut absorption_removed = false;
         self.extra.effects.retain(|e| {
             let keep = keep(e);
-            boost_removed |= !keep && e.id == "minecraft:health_boost";
-            absorption_removed |= !keep && e.id == "minecraft:absorption";
+            boost_removed |= !keep && &*e.id == "minecraft:health_boost";
+            absorption_removed |= !keep && &*e.id == "minecraft:absorption";
             keep
         });
         if absorption_removed {
@@ -5313,32 +5313,32 @@ impl Mob {
     /// flags changed (`MobEffectInstance.update` does not count a hidden-chain-only update).
     pub fn add_effect_with(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         ticks: i32,
         amplifier: i32,
         ambient: bool,
         visible: bool,
     ) -> bool {
         let effect = horizon_client_core::potions::namespaced(effect);
-        let incoming = crate::effects::EffectInstance::new(effect, ticks, amplifier)
+        let incoming = crate::effects::EffectInstance::new(&effect, ticks, amplifier)
             .with_flags(ambient, visible);
-        self.add_effect_instance(effect, incoming)
+        self.add_effect_instance(&effect, incoming)
     }
 
     /// Apply an already resolved effect instance through the same update path as content input.
     pub fn add_effect_instance(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         mut incoming: crate::effects::EffectInstance,
     ) -> bool {
         // Player instances use short vanilla names; every mob chain uses its canonical name,
         // including a weaker incoming instance saved behind the active effect.
-        incoming.id = effect;
-        let index = self.extra.effects.iter().position(|e| e.id == effect);
+        incoming.id = effect.into();
+        let index = self.extra.effects.iter().position(|e| &*e.id == &*effect);
         let mut active = if let Some(i) = index {
             let stored = &self.extra.effects[i];
             let mut active = crate::effects::EffectInstance {
-                id: stored.id,
+                id: stored.id.clone(),
                 registry_index: stored.registry_index,
                 duration: stored.duration,
                 amplifier: stored.amplifier,
@@ -5348,9 +5348,14 @@ impl Mob {
                 client_blend: (false, false),
                 hidden: None,
             };
-            active.ambient = self.extra.ambient_effects.contains(&effect);
-            active.visible = !self.extra.hidden_effects.contains(&effect);
-            if let Some(i) = self.extra.effect_chains.iter().position(|e| e.id == effect) {
+            active.ambient = self.extra.ambient_effects.iter().any(|h| &**h == effect);
+            active.visible = !self.extra.hidden_effects.iter().any(|h| &**h == effect);
+            if let Some(i) = self
+                .extra
+                .effect_chains
+                .iter()
+                .position(|e| &*e.id == &*effect)
+            {
                 active.hidden = Some(Box::new(self.extra.effect_chains.remove(i)));
             }
             active
@@ -5371,13 +5376,13 @@ impl Mob {
                 .push(StoredEffect::from_instance(effect, &active));
             self.bump_effects_revision();
         }
-        self.extra.ambient_effects.retain(|h| *h != effect);
+        self.extra.ambient_effects.retain(|h| &**h != effect);
         if active.ambient {
-            self.extra.ambient_effects.push(effect);
+            self.extra.ambient_effects.push(effect.into());
         }
-        self.extra.hidden_effects.retain(|h| *h != effect);
+        self.extra.hidden_effects.retain(|h| &**h != effect);
         if !active.visible {
-            self.extra.hidden_effects.push(effect);
+            self.extra.hidden_effects.push(effect.into());
         }
         if effect == "minecraft:absorption" {
             self.absorption = self
@@ -5572,7 +5577,7 @@ impl Mob {
                         match def.id {
                             "instant_damage" | "instant_health" => {
                                 let amp = spec.amplifier.clamp(0, 30);
-                                if (def.id == "instant_damage") != self.kind.flags.undead {
+                                if (&*def.id == "instant_damage") != self.kind.flags.undead {
                                     // `DamageSources.magic()` has no entities, even
                                     // inside the hit that triggered death protection.
                                     self.damage(
@@ -5643,7 +5648,7 @@ impl Mob {
     /// a silverfish, `immune_to_oozing` keeps oozing off a slime, and
     /// `ignores_poison_and_regen` (which is `#minecraft:undead`) keeps poison and
     /// regeneration off a zombie, a skeleton, a phantom, a wither and the rest.
-    pub fn can_be_affected(&self, effect: &'static str) -> bool {
+    pub fn can_be_affected(&self, effect: &str) -> bool {
         let effect = horizon_client_core::potions::namespaced(effect);
         let refused = match self.species() {
             Species::Spider | Species::CaveSpider | Species::Nautilus | Species::ZombieNautilus => {
@@ -5658,51 +5663,52 @@ impl Mob {
         if refused {
             return false;
         }
-        !(self.kind.flags.undead && matches!(effect, "minecraft:poison" | "minecraft:regeneration"))
+        !(self.kind.flags.undead
+            && matches!(&*effect, "minecraft:poison" | "minecraft:regeneration"))
     }
     /// `LivingEntity.addEffect` of a whole `MobEffectInstance`, as a potion's contents give it
     /// (drunk, splashed or on a tipped arrow): refused where [`Mob::add_effect`] refuses, else
     /// added with the instance's own ambient, particle and icon flags.
     pub fn add_effect_from(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         instance: crate::effects::EffectInstance,
     ) -> bool {
         let effect = horizon_client_core::potions::namespaced(effect);
-        if self.species() == Species::Wither || !self.can_be_affected(effect) {
+        if self.species() == Species::Wither || !self.can_be_affected(&effect) {
             return false;
         }
-        self.add_effect_instance(effect, instance)
+        self.add_effect_instance(&effect, instance)
     }
-    pub fn add_effect(&mut self, effect: &'static str, ticks: i32, amplifier: i32) {
+    pub fn add_effect(&mut self, effect: &str, ticks: i32, amplifier: i32) {
         let effect = horizon_client_core::potions::namespaced(effect);
         // LivingEntity.addEffect: an effect the mob refuses is never added, so it
         // never joins the list the client draws or an effect tick reads.
         // WitherBoss.addEffect returns false for every effect.
-        if self.species() == Species::Wither || !self.can_be_affected(effect) {
+        if self.species() == Species::Wither || !self.can_be_affected(&effect) {
             return;
         }
         let had = self
             .extra
             .effects
             .iter()
-            .find(|e| e.id == effect)
+            .find(|e| &*e.id == &*effect)
             .map(|e| e.show_icon);
-        let ambient = self.extra.ambient_effects.contains(&effect);
-        let hidden = self.extra.hidden_effects.contains(&effect);
-        self.add_effect_with(effect, ticks, amplifier, false, true);
+        let ambient = self.extra.ambient_effects.iter().any(|h| &**h == effect);
+        let hidden = self.extra.hidden_effects.iter().any(|h| &**h == effect);
+        self.add_effect_with(&effect, ticks, amplifier, false, true);
         // The basic overload changes the chain, not the existing active flags.
         if let Some(show_icon) = had {
-            if let Some(e) = self.extra.effects.iter_mut().find(|e| e.id == effect) {
+            if let Some(e) = self.extra.effects.iter_mut().find(|e| &*e.id == &*effect) {
                 e.show_icon = show_icon;
             }
-            self.extra.ambient_effects.retain(|id| *id != effect);
+            self.extra.ambient_effects.retain(|id| &**id != effect);
             if ambient {
-                self.extra.ambient_effects.push(effect);
+                self.extra.ambient_effects.push((&*effect).into());
             }
-            self.extra.hidden_effects.retain(|id| *id != effect);
+            self.extra.hidden_effects.retain(|id| &**id != effect);
             if hidden {
-                self.extra.hidden_effects.push(effect);
+                self.extra.hidden_effects.push((&*effect).into());
             }
         }
     }
@@ -8401,7 +8407,7 @@ mod hidden_speed_mob_tick_tests {
                 "retained effect leaves absorption alone"
             );
             assert!(!m.effects_dirty);
-            assert!(m.retain_effects(|e| e.id != "minecraft:absorption"));
+            assert!(m.retain_effects(|e| &*e.id != "minecraft:absorption"));
             assert_eq!(m.absorption, expected, "base {base}, amount {amount}");
             assert!(m.effects_dirty);
             assert!(!m.has_effect("minecraft:absorption"));

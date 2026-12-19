@@ -1575,12 +1575,12 @@ impl Behaviours {
     }
 
     /// Load from a prepared client resource directory (`.local/horizon-client/<version>`).
-    pub fn load(registry: &BlockRegistry, resources_dir: &Path) -> io::Result<Self> {
+    pub fn load(registry: &Arc<BlockRegistry>, resources_dir: &Path) -> io::Result<Self> {
         data::load(registry, resources_dir)
     }
     /// Reuse the client's typed gameplay projection while it is borrowed from the JSON bytes.
     pub fn load_with_gameplay<G: GameplayStateSource>(
-        registry: &BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         resources_dir: &Path,
         behaviour: &serde_json::Value,
         gameplay: &[G],
@@ -1590,25 +1590,25 @@ impl Behaviours {
     /// [`Self::load`] with the collision shapes the game's collision registry
     /// already resolved from `cached-collision.nbt`.
     pub fn load_with_shapes(
-        registry: &BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         resources_dir: &Path,
-        shapes: &crate::collision::CachedCollisionRegistry<'_>,
+        shapes: &crate::collision::CachedCollisionRegistry,
     ) -> io::Result<Self> {
         data::load_with_shapes(registry, resources_dir, shapes)
     }
     /// [`Self::load_with_gameplay`] with the collision shapes already resolved.
     pub fn load_with_gameplay_and_shapes<G: GameplayStateSource>(
-        registry: &BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         resources_dir: &Path,
         behaviour: &serde_json::Value,
         gameplay: &[G],
-        shapes: &crate::collision::CachedCollisionRegistry<'_>,
+        shapes: &crate::collision::CachedCollisionRegistry,
     ) -> io::Result<Self> {
         data::load_with_gameplay_and_shapes(registry, resources_dir, behaviour, gameplay, shapes)
     }
 
     pub fn load_with_behaviour_json(
-        registry: &BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         resources_dir: &Path,
         behaviour: &serde_json::Value,
     ) -> io::Result<Self> {

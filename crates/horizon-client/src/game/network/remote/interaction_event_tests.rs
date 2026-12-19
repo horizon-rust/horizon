@@ -146,7 +146,7 @@ impl Hooks for Observer {
             side(&host),
             event.hand,
             event.result.as_ref().map(|r| {
-                let item = mod_api::__private::item_key_id(r.item()).unwrap_or("?");
+                let item = mod_api::__private::item_key_id(r.item()).as_deref().unwrap_or("?");
                 (item.to_owned(), r.count())
             }),
         ));
@@ -455,7 +455,7 @@ fn right_click_block_explicit_allow_overrides_sneak_skip_on_both_sides() {
     mod_platform::testing::with_mods(mods, || {
         for client in [false, true] {
             with_interaction_game(client, |game| {
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let lever = game
                     .with_props(
@@ -527,7 +527,7 @@ fn phase_events_replace_the_behaviour_before_its_part_on_both_sides() {
                 } else {
                     LogicalSide::Server
                 };
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let lever = game
                     .with_props(
@@ -1192,7 +1192,7 @@ fn before_block_cancellation_pass_continues_but_fail_and_consuming_results_stop(
                 } else {
                     LogicalSide::Server
                 };
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let lever = game
                     .with_props(
@@ -1275,7 +1275,7 @@ fn on_item_use_first_runs_before_the_block_and_ends_the_click() {
     crate::game::api_values::install_parts(&mods).unwrap();
     mod_platform::testing::with_mods(mods, || {
         with_interaction_game(false, |game| {
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let lever = game
                 .with_props(
@@ -1392,7 +1392,7 @@ fn an_item_used_from_the_off_hand_reaches_the_use_hooks_on_the_server() {
 
             // A block click: the off hand's `use_item_on_block` phases and its item Part's `use_on`,
             // for the local player and for a guest's use-on-block packet.
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             game.world.set(0, 63, 0, stone).unwrap();
             game.world.set(0, 64, 0, stone).unwrap();
@@ -1914,7 +1914,7 @@ fn resource_gated_unknown_held_item_forced_use_predicts_pass_without_a_swing() {
 fn a_glass_bottle_on_a_full_hive_swaps_to_a_honey_bottle_in_hand() {
     with_interaction_game(true, |game| {
         game.set_mode_id(0);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let mut hive = registry
             .state(registry.default_state("minecraft:beehive").unwrap())
             .unwrap()
@@ -1991,7 +1991,7 @@ fn a_glass_bottle_on_a_full_hive_swaps_to_a_honey_bottle_in_hand() {
 fn a_creative_glass_bottle_on_a_full_hive_shrinks_and_gains_a_honey_bottle() {
     with_interaction_game(true, |game| {
         game.set_mode_id(1);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let mut hive = registry
             .state(registry.default_state("minecraft:beehive").unwrap())
             .unwrap()
@@ -2094,7 +2094,7 @@ fn powder_snow_bucket_fill_predicts_the_fill_sound() {
 #[ignore = "daily"]
 fn glass_bottle_on_a_full_hive_predicts_fill_sound_and_emptying() {
     with_interaction_game(true, |game| {
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let mut hive = registry
             .state(registry.default_state("minecraft:beehive").unwrap())
             .unwrap()
@@ -2181,7 +2181,7 @@ fn pouring_water_on_a_lit_campfire_predicts_the_douse_puffs() {
 fn pouring_water_on_a_lit_waterlogged_campfire_predicts_no_douse_puffs() {
     use horizon_client::particles::ParticleType;
     with_interaction_game(true, |game| {
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let mut variant = registry
             .state(registry.default_state("minecraft:campfire").unwrap())
             .unwrap()

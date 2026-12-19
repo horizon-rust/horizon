@@ -763,7 +763,7 @@ impl Game<'_> {
                 // ground and move: a landing hurts the horse and its riders.
                 let mut level = horizon_client::health::DamageLevel::lent(
                     &self.world,
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     &mut lent,
                     Some(self.items()),
                     Some(&self.pack.block_registries),
@@ -988,7 +988,7 @@ fn contains_invalid_values([x, y, z]: [f64; 3], yaw: f32, pitch: f32) -> bool {
 fn vehicle_effects(m: &horizon_client::mobs::Mob) -> Vec<VehicleEffect> {
     (m.extra.effects.iter())
         .map(|e| VehicleEffect {
-            id: e.id,
+            id: e.id.clone(),
             amplifier: e.amplifier,
             duration: e.duration,
             flags: i8::from(m.extra.ambient_effects.contains(&e.id))
@@ -1825,7 +1825,7 @@ mod controller_tests {
         .unwrap();
         game.build_registries();
         game.set_allow_commands(true);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
         for cz in 0..3 {

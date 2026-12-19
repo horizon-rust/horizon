@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(output.mod_particle.as_deref(), Some("test:spark"));
         assert!(std::ptr::eq(
             output.mod_particle.as_deref().unwrap(),
-            published
+            &*published
         ));
     }
     #[test]

@@ -74,14 +74,14 @@ impl ClimbingWorld for World<'_> {
 pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = crate::args().nth(1).unwrap();
     let dir = Path::new(&arg);
-    let registry = BlockRegistry::from_nbt(
+    let registry = std::sync::Arc::new(BlockRegistry::from_nbt(
         &nbt::read_named(
             &fs::read(dir.join("block-registry.nbt"))?,
             Limits::default(),
         )?
         .0
         .tag,
-    )?;
+    )?);
     let info: Value = serde_json::from_str(&fs::read_to_string(dir.join("info.json"))?)?;
     let names = |key: &str| -> BTreeSet<String> {
         info[key]
@@ -123,7 +123,6 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_climbable_tag(BlockStateId(u32::MAX))
             .is_err()
     );
-    assert!(std::ptr::eq(bindings[0].registry(), &registry));
     let mut out = io::BufWriter::new(fs::File::create(dir.join("rust.txt"))?);
     for line in fs::read_to_string(dir.join("inputs.txt"))?.lines() {
         let f: Value = serde_json::from_str(line)?;

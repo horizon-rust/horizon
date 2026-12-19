@@ -192,7 +192,7 @@ impl Hub {
         &mut self,
         conn: u32,
         world: &World,
-        binding: &BlockCollisionRegistry<'_>,
+        binding: &BlockCollisionRegistry,
         border: &horizon_core::geometry::border::BorderGeometry,
     ) {
         let Some(i) = self.guests.connection_index(conn) else {

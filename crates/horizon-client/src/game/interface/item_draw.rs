@@ -193,10 +193,11 @@ impl ItemEnv for Env<'_, '_> {
             self.game.pack.item_renderer.prepare_parts(base, parts)
         })
     }
-    fn stack_fluid(&self, stack: &StackView) -> Option<&str> {
+    fn stack_fluid(&self, stack: &StackView) -> Option<std::borrow::Cow<'_, str>> {
         // Vanilla's items keep vanilla's closed set; only a mod's own item asks its parts.
         if stack.item.starts_with("minecraft:") {
-            return horizon_client::fluid_models::held_fluid(&stack.item);
+            return horizon_client::fluid_models::held_fluid(&stack.item)
+                .map(std::borrow::Cow::Borrowed);
         }
         if !mod_api::__private::item_listens(mod_api::HookId::ContainedFluid, &stack.item) {
             return None;
@@ -207,6 +208,7 @@ impl ItemEnv for Env<'_, '_> {
         let mut fluid = None;
         self.game.native_contained_fluid(&snapshot, &mut fluid);
         drawn_contained_fluid(&stack.item, fluid?)
+            .map(|fluid| std::borrow::Cow::Owned(fluid.to_string()))
     }
     fn fluid_appearance(&self, fluid: &str) -> Option<FluidAppearance> {
         horizon_client::fluid_models::item_appearance(fluid)
@@ -273,7 +275,10 @@ impl ItemEnv for Env<'_, '_> {
 /// The fluid a mod's `contained_fluid` answer `key` draws in a stack of `item`: none (the stack
 /// draws as holding none) for a key no fluid is registered under, logged the first time an item
 /// answers so. A registered fluid with no look in an item is drawn, as the missing sprite.
-fn drawn_contained_fluid(item: &str, key: mod_api::FluidKey) -> Option<&'static str> {
+fn drawn_contained_fluid(
+    item: &str,
+    key: mod_api::FluidKey,
+) -> Option<mod_api::InstalledField<str>> {
     let fluid = mod_api::__private::fluid_id(key);
     if fluid.is_none() && first_unregistered_answer(item) {
         log::warn!(

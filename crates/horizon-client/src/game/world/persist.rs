@@ -2023,10 +2023,10 @@ impl Game<'_> {
     }
     /// `BlockState.CODEC`: a block name or `{id, properties}` (or legacy `{Name, Properties}`).
     pub(super) fn state_from_nbt(&self, tag: &Tag) -> Option<BlockStateId> {
-        entity_nbt::state_from_nbt(self.pack.assets.registry, tag)
+        entity_nbt::state_from_nbt(&self.pack.assets.registry, tag)
     }
     pub(in crate::game) fn state_to_nbt(&self, state: BlockStateId) -> Tag {
-        entity_nbt::state_to_nbt(self.pack.assets.registry, state)
+        entity_nbt::state_to_nbt(&self.pack.assets.registry, state)
     }
     pub(super) fn collect_entity_provenance(
         &mut self,
@@ -3065,7 +3065,7 @@ impl Game<'_> {
     ) -> Option<(ChunkKey, Tag)> {
         let (id, at) = (self.tridents[i].id, self.tridents[i].position);
         keys.contains(&chunk_of(at)).then(|| {
-            let (uuid, reg) = (self.uuid_for(id), self.pack.assets.registry);
+            let (uuid, reg) = (self.uuid_for(id), &self.pack.assets.registry);
             let mut tag = self.tridents[i].to_nbt(uuid, reg, self.persist.raw.get(&id));
             self.save_portal_cooldown(id, &mut tag);
             (chunk_of(at), tag)

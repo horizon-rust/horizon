@@ -228,7 +228,7 @@ impl Game<'_> {
         t: &horizon_gameplay::trident::ThrownTrident,
         uuid: [i32; 4],
     ) -> Tag {
-        let mut tag = t.to_nbt(uuid, self.pack.assets.registry, self.persist.raw.get(&t.id));
+        let mut tag = t.to_nbt(uuid, &self.pack.assets.registry, self.persist.raw.get(&t.id));
         self.save_portal_cooldown(t.id, &mut tag);
         tag
     }
@@ -533,7 +533,7 @@ impl Game<'_> {
                     &tag,
                     self.res.mob_types(),
                     id,
-                    Some(self.pack.assets.registry),
+                    Some(&self.pack.assets.registry),
                 )
                 .ok_or_else(stale)?;
                 // AbstractChestedHorse.readAdditionalSaveData creates a new
@@ -891,7 +891,7 @@ impl Game<'_> {
                 let uuid = self.uuid_for(id);
                 let block_state = tag
                     .get("block_state")
-                    .and_then(|v| entity_nbt::state_from_nbt(self.pack.assets.registry, v));
+                    .and_then(|v| entity_nbt::state_from_nbt(&self.pack.assets.registry, v));
                 let tnt = self
                     .tnts
                     .iter_mut()
@@ -953,7 +953,7 @@ impl Game<'_> {
                     .iter_mut()
                     .find(|trident| trident.id == id)
                     .ok_or_else(stale)?;
-                trident.load_nbt(loaded, &tag, self.pack.assets.registry);
+                trident.load_nbt(loaded, &tag, &self.pack.assets.registry);
                 trident.read_loyalty(&world_stations!(self).enchantments, &mut self.world.random);
                 set_key(&mut tag, "UUID", Tag::IntArray(uuid.to_vec()));
             }
@@ -2129,7 +2129,7 @@ mod tests {
             // The loaded mode's state, as `StructureBlockEntity.updateBlockState`
             // writes it: the same state with mode=load.
             let loaded = {
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let mut wanted = registry
                     .state(before)
                     .expect("the structure block state is registered")
@@ -2603,8 +2603,8 @@ mod loot_table_tests {
     fn saved_and_reloaded(game: &Game<'_>, pos: (i32, i32, i32)) -> (Tag, Vec<Option<ItemStack>>) {
         let live = game.world.chunks.get(&(0, 0)).unwrap().clone();
         let chunk = game.with_entities([&live]).remove(0);
-        let registry = game.pack.assets.registry;
-        let encoded = save::encode(&chunk, registry, game.res.biomes());
+        let registry = game.pack.assets.registry.clone();
+        let encoded = save::encode(&chunk, &registry, game.res.biomes());
         let Some(Tag::List(list)) = encoded.tag.get("block_entities") else {
             panic!("no block entities");
         };
@@ -2613,7 +2613,7 @@ mod loot_table_tests {
             .find(|t| save::number(t.get("x")) == Some(i64::from(pos.0)))
             .unwrap()
             .clone();
-        let reloaded = save::decode(&encoded, registry, game.res.biomes()).unwrap();
+        let reloaded = save::decode(&encoded, &registry, game.res.biomes()).unwrap();
         let (_, BlockEntity::Chest(slots)) = reloaded
             .block_entities
             .iter()

@@ -25,7 +25,7 @@ fn corner(host: &dyn ClientHost, dimension: &str, [x, z]: [i32; 2]) -> Option<St
     host.level(dimension)
         .and_then(|level| level.block(host, [x * 16, 64, z * 16]))
         .and_then(mod_api::__private::block_key_id)
-        .map(str::to_owned)
+        .map(|id| id.to_string())
 }
 
 type Change = (String, [i32; 3], BlockState, BlockState, bool);
@@ -339,7 +339,7 @@ fn a_client_reports_the_piston_replay_before_the_matching_update() {
                 properties: [("facing".to_owned(), "east".to_owned())].into(),
             })
             .unwrap();
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let torch = registry.default_state("minecraft:torch").unwrap();
         let block = game
@@ -369,7 +369,7 @@ fn a_client_reports_the_piston_replay_before_the_matching_update() {
                 block,
             }))
             .unwrap();
-            let id = |state: BlockState| mod_api::__private::block_key_id(state.block()).unwrap();
+            let id = |state: BlockState| mod_api::__private::block_key_id(state.block()).unwrap().to_string();
             let heard: Vec<_> = changes()
                 .into_iter()
                 .filter(|c| c.1 == arm)

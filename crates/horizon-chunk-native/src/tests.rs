@@ -46,8 +46,8 @@ fn root() -> &'static Path {
     Path::new("world/chunks.horizon")
 }
 
-fn fixture_tables() -> &'static (BlockRegistry, Arc<Biomes>) {
-    static TABLES: OnceLock<(BlockRegistry, Arc<Biomes>)> = OnceLock::new();
+fn fixture_tables() -> &'static (Arc<BlockRegistry>, Arc<Biomes>) {
+    static TABLES: OnceLock<(Arc<BlockRegistry>, Arc<Biomes>)> = OnceLock::new();
     TABLES.get_or_init(|| {
         let facts = br#"{"states":[
             ["minecraft:air",true,false,"",{"id":"minecraft:air"}],
@@ -64,7 +64,7 @@ fn fixture_tables() -> &'static (BlockRegistry, Arc<Biomes>) {
         fs::write(path.join("plains.json"), "{}").unwrap();
         let resources = ResourceRoot::directory(directory.path().to_path_buf());
         (
-            registry,
+            Arc::new(registry),
             Arc::new(Biomes::load_for_server(&resources).unwrap()),
         )
     })
@@ -73,7 +73,7 @@ fn fixture_tables() -> &'static (BlockRegistry, Arc<Biomes>) {
 fn context() -> BackendContext<'static> {
     let (registry, biomes) = fixture_tables();
     BackendContext {
-        registry,
+        registry: registry.as_ref(),
         biomes,
         tables: None,
         shape: SHAPE,

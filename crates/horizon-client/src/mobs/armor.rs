@@ -138,7 +138,7 @@ pub fn values(mob: &Mob) -> (f32, f32) {
 pub fn absorption_bonus(effects: &[super::StoredEffect]) -> f64 {
     effects
         .iter()
-        .find(|e| e.id == "minecraft:absorption")
+        .find(|e| &*e.id == "minecraft:absorption")
         .map_or(0.0, |e| 4.0 * f64::from(e.amplifier + 1))
 }
 /// `getMaxAbsorption` from a mob's attribute map (its base and explicit
@@ -173,7 +173,7 @@ pub fn max_absorption(mob: &Mob) -> f32 {
 pub fn jump_boost_safe_fall_bonus(effects: &[super::StoredEffect]) -> f64 {
     effects
         .iter()
-        .find(|e| e.id == "minecraft:jump_boost")
+        .find(|e| &*e.id == "minecraft:jump_boost")
         .map_or(0.0, |e| f64::from(e.amplifier + 1))
 }
 

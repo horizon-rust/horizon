@@ -10,17 +10,17 @@ use std::sync::Arc;
 /// Who a call into a type's code belongs to: a panic in it is not caught (a density function must
 /// not panic) and takes the game's crash path, whose report names the mod, the method and the
 /// type. Entering is a thread-local mark, with no allocation, so it is fine per call.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Owner {
     mod_id: &'static str,
-    id: &'static str,
+    id: Arc<str>,
 }
 impl Owner {
-    fn enter(self, hook: &'static str) -> ModGuard {
+    fn enter(&self, hook: &'static str) -> ModGuard {
         enter_native_mod(ModCall {
             id: self.mod_id,
             hook,
-            part: Some(self.id),
+            part: Some(self.id.clone().into()),
         })
     }
 }
@@ -39,7 +39,7 @@ impl ModDensityFunctionType for TypeAdapter {
             self.density_type.decode(json)?
         };
         Ok(Arc::new(FunctionAdapter {
-            owner: self.owner,
+            owner: self.owner.clone(),
             function,
         }))
     }
@@ -80,11 +80,14 @@ fn installed_density_function_types() -> ModDensityFunctionTypes {
         .into_iter()
         .map(|(id, mod_id, density_type)| {
             let adapter = TypeAdapter {
-                owner: Owner { mod_id, id },
+                owner: Owner {
+                    mod_id,
+                    id: Arc::from(id.as_str()),
+                },
                 density_type,
             };
             (
-                id.to_owned(),
+                id,
                 Arc::new(adapter) as Arc<dyn ModDensityFunctionType>,
             )
         })
@@ -180,7 +183,7 @@ mod tests {
             "{} {} {}",
             call.id,
             call.hook,
-            call.part.unwrap_or_default()
+            call.part.as_deref().unwrap_or_default()
         )
     }
     impl DensityFunction for Broken {
@@ -204,7 +207,7 @@ mod tests {
         let breaks = TypeAdapter {
             owner: Owner {
                 mod_id: "breaker",
-                id: "breaker:plates",
+                id: Arc::from("breaker:plates"),
             },
             density_type: Arc::new(Breaks),
         };

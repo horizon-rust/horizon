@@ -129,7 +129,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let sensor_state = registry.default_state("minecraft:sculk_sensor").unwrap();
             let stone = registry
                 .default_state("minecraft:stone")

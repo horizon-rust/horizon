@@ -437,12 +437,12 @@ impl SaveDir {
         biomes: &Biomes,
     ) -> std::result::Result<Option<LodSurfaces>, Unread> {
         let root = match self
-            .far_chunk(x, z, assets.registry, biomes)
+            .far_chunk(x, z, &assets.registry, biomes)
             .ok_or(Unread)?
         {
             BackendChunk::Chunk(chunk) => encode_with(
                 &chunk,
-                assets.registry,
+                &assets.registry,
                 biomes,
                 self.tables.get().map(|tables| &**tables),
                 self.shape,
@@ -530,7 +530,7 @@ mod tests {
                 }
             }
             chunk.lit = true;
-            encode(&chunk, assets.registry, biomes)
+            encode(&chunk, &assets.registry, biomes)
         };
         let dir = std::env::temp_dir().join(format!("horizon-far-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -545,7 +545,8 @@ mod tests {
         save: &Arc<SaveDir>,
         inner: Box<dyn LodSampler>,
     ) -> SavedLodSampler<crate::testgen::TestTerrain> {
-        let terrain = Arc::new(crate::testgen::TestTerrain::new(assets.registry, &biomes).unwrap());
+        let terrain =
+            Arc::new(crate::testgen::TestTerrain::new(&assets.registry, &biomes).unwrap());
         SavedLodSampler {
             seen: save.far_changes().end(),
             generator: Arc::new(Persistent {

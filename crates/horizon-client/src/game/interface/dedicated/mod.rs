@@ -2966,7 +2966,7 @@ impl Game<'_> {
             .and_then(|v| v.trim().parse::<i32>().ok())
             .unwrap_or(0)
             .max(0);
-        let (registry, biomes) = (self.pack.assets.registry, self.res.biomes().clone());
+        let (registry, biomes) = (self.pack.assets.registry.clone(), self.res.biomes().clone());
         if let Some(host) = self.lan.as_mut() {
             if far > host.hub.config.view_distance {
                 host.hub.far = Some(horizon_client::lan::far::Far::new(far, registry, biomes));

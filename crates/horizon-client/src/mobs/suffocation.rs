@@ -12,9 +12,9 @@ use std::{
 /// The predicates installed by Blocks' registrations. Predicate evaluation,
 /// including full-shape tests and block entities, stays in SuffocationRegistry.
 pub fn bind<'r>(
-    collision: Arc<BlockCollisionRegistry<'r>>,
+    collision: Arc<BlockCollisionRegistry>,
     causes_suffocation: &BTreeSet<String>,
-) -> io::Result<SuffocationRegistry<'r>> {
+) -> io::Result<SuffocationRegistry> {
     use SuffocationDefinition::*;
     let registry = collision.registry();
     let mut definitions = BTreeMap::new();

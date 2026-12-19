@@ -23,7 +23,7 @@ fn game<'a>(resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>) -
 }
 
 fn set(game: &mut Game<'_>, at: [i32; 3], name: &str, properties: &[(&str, &str)]) {
-    let registry = &game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let mut state = registry
         .state(registry.default_state(name).unwrap())
         .unwrap()

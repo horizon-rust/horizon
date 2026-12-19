@@ -124,17 +124,18 @@ fn hidden_effect_nbt(effect: &crate::effects::EffectInstance) -> Tag {
 fn effects_nbt(
     effects: &[crate::mobs::StoredEffect],
     chains: &[crate::effects::EffectInstance],
-    hidden_effects: &[&'static str],
-    ambient_effects: &[&'static str],
+    hidden_effects: &[std::sync::Arc<str>],
+    ambient_effects: &[std::sync::Arc<str>],
 ) -> Vec<Tag> {
     effects
         .iter()
         .map(|effect| {
             let show_icon = effect.show_icon;
-            let (effect, duration, amplifier) = (effect.id, effect.duration, effect.amplifier);
+            let (effect, duration, amplifier) =
+                (effect.id.clone(), effect.duration, effect.amplifier);
             let shown = !hidden_effects.contains(&effect);
             let ambient = ambient_effects.contains(&effect);
-            let mut e = vec![("id", string(crate::brewing::namespaced(effect)))];
+            let mut e = vec![("id", string(&crate::brewing::namespaced(&effect)))];
             // The codec leaves out an amplifier of 0 (its default).
             if amplifier != 0 {
                 e.push(("amplifier", Tag::Byte(amplifier.clamp(0, 255) as u8 as i8)));
@@ -165,7 +166,7 @@ fn saved_amplifier(details: &Tag) -> i32 {
         .map_or(0, |n| i32::from(n.byte_value() as u8))
 }
 
-fn hidden_effect_from_nbt(effect: &'static str, tag: &Tag) -> crate::effects::EffectInstance {
+fn hidden_effect_from_nbt(effect: &str, tag: &Tag) -> crate::effects::EffectInstance {
     let mut instance = crate::effects::EffectInstance::new(
         effect,
         number(tag.get("duration")).unwrap_or(0) as i32,
@@ -176,7 +177,7 @@ fn hidden_effect_from_nbt(effect: &'static str, tag: &Tag) -> crate::effects::Ef
     instance.show_icon = number(tag.get("show_icon")).map_or(instance.visible, |v| v != 0);
     instance.hidden = tag
         .get("hidden_effect")
-        .map(|hidden| Box::new(hidden_effect_from_nbt(effect, hidden)));
+        .map(|hidden| Box::new(hidden_effect_from_nbt(&effect, hidden)));
     instance
 }
 /// Entity type ID (`id`).
@@ -2512,29 +2513,29 @@ fn mob_from_nbt_at(
             let amplifier = saved_amplifier(e);
             // Details.CODEC: `show_particles` defaults to true, `show_icon` to `show_particles`.
             let particles = number(e.get("show_particles")) != Some(0);
-            let mut stored = crate::mobs::StoredEffect::new(effect, duration, amplifier);
+            let mut stored = crate::mobs::StoredEffect::new(&effect, duration, amplifier);
             stored.show_icon = number(e.get("show_icon")).map_or(particles, |v| v != 0);
             m.load_effect(stored);
-            m.extra.effect_chains.retain(|e| e.id != effect);
+            m.extra.effect_chains.retain(|e| &*e.id != &*effect);
             if let Some(hidden) = e.get("hidden_effect") {
                 m.extra
                     .effect_chains
-                    .push(hidden_effect_from_nbt(effect, hidden));
+                    .push(hidden_effect_from_nbt(&effect, hidden));
             }
-            m.extra.hidden_effects.retain(|h| *h != effect);
+            m.extra.hidden_effects.retain(|h| &**h != &*effect);
             if !particles {
-                m.extra.hidden_effects.push(effect);
+                m.extra.hidden_effects.push((&*effect).into());
             }
             // Details.CODEC: `ambient` defaults to false.
-            m.extra.ambient_effects.retain(|h| *h != effect);
+            m.extra.ambient_effects.retain(|h| &**h != &*effect);
             if number(e.get("ambient")).is_some_and(|a| a != 0) {
-                m.extra.ambient_effects.push(effect);
+                m.extra.ambient_effects.push((&*effect).into());
             }
         }
         if m.extra
             .effects
             .iter()
-            .any(|e| e.id == "minecraft:health_boost")
+            .any(|e| &*e.id == "minecraft:health_boost")
         {
             crate::mobs::finalize::health_boost_changed(&mut m);
         }
@@ -3461,7 +3462,7 @@ pub fn arrow_to_nbt(
     };
     let mut tag = base.tag(raw);
     // `SpectralArrow.addAdditionalSaveData` always writes its integer duration.
-    if base.id == "minecraft:spectral_arrow" {
+    if &*base.id == "minecraft:spectral_arrow" {
         put_tag(&mut tag, "Duration", Tag::Int(a.spectral_duration));
     }
     for (key, value) in [
@@ -3517,7 +3518,7 @@ pub fn arrow_to_nbt(
 pub fn arrow_from_nbt(
     tag: &Tag,
     player: Option<[i32; 4]>,
-    effect: impl FnOnce(&crate::items::ItemStack) -> Option<(&'static str, i32)>,
+    effect: impl FnOnce(&crate::items::ItemStack) -> Option<(std::borrow::Cow<'static, str>, i32)>,
 ) -> Option<(Projectile, Option<Tag>)> {
     let position = position(tag)?;
     let owner = uuid_from_tag(tag.get("Owner"));
@@ -4452,22 +4453,23 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
             let amplifier = saved_amplifier(e);
             // Details.CODEC: `show_particles` defaults to true, `show_icon` to `show_particles`.
             let particles = number(e.get("show_particles")) != Some(0);
-            let mut stored = crate::mobs::StoredEffect::new(effect, duration, amplifier);
+            let mut stored = crate::mobs::StoredEffect::new(&effect, duration, amplifier);
             stored.show_icon = number(e.get("show_icon")).map_or(particles, |v| v != 0);
-            a.effects.retain(|x| x.id != effect);
+            a.effects.retain(|x| &*x.id != &*effect);
             a.effects.push(stored);
-            a.effect_chains.retain(|x| x.id != effect);
+            a.effect_chains.retain(|x| &*x.id != &*effect);
             if let Some(hidden) = e.get("hidden_effect") {
-                a.effect_chains.push(hidden_effect_from_nbt(effect, hidden));
+                a.effect_chains
+                    .push(hidden_effect_from_nbt(&effect, hidden));
             }
-            a.hidden_effects.retain(|h| *h != effect);
+            a.hidden_effects.retain(|h| &**h != &*effect);
             if !particles {
-                a.hidden_effects.push(effect);
+                a.hidden_effects.push((&*effect).into());
             }
             // Details.CODEC: `ambient` defaults to false.
-            a.ambient_effects.retain(|h| *h != effect);
+            a.ambient_effects.retain(|h| &**h != &*effect);
             if number(e.get("ambient")).is_some_and(|v| v != 0) {
-                a.ambient_effects.push(effect);
+                a.ambient_effects.push((&*effect).into());
             }
         }
     }
