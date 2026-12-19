@@ -3108,11 +3108,11 @@ impl Game<'_> {
                     ),
                 );
                 // The pause transition is an autosave, not a forced /save-all.
-                if auto_save(&state) {
-                    if let Err(err) = self.save_game_if_storage_healthy(true) {
-                        loop_err = Some(err);
-                        break;
-                    }
+                if auto_save(&state)
+                    && let Err(err) = self.save_game_if_storage_healthy(true)
+                {
+                    loop_err = Some(err);
+                    break;
                 }
             }
             if !paused && !auto_save(&state) {
