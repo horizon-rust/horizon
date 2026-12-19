@@ -639,7 +639,7 @@ fn a_pack_with_every_kept_resource_traces() {
         let mut compute = format!("fn compute(input: ComputeInput) {{\n    let d = {d};\n");
         for name in half {
             let index: usize = name[1..].parse().unwrap();
-            compute += &if index % 2 == 0 {
+            compute += &if index.is_multiple_of(2) {
                 format!("    {name}[0] = d;\n")
             } else {
                 format!("    textureStore({name}, vec2<i32>(0), vec4<f32>(d));\n")
