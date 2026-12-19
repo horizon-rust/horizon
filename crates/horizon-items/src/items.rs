@@ -3872,7 +3872,8 @@ impl<R: RandomSource> LootContext<'_, R> {
                         if included && !excluded {
                             // `ItemStack.set` drops a value equal to the item's own
                             // default: an empty container copied from the block
-                            // entity leaves no component.
+                            // entity leaves no component, and clears one an earlier
+                            // function set.
                             if matches!(
                                 id.as_str(),
                                 "minecraft:container"
@@ -3880,6 +3881,9 @@ impl<R: RandomSource> LootContext<'_, R> {
                                     | "minecraft:banner_patterns"
                             ) && matches!(&tag, Tag::List(l) if l.is_empty())
                             {
+                                if stack.data().is_some() {
+                                    stack.data_mut().set_loot_component(&id, &None);
+                                }
                                 continue;
                             }
                             stack.data_mut().set_loot_component(&id, &Some(tag));
