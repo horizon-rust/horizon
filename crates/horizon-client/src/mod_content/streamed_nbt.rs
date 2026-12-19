@@ -230,10 +230,15 @@ fn write_states<W: Write>(
     out: &mut Sink<W>,
 ) -> Result<()> {
     let added: usize = plan.row_blocks().map(|b| b.order.len()).sum();
-    let mut list = list;
+    // The extended blocks' own rows gain their properties as they are written; the rows the
+    // templates are made from stay as they were, so a mod block that names an extended
+    // block as its template does not get the extension's properties.
+    let mut edited: std::collections::HashMap<usize, Tag> = std::collections::HashMap::new();
     for b in &plan.extensions {
         for id in b.rename.states.clone() {
-            set_nbt_properties(&mut list[id as usize], &b.combos[0]);
+            let mut row = list[id as usize].clone();
+            set_nbt_properties(&mut row, &b.combos[0]);
+            edited.insert(id as usize, row);
         }
     }
     let count = i32::try_from(list.len() + added).map_err(|_| "collection too long")?;
@@ -243,8 +248,8 @@ fn write_states<W: Write>(
     head.truncate(head.len() - 5);
     head.extend_from_slice(&count.to_be_bytes());
     out.put(&head)?;
-    for row in &list {
-        out.put(&row_bytes(row)?)?;
+    for (at, row) in list.iter().enumerate() {
+        out.put(&row_bytes(edited.get(&at).unwrap_or(row))?)?;
     }
     let mut properties_head = entry_bytes(&"properties".into(), Tag::Compound(Compound::new()))?;
     properties_head.pop();

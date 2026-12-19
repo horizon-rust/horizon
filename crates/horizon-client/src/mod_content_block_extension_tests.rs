@@ -112,3 +112,71 @@ fn a_block_extension_is_refused_for_a_property_the_block_has_or_an_unknown_block
     assert!(Plan::new(&base, &mods).is_err());
     fs::remove_dir_all(base.parent().unwrap()).unwrap();
 }
+
+/// A base root with `extended_base`'s extension plus a second mod whose block names the extended
+/// vanilla block as its template.
+fn extended_base_with_copy(tag: &str) -> (PathBuf, Vec<ContentMod>) {
+    let (base, mut mods) = extended_base(tag, BOILING);
+    let dir = base.parent().unwrap().join("copy-mod");
+    mods.push(folder_mod(
+        &dir,
+        &[
+            ("horizon-mod.toml", &manifest("copymod", "")),
+            ("data/copymod/horizon/block/copy.json", r#"{"template":"minecraft:test"}"#),
+        ],
+    ));
+    (base, mods)
+}
+
+#[test]
+fn a_mod_block_with_an_extended_template_does_not_gain_the_extension_properties() {
+    let (base, mods) = extended_base_with_copy("ext-template");
+    let plan = Plan::new(&base, &mods).unwrap();
+    // the mod's own block first (ids 2, 3), then the extension's new states (ids 4, 5)
+    let mut facts: J = serde_json::from_slice(&fs::read(base.join("facts.json")).unwrap()).unwrap();
+    plan.json("facts.json", &mut facts).unwrap();
+    let Some(J::Arr(rows)) = facts.get("states") else { panic!("states") };
+    assert_eq!(rows.len(), 6);
+    for id in [2, 3] {
+        let J::Arr(parts) = &rows[id] else { panic!() };
+        assert_eq!(parts[0], J::Str("copymod:copy".into()), "state {id}");
+        assert_eq!(properties(&rows[id]).get("boiling"), None, "state {id} has no boiling");
+        assert!(properties(&rows[id]).get("axis").is_some(), "state {id}");
+    }
+    assert_eq!(properties(&rows[0]).get("boiling"), Some(&J::Str("false".into())));
+    assert_eq!(properties(&rows[4]).get("boiling"), Some(&J::Str("true".into())));
+    // the same in an NBT `states` table, read as a tree and as it is streamed
+    let table = || {
+        Tag::Compound(Compound::from([(
+            JavaString::from("states"),
+            Tag::List(vec![test_state_row("x"), test_state_row("y")]),
+        )]))
+    };
+    let check = |states: &[Tag], how: &str| {
+        assert_eq!(states.len(), 6, "{how}");
+        let boiling = |i: usize| match states[i].get("properties").and_then(|p| p.get("boiling")) {
+            Some(Tag::String(v)) => Some(v.to_string_lossy().to_string()),
+            _ => None,
+        };
+        assert_eq!(boiling(0).as_deref(), Some("false"), "{how}: the vanilla state gains the default");
+        assert_eq!(boiling(2), None, "{how}: the copy keeps the template as it was");
+        assert_eq!(boiling(3), None, "{how}: the copy keeps the template as it was");
+        assert_eq!(boiling(4).as_deref(), Some("true"), "{how}");
+    };
+    let mut tree = table();
+    plan.nbt(&mut tree);
+    let Some(Tag::List(states)) = tree.get("states") else { panic!("states") };
+    check(states, "tree");
+    let mut named = nbt::NamedTag { name: JavaString::from(""), tag: table() };
+    plan.nbt_keeping_states(&mut named.tag);
+    let mut bytes = Vec::new();
+    {
+        let mut sink = streamed_nbt::Sink::new(&mut bytes);
+        streamed_nbt::write_named(&plan, named, &mut sink).unwrap();
+        sink.finish().unwrap();
+    }
+    let (read, _) = nbt::read_named(&bytes, Limits::tables()).unwrap();
+    let Some(Tag::List(states)) = read.tag.get("states") else { panic!("states") };
+    check(states, "streamed");
+    fs::remove_dir_all(base.parent().unwrap()).unwrap();
+}

@@ -2038,13 +2038,10 @@ impl<'a> Plan<'a> {
         if list.len() != self.states {
             return Err(format!("{} states, not {}", list.len(), self.states).into());
         }
-        // A block extension's existing states are its all-default combination: they
-        // gain the properties in place.
-        for b in &self.extensions {
-            for id in b.rename.states.clone() {
-                set_state_properties(&mut list[id as usize], &b.combos[0]);
-            }
-        }
+        // The rows below are copies of the template's states as they were: a mod block that
+        // names an extended vanilla block as its template does not gain the extension's
+        // properties (its registry states do not have them), so the extension's existing
+        // states only gain theirs after every row is built.
         for b in self.row_blocks() {
             let renames = self.renames(b);
             // One row per template state per combination the block declares,
@@ -2061,6 +2058,13 @@ impl<'a> Plan<'a> {
                     patch,
                 )?;
                 list.push(row);
+            }
+        }
+        // A block extension's existing states are its all-default combination: they
+        // gain the properties in place.
+        for b in &self.extensions {
+            for id in b.rename.states.clone() {
+                set_state_properties(&mut list[id as usize], &b.combos[0]);
             }
         }
         Ok(())
@@ -2971,11 +2975,6 @@ impl<'a> Plan<'a> {
                     if !states {
                         continue;
                     }
-                    for b in &self.extensions {
-                        for id in b.rename.states.clone() {
-                            set_nbt_properties(&mut list[id as usize], &b.combos[0]);
-                        }
-                    }
                     for b in self.row_blocks() {
                         // One row per template state per combination, the same
                         // order `states` numbers them in (`Rename::id`): a
@@ -2988,6 +2987,14 @@ impl<'a> Plan<'a> {
                             }
                             set_nbt_properties(&mut state, combo);
                             list.push(state);
+                        }
+                    }
+                    // The extended blocks' own states gain their properties after the rows
+                    // are copied: a mod block that names an extended block as its template
+                    // keeps the template's states as they were.
+                    for b in &self.extensions {
+                        for id in b.rename.states.clone() {
+                            set_nbt_properties(&mut list[id as usize], &b.combos[0]);
                         }
                     }
                 }
