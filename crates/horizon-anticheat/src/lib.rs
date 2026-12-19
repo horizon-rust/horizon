@@ -56,6 +56,39 @@ impl CheckMode {
     pub fn allows_restrictions(self) -> bool {
         matches!(self, Self::FlagAndTemporaryRestriction)
     }
+
+    /// Whether flags in this mode are recorded into moderator review cases.
+    pub fn records_case(self) -> bool {
+        matches!(self, Self::FlagOnly | Self::FlagAndTemporaryRestriction)
+    }
+
+    /// Whether this mode allows optional, manually-enabled auto-kick.
+    pub fn allows_kick(self) -> bool {
+        matches!(self, Self::FlagAndTemporaryRestriction)
+    }
+}
+
+/// Extensible punishment policy (`[anticheat.punishment]`).
+///
+/// Auto-ban is intentionally absent: all permanent punishments are issued manually by moderators.
+/// Auto-kick is disabled by default (`allow_auto_kick = false`) and requires explicit opt-in both
+/// here and on the individual check.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PunishmentConfig {
+    /// Master switch for optional auto-kick (default: `false`).
+    pub allow_auto_kick: bool,
+    /// Player-facing kick message when an opt-in check triggers auto-kick.
+    pub kick_reason: String,
+}
+
+impl Default for PunishmentConfig {
+    fn default() -> Self {
+        Self {
+            allow_auto_kick: false,
+            kick_reason: "Unusual movement or combat activity detected".into(),
+        }
+    }
 }
 
 /// Severity classification attached to a flag for moderator triage.
@@ -130,6 +163,14 @@ pub struct Actions {
     pub restrict_duration_ms: u32,
     /// Minimum samples within the observation window before alerting or restricting.
     pub min_samples: u8,
+    /// Optional per-check opt-in auto-kick (requires `[anticheat.punishment] allow_auto_kick = true`).
+    pub auto_kick: bool,
+    /// VL threshold for optional auto-kick (0.0 = disabled).
+    pub kick_vl: f32,
+    /// Minimum confidence in `[0.0, 1.0]` required for optional auto-kick.
+    pub kick_min_confidence: f32,
+    /// Minimum independent signals required for optional auto-kick.
+    pub kick_min_signals: u8,
 }
 
 /// Per-tick CPU budget for expensive anticheat work (such as movement replay).
@@ -189,6 +230,10 @@ macro_rules! checks {
                 pub decay: f32,
                 pub restrict_duration_ms: u32,
                 pub min_samples: u8,
+                pub auto_kick: bool,
+                pub kick_vl: f32,
+                pub kick_min_confidence: f32,
+                pub kick_min_signals: u8,
                 $( $(#[$xdoc])* pub $extra: $ty, )*
             }
 
@@ -202,6 +247,10 @@ macro_rules! checks {
                         decay: $decay,
                         restrict_duration_ms: $dur_ms,
                         min_samples: $min_samples,
+                        auto_kick: false,
+                        kick_vl: 0.0,
+                        kick_min_confidence: 0.9,
+                        kick_min_signals: 2,
                         $($extra: $default,)*
                     }
                 }
@@ -224,6 +273,8 @@ macro_rules! checks {
             pub lenient_floating: bool,
             /// `[anticheat.budget]`: per-tick CPU budget for anticheat replay.
             pub budget: BudgetConfig,
+            /// `[anticheat.punishment]`: extensible punishment policy (auto-kick default off, no auto-ban).
+            pub punishment: PunishmentConfig,
             $(pub $field: $Config,)*
             /// `[anticheat.recorder]`: windows of play around each flag, written to files.
             pub recorder: RecorderConfig,
@@ -238,6 +289,7 @@ macro_rules! checks {
                     log: "logs/anticheat.log".into(),
                     lenient_floating: false,
                     budget: BudgetConfig::default(),
+                    punishment: PunishmentConfig::default(),
                     $($field: $Config::default(),)*
                     recorder: RecorderConfig::default(),
                 }
@@ -264,6 +316,10 @@ macro_rules! checks {
                             decay: c.decay,
                             restrict_duration_ms: c.restrict_duration_ms,
                             min_samples: c.min_samples,
+                            auto_kick: c.auto_kick,
+                            kick_vl: c.kick_vl,
+                            kick_min_confidence: c.kick_min_confidence,
+                            kick_min_signals: c.kick_min_signals,
                         }
                     })*
                 }
@@ -382,6 +438,24 @@ impl Config {
                     c.name()
                 ));
             }
+            if !a.kick_vl.is_finite() || a.kick_vl < 0.0 {
+                return Err(format!(
+                    "anticheat.{}: kick_vl must be a number from 0 up",
+                    c.name()
+                ));
+            }
+            if !a.kick_min_confidence.is_finite() || !(0.0..=1.0).contains(&a.kick_min_confidence) {
+                return Err(format!(
+                    "anticheat.{}: kick_min_confidence must be in 0..=1",
+                    c.name()
+                ));
+            }
+            if a.kick_min_signals == 0 {
+                return Err(format!(
+                    "anticheat.{}: kick_min_signals must be at least 1",
+                    c.name()
+                ));
+            }
         }
         if [
             self.timer.tolerance_ms,
@@ -435,7 +509,7 @@ impl Config {
     }
 }
 
-/// What a flag leads to. Never kicks or bans.
+/// What a flag leads to. Never auto-bans; optional auto-kick is off by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Verdict {
     /// The check's violation level after the flag.
@@ -450,6 +524,8 @@ pub struct Verdict {
     pub alert: bool,
     /// Apply temporary action restriction (e.g. drop hit or ground claim).
     pub restrict: bool,
+    /// Apply optional kick (only when explicitly enabled in both `[anticheat.punishment]` and check config).
+    pub kick: bool,
 }
 
 /// One player's bounded anticheat state. Clean players cost nothing and allocate nothing.
@@ -524,6 +600,18 @@ impl Player {
 
     /// `check` failed with `weight` at `now` (wall-clock ms).
     pub fn flag_at(&mut self, config: &Config, check: Check, weight: f32, now: f64) -> Verdict {
+        self.flag_with_signals(config, check, weight, now, 1)
+    }
+
+    /// `check` failed with `weight` at `now` (wall-clock ms) with `independent_signals` corroborating it.
+    pub fn flag_with_signals(
+        &mut self,
+        config: &Config,
+        check: Check,
+        weight: f32,
+        now: f64,
+        independent_signals: u8,
+    ) -> Verdict {
         let a = config.actions(check);
         if !config.enabled || !a.mode.is_enabled() || !now.is_finite() {
             return Verdict::default();
@@ -590,6 +678,13 @@ impl Player {
             self.restricted_until[i] =
                 self.restricted_until[i].max(now + f64::from(a.restrict_duration_ms));
         }
+        let kick = config.punishment.allow_auto_kick
+            && a.auto_kick
+            && a.mode.allows_kick()
+            && samples_met
+            && reached(a.kick_vl)
+            && confidence >= a.kick_min_confidence
+            && independent_signals >= a.kick_min_signals;
 
         Verdict {
             vl,
@@ -598,6 +693,7 @@ impl Player {
             log: true,
             alert,
             restrict,
+            kick,
         }
     }
 }
@@ -1005,5 +1101,49 @@ mod tests {
             ..cheat
         };
         assert_eq!(combat::check_reach(bad, &cfg.reach), None);
+    }
+
+    #[test]
+    fn alert_only_vs_flag_only_semantics_and_default_no_auto_kick() {
+        assert!(!CheckMode::Disabled.records_case());
+        assert!(!CheckMode::LogOnly.records_case());
+        assert!(!CheckMode::AlertOnly.records_case());
+        assert!(CheckMode::FlagOnly.records_case());
+        assert!(CheckMode::FlagAndTemporaryRestriction.records_case());
+
+        let mut cfg = Config::default();
+        assert!(!cfg.punishment.allow_auto_kick);
+        cfg.combat.min_samples = 1;
+        cfg.combat.kick_vl = 1.0;
+        cfg.combat.kick_min_confidence = 0.1;
+        cfg.combat.kick_min_signals = 1;
+
+        let mut p = Player::default();
+        // Default allow_auto_kick = false AND combat.auto_kick = false -> never kicks.
+        let v = p.flag_with_signals(&cfg, Check::Combat, 50.0, 1000.0, 3);
+        assert!(!v.kick);
+
+        // Even with allow_auto_kick = true, per-check auto_kick = false -> never kicks.
+        cfg.punishment.allow_auto_kick = true;
+        let v2 = p.flag_with_signals(&cfg, Check::Combat, 50.0, 2000.0, 3);
+        assert!(!v2.kick);
+
+        // With both enabled, still requires kick_min_signals and kick_min_confidence.
+        cfg.combat.auto_kick = true;
+        cfg.combat.kick_min_signals = 2;
+        let v3 = p.flag_with_signals(&cfg, Check::Combat, 50.0, 3000.0, 1);
+        assert!(!v3.kick);
+
+        let v4 = p.flag_with_signals(&cfg, Check::Combat, 50.0, 4000.0, 2);
+        assert!(v4.kick);
+    }
+
+    #[test]
+    fn refuses_invalid_kick_policy_bounds() {
+        assert!(Config::from_server_toml("[anticheat.combat]\nkick_vl = -1\n").is_err());
+        assert!(
+            Config::from_server_toml("[anticheat.combat]\nkick_min_confidence = 1.5\n").is_err()
+        );
+        assert!(Config::from_server_toml("[anticheat.combat]\nkick_min_signals = 0\n").is_err());
     }
 }

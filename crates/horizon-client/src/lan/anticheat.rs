@@ -902,6 +902,8 @@ impl Hub {
         }
         let lag_suppressed = v.restrict && ac.is_lagging();
         let restricted = v.restrict && !lag_suppressed;
+        let kicked = v.kick && !lag_suppressed;
+        let kick_reason = kicked.then(|| ac.config.punishment.kick_reason.clone());
         if let Some(recorder) = ac.recorder.as_deref_mut() {
             let conn = self.guests[i].conn;
             recorder.flag(conn, check.name(), weight, v.vl, restricted, false, ticks);
@@ -1013,6 +1015,10 @@ impl Hub {
                 });
             }
             self.resend_teleport(i, back.map(|(at, _)| at));
+        }
+        if let Some(reason) = kick_reason {
+            let conn = self.guests[i].conn;
+            self.kick(conn, horizon_protocol::text::literal(&reason));
         }
         restricted
     }
