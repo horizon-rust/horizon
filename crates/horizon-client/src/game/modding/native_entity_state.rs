@@ -1565,7 +1565,7 @@ mod tests {
                 drop_item: false,
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
-                damage: horizon_client::falling_block::Damage::falling("minecraft:sand"),
+                damage: horizon_client::falling_block::Damage::falling(false, false),
                 saved: None,
                 size_answer: None,
             });
@@ -1746,7 +1746,7 @@ mod tests {
                 drop_item: false,
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
-                damage: horizon_client::falling_block::Damage::falling("minecraft:sand"),
+                damage: horizon_client::falling_block::Damage::falling(false, false),
                 saved: None,
                 size_answer: None,
             });
