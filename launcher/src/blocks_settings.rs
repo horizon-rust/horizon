@@ -308,7 +308,8 @@ impl Launcher {
                     .child(self.proxy_row(n + 4, cx))
                     .child(group("Game", "gamepad"))
                     .child(self.game_architecture_row(n + 5, cx))
-                    .child(self.game_args_row(n + 6, cx))
+                    .child(self.graphics_api_row(n + 6, cx))
+                    .child(self.game_args_row(n + 7, cx))
                     .child(group("AI", "terminal"))
                     .child(self.no_ai_row(n + 6, cx))
                     .child(group("About", "info-box"))
@@ -561,6 +562,57 @@ impl Launcher {
                 div()
                     .child(tr(
                         "Automatic follows this launcher's architecture. On Windows ARM, choose x64 or ARM64. Releases without ARM64 use the signed x64 build.",
+                    ))
+                    .into_any_element(),
+            ),
+            Some(picker.into_any_element()),
+            &t,
+        )
+    }
+
+    /// Settings' Graphics API row: what the selected instance starts with, changed here as
+    /// the game's Video Settings changes it, so a start that leaves a black window can be
+    /// undone without the game's own menu (`backend::set_graphics_api`).
+    pub(crate) fn graphics_api_row(&self, n: usize, cx: &mut Context<Self>) -> Div {
+        let choices = backend::graphics_api_choices();
+        // A running game saves its own settings when it exits, over what this wrote.
+        if choices.len() <= 1 || self.client.is_some() || self.starting_client.is_some() {
+            return div();
+        }
+        let t = self.theme;
+        let instance = self.selected_instance();
+        // A Java instance starts another game, which has none of Horizon's settings.
+        if instance.is_some_and(|i| i.java.is_some()) {
+            return div();
+        }
+        let home = instance.map_or_else(backend::game_home, |i| i.home.clone());
+        let current = backend::chosen_graphics_api(&home);
+        let options: Vec<(&'static str, &'static str)> = choices
+            .iter()
+            .map(|&api| (api, tr(backend::api_fallback::label(api))))
+            .collect();
+        let picker = segments("graphics-api", &options, current, &t, {
+            let this = cx.entity().downgrade();
+            move |choice, _, cx| {
+                let home = home.clone();
+                let _ = this.update(cx, |_, cx| {
+                    match backend::set_graphics_api(&home, choice) {
+                        Ok(()) => crate::glass_toast::say(tr(
+                            "The graphics API applies the next time the game starts.",
+                        )),
+                        Err(e) => crate::glass_toast::say(e),
+                    }
+                    cx.notify();
+                });
+            }
+        });
+        index_row(
+            n,
+            tr("Graphics API"),
+            Some(
+                div()
+                    .child(tr(
+                        "What the selected instance starts with. If a chosen API shows a black window instead of the title screen, set Automatic here: the game's own menu cannot be reached then.",
                     ))
                     .into_any_element(),
             ),

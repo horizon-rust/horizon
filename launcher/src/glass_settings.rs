@@ -71,6 +71,7 @@ const INDEX: [&[&str]; 10] = [
         "Arguments",
         "Update mods automatically",
         "Memory",
+        "Graphics API",
     ],
     &["Proxy"],
     &["Storage", "Disk space", "Cache"],
@@ -681,7 +682,8 @@ impl Launcher {
         let network = section(5).child(self.proxy_row(n, cx));
         let game = section(4)
             .child(self.game_architecture_row(n, cx))
-            .child(self.game_args_row(n + 1, cx))
+            .child(self.graphics_api_row(n + 1, cx))
+            .child(self.game_args_row(n + 2, cx))
             .child(self.mods_auto_update_row(cx));
         let ai = section(8)
             .child(self.no_ai_row(n, cx))

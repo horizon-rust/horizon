@@ -3443,6 +3443,121 @@ pub fn switch_from_auto(home: &Path, api: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The graphics APIs the Settings page's Graphics API picker offers, as
+/// `graphicsApi` names them: Automatic, then the ones this system's game can run
+/// (the game's `GraphicsApi::choices`, which has only Automatic on macOS).
+pub fn graphics_api_choices() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["auto", "opengl", "vulkan", "dx12"]
+    } else if cfg!(target_os = "macos") {
+        &["auto"]
+    } else {
+        &["auto", "opengl", "vulkan"]
+    }
+}
+
+/// The graphics API `home`'s settings choose, as `graphics_api_choices` names it:
+/// `graphicsApi` from `horizon-graphics.txt`, else `preferredGraphicsBackend` from
+/// options.txt, else `"auto"`.
+pub fn chosen_graphics_api(home: &Path) -> &'static str {
+    match configured_api(home) {
+        ConfiguredApi::Manual { api, .. } => api,
+        ConfiguredApi::Auto => "auto",
+    }
+}
+
+/// Sets `home`'s graphics API, as the Settings page's picker does: `graphicsApi` in
+/// `horizon-graphics.txt` (`auto` for Automatic), any watchdog hold dropped (it would
+/// override the choice), and options.txt's `preferredGraphicsBackend` kept in step
+/// (`default` for Automatic and DirectX 12, which vanilla's option has no name for).
+/// Every other line stays; options.txt is only touched when it exists.
+pub fn set_graphics_api(home: &Path, api: &str) -> Result<(), String> {
+    // Any name the game knows, on any system: a folder may be copied from another one,
+    // and the picker already offers only what this system runs.
+    let api = match api {
+        "opengl" | "vulkan" | "dx12" => api,
+        _ => "auto",
+    };
+    fs::create_dir_all(home).map_err(|e| format!("{}: {e}", home.display()))?;
+    let path = home.join(GRAPHICS_FILE);
+    let text = match crate::instances::read_text_capped(&path, crate::instances::MAX_TEXT_FILE) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut lines = Vec::new();
+    let mut placed = false;
+    for line in text.lines() {
+        match line.split_once(':') {
+            Some((key, _)) if key.trim() == "graphicsApi" => {
+                if !placed {
+                    lines.push(format!("graphicsApi:{api}"));
+                    placed = true;
+                }
+            }
+            Some((key, _)) if matches!(key.trim(), "watchdogApi" | "watchdogDriver") => {}
+            _ => lines.push(line.to_owned()),
+        }
+    }
+    if !placed {
+        lines.push(format!("graphicsApi:{api}"));
+    }
+    let text = lines.join("\n") + "\n";
+    let before = fs::read_to_string(&path).ok();
+    if before.as_deref() != Some(text.as_str()) {
+        fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    if let Err(e) = set_options_graphics_api(home, api) {
+        // Keep the two files agreeing: an options.txt that cannot be written undoes this.
+        let restored = match &before {
+            Some(before) => fs::write(&path, before),
+            None => fs::remove_file(&path),
+        };
+        if let Err(restore) = restored {
+            eprintln!(
+                "Horizon launcher: {} could not be restored: {restore}",
+                path.display()
+            );
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// options.txt's `preferredGraphicsBackend` set to match `api` (vanilla's name), when the
+/// file exists: with `graphicsApi` auto it decides the API, so the two never disagree.
+fn set_options_graphics_api(home: &Path, api: &str) -> Result<(), String> {
+    let path = home.join("options.txt");
+    let text = match crate::instances::read_text_capped(&path, crate::instances::MAX_TEXT_FILE) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let name = match api {
+        "opengl" => "opengl",
+        "vulkan" => "vulkan",
+        _ => "default",
+    };
+    let choice = format!("preferredGraphicsBackend:\"{name}\"");
+    let mut lines = Vec::new();
+    let mut placed = false;
+    for line in text.lines() {
+        match line.split_once(':') {
+            Some((key, _)) if key.trim() == "preferredGraphicsBackend" => {
+                if !placed {
+                    lines.push(choice.clone());
+                    placed = true;
+                }
+            }
+            _ => lines.push(line.to_owned()),
+        }
+    }
+    if !placed {
+        lines.push(choice);
+    }
+    fs::write(&path, lines.join("\n") + "\n").map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The last `lines` lines of `file`, or why it cannot be read.
 fn tail_of(file: &Path, lines: usize) -> Result<String, String> {
     let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -6916,6 +7031,90 @@ pub fn {f}("
             fs::read_to_string(home.join(GRAPHICS_FILE)).unwrap(),
             "graphicsApi:auto\ngraphicsApi:vulkan\n"
         );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    /// The Settings page's Graphics API picker reads both files and writes both: options.txt
+    /// alone is a choice too, `graphicsApi` wins over it, a watchdog hold (which would override
+    /// the choice) goes, and Automatic resets both so the failed API is not picked again.
+    #[test]
+    fn the_graphics_api_picker_reads_and_writes_both_settings_files() {
+        let home =
+            std::env::temp_dir().join(format!("horizon-graphics-picker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        assert_eq!(chosen_graphics_api(&home), "auto");
+        // options.txt alone is a choice too (the game reads it under graphicsApi:auto).
+        fs::write(
+            home.join("options.txt"),
+            "version:4790\npreferredGraphicsBackend:\"opengl\"\nfov:70\n",
+        )
+        .unwrap();
+        assert_eq!(chosen_graphics_api(&home), "opengl");
+        // Picking Vulkan writes graphicsApi and keeps options.txt in step.
+        set_graphics_api(&home, "vulkan").unwrap();
+        assert_eq!(
+            fs::read_to_string(home.join(GRAPHICS_FILE)).unwrap(),
+            "graphicsApi:vulkan\n"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join("options.txt")).unwrap(),
+            "version:4790\npreferredGraphicsBackend:\"vulkan\"\nfov:70\n"
+        );
+        assert_eq!(chosen_graphics_api(&home), "vulkan");
+        // A watchdog hold would override graphicsApi: the picker drops it.
+        fs::write(
+            home.join(GRAPHICS_FILE),
+            "sky:false\ngraphicsApi:vulkan\nwatchdogApi:opengl\nwatchdogDriver:Gl 1002:164c\nfog:true\n",
+        )
+        .unwrap();
+        set_graphics_api(&home, "opengl").unwrap();
+        assert_eq!(
+            fs::read_to_string(home.join(GRAPHICS_FILE)).unwrap(),
+            "sky:false\ngraphicsApi:opengl\nfog:true\n"
+        );
+        assert_eq!(chosen_graphics_api(&home), "opengl");
+        // Automatic resets both, so options.txt cannot pick the failed API again.
+        set_graphics_api(&home, "auto").unwrap();
+        assert_eq!(
+            fs::read_to_string(home.join(GRAPHICS_FILE)).unwrap(),
+            "sky:false\ngraphicsApi:auto\nfog:true\n"
+        );
+        assert_eq!(
+            fs::read_to_string(home.join("options.txt")).unwrap(),
+            "version:4790\npreferredGraphicsBackend:\"default\"\nfov:70\n"
+        );
+        assert_eq!(chosen_graphics_api(&home), "auto");
+        // DirectX 12 has no name in vanilla's option: options.txt says default.
+        set_graphics_api(&home, "dx12").unwrap();
+        assert_eq!(chosen_graphics_api(&home), "dx12");
+        assert_eq!(
+            fs::read_to_string(home.join("options.txt")).unwrap(),
+            "version:4790\npreferredGraphicsBackend:\"default\"\nfov:70\n"
+        );
+        // options.txt that cannot be written (a folder in its place) leaves the graphics
+        // file as it was: a failed pick changes nothing.
+        let unwritable = home.join("unwritable");
+        fs::create_dir_all(&unwritable).unwrap();
+        fs::write(
+            unwritable.join(GRAPHICS_FILE),
+            "graphicsApi:opengl\nsky:false\n",
+        )
+        .unwrap();
+        fs::create_dir(unwritable.join("options.txt")).unwrap();
+        assert!(set_graphics_api(&unwritable, "vulkan").is_err());
+        assert_eq!(
+            fs::read_to_string(unwritable.join(GRAPHICS_FILE)).unwrap(),
+            "graphicsApi:opengl\nsky:false\n"
+        );
+        // No options.txt: only the graphics file is made.
+        let fresh = home.join("fresh");
+        set_graphics_api(&fresh, "opengl").unwrap();
+        assert_eq!(
+            fs::read_to_string(fresh.join(GRAPHICS_FILE)).unwrap(),
+            "graphicsApi:opengl\n"
+        );
+        assert!(!fresh.join("options.txt").exists());
         let _ = fs::remove_dir_all(&home);
     }
 
