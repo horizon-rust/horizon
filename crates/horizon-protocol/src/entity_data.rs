@@ -166,7 +166,8 @@ pub enum ParticleData {
     Vibration { source: PositionSource, ticks: i32 },
     /// Horizon extension: a native mod's own particle type, by its namespaced
     /// name (`mymod:spark`). Vanilla has no id for it; see `MOD_PARTICLE_ID`.
-    Mod(String),
+    /// The type's own numbers follow the name as four `f32`s (`ParticleOptions::data`).
+    Mod(String, [f32; 4]),
 }
 /// Horizon extension for a native mod's particle type. Vanilla's
 /// `minecraft:particle_type` ids are registry ids and never negative, so this
@@ -187,7 +188,7 @@ impl Particle {
     /// Vanilla reads the id with `IdMap.byIdOrThrow`, which throws on -1 and
     /// drops the connection, so such a particle may only go to Horizon clients.
     pub fn horizon_only(&self) -> bool {
-        matches!(self.data, Some(ParticleData::Mod(_)))
+        matches!(self.data, Some(ParticleData::Mod(..)))
     }
     /// A pinned particle as a client through 1.21.8 knows it: `effect`, `instant_effect`, `dragon_breath` and
     /// `flash` have no options there (1.21.9 added them), so they carry none.
@@ -245,7 +246,10 @@ impl Particle {
         if id == MOD_PARTICLE_ID {
             return Ok(Particle {
                 id,
-                data: Some(ParticleData::Mod(r.string(32767)?)),
+                data: Some({
+                    let name = r.string(32767)?;
+                    ParticleData::Mod(name, [r.f32()?, r.f32()?, r.f32()?, r.f32()?])
+                }),
             });
         }
         // `minecraft:particle_type` registry order as of 26.3.
@@ -385,7 +389,12 @@ impl Particle {
                 }
             }
             ParticleData::Item(s) => Template::write(s, w),
-            ParticleData::Mod(name) => w.string(name),
+            ParticleData::Mod(name, data) => {
+                w.string(name);
+                for v in data {
+                    w.f32(*v);
+                }
+            }
             ParticleData::Vibration { source, ticks } => {
                 // Before 1.20.3 the source kind is a resource identifier, not a VarInt
                 // (`vibration_source_identifier` quirk, the read side's mirror).
@@ -921,7 +930,7 @@ impl crate::retained::OwnedHeap for ParticleData {
             Self::Vibration { source, ticks } => 0usize
                 .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(source))
                 .saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(ticks)),
-            Self::Mod(field_0) => {
+            Self::Mod(field_0, _) => {
                 0usize.saturating_add(crate::retained::OwnedHeap::owned_heap_bytes(field_0))
             }
         }
@@ -1548,10 +1557,13 @@ mod tests {
                     wire: Default::default(),
                 })),
             ),
-            // A native mod's type: the sentinel id, then the namespaced name.
+            // A native mod type: the sentinel id, the namespaced name, then its four numbers.
             (
                 MOD_PARTICLE_ID,
-                Some(ParticleData::Mod("mymod:spark".to_owned())),
+                Some(ParticleData::Mod(
+                    "mymod:spark".to_owned(),
+                    [0.25, -1.5, 3.0, 0.0],
+                )),
             ),
             (
                 58,

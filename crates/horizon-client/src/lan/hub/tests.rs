@@ -2312,9 +2312,10 @@ fn a_players_body_and_saddle_reach_the_players_who_see_them() {
 #[test]
 fn a_named_effect_particle_is_sent_only_to_horizon_clients() {
     // id, name length, name.
-    const NAMED: [u8; 19] = [
+    // The name, then the particle's four `f32` numbers (all zero here).
+    const NAMED: [u8; 35] = [
         0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 13, b'e', b'x', b'a', b'm', b'p', b'l', b'e', b':', b's',
-        b'w', b'i', b'r', b'l',
+        b'w', b'i', b'r', b'l', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
     // ClientboundSetEntityDataPacket: the packet's id, then the entity's.
     let data = |entity: u8, entries: &[&[u8]]| {

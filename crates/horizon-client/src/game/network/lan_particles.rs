@@ -448,9 +448,12 @@ impl Game<'_> {
             return Some(options);
         }
         if p.id == MOD_PARTICLE_ID
-            && let Some(ParticleData::Mod(name)) = &p.data
+            && let Some(ParticleData::Mod(name, data)) = &p.data
         {
-            return Some(ParticleOptions::named(name.clone()));
+            return Some(ParticleOptions {
+                data: *data,
+                ..ParticleOptions::named(name.clone())
+            });
         }
         let name = self
             .remote

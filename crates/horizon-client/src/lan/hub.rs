@@ -4929,7 +4929,7 @@ impl Hub {
         if let Some(name) = &options.mod_particle {
             return Some(Particle {
                 id: horizon_protocol::entity_data::MOD_PARTICLE_ID,
-                data: Some(ParticleData::Mod(name.to_string())),
+                data: Some(ParticleData::Mod(name.to_string(), options.data)),
             });
         }
         let name = format!("minecraft:{}", options.ty.name());

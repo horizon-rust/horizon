@@ -84,6 +84,7 @@ fn api_options(options: &ParticleOptions) -> Option<mod_api::ParticleOptions> {
         vibration: options.vibration.clone(),
         legacy_entity_effect: options.legacy_entity_effect,
         legacy_trail_lifetime: options.legacy_trail_lifetime,
+        data: options.data,
     })
 }
 
