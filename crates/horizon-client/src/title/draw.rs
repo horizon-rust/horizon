@@ -296,6 +296,14 @@ impl Title {
         decorate_server_row: Option<&mut crate::multiplayer::DecorateServerRow<'_>>,
     ) {
         let (w, h) = (batch.width.ceil(), batch.height.ceil());
+        let drawing_main = matches!(self.mode, Mode::Main)
+            && self.rules.borrow().is_none()
+            && !self.preparing
+            && self.confirm_experiments.borrow().is_none()
+            && self.experiments.borrow().is_none();
+        if !drawing_main {
+            self.pause_edition_timer();
+        }
         if self.rules.borrow().is_some() {
             self.rules
                 .borrow()
@@ -359,11 +367,12 @@ impl Title {
                 // takes the fade as its widget alpha.
                 let fade = self.title_fade(self.fade_now());
                 let logo_tint = self.logo_tint(fade);
-                if self.title_banner_parallax.get()
+                if self.title_banner_mode.get().active()
                     && crate::options_ui::HORIZON_EXTRAS.load(std::sync::atomic::Ordering::Relaxed)
                 {
                     self.draw_main_logo(atlas, batch, w, h, cursor, logo_tint);
                 } else {
+                    self.pause_edition_timer();
                     draw_logo(atlas, batch, w, logo_tint);
                 }
                 main_fade = Some((batch.vertices.len(), fade));
