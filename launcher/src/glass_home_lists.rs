@@ -162,6 +162,7 @@ impl Launcher {
         };
         let more = ui::icon_button(
             SharedString::from(format!("{key}-more")),
+            tr("More for this world"),
             "more-horizontal",
             36.,
             17.,
@@ -439,6 +440,7 @@ impl Launcher {
                     .child(
                         ui::icon_button(
                             SharedString::from(format!("{key}-delete")),
+                            tr("Remove this server"),
                             "delete-02",
                             36.,
                             17.,

@@ -476,6 +476,12 @@ impl Launcher {
                 cx.stop_propagation();
                 cx.notify();
             }));
+        let field = crate::a11y::text_input(
+            "friend-code",
+            field,
+            tr("Paste an invite code"),
+            self.friend_code.text().to_string(),
+        );
         let field = line_edit::mouse(field, cx, |this| &mut this.friend_code);
         let valid = horizon_friends::invite::parse(self.friend_code.text()).is_some();
         let mut join =

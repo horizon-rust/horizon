@@ -781,6 +781,7 @@ impl Launcher {
             .cursor_pointer()
             .child(ui::toggle(
                 "console-follow-switch",
+                tr("Follow"),
                 self.console.follow,
                 self.look.accent,
                 self.look.on_accent,
@@ -877,6 +878,7 @@ impl Launcher {
             .child(
                 ui::icon_button(
                     "console-folder",
+                    tr("Open the logs folder"),
                     "folder-01",
                     36.,
                     17.,

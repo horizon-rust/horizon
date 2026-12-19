@@ -425,6 +425,7 @@ impl Launcher {
         let body = self.settings_page(cx);
         let close = ui::icon_button(
             "settings-close",
+            tr("Close"),
             "cancel-01",
             36.,
             18.,
@@ -912,6 +913,7 @@ impl Launcher {
                 d.child(
                     ui::icon_button(
                         "settings-search-clear",
+                        tr("Clear the search"),
                         "cancel-01",
                         26.,
                         14.,
@@ -946,6 +948,12 @@ impl Launcher {
                 cx.stop_propagation();
                 cx.notify();
             }));
+        let field = crate::a11y::text_input(
+            "settings-search",
+            field,
+            tr("Search settings"),
+            self.settings_query.text().to_string(),
+        );
         line_edit::mouse(field, cx, |this| &mut this.settings_query)
     }
 }

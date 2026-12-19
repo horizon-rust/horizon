@@ -368,6 +368,7 @@ impl Launcher {
             div().children(row.has_switch().then(|| {
                 ui::toggle(
                     SharedString::from(format!("mod-switch-{}", row.file)),
+                    row.name.clone(),
                     row.on,
                     self.look.accent,
                     self.look.on_accent,
@@ -599,6 +600,7 @@ impl Launcher {
         let confirming = self.mods.route_open.as_deref() == Some(again.as_str());
         let button = ui::icon_button(
             format!("mod-more-{}", row.file),
+            tr("More for this mod"),
             "more-vertical",
             32.,
             18.,

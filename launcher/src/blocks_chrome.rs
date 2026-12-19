@@ -84,6 +84,7 @@ impl Launcher {
             .children(self.account_menu(cx));
         let settings = shell::icon_button(
             "nav-Settings",
+            tr("Settings"),
             "sliders",
             40.,
             self.page == Page::Settings,
@@ -233,12 +234,11 @@ impl Launcher {
         let n = t.night;
         self.load_packs();
         let heading = |label: String| shell::heading(label, &t);
-        let add = shell::icon_button("add-instance", "plus", 24., false, &t).on_click(cx.listener(
-            |this, _: &ClickEvent, _, cx| {
+        let add = shell::icon_button("add-instance", tr("Add instance"), "plus", 24., false, &t)
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.open_instance_dialog(None);
                 cx.notify();
-            },
-        ));
+            }));
         let items = self.instance_items(heading, cx);
         let mut rows = items.len();
         let list = div()

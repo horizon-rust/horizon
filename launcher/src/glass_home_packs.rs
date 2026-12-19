@@ -157,6 +157,7 @@ impl Launcher {
             } else {
                 ui::icon_button(
                     SharedString::from(format!("{key}-remove")),
+                    tr("Remove this pack"),
                     "delete-02",
                     36.,
                     17.,
@@ -173,6 +174,7 @@ impl Launcher {
         });
         let toggle = ui::toggle(
             SharedString::from(format!("{key}-toggle")),
+            pack.title.clone(),
             pack.enabled,
             self.look.accent,
             self.look.on_accent,
@@ -238,6 +240,7 @@ impl Launcher {
                     .child(
                         ui::icon_button(
                             "screenshots-folder",
+                            tr("Open the screenshots folder"),
                             "folder-01",
                             32.,
                             17.,
