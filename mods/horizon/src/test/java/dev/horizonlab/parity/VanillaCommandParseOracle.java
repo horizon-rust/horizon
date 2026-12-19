@@ -169,7 +169,7 @@ public final class VanillaCommandParseOracle {
             return;
         }
         dispatcher.register(Commands.literal("boundedlong")
-            .then(Commands.argument("value", com.mojang.brigadier.arguments.LongArgumentType.longArg(0, 5000000000L))
+            .then(Commands.argument("value", net.minecraft.commands.arguments.LongArgument.longArg(0, 5000000000L))
                 .executes(ignored -> 1)));
         MinecraftServer server = (MinecraftServer) unsafe.allocateInstance(DedicatedServer.class);
         // The minimal state of a freshly created world that suggestion providers read:

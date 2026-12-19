@@ -2849,11 +2849,11 @@ impl ArmorStand {
             size_answer: None,
         }
     }
-    /// `ArmorStand.setYBodyRot`: writes `yBodyRotO`, `yRotO`, `yHeadRot`, and
-    /// `yHeadRotO` to `yaw`, leaving `yBodyRot` itself untouched.
+    /// `ArmorStand.setYBodyRot` (26.4 `snapToYRot`): writes `yBodyRot`, `yBodyRotO`,
+    /// `yHeadRot`, and `yHeadRotO` to `yaw`, leaving `yRot` itself untouched.
     pub fn set_body_yaw(&mut self, yaw: f32) {
+        self.body_yaw = yaw;
         self.previous_body_yaw = yaw;
-        self.previous_yaw = yaw;
         self.head_yaw = yaw;
         self.previous_head_yaw = yaw;
     }
