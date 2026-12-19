@@ -1493,7 +1493,7 @@ impl SyncData {
         !horizon_items::content_namespaces::namespaces(resources).is_empty()
             || overlay.files.iter().any(|(key, files)| {
                 key.contains("/c:")
-                    || key.ends_with("/neoforge:item/enchanting_fuels")
+                    || key == "tags/neoforge:item/enchanting_fuels"
                     || files.iter().any(|bytes| names(bytes))
             })
     }
