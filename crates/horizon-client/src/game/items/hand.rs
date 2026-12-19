@@ -559,7 +559,14 @@ impl Game<'_> {
     /// here: single player's, a host's for each guest, a remote client's own.
     pub(super) fn destroy_progress(&mut self, pos: [i32; 3]) -> f32 {
         let state = self.world.block(pos[0], pos[1], pos[2]);
-        let facts = self.res.facts().get(state);
+        // A mod may have the block dug as another state (a copycat as its material): that state's
+        // hardness, tool rule and tool speed count, the block's parts still answer the harvest check.
+        let mut destroy_as = None;
+        if mod_api::__private::listened(mod_api::HookId::BlockDestroyAs) {
+            self.native_block_destroy_as(pos, state, &mut destroy_as, &mut false);
+        }
+        let dug = destroy_as.unwrap_or(state);
+        let facts = self.res.facts().get(dug);
         if facts.hardness == -1.0 {
             return 0.0;
         }
@@ -568,7 +575,7 @@ impl Game<'_> {
         let hardness = facts.hardness;
         self.mod_harvest_check(pos, state, &mut harvest);
         let block_break_speed = self.block_break_speed();
-        let facts = self.res.facts().get(state);
+        let facts = self.res.facts().get(dug);
         let tool_speed = self.items().mining_speed(self.held(), &facts.name);
         let player = horizon_items::mining::DestroySpeedModifiers {
             // Vanilla reads the attribute (recomputing a dirty one) only then.
