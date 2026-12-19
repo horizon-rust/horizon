@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """The Nightly, the only build Horizon ships (.github/workflows/nightly-build.yml, docs/release-flow.md "Nightly").
 
-    nightly.py pick [--force]      which commit tonight's nightly builds: GitHub outputs and nightly-notes.md
+    nightly.py pick [--force]      which commit tonight's nightly builds: GitHub outputs and nightly-notes.md;
+                                   with NIGHTLY_KEPT=nightly-source/<date>-<short> it instead picks that pruned
+                                   Nightly for a kept rebuild (pick_kept; never the current `nightly`)
     nightly.py rotate              renames the current `nightly` pre-release to nightly-<its date>, frees the tag
     nightly.py prune [--days 7]    deletes the nightly-<date> pre-releases and tags older than that, nothing else
     nightly.py prune-builds [--days 7]   deletes the nightly/build-<date>-<n> branches older than that, but the
@@ -73,6 +75,18 @@ def gh(*args: str, check: bool = True) -> str:
     if check and out.returncode != 0:
         sys.exit(f"gh {' '.join(args)}: {out.stderr.strip()}")
     return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def release_exists(tag: str) -> bool | None:
+    """Whether `tag` names a published release: True or False once the lookup answered, None when it
+    failed for any other reason. `gh release view` exits non-zero for a missing release too, so only
+    its not-found answer reads as absent: an error must not publish over a release it cannot see."""
+    out = subprocess.run(["gh", "release", "view", tag, "--json", "tagName"], capture_output=True, text=True)
+    if out.returncode == 0:
+        return True
+    if "not found" in (out.stderr + out.stdout).lower():
+        return False
+    return None
 
 
 def is_ancestor(a: str, b: str) -> bool:
@@ -443,6 +457,9 @@ def pick(force: bool) -> None:
     if git("ls-remote", "--tags", "origin", "refs/tags/nightly").strip():
         refs.append("+refs/tags/nightly:refs/tags/nightly")
     git("fetch", "--quiet", "origin", *refs)
+    if os.environ.get("NIGHTLY_KEPT", "").strip():
+        pick_kept(os.environ["NIGHTLY_KEPT"].strip())
+        return
     today = dt.datetime.now(dt.timezone.utc).date().isoformat()
     repo, token = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GH_TOKEN", "")
     main = green_base(repo, os.environ.get("NIGHTLY_ISSUE", ""))
@@ -603,6 +620,113 @@ def keep_source(sha: str, today: str) -> None:
         raise SystemExit(f"`{tag}` names {there[:7]}, not {sha[:7]}")
     gh("api", f"repos/{os.environ['GITHUB_REPOSITORY']}/git/refs", "-f", f"ref=refs/tags/{tag}", "-f", f"sha={sha}")
     print(f"tagged {sha[:7]} `{tag}`")
+
+
+KEPT_SOURCE = re.compile(r"^(?:nightly-source/)?(\d{4}-\d{2}-\d{2})-([0-9a-f]{7})$")
+MINECRAFT_VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z._+-]*")
+
+
+def kept_source(spec: str) -> tuple[str, str]:
+    """A kept rebuild's `<date>-<short>`: its nightly-source tag (or the bare pair), the date a real calendar
+    date and the short the tag was cut from. Anything else raises ValueError."""
+    m = KEPT_SOURCE.match(spec or "")
+    if not m:
+        raise ValueError(f"not a nightly-source/<date>-<short> tag: {spec!r}")
+    date, short = m.groups()
+    dt.date.fromisoformat(date)
+    return date, short
+
+
+def kept_tag(version: str, date: str) -> str:
+    """The tag a rebuilt pruned Nightly is kept under for good: nightly-minecraft-<version>-<date>, the dated
+    tag each later build of that version gets its own of, and one no age rule matches."""
+    return f"nightly-minecraft-{version}-{date}"
+
+
+def minecraft_version_at(sha: str) -> str:
+    """The Minecraft version research-lock.json pins at `sha`, checked to fit a kept tag's name."""
+    version = str(json.loads(git("show", f"{sha}:research-lock.json"))["minecraft"]["version"])
+    if not MINECRAFT_VERSION.fullmatch(version):
+        raise ValueError(f"research-lock.json at {sha[:9]} pins an unexpected Minecraft version {version!r}")
+    return version
+
+
+def kept_notes(date: str, sha: str, version: str) -> str:
+    """A kept rebuild's notes: the pruned Nightly it is, its mirrored title parts, source line and Minecraft
+    version. No launcher banner: what installs comes from the signed releases list, not from this release."""
+    parts = [f"Nightly {date} · {sha[:7]}: the Nightly of {date}, rebuilt from `{source_tag(date, sha)}` ({sha}) "
+             f"and published again as the kept release `{kept_tag(version, date)}`, not as `nightly`.",
+             source_line(date, sha),
+             f"Minecraft version: {version}",
+             "The current Nightly is unchanged: this release does not rotate or replace it. Launchers and servers "
+             "install from Horizon's signed releases list, not from GitHub's releases.",
+             train.DISCLAIMER]
+    return "\n\n".join(parts) + "\n"
+
+
+def pick_kept(spec: str) -> None:
+    """Rebuild a pruned Nightly as a kept release (#23670), given its nightly-source/<date>-<short> tag.
+
+    The tag names the commit and the date its title and signed version mirror. The same build, smoke test and
+    signing follow (nightly-build.yml publishes it as kept_tag instead of `nightly`); nothing else moves: no
+    build branch, no saved set, no daily-build slot, no rotate and no prune. Only a Nightly built from a main
+    commit qualifies, which is every Nightly's source tag on this repository."""
+    repo, issue = os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("NIGHTLY_ISSUE", "")
+
+    def refuse(text: str) -> None:
+        stop(repo, issue, f"the kept rebuild stopped: {text}")
+
+    how = ('dispatch it as gh workflow run "nightly build" -f kept=nightly-source/<date>-<short>, '
+           "optionally with -f dry_run=true to publish nothing")
+    if os.environ.get("NIGHTLY_PRS", "").strip():
+        refuse(f"kept takes no picked pull requests: {how}")
+    if os.environ.get("NIGHTLY_OFF_MAIN") == "true":
+        refuse(f"kept rebuilds a published Nightly's main commit, so off_main does not apply: {how}")
+    if os.environ.get("NIGHTLY_BASE", "").strip():
+        refuse(f"kept names its commit by its nightly-source tag, so base does not apply: {how}")
+    try:
+        date, short = kept_source(spec)
+    except ValueError as error:
+        refuse(f"{error}. {how}")
+    tag = f"{SOURCE_TAG}{date}-{short}"
+    if not git("ls-remote", "origin", f"refs/tags/{tag}").strip():
+        refuse(f"no `{tag}` tag, so no kept Nightly source to rebuild: only a Nightly whose source tag survived "
+               f"can be kept. {how}")
+    git("fetch", "--quiet", "origin", f"+refs/tags/{tag}:refs/tags/{tag}")
+    sha = git("rev-parse", f"{tag}^{{commit}}")
+    if sha[:7] != short:
+        refuse(f"`{tag}` names commit {sha[:7]}, not {short}: the tag does not name the build it claims")
+    if not is_ancestor(sha, "refs/remotes/origin/main"):
+        refuse(f"{sha[:9]} is not on main: a kept rebuild only rebuilds a Nightly built from main's commit")
+    current = git("ls-remote", "--tags", "origin", "refs/tags/nightly").split("\t")[0] or None
+    if current == sha:
+        refuse(f"{sha[:7]} is the current Nightly, already published as `nightly`: there is nothing to keep")
+    try:
+        version = minecraft_version_at(sha)
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as error:
+        refuse(f"the Minecraft version at {sha[:9]} cannot be read ({error}), and a kept release is named by it, "
+               "so it is not guessed")
+    kept = kept_tag(version, date)
+    kept_release = release_exists(kept)
+    if kept_release is None:
+        refuse(f"whether {kept} is published could not be checked: gh failed, and publishing over it is not an option")
+    if kept_release:
+        refuse(f"{kept} is already published: this Nightly is kept already, nothing was rebuilt")
+    if git("ls-remote", "origin", f"refs/tags/{kept}").strip():
+        refuse(f"the tag `{kept}` exists without a release: sort it out by hand before keeping this Nightly")
+    dated_release = release_exists(f"nightly-{date}")
+    if dated_release is None:
+        refuse(f"whether nightly-{date} is still published could not be checked: gh failed")
+    if dated_release:
+        refuse(f"nightly-{date} is still published: this Nightly is not pruned yet, and prune keeps or expires "
+               "it by the usual rule")
+    with open("nightly-notes.md", "w") as f:
+        f.write(kept_notes(date, sha, version))
+    dry = os.environ.get("DRY_RUN") == "true"
+    output(build="true", sha=sha, short=short, source=tag, date=date, version=f"nightly-{date}",
+           nightly=f"{date} {short}", source_tag=tag, kept="true", kept_tag=kept)
+    print(f"kept rebuild: {tag} {sha}, Minecraft {version} -> {kept}"
+          + (" (dry run: nothing will be published)" if dry else ""))
 
 
 def main() -> None:

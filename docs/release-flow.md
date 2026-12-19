@@ -631,6 +631,40 @@ the current `nightly`. `nightly.py source_line` writes the full source commit in
 `keep-source` preserves it under `nightly-source/<date>-<short>`. Those permanent source tags preserve source
 availability, not a promise to retain compiled SDKs forever.
 
+### Rebuilding a pruned Nightly as a kept release
+
+A Nightly pruned before it could be kept (a build of Minecraft 26.2 or older, #23670) can be rebuilt from its
+permanent source tag and published again, without touching the current Nightly:
+
+```sh
+gh workflow run "nightly build" -f kept=nightly-source/<date>-<short>             # rebuild and publish the kept release
+gh workflow run "nightly build" -f dry_run=true -f kept=nightly-source/<date>-<short>  # build and sign, publish nothing
+```
+
+Dispatching a workflow needs write access, so this stays a maintainer action; there is no `/nightly` command form.
+`nightly.py pick` with `NIGHTLY_KEPT` set (`pick_kept`) resolves the tag fresh and refuses unless all of these hold:
+the tag exists and names the `<short>` in it, its commit is on main, it is not the current `nightly`'s commit, the
+dated `nightly-<date>` release is already gone (still published, it is pruned or kept by the usual rule), and the
+kept tag is free. It reads the Minecraft version from `research-lock.json` at that commit; one it cannot read, or
+that does not fit a tag name, stops the run rather than guessing. `kept` takes no `prs`, `base` or `off_main`.
+
+The rebuild is the same build, smoke test and signing as a Nightly, and its title, version
+(`nightly-<date>-<short>`, the `SHA256SUMS.v2.sig` subject) and source line mirror the original Nightly. It is
+published as a pre-release (never GitHub's latest) under `nightly-minecraft-<version>-<date>` instead of `nightly`:
+no rotate, no prune, no build branch, no saved set and no daily-build slot, and `keep-source` reruns harmlessly
+(the tag is already there). Its notes name its Minecraft version (`Minecraft version: <version>`), and no age rule
+matches its tag, so pruning never expires it; the per-version retention rule (#23669) keeps builds under exactly
+this tag shape. Its gate is the smoke test alone: a `release-blocker` open on today's main does not hold restoring
+an old build, because launchers and servers install from the signed releases list (`dl.playhorizon.dev`), not from
+GitHub's releases, so a kept release reaches no one until it is added there by hand.
+
+Two limits ride along with the machinery it reuses. The Nightly's SDK pair must be publishable: `sdk-<sha>` is
+rebuilt only when its release is absent, and a release whose assets were pruned away is refused by `require-sdk`
+rather than rebuilt over; republishing an absent SDK goes through `sdk-publish`'s authorize (checks and parity-main
+passed on that commit, no open blocker), and `require-sdk` checks the package format against today's main, so a
+format change since can refuse a very old rebuild. Backports built on top of a kept commit are out of scope: only
+`nightly-source/*` tags qualify, for a start.
+
 ### What pruning deletes
 
 Once SDKs publish as `sdk-<sha>` releases, each asset's `kind` is listed in the release's signed `sdk.json`.
@@ -1004,7 +1038,10 @@ comment on any issue or pull request (`.github/workflows/nightly-command.yml`, `
   checks the signature, the smoke test and that no `release-blocker` is open (as a release; a dry run only warns, so
   `/nightly dry-run <pr>` still tries a blocker's fix), renames the
   previous `nightly` pre-release to `nightly-<its date>`, publishes the new one as the `nightly` pre-release (never
-  GitHub's latest), and deletes the `nightly-<date>` pre-releases and tags older than 7 days, nothing else.
+  GitHub's latest), and deletes the `nightly-<date>` pre-releases and tags older than 7 days, nothing else. A kept
+  rebuild ([Rebuilding a pruned Nightly as a kept release](#rebuilding-a-pruned-nightly-as-a-kept-release)) instead
+  publishes the same assets as `nightly-minecraft-<version>-<date>`, without rotating or pruning, and its gate is
+  the smoke test alone.
 - **The signing key never meets the pull requests' code.** Every workflow file and script runs from main's copy (a
   schedule and `issue_comment` run the default branch; `uses: ./…` takes the caller's commit), never a merge
   request's `.github/`, and a pull request that changes `.github/` or `tools/ci/` is refused. `build` compiles the
@@ -1024,6 +1061,7 @@ comment on any issue or pull request (`.github/workflows/nightly-command.yml`, `
 gh workflow run "nightly build"                  # now; skips when the pick is the commit already published
 gh workflow run "nightly build" -f force=true    # build and publish anyway
 gh workflow run "nightly build" -f dry_run=true  # build and sign with a throwaway key, publish nothing
+gh workflow run "nightly build" -f kept=nightly-source/<date>-<short>  # rebuild a pruned Nightly as a kept release
 ```
 
 A dry run can build a commit that is not on main yet, so a fix is tried before it merges. Push the commit to a

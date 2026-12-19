@@ -1,5 +1,5 @@
 name: nightly build
-run-name: nightly build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main')) && ' (dry run)' || ' (real)' }}${{ inputs.request && format(' (request {0})', inputs.request) || '' }}${{ inputs.base && format(' on {0}', inputs.base) || '' }}${{ inputs.off_main && ' (off main)' || '' }}
+run-name: nightly build${{ (github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref != 'refs/heads/main')) && ' (dry run)' || ' (real)' }}${{ inputs.request && format(' (request {0})', inputs.request) || '' }}${{ inputs.base && format(' on {0}', inputs.base) || '' }}${{ inputs.off_main && ' (off main)' || '' }}${{ inputs.kept && format(' (kept {0})', inputs.kept) || '' }}
 # The Nightly, the only build Horizon ships since 2026-10-28 (docs/release-flow.md "Nightly"; Ludovic). When the batch
 # train decides (release.yml, with the commit as `base`), once a night, and when a trusted
 # reviewer asks (`/nightly 2640 2642`, nightly-command.yml), it builds main plus the pull requests the reviewers
@@ -34,6 +34,9 @@ run-name: nightly build${{ (github.event_name == 'workflow_dispatch' && (inputs.
 #   gh workflow run "nightly build" -f dry_run=true     # build and sign with a throwaway key, publish nothing
 #   gh workflow run "nightly build" -f dry_run=true -f off_main=true -f base=<full sha>   # a commit off main that a
 #                                                       # dry-run/* branch holds, as a dry run only (release-flow.md)
+#   gh workflow run "nightly build" -f kept=nightly-source/<date>-<short>   # rebuild a pruned Nightly as a kept
+#                                                       # release (nightly-minecraft-<version>-<date>); never moves `nightly`
+#   gh workflow run "nightly build" -f dry_run=true -f kept=nightly-source/<date>-<short>   # the same, publishing nothing
 # Since 2026-11-15 only by hand (release.yml, `/nightly`, or a dispatch): no scheduled build.
 on:
   workflow_dispatch:
@@ -66,6 +69,10 @@ on:
         description: The base is off main (a dry run only, a commit a dry-run/* branch holds)
         type: boolean
         default: false
+      kept:
+        description: Rebuild a pruned Nightly as a kept release (nightly-source/<date>-<short>; the current Nightly is never moved)
+        type: string
+        default: ''
       urgent:
         description: Past the day's cap of 12 builds (the train, for a release-now pull request or a forced run)
         type: boolean
@@ -97,6 +104,8 @@ jobs:
       version: ${{ steps.pick.outputs.version }}
       nightly: ${{ steps.pick.outputs.nightly }}
       source_tag: ${{ steps.pick.outputs.source_tag }}
+      kept: ${{ steps.pick.outputs.kept }}
+      kept_tag: ${{ steps.pick.outputs.kept_tag }}
       dry_run: ${{ steps.mode.outputs.dry_run }}
       pushed: ${{ steps.pick.outputs.pushed }}  # a dry run's nightly/dry-run-<run>-<attempt>, set right after the push
     steps:
@@ -117,6 +126,7 @@ jobs:
           NIGHTLY_BASE: ${{ inputs.base }}
           NIGHTLY_OFF_MAIN: ${{ inputs.off_main }}
           NIGHTLY_URGENT: ${{ inputs.urgent }}
+          NIGHTLY_KEPT: ${{ inputs.kept }}
         run: |
           python3 tools/ci/nightly.py pick ${FORCE:+--force} | tee -a "$GITHUB_STEP_SUMMARY"
           { echo; cat nightly-notes.md; } >> "$GITHUB_STEP_SUMMARY"
@@ -334,12 +344,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ needs.pick.outputs.dry_run }}
+          KEPT_TAG: ${{ needs.pick.outputs.kept_tag }}
         run: |
-          if ! python3 tools/release_train.py gate --kind game --smoke dist/smoke-test.json --blockers; then
+          # A kept rebuild is not what launchers install from GitHub, so a release-blocker on today's main does
+          # not hold it; its smoke test still must have passed. A normal Nightly checks blockers as before.
+          blockers=(); [[ -n "${KEPT_TAG:-}" ]] || blockers=(--blockers)
+          if ! python3 tools/release_train.py gate --kind game --smoke dist/smoke-test.json "${blockers[@]}"; then
             [[ "$DRY_RUN" == true ]] || { echo "::error::Nothing published"; exit 1; }
             echo "::warning::A real run would publish nothing"
           fi
-      - name: Publish as the `nightly` pre-release
+      - name: Publish the Nightly (or the kept rebuild as its kept tag)
         if: needs.pick.outputs.dry_run != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -347,10 +361,10 @@ jobs:
           SHORT: ${{ needs.pick.outputs.short }}
           DATE: ${{ needs.pick.outputs.date }}
           SOURCE_TAG: ${{ needs.pick.outputs.source_tag }}
+          KEPT_TAG: ${{ needs.pick.outputs.kept_tag }}
         run: |
           set -euo pipefail
           python3 tools/ci/nightly.py require-sdk "$SHA"
-          python3 tools/ci/nightly.py rotate
           signature=(); [[ -f dist/SHA256SUMS.sig ]] && signature=(dist/SHA256SUMS.sig)
           [[ -f dist/SHA256SUMS.v2.sig ]] && signature+=(dist/SHA256SUMS.v2.sig)
           # The title is what launchers parse (strictly) into the version SHA256SUMS.v2.sig is signed for.
@@ -377,11 +391,7 @@ jobs:
           else
             echo "::warning::horizon-macos-x64.zip is missing: the Nightly goes out without it (Intel Macs keep their build)"
           fi
-          # A pre-release, never GitHub's latest: the latest stays the last vX.Y.Z, which launchers and servers from
-          # before the Nightly-only switch keep (they don't read Nightlies).
-          python3 tools/ci/nightly.py require-sdk "$SHA"
-          gh release create nightly --prerelease --latest=false --target "$SHA" \
-            --title "Nightly $DATE · ${SHA:0:7}" --notes-file dist/nightly-notes.md \
+          assets=(
             "dist/horizon-linux-x86_64.tar.gz#Game files the launcher installs (Nightly): Linux (horizon-linux-x86_64.tar.gz)" \
             ${musl[@]+"${musl[@]}"} \
             "dist/horizon-windows-x64.zip#Game files the launcher installs (Nightly): Windows (horizon-windows-x64.zip)" \
@@ -390,13 +400,35 @@ jobs:
             ${intel[@]+"${intel[@]}"} \
             "dist/horizon-server-linux-x86_64.tar.gz#Nightly dedicated server for Linux (horizon-server-linux-x86_64.tar.gz)" \
             "dist/horizon-source.tar.gz#Source of this Nightly, commit ${SHA:0:7} (horizon-source.tar.gz; kept for good as the tag $SOURCE_TAG)" \
-            dist/sdk.json dist/SHA256SUMS "${signature[@]}" dist/smoke-test.json
-          python3 tools/ci/nightly.py keep-source "$SHA" "$DATE"
-          python3 tools/ci/nightly.py prune --days 7
+          )
+          # A pre-release, never GitHub's latest: the latest stays the last vX.Y.Z, which launchers and servers from
+          # before the Nightly-only switch keep (they don't read Nightlies).
+          python3 tools/ci/nightly.py require-sdk "$SHA"
+          if [[ -n "${KEPT_TAG:-}" ]]; then
+            # A kept rebuild (#23670): the same signed assets under the kept tag, and nothing else moves: no
+            # rotate, no prune, and `nightly` keeps naming the current Nightly.
+            if gh release view "$KEPT_TAG" --json tagName >/dev/null 2>&1; then
+              echo "::error::kept release $KEPT_TAG already exists: nothing published, and the current Nightly was not touched"
+              exit 1
+            fi
+            gh release create "$KEPT_TAG" --prerelease --latest=false --target "$SHA" \
+              --title "Nightly $DATE · ${SHA:0:7}" --notes-file dist/nightly-notes.md \
+              "${assets[@]}" \
+              dist/sdk.json dist/SHA256SUMS "${signature[@]}" dist/smoke-test.json
+            python3 tools/ci/nightly.py keep-source "$SHA" "$DATE"
+          else
+            python3 tools/ci/nightly.py rotate
+            gh release create nightly --prerelease --latest=false --target "$SHA" \
+              --title "Nightly $DATE · ${SHA:0:7}" --notes-file dist/nightly-notes.md \
+              "${assets[@]}" \
+              dist/sdk.json dist/SHA256SUMS "${signature[@]}" dist/smoke-test.json
+            python3 tools/ci/nightly.py keep-source "$SHA" "$DATE"
+            python3 tools/ci/nightly.py prune --days 7
+          fi
       - name: Dry run, the nightly that would be published
         if: needs.pick.outputs.dry_run == 'true'
         run: |
-          echo "Would publish nightly at ${{ needs.pick.outputs.sha }} (${{ needs.pick.outputs.source }})"
+          echo "Would publish ${{ needs.pick.outputs.kept_tag || 'nightly' }} at ${{ needs.pick.outputs.sha }} (${{ needs.pick.outputs.source }})"
           ls -l dist
 
   answer:
@@ -416,6 +448,7 @@ jobs:
           BUILD: ${{ needs.pick.outputs.build }}
           PUBLISHED: ${{ needs.publish.result }}
           DRY_RUN: ${{ needs.pick.outputs.dry_run }}
+          KEPT_TAG: ${{ needs.pick.outputs.kept_tag }}
           NAME: Nightly ${{ needs.pick.outputs.date }} · ${{ needs.pick.outputs.short }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -423,6 +456,8 @@ jobs:
             text="nothing new: the published Nightly is already this build."
           elif [[ "$PUBLISHED" == success && "$DRY_RUN" == true ]]; then
             text="the dry run built and signed $NAME; nothing was published. $RUN"
+          elif [[ "$PUBLISHED" == success && -n "$KEPT_TAG" ]]; then
+            text="published the kept release $NAME as $KEPT_TAG: https://github.com/$GITHUB_REPOSITORY/releases/tag/$KEPT_TAG. The current Nightly is unchanged."
           elif [[ "$PUBLISHED" == success ]]; then
             text="published $NAME: https://github.com/$GITHUB_REPOSITORY/releases/tag/nightly. Launchers install it at their next check."
           else

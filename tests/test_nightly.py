@@ -746,7 +746,8 @@ class ConcurrencyTests(unittest.TestCase):
                          f"${{{{ ({self.dry}) && ' (dry run)' || ' (real)' }}}}"
                          "${{ inputs.request && format(' (request {0})', inputs.request) || '' }}"
                          "${{ inputs.base && format(' on {0}', inputs.base) || '' }}"
-                         "${{ inputs.off_main && ' (off main)' || '' }}")
+                         "${{ inputs.off_main && ' (off main)' || '' }}"
+                         "${{ inputs.kept && format(' (kept {0})', inputs.kept) || '' }}")
 
     def test_dispatch_finds_its_own_run_not_one_whose_base_names_its_request(self):
         runs = [
@@ -1073,6 +1074,200 @@ class OffMainDryRunTests(unittest.TestCase):
         self.assertNotIn("secrets", jobs["sdk"])
 
 
+class KeptRebuildTests(unittest.TestCase):
+    """A pruned Nightly rebuilt as a kept release (#23670): its nightly-source tag names the commit and the
+    date its title and version mirror, it is published as nightly-minecraft-<version>-<date>, and `nightly`
+    never moves."""
+
+    SHA = "b1c2d3e" + "0" * 33
+    TAG = "nightly-source/2026-11-12-b1c2d3e"
+    KEPT = "nightly-minecraft-26.2-2026-11-12"
+
+    def pick(self, spec=TAG, *, sha=SHA, current="c" * 40, ancestor=True, source_tag=True,
+             kept_release=False, kept_tag_ref=False, dated_release=False, release_error=False, lock=None,
+             env_extra=None):
+        def fake_git(*args):
+            if args[0] == "ls-remote" and args[-1].startswith("refs/tags/nightly-source/"):
+                return f"{sha}\t{args[-1]}\n" if source_tag else ""
+            if args[0] == "ls-remote" and "nightly-minecraft-" in args[-1]:
+                return f"{sha}\t{args[-1]}\n" if kept_tag_ref else ""
+            if args[0] == "ls-remote" and args[-1] == "refs/tags/nightly":
+                return f"{current}\trefs/tags/nightly\n" if current else ""
+            if args[0] == "fetch":
+                return ""
+            if args[0] == "rev-parse":
+                return sha
+            if args[0] == "show":
+                return lock if lock is not None else '{"minecraft": {"version": "26.2"}}'
+            raise AssertionError(args)
+
+        def fake_release_exists(tag):
+            if release_error:
+                return None
+            if tag.startswith("nightly-minecraft-"):
+                return kept_release
+            if tag == "nightly-2026-11-12":
+                return dated_release
+            return False
+
+        def stop(repo, issue, text):
+            raise SystemExit(text)
+
+        outputs = {}
+        error = None
+        notes_text = None
+        env = {"GITHUB_REPOSITORY": "horizon-rust/horizon", **(env_extra or {})}
+        with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder), \
+                mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(nightly, "git", fake_git), \
+                mock.patch.object(nightly, "release_exists", fake_release_exists), \
+                mock.patch.object(nightly, "is_ancestor", return_value=ancestor), \
+                mock.patch.object(nightly, "output", lambda **kw: outputs.update(kw)), \
+                mock.patch.object(nightly, "stop", side_effect=stop), \
+                mock.patch.object(nightly.ns, "push") as push, \
+                mock.patch.object(nightly.ns, "update_state") as update:
+            try:
+                nightly.pick_kept(spec)
+                notes_text = Path("nightly-notes.md").read_text()
+            except SystemExit as refusal:
+                error = str(refusal)
+        push.assert_not_called()
+        update.assert_not_called()
+        return outputs, notes_text, error
+
+    def test_kept_source_parses_the_tag_and_the_bare_pair(self):
+        for spec in ("nightly-source/2026-11-12-b1c2d3e", "2026-11-12-b1c2d3e"):
+            self.assertEqual(nightly.kept_source(spec), ("2026-11-12", "b1c2d3e"))
+        for spec in ("", "nightly-source/2026-11-12", "2026-11-12-B1C2D3E", "2026-13-12-b1c2d3e",
+                     "nightly-2026-11-12-b1c2d3e"):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                nightly.kept_source(spec)
+
+    def test_the_kept_tag_outlives_every_prune(self):
+        tag = nightly.kept_tag("26.2", "2026-11-12")
+        self.assertEqual(tag, self.KEPT)
+        self.assertIsNone(nightly.DATED.match(tag))
+        self.assertEqual(nightly.stale([{"tagName": tag, "isPrerelease": True}], dt.date(2027, 6, 1), 7), [])
+        self.assertTrue(tag.startswith("nightly-"))  # what launchers and signers take as a Nightly
+
+    def test_pick_kept_mirrors_the_pruned_nightly_and_pushes_nothing(self):
+        for spec in (self.TAG, "2026-11-12-b1c2d3e"):
+            with self.subTest(spec=spec):
+                outputs, notes_text, error = self.pick(spec)
+                self.assertIsNone(error)
+                self.assertEqual(outputs, {
+                    "build": "true", "sha": self.SHA, "short": "b1c2d3e", "source": self.TAG,
+                    "date": "2026-11-12", "version": "nightly-2026-11-12", "nightly": "2026-11-12 b1c2d3e",
+                    "source_tag": self.TAG, "kept": "true", "kept_tag": self.KEPT})
+                self.assertIn(f"Nightly 2026-11-12 · b1c2d3e: the Nightly of 2026-11-12, rebuilt from `{self.TAG}` "
+                              f"({self.SHA}) and published again as the kept release `{self.KEPT}`, not as `nightly`.",
+                              notes_text)
+                self.assertIn(f"Source: commit {self.SHA}, kept for good as the tag `{self.TAG}`", notes_text)
+                self.assertIn("\n\nMinecraft version: 26.2\n\n", notes_text)
+                self.assertIn("The current Nightly is unchanged", notes_text)
+
+    def test_pick_kept_refuses_anything_but_a_pruned_main_source(self):
+        cases = [
+            ({"spec": "nightly-2026-11-12"}, "not a nightly-source/"),
+            ({"spec": "nightly-source/2026-13-12-b1c2d3e"}, "the kept rebuild stopped"),
+            ({"source_tag": False}, "no `nightly-source/2026-11-12-b1c2d3e` tag"),
+            ({"sha": "d" * 40}, "names commit ddddddd, not b1c2d3e"),
+            ({"ancestor": False}, "is not on main"),
+            ({"current": self.SHA}, "is the current Nightly"),
+            ({"kept_release": True}, "already published"),
+            ({"kept_tag_ref": True}, "exists without a release"),
+            ({"dated_release": True}, "is still published"),
+            ({"release_error": True}, "could not be checked"),
+            ({"lock": "{}"}, "cannot be read"),
+            ({"env_extra": {"NIGHTLY_PRS": "2640"}}, "kept takes no picked pull requests"),
+            ({"env_extra": {"NIGHTLY_OFF_MAIN": "true"}}, "off_main does not apply"),
+            ({"env_extra": {"NIGHTLY_BASE": "a" * 40}}, "base does not apply"),
+        ]
+        for kwargs, fragment in cases:
+            with self.subTest(fragment=fragment):
+                outputs, notes_text, error = self.pick(**kwargs)
+                self.assertEqual(outputs, {})
+                self.assertIsNone(notes_text)
+                self.assertIn(fragment, error)
+
+    def test_a_failed_release_lookup_is_not_a_missing_release(self):
+        def answer(returncode, text=""):
+            return mock.patch.object(nightly.subprocess, "run",
+                                     return_value=subprocess.CompletedProcess([], returncode, stdout=text, stderr=""))
+
+        with answer(0, '{"tagName": "nightly"}') as run:
+            self.assertTrue(nightly.release_exists("nightly"))
+            self.assertEqual(run.call_args.args[0], ["gh", "release", "view", "nightly", "--json", "tagName"])
+        with answer(1, "release not found"):
+            self.assertFalse(nightly.release_exists("nightly-2026-11-12"))
+        with answer(1, "HTTP 502: Bad Gateway"):
+            self.assertIsNone(nightly.release_exists("nightly"))
+
+    def step_run(self, job, name):
+        jobs = yaml.safe_load((WORKFLOWS / "nightly-build.yml").read_text())["jobs"]
+        return next(s["run"] for s in jobs[job]["steps"] if s.get("name") == name)
+
+    def test_the_workflow_wires_kept_from_the_input_to_publish(self):
+        jobs = yaml.safe_load((WORKFLOWS / "nightly-build.yml").read_text())["jobs"]
+        pick = jobs["pick"]
+        step = next(s for s in pick["steps"] if s.get("id") == "pick")
+        self.assertEqual(step["env"]["NIGHTLY_KEPT"], "${{ inputs.kept }}")
+        self.assertEqual(pick["outputs"]["kept_tag"], "${{ steps.pick.outputs.kept_tag }}")
+        publish = next(s for s in jobs["publish"]["steps"] if "gh release create" in s.get("run", ""))
+        self.assertEqual(publish["env"]["KEPT_TAG"], "${{ needs.pick.outputs.kept_tag }}")
+
+    @unittest.skipUnless(POSIX_BASH, "the publish step is bash")
+    def test_the_publish_step_never_rotates_or_prunes_for_a_kept_release(self):
+        # The step itself, run with gh and python3 stubbed to record their calls (as
+        # tests/test_optional_release_assets.py runs it): the kept branch creates the kept tag and
+        # leaves `nightly`, rotate and prune alone; the normal branch is unchanged.
+        script = self.step_run("publish", "Publish the Nightly (or the kept rebuild as its kept tag)")
+        stubs = ("python3() { printf 'python3 %s\\n' \"$*\" >> calls; }\n"
+                 "gh() { printf 'gh %s\\n' \"$*\" >> calls; case \"$*\" in 'release view'*) return 1 ;; esac; "
+                 "for arg in \"$@\"; do case \"$arg\" in dist/*) file=${arg%%#*}; test -f \"$file\" || return 1 ;; "
+                 "esac; done; }\n")
+        for kept_tag in ("", self.KEPT):
+            with self.subTest(kept=kept_tag), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                dist = root / "dist"
+                dist.mkdir()
+                for name in ("horizon-linux-x86_64.tar.gz", "horizon-windows-x64.zip", "horizon-macos-arm64.zip",
+                             "horizon-server-linux-x86_64.tar.gz", "horizon-source.tar.gz", "sdk.json", "SHA256SUMS",
+                             "SHA256SUMS.sig", "SHA256SUMS.v2.sig", "smoke-test.json", "nightly-notes.md"):
+                    (dist / name).write_text(name)
+                env = dict(os.environ, SHA=self.SHA, SHORT="b1c2d3e", DATE="2026-11-12",
+                           SOURCE_TAG=self.TAG, KEPT_TAG=kept_tag)
+                result = subprocess.run([BASH, "-e", "-c", stubs + script], cwd=root, env=env,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                recorded = (root / "calls").read_text()
+                self.assertIn("nightly.py keep-source", recorded)
+                if kept_tag:
+                    self.assertIn(f"gh release create {kept_tag} ", recorded)
+                    self.assertNotIn("gh release create nightly ", recorded)
+                    self.assertNotIn("nightly.py rotate", recorded)
+                    self.assertNotIn("nightly.py prune", recorded)
+                else:
+                    self.assertIn("gh release create nightly ", recorded)
+                    self.assertIn("nightly.py rotate", recorded)
+                    self.assertIn("nightly.py prune --days 7", recorded)
+
+    @unittest.skipUnless(POSIX_BASH, "the gate step is bash")
+    def test_the_gate_checks_blockers_only_for_a_normal_nightly(self):
+        jobs = yaml.safe_load((WORKFLOWS / "nightly-build.yml").read_text())["jobs"]
+        script = next(s["run"] for s in jobs["publish"]["steps"]
+                      if s.get("name", "").startswith("Ready to publish"))
+        stub = "python3() { printf '%s\\n' \"$*\" >> calls; return \"${GATE:-0}\"; }\n"
+        for kept_tag, blockers in (("", True), (self.KEPT, False)):
+            for dry_run, gate, ok in (("false", "0", True), ("false", "1", False), ("true", "1", True)):
+                with self.subTest(kept=kept_tag, dry_run=dry_run, gate=gate), \
+                        tempfile.TemporaryDirectory() as folder:
+                    root = Path(folder)
+                    env = dict(os.environ, DRY_RUN=dry_run, KEPT_TAG=kept_tag, GATE=gate)
+                    result = subprocess.run([BASH, "-e", "-c", stub + script], cwd=root, env=env,
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+                    self.assertEqual("--blockers" in (root / "calls").read_text(), blockers)
 class PrebuiltGameSecretsTests(unittest.TestCase):
     """prebuilt-game.yml calls the same sdk-publish.yml as the Nightly: it too passes only the signing keys, and none
     in a dry run, whose commit need not be on main and whose index and verify jobs run that commit's scripts."""
