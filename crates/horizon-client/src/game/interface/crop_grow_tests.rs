@@ -42,7 +42,7 @@ fn a_mod_stops_one_cane_and_hears_the_other_grow() {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let sand = registry.default_state("minecraft:sand").unwrap();
             let cane = registry.default_state("minecraft:sugar_cane").unwrap();
             let ripe = registry

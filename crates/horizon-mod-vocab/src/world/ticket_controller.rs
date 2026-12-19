@@ -45,19 +45,29 @@ impl std::hash::Hash for TicketController {
 impl TicketController {
     /// The controller's namespaced id (`mymod:quarry`), as its tickets are saved under it; empty
     /// for a registration that was refused.
-    pub fn id(self) -> &'static str {
+    pub fn id(self) -> crate::parts::InstalledField<str> {
         if !self.registered_id.is_empty() {
-            return self.registered_id;
+            return crate::parts::InstalledField::from_static(self.registered_id);
         }
-        self.info().map_or("", |info| &info.id)
+        let slot = self.slot;
+        crate::parts::InstalledField::try_from_installed_with(
+            crate::parts::installed(),
+            move |installed| {
+                installed
+                    .controllers
+                    .get(slot as usize)
+                    .map(|info| info.id.as_ref())
+            },
+        )
+        .unwrap_or_else(|| crate::parts::InstalledField::from_static(""))
     }
     /// The controller in slot `slot` of the installed table. For the game.
     // hidden: a game-side helper, not part of the mod surface
     #[doc(hidden)]
     pub fn from_slot(slot: u32) -> Option<Self> {
-        controllers().get(slot as usize).map(|info| Self {
+        controllers().get(slot as usize).map(|_| Self {
             slot,
-            registered_id: &info.id,
+            registered_id: "",
         })
     }
     /// The installed controller with this id. For the game.
@@ -67,7 +77,7 @@ impl TicketController {
         let slot = controllers().iter().position(|info| &*info.id == id)?;
         Some(Self {
             slot: slot as u32,
-            registered_id: &controllers()[slot].id,
+            registered_id: "",
         })
     }
     /// Its slot in the installed table. For the game.
@@ -88,8 +98,12 @@ impl TicketController {
     pub fn validates(self) -> bool {
         self.info().is_some_and(|info| info.validates)
     }
-    fn info(self) -> Option<&'static ControllerInfo> {
-        controllers().get(self.slot as usize)
+    fn info(self) -> Option<crate::parts::InstalledField<ControllerInfo>> {
+        let slot = self.slot;
+        crate::parts::InstalledField::try_from_installed_with(
+            crate::parts::installed(),
+            move |installed| installed.controllers.get(slot as usize),
+        )
     }
 }
 
@@ -101,10 +115,10 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-fn controllers() -> &'static [ControllerInfo] {
+fn controllers() -> crate::parts::InstalledField<[ControllerInfo]> {
     #[cfg(any(test, feature = "testing"))]
     if let Some(table) = TEST_CONTROLLERS.get() {
-        return table;
+        return crate::parts::InstalledField::from_static(table);
     }
     crate::parts::installed_controllers()
 }

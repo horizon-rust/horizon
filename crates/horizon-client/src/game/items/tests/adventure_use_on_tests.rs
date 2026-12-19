@@ -35,7 +35,7 @@ fn place(
     name: &str,
     properties: &[(&str, &str)],
 ) -> BlockStateId {
-    let registry = &game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let mut state = registry
         .state(registry.default_state(name).unwrap())
         .unwrap()
@@ -189,7 +189,7 @@ fn an_adventure_use_on_needs_may_build_or_a_matching_can_place_on() {
     click(&mut game, vines, ItemStack::new("minecraft:shears", 1));
     assert_eq!(state(&game, vines), young, "the shears cropped");
     let grown = {
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let mut state = registry.state(young).unwrap().clone();
         state.properties.insert("age".into(), "25".into());
         registry.id(&state).unwrap()

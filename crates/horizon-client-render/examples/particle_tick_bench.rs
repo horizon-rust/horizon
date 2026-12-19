@@ -195,18 +195,20 @@ fn with_terrain_level<R>(f: impl FnOnce(&ParticleLevel) -> R) -> R {
             Tag::String("minecraft:stone".into()),
         ])
     };
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(DATA_VERSION)),
-        ("states", states()),
-        (
-            "defaults",
-            Tag::compound([
-                ("minecraft:air", Tag::Int(0)),
-                ("minecraft:stone", Tag::Int(1)),
-            ]),
-        ),
-    ]))
-    .unwrap();
+    let registry = std::sync::Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("states", states()),
+            (
+                "defaults",
+                Tag::compound([
+                    ("minecraft:air", Tag::Int(0)),
+                    ("minecraft:stone", Tag::Int(1)),
+                ]),
+            ),
+        ]))
+        .unwrap(),
+    );
     // The canonical full-block shape (canonical identity 2: the unit cube).
     let unit = Tag::LongArray(vec![0i64, 1.0f64.to_bits() as i64]);
     let block_shape = Tag::compound([
@@ -227,7 +229,7 @@ fn with_terrain_level<R>(f: impl FnOnce(&ParticleLevel) -> R) -> R {
             ("shapes", Tag::List(vec![block_shape])),
             ("cached_shapes", Tag::IntArray(vec![-1, 0])),
         ]),
-        &registry,
+        registry.clone(),
     )
     .unwrap();
     let collision = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();

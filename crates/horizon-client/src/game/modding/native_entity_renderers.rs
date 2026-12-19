@@ -300,7 +300,7 @@ impl Game<'_> {
             registered,
             horizon_client::projectiles::thrown_types(),
             self.res.mob_types(),
-            general,
+            &general,
             |id| rows.contains(id),
         );
         for id in unknown {

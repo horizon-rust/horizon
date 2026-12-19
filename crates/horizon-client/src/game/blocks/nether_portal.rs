@@ -701,7 +701,7 @@ impl Game<'_> {
                     None if include_saved => out.extend_from_slice(&self.save.saved_portal_blocks(
                         x,
                         z,
-                        self.pack.assets.registry,
+                        &self.pack.assets.registry,
                         world_biomes!(self),
                         is_portal,
                     )),
@@ -1813,7 +1813,7 @@ impl Game<'_> {
         } else if let Some(i) = self.tridents.iter().position(|t| t.id == id) {
             let uuid = self.uuid_for(id);
             let tag =
-                self.tridents[i].to_nbt(uuid, self.pack.assets.registry, self.persist_raw(id));
+                self.tridents[i].to_nbt(uuid, &self.pack.assets.registry, self.persist_raw(id));
             (tag, List::Trident, i)
         } else if let Some(i) = self.rockets.iter().position(|r| r.id == id) {
             let uuid = self.uuid_for(id);
@@ -3396,7 +3396,7 @@ mod tests {
         game.block_ticks
             .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
             .unwrap();
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let air = registry.default_state("minecraft:air").unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let sand = registry.default_state("minecraft:sand").unwrap();

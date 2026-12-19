@@ -580,11 +580,11 @@ mod tests {
         struct Written {
             blocks: Vec<([i32; 3], BlockStateId)>,
             block_entities: Vec<Compound>,
-            registry: &'static horizon_world::registry::BlockRegistry,
+            registry: std::sync::Arc<horizon_world::registry::BlockRegistry>,
         }
         impl EngineChunk for Written {
-            fn registry(&self) -> &'static horizon_world::registry::BlockRegistry {
-                self.registry
+            fn registry(&self) -> &horizon_world::registry::BlockRegistry {
+                &self.registry
             }
             fn pos(&self) -> ChunkPos {
                 ChunkPos::new(0, 0)
@@ -602,11 +602,11 @@ mod tests {
                 384
             }
             fn state(&self, name: &str) -> BlockStateId {
-                horizon_world::worldgen::structure::legacy::block_state(self.registry, name, &[])
+                horizon_world::worldgen::structure::legacy::block_state(&self.registry, name, &[])
             }
             fn state_with(&self, name: &str, properties: &[(&str, &str)]) -> BlockStateId {
                 horizon_world::worldgen::structure::legacy::block_state(
-                    self.registry,
+                    &self.registry,
                     name,
                     properties,
                 )
@@ -647,10 +647,10 @@ mod tests {
         install_parts(&[ModEntry::new("test", Box::new(Writes))]).unwrap();
         let generators = crate::game::native_chunk_generator::installed_chunk_generators();
         let facts = r#"{"defaults":{"minecraft:air":0,"minecraft:stone":1},"states":[["a",true,false,"","minecraft:air"],["s",false,false,"","minecraft:stone"]]}"#;
-        let registry = Box::leak(Box::new(
+        let registry = std::sync::Arc::new(
             horizon_world::registry::BlockRegistry::from_facts_json(facts.as_bytes()).unwrap(),
-        ));
-        crate::game::api_values::resolve_block_definitions(registry).unwrap();
+        );
+        crate::game::api_values::resolve_block_definitions(&registry).unwrap();
         let marker_id = horizon_core::identifier::Identifier::parse("test:marker").unwrap();
         let generator = generators[&marker_id].clone();
         let (writes, block_entities, biomes) = std::thread::spawn(move || {

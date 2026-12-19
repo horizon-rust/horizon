@@ -305,7 +305,7 @@ pub struct BlockFacts {
     pub experience: HashMap<Arc<str>, BreakExperience>,
 }
 impl BlockFacts {
-    pub fn load(root: &Path, registry: &BlockRegistry) -> Result<Self> {
+    pub fn load(root: &Path, registry: &Arc<BlockRegistry>) -> Result<Self> {
         let behaviours: Value =
             horizon_world::json_file::read(&root.join("block-behaviours.json"))?;
         Self::load_with_behaviour_json(root, registry, &behaviours)
@@ -314,7 +314,7 @@ impl BlockFacts {
     /// The facts from the game folder's snapshot (`Behaviours::set_cache_dir`)
     /// when one matches this build, the block sources under `root` and
     /// `registry`; `None` otherwise, and the caller loads them from the sources.
-    pub fn load_snapshot(root: &Path, registry: &BlockRegistry) -> Option<Self> {
+    pub fn load_snapshot(root: &Path, registry: &Arc<BlockRegistry>) -> Option<Self> {
         snapshot::load_in(
             horizon_world::level::data::snapshots::dir()?,
             root,
@@ -332,7 +332,7 @@ impl BlockFacts {
     pub fn store_snapshot(
         &self,
         root: &Path,
-        registry: &'static BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         stamps_before: &horizon_world::level::data::snapshots::SourceStamps,
     ) {
         if let Some(dir) = horizon_world::level::data::snapshots::dir()
@@ -353,7 +353,7 @@ impl BlockFacts {
 
     /// Load both tables from one resource root, sharing each JSON decode.
     /// No data is cached across calls: changes to prepared packs or mods are read again.
-    pub fn load_pair(root: &Path, registry: &BlockRegistry) -> Result<(Self, Behaviours)> {
+    pub fn load_pair(root: &Path, registry: &Arc<BlockRegistry>) -> Result<(Self, Behaviours)> {
         let behaviours: Value =
             horizon_world::json_file::read(&root.join("block-behaviours.json"))?;
         Self::load_with_behaviours(root, registry, &behaviours)
@@ -363,7 +363,7 @@ impl BlockFacts {
     /// `parallel`: the JSON validation pass may run on a thread of its own.
     pub fn load_with_projection(
         root: &Path,
-        registry: &BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         behaviours: &Value,
         parallel: bool,
     ) -> Result<(Self, Vec<GameplayProjection>)> {
@@ -378,7 +378,7 @@ impl BlockFacts {
 
     pub fn load_with_behaviour_json(
         root: &Path,
-        registry: &BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         behaviours: &Value,
     ) -> Result<Self> {
         Ok(Self::load_with_callback(root, registry, behaviours, true, |_| Ok(()))?.0)
@@ -387,7 +387,7 @@ impl BlockFacts {
     /// Build both tables from the same behaviour document and gameplay decoder.
     pub fn load_with_behaviours(
         root: &Path,
-        registry: &BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         behaviours: &Value,
     ) -> Result<(Self, Behaviours)> {
         Self::load_with_callback(root, registry, behaviours, true, |entries| {
@@ -399,7 +399,7 @@ impl BlockFacts {
 
     fn load_with_callback<T>(
         root: &Path,
-        registry: &BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         behaviours: &Value,
         parallel: bool,
         callback: impl FnOnce(&[gameplay_facts::Entry<'_>]) -> Result<T>,
@@ -411,7 +411,7 @@ impl BlockFacts {
 
     fn decode_with_callback<T>(
         entries: &[gameplay_facts::Entry<'_>],
-        registry: &BlockRegistry,
+        registry: &Arc<BlockRegistry>,
         behaviours: &Value,
         callback: impl FnOnce(&[gameplay_facts::Entry<'_>]) -> Result<T>,
     ) -> Result<(Self, T)> {

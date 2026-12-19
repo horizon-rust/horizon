@@ -240,7 +240,7 @@ fn biome_mapper_reads_each_saved_stem_in_real_chunk_generation() {
         .unwrap_or_else(|| {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.3")
         });
-    let registry = Box::leak(Box::new(load_registry(&root).unwrap()));
+    let registry = std::sync::Arc::new(load_registry(&root).unwrap());
     let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
     let make_world = |source: Value| {
         let stem = json!({

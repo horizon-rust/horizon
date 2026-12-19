@@ -226,8 +226,8 @@ pub(crate) fn installed_block_providers(
     kind: Option<crate::BlockEntityTypeKey>,
     block: Option<crate::BlockKey>,
 ) -> Option<(
-    &'static [CapabilityPart<BlockProviderOf>],
-    &'static [CapabilityPart<BlockProviderOf>],
+    InstalledField<[CapabilityPart<BlockProviderOf>]>,
+    InstalledField<[CapabilityPart<BlockProviderOf>]>,
 )> {
     if !std::ptr::eq(
         table as *const dyn crate::CapabilityProviders as *const (),
@@ -236,12 +236,30 @@ pub(crate) fn installed_block_providers(
     ) {
         return None;
     }
-    let keys = &installed()?.keys;
+    let installed = installed()?;
     let kind = kind.and_then(crate::content::registry_keys::block_entity_type_name);
     let block = block.and_then(crate::content::registry_keys::block_id);
+    let name = name.to_owned();
+    let entity_name = name.clone();
     Some((
-        providers_at(&keys.capabilities, name, kind),
-        providers_at(&keys.block_capabilities, name, block),
+        InstalledField::from_installed_with(
+            Some(installed.clone()),
+            &[],
+            move |installed| {
+                providers_at(
+                    &installed.keys.capabilities,
+                    &entity_name,
+                    kind.as_deref(),
+                )
+            },
+        ),
+        InstalledField::from_installed_with(Some(installed), &[], move |installed| {
+            providers_at(
+                &installed.keys.block_capabilities,
+                &name,
+                block.as_deref(),
+            )
+        }),
     ))
 }
 
@@ -402,9 +420,13 @@ impl CapabilitiesCapabilityProviders for InstalledProviders {
         }
     }
     fn block_capability_proxyable(&self, name: &str) -> bool {
-        installed()
-            .and_then(|installed| installed.keys.block_capability_metadata.get(name))
-            .is_some_and(|(_, proxyable)| *proxyable == Some(true))
+        installed().is_some_and(|installed| {
+            installed
+                .keys
+                .block_capability_metadata
+                .get(name)
+                .is_some_and(|(_, proxyable)| *proxyable == Some(true))
+        })
     }
     fn block_capability_proxyable_names(&self) -> Vec<String> {
         let Some(installed) = installed() else {

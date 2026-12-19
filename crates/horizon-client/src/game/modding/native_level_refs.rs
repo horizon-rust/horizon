@@ -137,14 +137,14 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
         use super::api_values::TryIntoApi;
         self.world.block(x, y, z).try_into_api().ok()
     }
-    fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
+    fn state_block(&self, state: mod_api::BlockState) -> Option<std::borrow::Cow<'_, str>> {
         use super::api_values::TryIntoEngine;
         self.game
             .pack
             .assets
             .registry
             .state(state.try_into_engine(&()).ok()?)
-            .map(|s| &*s.name)
+            .map(|s| std::borrow::Cow::Borrowed(&*s.name))
     }
     fn block_state_id(&self, name: &str) -> Option<mod_api::BlockState> {
         use super::api_values::TryIntoApi;
@@ -157,7 +157,7 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
     fn state_property(&self, state: mod_api::BlockState, key: &str) -> Option<&str> {
         use super::api_values::TryIntoEngine;
         super::native_hooks::state_property(
-            self.game.pack.assets.registry,
+            &self.game.pack.assets.registry,
             state.try_into_engine(&()).ok()?,
             key,
         )
@@ -208,7 +208,7 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
     ) -> Option<mod_api::BlockState> {
         use super::api_values::{TryIntoApi, TryIntoEngine};
         super::native_hooks::with_property(
-            self.game.pack.assets.registry,
+            &self.game.pack.assets.registry,
             state.try_into_engine(&()).ok()?,
             key,
             value,
@@ -237,7 +237,7 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
     fn has_item_capability(&self, pos: [i32; 3], side: Option<mod_api::Direction>) -> Option<bool> {
         crate::game::machines::native_items::world_has_item_capability(
             self.world,
-            self.game.pack.assets.registry,
+            &self.game.pack.assets.registry,
             Some(self.level),
             self,
             pos,
@@ -716,7 +716,7 @@ impl Game<'_> {
             .controllers_at(pos)
             .filter_map(TicketController::from_slot)
         {
-            push(controller.id(), forced_level);
+            push(&controller.id(), forced_level);
         }
         if streaming.has_unknown_ticket(pos) {
             push("unknown", i32::from(ticket_levels::FULL));
@@ -739,7 +739,7 @@ impl Game<'_> {
         if name.is_empty() {
             return Some(Vec::new());
         }
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let min_section = loaded.min_y() >> 4;
         Some(
             loaded
@@ -2043,7 +2043,7 @@ mod tests {
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let y = game.world.bottom_y() + 1;
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let redstone = registry.default_state("minecraft:redstone_block").unwrap();
             game.world.set(1, y, 1, redstone).unwrap();
             let comparator = registry.default_state("minecraft:comparator").unwrap();
@@ -2326,7 +2326,7 @@ mod tests {
             let level = game.level(game.dim.id()).unwrap();
             let bottom = game.world.bottom_y();
             let top = game.world.top_y();
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let stairs = registry.default_state("minecraft:oak_stairs").unwrap();
             let air = registry.default_state("minecraft:air").unwrap();
@@ -2362,7 +2362,7 @@ mod tests {
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let level = game.level(game.dim.id()).unwrap();
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let water = registry.default_state("minecraft:water").unwrap();
             let mut state = registry.state(water).unwrap().clone();
@@ -2402,7 +2402,7 @@ mod tests {
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let level = game.level(game.dim.id()).unwrap();
             let sea = level.sea_level(game).unwrap();
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let water = registry.default_state("minecraft:water").unwrap();
             let kelp = registry.default_state("minecraft:kelp").unwrap();
             let column = registry.default_state("minecraft:bubble_column").unwrap();
@@ -2443,7 +2443,7 @@ mod tests {
         game.world
             .chunks
             .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let y = game.world.bottom_y() + 1;
         for x in 0..16 {
@@ -2809,7 +2809,7 @@ mod tests {
         fn validate_tickets(&self, _: &mut dyn ServerHost, e: &mut ValidateTicketsEvent<'_>) {
             SEEN.with_borrow_mut(|seen| {
                 seen.push((
-                    e.controller.id(),
+                    e.controller.id().to_string(),
                     e.validation
                         .block_tickets()
                         .into_iter()
@@ -2832,7 +2832,7 @@ mod tests {
         fn validate_tickets(&self, _: &mut dyn ServerHost, e: &mut ValidateTicketsEvent<'_>) {
             SEEN.with_borrow_mut(|seen| {
                 seen.push((
-                    e.controller.id(),
+                    e.controller.id().to_string(),
                     e.validation
                         .block_tickets()
                         .into_iter()
@@ -2845,7 +2845,7 @@ mod tests {
     }
     thread_local! {
         /// What each validation was shown: its controller, then the block positions.
-        static SEEN: std::cell::RefCell<Vec<(&'static str, Vec<[i32; 3]>)>> =
+        static SEEN: std::cell::RefCell<Vec<(String, Vec<[i32; 3]>)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
@@ -3084,7 +3084,7 @@ mod tests {
         with_machines(|game| {
             game.install_live_features();
             let level = game.level(game.dim.id()).unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let dry = registry.default_state("minecraft:farmland").unwrap();
             let wheat = registry.default_state("minecraft:wheat").unwrap();
             let air = registry.default_state("minecraft:air").unwrap();
@@ -3263,7 +3263,7 @@ mod tests {
 
         with_machines(|game| {
             let level = game.level(game.dim.id()).unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let dry = registry.default_state("minecraft:farmland").unwrap();
             game.world
                 .chunks
@@ -3286,7 +3286,7 @@ mod tests {
             game.save
                 .save(
                     &[game.world.chunks.get(&(0, 0)).unwrap().clone()],
-                    registry,
+                    &registry,
                     game.res.biomes(),
                 )
                 .unwrap();
@@ -3294,7 +3294,7 @@ mod tests {
             let shape = game.world.shape;
             game.native_levels_closing();
             let save = SaveDir::new(root, shape);
-            let chunk = save.load(0, 0, registry, game.res.biomes()).unwrap();
+            let chunk = save.load(0, 0, &registry, game.res.biomes()).unwrap();
             game.world = World::new(registry.default_state("minecraft:air").unwrap(), 0);
             game.world.chunks.insert((0, 0), Arc::new(chunk));
             game.save = Arc::new(save);
@@ -3667,9 +3667,9 @@ mod tests {
             // A validation is shown one controller's tickets, whichever mod hears it.
             let seen = SEEN.take();
             let quarry_seen = vec![[1, 64, 1], [9, 64, 9]];
-            assert!(seen.contains(&("machines:quarry", quarry_seen.clone())));
-            assert!(seen.contains(&("machines:drill", vec![[1, 64, 1]])));
-            assert!(seen.contains(&("other:vault", vec![[1, 64, 1]])));
+            assert!(seen.contains(&("machines:quarry".to_string(), quarry_seen.clone())));
+            assert!(seen.contains(&("machines:drill".to_string(), vec![[1, 64, 1]])));
+            assert!(seen.contains(&("other:vault".to_string(), vec![[1, 64, 1]])));
             assert!(
                 seen.iter().all(|(id, _)| *id != "machines:plain"),
                 "never asked"
@@ -3709,7 +3709,7 @@ mod tests {
                 tickets.insert(saved("machines:quarry", [1, 64, 1], (7, 7)));
                 tickets.insert(saved("machines:quarry", [9, 64, 9], (8, 8)));
                 save.save_mod_tickets(&tickets, |slot| {
-                    TicketController::from_slot(slot).map(TicketController::id)
+                    TicketController::from_slot(slot).map(|c| c.id().to_string())
                 })
                 .unwrap();
                 let back = game.dim;
@@ -4357,7 +4357,7 @@ mod environment_read_tests {
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let level = game.level("minecraft:overworld").unwrap();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let slab = registry.default_state("minecraft:oak_slab").unwrap();
             let fence = registry.default_state("minecraft:oak_fence").unwrap();
@@ -4669,7 +4669,7 @@ mod environment_read_tests {
                 TerrainResources {
                     data: Some(&game.pack.data_changes),
                     dir: &directory,
-                    registry: game.pack.assets.registry,
+                    registry: &game.pack.assets.registry,
                     biomes: world_biomes!(game),
                     item_data: &game.res.core.item_data,
                 },
@@ -4778,7 +4778,7 @@ mod environment_read_tests {
                 TerrainResources {
                     data: Some(&game.pack.data_changes),
                     dir: &directory,
-                    registry: game.pack.assets.registry,
+                    registry: &game.pack.assets.registry,
                     biomes: world_biomes!(game),
                     item_data: &game.res.core.item_data,
                 },
@@ -4876,7 +4876,7 @@ mod environment_read_tests {
                 TerrainResources {
                     data: Some(&game.pack.data_changes),
                     dir: &directory,
-                    registry: game.pack.assets.registry,
+                    registry: &game.pack.assets.registry,
                     biomes: world_biomes!(game),
                     item_data: &game.res.core.item_data,
                 },
@@ -5058,7 +5058,7 @@ mod environment_read_tests {
                                 TerrainResources {
                                     data: Some(&game.pack.data_changes),
                                     dir: &directory,
-                                    registry: game.pack.assets.registry,
+                                    registry: &game.pack.assets.registry,
                                     biomes: world_biomes!(game),
                                     item_data: &game.res.core.item_data,
                                 },
@@ -5173,7 +5173,7 @@ mod environment_read_tests {
                     .insert((x, z), Arc::new(Chunk::empty(x, z)));
             }
         }
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let air = registry.default_state("minecraft:air").unwrap();
         let foot = registry.default_state("minecraft:white_bed").unwrap();
         let mut head_state = registry.state(foot).unwrap().clone();

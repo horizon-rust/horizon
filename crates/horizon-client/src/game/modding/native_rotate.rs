@@ -158,7 +158,7 @@ mod tests {
 
     fn with_published_parts(
         mods: Mods,
-        f: impl FnOnce(&mut crate::game::Game, &'static BlockRegistry, &Arc<Index>),
+        f: impl FnOnce(&mut crate::game::Game, &BlockRegistry, &Arc<Index>),
     ) {
         let _publishing = native_worldgen_parts::PUBLISHING
             .lock()
@@ -166,7 +166,7 @@ mod tests {
         crate::game::api_values::install_parts(&mods).unwrap();
         mod_platform::testing::with_mods(mods, || {
             with_game(|game| {
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 // A server resolves its parts against its tags and publishes them.
                 game.options.dedicated = Some(Vec::new());
                 game.resolve_parts().unwrap();
@@ -180,7 +180,7 @@ mod tests {
                 horizon_world::native_worldgen_hooks::publish_context(Arc::new(
                     load.worldgen_context([]),
                 ));
-                f(game, registry, &index);
+                f(game, &registry, &index);
             });
         });
     }

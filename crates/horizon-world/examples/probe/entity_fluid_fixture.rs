@@ -324,7 +324,9 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
             .tag)
     };
     let registry = if dir.join("block-registry.nbt").exists() {
-        Some(BlockRegistry::from_nbt(&load("block-registry.nbt")?)?)
+        Some(std::sync::Arc::new(BlockRegistry::from_nbt(&load(
+            "block-registry.nbt",
+        )?)?))
     } else {
         None
     };
@@ -333,7 +335,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|r| {
             Ok::<_, Box<dyn std::error::Error>>(BlockSupportRegistry::from_nbt(
                 &load("cached-support.nbt")?,
-                r,
+                r.clone(),
             )?)
         })
         .transpose()?;

@@ -97,7 +97,7 @@ struct Shared<'a> {
     types: &'a MobTypes,
     biomes: &'a Biomes,
     structures: &'a StructureSpawns,
-    collision: &'a BlockCollisionRegistry<'a>,
+    collision: &'a BlockCollisionRegistry,
     air: BlockStateId,
     /// Registered dimensions, including types outside the mob table.
     entity_types: &'a HashMap<String, [f32; 2]>,
@@ -547,7 +547,7 @@ pub fn main() -> horizon_client::Result<()> {
     );
     let input = fs::read_to_string(args.get(2).ok_or("missing INPUT")?)?;
     let assets = Assets::load(root)?;
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = BlockFacts::load(root, registry)?;
     let data = MobData::load(
         &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
@@ -858,7 +858,7 @@ pub fn main() -> horizon_client::Result<()> {
                 .filter_map(|(t, p, persistent)| {
                     let kind = types.types.get(t)?;
                     Some(Counted {
-                        entity: t,
+                        entity: t.into(),
                         category: Category::from_name(&kind.category),
                         block: [
                             p[0].floor() as i32,

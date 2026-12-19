@@ -19,12 +19,14 @@ use std::sync::Arc;
 #[test]
 fn hidden_player_is_untargetable_by_mobs_and_hostile_triggers() {
     let states = vec![Tag::compound([("id", Tag::String("minecraft:air".into()))])];
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-        ("states", Tag::List(states.clone())),
-        ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
-    ]))
-    .unwrap();
+    let registry = Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+            ("states", Tag::List(states.clone())),
+            ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+        ]))
+        .unwrap(),
+    );
     let sound: Arc<str> = Arc::from("");
     let facts = crate::blocks::BlockFacts {
         states: vec![crate::blocks::StateFacts {
@@ -106,7 +108,7 @@ fn hidden_player_is_untargetable_by_mobs_and_hostile_triggers() {
                     ("shapes", Tag::List(vec![empty_shape])),
                     ("cached_shapes", Tag::IntArray(vec![0])),
                 ]),
-                &registry,
+                registry.clone(),
             )
             .unwrap(),
         ))
@@ -143,7 +145,7 @@ fn hidden_player_is_untargetable_by_mobs_and_hostile_triggers() {
                 )]),
             ),
         ]),
-        &registry,
+        registry.clone(),
     )
     .unwrap();
     let movement = properties.bind(&Default::default()).unwrap();

@@ -1,4 +1,4 @@
-use super::{SHAPE, TARGET, change, chunk, context, part, proto};
+use super::{SHAPE, TARGET, change, chunk, context, fixture_tables, part, proto};
 use crate::convert::{self, Format, Options, Outcome, Phase, Progress, convert_dimension};
 use crate::{NativeBackend, STORE_DIR, factory};
 use horizon_chunk_store::vfs::{RealVfs, SyncMode};
@@ -39,11 +39,11 @@ pub(super) const POI: (i32, i32) = (-33, 4);
 pub(super) fn tables() -> BackendContext<'static> {
     static TABLES: OnceLock<SaveTables> = OnceLock::new();
     let mut context = context();
-    context.tables = Some(TABLES.get_or_init(|| save_tables(context.registry)));
+    context.tables = Some(TABLES.get_or_init(|| save_tables(super::fixture_tables().0.clone())));
     context
 }
 
-fn save_tables(registry: &'static BlockRegistry) -> SaveTables {
+fn save_tables(registry: Arc<BlockRegistry>) -> SaveTables {
     SaveTables::new(&Assets {
         registry,
         properties: Properties::for_tests(&[
@@ -714,7 +714,7 @@ fn refuses_trial_spawner_with_missing_config_in_both_directions() {
 fn refuses_chest_lock_with_missing_item_tag_in_both_directions() {
     let id = "minecraft:chest";
     let context = context();
-    let save_tables = save_tables(context.registry);
+    let save_tables = save_tables(fixture_tables().0.clone());
     save_tables.install_component_item_tags(&["minecraft:logs".into()]);
     let context = BackendContext {
         tables: Some(&save_tables),
@@ -751,8 +751,9 @@ fn refuses_to_discard_a_stale_chest_with_items() {
     )
     .unwrap();
     let fixture = context();
-    let facts = horizon_client_lib::blocks::BlockFacts::load(&resources, fixture.registry).unwrap();
-    let tables = save_tables(fixture.registry).with_block_entities(&facts);
+    let facts =
+        horizon_client_lib::blocks::BlockFacts::load(&resources, &fixture_tables().0).unwrap();
+    let tables = save_tables(fixture_tables().0.clone()).with_block_entities(&facts);
     let context = BackendContext {
         tables: Some(&tables),
         ..fixture

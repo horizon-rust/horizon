@@ -106,7 +106,7 @@ impl EntityRenderer for ItemProbe {
                 item.stack
                     .as_ref()
                     .and_then(|stack| mod_api::__private::item_key_id(stack.item()))
-                    .map(str::to_owned),
+                    .map(|id| id.to_string()),
                 item.stack.as_ref().map_or(0, |stack| stack.count()),
                 item.bob_offset,
                 item.despawn_in.unwrap_or(f32::NAN),

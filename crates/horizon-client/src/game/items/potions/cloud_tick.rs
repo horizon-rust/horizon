@@ -24,7 +24,7 @@ use horizon_core::geometry::Aabb;
 use std::collections::{HashMap, HashSet};
 
 /// One of a cloud's effects: (id, duration, amplifier).
-type Effect = (&'static str, i32, i32);
+type Effect = (String, i32, i32);
 /// The entity type tags (`inverted_healing_and_harm`, the effect immunities).
 pub(in crate::game) type EntityTags = HashMap<String, HashSet<String>>;
 
@@ -39,7 +39,7 @@ pub(in crate::game) struct CloudDoses {
     held: bool,
     /// The effects the doses in the loop added (`onEffectAdded`), told after it:
     /// no mod can change the mob list while it ticks.
-    added: Vec<(&'static str, u32, i32, bool)>,
+    added: Vec<(String, u32, i32, bool)>,
     /// The clouds a dose used up: `finish_cloud_doses` forgets their entity
     /// state, as the tick that expires a cloud does (`forget_entity`).
     removed: Vec<u32>,
@@ -107,15 +107,16 @@ fn affect_mob(
     level: &mut DamageLevel<'_>,
     context: &horizon_world::native_load_context::LoopContext,
     tags: &EntityTags,
-    &(id, duration, amp): &Effect,
-    (hidden, ambient, duration_scale): (&[&'static str], &[&'static str], f32),
+    (id, duration, amp): &Effect,
+    (hidden, ambient, duration_scale): (&[String], &[String], f32),
     (at, owner, inverted): ([f64; 3], Option<Who>, bool),
-) -> (bool, Option<(&'static str, bool)>) {
-    match id {
+) -> (bool, Option<(String, bool)>) {
+    let (duration, amp) = (*duration, *amp);
+    match id.as_str() {
         "instant_damage" | "instant_health" => {
             let amount =
                 |base: i32| (0.5 * f64::from(base.wrapping_shl(amp as u32)) + 0.5) as i32 as f32;
-            if (id == "instant_damage") != inverted {
+            if (id.as_str() == "instant_damage") != inverted {
                 let source = Damage::indirect_magic(owner, at);
                 let hurt = m.damage_by(level, amount(6), source, "minecraft:area_effect_cloud");
                 (hurt, None)
@@ -127,16 +128,16 @@ fn affect_mob(
         // `LivingEntity.addEffect` refuses what the mob cannot be affected by.
         _ => match mob_effect_id(id) {
             Some(name) if mob_can_be_affected(tags, &m.kind.id, id) => {
-                let new = !m.has_effect(name);
+                let new = !m.has_effect(&name);
                 let scaled = horizon_client::effects::scaled_duration(duration, duration_scale);
                 m.add_effect_with(
-                    name,
+                    &name,
                     scaled,
                     amp,
-                    ambient.contains(&id),
-                    !hidden.contains(&id),
+                    ambient.contains(id),
+                    !hidden.contains(id),
                 );
-                (false, Some((name, new)))
+                (false, Some((name.into_owned(), new)))
             }
             _ => (false, None),
         },
@@ -403,7 +404,7 @@ impl Game<'_> {
             self.forget_entity(id);
         }
         for (name, mob, amp, new) in std::mem::take(&mut doses.added) {
-            self.mod_effect_added(name, Some(mob as i32), amp, new);
+            self.mod_effect_added(&name, Some(mob as i32), amp, new);
         }
         self.potions.cloud_doses = doses;
         if let Err(payload) = tail {

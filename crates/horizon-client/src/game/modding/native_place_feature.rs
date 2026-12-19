@@ -105,7 +105,7 @@ mod tests {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             load_ring(game, [0, 0]);
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let grass = registry.default_state("minecraft:grass_block").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             game.world.set(0, 63, 0, grass).unwrap();
@@ -192,7 +192,7 @@ mod tests {
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
             load_ring(game, [0, 0]);
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let grass = registry.default_state("minecraft:grass_block").unwrap();
             game.world.set(0, 63, 0, grass).unwrap();
             let level = game.level(game.dim.id()).unwrap();

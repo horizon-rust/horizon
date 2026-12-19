@@ -44,6 +44,7 @@ use std::{
     hint::black_box,
     io,
     path::{Component, Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -520,7 +521,7 @@ fn sections_of(root: &NamedTag) -> io::Result<&Vec<Tag>> {
 fn hash_blocks_biomes_root(
     h: &mut Sha256,
     root: &NamedTag,
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
 ) -> io::Result<()> {
     for section in sections_of(root)? {
         if let Some(Tag::Byte(y)) = section.get("Y") {
@@ -529,7 +530,7 @@ fn hash_blocks_biomes_root(
         let blocks = section
             .get("block_states")
             .ok_or_else(|| invalid("section block_states missing"))?;
-        let resident = BlockSection::from_nbt(blocks, registry)?;
+        let resident = BlockSection::from_nbt(blocks, registry.clone())?;
         for i in 0..BLOCK_CELLS {
             h.update(resident.get(i)?.0.to_le_bytes());
         }
@@ -562,7 +563,7 @@ fn hash_light_root(h: &mut Sha256, root: &NamedTag) -> io::Result<()> {
     }
     Ok(())
 }
-fn blocks_biomes_hash(roots: &[NamedTag], registry: &BlockRegistry) -> io::Result<String> {
+fn blocks_biomes_hash(roots: &[NamedTag], registry: &Arc<BlockRegistry>) -> io::Result<String> {
     let mut h = Sha256::new();
     for root in roots {
         hash_blocks_biomes_root(&mut h, root, registry)?;
@@ -607,7 +608,7 @@ fn read_records(path: &Path, positions: &[ChunkPos]) -> io::Result<Vec<ChunkReco
 fn full_load_hash(
     path: &Path,
     positions: &[ChunkPos],
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
 ) -> io::Result<String> {
     let mut h = Sha256::new();
     let mut region = RegionFile::open(path)?;
@@ -650,7 +651,7 @@ fn build_fixture(
     chunks: usize,
     fixtures_dir: &Path,
     seed: u64,
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
     pool: &[Tag],
 ) -> io::Result<Fixture> {
     let positions: Vec<ChunkPos> = (0..chunks)
@@ -842,7 +843,7 @@ fn rewritten_hash(roots: &[NamedTag]) -> io::Result<String> {
     Ok(digest_hex(h))
 }
 
-fn bench_class(fx: &Fixture, registry: &BlockRegistry, repeats: usize) -> io::Result<Value> {
+fn bench_class(fx: &Fixture, registry: &Arc<BlockRegistry>, repeats: usize) -> io::Result<Value> {
     let chunks = fx.positions.len();
     // Verified warmups (hash-checked) are inside `samples`' first call for
     // the checksum; full hashes are re-checked here against the last output.
@@ -1108,7 +1109,7 @@ pub fn report(config: Config) -> io::Result<()> {
             "--json path aliases a bench fixture path; choose an output path outside the scratch fixture files",
         ));
     }
-    let registry = build_registry()?;
+    let registry = Arc::new(build_registry()?);
     let pool = all_state_tags();
     let small = config.small_seconds.is_some();
     let chunks = if small {
@@ -1166,7 +1167,7 @@ pub fn report(config: Config) -> io::Result<()> {
 
 fn run_small(
     fixtures: &[Fixture],
-    registry: &BlockRegistry,
+    registry: &Arc<BlockRegistry>,
     seconds: f64,
     config: &Config,
 ) -> io::Result<()> {

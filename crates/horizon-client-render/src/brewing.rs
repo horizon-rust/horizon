@@ -135,7 +135,7 @@ pub fn contents_color(stack: &ItemStack) -> u32 {
             contents_instances(stack)
                 .iter()
                 .filter(|e| e.visible)
-                .map(|e| (e.id, e.amplifier)),
+                .map(|e| (&*e.id, e.amplifier)),
         )
 }
 /// `PotionContents.equals(EMPTY)`: colour and custom name also make contents

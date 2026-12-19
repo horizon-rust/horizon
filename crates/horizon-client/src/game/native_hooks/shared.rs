@@ -3613,7 +3613,7 @@ impl Game<'_> {
     pub(super) fn new_block_entity(&mut self, name: &str) -> Option<BlockEntity> {
         if horizon_client::block_entity_types::type_for(name).is_none() {
             return block_entity_for_block(
-                self.pack.assets.registry,
+                &self.pack.assets.registry,
                 self.res.facts(),
                 name,
                 Compound::default(),
@@ -3626,7 +3626,7 @@ impl Game<'_> {
         if self.world.block_entities.has_stateful_entity_table() {
             return;
         }
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         use horizon_client::block_entity_types::{WATER_CAULDRON, type_for};
         let water_cauldron = type_for(WATER_CAULDRON).is_some();
         let mut blocks = FxHashMap::default();
@@ -3670,7 +3670,7 @@ impl Game<'_> {
         turn: impl Fn(&T, Direction) -> T,
     ) -> FxHashMap<u32, Arc<T>> {
         use crate::game::machines::dir_from_name;
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         let mut states: FxHashMap<&str, Vec<(u32, &horizon_world::chunk::BlockProperties)>> =
             FxHashMap::default();
         for i in 0..registry.len() as u32 {
@@ -4221,9 +4221,10 @@ impl Game<'_> {
     }
     /// Options > Mods' rows for loaded code mods, after the content-only rows.
     pub(super) fn list_native_mods(&mut self) {
+        let declared = mod_api::__private::key_mappings();
         let registered = super::mods::collect_key_mappings(
             self.options.execution_role,
-            mod_api::__private::key_mappings(),
+            &declared,
         );
         let native = self.mods.native.clone();
         // Wasm proxies are installed in the same dispatch table as native mods. Their rows
@@ -4317,7 +4318,7 @@ impl Game<'_> {
                     tooltip: spec.tooltip.clone(),
                     value,
                     category: mod_api::__private::setting_category(mod_id, &spec.key)
-                        .map(str::to_owned),
+                        .map(|category| category.to_string()),
                     show_when: mod_api::__private::setting_visibility(mod_id, &spec.key).map(
                         |(when_key, value)| NativeSettingVisibility {
                             key: when_key.to_owned(),

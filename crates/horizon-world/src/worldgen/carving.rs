@@ -67,7 +67,7 @@ impl CarvingBlocks {
 /// dirt below subsequent carved cells is restored through `top_material`.
 /// Earlier writes, aquifer state and fluid postprocessing survive later errors.
 pub fn apply_carving_mask<R: RandomSource, S: MaterialSurfaceQueries, B: TerrainBlockStates>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     mask: &CarvingMask,
     rule: MaterialRule,
     inputs: TopMaterialInputs<'_, R, S>,
@@ -89,7 +89,7 @@ pub fn apply_carving_mask_shared<
     S: MaterialSurfaceQueries,
     B: TerrainBlockStates,
 >(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     mask: &CarvingMask,
     rule: &MaterialRule,
     shared: &mut Option<CompiledSurfaceRule<R>>,
@@ -200,7 +200,7 @@ where
 /// first use.
 #[allow(clippy::too_many_arguments)]
 fn evaluate_repairs<R, S, B>(
-    chunk: &mut TerrainChunk<'_, B>,
+    chunk: &mut TerrainChunk<B>,
     blocks: &CarvingBlocks,
     x: i32,
     z: i32,
@@ -341,7 +341,7 @@ mod tests {
         }
     }
 
-    fn test_registry() -> BlockRegistry {
+    fn test_registry() -> std::sync::Arc<BlockRegistry> {
         let names = [
             "minecraft:air",
             "minecraft:void_air",
@@ -362,17 +362,19 @@ mod tests {
             .iter()
             .map(|n| Tag::compound([("id", Tag::String((*n).into()))]))
             .collect();
-        BlockRegistry::from_nbt(&Tag::compound([
-            ("DataVersion", Tag::Int(DATA_VERSION)),
-            ("states", Tag::List(states)),
-            ("defaults", Tag::compound(defaults)),
-        ]))
-        .unwrap()
+        std::sync::Arc::new(
+            BlockRegistry::from_nbt(&Tag::compound([
+                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("states", Tag::List(states)),
+                ("defaults", Tag::compound(defaults)),
+            ]))
+            .unwrap(),
+        )
     }
 
     fn assert_chunks_equal(
-        a: &TerrainChunk<'_, SimpleStates>,
-        b: &TerrainChunk<'_, SimpleStates>,
+        a: &TerrainChunk<SimpleStates>,
+        b: &TerrainChunk<SimpleStates>,
         min_y: i32,
         max_y_excl: i32,
         label: &str,
@@ -426,7 +428,7 @@ mod tests {
             ChunkPos::new(0, 0),
             0,
             32,
-            &registry,
+            registry.clone(),
             SimpleStates { air, water, lava },
         )
         .unwrap();
@@ -459,7 +461,7 @@ mod tests {
                 ChunkPos::new(0, 0),
                 0,
                 32,
-                &registry,
+                registry.clone(),
                 SimpleStates { air, water, lava },
             )
             .unwrap();
@@ -539,7 +541,7 @@ mod tests {
                 ChunkPos::new(0, 0),
                 0,
                 32,
-                &registry,
+                registry.clone(),
                 SimpleStates { air, water, lava },
             )
             .unwrap();
@@ -578,7 +580,7 @@ mod tests {
                 ChunkPos::new(2, 3),
                 0,
                 32,
-                &registry,
+                registry.clone(),
                 SimpleStates { air, water, lava },
             )
             .unwrap();
@@ -770,7 +772,7 @@ mod tests {
                 ChunkPos::new(0, 0),
                 0,
                 32,
-                &registry,
+                registry.clone(),
                 SimpleStates { air, water, lava },
             )
             .unwrap();
@@ -809,7 +811,7 @@ mod tests {
                 ChunkPos::new(1, -1),
                 0,
                 32,
-                &registry,
+                registry.clone(),
                 SimpleStates { air, water, lava },
             )
             .unwrap();
@@ -978,9 +980,14 @@ mod tests {
         ];
         let build_case = |idx: usize| {
             let (pos, expose_dirt, surface_block) = specs[idx];
-            let mut chunk =
-                TerrainChunk::new(pos, 0, 32, &registry, SimpleStates { air, water, lava })
-                    .unwrap();
+            let mut chunk = TerrainChunk::new(
+                pos,
+                0,
+                32,
+                registry.clone(),
+                SimpleStates { air, water, lava },
+            )
+            .unwrap();
             let mut mask = CarvingMask::new(0, 31).unwrap();
             let ox = pos.x * 16;
             let oz = pos.z * 16;
@@ -1100,9 +1107,14 @@ mod tests {
         let oz = pos.z * 16;
         let columns = [(2, 3, 18), (7, 11, 8), (13, 5, 22)];
         let build_stone_chunk = || {
-            let mut chunk =
-                TerrainChunk::new(pos, 0, 32, &registry, SimpleStates { air, water, lava })
-                    .unwrap();
+            let mut chunk = TerrainChunk::new(
+                pos,
+                0,
+                32,
+                registry.clone(),
+                SimpleStates { air, water, lava },
+            )
+            .unwrap();
             for (lx, lz, top_y) in columns {
                 chunk
                     .set_block_worldgen(ox + lx, top_y, oz + lz, stone)

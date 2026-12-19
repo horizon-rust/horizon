@@ -283,7 +283,7 @@ fn make_chunk(i: usize, cx: i32, cz: i32, seed: u32) -> Chunk {
     }
 }
 
-fn fixture() -> Result<(&'static BlockRegistry, Arc<Biomes>), Error> {
+fn fixture() -> Result<(Arc<BlockRegistry>, Arc<Biomes>), Error> {
     let names: Vec<String> = STATES
         .split_whitespace()
         .map(|n| format!("minecraft:{n}"))
@@ -330,7 +330,7 @@ fn fixture() -> Result<(&'static BlockRegistry, Arc<Biomes>), Error> {
         temp.to_path_buf(),
     ));
     drop(temp);
-    Ok((Box::leak(Box::new(registry)), Arc::new(loaded?)))
+    Ok((Arc::new(registry), Arc::new(loaded?)))
 }
 
 fn put(out: &mut Vec<u8>, container: &PalettedContainer) {
@@ -584,10 +584,10 @@ fn main() -> Result<(), Error> {
     )?;
     let (registry, biomes) = fixture()?;
     let limits = Limits::default();
-    let encode = |c: &Chunk| save::encode_with(c, registry, &biomes, None, LevelShape::OVERWORLD);
+    let encode = |c: &Chunk| save::encode_with(c, &registry, &biomes, None, LevelShape::OVERWORLD);
     let decode = |root: &NamedTag| {
         let mut chunk =
-            save::decode_with(root, registry, &biomes, None, ColumnLayout::VANILLA).unwrap();
+            save::decode_with(root, &registry, &biomes, None, ColumnLayout::VANILLA).unwrap();
         save::load_light(&root.tag, &mut chunk, true);
         chunk
     };
@@ -903,7 +903,7 @@ fn main() -> Result<(), Error> {
             let batch_entities: usize = chunks[..batch].iter().map(|c| chunk_entities(c)).sum();
             for pass in ["first", "again"] {
                 let start = Instant::now();
-                saves.save(&chunks[..batch], registry, &biomes)?;
+                saves.save(&chunks[..batch], &registry, &biomes)?;
                 let elapsed = start.elapsed();
                 record(
                     format!("autosave {batch}, {pass} (ms)"),
@@ -924,15 +924,16 @@ fn main() -> Result<(), Error> {
                 let keys: Vec<(i32, i32)> = chunks[..batch].iter().map(|c| (c.x, c.z)).collect();
                 // One untimed pass: region files open and in the page cache.
                 keys.iter()
-                    .for_each(|&(x, z)| assert!(saves.load(x, z, registry, &biomes).is_some()));
+                    .for_each(|&(x, z)| assert!(saves.load(x, z, &registry, &biomes).is_some()));
                 for t in [1, threads] {
                     let start = Instant::now();
                     std::thread::scope(|s| {
                         for part in keys.chunks(keys.len().div_ceil(t)) {
                             let (saves, biomes) = (&saves, &biomes);
+                            let registry = Arc::clone(&registry);
                             s.spawn(move || {
                                 part.iter().for_each(|&(x, z)| {
-                                    drop(black_box(saves.load(x, z, registry, biomes)))
+                                    drop(black_box(saves.load(x, z, &registry, biomes)))
                                 })
                             });
                         }
@@ -954,7 +955,7 @@ fn main() -> Result<(), Error> {
         let saves = SaveDir::new(dir.clone(), LevelShape::OVERWORLD);
         let mut edited: Vec<Arc<Chunk>> = chunks[..256.min(chunks.len())].to_vec();
         let edited_entities: usize = edited.iter().map(|c| chunk_entities(c)).sum();
-        saves.save(&edited, registry, &biomes)?;
+        saves.save(&edited, &registry, &biomes)?;
         let mut per_round = Vec::new();
         let edits = if small { 2 } else { 20 };
         for edit in 0..edits {
@@ -962,7 +963,7 @@ fn main() -> Result<(), Error> {
                 Arc::make_mut(c).set(edit % 16, 40 + edit, 7, 1 + (edit as u32 % 3));
             }
             let start = Instant::now();
-            saves.save(&edited, registry, &biomes)?;
+            saves.save(&edited, &registry, &biomes)?;
             per_round.push(start.elapsed().as_secs_f64() * 1e3);
         }
         per_round.sort_by(f64::total_cmp);

@@ -123,7 +123,7 @@ fn a_published_shape_is_what_collision_the_outline_and_the_push_out_read() {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let (panel, plain, flower, low) = (
                 registry.default_state(PANEL).unwrap(),
                 registry.default_state(PLAIN).unwrap(),

@@ -158,7 +158,7 @@ pub(super) struct CoreTables {
     pub(super) gameplay: GameplayTables,
     pub(super) biomes: Arc<Biomes>,
     pub(super) environment: Environment,
-    pub(super) collision: Arc<BlockCollisionRegistry<'static>>,
+    pub(super) collision: Arc<BlockCollisionRegistry>,
 }
 pub(super) type BehaviourSources = (
     serde_json::Value,
@@ -179,14 +179,14 @@ pub(super) struct GameplayTables {
 /// `occlusion.nbt`, read once: the face visibility and the light tables both
 /// resolve it, and each used to decode it on its own thread.
 type SharedOcclusion = std::sync::OnceLock<
-    std::result::Result<horizon_world::collision::CachedCollisionRegistry<'static>, String>,
+    std::result::Result<horizon_world::collision::CachedCollisionRegistry, String>,
 >;
 
 fn shared_occlusion<'a>(
     root: &std::path::Path,
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: std::sync::Arc<horizon_world::registry::BlockRegistry>,
     shared: &'a SharedOcclusion,
-) -> std::result::Result<&'a horizon_world::collision::CachedCollisionRegistry<'static>, String> {
+) -> std::result::Result<&'a horizon_world::collision::CachedCollisionRegistry, String> {
     shared
         .get_or_init(|| {
             startup::time("core.occlusion", || models::load_occlusion(root, registry))
@@ -245,7 +245,7 @@ pub(super) fn load_core(
     progress.set(1);
     let item_data =
         Arc::new(mods::load_item_data(root, role, load_role.owning).map_err(|e| e.to_string())?);
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let occlusion = SharedOcclusion::default();
     let occlusion = &occlusion;
     let entity_models_for_render = entity_models.clone();
@@ -296,7 +296,7 @@ pub(super) fn load_core(
                 if headless {
                     return Ok(horizon_world::block_render::FaceVisibility::empty());
                 }
-                let occlusion = shared_occlusion(root, registry, occlusion)?;
+                let occlusion = shared_occlusion(root, registry.clone(), occlusion)?;
                 startup::time("core.visibility", || {
                     models::load_visibility_with_occlusion(root, occlusion)
                 })
@@ -321,7 +321,7 @@ pub(super) fn load_core(
                         folder,
                         root,
                         resources.data_changes(),
-                        registry,
+                        registry.clone(),
                         biomes.clone(),
                         item_data.clone(),
                         additional_data,
@@ -381,7 +381,7 @@ pub(super) fn gameplay_tables(
     let facts_step = startup::step("core.block_facts");
     // The game folder's snapshot when it matches this build and these
     // sources: parsing the two documents below is most of this step.
-    let (facts, behaviour_sources) = match BlockFacts::load_snapshot(root, assets.registry) {
+    let (facts, behaviour_sources) = match BlockFacts::load_snapshot(root, &assets.registry) {
         Some(facts) => (facts, None),
         None => {
             // Stamps of the sources before they are read, so the background
@@ -396,10 +396,10 @@ pub(super) fn gameplay_tables(
                 horizon_world::json_file::read(&root.join("block-behaviours.json"))
                     .map_err(|e| e.to_string())?;
             let (facts, gameplay_projection) =
-                BlockFacts::load_with_projection(root, assets.registry, &behaviour_json, parallel)
+                BlockFacts::load_with_projection(root, &assets.registry, &behaviour_json, parallel)
                     .map_err(|e| e.to_string())?;
             if let Some(stamps_before) = &stamps_before {
-                facts.store_snapshot(root, assets.registry, stamps_before);
+                facts.store_snapshot(root, &assets.registry, stamps_before);
             }
             (facts, Some((behaviour_json, gameplay_projection)))
         }
@@ -408,7 +408,7 @@ pub(super) fn gameplay_tables(
     progress.set(2);
     let (light, motion) = std::thread::scope(|scope| {
         let light = Step::spawn(scope, parallel, "light", || {
-            let occlusion = shared_occlusion(root, assets.registry, occlusion)?;
+            let occlusion = shared_occlusion(root, assets.registry.clone(), occlusion)?;
             startup::time("core.light", || {
                 LightTables::load_with_occlusion(occlusion, &facts)
             })
@@ -426,21 +426,21 @@ pub(super) fn gameplay_tables(
             let declared = mod_api::__private::attribute_declarations();
             if !declared.is_empty() {
                 motion.attributes =
-                    std::sync::Arc::new(with_mod_attributes(&motion.attributes, declared)?);
+                    std::sync::Arc::new(with_mod_attributes(&motion.attributes, &declared)?);
             }
             // arismoko/horizon#3728: then the bounds mods widen, on vanilla's attributes and
             // the declared ones alike, before anything reads a definition.
             let widenings = mod_api::__private::attribute_bounds_widenings();
             if !widenings.is_empty() {
                 motion.attributes =
-                    std::sync::Arc::new(with_mod_widened_bounds(&motion.attributes, widenings)?);
+                    std::sync::Arc::new(with_mod_widened_bounds(&motion.attributes, &widenings)?);
             }
             // arismoko/horizon#845: a mod's declared attribute sets
             // (`EntityAttributeCreationEvent`) become their entity types' rows
             // in the live attribute map's catalog — the one record the mob
             // logic and the attribute sync read (arismoko/horizon#1493) — built from the
             // template's row, as the type's content row is.
-            for declaration in mod_api::__private::entity_attribute_declarations() {
+            for declaration in &mod_api::__private::entity_attribute_declarations() {
                 motion.attributes = std::sync::Arc::new(
                     motion
                         .attributes
@@ -461,7 +461,7 @@ pub(super) fn gameplay_tables(
             if !modifications.is_empty() {
                 motion.attributes = std::sync::Arc::new(with_mod_attribute_additions(
                     &motion.attributes,
-                    modifications,
+                    &modifications,
                 )?);
             }
             Ok::<_, Box<dyn std::error::Error>>(motion)
@@ -785,7 +785,7 @@ pub(super) fn load_resources_with_source(
     // open, which checks them, waits for these resources.
     {
         use horizon_client::save::level_mods;
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let names = (0..registry.len() as u32)
             .filter_map(|id| registry.state(horizon_world::registry::BlockStateId(id)))
             .map(|state| state.name.as_str());
@@ -796,22 +796,22 @@ pub(super) fn load_resources_with_source(
             folder,
             &root,
             resolved.data_changes(),
-            assets.registry,
+            assets.registry.clone(),
             biomes.clone(),
             item_data.clone(),
             &additional_data,
         );
     }
-    api_values::resolve_block_definitions(assets.registry)?;
-    mods::extend_poi_types(assets.registry);
-    mods::register_cauldron_fluid_contents(assets.registry);
+    api_values::resolve_block_definitions(&assets.registry)?;
+    mods::extend_poi_types(&assets.registry);
+    mods::register_cauldron_fluid_contents(&assets.registry);
     let tables = Arc::new(startup::time("pack.mesh_tables", || {
         MeshTables::new(
             &assets,
             &render,
             &facts,
             visibility,
-            api_values::mod_tint_values(assets.registry)?,
+            api_values::mod_tint_values(&assets.registry)?,
         )
         .map(|tables| {
             // The packs' Polytone colormaps only tint what a client draws
@@ -819,7 +819,7 @@ pub(super) fn load_resources_with_source(
             if headless {
                 tables
             } else {
-                tables.with_polytone_colormaps(resolved.source(), assets.registry)
+                tables.with_polytone_colormaps(resolved.source(), &assets.registry)
             }
         })
     })?);

@@ -498,7 +498,7 @@ mod tests {
         if !root.join("block-behaviours.json").exists() {
             return;
         }
-        let registry = horizon_world::level::data::load_registry(&root).unwrap();
+        let registry = std::sync::Arc::new(horizon_world::level::data::load_registry(&root).unwrap());
         let behaviours = horizon_world::level::Behaviours::load(&registry, &root).unwrap();
         let pick = |block: &str, own: &'static str| {
             let state = registry.default_state(block).unwrap();
@@ -1008,7 +1008,7 @@ mod plain_name_overlay_tests {
                     assert!(source.get("lock").is_some());
                 }
                 let snapshot = game.with_entities([resident]).remove(0);
-                let encoded = save::encode(&snapshot, game.pack.assets.registry, game.res.biomes());
+                let encoded = save::encode(&snapshot, &game.pack.assets.registry, game.res.biomes());
                 let Tag::List(entries) = encoded.tag.get("block_entities").unwrap() else {
                     panic!("actual saved entries")
                 };
@@ -1024,7 +1024,7 @@ mod plain_name_overlay_tests {
                     assert!(saved.get("lock").is_some());
                 }
                 let reloaded =
-                    save::decode(&encoded, game.pack.assets.registry, game.res.biomes()).unwrap();
+                    save::decode(&encoded, &game.pack.assets.registry, game.res.biomes()).unwrap();
                 if saved.get("CustomName").is_some()
                     || reloaded.block_names.iter().any(|(p, _)| *p == pos)
                 {
@@ -1059,7 +1059,7 @@ mod styled_name_model_tests {
     fn chunk_saved(game: &Game<'_>, pos: (i32, i32, i32)) -> Tag {
         let resident = game.world.chunks.get(&(0, 0)).unwrap();
         let snapshot = game.with_entities([resident]).remove(0);
-        let encoded = save::encode(&snapshot, game.pack.assets.registry, game.res.biomes());
+        let encoded = save::encode(&snapshot, &game.pack.assets.registry, game.res.biomes());
         let Tag::List(entities) = encoded.tag.get("block_entities").unwrap() else {
             panic!("actual chunk entities")
         };
@@ -1072,7 +1072,7 @@ mod styled_name_model_tests {
             })
             .expect("actual saved block entity")
             .clone();
-        let decoded = save::decode(&encoded, game.pack.assets.registry, game.res.biomes()).unwrap();
+        let decoded = save::decode(&encoded, &game.pack.assets.registry, game.res.biomes()).unwrap();
         assert!(decoded.block_entities.iter().any(|(at, _)| *at == pos));
         saved
     }
@@ -1414,11 +1414,11 @@ mod styled_name_model_tests {
             game.publish_provenance_census(Pass::Save, &census);
             let resident = game.world.chunks.get(&(0, 0)).unwrap();
             let chunks = game.with_entities([resident]);
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let biomes = game.res.biomes();
             game.save.set_provenance(true);
-            game.save.save(&chunks, registry, biomes).unwrap();
-            let mut loaded = game.save.load(0, 0, registry, biomes).unwrap();
+            game.save.save(&chunks, &registry, biomes).unwrap();
+            let mut loaded = game.save.load(0, 0, &registry, biomes).unwrap();
             let extras = loaded.saved.as_ref().unwrap();
             assert!(
                 extras

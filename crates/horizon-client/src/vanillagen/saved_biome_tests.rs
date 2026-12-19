@@ -20,7 +20,7 @@ fn restored_proto_keeps_saved_biomes_when_saved_again_and_finished() {
         TerrainResources {
             data: None,
             dir: &root.join("worldgen"),
-            registry: assets.registry,
+            registry: &assets.registry,
             biomes: &biomes,
             item_data: &item_data,
         },

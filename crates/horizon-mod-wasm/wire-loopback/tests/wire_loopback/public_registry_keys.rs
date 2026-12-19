@@ -21,10 +21,10 @@ impl Backend for Registry {}
 mod_api::impl_backend_areas!(Registry, except(keys));
 impl mod_api::prelude::KeysBackend for Registry {
     fn block_key_id(&self, key: BlockKey) -> String {
-        mod_api::__private::block_key_id(key).unwrap().to_owned()
+        (*mod_api::__private::block_key_id(key).unwrap()).to_owned()
     }
     fn effect_key_id(&self, key: EffectKey) -> String {
-        mod_api::__private::effect_key_id(key).unwrap().to_owned()
+        (*mod_api::__private::effect_key_id(key).unwrap()).to_owned()
     }
 }
 impl ServerHost for Registry {}

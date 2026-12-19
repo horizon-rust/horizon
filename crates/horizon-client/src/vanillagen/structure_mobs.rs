@@ -715,7 +715,7 @@ mod tests {
         let terrain_resources = crate::vanillagen::TerrainResources {
             data: None,
             dir: &root.join("worldgen"),
-            registry: assets.registry,
+            registry: &assets.registry,
             biomes: &biomes,
             item_data: &item_data,
         };

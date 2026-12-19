@@ -112,7 +112,7 @@ pub(crate) type NestedDecoder<'a> =
 impl TreeDecorator {
     pub(crate) fn decode_list(
         raw: &RawValue,
-        decoder: &mut TreeDecoder<'_, '_>,
+        decoder: &mut TreeDecoder<'_>,
         ground: Option<&RawValue>,
         nested: &NestedDecoder<'_>,
     ) -> Result<Vec<Self>, DecodeError> {
@@ -127,7 +127,7 @@ impl TreeDecorator {
     }
     fn decode(
         raw: &RawValue,
-        decoder: &mut TreeDecoder<'_, '_>,
+        decoder: &mut TreeDecoder<'_>,
         ground: Option<&RawValue>,
         nested: &NestedDecoder<'_>,
     ) -> Result<Self, DecodeError> {
@@ -803,9 +803,10 @@ mod tests {
     use horizon_core::random::LegacyRandom;
     use std::collections::{BTreeMap, HashMap};
 
-    fn registry() -> &'static BlockRegistry {
-        static REGISTRY: std::sync::OnceLock<BlockRegistry> = std::sync::OnceLock::new();
-        REGISTRY.get_or_init(|| {
+    fn registry() -> std::sync::Arc<BlockRegistry> {
+        static REGISTRY: std::sync::OnceLock<std::sync::Arc<BlockRegistry>> =
+            std::sync::OnceLock::new();
+        REGISTRY.get_or_init(|| std::sync::Arc::new({
             let names = [
                 "minecraft:air",
                 "minecraft:grass_block",
@@ -823,7 +824,7 @@ mod tests {
             let defaults: BTreeMap<_, _> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
             let facts = serde_json::json!({"states": rows, "defaults": defaults});
             BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap()
-        })
+        })).clone()
     }
     fn state(name: &str) -> BlockStateId {
         registry().default_state(name).unwrap()
@@ -876,7 +877,7 @@ mod tests {
         }
     }
 
-    fn bindings() -> StateProviderBindings<'static> {
+    fn bindings() -> StateProviderBindings {
         StateProviderBindings::new(registry(), Default::default(), &BTreeMap::new()).unwrap()
     }
 
@@ -899,7 +900,7 @@ mod tests {
     /// The ground under a two-log trunk at x 0, z 0 altered from `seed`: the meadow after,
     /// and the random's next long.
     fn alter(seed: i64, replaced: Option<&dyn ModGroundProvider>) -> TreeResult<(Meadow, i64), ()> {
-        let blocks = TreeBlocks::air_only(registry(), bindings().properties().unwrap());
+        let blocks = TreeBlocks::air_only(&registry(), bindings().properties().unwrap());
         let decorator = decorator_provider();
         let mut world = Meadow::new();
         let mut random = LegacyRandom::new(seed);

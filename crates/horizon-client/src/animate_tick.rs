@@ -457,7 +457,7 @@ pub struct AnimateContext<'a> {
     pub enchant_power: &'a EnchantPower,
     pub world: &'a World,
     pub facts: &'a BlockFacts,
-    pub collision: &'a BlockCollisionRegistry<'a>,
+    pub collision: &'a BlockCollisionRegistry,
     pub biomes: &'a Biomes,
     pub registry: &'a BlockRegistry,
     /// `Level.isRainingAt`.
@@ -2266,7 +2266,7 @@ mod tests {
             return;
         }
         let assets = Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = BlockFacts::load(&root, registry).unwrap();
         let biomes = Biomes::load(&crate::resource_source::ResourceRoot::directory(
             root.clone(),
@@ -2407,7 +2407,7 @@ mod tests {
             return;
         }
         let assets = Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = BlockFacts::load(&root, registry).unwrap();
         let biomes = Biomes::load(&crate::resource_source::ResourceRoot::directory(
             root.clone(),

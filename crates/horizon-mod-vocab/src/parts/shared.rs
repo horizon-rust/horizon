@@ -172,17 +172,258 @@ pub(crate) struct TagParts {
 mod registration_state;
 pub(crate) use registration_state::Installed;
 
-pub(crate) fn requested_keys() -> &'static horizon_mod_runtime::registry_keys::Requests {
+pub(crate) fn requested_keys()
+-> InstalledField<horizon_mod_runtime::registry_keys::Requests> {
     static EMPTY: LazyLock<horizon_mod_runtime::registry_keys::Requests> =
         LazyLock::new(Default::default);
-    installed().map_or(&EMPTY, |installed| &installed.registry_keys)
+    InstalledField::from_installed(installed(), &EMPTY, |installed| &installed.registry_keys)
+}
+
+/// An installed Parts table, retained by whoever reads it.
+///
+/// Production installs are process-wide; a test install is owned by its slot
+/// and by every guard handed out, so replacing it releases the old table once
+/// the last reader drops its guard instead of leaking it for the process.
+#[derive(Clone)]
+pub(crate) enum InstalledGuard {
+    /// The process-wide production table.
+    Shared(&'static Installed),
+    /// A test table owned through this guard.
+    #[allow(dead_code)]
+    Owned(Arc<Installed>),
+}
+
+impl std::ops::Deref for InstalledGuard {
+    type Target = Installed;
+    fn deref(&self) -> &Installed {
+        match self {
+            Self::Shared(installed) => installed,
+            Self::Owned(installed) => installed,
+        }
+    }
+}
+
+impl std::fmt::Debug for InstalledGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstalledGuard")
+            .field("epoch", &self.epoch)
+            .finish()
+    }
+}
+
+/// One field of an installed Parts table, retained by its guard.
+///
+/// Dereferences to the field, so declaration tables read like the slices
+/// they replace while keeping the owning installation alive.
+pub struct InstalledField<T: ?Sized + 'static> {
+    owner: Option<InstalledGuard>,
+    pick: Pick<T>,
+}
+
+enum Pick<T: ?Sized + 'static> {
+    /// A field every installation has, or the `'static` fallback.
+    Field(fn(&Installed) -> &T, &'static T),
+    /// A field picked with captured lookup keys; present in the owner.
+    Captured(Arc<dyn Fn(&Installed) -> &T + Send + Sync>),
+    /// A test table owned outright, released with its last reader.
+    #[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
+    Owned(Arc<T>),
+}
+
+impl<T: ?Sized> Clone for Pick<T> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Field(pick, empty) => Self::Field(*pick, empty),
+            Self::Captured(pick) => Self::Captured(pick.clone()),
+            Self::Owned(field) => Self::Owned(field.clone()),
+        }
+    }
+}
+
+impl<T: ?Sized> InstalledField<T> {
+    pub(crate) fn from_installed(
+        owner: Option<InstalledGuard>,
+        empty: &'static T,
+        pick: fn(&Installed) -> &T,
+    ) -> Self {
+        Self {
+            owner,
+            pick: Pick::Field(pick, empty),
+        }
+    }
+
+    pub(crate) fn from_installed_with(
+        owner: Option<InstalledGuard>,
+        empty: &'static T,
+        pick: impl Fn(&Installed) -> &T + Send + Sync + 'static,
+    ) -> Self {
+        match owner {
+            Some(owner) => Self {
+                owner: Some(owner),
+                pick: Pick::Captured(Arc::new(pick)),
+            },
+            None => Self::from_static(empty),
+        }
+    }
+
+    /// A field only some installations have: `None` when this one does not.
+    pub(crate) fn try_from_installed_with(
+        owner: Option<InstalledGuard>,
+        pick: impl Fn(&Installed) -> Option<&T> + Send + Sync + 'static,
+    ) -> Option<Self> {
+        let owner = owner?;
+        pick(&owner)?;
+        Some(Self {
+            owner: Some(owner),
+            pick: Pick::Captured(Arc::new(move |installed| {
+                pick(installed).expect("the retained installation has this field")
+            })),
+        })
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn from_owned(field: Arc<T>) -> Self {
+        Self {
+            owner: None,
+            pick: Pick::Owned(field),
+        }
+    }
+
+    pub(crate) fn from_static(field: &'static T) -> Self {
+        Self {
+            owner: None,
+            pick: Pick::Field(|_| unreachable!("a static field has no owner"), field),
+        }
+    }
+}
+
+impl<V> InstalledField<[V]> {
+    /// An empty declaration slice retaining no installation.
+    pub fn empty() -> Self {
+        Self::from_static(&[])
+    }
+}
+
+impl<T: ?Sized> Clone for InstalledField<T> {
+    fn clone(&self) -> Self {
+        Self {
+            owner: self.owner.clone(),
+            pick: self.pick.clone(),
+        }
+    }
+}
+
+impl<T: ?Sized> std::ops::Deref for InstalledField<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        match (&self.owner, &self.pick) {
+            (Some(owner), Pick::Field(pick, _)) => pick(owner),
+            (Some(owner), Pick::Captured(pick)) => pick(owner),
+            (None, Pick::Field(_, empty)) => empty,
+            (None, Pick::Captured(_)) => unreachable!("a captured field retains its owner"),
+            (_, Pick::Owned(field)) => field,
+        }
+    }
+}
+
+impl<T: ?Sized> AsRef<T> for InstalledField<T> {
+    fn as_ref(&self) -> &T {
+        self
+    }
+}
+
+impl<T: ?Sized> std::borrow::Borrow<T> for InstalledField<T> {
+    fn borrow(&self) -> &T {
+        self
+    }
+}
+
+impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for InstalledField<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl<T: ?Sized + PartialEq> PartialEq for InstalledField<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl PartialEq<str> for InstalledField<str> {
+    fn eq(&self, other: &str) -> bool {
+        &**self == other
+    }
+}
+
+impl PartialEq<&str> for InstalledField<str> {
+    fn eq(&self, other: &&str) -> bool {
+        &**self == *other
+    }
+}
+
+impl std::fmt::Display for InstalledField<str> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self)
+    }
+}
+
+impl Default for InstalledField<str> {
+    fn default() -> Self {
+        Self::from_static("")
+    }
+}
+
+impl<V, U> PartialEq<[U]> for InstalledField<[V]>
+where
+    V: PartialEq<U>,
+{
+    fn eq(&self, other: &[U]) -> bool {
+        &**self == other
+    }
+}
+
+impl<V, U> PartialEq<&[U]> for InstalledField<[V]>
+where
+    V: PartialEq<U>,
+{
+    fn eq(&self, other: &&[U]) -> bool {
+        &**self == *other
+    }
+}
+
+impl<V, U, const N: usize> PartialEq<[U; N]> for InstalledField<[V]>
+where
+    V: PartialEq<U>,
+{
+    fn eq(&self, other: &[U; N]) -> bool {
+        &**self == other.as_slice()
+    }
+}
+
+impl<V, U> PartialEq<Vec<U>> for InstalledField<[V]>
+where
+    V: PartialEq<U>,
+{
+    fn eq(&self, other: &Vec<U>) -> bool {
+        &**self == other.as_slice()
+    }
+}
+
+impl<'a, V> IntoIterator for &'a InstalledField<[V]> {
+    type Item = &'a V;
+    type IntoIter = std::slice::Iter<'a, V>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
 }
 
 pub(crate) static INSTALLED: OnceLock<Installed> = OnceLock::new();
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// Tests install their own parts per thread, as they do their mods (`TEST_MODS`).
-    pub(crate) static TEST_PARTS: Cell<Option<&'static Installed>> = const { Cell::new(None) };
+    pub(crate) static TEST_PARTS: RefCell<Option<InstalledGuard>> =
+        const { RefCell::new(None) };
 }
 #[cfg(test)]
 thread_local! {
@@ -203,12 +444,12 @@ thread_local! {
     }) };
 }
 
-pub(crate) fn installed() -> Option<&'static Installed> {
+pub(crate) fn installed() -> Option<InstalledGuard> {
     #[cfg(any(test, feature = "testing"))]
-    if let Some(installed) = TEST_PARTS.get() {
+    if let Some(installed) = TEST_PARTS.with_borrow(Clone::clone) {
         return Some(installed);
     }
-    INSTALLED.get()
+    INSTALLED.get().map(InstalledGuard::Shared)
 }
 
 /// Whether any installed part subscribes to a scoped hook.
@@ -225,6 +466,7 @@ pub fn has_scoped_hook(hook: HookId) -> bool {
 /// The parts table a dispatch reads: the process-wide one, this game thread's, or the one the
 /// server published for its world generation.
 #[non_exhaustive]
+#[allow(private_interfaces)]
 pub enum PartsRef {
     /// The process-wide table.
     Shared(&'static Parts),
@@ -232,6 +474,8 @@ pub enum PartsRef {
     Game(Rc<Parts>),
     /// The table the server published for its world generation, as this thread holds it.
     Worldgen(Arc<Parts>),
+    /// The installed table, retained by its guard.
+    Installed(InstalledGuard),
 }
 
 impl std::ops::Deref for PartsRef {
@@ -241,6 +485,7 @@ impl std::ops::Deref for PartsRef {
             Self::Shared(parts) => parts,
             Self::Game(parts) => parts,
             Self::Worldgen(parts) => parts,
+            Self::Installed(installed) => &installed.keys,
         }
     }
 }
@@ -381,7 +626,7 @@ pub(crate) fn try_parts(
                 .to_owned(),
         });
     }
-    Ok(PartsRef::Shared(&installed.keys))
+    Ok(PartsRef::Installed(installed))
 }
 
 /// Enter a worldless game context, discarding the previous world's table.
@@ -611,14 +856,15 @@ pub(crate) fn next_provider<P: Clone>(
     None
 }
 
-pub(crate) fn attached<'a, 'k, P: ?Sized>(
-    table: &'a HashMap<Box<str>, Vec<Attached<P>>>,
-    id: impl FnOnce() -> Option<&'k str>,
-) -> &'a [Attached<P>] {
+pub(crate) fn attached<P: ?Sized, S: AsRef<str>>(
+    table: &HashMap<Box<str>, Vec<Attached<P>>>,
+    id: impl FnOnce() -> Option<S>,
+) -> &[Attached<P>] {
     if table.is_empty() {
         return &[];
     }
-    id().and_then(|id| table.get(id)).map_or(&[], Vec::as_slice)
+    id().and_then(|id| table.get(id.as_ref()))
+        .map_or(&[], Vec::as_slice)
 }
 
 #[cfg(test)]

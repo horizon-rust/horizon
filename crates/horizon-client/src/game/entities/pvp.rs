@@ -20,7 +20,7 @@ pub(in crate::game) struct PvpState {
     /// Each armour slot's item, damage and maximum damage, and whether durability is in percent.
     armour: Widget<([Option<(Arc<str>, u32, u32)>; 4], bool)>,
     /// Each effect: id, amplifier, whole seconds left (-1 infinite).
-    effects: Widget<Vec<(&'static str, i32, i32)>>,
+    effects: Widget<Vec<(std::sync::Arc<str>, i32, i32)>>,
     /// The counted item's slot and the total.
     held: Widget<Option<(usize, Arc<str>, u32)>>,
     ping: Widget<Option<i32>>,
@@ -413,27 +413,27 @@ impl Game<'_> {
                 } else {
                     (e.duration as f32 / rate) as i32
                 };
-                (e.id, e.amplifier, secs)
+                (e.id.clone(), e.amplifier, secs)
             }));
             let names = &self.pack.names;
             w.refresh(|effects, lines| {
-                for &(id, amplifier, secs) in effects {
+                for (id, amplifier, secs) in effects {
                     let key = horizon_client_core::potions::description_id(id);
-                    let mut name = names.display_get(&key).unwrap_or_else(|| id.to_owned());
+                    let mut name = names.display_get(&key).unwrap_or_else(|| id.to_string());
                     // EffectsInInventory.getEffectName: the level from II to X.
-                    if (1..=9).contains(&amplifier) {
-                        let level = amplifier + 1;
+                    if (1..=9).contains(amplifier) {
+                        let level = *amplifier + 1;
                         let suffix = names
                             .display_get(&format!("enchantment.level.{level}"))
                             .unwrap_or_else(|| horizon_client::enchant::level_name(level as u32));
                         name = format!("{name} {suffix}");
                     }
-                    let time = if secs == -1 {
+                    let time = if *secs == -1 {
                         names
                             .display_get("effect.duration.infinite")
                             .unwrap_or_else(|| "∞".into())
                     } else {
-                        horizon_client::brewing::format_tick_duration(secs, 1.0)
+                        horizon_client::brewing::format_tick_duration(*secs, 1.0)
                     };
                     let sprite = match id.split_once(':') {
                         Some((ns, path)) => format!("{ns}:mob_effect/{path}"),

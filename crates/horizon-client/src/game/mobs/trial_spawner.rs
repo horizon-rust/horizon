@@ -150,7 +150,7 @@ impl Game<'_> {
             Game::api_block_entity_update_tag(pos, level, entity, &mut tag);
             tag
         });
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         encoder.trial_active = (0..registry.len() as u32)
             .filter(|&i| {
                 registry
@@ -464,7 +464,7 @@ fn transform_bad_omen(effects: &mut horizon_client::effects::PlayerEffects) -> b
     let Some(amplifier) = effects.amplifier("bad_omen") else {
         return false;
     };
-    effects.list.retain(|e| e.id != "bad_omen");
+    effects.list.retain(|e| &*e.id != "bad_omen");
     let new = effects.get("trial_omen").is_none();
     effects.add(horizon_client::effects::EffectInstance::new(
         "trial_omen",

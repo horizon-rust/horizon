@@ -406,11 +406,11 @@ impl mod_api::LevelHost for super::native_hooks::SoundView<'_> {
     fn block_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::BlockState> {
         self.0.world.block(x, y, z).try_into_api().ok()
     }
-    fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
+    fn state_block(&self, state: mod_api::BlockState) -> Option<std::borrow::Cow<'_, str>> {
         self.0
             .registry
             .state(state.try_into_engine(&()).ok()?)
-            .map(|s| &*s.name)
+            .map(|s| std::borrow::Cow::Borrowed(&*s.name))
     }
     fn state_property(&self, state: mod_api::BlockState, key: &str) -> Option<&str> {
         super::native_hooks::state_property(self.0.registry, state.try_into_engine(&()).ok()?, key)
@@ -583,8 +583,9 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
             .try_into_api()
             .ok()
     }
-    fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
+    fn state_block(&self, state: mod_api::BlockState) -> Option<std::borrow::Cow<'_, str>> {
         self.native_state_block(state.try_into_engine(&()).ok()?)
+            .map(std::borrow::Cow::Borrowed)
     }
     fn state_property(&self, state: mod_api::BlockState, key: &str) -> Option<&str> {
         self.native_state_property(state.try_into_engine(&()).ok()?, key)
@@ -753,11 +754,11 @@ impl mod_api::LevelHost for super::native_hooks::HitLevel<'_> {
     fn block_state(&self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
         self.0.block(pos).try_into_api().ok()
     }
-    fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
+    fn state_block(&self, state: mod_api::BlockState) -> Option<std::borrow::Cow<'_, str>> {
         self.0
             .registry()
             .state(state.try_into_engine(&()).ok()?)
-            .map(|s| &*s.name)
+            .map(|s| std::borrow::Cow::Borrowed(&*s.name))
     }
     fn state_property(&self, state: mod_api::BlockState, key: &str) -> Option<&str> {
         super::native_hooks::state_property(
@@ -980,7 +981,7 @@ where
     fn block_state(&self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
         mod_api::LevelHost::block_state(&*self.level, pos)
     }
-    fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
+    fn state_block(&self, state: mod_api::BlockState) -> Option<std::borrow::Cow<'_, str>> {
         mod_api::LevelHost::state_block(&*self.level, state)
     }
     fn state_property(&self, state: mod_api::BlockState, key: &str) -> Option<&str> {

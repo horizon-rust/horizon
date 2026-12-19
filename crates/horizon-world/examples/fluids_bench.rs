@@ -117,7 +117,7 @@ impl LevelAccess for Cells {
 }
 
 struct Fixture {
-    registry: BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     behaviours: Behaviours,
 }
 
@@ -784,7 +784,7 @@ fn main() -> Result<(), Error> {
         )
         .into());
     }
-    let registry = load_registry(&root)?;
+    let registry = std::sync::Arc::new(load_registry(&root)?);
     let behaviours = Behaviours::load(&registry, &root)?;
     let fixture = Fixture {
         registry,

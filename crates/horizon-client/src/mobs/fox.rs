@@ -2151,8 +2151,8 @@ mod consume_tests {
                     m.extra
                         .effects
                         .iter()
-                        .any(|e| (e.id, e.duration, e.amplifier)
-                            == ("minecraft:regeneration", 100, 1)),
+                        .any(|e| (e.id.clone(), e.duration, e.amplifier)
+                            == ("minecraft:regeneration".into(), 100, 1)),
                     "{:?}",
                     m.extra.effects
                 );
@@ -2160,8 +2160,8 @@ mod consume_tests {
                     m.extra
                         .effects
                         .iter()
-                        .any(|e| (e.id, e.duration, e.amplifier)
-                            == ("minecraft:absorption", 2400, 0)),
+                        .any(|e| (e.id.clone(), e.duration, e.amplifier)
+                            == ("minecraft:absorption".into(), 2400, 0)),
                     "{:?}",
                     m.extra.effects
                 );

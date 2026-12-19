@@ -40,7 +40,7 @@ fn a_block_part_only_mod_makes_its_block_smoke_the_hive() {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let dirt = registry.default_state("minecraft:dirt").unwrap();
             game.world.set(1, 64, 1, stone).unwrap();

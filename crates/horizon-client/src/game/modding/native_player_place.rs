@@ -159,7 +159,7 @@ impl Game<'_> {
                 let Some(id) = mod_api::__private::item_key_id(key) else {
                     return Ok(None);
                 };
-                id.to_owned()
+                id.to_string()
             }
         };
         let engine_ctx = horizon_world::level::PlacementContext {

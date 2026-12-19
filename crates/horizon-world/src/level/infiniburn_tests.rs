@@ -5,7 +5,7 @@ use super::*;
 fn tagged_fixture(stone: bool) -> Fixture {
     // The shared mandatory prepared-resources boundary, like the level tests' fixture.
     let root = crate::test_prepared::mandatory_prepared_root("block-behaviours.json");
-    let registry = data::load_registry(&root).unwrap();
+    let registry = std::sync::Arc::new(data::load_registry(&root).unwrap());
     let mut behaviours = Behaviours::load(&registry, &root).unwrap();
     let mut set = data::BlockSet::default();
     if stone {

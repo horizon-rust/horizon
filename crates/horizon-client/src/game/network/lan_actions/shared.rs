@@ -610,7 +610,7 @@ mod tests {
                         event.max_stack = 3;
                     }
                     if matches!(
-                        mod_api::__private::item_key_id(event.stack.item()).unwrap(),
+                        &*mod_api::__private::item_key_id(event.stack.item()).unwrap(),
                         "minecraft:andesite" | "minecraft:stone"
                     ) {
                         event.max_stack = 3;
@@ -1235,7 +1235,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let (table, air) = (
                 registry.default_state("minecraft:crafting_table").unwrap(),
                 registry.default_state("minecraft:air").unwrap(),
@@ -1370,7 +1370,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let (table, air) = (
                 registry.default_state("minecraft:crafting_table").unwrap(),
                 registry.default_state("minecraft:air").unwrap(),
@@ -1411,7 +1411,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let (table, air) = (
                 registry.default_state("minecraft:crafting_table").unwrap(),
                 registry.default_state("minecraft:air").unwrap(),
@@ -2408,7 +2408,7 @@ mod tests {
                 game.world
                     .chunks
                     .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let lever = game
                     .with_props(

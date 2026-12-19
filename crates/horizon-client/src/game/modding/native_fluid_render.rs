@@ -133,7 +133,7 @@ fn resolve_fluid_visual(
     light_level: impl FnOnce(FluidKey) -> u8,
 ) -> Result<FluidBoxVisual, FluidBoxError> {
     let id = mod_api::__private::fluid_id(key).ok_or(FluidBoxError::UnsupportedFluid)?;
-    visual_for_id(id, sprite_layer, look, move || light_level(key))
+    visual_for_id(&id, sprite_layer, look, move || light_level(key))
 }
 
 /// [`resolve_fluid_visual`] by fluid id, so a flowing form's resolution can be pinned without
@@ -220,7 +220,7 @@ pub(super) fn resolve_fluid_look_in(
     mod_look: impl FnOnce(&str) -> Option<horizon_mod_package::content::FluidLook>,
 ) -> Option<ResolvedFluidLook> {
     let id = mod_api::__private::fluid_id(key)?;
-    resolve_fluid_id_in(id, layers, mod_look)
+    resolve_fluid_id_in(&id, layers, mod_look)
 }
 
 fn resolve_fluid_id_in(
@@ -689,7 +689,7 @@ mod tests {
         }
         let key = stack.key()?;
         let id = mod_api::__private::fluid_id(key)?;
-        resolve_fluid_id_in(id, layers, mod_look).map(|look| look.to_api())
+        resolve_fluid_id_in(&id, layers, mod_look).map(|look| look.to_api())
     }
 
     #[test]

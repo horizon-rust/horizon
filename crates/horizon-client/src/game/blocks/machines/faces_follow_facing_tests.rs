@@ -129,7 +129,7 @@ fn a_mod_blocks_faces_turn_with_its_facing_and_an_unturnable_one_keeps_them_fixe
             let containers = game.native_containers();
             let fluids = game.native_fluid_tables();
             let energy = game.native_energy_tables();
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             // (facing, front, back, top), from the module table.
             use Direction::{Down, East, North, South, Up, West};
             let expected = [
@@ -141,7 +141,7 @@ fn a_mod_blocks_faces_turn_with_its_facing_and_an_unturnable_one_keeps_them_fixe
                 ("down", Down, Up, North),
             ];
             for (facing, front, back, top) in expected {
-                let state = machine_facing(registry, facing);
+                let state = machine_facing(&registry, facing);
                 let c = containers.get(&state).expect("the machine's slots");
                 let f = fluids.get(&state).expect("the machine's tanks");
                 let e = energy.get(&state).expect("the machine's energy");
@@ -187,7 +187,7 @@ fn a_mod_blocks_faces_turn_with_its_facing_and_an_unturnable_one_keeps_them_fixe
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             game.world.block_entities.set_mod_fluids(fluids);
             let level = game.level("minecraft:overworld").unwrap();
-            let east = horizon_world::registry::BlockStateId(machine_facing(registry, "east"));
+            let east = horizon_world::registry::BlockStateId(machine_facing(&registry, "east"));
             let pos = [0, 64, 0];
             assert_eq!(
                 game.level_set_block(level, pos, east, BlockUpdateFlags::NEIGHBORS),

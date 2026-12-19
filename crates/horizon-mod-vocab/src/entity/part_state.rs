@@ -218,6 +218,6 @@ impl EntityPartStateDeclaration {
 }
 
 /// The entity Part state declarations of every mod, in registration order.
-pub fn entity_part_state_declarations() -> &'static [EntityPartStateDeclaration] {
-    crate::parts::installed().map_or(&[], |installed| &installed.entity_part_states)
+pub fn entity_part_state_declarations() -> crate::parts::InstalledField<[EntityPartStateDeclaration]> {
+    crate::parts::InstalledField::from_installed(crate::parts::installed(), &[], |installed| &installed.entity_part_states)
 }

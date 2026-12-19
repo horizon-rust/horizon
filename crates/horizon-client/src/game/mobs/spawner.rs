@@ -354,7 +354,7 @@ impl Game<'_> {
                 &tag,
                 self.res.mob_types(),
                 0,
-                Some(self.pack.assets.registry),
+                Some(&self.pack.assets.registry),
             )?;
             let bounds = mob.bounds();
             let key = l.provisional_id();

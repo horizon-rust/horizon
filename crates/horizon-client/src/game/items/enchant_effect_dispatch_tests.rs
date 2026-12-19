@@ -37,6 +37,7 @@ impl Hooks for Listener {
 
     fn enchant_effect_v2(&self, host: &mut dyn ServerHost, event: &mut EnchantEffectV2Event<'_>) {
         let weapon = mod_api::__private::item_key_id(event.weapon.item())
+            .as_deref()
             .unwrap_or("")
             .to_owned();
         self.0.lock().unwrap().push(Recorded {

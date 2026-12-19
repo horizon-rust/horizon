@@ -157,7 +157,7 @@ fn a_wolf_tamed_under_health_boost_loses_the_bonus_when_it_ends() {
     m.add_effect("minecraft:health_boost", 600, 1);
     crate::mobs::tame::set_tame(&mut m, true);
     assert_eq!(m.attrs.max_health, 48.0);
-    assert!(m.retain_effects(|e| e.id != "minecraft:health_boost"));
+    assert!(m.retain_effects(|e| e.id != "minecraft:health_boost".into()));
     assert_eq!(m.attrs.max_health, 40.0);
     assert_eq!(m.health, 40.0);
 }

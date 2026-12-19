@@ -880,7 +880,7 @@ pub(super) mod tests {
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let level = game.level("minecraft:overworld").unwrap();
             let cauldron = |game: &super::Game<'_>, n: u8| {
-                let registry = &game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 if n == 0 {
                     return registry.default_state("minecraft:cauldron").unwrap();
                 }
@@ -2324,7 +2324,7 @@ pub(super) mod tests {
         mod_platform::testing::with_mods(mods, || {
             with_game(|game| {
                 hopper_with(game, "down", Some(ItemStack::new("minecraft:stick", 3)));
-                let registry = &game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let lodestone = registry.default_state("minecraft:lodestone").unwrap();
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 game.world.set(0, 63, 0, lodestone).unwrap();

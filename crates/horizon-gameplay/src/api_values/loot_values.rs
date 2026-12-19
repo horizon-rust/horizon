@@ -84,7 +84,7 @@ impl<C: ?Sized> TryIntoEngine<C> for api::LootStack {
             })
             .collect::<Result<_, _>>()?;
         Ok(engine::LootStack {
-            item: id.to_owned(),
+            item: id.to_string(),
             count: self.count,
             damage: self.damage,
             enchantments: self.enchantments.clone(),

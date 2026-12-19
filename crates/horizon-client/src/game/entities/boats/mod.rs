@@ -829,7 +829,7 @@ impl Game<'_> {
                 for z in lo.z.floor() as i32..=hi.z.floor() as i32 {
                     if let Some(column) = bubble_column_at(
                         &self.world,
-                        self.pack.assets.registry,
+                        &self.pack.assets.registry,
                         self.res.facts(),
                         self.collision,
                         BlockPos::new(x, y, z),
@@ -1921,7 +1921,7 @@ mod tests {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let water = registry.default_state("minecraft:water").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             for x in 0..3 {
@@ -2353,7 +2353,7 @@ mod cobweb_tests {
         let mut resources = None;
         let mut game = server_game(&mut resources);
         let (web, snow) = {
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             (
                 registry.default_state("minecraft:cobweb").unwrap(),
                 registry.default_state("minecraft:powder_snow").unwrap(),

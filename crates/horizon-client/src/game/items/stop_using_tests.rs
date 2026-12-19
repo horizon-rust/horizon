@@ -26,9 +26,7 @@ impl Hooks for StopProbe {
 #[mod_api::horizon_part]
 impl ItemPart for StopProbe {
     fn on_stop_using(&self, _: HostSide<'_>, event: &mut OnStopUsingEvent<'_>) {
-        let item = mod_api::__private::item_key_id(event.stack.item())
-            .unwrap()
-            .to_owned();
+        let item = mod_api::__private::item_key_id(event.stack.item()).unwrap().to_string();
         self.stops
             .lock()
             .unwrap()

@@ -30,7 +30,7 @@ fn a_mod_keeps_one_source_from_counting() {
                 (0, 0),
                 std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
             );
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let source = registry.default_state("minecraft:water").unwrap();
             let flowing = registry

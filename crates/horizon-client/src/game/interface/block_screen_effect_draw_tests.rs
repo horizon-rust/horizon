@@ -153,7 +153,7 @@ fn close_to(actual: [f32; 4], expected: [f32; 4]) {
 fn a_mod_draws_prepends_replaces_and_cancels_overlays() {
     with_client_game(|game| {
         burning_player(game);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let state = |name: &str| registry.default_state(name).unwrap();
         let (stone, water, fire) = (
             state("minecraft:stone"),

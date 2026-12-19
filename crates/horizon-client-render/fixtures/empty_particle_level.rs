@@ -10,12 +10,14 @@ pub(super) fn with_empty_particle_level(test: impl FnOnce(&ParticleLevel<'_>)) {
         },
     };
     let states = || Tag::List(vec![Tag::String("minecraft:air".into())]);
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(DATA_VERSION)),
-        ("states", states()),
-        ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
-    ]))
-    .unwrap();
+    let registry = std::sync::Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("states", states()),
+            ("defaults", Tag::compound([("minecraft:air", Tag::Int(0))])),
+        ]))
+        .unwrap(),
+    );
     let cached = CachedCollisionRegistry::from_nbt(
         &Tag::compound([
             ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -23,7 +25,7 @@ pub(super) fn with_empty_particle_level(test: impl FnOnce(&ParticleLevel<'_>)) {
             ("shapes", Tag::List(vec![])),
             ("cached_shapes", Tag::IntArray(vec![-1])),
         ]),
-        &registry,
+        registry,
     )
     .unwrap();
     let collision = BlockCollisionRegistry::new(std::sync::Arc::new(cached)).unwrap();

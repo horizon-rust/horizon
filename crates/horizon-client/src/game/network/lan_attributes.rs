@@ -270,7 +270,7 @@ impl Game<'_> {
         };
         // LivingEntity.onEffectAdded: MobEffect.addAttributeModifiers.
         for effect in &m.extra.effects {
-            let (effect, amplifier) = (effect.id, effect.amplifier);
+            let (effect, amplifier) = (&effect.id, effect.amplifier);
             for (attribute, id, amount, op) in effects::effect_modifiers(effect) {
                 let Some(a) = self.synced_attribute(kind, attribute) else {
                     continue;

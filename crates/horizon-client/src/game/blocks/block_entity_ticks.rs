@@ -370,7 +370,7 @@ impl Game<'_> {
             || !self.launches(pos)
             || (self.native_authoritative()
                 && crate::game::code_block_owners::suppressed(
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     self.world.block(pos.0, pos.1, pos.2),
                 ))
         {
@@ -549,7 +549,7 @@ impl Game<'_> {
             let suppressed = !matches!(kind, TickedKind::Mod)
                 && this.native_authoritative()
                 && crate::game::code_block_owners::suppressed(
-                    this.pack.assets.registry,
+                    &this.pack.assets.registry,
                     this.world.block(pos.0, pos.1, pos.2),
                 );
             // The post notice is about the entity that ticks: its block and handle are
@@ -728,7 +728,7 @@ impl Game<'_> {
     /// here. A creaking heart keeps its slot while uprooted (see
     /// `tick_creaking_heart`).
     pub(in crate::game) fn ticking_states(&self) -> Vec<Ticking> {
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         (0..registry.len())
             .map(|i| {
                 let state = BlockStateId(i as u32);
@@ -1264,7 +1264,7 @@ mod add_blocks_tests {
                 game.world
                     .chunks
                     .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let state = registry.default_state(BLOCK).unwrap();
                 let level = game.level(game.dim.id()).unwrap();
                 assert!(
@@ -1462,7 +1462,7 @@ mod slot_guard_tests {
         const CALL: ModCall = ModCall {
             id: "slot_guard",
             hook: "loop block_entities.tick",
-            part: Some("slot_guard::Probe"),
+            part: Some(mod_api::content::crash::ModCallPart::Static("slot_guard::Probe")),
         };
     }
 

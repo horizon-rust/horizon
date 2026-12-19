@@ -661,7 +661,7 @@ impl Game<'_> {
         }
         for (index, _, value) in values {
             if let Some(t) = self.tnts.iter_mut().find(|t| t.id == id) {
-                super::tnt_sync::apply_tnt_data(t, *index, value, self.pack.assets.registry);
+                super::tnt_sync::apply_tnt_data(t, *index, value, &self.pack.assets.registry);
             } else if let Some(i) = self.falling.iter().position(|f| f.id == id) {
                 // FallingBlockEntity.DATA_START_POS (the model's seed).
                 if let (8, Value::Pos(p)) = (index, value) {

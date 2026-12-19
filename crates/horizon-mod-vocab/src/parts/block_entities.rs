@@ -41,10 +41,17 @@ impl crate::LevelHost for ServerLevelView<'_> {
     fn block_state(&self, pos: [i32; 3]) -> Option<crate::BlockState> {
         self.level.block_state(self.host, pos)
     }
-    fn state_block(&self, state: crate::BlockState) -> Option<&str> {
+    fn state_block(
+        &self,
+        state: crate::BlockState,
+    ) -> Option<std::borrow::Cow<'_, str>> {
         crate::backend_of(self.host)
             .and_then(|backend| backend.block_metadata_name(state.block()).ok())
-            .or_else(|| crate::content::registry_keys::block_id(state.block()))
+            .map(std::borrow::Cow::Borrowed)
+            .or_else(|| {
+                crate::content::registry_keys::block_id(state.block())
+                    .map(|id| std::borrow::Cow::Owned(id.to_string()))
+            })
     }
     fn state_property(&self, state: crate::BlockState, key: &str) -> Option<&str> {
         crate::backend_of(self.host)?
@@ -205,23 +212,22 @@ pub fn block_entity_transforms()
 }
 
 /// The registered saved-data transform, looked up only during structure placement.
-pub fn block_entity_transform(id: &str) -> Option<&'static dyn crate::BlockEntityTransform> {
-    installed()?
-        .block_entity_transforms
-        .get(id)
-        .map(AsRef::as_ref)
+pub fn block_entity_transform(
+    id: &str,
+) -> Option<std::sync::Arc<dyn crate::BlockEntityTransform>> {
+    installed()?.block_entity_transforms.get(id).cloned()
 }
 
 /// Owned declarations of the block entity types mods registered.
 /// The game converts these snapshots to its content model when registration freezes.
-pub fn block_entity_types() -> &'static [BlockEntityTypeDecl] {
-    installed().map_or(&[], |installed| &installed.block_entity_types)
+pub fn block_entity_types() -> InstalledField<[BlockEntityTypeDecl]> {
+    InstalledField::from_installed(installed(), &[], |installed| &installed.block_entity_types)
 }
 
 pub(crate) fn resolved_block_entity_types()
--> &'static OnceLock<horizon_mod_runtime::registry_keys::Names> {
+-> InstalledField<OnceLock<horizon_mod_runtime::registry_keys::Names>> {
     static EMPTY: OnceLock<horizon_mod_runtime::registry_keys::Names> = OnceLock::new();
-    installed().map_or(&EMPTY, |installed| &installed.resolved_block_entity_types)
+    InstalledField::from_installed(installed(), &EMPTY, |installed| &installed.resolved_block_entity_types)
 }
 
 /// Whether the block entity parts attached to block `block` subscribe to `hook`, read from the
@@ -238,15 +244,15 @@ pub fn block_entity_listens(hook: HookId, block: &str) -> bool {
 }
 
 impl HookParts {
-    pub(crate) fn block_entity<'k>(
+    pub(crate) fn block_entity<S: AsRef<str>>(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        id: impl FnOnce() -> Option<S>,
     ) -> &[Attached<dyn BlockEntityPart>] {
         attached(&self.block_entities, id)
     }
-    pub(crate) fn block_entity_kind<'k>(
+    pub(crate) fn block_entity_kind<S: AsRef<str>>(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        id: impl FnOnce() -> Option<S>,
     ) -> &[Attached<dyn BlockEntityPart>] {
         attached(&self.block_entity_kinds, id)
     }
@@ -262,28 +268,39 @@ pub fn block_providers<T: ?Sized + 'static>(
     host: &dyn Host,
     at: BlockSide,
 ) -> Option<BlockProviders<T>> {
-    let keys = &installed()?.keys;
+    let installed = installed()?;
     // Each table checked for the capability first, so a lookup no mod answers reads nothing at
     // the position.
-    let entity = match keys.capabilities.contains_key(key.name) {
-        true => providers_at(
-            &keys.capabilities,
-            key.name,
-            at.kind(host)
-                .and_then(crate::content::registry_keys::block_entity_type_name),
-        ),
-        false => &[],
-    };
-    let block = match keys.block_capabilities.contains_key(key.name) {
-        true => providers_at(
-            &keys.block_capabilities,
-            key.name,
-            at.level
-                .block(host, at.pos)
-                .and_then(crate::content::registry_keys::block_id),
-        ),
-        false => &[],
-    };
+    let entity_kind = at
+        .kind(host)
+        .and_then(crate::content::registry_keys::block_entity_type_name);
+    let block_id = at
+        .level
+        .block(host, at.pos)
+        .and_then(crate::content::registry_keys::block_id);
+    let name = key.name;
+    let entity = InstalledField::from_installed_with(
+        Some(installed.clone()),
+        &[][..],
+        move |installed| {
+            providers_at(
+                &installed.keys.capabilities,
+                name,
+                entity_kind.as_deref(),
+            )
+        },
+    );
+    let block = InstalledField::from_installed_with(
+        Some(installed),
+        &[][..],
+        move |installed| {
+            providers_at(
+                &installed.keys.block_capabilities,
+                name,
+                block_id.as_deref(),
+            )
+        },
+    );
     if entity.is_empty() && block.is_empty() {
         return None;
     }
@@ -299,8 +316,8 @@ pub fn block_providers<T: ?Sized + 'static>(
 /// A position's providers of one capability ([`block_providers`]).
 // exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct BlockProviders<T: ?Sized + 'static> {
-    pub(crate) entity: &'static [CapabilityPart<BlockProviderOf>],
-    pub(crate) block: &'static [CapabilityPart<BlockProviderOf>],
+    pub(crate) entity: InstalledField<[CapabilityPart<BlockProviderOf>]>,
+    pub(crate) block: InstalledField<[CapabilityPart<BlockProviderOf>]>,
     pub(crate) at: BlockSide,
     pub(crate) handler: PhantomData<fn() -> Box<T>>,
 }
@@ -312,8 +329,8 @@ impl<T: ?Sized + 'static> BlockProviders<T> {
     pub fn ask(self, host: &mut dyn ServerHost, game: bool) -> Option<Capability<T>> {
         let answer = super::capabilities::ask_block_providers_ref(
             host,
-            self.entity,
-            self.block,
+            &self.entity,
+            &self.block,
             self.at,
             |_| game,
         );

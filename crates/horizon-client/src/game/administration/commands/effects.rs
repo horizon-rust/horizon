@@ -152,25 +152,25 @@ impl Game<'_> {
                     let name = namespaced(effect.id);
                     // `LivingEntity.addEffect` refuses what the mob cannot
                     // be affected by.
-                    if !self.can_be_affected(Some(id as i32), &kind, name) {
+                    if !self.can_be_affected(Some(id as i32), &kind, &name) {
                         false
                     } else {
                         match self.mobs.iter_mut().find(|m| m.id == id) {
                             Some(m) => {
-                                let new = !m.has_effect(name);
+                                let new = !m.has_effect(&name);
                                 // `new MobEffectInstance(effect, duration, amplifier, false, particles)`.
                                 let changed =
-                                    m.add_effect_with(name, duration, amplifier, false, particles);
+                                    m.add_effect_with(&name, duration, amplifier, false, particles);
                                 if new
                                     && changed
-                                    && let Some(sound) = super::super::potions::sound_on_added(name)
+                                    && let Some(sound) = super::super::potions::sound_on_added(&name)
                                 {
                                     let at = [m.position.x, m.position.y, m.position.z];
                                     self.audio.play(sound, Some(at), 1.0, 1.0);
                                 }
-                                self.mod_effect_added(name, Some(id as i32), amplifier, new);
+                                self.mod_effect_added(&name, Some(id as i32), amplifier, new);
                                 self.effect_added_detail(
-                                    name,
+                                    &name,
                                     Some(id as i32),
                                     amplifier,
                                     duration,
@@ -187,25 +187,25 @@ impl Game<'_> {
                     // An armor stand is a `LivingEntity`: `giveEffect` asks
                     // its `addEffect`, whose `canBeAffected` is the tag check.
                     let name = namespaced(effect.id);
-                    if !self.can_be_affected(Some(id as i32), "minecraft:armor_stand", name) {
+                    if !self.can_be_affected(Some(id as i32), "minecraft:armor_stand", &name) {
                         tracker.track(t, false);
                         continue;
                     }
                     match self.armor_stands.iter_mut().find(|a| a.id == id) {
                         Some(a) => {
-                            let new = !a.has_effect(name);
+                            let new = !a.has_effect(&name);
                             let changed =
-                                a.add_effect_with(name, duration, amplifier, false, particles);
+                                a.add_effect_with(&name, duration, amplifier, false, particles);
                             if new
                                 && changed
-                                && let Some(sound) = super::super::potions::sound_on_added(name)
+                                && let Some(sound) = super::super::potions::sound_on_added(&name)
                             {
                                 let at = [a.position.x, a.position.y, a.position.z];
                                 self.audio.play(sound, Some(at), 1.0, 1.0);
                             }
-                            self.mod_effect_added(name, Some(id as i32), amplifier, new);
+                            self.mod_effect_added(&name, Some(id as i32), amplifier, new);
                             self.effect_added_detail(
-                                name,
+                                &name,
                                 Some(id as i32),
                                 amplifier,
                                 duration,
@@ -260,13 +260,13 @@ impl Game<'_> {
                     .for_player(t, |g| g.remove_player_effects(Some(e.index)))
                     .unwrap_or(false),
                 (Target::Mob(id), e) => match self.mobs.iter_mut().find(|m| m.id == id) {
-                    Some(m) => m.retain_effects(|x| e.is_some_and(|e| x.id != namespaced(e.id))),
+                    Some(m) => m.retain_effects(|x| e.is_some_and(|e| *x.id != *namespaced(e.id))),
                     None => false,
                 },
                 (Target::Stand(id), e) => {
                     match self.armor_stands.iter_mut().find(|a| a.id == id) {
                         Some(a) => {
-                            a.retain_effects(|x| e.is_some_and(|e| x.id != namespaced(e.id)))
+                            a.retain_effects(|x| e.is_some_and(|e| *x.id != *namespaced(e.id)))
                         }
                         None => false,
                     }

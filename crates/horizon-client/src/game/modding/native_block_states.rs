@@ -1,7 +1,8 @@
 //! Block state ids and names, and item tags, for native mods:
 //! registry queries with no level, so they answer anywhere a host is given.
 use super::Game;
-use super::api_values::{TryIntoApi, TryIntoEngine, block_metadata_table};
+use super::api_values::{TryIntoApi, TryIntoEngine};
+pub(in crate::game) use super::api_values::block_metadata_table;
 use horizon_client::blocks::BlockFacts;
 use horizon_client::command::{Reader, args::Registries, block};
 use horizon_client::items::{ItemStack, Items};
@@ -21,31 +22,32 @@ use mod_api::{
     StructureMirror, StructureRotation,
 };
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 /// Borrowed view over the game's read-only block and fluid tables, shared between `Game`
 /// (`Host::block_states`) and level views (`LevelHost::block_states`).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(in crate::game) struct BlockTables<'a> {
-    pub registry: &'static BlockRegistry,
+    pub registry: &'a BlockRegistry,
     pub block_registries: &'a Registries,
     pub facts: &'a BlockFacts,
     pub behaviours: &'a Behaviours,
     pub items: &'a Items,
     pub motion: &'a horizon_client::motion::MotionResources,
-    pub collision: &'a BlockCollisionRegistry<'a>,
-    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry<'static>,
+    pub collision: &'a BlockCollisionRegistry,
+    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry,
     pub mob_data: Option<&'a horizon_client::mobs::MobData>,
     pub mob_types: Option<&'a HashMap<String, Arc<horizon_client::mobs::MobType>>>,
     pub stations: &'a horizon_client::stations::StationData,
     pub profession_declarations: Option<&'a [(String, mod_api::ProfessionDefinition)]>,
     pub state_transforms: Option<&'static horizon_world::worldgen::structure::StateTransforms>,
+    pub metadata: Option<mod_api::InstalledField<horizon_mod_runtime::block_definitions::Blocks>>,
 }
 
 impl BlockTables<'_> {
     pub(super) fn fluid_state_definition(&self, fluid: FluidKey) -> Option<FluidDefinition> {
         let id = mod_api::__private::fluid_id(fluid)?;
-        let Some(definition) = self.behaviours.fluid_definitions().get(id) else {
+        let Some(definition) = self.behaviours.fluid_definitions().get(&*id) else {
             return Some(FluidDefinition::TankOnly);
         };
         let default = super::native_world_read::api_fluid_state(definition.default)?;
@@ -65,13 +67,13 @@ impl BlockTables<'_> {
         let behaviours = self.behaviours;
         let block = behaviours
             .fluid_definitions()
-            .get(id)
+            .get(&*id)
             .map(|definition| self.facts.get(behaviours.legacy_block(definition.default)));
         let description_id = match &block {
             Some(block) => description_id("block", &block.name)?,
-            None => description_id("fluid_type", id)?,
+            None => description_id("fluid_type", &id)?,
         };
-        let kind = FluidKind::from_name(id);
+        let kind = FluidKind::from_name(&id);
         let water = kind.is_some_and(|kind| kind.same_family(FluidKind::Water));
         let lava = kind.is_some_and(|kind| kind.same_family(FluidKind::Lava));
         let light_level = if lava {
@@ -79,7 +81,7 @@ impl BlockTables<'_> {
         } else if let Some(FluidKind::Mod(m) | FluidKind::ModFlowing(m)) = kind {
             horizon_client::mod_content::fluid_look(&m.get().id).map_or(0, |look| look.light_level)
         } else {
-            horizon_client::mod_content::fluid_look(id).map_or(0, |look| look.light_level)
+            horizon_client::mod_content::fluid_look(&id).map_or(0, |look| look.light_level)
         };
         Some(FluidTypeProperties {
             description_id,
@@ -118,7 +120,7 @@ impl BlockTables<'_> {
         constraints: &[StateConstraint],
     ) -> Result<(), FluidStateError> {
         let definition = mod_api::__private::fluid_id(fluid)
-            .and_then(|id| self.behaviours.fluid_definitions().get(id))
+            .and_then(|id| self.behaviours.fluid_definitions().get(&*id))
             .ok_or(FluidStateError::NoWorldState)?;
         for (index, constraint) in constraints.iter().enumerate() {
             if constraints[..index]
@@ -478,7 +480,10 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
             "block_metadata_name",
             mod_api::__private::LoadAccess::Metadata,
         );
-        mod_api::BlockMetadata::name(block_metadata_table()?, block)
+        mod_api::BlockMetadata::name(
+            &**self.metadata.as_ref().ok_or(BlockStateError::Unavailable)?,
+            block,
+        )
     }
     fn block_metadata_property(
         &self,
@@ -489,7 +494,11 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
             "block_metadata_property",
             mod_api::__private::LoadAccess::Metadata,
         );
-        mod_api::BlockMetadata::property(block_metadata_table()?, state, name)
+        mod_api::BlockMetadata::property(
+            &**self.metadata.as_ref().ok_or(BlockStateError::Unavailable)?,
+            state,
+            name,
+        )
     }
     fn block_metadata_visit_properties(
         &self,
@@ -500,7 +509,7 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
             "block_metadata_visit_properties",
             mod_api::__private::LoadAccess::Metadata,
         );
-        mod_api::BlockMetadata::visit_properties(block_metadata_table()?, state, visit)
+        mod_api::BlockMetadata::visit_properties(&*block_metadata_table()?, state, visit)
     }
     fn block_metadata_with(
         &self,
@@ -512,7 +521,7 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
             "block_metadata_with",
             mod_api::__private::LoadAccess::Metadata,
         );
-        mod_api::BlockMetadata::with(block_metadata_table()?, state, name, value)
+        mod_api::BlockMetadata::with(&*block_metadata_table()?, state, name, value)
     }
     fn block_metadata_of(
         &self,
@@ -523,7 +532,7 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
             "block_metadata_of",
             mod_api::__private::LoadAccess::Metadata,
         );
-        mod_api::BlockMetadata::of(block_metadata_table()?, block, properties)
+        mod_api::BlockMetadata::of(&*block_metadata_table()?, block, properties)
     }
     fn block_state_replaceable(&self, state: mod_api::BlockState) -> Option<bool> {
         mod_api::__private::check_access(
@@ -840,7 +849,7 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
 impl Game<'_> {
     pub(in crate::game) fn block_tables(&self) -> BlockTables<'_> {
         BlockTables {
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             block_registries: &self.pack.block_registries,
             facts: self.res.facts(),
             behaviours: self.res.behaviours(),
@@ -853,6 +862,7 @@ impl Game<'_> {
             stations: self.stations(),
             profession_declarations: self.mods.profession_declarations.get().map(Vec::as_slice),
             state_transforms: self.state_transforms(),
+            metadata: block_metadata_table().ok(),
         }
     }
 
@@ -892,26 +902,26 @@ impl Game<'_> {
     pub(super) fn block_key_id(&self, key: BlockKey) -> String {
         mod_api::__private::block_key_id(key)
             .expect("invalid block key slot")
-            .to_owned()
+            .to_string()
     }
     /// The canonical item id retained by the load-owned registration slot.
     pub(super) fn item_key_id(&self, key: ItemKey) -> String {
         mod_api::__private::item_key_id(key)
             .expect("invalid item key slot")
-            .to_owned()
+            .to_string()
     }
     /// The canonical effect id retained by the load-owned registration slot.
     pub(super) fn effect_key_id(&self, key: EffectKey) -> String {
         mod_api::__private::effect_key_id(key)
             .expect("invalid effect key slot")
-            .to_owned()
+            .to_string()
     }
 
     /// The canonical fluid id retained by the completed registry.
     pub(super) fn fluid_key_id(&self, key: FluidKey) -> String {
         mod_api::__private::fluid_id(key)
             .expect("invalid fluid key slot")
-            .to_owned()
+            .to_string()
     }
     /// The key of a block in the completed registry.
     pub(super) fn block_key(&self, id: &str) -> Option<BlockKey> {
@@ -925,7 +935,7 @@ impl Game<'_> {
     pub(super) fn block_entity_type_key_id(&self, key: BlockEntityTypeKey) -> String {
         mod_api::__private::block_entity_type_name(key)
             .expect("invalid block entity type key slot")
-            .to_owned()
+            .to_string()
     }
     /// Every block key in registry order, mod blocks after vanilla's.
     pub(super) fn block_keys(&self) -> Vec<BlockKey> {
@@ -976,7 +986,7 @@ impl Game<'_> {
     /// (`{...}`); and, as `/setblock`'s argument, for anything after the
     /// block.
     pub(super) fn block_state_id(&self, name: &str) -> Option<BlockStateId> {
-        parse(&self.pack.block_registries, self.pack.assets.registry, name)
+        parse(&self.pack.block_registries, &self.pack.assets.registry, name)
     }
     /// The state `state` as `/setblock` takes it back
     /// (`BlockStateParser.serialize`): its block, then each property in
@@ -1154,7 +1164,7 @@ impl Game<'_> {
     pub(super) fn item_block(&self, item: ItemKey) -> Option<BlockKey> {
         let behaviours = self.res.behaviours();
         let id = mod_api::__private::item_key_id(item)?;
-        let block = behaviours.item_binding(id)?.block;
+        let block = behaviours.item_binding(&id)?.block;
         mod_api::__private::block_key(&behaviours.table.info(block).name)
     }
 }
@@ -1180,18 +1190,23 @@ pub(super) fn match_state_properties(
 
 /// The command registries' block table of `registry` alone, built once: what
 /// the parser checks properties against, whether a world is open or not.
-pub(super) fn block_registries(registry: &'static BlockRegistry) -> Arc<Registries> {
-    static CACHE: Mutex<Vec<(usize, Arc<Registries>)>> = Mutex::new(Vec::new());
-    let key = std::ptr::from_ref(registry) as usize;
+pub(super) fn block_registries(registry: &Arc<BlockRegistry>) -> Arc<Registries> {
+    static CACHE: Mutex<Vec<(Weak<BlockRegistry>, Arc<Registries>)>> = Mutex::new(Vec::new());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, reg)) = cache.iter().find(|(cached, _)| *cached == key) {
+    // A dead game's entry is dropped, so its address can never answer for a
+    // later registry that reuses it.
+    cache.retain(|(cached, _)| cached.strong_count() > 0);
+    if let Some((_, reg)) = cache
+        .iter()
+        .find(|(cached, _)| cached.ptr_eq(&Arc::downgrade(registry)))
+    {
         return reg.clone();
     }
     let reg = Arc::new(Registries {
         blocks: (*super::chat::block_properties(registry)).clone(),
         ..Registries::default()
     });
-    cache.push((key, reg.clone()));
+    cache.push((Arc::downgrade(registry), reg.clone()));
     reg
 }
 
@@ -1246,7 +1261,7 @@ mod tests {
 
     /// Air, a stair with two properties (its default `facing=north,half=bottom`)
     /// and wheat with an integer `age`, as `parse` reads them.
-    fn blocks() -> (Arc<Registries>, &'static BlockRegistry) {
+    fn blocks() -> (Arc<Registries>, Arc<BlockRegistry>) {
         let facts = br#"{"defaults":{"minecraft:air":0,"minecraft:oak_stairs":1,"minecraft:wheat":5},"states":[
             ["air",true,false,"","minecraft:air"],
             ["s",false,false,"",{"id":"minecraft:oak_stairs","properties":{"facing":"north","half":"bottom"}}],
@@ -1256,10 +1271,8 @@ mod tests {
             ["w",false,false,"",{"id":"minecraft:wheat","properties":{"age":"0"}}],
             ["w",false,false,"",{"id":"minecraft:wheat","properties":{"age":"1"}}]
         ]}"#;
-        let registry = Box::leak(Box::new(
-            BlockRegistry::from_facts_json(&facts[..]).unwrap(),
-        ));
-        (block_registries(registry), registry)
+        let registry = Arc::new(BlockRegistry::from_facts_json(&facts[..]).unwrap());
+        (block_registries(&registry), registry)
     }
 
     /// A state's saved NBT round-trips, in the `Name`/`Properties` form and the modern
@@ -1372,14 +1385,14 @@ mod tests {
                 host.block_item(mod_platform::__private::part_tests::block_key(
                     "minecraft:stone"
                 ))
-                .and_then(mod_api::__private::item_key_id),
+                .and_then(mod_api::__private::item_key_id).as_deref(),
                 Some("minecraft:stone")
             );
             assert_eq!(
                 host.block_item(mod_platform::__private::part_tests::block_key(
                     "minecraft:water"
                 ))
-                .and_then(mod_api::__private::item_key_id),
+                .and_then(mod_api::__private::item_key_id).as_deref(),
                 Some("minecraft:air")
             );
             let item = |id| mod_api::__private::item_key(id).unwrap();
@@ -1492,7 +1505,7 @@ mod tests {
             // read them the way a world open does.
             let items = horizon_client::items::Items::load(
                 &root,
-                game.pack.assets.registry,
+                &game.pack.assets.registry,
                 game.res.facts(),
                 &horizon_world::loot::PackOverlay::NONE,
                 game.res.item_defaults(),
@@ -1820,7 +1833,7 @@ mod tests {
     #[test]
     fn a_state_name_reads_as_setblock_reads_it_and_round_trips() {
         let (reg, registry) = blocks();
-        let id = |name: &str| parse(&reg, registry, name);
+        let id = |name: &str| parse(&reg, &registry, name);
         assert_eq!(id("minecraft:air"), Some(BlockStateId(0)));
         assert_eq!(id("oak_stairs"), Some(BlockStateId(1)));
         assert_eq!(
@@ -1861,7 +1874,7 @@ mod tests {
             "#minecraft:stairs",
             "",
         ] {
-            assert_eq!(parse(&reg, registry, name), None, "{name:?}");
+            assert_eq!(parse(&reg, &registry, name), None, "{name:?}");
         }
     }
 
@@ -1874,7 +1887,7 @@ mod tests {
             "minecraft:oak_stairs".to_owned(),
             "minecraft:wheat".to_owned(),
         ]);
-        crate::game::api_values::resolve_block_definitions(registry).unwrap();
+        crate::game::api_values::resolve_block_definitions(&registry).unwrap();
         assert_eq!(
             crate::game::api_values::default_state(part_tests::block_key("oak_stairs")).unwrap(),
             BlockStateId(1)

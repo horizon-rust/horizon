@@ -273,7 +273,7 @@ impl LevelRef {
         let answer = if let Some((entity_parts, block_parts)) =
             crate::parts::installed_block_providers(table, key.name, kind, block)
         {
-            crate::parts::ask_block_providers_ref(host, entity_parts, block_parts, at, |host| {
+            crate::parts::ask_block_providers_ref(host, &entity_parts, &block_parts, at, |host| {
                 game = key.default.and_then(|default| default(host, at));
                 game.is_some()
             })

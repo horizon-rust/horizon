@@ -1887,7 +1887,7 @@ impl Game<'_> {
         let appenders = if mod_callbacks {
             mod_api::__private::tooltip_appenders()
         } else {
-            &[]
+            mod_api::InstalledField::empty()
         };
         let mut details = horizon_client::item_tooltip::DetailMarks::new(!appenders.is_empty());
         details.start("minecraft:tropical_fish/pattern", lines.len());

@@ -13,7 +13,7 @@ impl Game<'_> {
     ) {
         if c.push_by_bubble_column(
             &self.world,
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             self.res.facts(),
             self.collision,
         ) {

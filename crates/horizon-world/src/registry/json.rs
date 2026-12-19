@@ -3,12 +3,16 @@ use super::{BlockRegistry, BlockStateId};
 use crate::compression::invalid;
 use horizon_core::fast_hash::FxHashSet;
 use serde_json::Value;
-use std::{collections::BTreeSet, io, sync::OnceLock};
+use std::{
+    collections::BTreeSet,
+    io,
+    sync::{Arc, OnceLock},
+};
 
 /// Property kinds accompany the imported state registry. Integer properties
 /// parse Java decimal strings; enum and boolean properties use exact names.
-pub struct BlockStateJsonCodec<'a> {
-    registry: &'a BlockRegistry,
+pub struct BlockStateJsonCodec {
+    registry: Arc<BlockRegistry>,
     integers: BTreeSet<(String, String)>,
     /// Names occurring on more than one state, built on the first `encode`
     /// that needs the distinction: the creation paths only decode, so they
@@ -17,9 +21,9 @@ pub struct BlockStateJsonCodec<'a> {
     /// reference alone did.
     multi_state: OnceLock<FxHashSet<String>>,
 }
-impl<'a> BlockStateJsonCodec<'a> {
+impl BlockStateJsonCodec {
     pub fn new(
-        registry: &'a BlockRegistry,
+        registry: Arc<BlockRegistry>,
         integers: BTreeSet<(String, String)>,
     ) -> io::Result<Self> {
         for (block, property) in &integers {
@@ -144,38 +148,40 @@ mod tests {
     /// bare name exactly for the default state.
     #[test]
     fn encode_branches_match_the_state_counts() {
-        let registry = BlockRegistry::from_nbt(&Tag::compound([
-            ("DataVersion", Tag::Int(crate::DATA_VERSION)),
-            (
-                "states",
-                Tag::List(
-                    [
-                        state("minecraft:air", &[]),
-                        state("minecraft:stone", &[]),
-                        state("test:log", &[("axis", "x")]),
-                        state("test:log", &[("axis", "y")]),
-                        state("test:fixed", &[("mode", "only")]),
-                    ]
-                    .into(),
+        let registry = std::sync::Arc::new(
+            BlockRegistry::from_nbt(&Tag::compound([
+                ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+                (
+                    "states",
+                    Tag::List(
+                        [
+                            state("minecraft:air", &[]),
+                            state("minecraft:stone", &[]),
+                            state("test:log", &[("axis", "x")]),
+                            state("test:log", &[("axis", "y")]),
+                            state("test:fixed", &[("mode", "only")]),
+                        ]
+                        .into(),
+                    ),
                 ),
-            ),
-            (
-                "defaults",
-                Tag::compound(
-                    [
-                        ("minecraft:air", 0),
-                        ("minecraft:stone", 1),
-                        ("test:log", 2),
-                        ("test:fixed", 4),
-                    ]
-                    .into_iter()
-                    .map(|(name, id)| (name, Tag::Int(id)))
-                    .collect::<Vec<_>>(),
+                (
+                    "defaults",
+                    Tag::compound(
+                        [
+                            ("minecraft:air", 0),
+                            ("minecraft:stone", 1),
+                            ("test:log", 2),
+                            ("test:fixed", 4),
+                        ]
+                        .into_iter()
+                        .map(|(name, id)| (name, Tag::Int(id)))
+                        .collect::<Vec<_>>(),
+                    ),
                 ),
-            ),
-        ]))
-        .unwrap();
-        let codec = BlockStateJsonCodec::new(&registry, BTreeSet::new()).unwrap();
+            ]))
+            .unwrap(),
+        );
+        let codec = BlockStateJsonCodec::new(registry.clone(), BTreeSet::new()).unwrap();
         let id = BlockStateId;
         assert_eq!(codec.encode(id(1), false).unwrap(), "\"minecraft:stone\"");
         assert_eq!(

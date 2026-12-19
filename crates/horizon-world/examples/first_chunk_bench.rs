@@ -82,8 +82,8 @@ fn tag(v: &Value) -> Tag {
 }
 
 /// The block registry from `<resources>/facts.json`, as `chunkgen_bench`
-/// builds it (leaked: `GeneratorData::load` takes a `&'static` registry).
-fn registry(resources: &Path) -> Result<&'static BlockRegistry, Error> {
+/// builds it .
+fn registry(resources: &Path) -> Result<std::sync::Arc<BlockRegistry>, Error> {
     let facts: Value = serde_json::from_str(&fs::read_to_string(resources.join("facts.json"))?)?;
     let registry = BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -100,7 +100,7 @@ fn registry(resources: &Path) -> Result<&'static BlockRegistry, Error> {
         ),
         ("defaults", tag(&facts["defaults"])),
     ]))?;
-    Ok(Box::leak(Box::new(registry)))
+    Ok(std::sync::Arc::new(registry))
 }
 
 fn ms(d: Duration) -> f64 {

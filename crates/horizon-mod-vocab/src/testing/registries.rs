@@ -45,8 +45,13 @@ impl FakeRegistries {
         let ids: Vec<_> = ids.into_iter().collect();
         crate::content::registry_keys::resolve_fluids(&ids, &[])
     }
-    pub(super) fn resolved_item_id(key: crate::ItemKey) -> Option<&'static str> {
-        crate::parts::installed()?.resolved_items.get()?.id(key.0)
+    pub(super) fn resolved_item_id(
+        key: crate::ItemKey,
+    ) -> Option<crate::parts::InstalledField<str>> {
+        crate::parts::InstalledField::try_from_installed_with(
+            crate::parts::installed(),
+            move |installed| installed.resolved_items.get()?.id(key.0),
+        )
     }
 
     /// Gives item `item` the default `component` `value`, as its item report would.
@@ -111,13 +116,13 @@ impl FakeRegistries {
     pub(super) fn has_enchantment_effect(&self, stack: &ItemStack, effect: &str) -> bool {
         Self::resolved_item_id(stack.item()).is_some_and(|item| {
             self.enchantment_effects
-                .contains(&(item.to_owned(), effect.to_owned()))
+                .contains(&(item.to_string(), effect.to_owned()))
         })
     }
     /// The slots `stack` holds, when its item has any.
     pub(super) fn container_slots(&self, stack: &ItemStack) -> Option<Vec<Option<ItemStack>>> {
         self.containers
-            .get(Self::resolved_item_id(stack.item())?)
+            .get(&*Self::resolved_item_id(stack.item())?)
             .map(|&slots| vec![None; slots])
     }
     /// The sound a bucket plays filling with `fluid` (`pickup`) or emptying it, if given.

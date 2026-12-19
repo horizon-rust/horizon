@@ -1278,7 +1278,7 @@ impl Game<'_> {
             return self.with_level(|_, level, _| level.roll_block_loot(at, state, entity, roll));
         }
         world_items!(self).block_drops(
-            self.pack.assets.registry,
+            &self.pack.assets.registry,
             state,
             roll,
             &mut self.world.random,
@@ -1584,7 +1584,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let dirt = registry.default_state("minecraft:dirt").unwrap();
             let ore = registry.default_state("minecraft:diamond_ore").unwrap();
             let pos = BlockPos::new(1, 64, 2);
@@ -1734,7 +1734,7 @@ mod tests {
                 game.world
                     .chunks
                     .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-                let registry = &game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let press = registry.default_state("test:press").unwrap();
                 let bin = registry.default_state("test:void_bin").unwrap();
                 let container = Arc::new(ModContainer {
@@ -1792,7 +1792,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let granite = registry.default_state("minecraft:granite").unwrap();
             let pos = BlockPos::new(1, 64, 2);
@@ -1898,7 +1898,7 @@ mod tests {
                 game.world
                     .chunks
                     .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-                let registry = &game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let press = registry.default_state("test:press").unwrap();
                 let granite = registry.default_state("minecraft:granite").unwrap();
                 let pos = BlockPos::new(1, 64, 2);

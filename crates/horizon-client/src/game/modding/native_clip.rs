@@ -52,7 +52,7 @@ impl FluidRayProvider for LevelFluidClip<'_> {
 }
 
 struct LevelClipRays<'a, 'r> {
-    scene: SceneCollisions<'a, 'r>,
+    scene: SceneCollisions<'a>,
     context: WorldCollisionContext<'a>,
     facts: &'a horizon_client::blocks::BlockFacts,
     tables: &'a horizon_client::mesher::MeshTables,
@@ -299,7 +299,7 @@ impl Game<'_> {
             context,
             facts: self.res.facts(),
             tables: &self.pack.context.tables,
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             anims,
         };
         let mode = match blocks {

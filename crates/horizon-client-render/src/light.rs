@@ -140,15 +140,19 @@ impl LightTables {
         self.block_masks = block_masks;
     }
     /// Full tables with the vanilla occlusion shapes from `occlusion.nbt`.
-    pub fn load(root: &Path, registry: &BlockRegistry, facts: &BlockFacts) -> crate::Result<Self> {
-        let occlusion = crate::models::load_occlusion(root, registry)?;
+    pub fn load(
+        root: &Path,
+        registry: &std::sync::Arc<BlockRegistry>,
+        facts: &BlockFacts,
+    ) -> crate::Result<Self> {
+        let occlusion = crate::models::load_occlusion(root, registry.clone())?;
         Self::load_with_occlusion(&occlusion, facts)
     }
     /// [`Self::load`] with `occlusion` already read
     /// ([`crate::models::load_occlusion`]): the face visibility loaded beside
     /// these tables reads the same `occlusion.nbt`.
     pub fn load_with_occlusion(
-        occlusion: &horizon_world::collision::CachedCollisionRegistry<'_>,
+        occlusion: &horizon_world::collision::CachedCollisionRegistry,
         facts: &BlockFacts,
     ) -> crate::Result<Self> {
         let mut tables = Self::new(facts);
@@ -4407,9 +4411,10 @@ pub(crate) mod tests {
         let Some(root) = resources() else {
             return;
         };
-        let registry = horizon_world::level::data::load_registry(&root).unwrap();
+        let registry =
+            std::sync::Arc::new(horizon_world::level::data::load_registry(&root).unwrap());
         let facts = crate::blocks::BlockFacts::load(&root, &registry).unwrap();
-        let occlusion = crate::models::load_occlusion(&root, &registry).unwrap();
+        let occlusion = crate::models::load_occlusion(&root, registry.clone()).unwrap();
 
         let plain_visibility = crate::models::load_visibility(&root, &registry).unwrap();
         let shared_visibility =

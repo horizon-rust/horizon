@@ -55,7 +55,7 @@ fn shape_tag(shape: &VoxelShape) -> Tag {
     Tag::compound(fields)
 }
 
-fn fixture() -> (BlockRegistry, crate::blocks::BlockFacts, Tag) {
+fn fixture() -> (Arc<BlockRegistry>, crate::blocks::BlockFacts, Tag) {
     let names = ["air", "soul_sand", "stone", "scaffolding", "oak_slab"];
     let states: Vec<_> = names
         .iter()
@@ -93,7 +93,7 @@ fn fixture() -> (BlockRegistry, crate::blocks::BlockFacts, Tag) {
             ),
         ),
     ]);
-    let registry = BlockRegistry::from_nbt(&registry_tag).unwrap();
+    let registry = Arc::new(BlockRegistry::from_nbt(&registry_tag).unwrap());
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "horizon-shulker-space-{}-{}",
@@ -129,7 +129,7 @@ fn fixture() -> (BlockRegistry, crate::blocks::BlockFacts, Tag) {
 
 fn check(current: Vec3, cells: &[([i32; 3], u32)], target: [i32; 3], face: u8) -> bool {
     let (registry, facts, table) = fixture();
-    let cached = CachedCollisionRegistry::from_nbt(&table, &registry).unwrap();
+    let cached = CachedCollisionRegistry::from_nbt(&table, registry.clone()).unwrap();
     let binding = BlockCollisionRegistry::new(Arc::new(cached)).unwrap();
     let mut world = crate::world::World::new(BlockStateId(0), 0);
     for x in -1..=1 {

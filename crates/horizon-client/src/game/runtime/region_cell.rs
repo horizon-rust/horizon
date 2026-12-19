@@ -436,7 +436,7 @@ impl RegionCell {
                 let game = st.game.take().expect("parked");
                 (game, std::mem::take(&mut st.inbox))
             };
-            block_states.sync(w.pack.assets.registry);
+            block_states.sync(&w.pack.assets.registry);
             Game::sync_block_change_causes();
             #[cfg(test)]
             // A one-shot fault is taken when the tick starts: one set while a tick runs hits the next, not none.

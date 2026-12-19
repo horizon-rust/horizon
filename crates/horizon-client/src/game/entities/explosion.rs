@@ -67,7 +67,7 @@ pub(super) struct ClipData<'a, 'r> {
     pub registry: &'r horizon_world::registry::BlockRegistry,
 }
 pub(super) struct ColliderRays<'a, 'r> {
-    pub scene: SceneCollisions<'a, 'r>,
+    pub scene: SceneCollisions<'a>,
     pub context: CollisionContext<'static>,
     pub clip_data: Option<ClipData<'a, 'r>>,
 }
@@ -2995,7 +2995,7 @@ mod tests {
     fn rays_reusing_their_last_block_explode_what_each_step_did() {
         let mut resources = None;
         let mut game = crate::game::game_tests::tests::server_game(&mut resources);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let states: Vec<BlockStateId> = [
             "minecraft:stone",
             "minecraft:air",

@@ -820,7 +820,7 @@ fn client_sleep_metadata_and_tick_preserve_shape_and_authoritative_positions() {
         game.mobs.push(Mob::new(66, kind, authoritative, 0.0));
         game.streaming
             .insert_remote(&mut game.world, Chunk::empty(0, 0));
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let air = registry.default_state("minecraft:air").unwrap();
         let stone = registry.default_state("minecraft:stone").unwrap();
 
@@ -3106,7 +3106,7 @@ fn client_handle_reads_answer_from_the_clients_copy() {
         let held = living.hand_item(game, Hand::Main).unwrap();
         assert_eq!(
             (
-                mod_api::__private::item_key_id(held.item()).unwrap(),
+                &*mod_api::__private::item_key_id(held.item()).unwrap(),
                 held.count()
             ),
             ("minecraft:stone", 3)
@@ -3127,7 +3127,8 @@ fn client_handle_reads_answer_from_the_clients_copy() {
         assert_eq!(
             level
                 .block(game, at)
-                .and_then(mod_api::__private::block_key_id),
+                .and_then(mod_api::__private::block_key_id)
+                .as_deref(),
             Some("minecraft:stone")
         );
         assert!(level.block_state(game, at).is_some());
@@ -6286,7 +6287,7 @@ fn placement_preview_checks_obstruction_without_changing_the_level() {
     if !resources.join("block-behaviours.json").exists() {
         return;
     }
-    let registry = load_registry(&resources).unwrap();
+    let registry = std::sync::Arc::new(load_registry(&resources).unwrap());
     let behaviours = Behaviours::load(&registry, &resources).unwrap();
     let mut base = Level {
         air: registry.default_state("minecraft:air").unwrap(),
@@ -6514,7 +6515,7 @@ fn a_rocket_used_while_gliding_ends_the_click() {
         eprintln!("skipping: no prepared resources in {}", root.display());
         return;
     }
-    let registry = horizon_world::level::data::load_registry(&root).unwrap();
+    let registry = std::sync::Arc::new(horizon_world::level::data::load_registry(&root).unwrap());
     let facts = horizon_client::blocks::BlockFacts::load(&root, &registry).unwrap();
     let defaults = horizon_world::item_defaults::read(&root).unwrap();
     let items = horizon_client::items::Items::load(

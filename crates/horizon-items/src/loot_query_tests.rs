@@ -326,6 +326,7 @@ fn queried_ability_tags_use_prepared_item_sets() {
         std::fs::File::open(root.join("facts.json")).unwrap(),
     )
     .unwrap();
+    let registry = std::sync::Arc::new(registry);
     let facts = crate::blocks::BlockFacts::load(&root, &registry).unwrap();
     let defaults = horizon_world::item_defaults::read(&root).unwrap();
     let items = Items::load(&root, &registry, &facts, &PackOverlay::NONE, &defaults).unwrap();

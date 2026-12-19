@@ -1,13 +1,13 @@
 use super::*;
 /// The world fluids the mods declared in code, once they have all registered.
-pub fn declared_world_fluids() -> &'static [(String, crate::WorldFluid)] {
-    installed().map_or(&[], |installed| &installed.world_fluids)
+pub fn declared_world_fluids() -> InstalledField<[(String, crate::WorldFluid)]> {
+    InstalledField::from_installed(installed(), &[], |installed| &installed.world_fluids)
 }
 
 impl HookParts {
-    pub(crate) fn fluid<'k>(
+    pub(crate) fn fluid<S: AsRef<str>>(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        id: impl FnOnce() -> Option<S>,
     ) -> &[Attached<dyn FluidPart>] {
         attached(&self.fluids, id)
     }
@@ -20,9 +20,9 @@ impl dyn Registrar + '_ {
     }
 }
 
-pub(crate) fn resolved_fluids() -> &'static OnceLock<horizon_mod_runtime::registry_keys::Names> {
+pub(crate) fn resolved_fluids() -> InstalledField<OnceLock<horizon_mod_runtime::registry_keys::Names>> {
     static EMPTY: OnceLock<horizon_mod_runtime::registry_keys::Names> = OnceLock::new();
-    installed().map_or(&EMPTY, |installed| &installed.fluids)
+    InstalledField::from_installed(installed(), &EMPTY, |installed| &installed.fluids)
 }
 
 /// Registrar operations for fluids.

@@ -87,8 +87,8 @@ impl<E: std::fmt::Display> std::fmt::Display for CollisionQueryError<E> {
 }
 impl<E: std::error::Error + 'static> std::error::Error for CollisionQueryError<E> {}
 
-pub struct BlockCollisionRegistry<'r> {
-    cached: Arc<CachedCollisionRegistry<'r>>,
+pub struct BlockCollisionRegistry {
+    cached: Arc<CachedCollisionRegistry>,
     dynamic: HashMap<BlockStateId, DynamicSupport>,
     contextual: HashMap<BlockStateId, ContextualRule>,
     /// Per state: 1 a shape reaching out of its cell, 2 a moving piston, 4 always empty, 8 a
@@ -96,15 +96,15 @@ pub struct BlockCollisionRegistry<'r> {
     scan_flags: Vec<u8>,
     /// Piston and piston-head states for moving-piston collision; None in
     /// registries without pistons.
-    pistons: Option<PistonBlockBindings<'r>>,
+    pistons: Option<PistonBlockBindings>,
 }
 enum ContextualRule {
     Scaffolding(ScaffoldingCollision),
     Liquid(LiquidCollision),
     PowderSnow,
 }
-impl<'r> BlockCollisionRegistry<'r> {
-    pub fn new(cached: Arc<CachedCollisionRegistry<'r>>) -> io::Result<Self> {
+impl BlockCollisionRegistry {
+    pub fn new(cached: Arc<CachedCollisionRegistry>) -> io::Result<Self> {
         let mut dynamic = HashMap::new();
         let mut contextual = HashMap::new();
         let mut scan_flags = Vec::with_capacity(cached.registry().len());
@@ -161,7 +161,7 @@ impl<'r> BlockCollisionRegistry<'r> {
                 dynamic.insert(id, rule);
             }
         }
-        let pistons = PistonBlockBindings::new(cached.registry()).ok();
+        let pistons = PistonBlockBindings::new(cached.registry_arc()).ok();
         Ok(Self {
             cached,
             dynamic,
@@ -170,7 +170,7 @@ impl<'r> BlockCollisionRegistry<'r> {
             pistons,
         })
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
+    pub fn registry(&self) -> &BlockRegistry {
         self.cached.registry()
     }
     /// Whether `state`'s block takes its shapes from its block entity
@@ -199,10 +199,10 @@ impl<'r> BlockCollisionRegistry<'r> {
             .map_err(CollisionQueryError::Context)
     }
     /// The piston states behind `PistonMovingBlockEntity.getCollisionShape`.
-    pub fn pistons(&self) -> Option<&PistonBlockBindings<'r>> {
+    pub fn pistons(&self) -> Option<&PistonBlockBindings> {
         self.pistons.as_ref()
     }
-    pub fn cached_shapes(&self) -> &CachedCollisionRegistry<'r> {
+    pub fn cached_shapes(&self) -> &CachedCollisionRegistry {
         &self.cached
     }
     /// Immutable cursor-filter metadata, prepared once for this registry.

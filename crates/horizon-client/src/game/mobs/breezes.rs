@@ -148,7 +148,7 @@ mod tests {
     fn the_dust_of_a_breeze_on_a_fence_keeps_the_client_level_random() {
         let mut resources = None;
         let mut game = game_with_breeze(Vec3::new(8.5, 65.5, 8.5), &mut resources);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         let fence = registry.default_state("minecraft:oak_fence").unwrap();
         game.world.set(8, 63, 8, stone).unwrap();
@@ -247,7 +247,7 @@ mod tests {
     fn the_ground_of_a_breeze_is_the_fence_wall_or_gate_it_stands_on() {
         let mut resources = None;
         let mut game = game_with_breeze(Vec3::new(8.5, 65.5, 8.5), &mut resources);
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let stone = registry.default_state("minecraft:stone").unwrap();
         game.world.set(8, 63, 8, stone).unwrap();
         game.mobs[0].on_ground = true;

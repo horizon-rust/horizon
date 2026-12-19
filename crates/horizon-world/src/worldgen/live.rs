@@ -39,7 +39,7 @@ pub enum PlacedFeatureOutcome {
 pub struct LiveFeatures {
     data: Arc<GeneratorData>,
     catalog: FeatureCatalog,
-    bindings: FeatureBlockBindings<'static>,
+    bindings: FeatureBlockBindings,
     blocks: FeatureBlocks,
     configured: Cache<FeatureDefinition>,
     placed: Cache<PlacedFeatureDefinition>,
@@ -105,7 +105,7 @@ impl LiveFeatures {
         let Some(resources) = &data.feature_resources else {
             return Ok(None);
         };
-        let registry = data.registry();
+        let registry = data.registry_arc();
         let mut feature_tags = TagDefinitions::default();
         for (name, json) in &resources.feature_tags {
             feature_tags.apply_json(name, "vanilla", json)?;
@@ -133,7 +133,7 @@ impl LiveFeatures {
                 .with_block_properties(&blocks.properties)?
                 .with_state_providers(
                     StateProviderBindings::new(
-                        registry,
+                        registry.clone(),
                         data.integers().clone(),
                         &data.block_tags,
                     )?
@@ -142,7 +142,7 @@ impl LiveFeatures {
                     .with_biomes(biomes),
                     StateProviderCatalog::from_resources(&resources.state_providers)?,
                     BlockPlacementBindings::new(
-                        registry,
+                        registry.clone(),
                         &blocks.properties,
                         &blocks.double_plants,
                         &blocks.mossy_carpets,
@@ -227,7 +227,7 @@ impl LiveFeatures {
             data: data.clone(),
             catalog,
             bindings,
-            blocks: FeatureBlocks::from_registry(registry)?,
+            blocks: FeatureBlocks::from_registry(&registry)?,
             configured: Mutex::new(HashMap::new()),
             placed: Mutex::new(HashMap::new()),
             configured_ids: OnceLock::new(),

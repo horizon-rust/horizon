@@ -50,7 +50,7 @@ fn click_sign(
     );
     game.yaw = 0.0;
     game.pitch = 0.0;
-    let registry = &game.pack.assets.registry;
+    let registry = game.pack.assets.registry.clone();
     let mut state = registry
         .state(registry.default_state(sign_block)?)
         .cloned()?;

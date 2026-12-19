@@ -108,22 +108,24 @@ fn run_in(
             Tag::compound(fields)
         })
         .collect();
-    let registry = BlockRegistry::from_nbt(&Tag::compound([
-        ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-        ("states", Tag::List(states.clone())),
-        (
-            "defaults",
-            Tag::compound([
-                ("minecraft:air", Tag::Int(0)),
-                ("minecraft:stone", Tag::Int(1)),
-                ("minecraft:water", Tag::Int(2)),
-                ("minecraft:bubble_column", Tag::Int(18)),
-                ("minecraft:tnt", Tag::Int(TNT as i32)),
-                ("minecraft:honey_block", Tag::Int(HONEY as i32)),
-            ]),
-        ),
-    ]))
-    .unwrap();
+    let registry = Arc::new(
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+            ("states", Tag::List(states.clone())),
+            (
+                "defaults",
+                Tag::compound([
+                    ("minecraft:air", Tag::Int(0)),
+                    ("minecraft:stone", Tag::Int(1)),
+                    ("minecraft:water", Tag::Int(2)),
+                    ("minecraft:bubble_column", Tag::Int(18)),
+                    ("minecraft:tnt", Tag::Int(TNT as i32)),
+                    ("minecraft:honey_block", Tag::Int(HONEY as i32)),
+                ]),
+            ),
+        ]))
+        .unwrap(),
+    );
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "horizon-client-arrow-{}-{}",
@@ -155,7 +157,7 @@ fn run_in(
         ),
     ]);
     let collision = BlockCollisionRegistry::new(Arc::new(
-        CachedCollisionRegistry::from_nbt(&table, &registry).unwrap(),
+        CachedCollisionRegistry::from_nbt(&table, registry.clone()).unwrap(),
     ))
     .unwrap();
     let fluids = FluidResources::from_registry(&registry, &facts, &BTreeSet::new()).unwrap();

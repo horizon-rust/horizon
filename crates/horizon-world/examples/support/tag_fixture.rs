@@ -164,7 +164,7 @@ fn shape(value: VoxelShape, full: bool) -> Tag {
     tag
 }
 
-pub(super) fn load() -> io::Result<(BlockRegistry, Behaviours)> {
+pub(super) fn load() -> io::Result<(std::sync::Arc<BlockRegistry>, Behaviours)> {
     let scratch = Scratch::create()?;
     let root = &scratch.0;
     let mut blocks = Vec::new();
@@ -206,7 +206,7 @@ pub(super) fn load() -> io::Result<(BlockRegistry, Behaviours)> {
         "facts.json",
         json!({ "states": states, "defaults": defaults }),
     )?;
-    let registry = data::load_registry(root)?;
+    let registry = std::sync::Arc::new(data::load_registry(root)?);
     let mut identities = Vec::with_capacity(registry.len());
     let mut cached_shapes = Vec::with_capacity(registry.len());
     let mut behaviour_rows = Vec::with_capacity(registry.len());

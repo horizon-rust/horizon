@@ -961,20 +961,22 @@ mod tests {
             .collect();
         let mut names: Vec<&str> = BLOCKS.iter().map(|&(name, ..)| name).collect();
         names.dedup();
-        let registry = BlockRegistry::from_nbt(&Tag::compound([
-            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-            ("states", Tag::List(states.clone())),
-            (
-                "defaults",
-                Tag::compound([
-                    ("minecraft:air", Tag::Int(0)),
-                    ("minecraft:stone", Tag::Int(1)),
-                    ("minecraft:pale_oak_log", Tag::Int(2)),
-                    ("minecraft:creaking_heart", Tag::Int(3)),
-                ]),
-            ),
-        ]))
-        .unwrap();
+        let registry = Arc::new(
+            BlockRegistry::from_nbt(&Tag::compound([
+                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                ("states", Tag::List(states.clone())),
+                (
+                    "defaults",
+                    Tag::compound([
+                        ("minecraft:air", Tag::Int(0)),
+                        ("minecraft:stone", Tag::Int(1)),
+                        ("minecraft:pale_oak_log", Tag::Int(2)),
+                        ("minecraft:creaking_heart", Tag::Int(3)),
+                    ]),
+                ),
+            ]))
+            .unwrap(),
+        );
         let facts = crate::blocks::BlockFacts {
             states: BLOCKS
                 .iter()
@@ -1006,7 +1008,7 @@ mod tests {
                             ),
                         ),
                     ]),
-                    &registry,
+                    registry.clone(),
                 )
                 .unwrap(),
             ))
@@ -1051,7 +1053,7 @@ mod tests {
                     })),
                 ),
             ]),
-            &registry,
+            registry.clone(),
         )
         .unwrap();
         let movement = properties.bind(&Default::default()).unwrap();

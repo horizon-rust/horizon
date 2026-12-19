@@ -59,7 +59,7 @@ impl FeatureType for Pillar {
 /// The engine's side of placement: air everywhere except a stone at (1, 65, 0), a surface at 64,
 /// and every write recorded.
 struct World {
-    registry: &'static BlockRegistry,
+    registry: Arc<BlockRegistry>,
     air: BlockStateId,
     stone: BlockStateId,
     biome: Option<&'static str>,
@@ -70,11 +70,11 @@ struct World {
     flags: Vec<i32>,
 }
 impl World {
-    fn new(registry: &'static BlockRegistry) -> Self {
+    fn new(registry: Arc<BlockRegistry>) -> Self {
         Self {
-            registry,
             air: registry.default_state("minecraft:air").unwrap(),
             stone: registry.default_state("minecraft:stone").unwrap(),
+            registry,
             biome: None,
             seed: Some(0),
             dimension: Some("minecraft:overworld"),
@@ -89,7 +89,7 @@ impl World {
 }
 impl ModFeatureWorld for World {
     fn registry(&self) -> Option<&BlockRegistry> {
-        Some(self.registry)
+        Some(&self.registry)
     }
     fn block(&mut self, position: [i32; 3]) -> Option<BlockStateId> {
         Some(if position == [1, 65, 0] {
@@ -167,7 +167,7 @@ impl ModFeatureRandom for Fixed {
 }
 
 /// Air and stone, before the game has bound the mods' block snapshot to them.
-fn unbound_registry() -> &'static BlockRegistry {
+fn unbound_registry() -> Arc<BlockRegistry> {
     let facts = serde_json::json!({
         "states": [
             ["air", true, false, "", {"id":"minecraft:air","properties":{}}],
@@ -175,15 +175,13 @@ fn unbound_registry() -> &'static BlockRegistry {
         ],
         "defaults":{"minecraft:air":0,"minecraft:stone":1}
     });
-    Box::leak(Box::new(
-        BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap(),
-    ))
+    Arc::new(BlockRegistry::from_facts_json(facts.to_string().as_bytes()).unwrap())
 }
 
 /// Air and stone, resolved for the mods as the game resolves a world's blocks.
-fn registry() -> &'static BlockRegistry {
+fn registry() -> Arc<BlockRegistry> {
     let registry = unbound_registry();
-    crate::game::api_values::resolve_block_definitions(registry).unwrap();
+    crate::game::api_values::resolve_block_definitions(&registry).unwrap();
     registry
 }
 
@@ -192,7 +190,7 @@ fn pillar_adapter() -> TypeAdapter {
     TypeAdapter {
         owner: Owner {
             mod_id: "test",
-            id: "test:pillar",
+            id: "test:pillar".into(),
         },
         config: pillar_config().into(),
         feature_type: Arc::new(Pillar {
@@ -220,7 +218,7 @@ fn a_registered_feature_type_decodes_and_places_through_the_engine_world() {
     let pillar = types["test:pillar"]
         .decode(r#"{"type":"test:pillar","height":3}"#)
         .unwrap();
-    let mut world = World::new(registry);
+    let mut world = World::new(registry.clone());
     assert_eq!(
         pillar.place(&mut world, &mut Fixed(1), [0, 70, 0]),
         Ok(true)
@@ -248,7 +246,7 @@ fn a_features_config_is_decoded_against_the_types_schema() {
     let leaning = pillar
         .decode(r#"{"type":"test:pillar","height":1}"#)
         .unwrap();
-    let mut world = World::new(registry);
+    let mut world = World::new(registry.clone());
     assert_eq!(
         leaning.place(&mut world, &mut Fixed(1), [4, 70, 0]),
         Ok(true)
@@ -257,7 +255,7 @@ fn a_features_config_is_decoded_against_the_types_schema() {
     let upright = pillar
         .decode(r#"{"type":"test:pillar","height":1,"lean":false}"#)
         .unwrap();
-    let mut world = World::new(registry);
+    let mut world = World::new(registry.clone());
     assert_eq!(
         upright.place(&mut world, &mut Fixed(1), [4, 70, 0]),
         Ok(true)
@@ -296,7 +294,7 @@ fn a_feature_decoded_before_the_block_snapshot_is_bound_places_once_it_is() {
     let pillar = adapter
         .decode(r#"{"type":"test:pillar","height":1,"lean":false}"#)
         .unwrap();
-    let mut world = World::new(registry);
+    let mut world = World::new(registry.clone());
     let unbound = pillar.place(&mut world, &mut Fixed(0), [0, 70, 0]);
     assert!(
         unbound.as_ref().is_err_and(|e| e.contains("not bound")),
@@ -304,8 +302,8 @@ fn a_feature_decoded_before_the_block_snapshot_is_bound_places_once_it_is() {
     );
     assert!(world.writes.is_empty());
 
-    crate::game::api_values::resolve_block_definitions(registry).unwrap();
-    let mut world = World::new(registry);
+    crate::game::api_values::resolve_block_definitions(&registry).unwrap();
+    let mut world = World::new(registry.clone());
     assert_eq!(
         pillar.place(&mut world, &mut Fixed(0), [0, 70, 0]),
         Ok(true)
@@ -322,7 +320,7 @@ impl FeatureType for Breaks {
             "{} {} {}",
             call.id,
             call.hook,
-            call.part.unwrap_or_default()
+            call.part.as_deref().unwrap_or_default()
         )
     }
 }
@@ -344,13 +342,13 @@ fn a_panic_in_a_mod_feature_propagates_naming_the_mod_and_type() {
     let breaks = TypeAdapter {
         owner: Owner {
             mod_id: "breaker",
-            id: "breaker:boulder",
+            id: Arc::from("breaker:boulder"),
         },
         config: Arc::new([]),
         feature_type: Arc::new(Breaks),
     };
     let broken = breaks.decode(r#"{"type":"breaker:boulder"}"#).unwrap();
-    let mut world = World::new(registry);
+    let mut world = World::new(registry.clone());
     let placed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         broken.place(&mut world, &mut Fixed(0), [0, 0, 0])
     }));
@@ -391,7 +389,7 @@ fn a_features_block_writes_keep_their_flags() {
     let flagged = TypeAdapter {
         owner: Owner {
             mod_id: "test",
-            id: "test:flags",
+            id: "test:flags".into(),
         },
         config: Arc::new([]),
         feature_type: Arc::new(Flagged {
@@ -399,7 +397,7 @@ fn a_features_block_writes_keep_their_flags() {
         }),
     };
     let feature = flagged.decode(r#"{"type":"test:flags"}"#).unwrap();
-    let mut world = World::new(registry);
+    let mut world = World::new(registry.clone());
     assert_eq!(
         feature.place(&mut world, &mut Fixed(0), [2, 70, 3]),
         Ok(true)
@@ -523,7 +521,7 @@ fn a_feature_queries_the_published_biome_key_snapshot_and_places_by_biome() {
     let adapter = TypeAdapter {
         owner: Owner {
             mod_id: "test",
-            id: "test:biome_placer",
+            id: "test:biome_placer".into(),
         },
         config: Arc::new([]),
         feature_type: placer.clone(),
@@ -531,7 +529,7 @@ fn a_feature_queries_the_published_biome_key_snapshot_and_places_by_biome() {
     let feature = adapter.decode(r#"{"type":"test:biome_placer"}"#).unwrap();
 
     // No biome-key snapshot published yet: biome() answers None and places nothing.
-    let mut world = World::new(registry).with_biome("minecraft:plains");
+    let mut world = World::new(registry.clone()).with_biome("minecraft:plains");
     assert_eq!(
         feature.place(&mut world, &mut Fixed(0), [2, 64, 3]),
         Ok(false)
@@ -546,10 +544,10 @@ fn a_feature_queries_the_published_biome_key_snapshot_and_places_by_biome() {
     ));
     let plains_gen1 = gen1.key("minecraft:plains").unwrap();
     let desert_gen1 = gen1.key("minecraft:desert").unwrap();
-    super::super::native_worldgen::publish_biome_keys(registry, Some(gen1));
+    super::super::native_worldgen::publish_biome_keys(&registry, Some(gen1));
     *placer.expected.lock().unwrap() = Some(plains_gen1);
 
-    let mut plains_world = World::new(registry).with_biome("minecraft:plains");
+    let mut plains_world = World::new(registry.clone()).with_biome("minecraft:plains");
     assert_eq!(
         feature.place(&mut plains_world, &mut Fixed(0), [2, 64, 3]),
         Ok(true)
@@ -557,7 +555,7 @@ fn a_feature_queries_the_published_biome_key_snapshot_and_places_by_biome() {
     assert_eq!(plains_world.writes, [([2, 64, 3], plains_world.stone)]);
     assert_eq!(placer.seen.lock().unwrap().pop(), Some(Some(plains_gen1)));
 
-    let mut desert_world = World::new(registry).with_biome("minecraft:desert");
+    let mut desert_world = World::new(registry.clone()).with_biome("minecraft:desert");
     assert_eq!(
         feature.place(&mut desert_world, &mut Fixed(0), [2, 64, 3]),
         Ok(false)
@@ -565,7 +563,7 @@ fn a_feature_queries_the_published_biome_key_snapshot_and_places_by_biome() {
     assert!(desert_world.writes.is_empty());
     assert_eq!(placer.seen.lock().unwrap().pop(), Some(Some(desert_gen1)));
 
-    let mut unavailable_world = World::new(registry);
+    let mut unavailable_world = World::new(registry.clone());
     assert_eq!(
         feature.place(&mut unavailable_world, &mut Fixed(0), [2, 64, 3]),
         Ok(false)
@@ -580,9 +578,9 @@ fn a_feature_queries_the_published_biome_key_snapshot_and_places_by_biome() {
     ));
     let plains_gen2 = gen2.key("minecraft:plains").unwrap();
     assert_ne!(plains_gen1, plains_gen2);
-    super::super::native_worldgen::publish_biome_keys(registry, Some(gen2));
+    super::super::native_worldgen::publish_biome_keys(&registry, Some(gen2));
 
-    let mut reloaded_world = World::new(registry).with_biome("minecraft:plains");
+    let mut reloaded_world = World::new(registry.clone()).with_biome("minecraft:plains");
     assert_eq!(
         feature.place(&mut reloaded_world, &mut Fixed(0), [2, 64, 3]),
         Ok(false)
@@ -614,14 +612,14 @@ fn feature_context_forwards_seed_and_dimension() {
     let adapter = TypeAdapter {
         owner: Owner {
             mod_id: "test",
-            id: "test:recorder",
+            id: "test:recorder".into(),
         },
         config: Arc::new([]),
         feature_type: Arc::new(Recorder(seen.clone())),
     };
     let feature = adapter.decode(r#"{"type":"test:recorder"}"#).unwrap();
 
-    let mut world = World::new(registry);
+    let mut world = World::new(registry.clone());
     world.seed = Some(42);
     world.dimension = Some("minecraft:the_nether");
     assert_eq!(

@@ -1115,7 +1115,7 @@ pub(super) mod tests {
             // and air above, across calculateOpenWater's whole 5x4x5 area. The read
             // answers live, with no bite and no bobbing tick in between.
             let (water, stone) = {
-                let registry = &game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 (
                     registry.default_state("minecraft:water").unwrap(),
                     registry.default_state("minecraft:stone").unwrap(),

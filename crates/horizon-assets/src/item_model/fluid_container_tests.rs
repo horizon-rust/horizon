@@ -19,8 +19,8 @@ struct Fluids {
     held: Option<&'static str>,
 }
 impl ItemEnv for Fluids {
-    fn stack_fluid(&self, _stack: &StackView) -> Option<&str> {
-        self.held
+    fn stack_fluid(&self, _stack: &StackView) -> Option<std::borrow::Cow<'_, str>> {
+        self.held.map(std::borrow::Cow::Borrowed)
     }
     fn fluid_appearance(&self, fluid: &str) -> Option<FluidAppearance> {
         (fluid == "mod:gas").then(|| FluidAppearance {
@@ -195,7 +195,7 @@ struct CountedFluids {
     lookups: std::cell::Cell<usize>,
 }
 impl ItemEnv for CountedFluids {
-    fn stack_fluid(&self, stack: &StackView) -> Option<&str> {
+    fn stack_fluid(&self, stack: &StackView) -> Option<std::borrow::Cow<'_, str>> {
         self.fluids.stack_fluid(stack)
     }
     fn fluid_appearance(&self, fluid: &str) -> Option<FluidAppearance> {

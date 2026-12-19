@@ -387,7 +387,7 @@ mod tests {
                 "minecraft:block_entity_type".into(),
                 horizon_protocol::registry::Ids::from_names(vec!["minecraft:chest".into()]),
             );
-        (game.pack.assets.registry)
+        game.pack.assets.registry
             .default_state("minecraft:chest")
             .unwrap()
     }

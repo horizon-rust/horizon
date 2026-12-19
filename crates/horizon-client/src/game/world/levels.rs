@@ -70,10 +70,9 @@ impl EntityCountView<'_> {
         for mob in self.mobs.iter().filter(|mob| !mob.removed) {
             *counts.entry(&mob.kind.id).or_default() += 1;
         }
+        let catalog = super::general::general_type_catalog();
         for row in self.general.iter() {
-            *counts
-                .entry(super::general::general_type_catalog().key(row.type_slot))
-                .or_default() += 1;
+            *counts.entry(catalog.key(row.type_slot)).or_default() += 1;
         }
         for row in self.others {
             *counts.entry(&row.kind).or_default() += 1;
@@ -3402,7 +3401,7 @@ mod tests {
         );
         let save = SaveDir::new(dimension_dir(&world, extra.id()), LevelShape::OVERWORLD);
         let read_back = save
-            .load(0, 0, game.pack.assets.registry, world_biomes!(game))
+            .load(0, 0, &game.pack.assets.registry, world_biomes!(game))
             .expect("the closed level's chunk is not in the region file");
         assert_eq!(
             read_back.block(1, 70, 2),
@@ -3487,7 +3486,7 @@ mod tests {
         game.close_parked_level(extra).unwrap();
         let save = SaveDir::new(dimension_dir(&world, extra.id()), LevelShape::OVERWORLD);
         let read_back = save
-            .load(0, 0, game.pack.assets.registry, world_biomes!(game))
+            .load(0, 0, &game.pack.assets.registry, world_biomes!(game))
             .expect("the closed level's chunk is not in the region file");
         assert_eq!(
             read_back.block(1, 70, 2),
@@ -3509,7 +3508,7 @@ mod tests {
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
         game.enter_level(Dim::Nether).unwrap();
-        let registry = game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let gold = registry.default_state("minecraft:gold_block").unwrap();
         for x in [0, 1] {
             let mut chunk = Chunk::with_layout(x, 0, game.world.shape.column());
@@ -3542,7 +3541,7 @@ mod tests {
             horizon_client::save::LevelShape::NETHER,
         );
         for x in [0, 1] {
-            let chunk = save.load(x, 0, registry, world_biomes!(game)).unwrap();
+            let chunk = save.load(x, 0, &registry, world_biomes!(game)).unwrap();
             assert_eq!(chunk.block(1, 70, 2), gold);
         }
     }
@@ -3625,7 +3624,7 @@ mod tests {
         game.close_parked_level(extra).unwrap();
         let save = SaveDir::new(dimension_dir(&world, extra.id()), LevelShape::OVERWORLD);
         let read_back = save
-            .load(0, 0, game.pack.assets.registry, world_biomes!(game))
+            .load(0, 0, &game.pack.assets.registry, world_biomes!(game))
             .expect("the closed level's chunk is not in the region file");
         assert_eq!(
             read_back.block(1, 70, 2),
@@ -3898,7 +3897,7 @@ mod tests {
         let _ = save
             .tables
             .get_or_init(|| Arc::new(horizon_client::save::SaveTables::new(&game.pack.assets)));
-        save.load(key.0, key.1, game.pack.assets.registry, world_biomes!(game))
+        save.load(key.0, key.1, &game.pack.assets.registry, world_biomes!(game))
     }
 
     /// The block ticks a saved chunk holds, with the delays it was written with.

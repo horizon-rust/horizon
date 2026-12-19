@@ -1640,7 +1640,7 @@ impl Game<'_> {
         for shot in &self.creatures.projectiles {
             let kind = match &shot.kind {
                 ProjectileKind::Arrow {
-                    effect: Some(("minecraft:glowing", 200)),
+                    effect: Some((std::borrow::Cow::Borrowed("minecraft:glowing"), 200)),
                     ..
                 } => "minecraft:spectral_arrow",
                 ProjectileKind::Arrow { .. } => "minecraft:arrow",

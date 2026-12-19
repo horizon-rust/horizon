@@ -121,7 +121,7 @@ fn a_mob_bounces_off_a_bouncy_block_and_not_off_stone() {
         return;
     }
     let assets = crate::assets::Assets::load(&root).unwrap();
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
     let motion = crate::motion::MotionResources::load(&root, &assets).unwrap();
     let data = super::super::MobData::load(&root, &facts);
@@ -253,7 +253,7 @@ fn a_ridden_horse_floats_in_deep_water() {
         return;
     }
     let assets = crate::assets::Assets::load(&root).unwrap();
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
     let motion = crate::motion::MotionResources::load(&root, &assets).unwrap();
     let data = super::super::MobData::load(&root, &facts);
@@ -408,7 +408,7 @@ fn a_falling_mob_lands_on_a_shulker_or_a_held_happy_ghast() {
         return;
     }
     let assets = crate::assets::Assets::load(&root).unwrap();
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
     let motion = crate::motion::MotionResources::load(&root, &assets).unwrap();
     let data = super::super::MobData::load(&root, &facts);

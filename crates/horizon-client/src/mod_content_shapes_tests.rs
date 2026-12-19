@@ -30,14 +30,14 @@ fn content_shapes_drive_outline_and_collision() {
     );
     let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
     let assets = Assets::load(&root).unwrap();
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let facts = BlockFacts::load(&root, registry).unwrap();
     let (named, _) = nbt::read_named(
         &fs::read(root.join("cached-collision.nbt")).unwrap(),
         nbt::Limits::tables(),
     )
     .unwrap();
-    let collision = CachedCollisionRegistry::from_nbt(&named.tag, registry).unwrap();
+    let collision = CachedCollisionRegistry::from_nbt(&named.tag, registry.clone()).unwrap();
     for axis in ["x", "y", "z"] {
         let state = (0..registry.len())
             .map(|i| BlockStateId(i as u32))
@@ -266,7 +266,7 @@ fn connecting_blocks_and_vanilla_fences_use_content_tags() {
     )
     .unwrap();
     let assets = Assets::load(&root).unwrap();
-    let registry = assets.registry;
+    let registry = &assets.registry;
     let b = Behaviours::load(registry, &root).unwrap();
 
     struct Level {
@@ -341,9 +341,11 @@ fn connecting_blocks_and_vanilla_fences_use_content_tags() {
     let facts = BlockFacts::load(&root, registry).unwrap();
     let outline = &facts.get(joined).outline;
     assert_eq!(outline.len(), thin.boxes().len());
-    let file =
-        horizon_world::registry::BlockTableFile::open(&root.join("cached-collision.nbt"), registry)
-            .unwrap();
+    let file = horizon_world::registry::BlockTableFile::open(
+        &root.join("cached-collision.nbt"),
+        registry.clone(),
+    )
+    .unwrap();
     let cached = horizon_world::collision::CachedCollisionRegistry::from_table(
         file.table("collision").unwrap(),
     )

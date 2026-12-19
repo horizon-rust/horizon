@@ -1098,7 +1098,7 @@ impl Goal for LongJump {
             .extra
             .effects
             .iter()
-            .find(|e| e.id == "minecraft:jump_boost")
+            .find(|e| &*e.id == "minecraft:jump_boost")
             .map_or(0.0, |e| f64::from(0.1_f32 * (e.amplifier + 1) as f32));
         m.velocity = jump.scale((len + boost) / len);
         self.mid_jump = true;

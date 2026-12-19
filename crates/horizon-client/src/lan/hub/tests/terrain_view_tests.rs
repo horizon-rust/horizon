@@ -440,7 +440,7 @@ fn saved_far_view_uses_resident_faces_and_preserves_the_save() {
     let biomes = Arc::new(
         Biomes::load_for_server(&ResourceRoot::directory(root.path().to_owned())).unwrap(),
     );
-    let registry: &'static BlockRegistry = Box::leak(Box::new(
+    let registry = Arc::new(
         BlockRegistry::from_facts_json(
             br#"{"defaults":{"minecraft:air":0,"minecraft:stone":1,"minecraft:chest":2},
             "states":[["air",true,false,"","minecraft:air"],
@@ -449,7 +449,7 @@ fn saved_far_view_uses_resident_faces_and_preserves_the_save() {
                 .as_slice(),
         )
         .unwrap(),
-    ));
+    );
     let save = Arc::new(SaveDir::new(
         root.path().join("save"),
         LevelShape::OVERWORLD,
@@ -467,9 +467,9 @@ fn saved_far_view_uses_resident_faces_and_preserves_the_save() {
     chunk
         .block_entities
         .push(((12 * 16 + x, y, z), BlockEntity::Chest(vec![None; 27])));
-    save.save(&[Arc::new(chunk)], registry, &biomes).unwrap();
+    save.save(&[Arc::new(chunk)], &registry, &biomes).unwrap();
 
-    let mut far = Far::new(24, registry, biomes.clone());
+    let mut far = Far::new(24, registry.clone(), biomes.clone());
     far.set_level(DIM, &save, &hub.encoder);
     hub.far = Some(far);
     let get = |far: &mut Far, world: &World, protected| {
@@ -540,7 +540,7 @@ fn saved_far_view_uses_resident_faces_and_preserves_the_save() {
     let exposed = get(hub.far.as_mut().unwrap(), &world, true);
     assert_eq!(section_state(&exposed, CHEST), 2);
     assert_eq!(exposed.chunk.block_entities.len(), 1);
-    let saved = save.load_far(12, 0, registry, &biomes).unwrap();
+    let saved = save.load_far(12, 0, &registry, &biomes).unwrap();
     assert_eq!(saved.block(x, y, z), BlockStateId(2));
     assert_eq!(saved.block_entities.len(), 1);
 }

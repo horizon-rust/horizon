@@ -100,7 +100,7 @@ fn fixture_chunk(x: i32, z: i32, generation: u32) -> Chunk {
     chunk
 }
 
-fn fixture_registry() -> Result<&'static BlockRegistry, Error> {
+fn fixture_registry() -> Result<std::sync::Arc<BlockRegistry>, Error> {
     let names: Vec<String> = STATES.iter().map(|s| s.to_string()).collect();
     let registry = BlockRegistry::from_nbt(&Tag::compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
@@ -123,7 +123,7 @@ fn fixture_registry() -> Result<&'static BlockRegistry, Error> {
             ),
         ),
     ]))?;
-    Ok(Box::leak(Box::new(registry)))
+    Ok(std::sync::Arc::new(registry))
 }
 
 /// Synthetic biomes (one biome, id 0), built under `dir` and removed again:
@@ -370,7 +370,7 @@ fn run_inner(args: &Args, root: &Path) -> Result<serde_json::Value, Error> {
         let timer = Timer::start();
         for _ in 0..4 {
             for generation in &generations {
-                save.save_later(generation, registry, &biomes)?;
+                save.save_later(generation, registry.clone(), &biomes)?;
             }
         }
         let (ms, timer_name) = timer.elapsed();
@@ -381,11 +381,11 @@ fn run_inner(args: &Args, root: &Path) -> Result<serde_json::Value, Error> {
 
         // Writer busy with the filler batch: the same enqueues under load,
         // then loads of the working set while its writes are queued.
-        save.save_later(&filler, registry, &biomes)?;
+        save.save_later(&filler, registry.clone(), &biomes)?;
         let timer = Timer::start();
         for _ in 0..4 {
             for generation in &generations {
-                save.save_later(generation, registry, &biomes)?;
+                save.save_later(generation, registry.clone(), &biomes)?;
             }
         }
         let (ms, timer_name) = timer.elapsed();
@@ -395,7 +395,7 @@ fn run_inner(args: &Args, root: &Path) -> Result<serde_json::Value, Error> {
 
         let timer = Timer::start();
         for &(x, z) in &keys {
-            let loaded = black_box(save.load(x, z, registry, &biomes).is_some());
+            let loaded = black_box(save.load(x, z, &registry, &biomes).is_some());
             if timed {
                 loaded_under_write += usize::from(loaded);
             }
@@ -412,7 +412,7 @@ fn run_inner(args: &Args, root: &Path) -> Result<serde_json::Value, Error> {
         // time is the writer draining the coalesced writes (only the
         // newest record per key is written).
         for generation in &generations {
-            save.save_later(generation, registry, &biomes)?;
+            save.save_later(generation, registry.clone(), &biomes)?;
         }
         active_before_flush = save.active_chunk_writes();
         let timer = Timer::start();
@@ -435,7 +435,7 @@ fn run_inner(args: &Args, root: &Path) -> Result<serde_json::Value, Error> {
     let mut loaded = Vec::with_capacity(keys.len());
     for &(x, z) in &keys {
         loaded.push(
-            save.load(x, z, registry, &biomes)
+            save.load(x, z, &registry, &biomes)
                 .ok_or_else(|| format!("chunk {x},{z} missing after flush"))?,
         );
     }

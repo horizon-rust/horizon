@@ -1089,7 +1089,7 @@ mod tests {
                 game.world
                     .chunks
                     .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-                let registry = game.pack.assets.registry;
+                let registry = game.pack.assets.registry.clone();
                 let air = game.res.facts().air;
                 let stone = registry.default_state("minecraft:stone").unwrap();
                 let expected_log = registry

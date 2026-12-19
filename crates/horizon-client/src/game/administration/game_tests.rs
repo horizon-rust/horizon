@@ -1278,7 +1278,7 @@ impl Game<'_> {
 
     /// `BlockBasedTestInstance.findTestBlocks`.
     fn find_test_blocks(&self, info: &Info, mode: TestBlockMode) -> Vec<Pos> {
-        let registry = self.pack.assets.registry;
+        let registry = &self.pack.assets.registry;
         self.test_relative_positions(info)
             .into_iter()
             .filter(|&relative| {

@@ -18,17 +18,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Who a call into a type's code belongs to: a panic in it is not caught and takes the game's
 /// crash path, whose report names the mod, the method and the type.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Owner {
     mod_id: &'static str,
-    id: &'static str,
+    id: Arc<str>,
 }
 impl Owner {
-    fn enter(self, hook: &'static str) -> ModGuard {
+    fn enter(&self, hook: &'static str) -> ModGuard {
         enter_native_mod(ModCall {
             id: self.mod_id,
             hook,
-            part: Some(self.id),
+            part: Some(self.id.clone().into()),
         })
     }
 }
@@ -43,7 +43,7 @@ impl ModFeatureType for TypeAdapter {
         let config = mod_api::__private::decode_feature_config(&self.config, json)
             .map_err(|error| format!("config: {error:?}"))?;
         Ok(Arc::new(FeatureAdapter {
-            owner: self.owner,
+            owner: self.owner.clone(),
             config,
             feature_type: self.feature_type.clone(),
         }))
@@ -76,7 +76,7 @@ impl ModFeature for FeatureAdapter {
             worker: &worker,
             biome_keys,
             config: &self.config,
-            owner: self.owner,
+            owner: self.owner.clone(),
         };
         let _call = self.owner.enter("place");
         self.feature_type
@@ -112,12 +112,12 @@ impl RandomSource for Draws<'_> {
 }
 
 /// Logs, once per process, that a mod asked for something feature placement can't answer yet.
-fn unbacked(warned: &AtomicBool, owner: Owner, what: &str) {
+fn unbacked(warned: &AtomicBool, owner: &Owner, what: &str) {
     if !warned.swap(true, Ordering::Relaxed) {
         log::warn!(
             "Mod {} feature type {}: {what} is not supported during feature placement yet",
             owner.mod_id,
-            owner.id
+            &*owner.id
         );
     }
 }
@@ -134,7 +134,7 @@ struct Placing<'a> {
 }
 impl FeatureContext for Placing<'_> {
     fn metadata(&self) -> &dyn BlockMetadata {
-        self.worker.metadata
+        &*self.worker.metadata
     }
     fn config(&self) -> &DatapackEntry {
         self.config
@@ -197,7 +197,7 @@ impl FeatureContext for Placing<'_> {
         self.world.height(engine_heightmap(kind), x, z)
     }
     fn block_entity(&mut self, _: [i32; 3], _: Compound) -> bool {
-        unbacked(&BLOCK_ENTITY_WARNED, self.owner, "loading a block entity");
+        unbacked(&BLOCK_ENTITY_WARNED, &self.owner, "loading a block entity");
         false
     }
 }
@@ -206,16 +206,17 @@ fn installed_feature_types() -> ModFeatureTypes {
     mod_api::__private::feature_type_declarations()
         .into_iter()
         .map(|declaration| {
+            let id: Arc<str> = Arc::from(declaration.id.as_str());
             let adapter = TypeAdapter {
                 owner: Owner {
                     mod_id: declaration.mod_id,
-                    id: declaration.id,
+                    id: id.clone(),
                 },
                 config: declaration.config,
                 feature_type: declaration.feature_type,
             };
             (
-                declaration.id.to_owned(),
+                id.to_string(),
                 Arc::new(adapter) as Arc<dyn ModFeatureType>,
             )
         })

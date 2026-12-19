@@ -585,7 +585,7 @@ impl ItemEntity {
         world: &World,
         registry: &horizon_world::registry::BlockRegistry,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         no_physics: bool,
         fluids: &crate::motion::FluidResources,
         entity_boxes: &[Aabb],
@@ -1381,7 +1381,7 @@ impl ExperienceOrb {
         &mut self,
         world: &World,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         player: Option<[f64; 3]>,
         server: bool,
         next_float: &mut dyn FnMut() -> f32,
@@ -1413,7 +1413,7 @@ impl ExperienceOrb {
         &mut self,
         world: &World,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         player: Option<[f64; 3]>,
         server: bool,
         next_float: &mut dyn FnMut() -> f32,
@@ -1448,7 +1448,7 @@ impl ExperienceOrb {
         &mut self,
         mut world: &mut World,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         player: Option<[f64; 3]>,
         server: bool,
         next_float: &mut dyn FnMut() -> f32,
@@ -1482,7 +1482,7 @@ impl ExperienceOrb {
         &mut self,
         world: &mut W,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
         player: Option<[f64; 3]>,
         server: bool,
         next_float: &mut dyn FnMut() -> f32,
@@ -2283,9 +2283,9 @@ pub struct ArmorStand {
     /// The weaker instances hidden behind an active effect, by effect id.
     pub effect_chains: Vec<crate::effects::EffectInstance>,
     /// The effects above given with `hideParticles`: no swirls for them.
-    pub hidden_effects: Vec<&'static str>,
+    pub hidden_effects: Vec<std::sync::Arc<str>>,
     /// The effects above that are ambient, whose swirls are faint.
-    pub ambient_effects: Vec<&'static str>,
+    pub ambient_effects: Vec<std::sync::Arc<str>>,
     /// `Entity`'s air supply (`Air`): refills by 4 a tick below the max (300).
     pub air_supply: i32,
     /// `LivingEntity` shared flag 7 (`FallFlying`): `updateFallFlying`
@@ -2493,7 +2493,7 @@ impl ArmorStand {
         &mut self,
         scene: &mut crate::collisions::SceneCollisions,
         facts: &BlockFacts,
-        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        climbing: &horizon_world::climbing::ClimbingRegistry,
         in_water: bool,
         border: Option<&BorderGeometry>,
     ) {
@@ -2615,7 +2615,7 @@ impl ArmorStand {
     }
     /// Whether `effect` (namespaced) is active on the stand.
     pub fn has_effect(&self, effect: &str) -> bool {
-        self.effects.iter().any(|e| e.id == effect)
+        self.effects.iter().any(|e| *e.id == *effect)
     }
     /// `LivingEntity.addEffect` for a stand, as `Mob::add_effect_with` stores
     /// it: `MobEffectInstance.update`'s rules for one already there, hidden
@@ -2624,29 +2624,29 @@ impl ArmorStand {
     /// asks before this.
     pub fn add_effect_with(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         ticks: i32,
         amplifier: i32,
         ambient: bool,
         visible: bool,
     ) -> bool {
         let effect = horizon_client_core::potions::namespaced(effect);
-        let incoming = crate::effects::EffectInstance::new(effect, ticks, amplifier)
+        let incoming = crate::effects::EffectInstance::new(&effect, ticks, amplifier)
             .with_flags(ambient, visible);
-        self.add_effect_instance(effect, incoming)
+        self.add_effect_instance(&effect, incoming)
     }
     /// [`ArmorStand::add_effect_with`] of an already resolved instance.
     pub fn add_effect_instance(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         mut incoming: crate::effects::EffectInstance,
     ) -> bool {
-        incoming.id = effect;
-        let index = self.effects.iter().position(|e| e.id == effect);
+        incoming.id = effect.into();
+        let index = self.effects.iter().position(|e| *e.id == *effect);
         let mut active = if let Some(i) = index {
             let stored = &self.effects[i];
             let mut active = crate::effects::EffectInstance {
-                id: stored.id,
+                id: stored.id.clone(),
                 registry_index: stored.registry_index,
                 duration: stored.duration,
                 amplifier: stored.amplifier,
@@ -2656,9 +2656,9 @@ impl ArmorStand {
                 client_blend: (false, false),
                 hidden: None,
             };
-            active.ambient = self.ambient_effects.contains(&effect);
-            active.visible = !self.hidden_effects.contains(&effect);
-            if let Some(i) = self.effect_chains.iter().position(|e| e.id == effect) {
+            active.ambient = self.ambient_effects.iter().any(|h| **h == *effect);
+            active.visible = !self.hidden_effects.iter().any(|h| **h == *effect);
+            if let Some(i) = self.effect_chains.iter().position(|e| *e.id == *effect) {
                 active.hidden = Some(Box::new(self.effect_chains.remove(i)));
             }
             active
@@ -2675,13 +2675,13 @@ impl ArmorStand {
                 .effects
                 .push(crate::mobs::StoredEffect::from_instance(effect, &active)),
         }
-        self.ambient_effects.retain(|h| *h != effect);
+        self.ambient_effects.retain(|h| **h != *effect);
         if active.ambient {
-            self.ambient_effects.push(effect);
+            self.ambient_effects.push(effect.into());
         }
-        self.hidden_effects.retain(|h| *h != effect);
+        self.hidden_effects.retain(|h| **h != *effect);
         if !active.visible {
-            self.hidden_effects.push(effect);
+            self.hidden_effects.push(effect.into());
         }
         changed
     }
@@ -2731,7 +2731,7 @@ impl ArmorStand {
     /// `applyEffectTick` applications are not modelled for a stand.
     pub fn tick_effects(&mut self) {
         for slot in 0..self.effects.len() {
-            let effect = self.effects[slot].id;
+            let effect = self.effects[slot].id.clone();
             // `hasRemainingDuration`: infinite (-1) or positive. Anything
             // else (0, or a loaded negative such as i32::MIN) ticks nothing
             // (not even the hidden chain) and the retain below drops it;
@@ -2740,24 +2740,24 @@ impl ArmorStand {
             if duration != -1 && duration <= 0 {
                 continue;
             }
-            if let Some(hidden) = self.effect_chains.iter_mut().find(|e| e.id == effect) {
+            if let Some(hidden) = self.effect_chains.iter_mut().find(|e| *e.id == *effect) {
                 hidden.tick_down();
             }
             if duration > 0 {
                 self.effects[slot].duration -= 1;
             }
             if self.effects[slot].duration == 0
-                && let Some(chain) = self.effect_chains.iter().position(|e| e.id == effect)
+                && let Some(chain) = self.effect_chains.iter().position(|e| *e.id == *effect)
             {
                 let mut hidden = self.effect_chains.remove(chain);
-                self.effects[slot] = crate::mobs::StoredEffect::from_instance(effect, &hidden);
+                self.effects[slot] = crate::mobs::StoredEffect::from_instance(&effect, &hidden);
                 self.ambient_effects.retain(|e| *e != effect);
                 if hidden.ambient {
-                    self.ambient_effects.push(effect);
+                    self.ambient_effects.push(effect.clone());
                 }
                 self.hidden_effects.retain(|e| *e != effect);
                 if !hidden.visible {
-                    self.hidden_effects.push(effect);
+                    self.hidden_effects.push(effect.clone());
                 }
                 if let Some(next) = hidden.hidden.take() {
                     self.effect_chains.push(*next);
@@ -2860,13 +2860,9 @@ impl ArmorStand {
     /// `LivingEntity.addEffect` for a stand: the incoming instance updates
     /// the active one by vanilla's comparison, as in
     /// [`Self::add_effect_instance`].
-    pub fn add_effect(
-        &mut self,
-        effect: &'static str,
-        incoming: crate::effects::EffectInstance,
-    ) -> bool {
+    pub fn add_effect(&mut self, effect: &str, incoming: crate::effects::EffectInstance) -> bool {
         let effect = horizon_client_core::potions::namespaced(effect);
-        self.add_effect_instance(effect, incoming)
+        self.add_effect_instance(&effect, incoming)
     }
     /// The cells [`Self::on_pos_legacy`] answers one of, whatever `tall` says: the supporting
     /// block and the cell 0.2 below the feet in its column, or the cell the feet are in.
@@ -3169,7 +3165,7 @@ impl ArmorStand {
     fn shape_move(
         &self,
         world: &World,
-        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        climbing: &horizon_world::climbing::ClimbingRegistry,
         medium: StandMedium,
     ) -> StandMove {
         let v = self.velocity;
@@ -3225,7 +3221,7 @@ impl ArmorStand {
     pub fn planned_move_velocity(
         &self,
         world: &World,
-        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        climbing: &horizon_world::climbing::ClimbingRegistry,
         medium: StandMedium,
     ) -> Vec3 {
         if self.marker || self.is_no_gravity() {
@@ -3258,7 +3254,7 @@ impl ArmorStand {
         &mut self,
         scene: &mut crate::collisions::SceneCollisions,
         facts: &BlockFacts,
-        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        climbing: &horizon_world::climbing::ClimbingRegistry,
         medium: StandMedium,
         border: Option<&BorderGeometry>,
         entities: &[Aabb],
@@ -3283,7 +3279,7 @@ impl ArmorStand {
         &mut self,
         scene: &mut crate::collisions::SceneCollisions,
         facts: &BlockFacts,
-        climbing: &horizon_world::climbing::ClimbingRegistry<'_>,
+        climbing: &horizon_world::climbing::ClimbingRegistry,
         medium: StandMedium,
         border: Option<&BorderGeometry>,
         entities: &[Aabb],
@@ -3815,7 +3811,7 @@ mod fire_environment_tests {
         for _ in 0..150 {
             assert!(
                 stand
-                    .environment_tick(&world, facts, assets.registry)
+                    .environment_tick(&world, facts, &assets.registry)
                     .is_none()
             );
         }
@@ -3833,7 +3829,7 @@ mod fire_environment_tests {
         stand.fire_ticks = 20;
         let mut heard = Vec::new();
         assert_eq!(
-            stand.environment_tick_with_hook(&mut world, facts, assets.registry, |_, damage| {
+            stand.environment_tick_with_hook(&mut world, facts, &assets.registry, |_, damage| {
                 heard.push(damage.to_owned());
                 damage == "minecraft:on_fire"
             }),
@@ -3844,7 +3840,7 @@ mod fire_environment_tests {
         assert_eq!(stand.fire_ticks, 19);
         stand.fire_ticks = 20;
         assert_eq!(
-            stand.environment_tick(&world, facts, assets.registry),
+            stand.environment_tick(&world, facts, &assets.registry),
             Some("minecraft:on_fire")
         );
         // A stand already at low health is still reached by fire blocks
@@ -3852,7 +3848,10 @@ mod fire_environment_tests {
         // breaks nothing, in fire the contact damage does.
         stand.health = 0.1;
         stand.fire_ticks = 0;
-        assert_eq!(stand.environment_tick(&world, facts, assets.registry), None);
+        assert_eq!(
+            stand.environment_tick(&world, facts, &assets.registry),
+            None
+        );
         assert_eq!(stand.health, 0.1);
         world
             .set(
@@ -3863,7 +3862,7 @@ mod fire_environment_tests {
             )
             .unwrap();
         assert_eq!(
-            stand.environment_tick(&world, facts, assets.registry),
+            stand.environment_tick(&world, facts, &assets.registry),
             Some("minecraft:in_fire")
         );
         assert!(
@@ -4368,7 +4367,7 @@ mod world_border_tests {
             item.on_ground = true;
             item.tick(
                 &world,
-                assets.registry,
+                &assets.registry,
                 facts,
                 collision,
                 false,
@@ -4411,7 +4410,7 @@ mod world_border_tests {
             let mut item = super::honey_slide_tests::falling_item(24.0, 4.0, 20.5, 1.5, 0.0, 0.0);
             item.tick(
                 &world,
-                assets.registry,
+                &assets.registry,
                 facts,
                 collision,
                 false,
@@ -4505,7 +4504,7 @@ mod honey_slide_tests {
         for _ in 0..8 {
             item.tick(
                 &world,
-                assets.registry,
+                &assets.registry,
                 facts,
                 collision,
                 false,
@@ -4567,7 +4566,7 @@ mod honey_slide_tests {
         for _ in 0..16 {
             item.tick(
                 &world,
-                assets.registry,
+                &assets.registry,
                 facts,
                 collision,
                 false,
@@ -4615,7 +4614,7 @@ mod honey_slide_tests {
             let item = falling_item(20.5, y, 20.5, 0.0, 0.0, 0.0);
             crate::motion::bubble_column_surfaces(
                 &world,
-                assets.registry,
+                &assets.registry,
                 facts,
                 collision,
                 item.bounds(),
@@ -4827,7 +4826,7 @@ mod slime_bounce_tests {
             return;
         };
         let (assets, facts, collision) = (&v.assets, &v.facts, &v.collision);
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let fluids = crate::motion::FluidResources::new(assets, facts).unwrap();
         let state = |name: &str, properties: &[(&str, &str)]| {
             let mut state = registry
@@ -4878,10 +4877,10 @@ mod slime_bounce_tests {
         let Some(v) = crate::test_fixtures::vanilla() else {
             return;
         };
-        let registry = v.assets.registry;
+        let registry = &v.assets.registry;
         let file = horizon_world::registry::BlockTableFile::open(
             &v.root.join("movement-properties.nbt"),
-            registry,
+            registry.clone(),
         )
         .unwrap();
         let properties = horizon_world::movement_properties::MovementProperties::from_table(
@@ -4919,11 +4918,11 @@ mod slime_bounce_tests {
             return;
         };
         let (assets, facts, collision) = (&v.assets, &v.facts, &v.collision);
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let fluids = crate::motion::FluidResources::new(assets, facts).unwrap();
         let file = horizon_world::registry::BlockTableFile::open(
             &v.root.join("movement-properties.nbt"),
-            registry,
+            registry.clone(),
         )
         .unwrap();
         let properties = horizon_world::movement_properties::MovementProperties::from_table(
@@ -5156,7 +5155,7 @@ mod slime_bounce_tests {
         falling.id = 1;
         falling.tick(
             &world,
-            assets.registry,
+            &assets.registry,
             facts,
             collision,
             false,
@@ -5176,7 +5175,7 @@ mod slime_bounce_tests {
         falling.needs_sync = false;
         falling.tick(
             &world,
-            assets.registry,
+            &assets.registry,
             facts,
             collision,
             false,
@@ -5266,7 +5265,7 @@ mod entity_collision_tests {
             for _ in 0..80 {
                 item.tick(
                     &world,
-                    assets.registry,
+                    &assets.registry,
                     facts,
                     collision,
                     false,
@@ -5312,7 +5311,7 @@ mod entity_collision_tests {
             for _ in 0..12 {
                 item.tick(
                     &world,
-                    assets.registry,
+                    &assets.registry,
                     facts,
                     collision,
                     false,
@@ -5359,7 +5358,7 @@ mod entity_collision_tests {
             item.fall_distance = fall_distance;
             item.tick(
                 &world,
-                assets.registry,
+                &assets.registry,
                 facts,
                 collision,
                 false,
@@ -5497,7 +5496,7 @@ mod armor_stand_motion_tests {
             return;
         };
         let (assets, facts, collision) = (&v.assets, &v.facts, &v.collision);
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let mut world = World::new(registry.default_state("minecraft:air").unwrap(), 3);
         world.chunks.insert(
             (1, 1),
@@ -5622,7 +5621,7 @@ mod armor_stand_motion_tests {
         stand: &mut ArmorStand,
         world: &World,
         facts: &BlockFacts,
-        collision: &BlockCollisionRegistry<'_>,
+        collision: &BlockCollisionRegistry,
     ) {
         let mut scene = SceneCollisions {
             world,
@@ -5648,7 +5647,7 @@ mod armor_stand_motion_tests {
         };
         let (assets, facts) = (&v.assets, &v.facts);
         let (collision, motion) = (&v.collision, &v.motion);
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let state = |name, properties: &[(&str, &str)]| {
             let mut state = registry
                 .state(registry.default_state(name).unwrap())
@@ -6184,7 +6183,7 @@ mod armor_stand_motion_tests {
         };
         let (assets, facts) = (&v.assets, &v.facts);
         let (collision, motion) = (&v.collision, &v.motion);
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let mut ladder = registry
             .state(registry.default_state("minecraft:ladder").unwrap())
             .unwrap()
@@ -6380,7 +6379,7 @@ mod stand_effect_tests {
             stand
                 .effects
                 .iter()
-                .find(|e| e.id == "minecraft:speed")
+                .find(|e| &*e.id == "minecraft:speed")
                 .map(|e| e.duration),
             Some(1)
         );
@@ -6390,17 +6389,17 @@ mod stand_effect_tests {
         let speed = stand
             .effects
             .iter()
-            .find(|e| e.id == "minecraft:speed")
+            .find(|e| &*e.id == "minecraft:speed")
             .expect("promoted hidden speed");
         assert_eq!((speed.amplifier, speed.duration), (0, 198));
         assert_eq!(stand.effect_chains.len(), 0);
-        assert!(stand.ambient_effects.contains(&"minecraft:speed"));
-        assert!(stand.hidden_effects.contains(&"minecraft:speed"));
+        assert!(stand.ambient_effects.contains(&"minecraft:speed".into()));
+        assert!(stand.hidden_effects.contains(&"minecraft:speed".into()));
         assert_eq!(
             stand
                 .effects
                 .iter()
-                .find(|e| e.id == "minecraft:unluck")
+                .find(|e| &*e.id == "minecraft:unluck")
                 .map(|e| e.duration),
             Some(-1),
             "an infinite effect never counts down"
@@ -6770,7 +6769,7 @@ mod orb_lava_tests {
         mut f: impl FnMut(
             &mut World,
             &BlockFacts,
-            &BlockCollisionRegistry<'_>,
+            &BlockCollisionRegistry,
             &crate::motion::FluidResources,
             &crate::assets::Assets,
         ),
@@ -6873,7 +6872,7 @@ mod orb_lava_tests {
     #[ignore = "daily"]
     fn an_orb_in_a_bubble_column_is_lifted_or_dragged() {
         with_fixture(|world, facts, collision, fluids, assets| {
-            let registry = assets.registry;
+            let registry = &assets.registry;
             for (floor, drag, up) in [
                 ("minecraft:soul_sand", "false", true),
                 ("minecraft:magma_block", "true", false),
@@ -6923,7 +6922,7 @@ mod orb_lava_tests {
     #[ignore = "daily"]
     fn an_orb_leaving_a_bubble_column_sideways_takes_its_last_lift() {
         with_fixture(|world, facts, collision, fluids, assets| {
-            let registry = assets.registry;
+            let registry = &assets.registry;
             let mut column = registry
                 .state(registry.default_state("minecraft:bubble_column").unwrap())
                 .unwrap()
@@ -6972,7 +6971,7 @@ mod orb_lava_tests {
     #[ignore = "daily"]
     fn an_orb_moving_diagonally_past_a_bubble_column_is_not_pushed() {
         with_fixture(|world, facts, collision, fluids, assets| {
-            let registry = assets.registry;
+            let registry = &assets.registry;
             let mut column = registry
                 .state(registry.default_state("minecraft:bubble_column").unwrap())
                 .unwrap()
@@ -7026,7 +7025,7 @@ mod orb_lava_tests {
     #[ignore = "daily"]
     fn an_orb_crossing_a_bubble_column_on_its_x_leg_is_pushed() {
         with_fixture(|world, facts, collision, fluids, assets| {
-            let registry = assets.registry;
+            let registry = &assets.registry;
             let mut column = registry
                 .state(registry.default_state("minecraft:bubble_column").unwrap())
                 .unwrap()
@@ -7085,7 +7084,7 @@ mod orb_lava_tests {
     #[ignore = "daily"]
     fn an_orb_rising_out_of_a_column_cell_is_pushed_by_the_cell_it_ends_in() {
         with_fixture(|world, facts, collision, fluids, assets| {
-            let registry = assets.registry;
+            let registry = &assets.registry;
             let mut column = registry
                 .state(registry.default_state("minecraft:bubble_column").unwrap())
                 .unwrap()

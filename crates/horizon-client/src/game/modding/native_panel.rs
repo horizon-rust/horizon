@@ -1027,7 +1027,7 @@ pub(super) fn browser_stack(
     s: &BrowserStack,
 ) -> Option<ItemStack> {
     let item = mod_api::__private::item_key_id(s.item)?;
-    items.get(item)?;
+    items.get(&item)?;
     let (damage, extra) = if s.components.is_empty() {
         (0, None)
     } else {
@@ -1037,7 +1037,7 @@ pub(super) fn browser_stack(
     };
     Some(ItemStack {
         stack_id: horizon_core::provenance::StackId::NONE,
-        item: item.into(),
+        item: (&*item).into(),
         count: s.count.clamp(1, 99),
         damage,
         extra,

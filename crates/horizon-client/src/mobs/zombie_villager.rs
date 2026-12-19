@@ -64,7 +64,7 @@ pub fn start_converting(
     events: &mut Vec<MobEvent>,
 ) {
     villager::ext_mut(m).cure = Some(Cure { time, starter });
-    m.retain_effects(|e| e.id != "minecraft:weakness");
+    m.retain_effects(|e| &*e.id != "minecraft:weakness");
     // Strength amplifier: min(difficulty id - 1, 0), always 0 with monsters.
     m.add_effect("minecraft:strength", time, 0);
     events.push(MobEvent::EntityEvent {
@@ -373,12 +373,17 @@ mod tests {
         map.insert("ConversionTime".into(), Tag::Int(7));
         read_nbt(&mut m, &Tag::Compound(map));
         assert!(is_converting(&m));
-        assert!(m.extra.effects.iter().all(|e| e.id != "minecraft:weakness"));
         assert!(
             m.extra
                 .effects
                 .iter()
-                .any(|e| e.id == "minecraft:strength" && e.duration == 7)
+                .all(|e| &*e.id != "minecraft:weakness")
+        );
+        assert!(
+            m.extra
+                .effects
+                .iter()
+                .any(|e| &*e.id == "minecraft:strength" && e.duration == 7)
         );
     }
     #[test]
@@ -404,7 +409,7 @@ mod tests {
             return;
         }
         let assets = crate::assets::Assets::load(&root).unwrap();
-        let registry = assets.registry;
+        let registry = &assets.registry;
         let facts = crate::blocks::BlockFacts::load(&root, registry).unwrap();
         let motion = crate::motion::MotionResources::load(&root, &assets).unwrap();
         let data = super::super::MobData::load(

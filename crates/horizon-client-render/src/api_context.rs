@@ -51,13 +51,13 @@ impl LoopReader<'_> {
 impl mod_api::LoopReader for LoopReader<'_> {
     fn mod_recipe_property_contains(&self, set: &str, item: mod_api::ItemKey) -> bool {
         mod_api::__private::item_key_id(item)
-            .is_some_and(|name| self.0.mod_recipe_property_contains(set, name))
+            .is_some_and(|name| self.0.mod_recipe_property_contains(set, &name))
     }
     fn is_in_tag(&self, item: mod_api::ItemKey, tag: mod_api::TagKey) -> Option<bool> {
         let item_name = mod_api::__private::item_key_id(item)?;
         mod_api::__private::with_tag_name(tag, |tag_name| {
             let tag_name = tag_name?;
-            self.0.is_in_item_tag(item_name, tag_name)
+            self.0.is_in_item_tag(&item_name, tag_name)
         })
     }
     fn item_count(&self, tag: mod_api::TagKey) -> Option<usize> {

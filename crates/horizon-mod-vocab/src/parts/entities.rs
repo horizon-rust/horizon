@@ -49,7 +49,7 @@ pub fn entity_parts() -> PartsRef {
             );
         }
     }
-    PartsRef::Shared(&installed.keys)
+    PartsRef::Installed(installed)
 }
 
 impl Parts {
@@ -62,9 +62,9 @@ impl Parts {
 }
 
 impl HookParts {
-    pub(crate) fn entity<'k>(
+    pub(crate) fn entity<S: AsRef<str>>(
         &self,
-        id: impl FnOnce() -> Option<&'k str>,
+        id: impl FnOnce() -> Option<S>,
     ) -> &[Attached<dyn EntityPart>] {
         attached(&self.entities, id)
     }
@@ -128,28 +128,57 @@ pub fn entity_providers<T: ?Sized + 'static, C: Copy + 'static>(
     entity: EntityRef,
     context: C,
 ) -> Option<EntityProviders<T, C>> {
-    let keys = &installed()?.keys;
-    let exact_by_kind = keys.entity_capabilities.get(key.name);
-    let living_all = keys
+    let installed = installed()?;
+    let keys = &installed.keys;
+    let has_exact = keys.entity_capabilities.contains_key(key.name);
+    let has_living = keys
         .entity_living_capabilities
         .get(key.name)
-        .map_or(&[][..], Vec::as_slice);
-    let all = keys
+        .is_some_and(|parts| !parts.is_empty());
+    let has_all = keys
         .entity_all_capabilities
         .get(key.name)
-        .map_or(&[][..], Vec::as_slice);
-    if exact_by_kind.is_none() && living_all.is_empty() && all.is_empty() {
+        .is_some_and(|parts| !parts.is_empty());
+    if !has_exact && !has_living && !has_all {
         return None;
     }
-    let kind = entity.kind(host)?;
-    let exact = exact_by_kind
-        .and_then(|by_kind| by_kind.get(kind.id(host).as_str()))
-        .map_or(&[][..], Vec::as_slice);
-    let living = if !living_all.is_empty() && host.living(entity).is_some() {
-        living_all
-    } else {
-        &[]
-    };
+    let kind = entity.kind(host)?.id(host);
+    let living_ok = has_living && host.living(entity).is_some();
+    let name = key.name;
+    let exact = InstalledField::from_installed_with(
+        Some(installed.clone()),
+        &[][..],
+        move |installed| {
+            installed
+                .keys
+                .entity_capabilities
+                .get(name)
+                .and_then(|by_kind| by_kind.get(kind.as_str()))
+                .map_or(&[][..], Vec::as_slice)
+        },
+    );
+    let living = InstalledField::from_installed_with(
+        Some(installed.clone()),
+        &[][..],
+        move |installed| {
+            if living_ok {
+                installed
+                    .keys
+                    .entity_living_capabilities
+                    .get(name)
+                    .map_or(&[][..], Vec::as_slice)
+            } else {
+                &[]
+            }
+        },
+    );
+    let all = InstalledField::from_installed_with(Some(installed), &[][..], move |installed| {
+        installed
+            .keys
+            .entity_all_capabilities
+            .get(name)
+            .map_or(&[][..], Vec::as_slice)
+    });
     if exact.is_empty() && living.is_empty() && all.is_empty() {
         return None;
     }
@@ -167,9 +196,9 @@ pub fn entity_providers<T: ?Sized + 'static, C: Copy + 'static>(
 /// An entity's providers of one capability ([`entity_providers`]).
 // exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct EntityProviders<T: ?Sized + 'static, C: 'static> {
-    pub(crate) exact: &'static [CapabilityPart<EntityProviderOf>],
-    pub(crate) living: &'static [CapabilityPart<EntityProviderOf>],
-    pub(crate) all: &'static [CapabilityPart<EntityProviderOf>],
+    pub(crate) exact: InstalledField<[CapabilityPart<EntityProviderOf>]>,
+    pub(crate) living: InstalledField<[CapabilityPart<EntityProviderOf>]>,
+    pub(crate) all: InstalledField<[CapabilityPart<EntityProviderOf>]>,
     pub(crate) entity: EntityRef,
     pub(crate) context: C,
     pub(crate) handler: PhantomData<fn() -> Box<T>>,
@@ -214,19 +243,19 @@ impl<T: ?Sized + 'static, C: Copy + 'static> EntityProviders<T, C> {
     pub fn ask(self, host: &mut dyn ServerHost, game: bool) -> Option<Capability<T>> {
         let (entity, context) = (self.entity, self.context);
         let family_parts = |family: EntityCapabilityFamily| match family {
-            EntityCapabilityFamily::Living => self.living,
-            EntityCapabilityFamily::All => self.all,
+            EntityCapabilityFamily::Living => &self.living,
+            EntityCapabilityFamily::All => &self.all,
         };
         for before_game in [true, false] {
             if !before_game && game {
                 return None;
             }
-            if let Some(found) = ask_entity_tier(self.exact, before_game, host, entity, context) {
+            if let Some(found) = ask_entity_tier(&self.exact, before_game, host, entity, context) {
                 return Some(found);
             }
             for family in EntityCapabilityFamily::ALL {
                 if let Some(found) =
-                    ask_entity_tier(family_parts(family), before_game, host, entity, context)
+                    ask_entity_tier(family_parts(family).as_ref(), before_game, host, entity, context)
                 {
                     return Some(found);
                 }
@@ -447,7 +476,8 @@ impl EntitiesCapabilityProviders for InstalledProviders {
         family: EntityCapabilityFamily,
         index: &mut u32,
     ) -> Option<(EntityProviderOf, &'static str, bool)> {
-        let keys = &installed()?.keys;
+        let installed = installed()?;
+        let keys = &installed.keys;
         let parts = match family {
             EntityCapabilityFamily::Living => keys.entity_living_capabilities.get(name)?,
             EntityCapabilityFamily::All => keys.entity_all_capabilities.get(name)?,

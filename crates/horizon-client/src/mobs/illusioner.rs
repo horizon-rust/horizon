@@ -166,7 +166,7 @@ impl Goal for Spell {
 /// `Entity.isInvisible` of an illusioner on a client: the shared flag stands
 /// in for the effect the server holds, which draws the mirror images.
 pub fn set_invisible(m: &mut Mob, on: bool) {
-    m.retain_effects(|e| e.id != INVISIBILITY);
+    m.retain_effects(|e| &*e.id != INVISIBILITY);
     if on {
         m.add_effect(INVISIBILITY, i32::MAX, 0);
     }

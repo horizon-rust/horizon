@@ -2516,7 +2516,7 @@ mod tests {
         assert!(mod_api::Host::backend(&game).is_some());
         assert!(ServerHost::backend_mut(&mut game).is_some());
         let level = game.level("minecraft:overworld").unwrap();
-        let registry = &game.pack.assets.registry;
+        let registry = game.pack.assets.registry.clone();
         let chest = registry.default_state("minecraft:chest").unwrap();
         let full = horizon_world::chunk::BlockState {
             name: "minecraft:water_cauldron".to_owned(),
@@ -2909,7 +2909,7 @@ mod tests {
             let rod = place(1)
                 .stack(host)
                 .map(|s| mod_api::__private::item_key_id(s.item()).unwrap());
-            assert_eq!(rod, Some("minecraft:blaze_rod"), "{kind}");
+            assert_eq!(rod.as_deref(), Some("minecraft:blaze_rod"), "{kind}");
         }
 
         // An item entity: emptied in an aborted transaction, it's back whole; one of four

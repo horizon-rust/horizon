@@ -39,7 +39,7 @@ pub trait FluidOccupancyWorld {
     fn maximum_section_y(&mut self) -> Result<i32, Self::Error>;
     /// Native getChunk, including calls when the requested Y interval is empty.
     fn chunk(&mut self, x: i32, z: i32) -> Result<Self::Chunk, Self::Error>;
-    fn section(&mut self, chunk: Self::Chunk, y: i32) -> Result<&BlockSection<'_>, Self::Error>;
+    fn section(&mut self, chunk: Self::Chunk, y: i32) -> Result<&BlockSection, Self::Error>;
     fn minimum_y(&mut self) -> Result<i32, Self::Error>;
     fn maximum_y(&mut self) -> Result<i32, Self::Error>;
 }

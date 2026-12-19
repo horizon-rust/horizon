@@ -119,7 +119,7 @@ pub enum Group {
         husk: Option<bool>,
     },
     /// `Spider.SpiderEffectsGroupData`.
-    Spider(Option<&'static str>),
+    Spider(Option<std::sync::Arc<str>>),
     Horse(Ageable, u8),
     Llama(Ageable, u8),
     Fox(Ageable, u8),
@@ -748,9 +748,9 @@ fn op_from_name(op: &str) -> Option<Op> {
 fn effect_modifiers(m: &Mob, a: Attr) -> impl Iterator<Item = (f64, Op)> + '_ {
     let attr_id = a.id();
     m.extra.effects.iter().flat_map(move |effect| {
-        let vanilla = effect_modifier(effect.id, effect.amplifier, a);
+        let vanilla = effect_modifier(&effect.id, effect.amplifier, a);
         let declared = if vanilla.is_none() {
-            crate::brewing::mod_effect_modifiers(effect.id)
+            crate::brewing::mod_effect_modifiers(&effect.id)
         } else {
             &[]
         };
@@ -2111,11 +2111,13 @@ impl<L: FinalizeLevel + ?Sized, R: RandomSource> Ctx<'_, L, R> {
         if g.is_none() {
             let mut effect = None;
             if self.difficulty.hard && self.float() < 0.1 * self.special() {
-                effect = Some(super::spawning::spider_random_effect(self.random));
+                effect = Some(std::sync::Arc::from(super::spawning::spider_random_effect(
+                    self.random,
+                )));
             }
             g = Some(Group::Spider(effect));
         }
-        if let Some(Group::Spider(Some(effect))) = g {
+        if let Some(Group::Spider(Some(effect))) = &g {
             m.add_effect(effect, -1, 0);
         }
         g
@@ -3326,7 +3328,7 @@ mod tests {
             assert_eq!(m.health, 4.0, "adding Health Boost must not heal");
             assert_eq!(base_value(&m, Attr::MaxHealth), base);
             m.health = m.attrs.max_health;
-            assert!(m.retain_effects(|e| e.id != "minecraft:health_boost"));
+            assert!(m.retain_effects(|e| &*e.id != "minecraft:health_boost"));
             assert_eq!(m.attrs.max_health, base as f32);
             assert_eq!(
                 m.health, base as f32,

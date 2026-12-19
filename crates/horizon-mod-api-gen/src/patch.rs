@@ -1275,7 +1275,7 @@ fn loop_entry(
                 const CALL: ::mod_api::content::crash::ModCall = ::mod_api::content::crash::ModCall {
                     id: #id,
                     hook: #hook,
-                    part: Some(#part),
+                    part: Some(::mod_api::content::crash::ModCallPart::Static(#part)),
                 };
             }
         });

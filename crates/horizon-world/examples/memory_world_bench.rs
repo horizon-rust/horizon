@@ -474,7 +474,7 @@ fn build_paletted_set(values: &[Tag], distinct: usize, salt: usize) -> PalettedC
     filled_paletted(values, SECTION_CELLS, 4, distinct, salt)
 }
 
-fn hash_block_section(section: &BlockSection<'_>) -> u64 {
+fn hash_block_section(section: &BlockSection) -> u64 {
     let mut h = Fnv::new();
     h.usizev(section.bits() as usize);
     for i in 0..SECTION_CELLS {
@@ -484,11 +484,11 @@ fn hash_block_section(section: &BlockSection<'_>) -> u64 {
 }
 
 fn filled_block_section(
-    registry: &BlockRegistry,
+    registry: &std::sync::Arc<BlockRegistry>,
     distinct: usize,
     salt: usize,
-) -> BlockSection<'_> {
-    let mut s = BlockSection::uniform(BlockStateId(0), registry).expect("uniform");
+) -> BlockSection {
+    let mut s = BlockSection::uniform(BlockStateId(0), registry.clone()).expect("uniform");
     for i in 0..SECTION_CELLS {
         s.set(i, BlockStateId(pattern(i, salt, distinct) as u32))
             .expect("set");
@@ -575,7 +575,7 @@ fn run_suite(scale: &Scale, values: &[Tag], biomes: &[Tag]) -> (Vec<Phase>, u64)
             || json!({ "states": states, "retained_for_later_phases": true }),
         );
         phases.push(p);
-        reg
+        std::sync::Arc::new(reg)
     };
 
     // PalettedContainer (saved representation), block palette: min bits 4.
@@ -685,7 +685,7 @@ fn run_suite(scale: &Scale, values: &[Tag], biomes: &[Tag]) -> (Vec<Phase>, u64)
     {
         let baseline = reset_counters();
         let start = Instant::now();
-        let mut sct = BlockSection::uniform(BlockStateId(0), &registry).expect("uniform");
+        let mut sct = BlockSection::uniform(BlockStateId(0), registry.clone()).expect("uniform");
         sct.set(123, BlockStateId(1)).expect("set");
         let hash = hash_block_section(&sct);
         let heap = sct.heap_bytes();
@@ -863,7 +863,7 @@ fn run_suite(scale: &Scale, values: &[Tag], biomes: &[Tag]) -> (Vec<Phase>, u64)
         let name = format!("retained_block_sections_{n}");
         let baseline = reset_counters();
         let start = Instant::now();
-        let mut sections: Vec<BlockSection<'_>> = Vec::new();
+        let mut sections: Vec<BlockSection> = Vec::new();
         for s in 0..n {
             let distinct = [1usize, 4, 16][s % 3];
             sections.push(filled_block_section(&registry, distinct, s));
@@ -936,7 +936,7 @@ fn run_suite(scale: &Scale, values: &[Tag], biomes: &[Tag]) -> (Vec<Phase>, u64)
 fn sizes() -> Value {
     json!({
         "PalettedContainer": std::mem::size_of::<PalettedContainer>(),
-        "BlockSection": std::mem::size_of::<BlockSection<'static>>(),
+        "BlockSection": std::mem::size_of::<BlockSection>(),
         "BlockState": std::mem::size_of::<horizon_world::chunk::BlockState>(),
         "Tag": std::mem::size_of::<Tag>(),
         "PackedStorage": std::mem::size_of::<PackedStorage>(),

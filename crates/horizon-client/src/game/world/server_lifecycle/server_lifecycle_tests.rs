@@ -278,9 +278,9 @@ fn every_started_server_stops_and_saves_even_when_startup_or_ticks_fail() {
                         assert!(game.serving.is_none(), "serving retired after {case}");
                         assert!(game.lan.is_none(), "LAN dropped after {case}");
                         if config_panic {
-                            let registry = &game.pack.assets.registry;
+                            let registry = game.pack.assets.registry.clone();
                             let chunk =
-                                game.save.load(0, 0, registry, world_biomes!(game)).unwrap();
+                                game.save.load(0, 0, &registry, world_biomes!(game)).unwrap();
                             assert_eq!(
                                 chunk.block(1, 64, 1),
                                 registry.default_state("minecraft:stone").unwrap()

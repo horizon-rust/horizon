@@ -1399,7 +1399,7 @@ impl Game<'_> {
                     "minecraft:spectral_arrow" => ProjectileKind::Arrow {
                         base_damage: 2.0,
                         critical: false,
-                        effect: Some(("minecraft:glowing", 200)),
+                        effect: Some((std::borrow::Cow::Borrowed("minecraft:glowing"), 200)),
                     },
                     "minecraft:tipped_arrow" => ProjectileKind::Arrow {
                         base_damage: 2.0,
@@ -2695,7 +2695,9 @@ impl Game<'_> {
 }
 /// A tipped arrow's lasting effect at an eighth of the potion's duration
 /// (`Arrow.doPostHurtEffects`).
-pub(super) fn tipped_effect(stack: &ItemStack) -> Option<(&'static str, i32)> {
+pub(super) fn tipped_effect(
+    stack: &ItemStack,
+) -> Option<(std::borrow::Cow<'static, str>, i32)> {
     stack
         .potion()
         .and_then(horizon_client::brewing::potion)
@@ -3534,7 +3536,7 @@ mod tests {
                     ctx.player,
                     ctx.used,
                     ctx.tool.and_then(|tool| {
-                        mod_api::__private::item_key_id(tool.item()).map(str::to_owned)
+                        mod_api::__private::item_key_id(tool.item()).map(|id| id.to_string())
                     }),
                 ));
             }

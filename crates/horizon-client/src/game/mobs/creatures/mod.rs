@@ -630,7 +630,13 @@ impl Game<'_> {
             knockback_resistance: p
                 .attribute_value("minecraft:knockback_resistance")
                 .unwrap_or(0.0),
-            effects: self.potions.effects.list.iter().map(|e| e.id).collect(),
+            effects: self
+                .potions
+                .effects
+                .list
+                .iter()
+                .map(|e| e.id.to_string())
+                .collect(),
             uuid: self.acting_uuid(),
             allies: std::sync::Arc::new(self.player_allies()),
             remote: false,
@@ -1300,7 +1306,7 @@ impl Game<'_> {
                     mod_api::content::crash::enter_native_mod(mod_api::content::crash::ModCall {
                         id: attached.mod_id(),
                         hook: "spawn_cluster_size",
-                        part: Some(attached.type_name()),
+                        part: Some(attached.type_name().into()),
                     });
                 attached
                     .part()
@@ -1824,7 +1830,7 @@ impl Game<'_> {
                 fuse_corpses.push(m);
                 continue;
             }
-            let names: Vec<&'static str> = m
+            let names: Vec<&str> = m
                 .extra
                 .effects
                 .iter()
@@ -1839,7 +1845,7 @@ impl Game<'_> {
         // consumed either way, and losing them would lose the effects.
         let delivery = self.deliver_pending_mob_actions(level_id);
         for mut m in fuse_corpses {
-            let names: Vec<&'static str> = m
+            let names: Vec<&str> = m
                 .extra
                 .effects
                 .iter()
@@ -2419,7 +2425,7 @@ impl Game<'_> {
                     .flatten();
                 let level = horizon_client::health::DamageLevel::of(
                     &mut self.world,
-                    self.pack.assets.registry,
+                    &self.pack.assets.registry,
                     Some(world_items!(self)),
                     Some(&self.pack.block_registries),
                     &self.damage_hooks,
@@ -4170,7 +4176,7 @@ impl Game<'_> {
                     self.potions
                         .effects
                         .list
-                        .retain(|e| e.id != "mining_fatigue");
+                        .retain(|e| &*e.id != "mining_fatigue");
                     let source = self
                         .mobs
                         .iter()
@@ -5193,7 +5199,7 @@ impl Game<'_> {
     /// A status effect from a mob, arrow or splash potion (`addEffect`).
     pub(in crate::game) fn give_player_effect(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         ticks: i32,
         amplifier: i32,
     ) {
@@ -5202,7 +5208,7 @@ impl Game<'_> {
     /// A mob's effect on the player. Creative and spectator players shrug off
     /// the damaging effects here, but the nautilus's ambient Breath is plain
     /// `addEffect` and lands in every game mode.
-    fn give_mob_effect(&mut self, effect: &'static str, ticks: i32, amplifier: i32, ambient: bool) {
+    fn give_mob_effect(&mut self, effect: &str, ticks: i32, amplifier: i32, ambient: bool) {
         let immune = self.creative || self.spectator();
         if let Some(instance) = mob_effect_instance(effect, ticks, amplifier, ambient, immune) {
             self.potions.effects.add(instance);
@@ -6318,10 +6324,10 @@ impl Game<'_> {
     pub(super) fn arrow_scene<'s>(
         &'s self,
         rain: &'s dyn Fn(BlockPos) -> bool,
-    ) -> horizon_client::arrows::ArrowScene<'s, 's> {
+    ) -> horizon_client::arrows::ArrowScene<'s> {
         horizon_client::arrows::ArrowScene {
             world: &self.world,
-            registry: self.pack.assets.registry,
+            registry: &self.pack.assets.registry,
             facts: self.res.facts(),
             collision: self.collision,
             fluids: &self.motion.fluids,
@@ -10380,7 +10386,7 @@ pub(in crate::game) fn from_loot(stack: &horizon_world::loot::LootStack) -> Item
 /// The instance a mob effect gives the player; `None` for a creative or
 /// spectator player (`immune`) unless it is ambient (the nautilus's Breath).
 fn mob_effect_instance(
-    effect: &'static str,
+    effect: &str,
     ticks: i32,
     amplifier: i32,
     ambient: bool,
@@ -11298,7 +11304,7 @@ mod tests {
         let e = mob_effect_instance("minecraft:breath_of_the_nautilus", 60, 0, true, true)
             .expect("applies to a creative player");
         assert_eq!(
-            (e.id, e.duration, e.amplifier),
+            (&*e.id, e.duration, e.amplifier),
             ("breath_of_the_nautilus", 60, 0)
         );
         assert!(e.ambient && e.visible);
@@ -11923,7 +11929,7 @@ mod dye_mix_tests {
         if !root.join("data/minecraft/recipe").is_dir() {
             return;
         }
-        let registry = horizon_world::level::data::load_registry(&root).unwrap();
+        let registry = std::sync::Arc::new(horizon_world::level::data::load_registry(&root).unwrap());
         let facts = crate::blocks::BlockFacts::load(&root, &registry).unwrap();
         let overlay = horizon_world::loot::PackOverlay::NONE;
         let defaults = horizon_world::item_defaults::read(&root).unwrap();

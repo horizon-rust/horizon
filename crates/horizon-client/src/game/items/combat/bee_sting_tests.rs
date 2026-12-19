@@ -131,7 +131,7 @@ fn a_landed_sting_sets_the_stinger_and_poisons_on_normal_and_hard() {
             .extra
             .effects
             .iter()
-            .find(|effect| effect.id == "minecraft:poison");
+            .find(|effect| &*effect.id == "minecraft:poison");
         assert_eq!(
             poison.map(|effect| (effect.duration, effect.amplifier)),
             (poison_ticks > 0).then_some((poison_ticks, 0)),

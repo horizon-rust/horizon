@@ -178,7 +178,7 @@ fn every_walk_family_of_the_entity_lists_fires_its_case() {
             game.reset_entity_residency();
             let _world = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
             game.set_allow_commands(true);
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
             for x in 0..16 {
@@ -346,7 +346,7 @@ fn an_arrow_in_flight_fires_nothing_and_a_piston_push_fires_once() {
         with_game(|game| {
             game.build_registries();
             game.set_allow_commands(true);
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
             for x in 0..16 {
@@ -387,7 +387,7 @@ fn the_off_walk_movers_fire_too() {
         with_game(|game| {
             game.build_registries();
             game.set_allow_commands(true);
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
             for x in 0..16 {
@@ -496,7 +496,7 @@ fn a_drowning_dolphins_goal_move_fires_too() {
         with_game(|game| {
             game.build_registries();
             game.set_allow_commands(true);
-            let registry = &game.pack.assets.registry;
+            let registry = game.pack.assets.registry.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let water = registry.default_state("minecraft:water").unwrap();
             let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);

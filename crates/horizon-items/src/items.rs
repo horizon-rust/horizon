@@ -4339,6 +4339,7 @@ pub(crate) fn prepared_items() -> Option<Items> {
     let (registry, _) =
         BlockRegistry::from_facts_json_with_flags(fs::File::open(root.join("facts.json")).ok()?)
             .ok()?;
+    let registry = std::sync::Arc::new(registry);
     let facts = BlockFacts::load(&root, &registry).ok()?;
     let defaults = horizon_world::item_defaults::read(&root).ok()?;
     Items::load(&root, &registry, &facts, &PackOverlay::NONE, &defaults).ok()

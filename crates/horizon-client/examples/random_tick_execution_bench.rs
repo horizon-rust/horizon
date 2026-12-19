@@ -523,7 +523,7 @@ fn real_main() -> Result<(), BenchError> {
     };
     let chunks = (2 * radius + 1) * (2 * radius + 1);
 
-    let registry = data::load_registry(Path::new(&root))?;
+    let registry = std::sync::Arc::new(data::load_registry(Path::new(&root))?);
     let (facts, behaviours) = BlockFacts::load_pair(Path::new(&root), &registry)?;
     let st = states(&registry);
 

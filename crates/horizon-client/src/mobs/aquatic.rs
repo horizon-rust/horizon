@@ -581,7 +581,7 @@ fn squid_step(m: &mut Mob, client: bool) {
                 .extra
                 .effects
                 .iter()
-                .find(|e| e.id == "minecraft:levitation" || e.id == "levitation")
+                .find(|e| &*e.id == "minecraft:levitation" || &*e.id == "levitation")
             {
                 0.05 * f64::from(effect.amplifier + 1)
             } else {
@@ -1615,7 +1615,7 @@ mod pufferfish_sting_tests {
                         "pig takes 1 + 2 = 3.0 damage (10 -> 7)"
                     );
                     assert_eq!(mobs[1].extra.effects.len(), 1);
-                    assert_eq!(mobs[1].extra.effects[0].id, "minecraft:poison");
+                    assert_eq!(mobs[1].extra.effects[0].id, "minecraft:poison".into());
                     assert_eq!(
                         mobs[1].extra.effects[0].duration, 120,
                         "poison starts at 120 ticks"

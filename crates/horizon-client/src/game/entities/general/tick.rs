@@ -45,7 +45,7 @@ impl Game<'_> {
         let catalog = general_type_catalog();
         // One bit per type slot, resolved once per pass. The rows keep plain
         // slots, so the walk itself never names a type until a part hears it.
-        let subscribed = general_tick_subscribed(catalog);
+        let subscribed = general_tick_subscribed(&catalog);
         let epoch = self.native_lifecycle.epoch();
         let entity_ticking = self.entity_ticking_area();
         let mut round = self.native_tick_round();
@@ -105,7 +105,7 @@ impl Game<'_> {
                     self.tick_general_riders(
                         vehicle,
                         born,
-                        catalog,
+                        &catalog,
                         &subscribed,
                         epoch,
                         &mut round,
@@ -171,7 +171,7 @@ impl Game<'_> {
             }
             // The vehicle's canceled Pre does not stop its passengers: every
             // rider still takes its own ride tick.
-            self.tick_general_riders(id, born, catalog, &subscribed, epoch, &mut round);
+            self.tick_general_riders(id, born, &catalog, &subscribed, epoch, &mut round);
         }
         self.resident_entities.general.walking = false;
         Ok(())

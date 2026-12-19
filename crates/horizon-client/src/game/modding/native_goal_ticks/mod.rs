@@ -875,7 +875,7 @@ impl mobs::part_goals::GoalHost for Game<'_> {
         let _guard = enter_native_mod(ModCall {
             id: mod_id,
             hook: call,
-            part: Some(part),
+            part: Some(part.into()),
         });
         Some(match op {
             GoalOp::CanUse => goal.can_use(&mut context),
@@ -918,7 +918,7 @@ impl mobs::part_goals::GoalHost for Game<'_> {
         let _guard = enter_native_mod(ModCall {
             id: mod_id,
             hook: call,
-            part: Some(part),
+            part: Some(part.into()),
         });
         Some(match op {
             BehaviorOp::CheckExtraStartConditions => {

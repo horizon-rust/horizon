@@ -1220,7 +1220,7 @@ mod tests {
     #[ignore = "daily"]
     fn resolved_snapshot_roundtrips_all_fields() {
         let root = fixture();
-        let registry = super::super::load_registry(&root.0).unwrap();
+        let registry = std::sync::Arc::new(super::super::load_registry(&root.0).unwrap());
         let original = super::super::load_uncached(&registry, &root.0).unwrap();
         let captured = Snapshot::capture(&original);
         let restored = captured.restore(&registry).unwrap();
@@ -1235,7 +1235,7 @@ mod tests {
     #[ignore = "daily"]
     fn resolved_hot_tag_predicates_match_named_queries_on_fresh_and_cached_loads() {
         let root = fixture();
-        let registry = super::super::load_registry(&root.0).unwrap();
+        let registry = std::sync::Arc::new(super::super::load_registry(&root.0).unwrap());
         let dir = root.0.join("game/.horizon-cache");
         let bindings = [
             ("minecraft:fire", "minecraft:fire"),
@@ -1355,7 +1355,7 @@ mod tests {
         let root = fixture();
         // The game's cache folder, apart from the resources.
         let dir = root.0.join("game/.horizon-cache");
-        let registry = super::super::load_registry(&root.0).unwrap();
+        let registry = std::sync::Arc::new(super::super::load_registry(&root.0).unwrap());
         // What `data::load` does once `set_dir` gave it a folder.
         let load_or_build = || {
             load_from(&dir, &registry, &root.0).unwrap_or_else(|| {
@@ -1549,11 +1549,13 @@ mod tests {
     #[ignore = "daily"]
     fn shared_collision_shapes_build_the_same_behaviours() {
         let root = fixture();
-        let registry = super::super::load_registry(&root.0).unwrap();
+        let registry = std::sync::Arc::new(super::super::load_registry(&root.0).unwrap());
         let plain = super::super::load(&registry, &root.0).unwrap();
-        let file =
-            crate::registry::BlockTableFile::open(&root.0.join("cached-collision.nbt"), &registry)
-                .unwrap();
+        let file = crate::registry::BlockTableFile::open(
+            &root.0.join("cached-collision.nbt"),
+            registry.clone(),
+        )
+        .unwrap();
         let shapes =
             crate::collision::CachedCollisionRegistry::from_table(file.table("collision").unwrap())
                 .unwrap();

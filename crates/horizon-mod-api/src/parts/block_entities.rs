@@ -163,7 +163,7 @@ pub mod tests {
             Some(keys[0])
         );
         assert_eq!(
-            mod_vocab::__private::block_entity_type_name(keys[2]),
+            mod_vocab::__private::block_entity_type_name(keys[2]).as_deref(),
             Some("minecraft:chest")
         );
         let furnace = mod_vocab::__private::block_entity_type_key("minecraft:furnace").unwrap();
@@ -181,9 +181,7 @@ pub mod tests {
         struct Table;
         impl mod_api::prelude::KeysBackend for Table {
             fn block_entity_type_key_id(&self, key: BlockEntityTypeKey) -> String {
-                mod_vocab::__private::block_entity_type_name(key)
-                    .unwrap()
-                    .to_owned()
+                (*mod_vocab::__private::block_entity_type_name(key).unwrap()).to_owned()
             }
         }
         impl Backend for Table {}

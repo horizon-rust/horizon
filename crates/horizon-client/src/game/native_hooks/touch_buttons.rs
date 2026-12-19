@@ -17,9 +17,10 @@ impl Game<'_> {
     /// with effective placements for the current mode.
     pub(in crate::game) fn touch_buttons(&self, mod_id: &str) -> Vec<mod_api::TouchButtonView> {
         let owned = &self.touch_settings;
+        let specs = mod_api::__private::touch_buttons();
         let merged = merged_touch_buttons(
             owned,
-            mod_api::__private::touch_buttons(),
+            &specs,
             |owner, id| self.resolve_touch_key(owner, id),
         );
         let mode = owned.mode;
@@ -52,9 +53,10 @@ impl Game<'_> {
     /// it to `TouchControls`, instead of the player's raw saved layout.
     #[allow(dead_code)] // Part 11a is the consumer; nothing calls this yet.
     pub(in crate::game) fn merged_touch_settings(&self) -> TouchSettings {
+        let specs = mod_api::__private::touch_buttons();
         merge_touch_settings(
             &self.touch_settings,
-            mod_api::__private::touch_buttons(),
+            &specs,
             |owner, id| self.resolve_touch_key(owner, id),
         )
     }

@@ -87,13 +87,13 @@ pub fn with_dispatch<R>(mods: Mods, f: impl FnOnce() -> R) -> R {
 // hidden: API-owned test setup uses this vocabulary fixture, not mod authoring code.
 #[doc(hidden)]
 pub fn with_parts_scope<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<&'static crate::parts::Installed>);
+    struct Restore(Option<crate::parts::InstalledGuard>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            crate::parts::TEST_PARTS.set(self.0);
+            crate::parts::TEST_PARTS.with_borrow_mut(|slot| *slot = self.0.take());
         }
     }
-    let _restore = Restore(crate::parts::TEST_PARTS.get());
+    let _restore = Restore(crate::parts::TEST_PARTS.with_borrow(Clone::clone));
     f()
 }
 
@@ -106,18 +106,19 @@ pub fn with_parts_scope<R>(f: impl FnOnce() -> R) -> R {
 #[doc(hidden)]
 pub fn rebuild_parts<R, E>(f: impl FnOnce() -> Result<R, E>) -> Result<R, E> {
     struct Restore {
-        previous: Option<&'static crate::parts::Installed>,
+        previous: Option<crate::parts::InstalledGuard>,
         committed: bool,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
             if !self.committed {
-                crate::parts::TEST_PARTS.set(self.previous);
+                crate::parts::TEST_PARTS
+                    .with_borrow_mut(|slot| *slot = self.previous.take());
             }
         }
     }
     let mut restore = Restore {
-        previous: crate::parts::TEST_PARTS.replace(None),
+        previous: crate::parts::TEST_PARTS.with_borrow_mut(Option::take),
         committed: false,
     };
     let result = f();
@@ -159,6 +160,31 @@ fn rebuilding_fixture_parts_commits_success_and_restores_on_error_or_unwind() {
     assert_eq!(custom_stat_declarations(), ["fixture:new"]);
 }
 
+#[cfg(test)]
+#[test]
+fn second_install_releases_the_first_table_and_starts_clean() {
+    use crate::parts::{InstalledGuard, custom_stat_declarations, install_input, installation::InstalledInput};
+    let install = |id: &str| {
+        install_input(InstalledInput {
+            custom_stats: vec![id.into()],
+            ..Default::default()
+        });
+    };
+    install("fixture:first");
+    assert_eq!(custom_stat_declarations(), ["fixture:first"]);
+    let first = crate::parts::TEST_PARTS.with_borrow(Clone::clone);
+    let first = match first {
+        Some(InstalledGuard::Owned(table)) => std::sync::Arc::downgrade(&table),
+        _ => panic!("a test install is owned by its slot"),
+    };
+    install("fixture:second");
+    assert!(
+        first.upgrade().is_none(),
+        "the first epoch's table is released, not leaked"
+    );
+    assert_eq!(custom_stat_declarations(), ["fixture:second"]);
+}
+
 /// Capture this thread's test installation for work sent to another thread.
 ///
 /// Production installations are process-wide. Tests isolate them per thread; a worker
@@ -169,17 +195,17 @@ pub fn inherit_mods<A, R, F: FnOnce(&A) -> R + Send>(f: F) -> impl FnOnce(&A) ->
     move |argument| {
         struct Restore(
             Option<&'static Installed>,
-            Option<&'static crate::parts::Installed>,
+            Option<crate::parts::InstalledGuard>,
         );
         impl Drop for Restore {
             fn drop(&mut self) {
                 TEST_MODS.set(self.0);
-                crate::parts::TEST_PARTS.set(self.1);
+                crate::parts::TEST_PARTS.with_borrow_mut(|slot| *slot = self.1.take());
             }
         }
         let _restore = Restore(
             TEST_MODS.replace(installed),
-            crate::parts::TEST_PARTS.replace(parts),
+            crate::parts::TEST_PARTS.with_borrow_mut(|slot| std::mem::replace(slot, parts)),
         );
         f(argument)
     }
@@ -252,7 +278,8 @@ impl FakeHost {
                 crate::__private::parts_installation::InstalledInput::default(),
             );
         }
-        let mut ids: Vec<_> = crate::parts::requested_keys()
+        let requested = crate::parts::requested_keys();
+        let mut ids: Vec<_> = requested
             .entity_types
             .entries
             .iter()
@@ -290,7 +317,7 @@ impl FakeHost {
 
     /// A queued bucket sound and game event, as the game plays them at the outermost commit.
     fn play_fluid_effects(&mut self, queued: level::QueuedFluidEffects) {
-        if let Some(sound) = self.registries.fluid_sound(queued.fluid, queued.pickup) {
+        if let Some(sound) = self.registries.fluid_sound(&queued.fluid, queued.pickup) {
             self.sounds.push(FakeSound {
                 sound: sound.to_owned(),
                 at: queued.at,
@@ -358,19 +385,19 @@ impl crate::prelude::ItemsHost for FakeHost {
     }
     fn item_default_component(&self, item: crate::ItemKey, component: &str) -> Option<Tag> {
         self.registries
-            .default_component(FakeRegistries::resolved_item_id(item)?, component)
+            .default_component(&FakeRegistries::resolved_item_id(item)?, component)
     }
     fn max_stack_size(&self, item: crate::ItemKey) -> Option<u32> {
         Some(
             self.registries
-                .max_stack_size(FakeRegistries::resolved_item_id(item)?),
+                .max_stack_size(&FakeRegistries::resolved_item_id(item)?),
         )
     }
     fn max_damage(&self, item: crate::ItemKey) -> Option<u32> {
         let id = FakeRegistries::resolved_item_id(item)?;
         match self
             .registries
-            .default_component(id, "minecraft:max_damage")
+            .default_component(&id, "minecraft:max_damage")
         {
             Some(Tag::Int(damage)) => u32::try_from(damage).ok(),
             None => Some(0),
@@ -388,7 +415,7 @@ impl crate::prelude::TagsHost for FakeHost {
     }
     fn bucket_fluid(&self, item: crate::ItemKey) -> Option<crate::FluidKey> {
         let id = FakeRegistries::resolved_item_id(item)?;
-        let fluid = self.registries.bucket_fluid_id(id)?;
+        let fluid = self.registries.bucket_fluid_id(&id)?;
         crate::content::registry_keys::fluid_key(fluid)
     }
     fn fluid_pickup_sound(&self, fluid: &str) -> Option<&'static str> {
@@ -674,7 +701,7 @@ impl crate::prelude::KeysBackend for FakeHost {
     fn item_key_id(&self, key: crate::ItemKey) -> String {
         crate::content::registry_keys::item_id(key)
             .expect("fake item key belongs to its load")
-            .to_owned()
+            .to_string()
     }
 }
 impl crate::prelude::PlayersBackend for FakeHost {

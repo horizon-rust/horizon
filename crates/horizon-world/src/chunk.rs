@@ -667,7 +667,7 @@ fn out_of_bounds() -> io::Error {
     invalid("section index out of bounds")
 }
 #[allow(clippy::box_collection)] // `free`: boxing keeps an empty list one pointer inline
-pub struct BlockSection<'r> {
+pub struct BlockSection {
     palette: Vec<BlockStateId>,
     // Cached palette slot for `id_in` (`u32::MAX` for none).
     last: u32,
@@ -678,12 +678,12 @@ pub struct BlockSection<'r> {
     // Boxed for the same reason: a uniform section (the common case) would
     // otherwise carry the whole `PackedStorage` header inline.
     storage: Option<Box<PackedStorage>>,
-    registry: &'r BlockRegistry,
+    registry: std::sync::Arc<BlockRegistry>,
     // Boxed: sections loaded from NBT usually carry no keys beyond
     // `palette`/`data`, so the empty map costs one pointer inline.
     extra: Option<Box<Compound>>,
 }
-impl<'r> BlockSection<'r> {
+impl BlockSection {
     /// The section's heap bytes: its packed storage, and its palette, counts
     /// and free list (`horizon-ctl memory`; extra NBT not counted).
     pub fn heap_bytes(&self) -> [usize; 2] {
@@ -705,10 +705,13 @@ impl<'r> BlockSection<'r> {
     pub fn storage_bits(&self) -> u8 {
         self.storage.as_ref().map_or(0, |s| s.bits())
     }
-    pub fn registry(&self) -> &'r BlockRegistry {
-        self.registry
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
     }
-    pub fn uniform(state: BlockStateId, registry: &'r BlockRegistry) -> io::Result<Self> {
+    pub fn uniform(
+        state: BlockStateId,
+        registry: std::sync::Arc<BlockRegistry>,
+    ) -> io::Result<Self> {
         if registry.state(state).is_none() {
             return Err(invalid("state ID outside registry"));
         }
@@ -722,7 +725,7 @@ impl<'r> BlockSection<'r> {
             extra: None,
         })
     }
-    pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
+    pub fn from_nbt(tag: &Tag, registry: std::sync::Arc<BlockRegistry>) -> io::Result<Self> {
         let Tag::Compound(map) = tag else {
             return Err(invalid("palette container is not a compound"));
         };
@@ -742,7 +745,7 @@ impl<'r> BlockSection<'r> {
         let data_key = key("data");
         if bits == 0 {
             let state = registry.resolve(&BlockState::from_nbt(&palette_tags[0])?)?;
-            let mut section = Self::uniform(state, registry)?;
+            let mut section = Self::uniform(state, registry.clone())?;
             let extra = extra_fields(map, &palette_key, &data_key, false);
             section.extra = (!extra.is_empty()).then(|| Box::new(extra));
             return Ok(section);
@@ -810,7 +813,7 @@ impl<'r> BlockSection<'r> {
         }
 
         if live_count == 1 {
-            let mut section = Self::uniform(resolved[first_live], registry)?;
+            let mut section = Self::uniform(resolved[first_live], registry.clone())?;
             section.extra = extra;
             return Ok(section);
         }
@@ -857,7 +860,7 @@ impl<'r> BlockSection<'r> {
             remap[i] = slot;
         }
         if dedup_palette.len() == 1 {
-            let mut section = Self::uniform(dedup_palette[0], registry)?;
+            let mut section = Self::uniform(dedup_palette[0], registry.clone())?;
             section.extra = extra;
             return Ok(section);
         }

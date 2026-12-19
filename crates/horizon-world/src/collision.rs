@@ -5,7 +5,7 @@
 //! This module covers the cached branch only; uncached states remain explicit.
 use crate::collision_context::EntityContextKind;
 use horizon_core::geometry::{Axis, VoxelShape};
-use std::{collections::HashMap, io};
+use std::{collections::HashMap, io, sync::Arc};
 use {
     crate::{
         DATA_VERSION,
@@ -58,8 +58,8 @@ struct GridKey {
     max: [i32; 3],
 }
 
-pub struct CachedCollisionRegistry<'r> {
-    pub(crate) registry: &'r BlockRegistry,
+pub struct CachedCollisionRegistry {
+    pub(crate) registry: Arc<BlockRegistry>,
     pub(crate) shapes: Vec<VoxelShape>,
     pub(crate) state_shapes: Vec<i32>,
     pub(crate) grid_count: usize,
@@ -71,15 +71,20 @@ pub struct CachedCollisionRegistry<'r> {
     /// (`shapes_from_block_entity`).
     pub(crate) block_entity_shapes: std::collections::HashSet<BlockStateId>,
 }
-impl<'r> CachedCollisionRegistry<'r> {
-    pub fn registry(&self) -> &'r BlockRegistry {
-        self.registry
+impl CachedCollisionRegistry {
+    pub fn registry(&self) -> &BlockRegistry {
+        &self.registry
     }
-    pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
+    pub fn registry_arc(&self) -> Arc<BlockRegistry> {
+        self.registry.clone()
+    }
+    pub fn from_nbt(tag: &Tag, registry: Arc<BlockRegistry>) -> io::Result<Self> {
         Self::from_table(BlockTable::check(tag, registry, "collision")?)
     }
-    pub fn from_table(table: BlockTable<'_, 'r>) -> io::Result<Self> {
-        let (tag, registry) = (table.tag(), table.registry());
+    pub fn from_table(table: BlockTable<'_>) -> io::Result<Self> {
+        let tag = table.tag();
+        let registry = table.registry_arc();
+        let registry_ref = &*registry;
         if tag.get("DataVersion") != Some(&Tag::Int(DATA_VERSION)) {
             return Err(invalid("collision DataVersion mismatch"));
         }
@@ -87,7 +92,7 @@ impl<'r> CachedCollisionRegistry<'r> {
             return Err(invalid("missing collision shapes"));
         };
         // Each state can add four outline, four collision and one interaction shape.
-        if entries.len() > registry.len().saturating_mul(10) {
+        if entries.len() > registry_ref.len().saturating_mul(10) {
             return Err(invalid("too many cached collision shapes"));
         }
         let mut shapes = Vec::with_capacity(entries.len());
@@ -219,7 +224,7 @@ impl<'r> CachedCollisionRegistry<'r> {
         let Some(Tag::IntArray(state_shapes)) = tag.get("cached_shapes") else {
             return Err(invalid("missing cached shape mapping"));
         };
-        if state_shapes.len() != registry.len()
+        if state_shapes.len() != registry_ref.len()
             || state_shapes
                 .iter()
                 .any(|id| *id < -1 || *id >= shapes.len() as i32)
@@ -232,7 +237,7 @@ impl<'r> CachedCollisionRegistry<'r> {
             let Tag::List(rows) = rows else {
                 return Err(invalid("context shapes is not a list"));
             };
-            if rows.len() > registry.len() {
+            if rows.len() > registry_ref.len() {
                 return Err(invalid("too many context shape rows"));
             }
             const KEYS: [&str; 9] = [
@@ -250,7 +255,7 @@ impl<'r> CachedCollisionRegistry<'r> {
                 let Some(Tag::Int(state)) = row.get("state") else {
                     return Err(invalid("context shape missing state"));
                 };
-                if *state < 0 || *state as usize >= registry.len() {
+                if *state < 0 || *state as usize >= registry_ref.len() {
                     return Err(invalid("context shape state outside registry"));
                 }
                 let Tag::Compound(fields) = row else {
@@ -293,7 +298,7 @@ impl<'r> CachedCollisionRegistry<'r> {
                 return Err(invalid("scaffolding_collision is not an int array"));
             };
             for &state in states {
-                if state < 0 || state as usize >= registry.len() {
+                if state < 0 || state as usize >= registry_ref.len() {
                     return Err(invalid("scaffolding_collision state outside registry"));
                 }
                 scaffolding_collision.insert(BlockStateId(state as u32));
@@ -305,7 +310,7 @@ impl<'r> CachedCollisionRegistry<'r> {
                 return Err(invalid("block_entity_shapes is not an int array"));
             };
             for &state in states {
-                if state < 0 || state as usize >= registry.len() {
+                if state < 0 || state as usize >= registry_ref.len() {
                     return Err(invalid("block_entity_shapes state outside registry"));
                 }
                 block_entity_shapes.insert(BlockStateId(state as u32));
@@ -410,10 +415,10 @@ impl<'r> CachedCollisionRegistry<'r> {
     }
     pub fn section_shape(
         &self,
-        section: &BlockSection<'_>,
+        section: &BlockSection,
         index: usize,
     ) -> io::Result<Option<&VoxelShape>> {
-        if !std::ptr::eq(section.registry(), self.registry) {
+        if !std::ptr::eq(section.registry(), &*self.registry) {
             return Err(invalid("section uses a different collision registry"));
         }
         self.cached_shape(section.get(index)?)
@@ -442,8 +447,9 @@ mod pipe_tests {
             eprintln!("skipping: no resources at {}", root.display());
             return;
         }
-        let registry = crate::level::data::load_registry(&root).unwrap();
-        let file = BlockTableFile::open(&root.join("cached-collision.nbt"), &registry).unwrap();
+        let registry = std::sync::Arc::new(crate::level::data::load_registry(&root).unwrap());
+        let file =
+            BlockTableFile::open(&root.join("cached-collision.nbt"), registry.clone()).unwrap();
         let cached = CachedCollisionRegistry::from_table(file.table("collision").unwrap()).unwrap();
         let mut checked = 0;
         for id in 0..registry.len() as u32 {
