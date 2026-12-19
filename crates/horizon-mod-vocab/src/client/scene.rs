@@ -2,10 +2,12 @@
 
 use crate::{BlockState, Identifier, item::containers::ModBlockEntityFields};
 
-/// A mod block entity's type and public fields supplied to a screen's drawing Part.
-/// This is not a live entity: internal cache and revision identities never cross the API.
-/// With a scene clock and a native scene ticker registered for this type, these values
-/// seed the ticking copy. Changes to the inputs or a clock rewind reset that copy.
+/// A block entity's type and public fields supplied to a screen scene.
+/// A `minecraft:` type uses the client's built-in block entity renderer; another namespace
+/// uses the native mod block entity callback. This is not a live entity: internal cache and
+/// revision identities never cross the API. With a scene clock and a native scene ticker
+/// registered for the type, these values seed the ticking copy. Changes to the inputs or a
+/// clock rewind reset that copy.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
@@ -34,11 +36,12 @@ pub struct SceneBlock {
     /// Owned block state, including properties, whose baked model is drawn.
     /// An invalid or unavailable state refuses the entire scene before drawing.
     pub state: BlockState,
-    /// Optional owned block entity drawing data.
+    /// Optional owned block entity drawing data. Vanilla identifiers use the built-in renderer;
+    /// other identifiers use the type's native mod callback.
     pub entity: Option<SceneBlockEntity>,
     /// The sky and block light levels (0 to 15) the block is drawn under: its colours
-    /// times this frame's lightmap at those levels, as the world's terrain is lit
-    /// (time of day, night vision, a torch's flicker). None draws it full bright.
+    /// times this frame's lightmap at those levels, as the world's terrain and built-in block
+    /// entities are lit (time of day, night vision, a torch's flicker). None draws it full bright.
     pub light: Option<[u8; 2]>,
 }
 
@@ -431,6 +434,8 @@ pub enum SceneError {
     BadClock,
     /// Entities or particles without a clock.
     NoClock,
+    /// Two or more scene blocks have the same position.
+    DuplicateBlockPosition,
 }
 
 /// Why `draw_scene_with_overlays` refused a scene or its overlays.

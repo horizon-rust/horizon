@@ -6,13 +6,16 @@
 use super::Game;
 use super::native_block_entity_draw::{BlockEntityDraw, place_turning};
 use super::native_scene_live::LiveBlockEntity;
-use glam::{Affine3A, EulerRot, Mat4, Quat, Vec3};
+use glam::{Affine3A, DVec3, EulerRot, Mat4, Quat, Vec3};
 use horizon_client::{
-    block_entity_render::diffuse_lights,
+    block_entity_render::{BlockAnim, Scene as BlockEntityScene, diffuse_lights},
+    containers::BlockEntity,
     hud::{HudAtlas, HudBatch, OverlayDepth},
     hud_layout::abgr,
     mesher::Vertex,
+    world::World,
 };
+use horizon_core::nbt::Tag;
 use horizon_world::level::data::state_flags;
 use mod_api::{
     SCENE_MAX_OVERLAYS, SCENE_MAX_TEXTURED_QUADS, SceneDepth, SceneError, SceneOverlay,
@@ -102,6 +105,96 @@ impl<'a, 'b> SceneBlocks<'a, 'b> {
                 _ => (block, 0, None),
             }
         })
+    }
+}
+
+/// A vanilla block entity supplied by a scene, kept beside the temporary scene world.
+/// Mod block entities stay in the API callback path and are not decoded here.
+fn scene_vanilla_block_entity(
+    entity: &mod_api::SceneBlockEntity,
+    pos: [i32; 3],
+    block: &str,
+) -> Option<BlockEntity> {
+    if entity.id.namespace() != "minecraft" {
+        return None;
+    }
+    let id = entity.id.to_string();
+    let mut tag = entity.fields.nbt.clone();
+    tag.insert("id".into(), Tag::String(id.as_str().into()));
+    tag.insert("x".into(), Tag::Int(pos[0]));
+    tag.insert("y".into(), Tag::Int(pos[1]));
+    tag.insert("z".into(), Tag::Int(pos[2]));
+    let items = entity
+        .fields
+        .items
+        .iter()
+        .map(|stack| {
+            stack
+                .as_ref()
+                .and_then(|stack| crate::game::api_values::stack_value(stack).ok())
+        })
+        .collect::<Vec<_>>();
+    if !entity.fields.items.is_empty() {
+        tag.insert(
+            "Items".into(),
+            horizon_items::item_nbt::encode_items(&items),
+        );
+    }
+    let tag = Tag::Compound(tag);
+    crate::save::decode_block_entity_for_block(&tag, block)
+        .map(|(_, entity)| entity)
+        .or_else(|| BlockEntity::for_block(block))
+}
+
+/// Read the four decoration item ids used by the built-in decorated-pot renderer.
+fn scene_pot_sherds(entity: &mod_api::SceneBlockEntity) -> [Option<String>; 4] {
+    let sherds = entity.fields.nbt.get(&"sherds".into());
+    ["back", "left", "right", "front"].map(|side| match sherds.and_then(|s| s.get(side)) {
+        Some(Tag::String(id)) => Some(id.to_string_lossy()),
+        Some(stack) => crate::save::item_from_nbt(stack).map(|stack| stack.item.to_string()),
+        None => None,
+    })
+}
+
+/// A scene-local block entity renderer context. The renderer reads only this world and these
+/// callbacks, so a GUI scene never reaches into the client's live block entities or animation maps.
+fn scene_block_entity_context<'a>(
+    game: &'a Game<'_>,
+    world: &'a World,
+    camera: DVec3,
+    partial: f32,
+    game_time: i64,
+    anim: &'a dyn Fn([i32; 3], horizon_client::block_entity_render::AnimKind) -> BlockAnim,
+    lid: &'a dyn Fn([i32; 3]) -> f32,
+    sign: &'a dyn Fn([i32; 3]) -> Option<&'a horizon_client::signs::SignData>,
+    banner: &'a dyn Fn([i32; 3], &mut dyn FnMut(&str, u32)),
+    skull: &'a dyn Fn([i32; 3]) -> Option<String>,
+    glyph: &'a dyn Fn(char) -> horizon_client::font::Glyph,
+) -> BlockEntityScene<'a> {
+    BlockEntityScene {
+        camera,
+        spyglass_outline: false,
+        orientation: Quat::IDENTITY,
+        anim,
+        texts: None,
+        partial,
+        game_time,
+        max_y: world.shape.max_y() - 1,
+        world,
+        sprites: &game.gui.atlas.sprites,
+        emissive: &game.gui.atlas.emissive,
+        translucent_sprites: &game.gui.atlas.translucent,
+        atlas_revision: game.gui.atlas.revision,
+        nether: false,
+        lid,
+        sign,
+        sign_revision: None,
+        banner,
+        skull,
+        glyph,
+        glyphs: game.gui.atlas.font.epoch(),
+        font: Some(&game.gui.atlas.font),
+        dynamic_visible: None,
     }
 }
 
@@ -279,6 +372,8 @@ pub(super) struct SceneQuad {
     pub(super) corners: [Vec3; 4],
     pub(super) uv: [[f32; 2]; 4],
     pub(super) color: u32,
+    /// Per-vertex light for entity geometry; block-model quads use the scene block light.
+    pub(super) light: Option<[u8; 2]>,
     pub(super) normal: Vec3,
     /// Dropped when it faces away: block model faces, and the quads a block
     /// entity marks for culling as `entity.wgsl` does (`CULL_BACK`,
@@ -364,6 +459,7 @@ fn push_block_model_faces<'a>(
                 ]
             }),
             color,
+            light: None,
             normal,
             cull: true,
         });
@@ -393,6 +489,45 @@ pub(super) fn shaded(color: u32, shade: f32) -> u32 {
     (color & 0xFF00_0000) | ch(0) | ch(8) | ch(16)
 }
 
+/// Add block entity vertices to a scene. `origin` moves renderer-local vertices to the
+/// scene block's corner; a native mod callback already places its vertices there.
+fn append_entity_quads(
+    quads: &mut Vec<SceneQuad>,
+    vertices: &[Vertex],
+    origin: Vec3,
+    point: &impl Fn(Vec3) -> Vec3,
+    direction: &impl Fn(Vec3) -> Vec3,
+) {
+    for q in vertices.as_chunks::<4>().0 {
+        let local = q.each_ref().map(|v| Vec3::from_array(v.pos) + origin);
+        let corners = local.map(point);
+        let [nx, ny, nz, w] = q[0].normal;
+        let mut normal = (local[1] - local[0])
+            .cross(local[2] - local[0])
+            .normalize_or_zero();
+        if normal == Vec3::ZERO {
+            normal = Vec3::new(f32::from(nx), f32::from(ny), f32::from(nz)).normalize_or_zero();
+        }
+        let normal = direction(normal);
+        let unbaked = w.unsigned_abs() >= 64;
+        quads.push(SceneQuad {
+            corners,
+            uv: q.each_ref().map(|v| v.uv),
+            color: if unbaked {
+                shaded(q[0].color, face_shade(normal))
+            } else {
+                q[0].color
+            },
+            light: Some([
+                (q[0].light & 0xFF).min(240) as u8 / 16,
+                (q[0].light >> 8 & 0xFF).min(240) as u8 / 16,
+            ]),
+            normal,
+            cull: horizon_client::mesher::culls_back(q[0].normal),
+        });
+    }
+}
+
 impl Game<'_> {
     /// Draws `blocks`, a scene of block states at positions of its own (not
     /// the world's), into the box `rect` (x0, y0, x1, y1, GUI pixels) of a
@@ -401,8 +536,9 @@ impl Game<'_> {
     /// `light`, times this frame's lightmap at its levels (full bright while
     /// the window has no lightmap yet), a face
     /// against a solid neighbour in the scene left out; a block with an
-    /// `entity` (a mod's) is drawn by `native_block_entity_submit` as in the
-    /// world too. Its animation follows the scene clock for a kept ticking copy,
+    /// `entity` uses the built-in renderer for a `minecraft:` entity and
+    /// `native_block_entity_submit` for a mod entity. Its animation follows the
+    /// scene clock for a kept ticking copy,
     /// and otherwise the client clock. What lies outside the box is cut off, and
     /// the scene has a depth of its own, so
     /// it never covers the screen's other drawing or is covered by it but in
@@ -452,6 +588,148 @@ impl Game<'_> {
         let mut quads = Vec::new();
         let (tick, partial, kept) = animation.unwrap_or((0, 0.0, &[]));
         let mut kept = kept.iter().peekable();
+        let mut scene_world = World::new(self.res.facts().air, 0);
+        let mut scene_lights = std::collections::HashMap::new();
+        let mut pot_sherds = std::collections::HashMap::new();
+        for (block, _, _) in blocks.iter() {
+            let at = (block.pos[0] >> 4, block.pos[2] >> 4);
+            if scene_world.chunks.get(&at).is_none() {
+                scene_world.chunks.insert(
+                    at,
+                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(at.0, at.1)),
+                );
+            }
+            let _ = scene_world.set_stored(block.pos[0], block.pos[1], block.pos[2], block.state);
+            let scene_light = block
+                .light
+                .map_or(0xFF, |[sky, block]| sky.min(15) << 4 | block.min(15));
+            scene_lights.insert((block.pos[0], block.pos[1], block.pos[2]), scene_light);
+            let _ = scene_world.chunks.mutate_chunk(at, |chunk| {
+                let chunk = std::sync::Arc::make_mut(chunk);
+                let Some(section_index) = chunk.section_index(block.pos[1]) else {
+                    return;
+                };
+                let section = std::sync::Arc::make_mut(&mut chunk.sections[section_index]);
+                let index = horizon_client::chunk::index(block.pos[0], block.pos[1], block.pos[2]);
+                if let horizon_client::chunk::Light::Full(lights) = &mut section.light {
+                    lights[index] = scene_light;
+                } else {
+                    let existing = section.light.clone();
+                    let mut lights: Box<[u8; 4096]> =
+                        Box::new(std::array::from_fn(|i| existing.get(i)));
+                    lights[index] = scene_light;
+                    section.light = horizon_client::chunk::Light::Full(lights);
+                }
+            });
+            if let Some(seed) = block.entity {
+                let name = &*self.res.facts().get(block.state).name;
+                if seed.id.namespace() == "minecraft" {
+                    let pos = (block.pos[0], block.pos[1], block.pos[2]);
+                    let entity = scene_vanilla_block_entity(seed, block.pos, name)
+                        .or_else(|| BlockEntity::for_block(name));
+                    if name == "minecraft:decorated_pot" {
+                        pot_sherds.insert(pos, scene_pot_sherds(seed));
+                    }
+                    if let Some(entity) = entity {
+                        scene_world.block_entities.insert(pos, entity);
+                    }
+                }
+            }
+        }
+        let anim = |pos: [i32; 3], kind: horizon_client::block_entity_render::AnimKind| {
+            let sherds = if kind == horizon_client::block_entity_render::AnimKind::DecoratedPot {
+                pot_sherds
+                    .get(&(pos[0], pos[1], pos[2]))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            let gateway = match (
+                kind,
+                scene_world.block_entities.get(&(pos[0], pos[1], pos[2])),
+            ) {
+                (
+                    horizon_client::block_entity_render::AnimKind::Gateway,
+                    Some(BlockEntity::EndGateway(gateway)),
+                ) => (gateway.age, 0),
+                _ => (i64::MAX, 0),
+            };
+            BlockAnim {
+                gateway,
+                sherds,
+                ..BlockAnim::default()
+            }
+        };
+        let lid = |_| 0.0;
+        let sign = |pos: [i32; 3]| match scene_world.block_entities.get(&(pos[0], pos[1], pos[2])) {
+            Some(BlockEntity::Sign(sign)) => Some(sign),
+            _ => None,
+        };
+        let banner = |pos: [i32; 3], visit: &mut dyn FnMut(&str, u32)| {
+            let Some(BlockEntity::Banner(banner)) =
+                scene_world.block_entities.get(&(pos[0], pos[1], pos[2]))
+            else {
+                return;
+            };
+            for layer in banner.layers.iter().take(16) {
+                let texture = self.stations().banners.layer_texture_cow(layer);
+                visit(&texture, horizon_client::banner::dye_rgb(&layer.color));
+            }
+        };
+        let skull = |pos: [i32; 3]| {
+            let Some(BlockEntity::Skull(skull)) =
+                scene_world.block_entities.get(&(pos[0], pos[1], pos[2]))
+            else {
+                return None;
+            };
+            let skin = skull.skin.as_ref()?;
+            if let Some(texture) = &skin.texture
+                && let Some(sprite) = horizon_client::skins::patch_skin(
+                    texture,
+                    &mut self.skin_downloads.borrow_mut(),
+                    |location| self.gui.atlas.sprites.contains_key(location),
+                )
+            {
+                return Some(sprite);
+            }
+            let download = skin.download.clone().or_else(|| {
+                let key = skin.dynamic.as_ref()?;
+                let horizon_client::skins::Resolve::Done(Some(profile)) =
+                    self.skin_profiles.borrow_mut().state_for_game(key)
+                else {
+                    return None;
+                };
+                let (value, signature) =
+                    profile.textures(horizon_client::skins::profile_property_keys())?;
+                let url = horizon_client::skins::unpack(
+                    &value,
+                    signature,
+                    horizon_client::skins::texture_uris(),
+                )
+                .skin?;
+                let location = horizon_client::skins::skin_location(
+                    &horizon_client::skins::texture_hash(&url)?,
+                );
+                Some((url, location))
+            });
+            if let Some((url, location)) = download {
+                let mut downloads = self.skin_downloads.borrow_mut();
+                if self.gui.atlas.sprites.contains_key(&location) {
+                    let _ = downloads.state(horizon_client::skins::Kind::Skin, &url);
+                    downloads.drawn(&location);
+                    return Some(location);
+                }
+                if downloads.state(horizon_client::skins::Kind::Skin, &url)
+                    == horizon_client::skins::Download::Ready
+                {
+                    downloads.again(&location);
+                }
+            }
+            Some(skin.fallback.to_owned())
+        };
+        let glyph = |c| self.gui.atlas.glyph_cell(c);
+        let scene_camera = Vec3::from_array(view.center);
         for (i, (block, group, transform)) in blocks.iter().enumerate() {
             let ticking = if kept.peek().is_some_and(|entry| entry.index == i) {
                 kept.next().and_then(|entry| entry.ticking.as_ref())
@@ -492,9 +770,49 @@ impl Game<'_> {
                 |tint_index| tables.default_tint(block.state, tint_index, grass),
             );
             if let Some(seed) = block.entity {
-                let original;
-                let (entity, partial, game_time, animation_time) =
-                    if let Some((_, entity)) = ticking {
+                let name = &*self.res.facts().get(block.state).name;
+                if seed.id.namespace() == "minecraft" {
+                    // A posed section moves its blocks after block-entity geometry is emitted.
+                    // Give vanilla renderers the camera in that section's local coordinates.
+                    let local_camera = transform.map_or(scene_camera, |pose| {
+                        pose.inverse().transform_point3(scene_camera)
+                    });
+                    let vanilla_scene = scene_block_entity_context(
+                        self,
+                        &scene_world,
+                        DVec3::new(
+                            f64::from(local_camera.x),
+                            f64::from(local_camera.y),
+                            f64::from(local_camera.z),
+                        ),
+                        partial,
+                        i64::try_from(tick).unwrap_or(i64::MAX),
+                        &anim,
+                        &lid,
+                        &sign,
+                        &banner,
+                        &skull,
+                        &glyph,
+                    );
+                    let mut vertices = Vec::new();
+                    let packed = scene_lights
+                        .get(&(block.pos[0], block.pos[1], block.pos[2]))
+                        .copied()
+                        .unwrap_or(0xFF);
+                    self.res.block_entity_render().render_block(
+                        &vanilla_scene,
+                        block.pos,
+                        block.state.0,
+                        Mat4::from_translation(at),
+                        packed,
+                        &mut vertices,
+                    );
+                    append_entity_quads(&mut quads, &vertices, Vec3::ZERO, &point, &direction);
+                } else {
+                    let original;
+                    let (entity, partial, game_time, animation_time) = if let Some((_, entity)) =
+                        ticking
+                    {
                         (
                             entity,
                             partial,
@@ -511,54 +829,40 @@ impl Game<'_> {
                             self.animation_time(),
                         )
                     };
-                let name = &*self.res.facts().get(block.state).name;
-                let mut draw = BlockEntityDraw::posed(
-                    partial,
-                    game_time,
-                    240 | 240 << 8,
-                    block.pos,
-                    Mat4::IDENTITY,
-                    diffuse_lights(false),
-                    Vec::new(),
-                )
-                .animated(animation_time);
-                self.native_block_entity_submit(block.pos, name, block.state, entity, &mut draw);
-                // Its text's new glyphs upload with this screen's batch.
-                batch.patches.append(&mut self.text_patches.borrow_mut());
-                let time = draw.animation();
-                let (drawn, spins) = draw.into_turning();
-                let mut placed: Vec<Vertex> = Vec::with_capacity(drawn.len());
-                place_turning(&drawn, &spins, time, at, &mut placed);
-                for q in placed.as_chunks::<4>().0 {
-                    let corners = q.each_ref().map(|v| Vec3::from_array(v.pos));
-                    let [nx, ny, nz, w] = q[0].normal;
-                    let mut normal = (corners[1] - corners[0])
-                        .cross(corners[2] - corners[0])
-                        .normalize_or_zero();
-                    if normal == Vec3::ZERO {
-                        normal = Vec3::new(f32::from(nx), f32::from(ny), f32::from(nz))
-                            .normalize_or_zero();
-                    }
-                    let normal = direction(normal);
-                    // `entity.wgsl`: |w| >= 0.5 is shaded by the normal; smaller
-                    // keeps the colour baked in (quads, cubes, items, text).
-                    let unbaked = w.unsigned_abs() >= 64;
-                    quads.push(SceneQuad {
-                        corners: corners.map(point),
-                        uv: q.each_ref().map(|v| v.uv),
-                        color: if unbaked {
-                            shaded(q[0].color, face_shade(normal))
-                        } else {
-                            q[0].color
-                        },
-                        normal,
-                        cull: horizon_client::mesher::culls_back(q[0].normal),
-                    });
+                    let mut draw = BlockEntityDraw::posed(
+                        partial,
+                        game_time,
+                        block.light.map_or(240 | 240 << 8, |[sky, block]| {
+                            (u32::from(sky) * 16) | ((u32::from(block) * 16) << 8)
+                        }),
+                        block.pos,
+                        Mat4::IDENTITY,
+                        diffuse_lights(false),
+                        Vec::new(),
+                    )
+                    .animated(animation_time);
+                    self.native_block_entity_submit(
+                        block.pos,
+                        name,
+                        block.state,
+                        entity,
+                        &mut draw,
+                    );
+                    // Its text's new glyphs upload with this screen's batch.
+                    batch.patches.append(&mut self.text_patches.borrow_mut());
+                    let time = draw.animation();
+                    let (drawn, spins) = draw.into_turning();
+                    let mut placed: Vec<Vertex> = Vec::with_capacity(drawn.len());
+                    place_turning(&drawn, &spins, time, at, &mut placed);
+                    append_entity_quads(&mut quads, &placed, Vec3::ZERO, &point, &direction);
                 }
             }
-            if let (Some(light), Some(lightmap)) = (block.light, lightmap) {
+            if let Some(lightmap) = lightmap {
+                let block_light = block.light;
                 for q in &mut quads[first..] {
-                    q.color = lit(q.color, lightmap, light);
+                    if let Some(light) = q.light.or(block_light) {
+                        q.color = lit(q.color, lightmap, light);
+                    }
                 }
             }
         }
