@@ -165,6 +165,13 @@ pub trait FeatureContext {
     fn can_attach_to(&mut self, _pos: [i32; 3], _face: crate::BlockFace) -> Option<bool> {
         None
     }
+    /// `BlockState.canOcclude()` of the block at `pos` (the block property `noOcclusion` turns
+    /// off: stone, slabs and stairs occlude, glass, leaves, doors and plants do not; it is not
+    /// `isSolidRender`, which also needs a full cube). `None` where this world cannot answer or
+    /// `pos` is outside what the feature may read; decide as if it does not occlude then.
+    fn can_occlude(&mut self, _pos: [i32; 3]) -> Option<bool> {
+        None
+    }
     /// Store worldgen occupants in the bee nest or beehive at `pos`: one bee per entry, with that
     /// many ticks in the hive (`BeehiveBlockEntity.storeBee`, as the vanilla beehive decorator
     /// does). Answers whether the occupants were stored; `false` where this world keeps no block
