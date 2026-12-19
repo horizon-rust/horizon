@@ -617,7 +617,15 @@ mod tests {
         // Unrelated crate tests may enter other native hooks while this session runs.
         for (key, count, total) in [
             (("a", "outer", None), 1, 3),
-            (("b", "inner", Some("Part")), 1, 1),
+            (
+                (
+                    "b",
+                    "inner",
+                    Some(mod_vocab::content::crash::ModCallPart::Static("Part")),
+                ),
+                1,
+                1,
+            ),
             (("c", "panic", None), 1, 1),
             (("d", "thread", None), 2, 2),
         ] {

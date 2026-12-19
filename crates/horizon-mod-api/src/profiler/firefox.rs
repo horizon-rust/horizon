@@ -127,7 +127,7 @@ mod tests {
             report.record(Record {
                 mod_id: "a\"\\\n\t\u{1}é",
                 hook: "tick",
-                part: Some("Energy"),
+                part: Some(mod_vocab::content::crash::ModCallPart::Static("Energy")),
                 nanoseconds,
             });
         }

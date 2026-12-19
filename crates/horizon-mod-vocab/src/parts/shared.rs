@@ -346,7 +346,7 @@ impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for InstalledField<T> {
 
 impl<T: ?Sized + PartialEq> PartialEq for InstalledField<T> {
     fn eq(&self, other: &Self) -> bool {
-        &**self == &**other
+        **self == **other
     }
 }
 
@@ -856,10 +856,10 @@ pub(crate) fn next_provider<P: Clone>(
     None
 }
 
-pub(crate) fn attached<'a, P: ?Sized, S: AsRef<str>>(
-    table: &'a HashMap<Box<str>, Vec<Attached<P>>>,
+pub(crate) fn attached<P: ?Sized, S: AsRef<str>>(
+    table: &HashMap<Box<str>, Vec<Attached<P>>>,
     id: impl FnOnce() -> Option<S>,
-) -> &'a [Attached<P>] {
+) -> &[Attached<P>] {
     if table.is_empty() {
         return &[];
     }
