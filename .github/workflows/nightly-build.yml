@@ -399,6 +399,25 @@ jobs:
           echo "Would publish nightly at ${{ needs.pick.outputs.sha }} (${{ needs.pick.outputs.source }})"
           ls -l dist
 
+  docker-server:
+    # The published Nightly also goes out as a Docker image (#19271, docs/hosting.md section 9): the same commit,
+    # built natively for linux/amd64 and linux/arm64 by docker-server.yml and pushed to GHCR only after the
+    # Nightly above was published. A dry run publishes no Nightly, so it builds no image either; a hand start of
+    # docker-server.yml builds both architectures without pushing.
+    needs: [pick, publish]
+    if: >-
+      needs.pick.outputs.build == 'true' && needs.pick.outputs.dry_run != 'true' &&
+      github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-server.yml
+    with:
+      ref: ${{ needs.pick.outputs.sha }}
+      primary_tag: nightly-${{ needs.pick.outputs.date }}-${{ needs.pick.outputs.short }}
+      moving_tags: nightly,latest
+      publish: true
+
   answer:
     # Tells the thread that asked for this build how it ended. A conflict `pick` already explained there.
     needs: [pick, build, sdk, sdk-publish, sdk-index, sign, publish]
@@ -434,7 +453,7 @@ jobs:
     # A dry run's own nightly/dry-run-<run id>-<attempt> branch goes when the run ends, failed or cancelled too: that
     # exact name, which `pick` reports right after pushing it, and only if it carries this run's id. Never in a real
     # run, and never a pattern.
-    needs: [pick, build, sdk, sdk-publish, sdk-index, sign, publish, answer]
+    needs: [pick, build, sdk, sdk-publish, sdk-index, sign, publish, docker-server, answer]
     if: always() && needs.pick.outputs.dry_run == 'true' && needs.pick.outputs.pushed != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5

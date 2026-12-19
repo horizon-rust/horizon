@@ -33,8 +33,8 @@ plan are in [server.md](server.md).
 - **Movement checks and chunk pacing** (release v2026.10.17.16 and newer). The server pulls back players who
   move too fast ("moved too quickly"), as vanilla does, and sends chunks as fast as each client acknowledges
   them.
-- **No Docker image is published.** You build it yourself from the repository (below). Publishing an image
-  needs the project owner.
+- **A Docker image is published.** `ghcr.io/horizon-rust/horizon-server` carries the current Nightly for
+  x86-64 and ARM64 (below). It holds none of Minecraft's files, exactly like a build of your own.
 - Nothing of Mojang's is downloaded or shipped. The server reads the game files you prepare from your own copy
   of Minecraft 26.3.
 
@@ -942,21 +942,37 @@ from the root of a configuration repository: put the five files at the root of a
 CubeCoders/AMPTemplates, for example), add it under Configuration → Instance Deployment → Configuration Repositories,
 then Fetch latest, and "Horizon" is in the list of applications for a new instance. Linux only, x86-64.
 
-## 9. Docker (build it yourself)
+## 9. Docker
 
-No image is published: build one from the repository. The image holds none of Minecraft's files; you mount the
-folder you prepared (step 2) read-only.
+The image is published to GHCR as `ghcr.io/horizon-rust/horizon-server`, built from the same commit as a
+Nightly for `linux/amd64` and `linux/arm64`. The package is public, so the pull below needs no credentials
+(GHCR creates a new package private: an owner changes its visibility once under its settings after the first
+push). It holds none of Minecraft's files; you mount the folder you prepared (step 2) read-only.
 
 ```sh
-git clone https://github.com/horizon-rust/horizon && cd horizon
-docker build -f packaging/server/Dockerfile -t horizon-server .
+docker pull ghcr.io/horizon-rust/horizon-server:nightly
 
 docker run -d --name horizon -p 25565:25565 --stop-timeout 180 \
   -v horizon-data:/data \
   -v /path/to/26.3:/opt/horizon/.local/horizon-client/26.3:ro \
   -e HORIZON_EULA=true -e HORIZON_WHITELIST=true -e HORIZON_PLAYERS=Alex,Steve -e HORIZON_OP=Alex \
-  horizon-server
+  ghcr.io/horizon-rust/horizon-server:nightly
 ```
+
+Tags: `nightly` always names the newest published Nightly, and `latest` follows it, except that a stable
+`v*` release also moves `latest` to that release until the next Nightly moves it back. Pin a server to one
+exact build with its `nightly-<date>-<short>` tag (the version the Nightly's signed checksums name), for example
+`ghcr.io/horizon-rust/horizon-server:nightly-2026-12-15-a1b2c3d`. The per-architecture images are the same
+tag with `-amd64` or `-arm64` added, if a tool of yours wants one directly.
+
+### Build it yourself
+
+```sh
+git clone https://github.com/horizon-rust/horizon && cd horizon
+docker build -f packaging/server/Dockerfile -t horizon-server .
+```
+
+Then run it exactly as above, with `horizon-server` instead of the GHCR image name.
 
 - `HORIZON_EULA=true` accepts the [Minecraft EULA](https://aka.ms/MinecraftEULA) for this server. Without it
   the container stops and says why.

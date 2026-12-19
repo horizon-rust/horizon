@@ -471,6 +471,15 @@ exist, verifies Windows PE architectures, checks the `--help` and `--version` en
 GitHub's own runners; none saves a Cargo cache for a Nightly (the Rust cache step skips Blacksmith, which reports as
 self-hosted).
 
+After `publish`, `nightly build` calls `server docker image` (`.github/workflows/docker-server.yml`) for the same
+commit (#19271): it builds `packaging/server/Dockerfile` natively on GitHub `ubuntu-latest` (`linux/amd64`) and
+`ubuntu-22.04-arm` (`linux/arm64`), with no QEMU, and pushes `ghcr.io/horizon-rust/horizon-server` tagged
+`nightly-<date>-<short>` (the version the checksums are signed for), with `nightly` and `latest` moved to the same
+multi-arch manifest. The build jobs hold no registry token; only the job that loads the image tars and pushes them
+holds `packages: write`. An owner makes the GHCR package public once after its first push (package settings,
+Change visibility): GHCR creates new packages private, and the hosting docs' anonymous pull needs it public.
+The image still holds none of Minecraft's files.
+
 **The smoke test** (`smoke-test.json`, which `publish` checks before it publishes anything) is the `smoke` job's, after
 the builds: the Linux archive draws a new world offscreen for 1500 frames (about 12 s on a GPU; 300 frames end before
 the world has loaded) on hosted `ubuntu-24.04`, on the CPU (Xvfb and Mesa's lavapipe), with resources its own
