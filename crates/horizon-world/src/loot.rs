@@ -1825,7 +1825,11 @@ impl LootData {
                         list_defaults: LIST_DEFAULTS
                             .iter()
                             .enumerate()
-                            .filter(|(_, id)| c.get(**id).is_some())
+                            .filter(|(_, id)| {
+                                c.get(**id)
+                                    .and_then(Value::as_array)
+                                    .is_some_and(Vec::is_empty)
+                            })
                             .fold(0, |bits, (i, _)| bits | 1 << i),
                     },
                 )
@@ -6255,7 +6259,7 @@ mod native_kinds_tests {
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("data/minecraft/loot_table");
         std::fs::create_dir_all(&dir).unwrap();
-        for item in ["red_shulker_box", "stick"] {
+        for item in ["red_shulker_box", "stick", "blue_shulker_box"] {
             std::fs::write(
                 dir.join(format!("{item}.json")),
                 format!(
@@ -6267,7 +6271,7 @@ mod native_kinds_tests {
         }
         std::fs::write(
             root.join("items.json"),
-            r#"{"minecraft:red_shulker_box":{"minecraft:container":[]},"minecraft:stick":{}}"#,
+            r#"{"minecraft:red_shulker_box":{"minecraft:container":[]},"minecraft:stick":{},"minecraft:blue_shulker_box":{"minecraft:container":[{"slot":0,"item":{"id":"minecraft:stone","count":1}}]}}"#,
         )
         .unwrap();
         let defaults = crate::item_defaults::read(&root).unwrap();
@@ -6289,6 +6293,7 @@ mod native_kinds_tests {
             .components
         };
         assert_eq!(roll("minecraft:red_shulker_box"), []);
+        assert_eq!(roll("minecraft:blue_shulker_box"), roll("minecraft:stick"));
         assert_eq!(
             roll("minecraft:stick"),
             [(
