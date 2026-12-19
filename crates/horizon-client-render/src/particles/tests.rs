@@ -607,6 +607,119 @@ fn quads_face_the_rotation_they_are_given() {
     assert_ne!(ahead, turned);
 }
 
+/// An engine with one smoke particle of half-width `size` straight ahead (3 blocks), drawn with
+/// `edit` applied; its vertices as `(position, colour)` with the camera at the origin, no turn.
+fn drawn_mod_quads(edit: impl FnOnce(&mut Particle)) -> Vec<([f32; 3], u32)> {
+    let mut engine = ParticleEngine::new(
+        &ResourceSource::indexed(Default::default()),
+        &HashMap::new(),
+        &HashSet::new(),
+    );
+    let sprite = "test:smoke".to_owned();
+    let rect = Rect { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0, w: 16, h: 16 };
+    engine.atlas.insert(sprite.clone(), (rect, false));
+    let mut random = LegacyRandom::new(7);
+    let mut particle =
+        Particle::moving(&mut random, ParticleType::Smoke, [0.0, 0.0, -3.0], [0.0; 3]);
+    particle.sprite = Sprite::Named(sprite);
+    particle.size = 0.5;
+    particle.size_curve = Size::Fixed;
+    particle.rgba = [1.0, 1.0, 1.0, 0.8];
+    edit(&mut particle);
+    engine.particles.push(particle);
+    let mut out = Vec::new();
+    engine.render(DVec3::ZERO, Quat::IDENTITY, 0.5, &|_| 0xf0, &mut out);
+    out.iter().map(|v| (v.pos, v.color)).collect()
+}
+
+fn extent(vertices: &[([f32; 3], u32)], axis: usize) -> f32 {
+    let (lo, hi) = vertices.iter().fold((f32::MAX, f32::MIN), |(lo, hi), (p, _)| {
+        (lo.min(p[axis]), hi.max(p[axis]))
+    });
+    hi - lo
+}
+
+#[test]
+fn a_stretched_mod_particle_makes_a_quad_twice_as_tall_as_wide() {
+    let square = drawn_mod_quads(|_| {});
+    assert_eq!(square.len(), 4);
+    assert!((extent(&square, 0) - 1.0).abs() < 1e-5 && (extent(&square, 1) - 1.0).abs() < 1e-5);
+    let tall = drawn_mod_quads(|p| p.stretch = 2.0);
+    assert_eq!(tall.len(), 4);
+    assert!((extent(&tall, 0) - 1.0).abs() < 1e-5, "the width stays the size");
+    assert!((extent(&tall, 1) - 2.0).abs() < 1e-5, "the height doubles: {}", extent(&tall, 1));
+    // The centre stays put.
+    let mid = tall.iter().map(|(p, _)| p[1]).sum::<f32>() / 4.0;
+    assert!(mid.abs() < 1e-5);
+}
+
+#[test]
+fn extra_quads_are_the_same_quad_shifted_scaled_and_fainter() {
+    use mod_api::ParticleExtraQuad as Q;
+    let quads = drawn_mod_quads(|p| {
+        p.extra = Some(
+            vec![
+                Q { offset: [0.0, 0.0, 0.3], scale: 0.5, alpha: 0.75 },
+                Q { offset: [0.0, 0.0, -0.3], scale: 0.5, alpha: 0.75 },
+            ]
+            .into_boxed_slice(),
+        );
+    });
+    assert_eq!(quads.len(), 12, "the quad and two extra ones");
+    let centre = |q: &[([f32; 3], u32)]| {
+        let s = q.iter().fold([0.0f32; 3], |a, (p, _)| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
+        [s[0] / 4.0, s[1] / 4.0, s[2] / 4.0]
+    };
+    let main = &quads[0..4];
+    assert!((extent(main, 0) - 1.0).abs() < 1e-5);
+    for (i, sign) in [(1, 1.0f32), (2, -1.0)] {
+        let q = &quads[i * 4..i * 4 + 4];
+        // 0.3 of the particle's half-width (0.5) along the view axis (camera space z).
+        let (c, m) = (centre(q), centre(main));
+        assert!((c[2] - m[2] - sign * 0.15).abs() < 1e-5, "{c:?} {m:?}");
+        assert!((c[0] - m[0]).abs() < 1e-5 && (c[1] - m[1]).abs() < 1e-5);
+        assert!((extent(q, 0) - 0.5).abs() < 1e-5, "half the size");
+        let alpha = |q: &[([f32; 3], u32)]| q[0].1 >> 24;
+        assert_eq!(alpha(main), (0.8f32 * 255.0) as u32);
+        assert_eq!(alpha(q), (0.8f32 * 0.75 * 255.0) as u32);
+    }
+    // An offset right and up moves the quad by the camera's axes times the particle's size.
+    let shifted = drawn_mod_quads(|p| {
+        p.extra = Some(
+            vec![Q { offset: [1.0, 2.0, 0.0], scale: 1.0, alpha: 1.0 }].into_boxed_slice(),
+        );
+    });
+    assert_eq!(shifted.len(), 8);
+    let (c, m) = (centre(&shifted[4..8]), centre(&shifted[0..4]));
+    assert!((c[0] - m[0] - 0.5).abs() < 1e-5 && (c[1] - m[1] - 1.0).abs() < 1e-5);
+    // A stretched particle stretches its extra quads too.
+    let both = drawn_mod_quads(|p| {
+        p.stretch = 2.0;
+        p.extra = Some(
+            vec![Q { offset: [0.0; 3], scale: 0.5, alpha: 1.0 }].into_boxed_slice(),
+        );
+    });
+    assert_eq!(both.len(), 8);
+    assert!((extent(&both[4..8], 1) - 1.0).abs() < 1e-5 && (extent(&both[4..8], 0) - 0.5).abs() < 1e-5);
+}
+
+#[test]
+fn a_particle_with_extra_quads_is_not_culled_by_its_plain_quad() {
+    use mod_api::ParticleExtraQuad as Q;
+    let mut p = drawn_particle();
+    assert_eq!(p.reach(), 1.0);
+    p.stretch = 2.0;
+    assert_eq!(p.reach(), 2.0);
+    p.stretch = 1.0;
+    p.extra = Some(vec![Q { offset: [3.0, 0.0, 4.0], scale: 0.5, alpha: 1.0 }].into_boxed_slice());
+    assert!(p.reach() > 3.0);
+}
+
+fn drawn_particle() -> Particle {
+    let mut random = LegacyRandom::new(7);
+    Particle::moving(&mut random, ParticleType::Smoke, [0.0; 3], [0.0; 3])
+}
+
 #[test]
 fn a_mod_particles_json_becomes_its_sprite_set() {
     let dir = std::env::temp_dir().join(format!("horizon-mod-particles-{}", std::process::id()));

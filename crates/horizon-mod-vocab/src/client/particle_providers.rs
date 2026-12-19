@@ -61,6 +61,32 @@ pub struct ModParticle {
     /// `Particle.onGround`: the last move with physics came down on a block. Read-only: the game
     /// writes it, a provider's write is ignored.
     pub on_ground: bool,
+    /// The quad's height as a multiple of its width: 1 for the square billboard, 2 for a quad
+    /// stretched to twice its height (the small chimney push of Steam 'n' Rails). The width is
+    /// still `size`; the stretch runs along the quad's own up axis, about its centre. 0 to 16;
+    /// a value that is not finite removes the particle, as a bad `size` does.
+    pub stretch: f32,
+    /// Further quads drawn with this particle's sprite, light, roll and stretch (a thicker puff
+    /// of smoke is the particle and two smaller, fainter copies shifted along the view axis).
+    /// At most four; the rest are dropped, and so is an entry with a value that is
+    /// not finite. Empty when the particle spawns.
+    pub extra: Vec<ParticleExtraQuad>,
+}
+
+/// One more quad of a particle (`ModParticle::extra`): the particle's own quad shifted, scaled
+/// and made fainter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+// exhaustive: a plain value a mod builds with a literal and the game reads
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ParticleExtraQuad {
+    /// Where the quad's centre lies from the particle's, in the camera's space (x right, y up, z
+    /// along the view axis) and in multiples of the particle's `size`, so it grows and shrinks
+    /// with the particle.
+    pub offset: [f32; 3],
+    /// The quad's size as a multiple of the particle's own (0 to 16).
+    pub scale: f32,
+    /// What the particle's alpha is multiplied by for this quad (0 to 1).
+    pub alpha: f32,
 }
 
 /// How a provider's particle quad is turned (`ModParticle::facing`).
@@ -196,6 +222,8 @@ mod tests {
             roll: 0.0,
             physics: false,
             on_ground: false,
+            stretch: 1.0,
+            extra: Vec::new(),
         }
     }
 

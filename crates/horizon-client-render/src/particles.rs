@@ -306,6 +306,10 @@ pub struct Particle {
     additive: bool,
     /// The registered render group this particle belongs to, none for the built-in group.
     group: Option<u32>,
+    /// `ModParticle::stretch`: the quad's height as a multiple of its width.
+    stretch: f32,
+    /// `ModParticle::extra`: more quads of this particle's sprite, none for most particles.
+    extra: Option<Box<[mod_api::ParticleExtraQuad]>>,
 }
 fn aabb_at(p: [f64; 3], w: f32, h: f32) -> Aabb {
     let w = f64::from(w) / 2.0;
@@ -666,7 +670,18 @@ impl Particle {
             orientation: polytone_gpu::Orientation::Camera,
             additive: false,
             group: None,
+            stretch: 1.0,
+            extra: None,
         }
+    }
+    /// How far this particle's quads reach from its centre, in multiples of `size * sqrt(2)`: 1 for
+    /// the plain quad, more for a stretched one and for the extra ones shifted away from it.
+    fn reach(&self) -> f32 {
+        let tall = self.stretch.max(1.0);
+        self.extra.as_deref().unwrap_or_default().iter().fold(tall, |reach, q| {
+            let off = FVec3::from_array(q.offset).length() / std::f32::consts::SQRT_2;
+            reach.max(off + q.scale * tall)
+        })
     }
     /// The normal age/removal test and previous pose, without vanilla motion.
     /// Returns false when this tick expires the particle.
@@ -4749,7 +4764,8 @@ impl ParticleEngine {
                 let size = p.quad_size(partial);
                 // Every generated quad vertex is sqrt(2) * size from its center,
                 // including the rotated two-quad particle types.
-                let radius = f64::from(size.abs()) * std::f64::consts::SQRT_2 + 0.05;
+                let radius =
+                    f64::from(size.abs() * p.reach()) * std::f64::consts::SQRT_2 + 0.05;
                 if let Some(frustum) = frustum {
                     if let Some(section_cache) = section_cache.as_mut() {
                         match section_cache.result([wx, wy, wz], camera, radius, frustum) {
@@ -4857,6 +4873,10 @@ impl ParticleEngine {
             let light = particle_light(p, partial, light_cache, light_at);
             let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u32;
             let color = (c(alpha) << 24) | (c(rgb[2]) << 16) | (c(rgb[1]) << 8) | c(rgb[0]);
+            // An extra quad's colour: the same, its alpha scaled.
+            let extra_color = |m: f32| {
+                (c(alpha * m) << 24) | (c(rgb[2]) << 16) | (c(rgb[1]) << 8) | c(rgb[0])
+            };
             let additive = p.additive || blend == Some(ParticleBlend::Additive);
             let overlay = if additive {
                 crate::gfx::ADDITIVE_PARTICLE_OVERLAY
@@ -4991,7 +5011,12 @@ impl ParticleEngine {
                 }
                 _ if p.orientation != polytone_gpu::Orientation::Camera => {
                     let rotation = particle_rotation(p, center, partial, basis.base);
-                    emit_rotated_quad(target, center, rotation, size, uv, layer_hdr, color, light);
+                    let d0 = rotation * FVec3::new(1.0, -1.0, 0.0) * size;
+                    let d1 = rotation * FVec3::new(1.0, 1.0, 0.0) * size;
+                    emit_particle_quads(
+                        target, center, d0, d1, p, &basis, size, uv, layer_hdr, color, extra_color,
+                        light,
+                    );
                 }
                 _ if p.roll != 0.0 => {
                     let (sin, cos) = (p.o_roll + (p.roll - p.o_roll) * partial).sin_cos();
@@ -4999,17 +5024,24 @@ impl ParticleEngine {
                     let b = cos - sin;
                     let d0 = (basis.right * a - basis.up * b) * size;
                     let d1 = (basis.right * b + basis.up * a) * size;
-                    emit_quad(target, center, d0, d1, uv, layer_hdr, color, light);
+                    emit_particle_quads(
+                        target, center, d0, d1, p, &basis, size, uv, layer_hdr, color, extra_color,
+                        light,
+                    );
                 }
                 _ => {
-                    emit_quad(
+                    emit_particle_quads(
                         target,
                         center,
                         basis.c0 * size,
                         basis.c1 * size,
+                        p,
+                        &basis,
+                        size,
                         uv,
                         layer_hdr,
                         color,
+                        extra_color,
                         light,
                     );
                 }
@@ -5150,6 +5182,8 @@ impl ParticleEngine {
 struct BillboardBasis {
     right: FVec3,
     up: FVec3,
+    /// The camera's view axis (its +Z), which an extra quad's `offset[2]` runs along.
+    back: FVec3,
     c0: FVec3,
     c1: FVec3,
     base: Quat,
@@ -5161,6 +5195,7 @@ impl BillboardBasis {
         Self {
             right: base * FVec3::X,
             up: base * FVec3::Y,
+            back: base * FVec3::Z,
             c0: base * FVec3::new(1.0, -1.0, 0.0),
             c1: base * FVec3::new(1.0, 1.0, 0.0),
             base,
@@ -5273,6 +5308,54 @@ fn emit_quad(
         },
     ];
     target.extend_from_slice(&quad);
+}
+
+/// `ModParticle::stretch`: the quad of half-axes `d0`, `d1` (its corners are `+-d0` and `+-d1`, that
+/// is `+-x +-y` with `x` along its width and `y` along its height) with the height `stretch` times.
+#[inline(always)]
+fn stretched(d0: FVec3, d1: FVec3, stretch: f32) -> (FVec3, FVec3) {
+    if stretch == 1.0 {
+        return (d0, d1);
+    }
+    let x = (d0 + d1) * 0.5;
+    let y = (d1 - d0) * 0.5 * stretch;
+    (x - y, x + y)
+}
+
+/// A mod particle's quads: its own (stretched when it asks), then its `extra` ones, each shifted
+/// by its `offset` (camera space, in multiples of `size`), scaled and with its alpha multiplied.
+#[inline(always)]
+fn emit_particle_quads(
+    target: &mut Vec<Vertex>,
+    center: FVec3,
+    d0: FVec3,
+    d1: FVec3,
+    p: &Particle,
+    basis: &BillboardBasis,
+    size: f32,
+    uv: [f32; 4],
+    layer: u32,
+    color: u32,
+    extra_color: impl Fn(f32) -> u32,
+    light: u32,
+) {
+    let (d0, d1) = stretched(d0, d1, p.stretch);
+    emit_quad(target, center, d0, d1, uv, layer, color, light);
+    let Some(extra) = p.extra.as_deref() else { return };
+    for q in extra {
+        let shift = (basis.right * q.offset[0] + basis.up * q.offset[1] + basis.back * q.offset[2])
+            * size;
+        emit_quad(
+            target,
+            center + shift,
+            d0 * q.scale,
+            d1 * q.scale,
+            uv,
+            layer,
+            extra_color(q.alpha),
+            light,
+        );
+    }
 }
 
 #[inline]

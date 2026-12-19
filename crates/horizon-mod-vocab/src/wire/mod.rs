@@ -1613,6 +1613,11 @@ mod tests {
             roll: 1.5,
             physics: true,
             on_ground: true,
+            stretch: 2.0,
+            extra: vec![
+                crate::ParticleExtraQuad { offset: [0.0, 0.25, 0.3], scale: 0.5, alpha: 0.75 },
+                crate::ParticleExtraQuad { offset: [0.0, -0.25, -0.3], scale: 0.5, alpha: 0.75 },
+            ],
         });
     }
 

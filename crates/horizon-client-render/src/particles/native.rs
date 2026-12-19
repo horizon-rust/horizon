@@ -81,14 +81,23 @@ pub(super) fn post_tick(provider: &dyn ParticleProvider, particle: &mut Particle
         roll: particle.roll,
         physics: particle.has_physics,
         on_ground: particle.on_ground,
+        stretch: particle.stretch,
+        extra: particle.extra.as_deref().map(<[_]>::to_vec).unwrap_or_default(),
     };
     let (light, facing, position, physics) = (view.light, view.facing, view.position, view.physics);
     provider.tick_in_world(&mut view, &ProviderWorld { level });
     let finite = |v: &[f64; 3]| v.iter().all(|c| c.abs() <= LIMIT);
-    if view.removed || !finite(&view.velocity) || !view.size.is_finite() || !view.rgba.iter().all(|c| c.is_finite()) || !view.roll.is_finite() {
+    if view.removed
+        || !finite(&view.velocity)
+        || !view.size.is_finite()
+        || !view.rgba.iter().all(|c| c.is_finite())
+        || !view.roll.is_finite()
+        || !view.stretch.is_finite()
+    {
         particle.remove();
         return;
     }
+    keep_quads(particle, &view);
     let _ = (position, physics);
     particle.velocity = view.velocity;
     particle.lifetime = view.lifetime;
@@ -197,6 +206,29 @@ impl Provided {
         }
     }
 }
+/// The most extra quads one particle may draw (`ModParticle::extra`).
+const MAX_EXTRA_QUADS: usize = 4;
+
+/// Takes a provider's `stretch` and `extra` quads onto the particle: the stretch clamped to 0 to 16,
+/// the first `MAX_EXTRA_QUADS` entries whose numbers are all finite kept with scale 0 to 16 and
+/// alpha 0 to 1. A tick that leaves them as it read them allocates nothing.
+fn keep_quads(particle: &mut Particle, view: &ModParticle) {
+    particle.stretch = view.stretch.clamp(0.0, 16.0);
+    let wanted = view.extra.iter().filter(|q| {
+        q.offset.iter().chain([&q.scale, &q.alpha]).all(|v| v.is_finite())
+    });
+    let wanted: Vec<mod_api::ParticleExtraQuad> = wanted
+        .take(MAX_EXTRA_QUADS)
+        .map(|q| mod_api::ParticleExtraQuad {
+            offset: q.offset,
+            scale: q.scale.clamp(0.0, 16.0),
+            alpha: q.alpha.clamp(0.0, 1.0),
+        })
+        .collect();
+    if particle.extra.as_deref().unwrap_or_default() != wanted.as_slice() {
+        particle.extra = (!wanted.is_empty()).then(|| wanted.into_boxed_slice());
+    }
+}
 /// The light a provider reads: the world's, or the brightness the particle was given.
 fn light_of(light: Light) -> Option<u8> {
     match light {
@@ -244,6 +276,8 @@ impl ParticleController for Provided {
             roll: particle.roll,
             physics: self.physics,
             on_ground: particle.on_ground,
+            stretch: particle.stretch,
+            extra: particle.extra.as_deref().map(<[_]>::to_vec).unwrap_or_default(),
         };
         let (light, facing) = (view.light, view.facing);
         self.provider.tick_in_world(&mut view, &ProviderWorld { level });
@@ -255,10 +289,12 @@ impl ParticleController for Provided {
             || !view.size.is_finite()
             || !view.rgba.iter().all(|c| c.is_finite())
             || !view.roll.is_finite()
+            || !view.stretch.is_finite()
         {
             particle.remove();
             return ParticleUpdate::default();
         }
+        keep_quads(particle, &view);
         let from = particle.position;
         particle.position = view.position;
         particle.previous = view.previous;
@@ -629,6 +665,73 @@ pub(super) mod tests {
         assert_eq!((p.lifetime, p.age), (i32::MIN, 1)); // the age stays the engine's
         e.tick_particle(&mut p, &level);
         assert!(p.removed);
+    }
+    #[test]
+    fn a_provider_sets_the_stretch_and_extra_quads_and_bad_ones_are_dropped() {
+        use mod_api::ParticleExtraQuad as Q;
+        let scene = Scene::new();
+        let level = scene.level();
+        let mut e = engine();
+        // A fresh particle is square and has no extra quads.
+        let mut p = provided(&mut e, Arc::new(Broken(|_| {})));
+        assert_eq!((p.stretch, p.extra.is_none()), (1.0, true));
+        let mut p = provided(
+            &mut e,
+            Arc::new(Broken(|p| {
+                p.stretch = 2.0;
+                let q = |x| Q { offset: [x, 0.0, 0.3], scale: 0.5, alpha: 0.75 };
+                p.extra = vec![
+                    q(0.1),
+                    Q { offset: [f32::NAN, 0.0, 0.0], scale: 1.0, alpha: 1.0 }, // not finite: dropped
+                    Q { offset: [0.0; 3], scale: f32::INFINITY, alpha: 1.0 },   // not finite: dropped
+                    q(0.2),
+                    q(0.3),
+                    q(0.4),
+                    q(0.5), // the fifth good one is past the limit
+                    Q { offset: [0.0; 3], scale: 99.0, alpha: 9.0 },
+                ];
+            })),
+        );
+        e.tick_particle(&mut p, &level);
+        assert!(!p.removed);
+        assert_eq!(p.stretch, 2.0);
+        let extra = p.extra.as_deref().unwrap();
+        assert_eq!(extra.len(), 4);
+        assert_eq!(extra[0], Q { offset: [0.1, 0.0, 0.3], scale: 0.5, alpha: 0.75 });
+        assert_eq!(extra[3].offset[0], 0.4);
+        // A provider reads them back as it left them, and a tick that changes nothing keeps them.
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        struct Reads(Arc<std::sync::Mutex<Vec<(f32, usize)>>>);
+        impl ParticleProvider for Reads {
+            fn tick(&self, particle: &mut ModParticle) {
+                self.0.lock().unwrap().push((particle.stretch, particle.extra.len()));
+            }
+        }
+        e.mod_sets.get_mut("example:orbit").unwrap().provider = Some(Arc::new(Reads(seen.clone())));
+        let mut copy = p.clone();
+        p.controller = Some(Box::new(Provided::new(Arc::new(Reads(seen.clone())), 0, [0.0; 4])));
+        e.tick_particle(&mut p, &level);
+        assert_eq!(*seen.lock().unwrap(), vec![(2.0, 4)]);
+        assert_eq!(p.extra.as_deref().unwrap().len(), 4);
+        // The clone has its own copy.
+        copy.extra = None;
+        assert_eq!(p.extra.as_deref().unwrap().len(), 4);
+        // A stretch past the range is clamped; one that is not a number removes the particle.
+        let mut p = provided(&mut e, Arc::new(Broken(|p| p.stretch = 1.0e9)));
+        e.tick_particle(&mut p, &level);
+        assert!(!p.removed);
+        assert_eq!(p.stretch, 16.0);
+        for bad in [f32::NAN, f32::INFINITY] {
+            struct Stretch(f32);
+            impl ParticleProvider for Stretch {
+                fn tick(&self, particle: &mut ModParticle) {
+                    particle.stretch = self.0;
+                }
+            }
+            let mut p = provided(&mut e, Arc::new(Stretch(bad)));
+            e.tick_particle(&mut p, &level);
+            assert!(p.removed);
+        }
     }
     #[test]
     fn a_type_resolves_to_its_provider_at_load_and_other_types_stay_declarative() {
