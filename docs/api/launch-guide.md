@@ -21,6 +21,7 @@ Builds are GitHub releases of `horizon-rust/horizon`, one archive per platform:
 | Windows x64 | `horizon-windows-x64.zip` |
 | Windows ARM64 | `horizon-windows-arm64.zip` |
 | Linux x86_64 | `horizon-linux-x86_64.tar.gz` |
+| Linux ARM64 | `horizon-linux-arm64.tar.gz` |
 | macOS Apple silicon | `horizon-macos-arm64.zip` |
 | macOS Intel | `horizon-macos-x64.zip` |
 
@@ -59,6 +60,8 @@ Preparing reads, for the `minecraft` version above:
 - the **server jar**, the first time only. No launcher keeps it: download it from the version JSON's
   `downloads.server` for the signed-in owner, as `horizon-launcher` does;
 - a **Java** of `java_major`. A Java your launcher manages goes in with `--java-home`.
+  Mojang publishes no Linux ARM64 runtime, so there the player installs a Java of that major themselves (Java 25
+  today) and the launcher must find it or be told its `--java-home`; nothing is downloaded.
 
 Every file is checked against the pins in `research-lock.json`, so a wrong or damaged one is refused, not used.
 
