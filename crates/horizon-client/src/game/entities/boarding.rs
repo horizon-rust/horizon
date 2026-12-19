@@ -23,6 +23,19 @@ pub(super) fn passenger_vehicles(vehicle: u32, mounts: &[(u32, Option<u32>)]) ->
     ids
 }
 
+/// The place `Entity.addPassenger` gives a rider of `aboard` (`vehicle`'s
+/// passengers, first passenger first): a server player goes ahead of a
+/// first passenger that is no player, everything else goes last. The ends
+/// saturate: a general passenger keeps no stored place and is listed at
+/// [`i64::MAX`], so a mob boarding after one must not overflow.
+fn passenger_place(aboard: &[(i64, u32, bool)], player: bool) -> i64 {
+    match (aboard.first(), aboard.last()) {
+        (Some(&(first, _, false)), _) if player => first.saturating_sub(1),
+        (_, Some(&(last, ..))) => last.saturating_add(1),
+        _ => 0,
+    }
+}
+
 impl Game<'_> {
     /// `Entity.startRiding` for the acting player: the rider link, then
     /// `CriteriaTriggers.START_RIDING_TRIGGER` for every server player the
@@ -107,11 +120,7 @@ impl Game<'_> {
     pub(in crate::game) fn boarding_order(&self, vehicle: u32, rider: u32, player: bool) -> i64 {
         let mut aboard = self.seated_passengers(vehicle);
         aboard.retain(|&(_, id, _)| id != rider);
-        match (aboard.first(), aboard.last()) {
-            (Some(&(first, _, false)), _) if player => first - 1,
-            (_, Some(&(last, ..))) => last + 1,
-            _ => 0,
-        }
+        passenger_place(&aboard, player)
     }
     /// Only the first passenger can be the mob controller. Players sit
     /// ahead of mobs, and an earlier general rider does not yield its seat.
@@ -174,6 +183,22 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A general passenger carries no stored place (it is listed at
+    /// `i64::MAX`), so the next place saturates instead of overflowing; the
+    /// front does the same at `i64::MIN`.
+    #[test]
+    fn boarding_place_saturates_at_the_ends() {
+        let general = [(i64::MAX, 7, false)];
+        assert_eq!(passenger_place(&general, false), i64::MAX);
+        assert_eq!(passenger_place(&general, true), i64::MAX - 1);
+        let front = [(i64::MIN, 8, false)];
+        assert_eq!(passenger_place(&front, true), i64::MIN);
+        assert_eq!(passenger_place(&front, false), i64::MIN + 1);
+        assert_eq!(passenger_place(&[], false), 0);
+        assert_eq!(passenger_place(&[], true), 0);
+    }
+
     #[test]
     #[ignore = "daily"]
     fn retained_passengers_occupy_seats_in_boarding_order() {

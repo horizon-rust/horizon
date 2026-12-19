@@ -338,22 +338,33 @@ impl GeneralEntityRecord {
 /// The deepest nesting of one record compound's own data, the passenger
 /// wrappers excluded: each riding record is a compound of the same shape as
 /// its root, so its depth is checked where it is read, and the passenger
-/// chain has its own bound ([`limits::MAX_PASSENGER_DEPTH`]).
-fn data_nesting(tag: &Tag, passengers_key: &horizon_core::nbt::JavaString) -> u32 {
+/// chain has its own bound ([`limits::MAX_PASSENGER_DEPTH`]). A mob riding the
+/// row ([`format::MOB_PASSENGERS`]) is excluded too: the mob loader reads it and
+/// bounds it itself.
+fn data_nesting(
+    tag: &Tag,
+    passengers_key: &horizon_core::nbt::JavaString,
+    mobs_key: &horizon_core::nbt::JavaString,
+) -> u32 {
     match tag {
         Tag::Compound(map) => {
-            let riders = map.get(passengers_key);
+            let riders = [map.get(passengers_key), map.get(mobs_key)];
             1 + map
                 .values()
-                .filter(|value| !riders.is_some_and(|riding| std::ptr::eq(*value, riding)))
-                .map(|value| data_nesting(value, passengers_key))
+                .filter(|value| {
+                    !riders
+                        .iter()
+                        .flatten()
+                        .any(|riding| std::ptr::eq(*value, *riding))
+                })
+                .map(|value| data_nesting(value, passengers_key, mobs_key))
                 .max()
                 .unwrap_or(0)
         }
         Tag::List(values) => {
             1 + values
                 .iter()
-                .map(|value| data_nesting(value, passengers_key))
+                .map(|value| data_nesting(value, passengers_key, mobs_key))
                 .max()
                 .unwrap_or(0)
         }
@@ -413,7 +424,8 @@ pub(super) fn nbt_size(tag: &Tag) -> u64 {
 /// nothing is read from a record that refused.
 fn record_from_compound(tag: &Tag) -> Result<GeneralEntityRecord, GeneralRecordError> {
     let passengers_key = horizon_core::nbt::JavaString::from(format::PASSENGERS);
-    let nesting = data_nesting(tag, &passengers_key);
+    let mobs_key = horizon_core::nbt::JavaString::from(format::MOB_PASSENGERS);
+    let nesting = data_nesting(tag, &passengers_key, &mobs_key);
     if nesting > limits::MAX_NESTING {
         return Err(GeneralRecordError::NestingTooDeep { depth: nesting });
     }
@@ -791,6 +803,35 @@ pub struct GeneralStore {
     /// Sized to the rows at the pass's start and cleared each pass, its
     /// capacity reused like the rider index's buffers.
     pub walked: Vec<bool>,
+}
+
+impl GeneralStore {
+    /// Takes `id`'s row out of the list (`Entity.setRemoved` for a remote
+    /// entity): the row no longer resolves for a seat or a draw. True when a
+    /// row left.
+    pub fn remove(&mut self, id: u32) -> bool {
+        let before = self.rows.len();
+        self.rows.retain(|row| row.id != id);
+        self.rows.len() != before
+    }
+
+    /// Clears every row's mount link to an entity in `removed`, as
+    /// `Entity.setRemoved` stops its passengers riding: those riders walk
+    /// and save as roots. True when a link changed, which retires the rider
+    /// adjacency (the rows' own write stamp does not see it).
+    pub fn dismount_from(&mut self, removed: &FxHashSet<u32>) -> bool {
+        let mut dismounted = false;
+        for row in self.rows.iter_mut() {
+            if row.mount.is_some_and(|vehicle| removed.contains(&vehicle)) {
+                row.mount = None;
+                dismounted = true;
+            }
+        }
+        if dismounted {
+            self.mount_writes += 1;
+        }
+        dismounted
+    }
 }
 
 /// Root-to-rider adjacency of the general rows, as a first-child and
@@ -1534,6 +1575,66 @@ mod spawn_tests;
 mod tests {
     use super::*;
 
+    /// A bare live row, enough for the store's list operations.
+    fn row(id: u32, mount: Option<u32>) -> GeneralRow {
+        GeneralRow {
+            id,
+            uuid: [id as i32, 0, 0, 0],
+            join: JoinSeq::UNJOINED,
+            type_slot: 0,
+            position: Vec3::ZERO,
+            previous: Vec3::ZERO,
+            velocity: Vec3::ZERO,
+            rotation: [0.0, 0.0],
+            previous_rotation: [0.0, 0.0],
+            age: 0,
+            dimensions_override: None,
+            render_bounds_override: None,
+            fall_distance: 0.0,
+            payload_version: 0,
+            payload_bytes: Vec::new(),
+            custom_name: None,
+            custom_name_visible: false,
+            mount,
+            attachment_lifetime: Default::default(),
+            vehicle_order: 0,
+            boarding_cooldown: 0,
+            base: Default::default(),
+        }
+    }
+
+    /// A remote removal takes the row out of the list, so a later `seat()`
+    /// cannot resolve it.
+    #[test]
+    fn a_removed_row_leaves_the_list() {
+        let mut store = GeneralStore::default();
+        store.rows.push(row(1, None));
+        store.rows.push(row(2, Some(1)));
+        assert!(store.remove(1));
+        assert!(store.rows.iter().all(|r| r.id != 1));
+        assert!(!store.remove(1), "removing it again changes nothing");
+    }
+
+    /// A removed vehicle stops its general riders riding, and the changed
+    /// mount retires the rider index; an unrelated mount link stays.
+    #[test]
+    fn a_removed_vehicle_dismounts_general_riders() {
+        let mut store = GeneralStore::default();
+        store.rows.push(row(1, None));
+        store.rows.push(row(2, Some(1)));
+        store.rows.push(row(3, Some(9)));
+        let removed: FxHashSet<u32> = [1].into_iter().collect();
+        assert!(store.dismount_from(&removed));
+        assert_eq!(store.mount_writes, 1);
+        assert_eq!(store.rows.iter().find(|r| r.id == 2).unwrap().mount, None);
+        assert_eq!(
+            store.rows.iter().find(|r| r.id == 3).unwrap().mount,
+            Some(9)
+        );
+        assert!(!store.dismount_from(&removed), "nothing rides it any more");
+        assert_eq!(store.mount_writes, 1);
+    }
+
     fn record(uuid: [i32; 4], type_key: &str) -> GeneralEntityRecord {
         GeneralEntityRecord {
             position: [0.0, 64.0, 0.0],
@@ -1948,6 +2049,21 @@ mod tests {
             })
         );
         assert!(record_from_compound(&deeply(limits::MAX_NESTING - 1)).is_ok());
+        // A mob riding the row is not this record's data: the mob loader bounds
+        // it, so its own nesting never refuses the general tree.
+        let mut tag = record([1, 2, 3, 4], "mymod:robot").to_tag();
+        let mut nested = Tag::Compound(Default::default());
+        for _ in 1..=limits::MAX_NESTING {
+            let mut next = Tag::Compound(Default::default());
+            if let Tag::Compound(map) = &mut next {
+                map.insert("inner".into(), nested);
+            }
+            nested = next;
+        }
+        if let Tag::Compound(map) = &mut tag {
+            map.insert(format::MOB_PASSENGERS.into(), Tag::List(vec![nested]));
+        }
+        assert!(record_from_compound(&tag).is_ok());
         // The deepest legal passenger chain (16 riders) is not data nesting.
         let mut root = record([1, 2, 3, 4], "mymod:robot");
         let mut node = &mut root;

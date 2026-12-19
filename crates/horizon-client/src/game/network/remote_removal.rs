@@ -12,6 +12,10 @@ impl Game<'_> {
     pub(super) fn remove_entities(&mut self, ids: &[i32]) {
         let removed: horizon_client::fast_hash::FxHashSet<u32> =
             ids.iter().map(|&id| id as u32).collect();
+        // Entity.setRemoved stops its passengers riding: a general row on a
+        // removed vehicle is a root again (and no longer resolves as riding
+        // it), before the rows themselves go.
+        self.resident_entities.general.dismount_from(&removed);
         let mut vehicles = horizon_client::fast_hash::FxHashSet::default();
         let mut include = |id| {
             if removed.contains(&id) {

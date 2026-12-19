@@ -404,15 +404,17 @@ fn projectile_camera_entity(p: &horizon_client::projectiles::Projectile) -> Came
 fn thrown_potion_camera_entity(t: &super::potions::ThrownPotion) -> CameraEntity {
     plain_camera(at(t.position), at(t.previous), 0.0, 0.0, 0.0, 0.0, 0.2125)
 }
-/// A mod-declared general entity: its declared height's default eye height
-/// (the builder's 0.6 x 1.8 when no declaration resolves).
+/// A mod-declared general entity: the default eye height of its effective
+/// height, the per-instance override when one is set (the builder's 0.6 x
+/// 1.8 when no declaration resolves).
 fn general_camera_entity(r: &super::general::GeneralRow) -> CameraEntity {
     let catalog = super::general::general_type_catalog();
-    let eye_height = if r.type_slot < catalog.len() {
-        catalog.dimensions(r.type_slot).1 as f32 * 0.85
-    } else {
-        1.8 * 0.85
+    let height = match r.dimensions_override {
+        Some((_, height)) => height,
+        None if r.type_slot < catalog.len() => catalog.dimensions(r.type_slot).1,
+        None => 1.8,
     };
+    let eye_height = height as f32 * 0.85;
     plain_camera(
         at(r.position),
         at(r.previous),

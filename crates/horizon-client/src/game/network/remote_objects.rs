@@ -637,10 +637,7 @@ impl Game<'_> {
         self.item_frames.retain(|f| f.id != id);
         self.paintings.retain(|p| p.id != id);
         self.bolts.retain(|b| b.id != id);
-        self.resident_entities
-            .general
-            .rows
-            .retain(|row| row.id != id);
+        self.resident_entities.general.remove(id);
     }
 }
 

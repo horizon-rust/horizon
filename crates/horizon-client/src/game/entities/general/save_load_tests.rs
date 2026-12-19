@@ -1403,3 +1403,55 @@ fn general_entity_custom_name_too_deep_to_reload_is_refused() {
         assert!(record_from_compound(&saved[0]).is_ok());
     });
 }
+
+/// A mob riding a nested general rider saves inside that rider's record, not
+/// the root's (the load side is recursive, so the save side must be too): the
+/// mob is not a root of its own, and reloading the tree puts it back on the
+/// nested row.
+#[test]
+#[ignore = "daily"]
+fn a_mob_on_a_nested_general_rider_saves_there_and_reloads() {
+    use horizon_client::mobs::Mob;
+    use std::cell::RefCell;
+
+    let saved: RefCell<Vec<Tag>> = RefCell::new(Vec::new());
+    with_types(|game| {
+        let nested = record_tag("mymod:robot", [9, 9, 9, 9], b"nested", Vec::new());
+        let root = record_tag("mymod:robot", [1, 2, 3, 4], b"root", vec![nested]);
+        game.load_listed("mymod:robot", None, None, root).unwrap();
+        let nested_id = game.resident_entities.general.rows[1].id;
+        let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+        let mut mob = Mob::new(555, pig, Vec3::ZERO, 0.0);
+        mob.extra.mount = Some(nested_id);
+        game.mobs.push(mob);
+
+        let tags = saved_chunk(game, (0, 0));
+        assert_eq!(tags.len(), 1, "the mob is not a root of its own");
+        let Tag::List(riders) = tags[0].get(format::PASSENGERS).unwrap() else {
+            panic!("the nested rider saves inside its root");
+        };
+        let Tag::List(mobs) = riders[0].get(format::MOB_PASSENGERS).unwrap() else {
+            panic!("the mob saves inside its nested vehicle");
+        };
+        assert_eq!(mobs.len(), 1);
+        *saved.borrow_mut() = tags;
+    });
+
+    let saved = saved.into_inner();
+    with_types(|game| {
+        for tag in saved {
+            game.load_listed("mymod:robot", None, None, tag).unwrap();
+        }
+        let rows = &game.resident_entities.general.rows;
+        assert_eq!(rows.len(), 2);
+        let root_id = rows.iter().find(|r| r.uuid == [1, 2, 3, 4]).unwrap().id;
+        let nested = rows.iter().find(|r| r.uuid == [9, 9, 9, 9]).unwrap();
+        assert_eq!(nested.mount, Some(root_id));
+        assert_eq!(
+            game.mobs.len(),
+            1,
+            "the mob comes back once, with its vehicle"
+        );
+        assert_eq!(game.mobs[0].extra.mount, Some(nested.id));
+    });
+}

@@ -601,6 +601,78 @@ fn the_camera_eye_is_the_spectated_entitys_while_spectating() {
     });
 }
 
+/// A general row with a per-instance size override.
+fn general_row(id: u32, dimensions: (f64, f64)) -> crate::game::general::GeneralRow {
+    crate::game::general::GeneralRow {
+        id,
+        uuid: [0; 4],
+        join: horizon_client::join_seq::JoinSeq::UNJOINED,
+        type_slot: 0,
+        position: Vec3::new(10.0, 64.0, 20.0),
+        previous: Vec3::new(9.0, 64.0, 20.0),
+        velocity: Vec3::ZERO,
+        rotation: [45.0, 10.0],
+        previous_rotation: [45.0, 10.0],
+        age: 0,
+        dimensions_override: Some(dimensions),
+        render_bounds_override: None,
+        fall_distance: 0.0,
+        payload_version: 0,
+        payload_bytes: Vec::new(),
+        custom_name: None,
+        custom_name_visible: false,
+        mount: None,
+        attachment_lifetime: Default::default(),
+        vehicle_order: 0,
+        boarding_cooldown: 0,
+        base: Default::default(),
+    }
+}
+
+/// A spectated general row's eye sits at 0.85 of its effective height: the
+/// per-instance override, not the type's declared size.
+#[test]
+fn a_general_camera_uses_the_rows_effective_height() {
+    let row = general_row(17, (0.6, 3.0));
+    let entities = CameraEntities {
+        mobs: &[],
+        stands: &[],
+        boats: &[],
+        frames: &[],
+        tnts: &[],
+        displays: &Default::default(),
+        dropped: &[],
+        orbs: &[],
+        falling: &[],
+        paintings: &[],
+        cushions: &[],
+        others: &[],
+        carts: &[],
+        bolts: &[],
+        crystals: &[],
+        breaths: &[],
+        interactions: &Default::default(),
+        remote_knots: &Default::default(),
+        knots: &[],
+        hook: None,
+        remote_hooks: &[],
+        tridents: &[],
+        rockets: &[],
+        ominous: &[],
+        fangs: &[],
+        projectiles: &[],
+        thrown_potions: &[],
+        clouds: &[],
+        general: std::slice::from_ref(&row),
+        dragons: &Default::default(),
+    };
+    let view = entities.view(17).expect("a general row is a camera");
+    // Java computes `height * 0.85F` in f32: 3.0f * 0.85f, not the f64 product narrowed.
+    assert_eq!(view.eye_height, 3.0f32 * 0.85);
+    assert_eq!(view.position, [10.0, 64.0, 20.0]);
+    assert_eq!(view.y_rot, 45.0);
+}
+
 /// Minecraft.pick and Hud.extractCrosshair with a spear and an attached camera.
 #[test]
 #[ignore = "daily"]
