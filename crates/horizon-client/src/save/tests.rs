@@ -475,6 +475,41 @@ fn transient_mod_tickets_hold_chunks_without_reopening_them_on_restart() {
 }
 
 #[test]
+fn has_saved_mod_tickets_matches_only_known_controllers() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    assert!(!save.has_saved_mod_tickets(|_| true));
+    let mut tickets = ModTickets::default();
+    tickets.insert(ModTicket {
+        controller: 0,
+        owner: TicketOwner::Block([1, 2, 3]),
+        chunk: (4, 5),
+        natural_spawning: false,
+    });
+    save.save_mod_tickets(&tickets, |_| Some("test:quarry"))
+        .unwrap();
+    assert!(!save.has_saved_mod_tickets(|id| id == "test:other"));
+    assert!(save.has_saved_mod_tickets(|id| id == "test:quarry"));
+    // A file containing only unreadable entries does not report a ticket.
+    write_dat(
+        &save.mod_tickets_path(),
+        Tag::compound([
+            (
+                "data",
+                Tag::compound([(
+                    "tickets",
+                    Tag::List(vec![Tag::Compound(Default::default())]),
+                )]),
+            ),
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+        ]),
+    )
+    .unwrap();
+    assert!(!save.has_saved_mod_tickets(|_| true));
+}
+
+#[test]
 fn saved_preset_editor_stems_supply_shapes_and_facts_below_pack_stems() {
     use super::*;
     use horizon_world::worldgen::overrides::{DIMENSIONS, WorldgenOverrides};

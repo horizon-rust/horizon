@@ -1106,14 +1106,17 @@ impl Game<'_> {
     }
 
     /// `MinecraftServer.prepareLevels` activates every level's saved tickets:
-    /// a level holding saved `PORTAL` tickets opens with the world and ticks
-    /// while they hold it (`shouldKeepDimensionActive`).
+    /// a level holding saved `PORTAL` tickets, `/forceload` chunks or
+    /// registered native-mod chunk tickets opens with the world so its
+    /// `level_load` and `validate_tickets` hooks fire, `prepare_levels` loads
+    /// the surviving chunks, and the level ticks while they hold it
+    /// (`shouldKeepDimensionActive`).
     pub(super) fn open_saved_portal_levels(&mut self) -> Result<()> {
         if self.options.execution_role.is_client() {
             return Ok(());
         }
         let back = self.dim;
-        for dim in [Dim::Overworld, Dim::Nether, Dim::End] {
+        for dim in Dim::all() {
             if dim == back || self.levels.parked.contains_key(&dim) {
                 continue;
             }
@@ -1121,7 +1124,10 @@ impl Game<'_> {
                 horizon_client::save::dimension_dir(&self.world_root, dim.id()),
                 self.level_shapes.get(dim.id()),
             );
-            if !save.load_portal_tickets().is_empty() {
+            if !save.load_portal_tickets().is_empty()
+                || !save.load_forced_chunks().is_empty()
+                || save.has_saved_mod_tickets(|id| mod_api::TicketController::from_id(id).is_some())
+            {
                 self.enter_level(dim)?;
                 self.enter_level(back)?;
             }

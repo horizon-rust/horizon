@@ -4115,6 +4115,20 @@ impl SaveDir {
         }
         loaded
     }
+    /// Whether `data/horizon/mod_chunk_tickets.dat` holds at least one readable
+    /// ticket whose controller `has_controller` recognizes. Quiet: logs no drop
+    /// warnings, because [`Self::load_mod_tickets`] logs them when the level opens.
+    pub fn has_saved_mod_tickets(&self, has_controller: impl Fn(&str) -> bool) -> bool {
+        let Some(root) = read_dat(&self.mod_tickets_path()) else {
+            return false;
+        };
+        let Some(Tag::List(tickets)) = root.get("data").and_then(|data| data.get("tickets")) else {
+            return false;
+        };
+        tickets.iter().any(|tag| {
+            mod_ticket_from_nbt(tag).is_some_and(|(controller, _)| has_controller(&controller))
+        })
+    }
     /// Save the tickets of mods under their controllers' ids (`id_of` gives the id of a slot);
     /// nothing while there are none and never were.
     pub fn save_mod_tickets(

@@ -3743,6 +3743,75 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn saved_tickets_open_unopened_dimensions_on_startup() {
+        mod_platform::testing::with_mods(mods(), || {
+            with_game(|game| {
+                let (mod_dim, forced_dim) = match game.dim {
+                    Dim::Overworld => (Dim::Nether, Dim::End),
+                    Dim::Nether => (Dim::End, Dim::Overworld),
+                    _ => (Dim::Nether, Dim::Overworld),
+                };
+                let back = game.dim;
+                let world = std::env::temp_dir()
+                    .join(format!("horizon-lazy-tickets-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&world);
+                game.world_root = world.clone();
+                // An unregistered controller alone must not open its dimension.
+                let mod_save = horizon_client::save::SaveDir::new(
+                    horizon_client::save::dimension_dir(&world, mod_dim.id()),
+                    mod_dim.shape(),
+                );
+                let mut dead = horizon_client::mod_chunk_tickets::ModTickets::default();
+                dead.insert(ModTicket {
+                    controller: 0,
+                    owner: TicketOwner::Block([1, 64, 1]),
+                    chunk: (5, 5),
+                    natural_spawning: false,
+                });
+                mod_save
+                    .save_mod_tickets(&dead, |_| Some("missing:controller"))
+                    .unwrap();
+                game.open_saved_portal_levels().unwrap();
+                assert!(!game.levels.parked.contains_key(&mod_dim));
+                assert!(!game.levels.parked.contains_key(&forced_dim));
+                // Saved registered mod tickets and /forceload chunks both open
+                // their dimensions, validate mod tickets, and schedule ticks.
+                let mut tickets = horizon_client::mod_chunk_tickets::ModTickets::default();
+                tickets.insert(saved("machines:quarry", [1, 64, 1], (7, 7)));
+                tickets.insert(saved("machines:quarry", [9, 64, 9], (8, 8)));
+                mod_save
+                    .save_mod_tickets(&tickets, |slot| {
+                        TicketController::from_slot(slot).map(TicketController::id)
+                    })
+                    .unwrap();
+                let forced_save = horizon_client::save::SaveDir::new(
+                    horizon_client::save::dimension_dir(&world, forced_dim.id()),
+                    forced_dim.shape(),
+                );
+                forced_save
+                    .save_chunk_tickets(&std::collections::HashSet::from([(3, 4)]), &[])
+                    .unwrap();
+                SEEN.take();
+                game.open_saved_portal_levels().unwrap();
+                assert_eq!(game.dim, back);
+                let mod_parked = game.levels.parked_streaming_of(mod_dim.id()).unwrap();
+                assert!(!mod_parked.forced.contains(&(7, 7)));
+                assert!(mod_parked.forced.contains(&(8, 8)));
+                let forced_parked = game.levels.parked_streaming_of(forced_dim.id()).unwrap();
+                assert!(forced_parked.commanded().contains(&(3, 4)));
+                assert!(forced_parked.forced.contains(&(3, 4)));
+                let seen = SEEN.take();
+                assert!(seen.contains(&("machines:quarry", vec![[1, 64, 1], [9, 64, 9]])));
+                let ticking = game.levels_to_tick();
+                assert!(ticking.contains(&mod_dim));
+                assert!(ticking.contains(&forced_dim));
+                let _ = std::fs::remove_dir_all(&world);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn validation_sees_the_saved_tickets_not_ones_added_after_the_load() {
         with_machines(|game| {
             let level = game.level(game.dim.id()).unwrap();
