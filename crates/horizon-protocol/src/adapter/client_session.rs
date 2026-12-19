@@ -2574,7 +2574,8 @@ mod tests {
         assert_eq!(id, packet_ids::play::serverbound::SET_GAME_RULE);
         assert_eq!(body, b"\x02\x12\x04true\x3b\x0amymod:rule\x011");
 
-        s.reading.store(to_u8(State::Configuration), Ordering::Release);
+        s.reading
+            .store(to_u8(State::Configuration), Ordering::Release);
         let (id, body) = s
             .serverbound(
                 packet_ids::configuration::serverbound::SELECT_KNOWN_PACKS,
@@ -2582,7 +2583,10 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(id, packet_ids::configuration::serverbound::SELECT_KNOWN_PACKS);
+        assert_eq!(
+            id,
+            packet_ids::configuration::serverbound::SELECT_KNOWN_PACKS
+        );
         assert_eq!(body, b"\x01\x09minecraft\x04core\x0626.4.1");
     }
 
