@@ -35,8 +35,7 @@ mod tests {
         }
     }
 
-    /// A mod hears each level event the client plays, with its id, position and data, and the
-    /// game still plays its own effect.
+    /// A mod hears each level event the client plays, with its id, position and data.
     #[test]
     #[ignore = "daily"]
     fn a_mod_hears_each_level_event() {
@@ -53,5 +52,24 @@ mod tests {
             *log.lock().unwrap(),
             [(1501, [3, 64, -2], 0), (2001, [4, 65, 5], 1)]
         );
+    }
+
+    /// The integrated server's `Game` raises the same events and sends them on: only the client's
+    /// own copy tells the mods, or single player would hear each twice.
+    #[test]
+    #[ignore = "daily"]
+    fn the_integrated_server_does_not_tell_the_mods() {
+        use crate::game::execution_role::ExecutionRole;
+        use crate::game::native_entity_refs::tests::with_game_role;
+        let log: Log = Arc::default();
+        let mods: mod_api::Mods =
+            vec![ModEntry::new("events", Box::new(Events(log.clone())))].into();
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        with_mods(mods, || {
+            with_game_role(root, ExecutionRole::IntegratedServer, |game| {
+                game.level_event_at(2001, [4, 65, 5], 1);
+            });
+        });
+        assert!(log.lock().unwrap().is_empty());
     }
 }
