@@ -25,7 +25,7 @@ components do: `copy_components`, filtered by its `include` and `exclude` lists,
 predicate's `components` read it, while `copy_custom_data` and `copy_name` read the saved data
 as before. Returning `None` adds nothing, and an entity whose type has no subscribed Part costs one
 `has_part_hook` check. A block destroyed without a loot roll that names the block entity
-(`/setblock ... destroy`, a piston) does not ask yet.
+(`/setblock ... destroy`, a piston, `/loot ... mine`) does not ask yet.
 "##]
     #[hook(
         side = "server",
