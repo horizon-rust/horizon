@@ -122,7 +122,7 @@ fn rejects_incompatible_regions_and_routes_negative_chunk_coordinates() {
         .is_err()
     );
     let mut region = TerrainRegion::new(
-        vec![chunk(-1, 0, &registry), chunk(0, 0, registry.clone())],
+        vec![chunk(-1, 0, registry.clone()), chunk(0, 0, registry.clone())],
         context,
     )
     .unwrap();

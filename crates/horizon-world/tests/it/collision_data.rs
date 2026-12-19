@@ -319,9 +319,9 @@ fn streamed_tables_check_states_while_reading() {
         .nested("occlusion", "occlusion")
         .unwrap();
     assert_eq!(nested.get("states"), Some(&Tag::List(Vec::new())));
-    CachedCollisionRegistry::from_table(nested).unwrap();
     // Checked only as a tree, an emptied list is refused.
     assert!(BlockTable::check(nested.tag(), registry.clone(), "occlusion").is_err());
+    CachedCollisionRegistry::from_table(nested).unwrap();
 
     // Other states, a different count or no states at all are refused.
     let with_states = |edit: &dyn Fn(&mut Vec<Tag>)| {
