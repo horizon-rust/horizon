@@ -2074,6 +2074,9 @@ impl Game<'_> {
             // A portal or ender pearl ticket keeps its dimension active
             // (`TicketType.shouldKeepDimensionActive`).
             || self.timed_tickets_hold(dim)
+            // `PLAYER_SPAWN` keeps no dimension active, but its chunk source still runs its
+            // timeout (`ServerChunkCache.tick`): the level ticks until it is gone.
+            || self.player_spawn_ticket_holds(dim)
             // So does a viewed `Ticking` area (arismoko/horizon#3716), for its chunks only.
             || self.viewed_level(dim) == Some(true)
             // A reset's spawn search runs in the Overworld's turn, whoever else is playing.
@@ -2129,6 +2132,19 @@ impl Game<'_> {
         }
     }
 
+    /// A `PLAYER_SPAWN` ticket (`PrepareSpawnTask.Ready.keepAlive`) is still counting down
+    /// in `dim`.
+    fn player_spawn_ticket_holds(&self, dim: Dim) -> bool {
+        if dim == self.dim {
+            !self.tickets.player_spawn_tickets().is_empty()
+        } else {
+            self.levels
+                .parked
+                .get(&dim)
+                .is_some_and(|p| !p.tickets.player_spawn_tickets().is_empty())
+        }
+    }
+
     /// The parked levels that hold a projectile `of` matches.
     pub(super) fn parked_levels_with_projectile(
         &self,
@@ -2154,6 +2170,17 @@ impl Game<'_> {
         let block_ticking = i32::from(horizon_client::ticket_levels::BLOCK_TICKING);
         self.tickets
             .timed_tickets()
+            .map(|t| (t.chunk, (block_ticking - t.level).max(1)))
+            .collect()
+    }
+
+    /// The areas the level in place's `PLAYER_SPAWN` tickets keep loaded: the 7x7 around
+    /// the chunk (level 30), as `portal_ticket_areas` reaches for a `PORTAL` ticket's.
+    pub(super) fn spawn_ticket_areas(&self) -> Vec<((i32, i32), i32)> {
+        let block_ticking = i32::from(horizon_client::ticket_levels::BLOCK_TICKING);
+        self.tickets
+            .player_spawn_tickets()
+            .iter()
             .map(|t| (t.chunk, (block_ticking - t.level).max(1)))
             .collect()
     }
@@ -3266,6 +3293,38 @@ mod tests {
         assert!(parked.end_tickets.is_empty());
         assert!(parked.end_areas.is_empty());
         assert!(!game.levels_to_tick().contains(&Dim::End));
+    }
+
+    /// `PrepareSpawnTask.Ready.keepAlive`'s ticket outlives the player's stay in the level: the
+    /// 7x7 around its chunk stays streamed and the level ticks, counting the ticket down, until
+    /// it is gone (`TicketType.PLAYER_SPAWN`, 20 counted ticks).
+    #[test]
+    #[ignore = "daily"]
+    fn a_player_spawn_ticket_keeps_its_level_ticking_and_loaded_until_it_is_gone() {
+        if isolated_level_case() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut resources = None;
+        let (mut game, _alice, _bob) =
+            commands::server_with_two_operators(dir.path(), &mut resources);
+        game.enter_level(Dim::Nether).unwrap();
+        assert!(game.spawn_ticket_areas().is_empty());
+        game.tickets.add_player_spawn((0, 0));
+        assert_eq!(game.spawn_ticket_areas(), [((0, 0), 2)]);
+        game.enter_level(Dim::Overworld).unwrap();
+        assert!(game.levels_to_tick().contains(&Dim::Nether));
+        game.enter_level(Dim::Nether).unwrap();
+        for _ in 0..20 {
+            game.tickets.tick_portal(|_| true);
+        }
+        game.enter_level(Dim::Overworld).unwrap();
+        assert!(game.levels_to_tick().contains(&Dim::Nether));
+        game.enter_level(Dim::Nether).unwrap();
+        game.tickets.tick_portal(|_| true);
+        assert!(game.spawn_ticket_areas().is_empty());
+        game.enter_level(Dim::Overworld).unwrap();
+        assert!(!game.levels_to_tick().contains(&Dim::Nether));
     }
 
     #[test]

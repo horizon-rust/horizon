@@ -3963,6 +3963,13 @@ impl Game<'_> {
             return;
         };
         host.hub.place_new_player_with(conn, &mut ctx, !defer);
+        // `PrepareSpawnTask.Ready.keepAlive`: the 7x7 around the chunk they are placed in stays
+        // loaded for the ticket's 20 counted ticks, the player gone from it or not.
+        let placed = host.hub.guest(conn).map(|g| g.position);
+        if let Some(feet) = placed {
+            self.tickets
+                .add_player_spawn(((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4));
+        }
         self.send_or_hold_initial_tree(conn, defer);
         self.bind_player_attachments(conn, false);
         if elsewhere && let Err(e) = self.enter_level(back) {
@@ -4435,6 +4442,7 @@ impl Game<'_> {
                     .map(|chunk| (chunk, 1)),
             )
             .chain(self.portal_ticket_areas())
+            .chain(self.spawn_ticket_areas())
             .chain(self.viewed_extra())
             // The chunk the world spawn search is waiting for after a reset, which no player has loaded.
             .chain(self.world_spawn_search_area())
