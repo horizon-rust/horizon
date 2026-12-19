@@ -457,8 +457,8 @@ fn attackable_ignoring_sight(m: &mut Mob, w: &MobWorld, who: Who) -> bool {
     combat_target(m, w, who, Some(m.attrs.follow_range), false)
 }
 /// `TargetingConditions.forCombat().test` with an optional `range` and line
-/// of sight: alive and seen by anyone, `canBeSeenAsEnemy`, `canAttack` and
-/// not allied, within `max(range * visibility, 2)` (no visibility scaling for
+/// of sight: alive and seen by anyone, `canAttack` (`canBeSeenAsEnemy`, which
+/// refuses an invulnerable target) and not allied, within `max(range * visibility, 2)` (no visibility scaling for
 /// the current `ATTACK_TARGET`, `Sensor`'s `IGNORE_INVISIBILITY` variant).
 fn combat_target(m: &mut Mob, w: &MobWorld, who: Who, range: Option<f64>, sight: bool) -> bool {
     // `TargetingConditions.test` refuses the targeter itself: the charge scan
@@ -480,7 +480,9 @@ fn combat_target(m: &mut Mob, w: &MobWorld, who: Who, range: Option<f64>, sight:
             let Some(p) = w.selected_player() else {
                 return false;
             };
-            if p.creative || p.spectator || p.allies.contains(&m.id) {
+            // `Player.canBeSeenAsEnemy`: not the `invulnerable` ability, nor
+            // `Entity.isInvulnerable`.
+            if p.creative || p.spectator || p.invulnerable || p.allies.contains(&m.id) {
                 return false;
             }
             match range {
@@ -489,6 +491,11 @@ fn combat_target(m: &mut Mob, w: &MobWorld, who: Who, range: Option<f64>, sight:
             }
         }
         Who::Mob(id) => {
+            // `LivingEntity.canBeSeenAsEnemy`: `Entity.isInvulnerable`, the
+            // `Invulnerable` flag or its temporary window.
+            if w.seen(id).is_some_and(|s| s.invulnerable) {
+                return false;
+            }
             // `targeter.isAlliedTo(target)`: a team mate is not a combat target
             // (`Entity.isAlliedTo`).
             if crate::scoreboard::teams_allied(w.teams.of(Who::Mob(m.id)), w.teams.of(who)) {

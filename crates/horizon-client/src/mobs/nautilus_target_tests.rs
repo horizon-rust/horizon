@@ -391,3 +391,59 @@ fn the_selected_player_decides_the_combat_conditions() {
         "the selected player's mode decides, not the initial one's"
     );
 }
+
+/// `LivingEntity.canAttack` asks `canBeSeenAsEnemy`, false while
+/// `Entity.isInvulnerable`: the charge passes over an `Invulnerable` cow and
+/// one in its temporary window for the cow beside them, and an invulnerable
+/// player is no combat target.
+#[test]
+fn a_charge_passes_over_an_invulnerable_target() {
+    let mut seen = None;
+    let ran = with_test_world(&[], |_, types| {
+        let kind = Arc::new(types.types["minecraft:cow"].clone());
+        let at = Vec3::new(0.5, 64.0, 0.2);
+        let mut flagged = Mob::new(2, kind.clone(), at, 0.0);
+        flagged.invulnerable_flag = true;
+        let mut window = Mob::new(3, kind.clone(), at, 0.0);
+        window.invulnerable_time = 60;
+        let items = crate::items::Items::empty();
+        seen = Some([
+            flagged.seen(None, &items),
+            window.seen(None, &items),
+            Mob::new(4, kind, at, 0.0).seen(None, &items),
+        ]);
+    });
+    let Some(others) = seen.filter(|_| ran) else {
+        return;
+    };
+    let Some(events) = charge(&others, Vec3::new(0.5, 64.0, 0.2), None) else {
+        return;
+    };
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, MobEvent::AttackMob { target: 4, .. })),
+        "the vulnerable cow takes the hit: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, MobEvent::AttackMob { target: 2 | 3, .. })),
+        "the invulnerable ones are untouched"
+    );
+    let mut verdicts = None;
+    let ran = with_test_world(&[], |w, types| {
+        let kind = Arc::new(types.types["minecraft:nautilus"].clone());
+        verdicts = Some([false, true].map(|invulnerable| {
+            let mut p = crate::mobs::world::test_player(Vec3::new(0.5, 64.0, 0.5));
+            p.invulnerable = invulnerable;
+            let mut world = w.clone();
+            world.player = Some(p);
+            let mut m = Mob::new(1, kind.clone(), Vec3::new(0.5, 62.0, 0.5), 270.0);
+            combat_target(&mut m, &world, Who::Player, None, false)
+        }));
+    });
+    if ran {
+        assert_eq!(verdicts, Some([true, false]), "an invulnerable player is refused");
+    }
+}
