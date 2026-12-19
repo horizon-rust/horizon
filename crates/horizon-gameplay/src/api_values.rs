@@ -1037,7 +1037,7 @@ mod recipe_list_tests {
         assert_eq!(converted[0].id, "test:good");
         assert_eq!(converted[0].results.len(), 1);
         assert_eq!(
-            mod_api::__private::item_key_id(converted[0].results[0].item()),
+            mod_api::__private::item_key_id(converted[0].results[0].item()).as_deref(),
             Some("minecraft:stick")
         );
     }
