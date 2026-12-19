@@ -1457,6 +1457,7 @@ struct Game<'a> {
     level: Level,
     /// Must precede session_lock: dropping the writer drains writes while the world is locked.
     player_autosaves: horizon_client::lan::playerdata::Autosaves,
+    pending_autosave_notification: bool,
     /// The autosave's `level.dat` write: its tag is built on the tick, the file is compressed
     /// and written on this writer. Must precede session_lock, for the same reason as the
     /// player autosaves.
@@ -11848,6 +11849,7 @@ impl<'a> Game<'a> {
             pending_provenance_saves: Vec::new(),
             level,
             player_autosaves: Default::default(),
+            pending_autosave_notification: false,
             world_writes: Default::default(),
             session_lock: None,
             world_adopted: false,
