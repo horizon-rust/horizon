@@ -1178,28 +1178,27 @@ impl super::Game<'_> {
             Self::native_block_entity_update_tag(pos, level, &api, tag);
         }
     }
-    /// `BlockEntity.collectImplicitComponents` of the mod block entity at `pos`: what its
-    /// Part adds goes over the `components` of `saved`, the entity's full saved tag. Any
-    /// other block entity, and one whose Part adds nothing, leaves `saved` as it is.
-    pub(in crate::game) fn add_mod_entity_components(
+    /// `BlockEntity.collectImplicitComponents` of the mod block entity at `pos`: the components
+    /// its Part adds to the ones it collects. None for any other block entity, and for one whose
+    /// Part adds none.
+    pub(in crate::game) fn mod_entity_components(
         &self,
         pos: [i32; 3],
-        saved: &mut horizon_core::nbt::Tag,
-    ) {
+    ) -> Option<horizon_core::nbt::Compound> {
         if !mod_api::__private::has_part_hook(mod_api::HookId::BlockEntityCollectComponents) {
-            return;
+            return None;
         }
         let Some(crate::containers::BlockEntity::Mod(entity)) =
             self.world.block_entities.get(&(pos[0], pos[1], pos[2]))
         else {
-            return;
+            return None;
         };
         let (Some(level), Ok(api)) = (self.level(self.dim.id()), entity.try_into_api()) else {
-            return;
+            return None;
         };
         let mut added = None;
         Self::native_block_entity_collect_components(pos, level, &api, &mut added);
-        merge_components(saved, added);
+        added.filter(|added| !added.is_empty())
     }
     pub(in crate::game) fn api_block_entity_submit(
         &self,
@@ -2373,8 +2372,10 @@ pub(crate) use loot_values::{dispatch_loot_condition, dispatch_loot_function};
 #[path = "api_values/small_values.rs"]
 mod small_values;
 
-/// `added` over the `components` of the saved block entity `saved`: the hook's values win.
-fn merge_components(
+/// `added` over the `components` of the saved block entity `saved`, for Ctrl + pick-block, which
+/// applies them as `collectComponents` and leaves them out of the stack's block entity data
+/// (`saveCustomOnly`): the hook's values win.
+pub(in crate::game) fn merge_components(
     saved: &mut horizon_core::nbt::Tag,
     added: Option<horizon_core::nbt::Compound>,
 ) {
@@ -2392,9 +2393,24 @@ fn merge_components(
     }
 }
 
+/// A loot roll's collected block entity components (`LootPlace::block_entity_components`,
+/// `BlockEntity.collectComponents`) with a mod block entity's `added` over them: what
+/// `copy_components` with `source` `block_entity` and a block predicate's `components` read.
+/// The saved tag that `copy_custom_data` and `copy_name` read is left as it was.
+pub(in crate::game) fn add_implicit_components(
+    collected: &mut Option<horizon_core::nbt::Tag>,
+    added: Option<horizon_core::nbt::Compound>,
+) {
+    if let (Some(horizon_core::nbt::Tag::Compound(collected)), Some(added)) =
+        (collected.as_mut(), added)
+    {
+        collected.extend(added);
+    }
+}
+
 #[cfg(test)]
 mod collect_components_tests {
-    use super::merge_components;
+    use super::{add_implicit_components, merge_components};
     use horizon_core::nbt::{Compound, Tag, parse_snbt};
 
     fn saved() -> Tag {
@@ -2414,6 +2430,26 @@ mod collect_components_tests {
             components.get("minecraft:custom_name"),
             Some(&Tag::String("Bin".into()))
         );
+    }
+
+    #[test]
+    fn a_loot_roll_collects_the_added_components_and_keeps_its_own() {
+        let mut collected = Some(Tag::Compound(Compound::from([(
+            "minecraft:custom_name".into(),
+            Tag::String("Bin".into()),
+        )])));
+        let added = Compound::from([("test:energy".into(), Tag::Int(40))]);
+        add_implicit_components(&mut collected, Some(added));
+        let collected = collected.expect("still collected");
+        assert_eq!(collected.get("test:energy"), Some(&Tag::Int(40)));
+        assert_eq!(
+            collected.get("minecraft:custom_name"),
+            Some(&Tag::String("Bin".into()))
+        );
+
+        let mut none = None;
+        add_implicit_components(&mut none, Some(Compound::new()));
+        assert_eq!(none, None, "a roll without a block entity collects nothing");
     }
 
     #[test]

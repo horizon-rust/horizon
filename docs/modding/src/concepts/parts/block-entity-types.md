@@ -186,8 +186,10 @@ the counterpart of `ItemPart::on_block_placed_by` (placed stack to block entity)
 component id to value, and those components go on the stack the block becomes: the drop of a loot
 table that copies components from the block entity (`minecraft:copy_components` with
 `source: block_entity`, rolled for a block a player breaks or an explosion destroys), and the stack a
-creative player gets from Ctrl + pick-block. Your values go over any `components` the entity already
-stores, and the loot function's `include` and `exclude` lists still filter them. The block's loot
+creative player gets from Ctrl + pick-block. Your values join the components the entity collects
+(`BlockEntity.collectComponents`), over any it stores, as vanilla's implicit components do: the loot
+function's `include` and `exclude` lists still filter them, and a loot block predicate's `components`
+sees them too. `copy_custom_data` and `copy_name` read the saved data, which they don't change. The block's loot
 table must contain that `copy_components` function. Return `None` to add nothing; an entity whose type
 has no listener changes nothing.
 

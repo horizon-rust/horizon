@@ -162,7 +162,7 @@ impl Game<'_> {
     /// `ItemStack.applyComponents(collectComponents())`).
     pub(super) fn add_block_data(&self, pos: [i32; 3], stack: &mut ItemStack) {
         if let Some(mut saved) = self.saved_block_entity((pos[0], pos[1], pos[2])) {
-            self.add_mod_entity_components(pos, &mut saved);
+            crate::game::api_values::merge_components(&mut saved, self.mod_entity_components(pos));
             apply_patch(stack, block_entity_item::pick(&saved));
         }
     }
