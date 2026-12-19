@@ -3240,6 +3240,7 @@ impl Hub {
     /// ServerGamePacketListenerImpl.teleport: move the client and wait for its confirmation.
     pub fn teleport(&mut self, i: usize, position: Option<[f64; 3]>) {
         self.reset_flying_ticks(i);
+        self.anticheat_grace(i, horizon_anticheat::GraceReason::Teleport);
         self.teleport_relative(i, position, 0);
     }
 
@@ -7837,6 +7838,7 @@ impl Hub {
     /// `rotation` is the facing a mod's `player_respawn_position` chose; none
     /// is the level's respawn direction.
     pub fn respawn(&mut self, i: usize, at: [f64; 3], rotation: Option<[f32; 2]>, ctx: &TickCtx) {
+        self.anticheat_grace(i, horizon_anticheat::GraceReason::Respawn);
         self.respawn_with(i, at, rotation, ctx, true);
     }
 

@@ -14,10 +14,15 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 pub mod combat;
+pub mod fp_guard;
 pub mod recorder;
 pub mod shadow;
 pub mod timer;
 
+pub use fp_guard::{
+    BreakerTrip, CircuitBreaker, CircuitBreakerConfig, GraceConfig, GraceReason, GraceState,
+    JitterConfig, RuledOutFactors, SignalKind, SkipMetrics,
+};
 pub use recorder::RecorderConfig;
 
 #[cfg(test)]
@@ -268,6 +273,14 @@ macro_rules! checks {
             pub budget: BudgetConfig,
             /// `[anticheat.punishment]`: extensible punishment policy (auto-kick default off, no auto-ban).
             pub punishment: PunishmentConfig,
+            /// `[anticheat.grace]`: per-transition mute/grace windows.
+            pub grace: GraceConfig,
+            /// `[anticheat.jitter]`: dynamic jitter tolerance and unstable-connection skip settings.
+            pub jitter: JitterConfig,
+            /// `[anticheat.circuit_breaker]`: automatic FP circuit breaker.
+            pub circuit_breaker: CircuitBreakerConfig,
+            /// Sliding observation window duration in milliseconds (default: 5000.0).
+            pub observation_window_ms: f64,
             $(pub $field: $Config,)*
             /// `[anticheat.recorder]`: windows of play around each flag, written to files.
             pub recorder: RecorderConfig,
@@ -283,6 +296,10 @@ macro_rules! checks {
                     lenient_floating: false,
                     budget: BudgetConfig::default(),
                     punishment: PunishmentConfig::default(),
+                    grace: GraceConfig::default(),
+                    jitter: JitterConfig::default(),
+                    circuit_breaker: CircuitBreakerConfig::default(),
+                    observation_window_ms: OBSERVATION_WINDOW_MS,
                     $($field: $Config::default(),)*
                     recorder: RecorderConfig::default(),
                 }
@@ -498,6 +515,12 @@ impl Config {
         {
             return Err("anticheat.reach: reach and margin settings must be >= 0".into());
         }
+        self.grace.check()?;
+        self.jitter.check()?;
+        self.circuit_breaker.check()?;
+        if !self.observation_window_ms.is_finite() || self.observation_window_ms <= 0.0 {
+            return Err("anticheat: observation_window_ms must be > 0".into());
+        }
         self.recorder.check()
     }
 }
@@ -521,6 +544,9 @@ pub struct Verdict {
     pub kick: bool,
 }
 
+/// Sliding observation window capacity per check.
+const WINDOW_SAMPLES: usize = 8;
+
 /// One player's bounded anticheat state. Clean players cost nothing and allocate nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Player {
@@ -531,10 +557,12 @@ pub struct Player {
     alerted: [Option<f64>; CHECKS],
     /// Wall-clock timestamp (ms) until which a temporary restriction remains active.
     restricted_until: [f64; CHECKS],
-    /// Observation window sample count per check.
-    window_counts: [u8; CHECKS],
-    /// Observation window start timestamp (ms) per check.
-    window_start: [f64; CHECKS],
+    /// Sliding observation window timestamps (ms) per check.
+    window_ts: [[f64; WINDOW_SAMPLES]; CHECKS],
+    /// Bitmask of independent signals seen within the active observation window per check.
+    signal_mask: [u16; CHECKS],
+    /// Per-player grace/mute expiration timestamps.
+    pub grace: GraceState,
     pub timer: timer::Balance,
     /// When `timer` was last given the time that passed.
     pub timer_at: Option<std::time::Instant>,
@@ -596,6 +624,34 @@ impl Player {
         self.flag_with_signals(config, check, weight, now, 1)
     }
 
+    /// `check` failed with `weight` at `now` (wall-clock ms) for `signal`, accumulating distinct
+    /// independent signals in the sliding observation window.
+    pub fn flag_with_signal(
+        &mut self,
+        config: &Config,
+        check: Check,
+        weight: f32,
+        now: f64,
+        signal: SignalKind,
+    ) -> Verdict {
+        let i = check as usize;
+        if now.is_finite() {
+            let win = config.observation_window_ms.max(1.0);
+            if !self.window_ts[i]
+                .iter()
+                .any(|&ts| ts > 0.0 && now - ts <= win)
+            {
+                self.signal_mask[i] = 0;
+            }
+            self.signal_mask[i] |= signal as u16;
+        }
+        let distinct = self.signal_mask[i]
+            .count_ones()
+            .max(1)
+            .min(u32::from(u8::MAX)) as u8;
+        self.flag_with_signals(config, check, weight, now, distinct)
+    }
+
     /// `check` failed with `weight` at `now` (wall-clock ms) with `independent_signals` corroborating it.
     pub fn flag_with_signals(
         &mut self,
@@ -608,6 +664,12 @@ impl Player {
         let a = config.actions(check);
         if !config.enabled || !a.mode.is_enabled() || !now.is_finite() {
             return Verdict::default();
+        }
+        if self.grace.active_for(check, now).is_some() {
+            return Verdict {
+                vl: self.vl_at(config, check, now),
+                ..Verdict::default()
+            };
         }
         let i = check as usize;
         let cap = MAX_VL.max(a.restrict).max(a.alert).max(
@@ -633,16 +695,34 @@ impl Player {
         self.vl[i] = vl;
         self.flagged[i] = now;
 
-        // Observation window tracking: reset if window elapsed, otherwise increment bounded count.
-        if now - self.window_start[i] > OBSERVATION_WINDOW_MS || self.window_counts[i] == 0 {
-            self.window_start[i] = now;
-            self.window_counts[i] = 1;
-        } else {
-            self.window_counts[i] = self.window_counts[i].saturating_add(1);
+        // Sliding observation window tracking: evict expired entries and record `now`.
+        let win = config.observation_window_ms.max(1.0);
+        let mut inserted = false;
+        let mut oldest_idx = 0usize;
+        let mut oldest_ts = f64::INFINITY;
+        for (idx, slot) in self.window_ts[i].iter_mut().enumerate() {
+            if *slot > 0.0 && (now - *slot > win || now < *slot) {
+                *slot = 0.0;
+            }
+            if *slot == 0.0 && !inserted {
+                *slot = now;
+                inserted = true;
+            }
+            if *slot < oldest_ts {
+                oldest_ts = *slot;
+                oldest_idx = idx;
+            }
         }
+        if !inserted {
+            self.window_ts[i][oldest_idx] = now;
+        }
+        let window_count = self.window_ts[i]
+            .iter()
+            .filter(|&&ts| ts > 0.0 && now - ts <= win)
+            .count() as u8;
 
         let min_samples = a.min_samples.max(1);
-        let sample_ratio = (f32::from(self.window_counts[i]) / f32::from(min_samples)).min(1.0);
+        let sample_ratio = (f32::from(window_count) / f32::from(min_samples)).min(1.0);
         let vl_ratio = if a.restrict > 0.0 {
             (vl / a.restrict).min(1.0)
         } else if a.alert > 0.0 {
@@ -650,18 +730,21 @@ impl Player {
         } else {
             (vl / 10.0).min(1.0)
         };
-        let confidence = (0.5 * sample_ratio + 0.5 * vl_ratio).clamp(0.0, 1.0);
-        let severity = if confidence >= 0.9 && vl >= a.alert.max(a.restrict).max(1.0) * 1.5 {
+        let raw_confidence = (0.5 * sample_ratio + 0.5 * vl_ratio).clamp(0.0, 1.0);
+        let raw_severity = if raw_confidence >= 0.9 && vl >= a.alert.max(a.restrict).max(1.0) * 1.5
+        {
             Severity::Critical
-        } else if confidence >= 0.75 && (a.alert > 0.0 && vl >= a.alert) {
+        } else if raw_confidence >= 0.75 && (a.alert > 0.0 && vl >= a.alert) {
             Severity::High
-        } else if confidence >= 0.5 {
+        } else if raw_confidence >= 0.5 {
             Severity::Medium
         } else {
             Severity::Low
         };
+        let (confidence, severity) =
+            fp_guard::cap_by_signals(raw_confidence, raw_severity, independent_signals);
 
-        let samples_met = self.window_counts[i] >= min_samples;
+        let samples_met = window_count >= min_samples;
         let reached = |threshold: f32| threshold > 0.0 && vl >= threshold;
 
         let alert = a.mode.allows_alerts()
@@ -707,9 +790,9 @@ mod tests {
 
     #[test]
     fn player_state_is_bounded_and_compact() {
-        // Keep per-player anticheat state compact and free of unbounded growth.
+        // Keep per-player anticheat state compact (<= 1 KiB) and free of heap allocations.
         assert!(
-            std::mem::size_of::<Player>() <= 512,
+            std::mem::size_of::<Player>() <= 1024,
             "Player size grew to {} bytes",
             std::mem::size_of::<Player>()
         );
@@ -1144,5 +1227,42 @@ mod tests {
             Config::from_server_toml("[anticheat.combat]\nkick_min_confidence = 1.5\n").is_err()
         );
         assert!(Config::from_server_toml("[anticheat.combat]\nkick_min_signals = 0\n").is_err());
+    }
+
+    #[test]
+    fn sliding_window_and_single_signal_cap_work_structurally() {
+        let mut cfg = Config::default();
+        cfg.reach.mode = CheckMode::FlagOnly;
+        cfg.reach.alert = 2.0;
+        cfg.reach.min_samples = 2;
+
+        let mut p = Player::default();
+        // Single signal within window: confidence capped <= 0.65, severity <= Medium.
+        let v1 = p.flag_with_signal(&cfg, Check::Reach, 5.0, 1000.0, SignalKind::ReachDistance);
+        let v2 = p.flag_with_signal(&cfg, Check::Reach, 5.0, 2000.0, SignalKind::ReachDistance);
+        assert!(!v1.alert);
+        assert!(v2.alert);
+        assert!(
+            v2.confidence <= 0.65,
+            "single signal confidence={}",
+            v2.confidence
+        );
+        assert!(
+            v2.severity <= Severity::Medium,
+            "single signal sev={:?}",
+            v2.severity
+        );
+
+        // Second independent signal in the same sliding window unlocks High/Critical.
+        let v3 = p.flag_with_signal(&cfg, Check::Reach, 5.0, 3000.0, SignalKind::HitboxAngle);
+        assert!(v3.confidence > 0.65);
+        assert!(v3.severity >= Severity::High);
+
+        // Grace window mutes flagging cleanly without raising VL.
+        let vl_before = p.vl_at(&cfg, Check::Reach, 3500.0);
+        p.grace.grant(GraceReason::Teleport, 3500.0, &cfg.grace);
+        let muted = p.flag_with_signal(&cfg, Check::Reach, 10.0, 4000.0, SignalKind::ReachDistance);
+        assert!(!muted.log && !muted.alert && !muted.restrict);
+        assert!(p.vl_at(&cfg, Check::Reach, 4000.0) <= vl_before);
     }
 }
