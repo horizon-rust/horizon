@@ -8,17 +8,32 @@
 //! replay gets wrong for a few seconds gets as far as one that blinks ten blocks.
 
 use crate::BlatantConfig;
-use std::collections::VecDeque;
 
-/// A player's shadow score.
-#[derive(Clone, Debug, Default)]
+/// Fixed capacity of the inline gross-tick ring buffer (zero heap allocations).
+const SHADOW_RING_CAP: usize = 64;
+
+/// A player's shadow score (zero heap allocations).
+#[derive(Clone, Debug)]
 pub struct Shadow {
     level: f32,
     /// The time in milliseconds of the last gross tick: the level decays from there.
     at: f64,
-    /// The times in milliseconds of the gross ticks within the window, oldest first (at most
-    /// `shadow_ticks` of them).
-    recent: VecDeque<f64>,
+    /// Fixed-capacity ring buffer of recent gross-tick timestamps (ms), oldest at `head`.
+    recent: [f64; SHADOW_RING_CAP],
+    head: u8,
+    len: u8,
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Self {
+            level: 0.0,
+            at: 0.0,
+            recent: [0.0; SHADOW_RING_CAP],
+            head: 0,
+            len: 0,
+        }
+    }
 }
 
 /// What the shadow score would have kicked for.
@@ -33,6 +48,38 @@ pub struct WouldKick {
 }
 
 impl Shadow {
+    fn push_tick(&mut self, now: f64, cap: usize) {
+        if cap == 0 {
+            return;
+        }
+        let max_len = cap.min(SHADOW_RING_CAP);
+        if usize::from(self.len) >= max_len {
+            // Overwrite oldest slot.
+            let idx = usize::from(self.head);
+            self.recent[idx] = now;
+            self.head = ((idx + 1) % SHADOW_RING_CAP) as u8;
+            if usize::from(self.len) > max_len {
+                self.len = max_len as u8;
+            }
+        } else {
+            let tail = (usize::from(self.head) + usize::from(self.len)) % SHADOW_RING_CAP;
+            self.recent[tail] = now;
+            self.len += 1;
+        }
+    }
+
+    fn evict_expired(&mut self, now: f64, window: f64) {
+        while self.len > 0 {
+            let front = self.recent[usize::from(self.head)];
+            if now - front >= window {
+                self.head = ((usize::from(self.head) + 1) % SHADOW_RING_CAP) as u8;
+                self.len -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+
     /// `ticks` gross ticks weighing `weight` together, at server tick `now` (20 a second). A
     /// would-be kick starts the score again, as a kick ends the session.
     pub fn add(
@@ -70,25 +117,20 @@ impl Shadow {
         self.level = (self.level - decay * seconds).max(0.0) + weight;
         self.at = now;
         let window = f64::from(config.shadow_window_s) * crate::SECOND_MS;
-        while self.recent.front().is_some_and(|&t| now - t >= window) {
-            self.recent.pop_front();
-        }
-        let kept = config.shadow_ticks as usize;
+        self.evict_expired(now, window);
+        let kept = (config.shadow_ticks as usize).min(SHADOW_RING_CAP);
         for _ in 0..(ticks as usize).min(kept) {
-            self.recent.push_back(now);
-        }
-        while self.recent.len() > kept {
-            self.recent.pop_front();
+            self.push_tick(now, kept);
         }
         let by_level = config.shadow_kick > 0.0 && self.level >= config.shadow_kick;
-        let by_count = kept > 0 && self.recent.len() >= kept;
+        let by_count = kept > 0 && usize::from(self.len) >= kept;
         if !(by_level || by_count) {
             return None;
         }
         let would = WouldKick {
             level: self.level,
             by_level,
-            recent: self.recent.len() as u32,
+            recent: u32::from(self.len),
             by_count,
         };
         *self = Shadow::default();
@@ -137,13 +179,10 @@ mod tests {
         assert!(would.by_level && !would.by_count, "{would:?}");
     }
 
-    /// A gross tick a minute weighs nothing to a level that decays 18 a minute, but 40 of them in
-    /// ten minutes is a cheat that rests between its bursts.
     #[test]
     fn gross_ticks_kept_up_within_the_window_kick() {
         let c = config();
         let mut s = Shadow::default();
-        // 39 ticks of 1, 15 s apart: under 10 minutes, the level never above 1.
         for i in 0..39 {
             assert_eq!(s.add(&c, 1, 1.0, i * 300), None, "tick {i}");
         }
@@ -152,7 +191,6 @@ mod tests {
             would.by_count && !would.by_level && would.recent == 40,
             "{would:?}"
         );
-        // At a tick every 16 s the window never holds 40: 40 ticks span more than ten minutes.
         let mut s = Shadow::default();
         assert!((0..200).all(|i| s.add(&c, 1, 1.0, i * 320).is_none()));
     }
