@@ -156,3 +156,22 @@ fn silent_source_keeps_the_display_a_player_source_keeps() {
     let text = shown(&a).as_ref().and_then(|c| c.as_str().map(str::to_owned));
     assert!(text.as_deref().is_some_and(|t| t.starts_with("[R] ") && t.contains("Bob")), "{text:?}");
 }
+
+#[test]
+#[ignore = "daily"]
+fn at_e_candidates_keep_their_order_and_their_count_between_calls() {
+    let mut resources = None;
+    let game = game(&mut resources);
+    let first = game.global_selector_candidates();
+    assert_eq!(first.len(), game.level_candidates().len());
+    // The scratch map is emptied after each use: a later call sees none of the earlier counts.
+    for _ in 0..3 {
+        assert_eq!(game.global_selector_candidates(), first);
+    }
+    // Every candidate once: the walk order is a permutation of the level's candidates.
+    let mut sorted: Vec<String> = first.iter().map(|t| format!("{t:?}")).collect();
+    let mut level: Vec<String> = game.level_candidates().iter().map(|t| format!("{t:?}")).collect();
+    sorted.sort();
+    level.sort();
+    assert_eq!(sorted, level);
+}

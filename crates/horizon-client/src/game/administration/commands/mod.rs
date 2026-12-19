@@ -883,8 +883,16 @@ impl Game<'_> {
         use super::entity::{Entity as _, entity_lists_of, with_entity};
         let original = self.level_candidates();
         // Counts preserve every occurrence, including nonwalk fallback targets.
-        // The map is never iterated to choose order and is not an order store.
-        let mut remaining = std::collections::HashMap::<Target, usize>::new();
+        // The map is never iterated to choose order and is not an order store. Every `@e` builds
+        // it, so one map is kept per thread and emptied after each use: no allocation once it
+        // has grown to the entity count, and a cheap hash instead of SipHash.
+        thread_local! {
+            static REMAINING: std::cell::Cell<crate::fast_hash::FxHashMap<Target, usize>> =
+                std::cell::Cell::new(Default::default());
+        }
+        let mut remaining = REMAINING.with(std::cell::Cell::take);
+        remaining.clear();
+        remaining.reserve(original.len());
         for target in &original {
             *remaining.entry(*target).or_default() += 1;
         }
@@ -900,6 +908,8 @@ impl Game<'_> {
         });
         // Invalid/unjoined storage retains the whole old path, never a prefix.
         if walked.is_err() {
+            remaining.clear();
+            REMAINING.with(|slot| slot.set(remaining));
             return original;
         }
         for target in original {
@@ -909,6 +919,8 @@ impl Game<'_> {
                 ordered.push(target);
             }
         }
+        remaining.clear();
+        REMAINING.with(|slot| slot.set(remaining));
         ordered
     }
 
