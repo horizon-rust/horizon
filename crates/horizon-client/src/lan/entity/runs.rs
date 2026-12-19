@@ -112,13 +112,8 @@ impl Entities {
                 span: [(RunMark::default(), RunMark::default()); 2],
             })
             .collect();
-        let (pairs, is_moved, synced_ranges, joined, deferred_first) = (
-            &*pairs,
-            &*is_moved,
-            &*synced_ranges,
-            &*joined,
-            &*deferred_first,
-        );
+        let (pairs, is_moved, synced_ranges) = (&*pairs, &*is_moved, &*synced_ranges);
+        let (joined, deferred_first) = (&*joined, &*deferred_first);
         let phase_one = |part: &mut [Made]| {
             let mut packets = Vec::new();
             for m in part {
