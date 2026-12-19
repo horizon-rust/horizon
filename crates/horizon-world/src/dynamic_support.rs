@@ -59,7 +59,7 @@ impl DynamicSupport {
         };
         let kind = match state.name.as_str() {
             "minecraft:bamboo" => Kind::Bamboo,
-            "minecraft:pointed_dripstone" | "minecraft:sulfur_spike" => {
+            name if speleothem(name, state) => {
                 let down = match property("vertical_direction")? {
                     "down" => true,
                     "up" => false,
@@ -254,4 +254,53 @@ fn shulker(name: &str) -> bool {
             | "minecraft:red_shulker_box"
             | "minecraft:black_shulker_box"
     )
+}
+
+/// A pointed dripstone or sulfur spike, or a mod block made from one (`template`): the mod's state keeps the
+/// template's `vertical_direction` and `thickness` properties under its own name, and its collision is the
+/// same position-dependent shape (without a rule the server stopped when an entity met such a block).
+fn speleothem(name: &str, state: &BlockState) -> bool {
+    matches!(name, "minecraft:pointed_dripstone" | "minecraft:sulfur_spike")
+        || (!name.starts_with("minecraft:")
+            && matches!(
+                state.properties.get("vertical_direction").map(String::as_str),
+                Some("up" | "down")
+            )
+            && matches!(
+                state.properties.get("thickness").map(String::as_str),
+                Some("tip_merge" | "tip" | "frustum" | "middle" | "base")
+            ))
+}
+
+#[cfg(test)]
+mod speleothem_tests {
+    use super::*;
+
+    fn state(name: &str, props: &[(&str, &str)]) -> BlockState {
+        let mut state = BlockState { name: name.into(), properties: Default::default() };
+        for (k, v) in props {
+            state.properties.insert((*k).into(), (*v).into());
+        }
+        state
+    }
+
+    #[test]
+    fn a_mod_block_with_the_dripstone_properties_has_the_dripstone_collision() {
+        for thickness in ["tip_merge", "tip", "frustum", "middle", "base"] {
+            for direction in ["up", "down"] {
+                let props = [("vertical_direction", direction), ("thickness", thickness), ("waterlogged", "false")];
+                let vanilla = DynamicSupport::from_state(&state("minecraft:pointed_dripstone", &props)).unwrap();
+                let modded = DynamicSupport::from_state(&state("regions_unexplored:icicle", &props)).unwrap();
+                assert!(vanilla.is_some() && modded.is_some(), "{direction} {thickness}");
+                assert_eq!(format!("{:?}", vanilla.unwrap()), format!("{:?}", modded.unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn other_mod_blocks_stay_without_a_dynamic_rule() {
+        assert!(DynamicSupport::from_state(&state("mod:planks", &[])).unwrap().is_none());
+        assert!(DynamicSupport::from_state(&state("mod:vine", &[("thickness", "tip")])).unwrap().is_none());
+        assert!(DynamicSupport::from_state(&state("mod:stalk", &[("vertical_direction", "up"), ("thickness", "huge")])).unwrap().is_none());
+    }
 }
