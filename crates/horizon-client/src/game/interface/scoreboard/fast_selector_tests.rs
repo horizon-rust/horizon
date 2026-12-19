@@ -159,6 +159,31 @@ fn silent_source_keeps_the_display_a_player_source_keeps() {
 
 #[test]
 #[ignore = "daily"]
+fn a_function_line_run_again_is_parsed_once_and_does_the_same() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    let source = game.server_source();
+    game.fns.parse_cache.clear();
+    let before = game.fns.parse_cache.counts();
+    for _ in 0..3 {
+        game.execute_line("scoreboard players add #p fast 1", source).unwrap();
+        game.execute_line("execute as @e[type=pig,scores={fast=0..}] run scoreboard players add @s fast 1", source).unwrap();
+    }
+    let after = game.fns.parse_cache.counts();
+    assert_eq!((after.0 - before.0, after.1 - before.1), (4, 2));
+    assert!(game.run_command("execute if score #p fast matches 3"));
+    // pigs 1 and 2 had scores 3 and 0: both were visited three times.
+    assert!(game.run_command("execute if entity @e[type=pig,scores={fast=6}]"));
+    assert!(game.run_command("execute if entity @e[type=pig,scores={fast=3}]"));
+    // A reload-style rebuild empties it: the next run parses again.
+    game.build_registries();
+    let before = game.fns.parse_cache.counts();
+    game.execute_line("scoreboard players add #p fast 1", source).unwrap();
+    assert_eq!(game.fns.parse_cache.counts().1 - before.1, 1);
+}
+
+#[test]
+#[ignore = "daily"]
 fn at_e_candidates_keep_their_order_and_their_count_between_calls() {
     let mut resources = None;
     let game = game(&mut resources);

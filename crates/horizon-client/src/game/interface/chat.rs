@@ -811,6 +811,7 @@ impl Game<'_> {
         let mut ids: Vec<String> = self.items().loot_table_ids().map(str::to_owned).collect();
         ids.sort();
         self.ui.registries.loot_tables = ids;
+        self.fns.parse_cache.clear();
     }
     /// `ResourceArgument`'s damage types are the server's: the installed
     /// catalog's, vanilla's with the content mods' and the world packs'. A world
@@ -824,9 +825,11 @@ impl Game<'_> {
             .map(|(_, d)| d.name.clone())
             .collect();
         self.ui.registries.sync_damage_type_ids();
+        self.fns.parse_cache.clear();
     }
     /// Registry contents for argument parsing (built when a world opens).
     pub(super) fn build_registries(&mut self) {
+        self.fns.parse_cache.clear();
         let permission = owner_permission(self.allow_commands());
         let reg = &mut self.ui.registries;
         reg.permission = permission;

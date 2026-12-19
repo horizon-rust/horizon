@@ -276,10 +276,9 @@ impl Game<'_> {
     /// for functions and `execute run`.
     pub(in crate::game) fn execute_line(&mut self, line: &str, source: Source) -> R<i32> {
         let d = self.ui.dispatcher.0.clone();
-        let parse = d.parse(line, &self.ui.registries);
+        let parse = self.fns.parse_cache.parse(&d, line, &self.ui.registries);
         let (ctx, _) = parse.executable()?;
-        let ctx = ctx.clone();
-        let input = (ctx.command == Some("native_mod_command")).then_some(parse.input);
+        let input = (ctx.command == Some("native_mod_command")).then(|| parse.input.clone());
         let saved = std::mem::replace(&mut self.exec.native_command_input, input);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.with_source(source, |g| g.run_chain(&parse.context, &ctx))

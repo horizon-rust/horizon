@@ -2,6 +2,8 @@
 //! tags, `/schedule`), predicates, `/reload` and `/datapack`.
 #[path = "functions/loading.rs"]
 mod loading;
+#[path = "functions/parse_cache.rs"]
+pub(super) mod parse_cache;
 #[path = "functions/registry_graph.rs"]
 mod registry_graph;
 #[path = "functions/slot_sources.rs"]
@@ -135,6 +137,8 @@ impl TimerQueue {
 #[derive(Default)]
 pub(super) struct FnState {
     pub store: DataStore,
+    /// Parsed command lines of the functions that run again (see `parse_cache`).
+    pub(in crate::game) parse_cache: parse_cache::ParseCache,
     /// The `#minecraft:tick` functions, resolved once per store (`ServerFunctionManager`
     /// keeps `ticking` from the last reload): `None` until the first tick after the store was
     /// replaced.
@@ -163,6 +167,7 @@ impl FnState {
     fn replace_store(&mut self, store: DataStore) {
         self.store = store;
         self.ticking = None;
+        self.parse_cache.clear();
     }
     /// The functions of `#minecraft:tick`, resolved when first asked for after a reload.
     fn ticking(&mut self) -> Arc<[String]> {
@@ -720,6 +725,7 @@ impl Game<'_> {
         }
     }
     pub(super) fn sync_function_registries(&mut self, stack: &PackStack) {
+        self.fns.parse_cache.clear();
         self.sync_schedule_registry();
         self.sync_enchantment_registries();
         let reg = &mut self.ui.registries;
