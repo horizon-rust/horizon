@@ -3473,6 +3473,22 @@ fn placing_and_breaking_report_the_affected_state() {
         e,
         LevelEvent::GameEvent { event: "minecraft:block_destroy", state: Some(s), .. } if *s == wool
     )));
+    // Block.playerWillDestroy posts it with the player and the broken state too.
+    w.set(BlockPos::new(0, 1, 0), wool);
+    w.level.events.clear();
+    assert!(w.f.behaviours.player_destroy_block(
+        &mut w.level,
+        &mut w.ticks,
+        BlockPos::new(0, 1, 0),
+        false,
+        true,
+        None
+    ));
+    assert!(w.level.events.iter().any(|e| matches!(
+        e,
+        LevelEvent::GameEvent { event: "minecraft:block_destroy", state: Some(s), sourceless: false, .. }
+            if *s == wool
+    )));
 }
 
 #[test]

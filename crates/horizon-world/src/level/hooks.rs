@@ -563,7 +563,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         } else {
             self.level_event_from(source, 2001, pos, state.0 as i32);
         }
-        self.game_event(pos, "minecraft:block_destroy");
+        // `Block.playerWillDestroy`: `Context.of(player, state)`, so a sculk sensor
+        // ignores a broken block in `dampens_vibrations` (wool).
+        self.game_event_state(pos, "minecraft:block_destroy", state);
         let removed = self.remove_block(pos, false);
         // MovingPistonBlock.destroy: a moving piston the player broke takes
         // the extended base behind it with it. setBlock callers keep it.
