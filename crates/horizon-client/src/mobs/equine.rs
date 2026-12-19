@@ -320,7 +320,12 @@ pub struct OffspringAttributes {
     pub speed: f64,
 }
 impl OffspringAttributes {
+    /// `setOffspringAttribute` reads both parents' `getAttributeBaseValue`:
+    /// the jump and speed bases a spawn roll or `/attribute ... base set` left,
+    /// without the modifiers on top.
     pub fn draw(m: &mut Mob, partner: &Seen) -> Self {
+        let jump = super::finalize::base_value(m, Attr::JumpStrength);
+        let speed = super::finalize::base_value(m, Attr::MovementSpeed);
         let r = &mut m.random;
         Self {
             max_health: offspring(
@@ -330,8 +335,8 @@ impl OffspringAttributes {
                 30.0,
                 r,
             ) as f32,
-            jump: offspring(m.extra.vector[0], partner.stats[1], 0.4, 1.0, r),
-            speed: offspring(m.attrs.speed, partner.stats[2], 0.1125, 0.3375, r),
+            jump: offspring(jump, partner.stats[1], 0.4, 1.0, r),
+            speed: offspring(speed, partner.stats[2], 0.1125, 0.3375, r),
         }
     }
 }

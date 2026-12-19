@@ -250,3 +250,51 @@ fn a_loaded_horses_jump_strength_reaches_its_launch() {
     });
     let _ = ran;
 }
+
+/// `AbstractHorse.setOffspringAttribute` draws from both parents'
+/// `getAttributeBaseValue`. A spawn roll and `/attribute ... base set` write
+/// the base alone, so horses with a 1.0 jump base breed a foal whose jump
+/// lies within the range's margin of 1.0, not near the 0.4 floor; and a
+/// speed modifier on a parent is no part of what its foal inherits.
+#[test]
+fn a_foal_draws_from_its_parents_attribute_bases() {
+    let ran = with_built_test_world(&[], build, |_, types| {
+        let horse = |id| {
+            let at = Vec3::new(0.5, 1.0, 0.5);
+            let mut m = Mob::new(
+                id,
+                Arc::new(types.types["minecraft:horse"].clone()),
+                at,
+                0.0,
+            );
+            set_base(&mut m, Attr::JumpStrength, 1.0);
+            set_base(&mut m, Attr::MovementSpeed, 0.1125);
+            m
+        };
+        let mut parent = horse(1);
+        crate::mobs::finalize::add_modifier(
+            &mut parent,
+            Attr::MovementSpeed,
+            "t:fast",
+            0.225,
+            crate::mobs::finalize::Op::AddValue,
+        );
+        let partner = horse(2).seen(None, &crate::items::Items::empty());
+        for _ in 0..8 {
+            let foal = OffspringAttributes::draw(&mut parent, &partner);
+            // Equal parents: the result is their value moved by at most half
+            // of `0.15 * (max - min) * 2`, reflected back inside the range.
+            assert!(
+                (0.91..=1.0).contains(&foal.jump),
+                "the foal's jump: {}",
+                foal.jump
+            );
+            assert!(
+                (0.1125..=0.146_25).contains(&foal.speed),
+                "the foal's speed: {}",
+                foal.speed
+            );
+        }
+    });
+    let _ = ran;
+}
