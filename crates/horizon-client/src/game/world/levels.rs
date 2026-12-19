@@ -1022,7 +1022,8 @@ impl Game<'_> {
         world.fast_lava = self.dimension_type_of(dim).fast_lava;
         world.infiniburn = Some(self.resolve_level_infiniburn(self.dimension_type_of(dim)));
         world.golem_heads = Some(self.resolve_golem_heads());
-        let tickets = ChunkTickets::with_saved_portal(save.load_portal_tickets());
+        let tickets = ChunkTickets::with_saved_portal(save.load_portal_tickets())
+            .with_travel_only_tickets(self.exploits.disable_vanilla_chunk_loaders);
         // The level's alias reaches its ticks at once, before a level-load handler schedules any.
         let mut block_ticks = self.levels.new_ticks(seed as i32);
         block_ticks.set_alias(world.chunks.alias().clone());
