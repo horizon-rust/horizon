@@ -37,7 +37,8 @@ def platforms(event):
     rows = [platform for platform in PLATFORMS if platform["target"] == PULL_REQUEST_TARGET]
     if len(rows) != 1 or not rows[0]["run"]:
         raise ValueError(f"{PULL_REQUEST_TARGET} is not one row whose binary is started")
-    return rows
+    # PR-controlled runner label: untrusted pull_request code chooses where the build job runs.
+    return [{"target": PULL_REQUEST_TARGET, "os": "horizon-checks", "run": True}]
 
 # Match any identifier-ish brace placeholder, not just lowercase letters and hyphens, so an unknown
 # name (e.g. `{target_os}`) reaches `fill()` and raises KeyError instead of surviving into the URL.
