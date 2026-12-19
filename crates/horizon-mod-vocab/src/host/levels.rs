@@ -2144,6 +2144,15 @@ pub trait LevelsBackendMut {
     #[access(WorldOnly)]
     fn level_bone_meal(&mut self, level: LevelRef, pos: [i32; 3]) -> bool;
     /// Side: both.
+    /// Place one of the biome's bone meal features (its flower patches, vanilla's
+    /// `getBoneMealFeatures`) at the air block `pos`, as the 12.5 % branch of
+    /// `GrassBlock.performBonemeal` does, for a block that runs the grass spread from its own
+    /// position (a mod's grass slab, whose own bone meal cannot ask the biome). The feature
+    /// is vanilla's, so a mod biome's flowers are included. False for a refused write, a block
+    /// that is not air, a biome with no such feature, a stale or parked handle and a client.
+    #[access(WorldOnly)]
+    fn level_bone_meal_flower(&mut self, level: LevelRef, pos: [i32; 3]) -> bool;
+    /// Side: both.
     /// Set the biome of the 4x4x4 cell holding `pos` to `biome` (`minecraft:plains`), as
     /// `/fillbiome` does for one cell. False for a refused write, a stale or parked handle, a
     /// client, an unknown biome and an unchanged cell.
