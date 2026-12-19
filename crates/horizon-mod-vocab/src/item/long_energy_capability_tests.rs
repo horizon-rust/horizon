@@ -140,7 +140,7 @@ fn a_clamped_overanswer_to_a_u32_max_request_is_rolled_back_and_reads_zero() {
     let level = fake.level.level();
     fake.level.block_entity([0, 64, 0]);
     let battery = fake.block_entity(level, [0, 64, 0]).unwrap();
-    let clamped = ClampingEnergyHandler::new(Box::new(Overanswering(battery.clone())));
+    let clamped = ClampingEnergyHandler::new(Box::new(Overanswering(battery)));
     let host: &mut dyn ServerHost = &mut fake;
     let went = host.transaction(|host, tx| Ok::<_, ()>(clamped.insert(host, tx, u32::MAX)));
     assert_eq!(went, Ok(0));
@@ -182,7 +182,7 @@ fn a_clamped_u32_max_call_refuses_a_stale_or_outer_transaction() {
     let level = fake.level.level();
     fake.level.block_entity([0, 64, 0]);
     let battery = fake.block_entity(level, [0, 64, 0]).unwrap();
-    let clamped = ClampingEnergyHandler::new(Box::new(JournaledWrite(battery.clone())));
+    let clamped = ClampingEnergyHandler::new(Box::new(JournaledWrite(battery)));
     let host: &mut dyn ServerHost = &mut fake;
     // Retain a transaction token past its closure, as a mod can via `transaction_current()`.
     let stale = host
