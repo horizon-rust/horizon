@@ -617,7 +617,11 @@ pub fn named_players(m: &Mob) -> impl Iterator<Item = [i32; 4]> + '_ {
     let angry = (m.extra.anger > 0 && m.extra.angry_at == Some(Who::Player))
         .then_some(m.extra.angry_player)
         .flatten();
-    m.extra.nautilus_hits.iter().filter_map(|hit| hit.1).chain(angry)
+    m.extra
+        .nautilus_hits
+        .iter()
+        .filter_map(|hit| hit.1)
+        .chain(angry)
 }
 /// `AbstractNautilus.onSyncedDataUpdated(DASH)`: a dash that starts while the
 /// clock is idle runs for 40 ticks, and DASH is the flag the model reads.

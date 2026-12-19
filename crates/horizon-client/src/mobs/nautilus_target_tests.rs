@@ -166,7 +166,11 @@ fn hits_before_one_brain_tick_are_tested_in_the_order_they_landed() {
         return;
     };
     let (two, three) = (Some(Who::Mob(2)), Some(Who::Mob(3)));
-    assert_eq!(in_then_out, (two, two, two), "the far hit does not erase it");
+    assert_eq!(
+        in_then_out,
+        (two, two, two),
+        "the far hit does not erase it"
+    );
     assert_eq!(out_then_in, (three, three, three));
 }
 
@@ -217,7 +221,11 @@ fn a_nautilus_stays_angry_at_the_player_who_hit_it_not_the_selected_one() {
         m.attrs.follow_range = 10.0;
         // Within the target cooldown, so only `ANGRY_AT` can answer.
         m.extra.counter = 100;
-        after_hurt(&mut m, &crate::mobs::Damage::player([2.5, 62.0, 0.5]), Some(a));
+        after_hurt(
+            &mut m,
+            &crate::mobs::Damage::player([2.5, 62.0, 0.5]),
+            Some(a),
+        );
         set_anger_target(&mut m, &wb);
         let waited = (m.extra.angry_at, named_players(&m).collect::<Vec<_>>());
         set_anger_target(&mut m, &wa);
@@ -227,7 +235,12 @@ fn a_nautilus_stays_angry_at_the_player_who_hit_it_not_the_selected_one() {
             find_target(&mut m, &wa, &mut random),
             find_target(&mut m, &wb, &mut random),
         );
-        out = Some((waited, angry, targets, named_players(&m).collect::<Vec<_>>()));
+        out = Some((
+            waited,
+            angry,
+            targets,
+            named_players(&m).collect::<Vec<_>>(),
+        ));
     });
     let Some((waited, angry, targets, named)) = out else {
         return;
@@ -444,6 +457,10 @@ fn a_charge_passes_over_an_invulnerable_target() {
         }));
     });
     if ran {
-        assert_eq!(verdicts, Some([true, false]), "an invulnerable player is refused");
+        assert_eq!(
+            verdicts,
+            Some([true, false]),
+            "an invulnerable player is refused"
+        );
     }
 }
