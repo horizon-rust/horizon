@@ -3133,6 +3133,7 @@ impl Game<'_> {
                 .take()
                 .expect("the hub is back after the menu events");
         }
+        self.send_packet_marked_motion(&mut host);
         host.states = entities;
         self.level_pass.packets_drained = true;
         drop(holding);
