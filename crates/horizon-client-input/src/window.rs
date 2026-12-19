@@ -649,19 +649,11 @@ fn exclusive_fullscreen_askable(exclusive: bool, wayland: bool) -> bool {
 }
 
 fn window_on_wayland(window: &winit::window::Window) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-        matches!(
-            window.display_handle().map(|h| h.as_raw()),
-            Ok(RawDisplayHandle::Wayland(_))
-        )
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = window;
-        false
-    }
+    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    matches!(
+        window.display_handle().map(|h| h.as_raw()),
+        Ok(RawDisplayHandle::Wayland(_))
+    )
 }
 
 /// `Window.applyFullscreen`: the fullscreen the window asks for. Exclusive fullscreen takes
