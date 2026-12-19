@@ -227,6 +227,48 @@ def read_kvp(path):
     return pairs
 
 
+def amp_argv(arguments):
+    """An Executable stage's UpdateSourceArgs split into arguments as AMP, a .NET program, hands them to the program
+    on Linux: no shell, the rules of .NET's ProcessStartInfo.Arguments. Blanks separate arguments outside double
+    quotes, `""` inside quotes is a quote, and backslashes escape a quote only (2n+1 of them before `"` give n and a
+    literal quote). CubeCoders' own templates rely on these rules (`./managemods.sh \\"{{GameModIds}}\\"`)."""
+    argv, i, n = [], 0, len(arguments)
+    while True:
+        while i < n and arguments[i] in " \t":
+            i += 1
+        if i == n:
+            return argv
+        current, quoted = [], False
+        while i < n:
+            slashes = 0
+            while i < n and arguments[i] == "\\":
+                slashes += 1
+                i += 1
+            if slashes:
+                if i < n and arguments[i] == '"':
+                    current.append("\\" * (slashes // 2))
+                    if slashes % 2:
+                        current.append('"')
+                        i += 1
+                else:
+                    current.append("\\" * slashes)
+                continue
+            c = arguments[i]
+            if c == '"':
+                if quoted and i + 1 < n and arguments[i + 1] == '"':
+                    current.append('"')
+                    i += 1
+                else:
+                    quoted = not quoted
+                i += 1
+                continue
+            if c in " \t" and not quoted:
+                break
+            current.append(c)
+            i += 1
+        argv.append("".join(current))
+
+
 class AmpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -283,6 +325,48 @@ class AmpTests(unittest.TestCase):
         self.assertIn('cat > "$DIR/horizon-start.sh"', created["UpdateSourceData"])
         self.assertTrue(self.kvp["App.CommandLineArgs"].endswith("horizon-start.sh"))
         self.assertEqual(self.kvp["App.ExitString"], "stop")
+
+    def test_the_release_setting_never_runs_as_shell_code(self):
+        """Horizon release is free text that AMP pastes into the install stage's arguments. Whatever it holds, it
+        reaches the install script as HORIZON_VERSION, which refuses what isn't a release tag, and runs nothing."""
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("no bash")
+        created = next(u for u in self.updates if u["UpdateSource"] == "CreateFile")
+        run = next(u for u in self.updates if u["UpdateSource"] == "Executable")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            base = tmp / "instance"
+            base.mkdir()
+            (base / created["UpdateSourceArgs"].rsplit("}", 1)[1]).write_text(created["UpdateSourceData"])
+            fake = tmp / "bin"
+            fake.mkdir()
+            # A curl that only records the address it was asked for, then fails: no network, no download.
+            (fake / "curl").write_text('#!/bin/sh\nfor a; do last=$a; done\necho "$last" >> "$CURL_LOG"\nexit 22\n')
+            (fake / "curl").chmod(0o755)
+            (fake / "openssl").write_text("#!/bin/sh\nexit 0\n")
+            (fake / "openssl").chmod(0o755)
+            mark = tmp / "pwned"
+            log = tmp / "curl.log"
+
+            def install(setting):
+                log.unlink(missing_ok=True)
+                args = run["UpdateSourceArgs"].replace("{{$FullBaseDir}}", f"{base}/").replace("{{HorizonVersion}}", setting)
+                env = {"PATH": f"{fake}:/usr/bin:/bin", "CURL_LOG": str(log), "MARK": str(mark)}
+                done = subprocess.run([bash, *amp_argv(args)], capture_output=True, text=True, env=env)
+                return done, log.read_text() if log.exists() else ""
+
+            for bad in ("nightly'; touch $MARK; echo '", "nightly'$(touch $MARK)'", 'nightly" ; touch $MARK ; "',
+                        'x\\" ; touch $MARK ; \\"'):
+                done, asked = install(bad)
+                self.assertFalse(mark.exists(), bad)
+                if '"' not in bad:
+                    # It reached the script whole, which refused it before asking for anything.
+                    self.assertIn("must be a release tag", done.stderr, bad)
+                    self.assertEqual(asked, "", bad)
+            for good in ("nightly", "nightly-2026-11-03-0c02067", ""):
+                done, asked = install(good)
+                self.assertIn("packaging/server/install.sh", asked, good)  # it got as far as fetching the installer
 
     def test_the_console_patterns_match_what_the_server_logs(self):
         done = re.search(r'"(Done \(\{:\.3\}s\)! For help, type \\"help\\")"', DEDICATED_RS).group(1)
