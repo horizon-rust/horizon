@@ -729,6 +729,50 @@ mod tests {
         assert!(!whole.owned_without_features(ChunkPos::new(0, 5)));
     }
 
+    /// A mod generator owns every chunk around a vanilla one: the vanilla chunk's features and
+    /// structure pieces write nothing into them, so their blocks, starts and references are what
+    /// their own generation left.
+    #[test]
+    #[ignore = "daily"]
+    fn an_owned_chunk_keeps_no_writes_from_its_neighbours() {
+        struct Border;
+        impl ModChunkGenerator for Border {
+            fn build_terrain(&self, chunk: &mut dyn ChunkAccess) {
+                Slab(VanillaStages::default()).build_terrain(chunk);
+            }
+            fn declines_chunks(&self) -> bool {
+                true
+            }
+            fn owns_chunk(&self, _: &str, _: i64, pos: ChunkPos) -> bool {
+                pos != ChunkPos::new(1, 0)
+            }
+            fn stages_at(&self, _: &str, _: i64, _: ChunkPos) -> VanillaStages {
+                VanillaStages::default()
+            }
+        }
+        let level = OverworldGenerator::for_mod(
+            data(),
+            12345,
+            "minecraft:overworld",
+            &stem(Value::from("minecraft:overworld")),
+            Arc::new(Border),
+            true,
+        )
+        .unwrap();
+        let [before, after] = complete(&mut level.worker(), ChunkPos::new(1, 0), 0..9);
+        for i in (0..9).filter(|i| *i != 4) {
+            assert!(before[i].blocks == after[i].blocks, "blocks of chunk {i}");
+            assert!(
+                before[i].own_starts == after[i].own_starts,
+                "starts of chunk {i}"
+            );
+            assert!(
+                before[i].references == after[i].references,
+                "references of chunk {i}"
+            );
+        }
+    }
+
     /// The mod writes within the noise range, as the noise fill does: an Overworld-shaped level
     /// (y -64 to 319) over the Nether's noise settings (y 0 to 127) gets the mod's stone there
     /// and nowhere else.

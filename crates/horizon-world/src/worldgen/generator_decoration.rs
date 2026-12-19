@@ -22,6 +22,7 @@ use super::{
     generator::{
         DecorateStats, GenBlockStates, GeneratorData, GeneratorError, ProtoChunk, WorkerState,
     },
+    mod_generators::VanillaStages,
     placement::{FeaturePlacer, LayerBlock, PlacementContext, PlacementQueryError},
     tags::TagDefinitions,
     terrain::PreLightChunkStage,
@@ -409,6 +410,7 @@ impl Decoration {
         generation: WorldGenerationContext,
         worker: &mut WorkerState,
         region: &mut [ProtoChunk; 9],
+        keep: [Option<VanillaStages>; 9],
         level_random: &mut dyn super::structure::legacy::PieceRandom,
         structures: Option<&super::generator_structures::StructureState>,
     ) -> Result<DecorateStats, GeneratorError> {
@@ -520,6 +522,8 @@ impl Decoration {
             region: terrain,
             biomes,
             zone: GenerationWriteZone::new(center, 1),
+            keep,
+            write: WriteKind::Features,
             center,
             uniform_biomes,
             biome_quarts: region[4].biomes().quart_range(),
@@ -548,6 +552,7 @@ impl Decoration {
             super::decoration::DecorationSeeds::salted(seed, feature_seed_salt),
             STEPS.len(),
             |world, random, decoration_seed, step| {
+                world.write = WriteKind::Structures;
                 let Some(structures) = structures else {
                     return Ok(());
                 };
@@ -587,6 +592,7 @@ impl Decoration {
                 Ok(())
             },
             |world, placer, random, id, origin| {
+                world.write = WriteKind::Features;
                 if structures_only {
                     return Ok(false);
                 }
@@ -618,6 +624,7 @@ impl Decoration {
             .map_err(|e| GeneratorError::Stage("features", e.to_string()))
             .and_then(|()| {
                 if !structures_only {
+                    world.write = WriteKind::Features;
                     for &(y, state) in &self.top_layers {
                         for dz in 0..16 {
                             for dx in 0..16 {
@@ -821,6 +828,26 @@ impl PlacementContext for OriginWorld<'_> {
     }
 }
 
+/// What a placement writes, for the ownership clip: a biome's placed features
+/// or the pieces of the structure starts the chunk refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteKind {
+    Features,
+    Structures,
+}
+
+/// Whether a write of `kind` into a chunk whose owner keeps `stages` is kept.
+/// A chunk no owner claims (`None`) keeps every write.
+fn keeps_write(stages: Option<VanillaStages>, kind: WriteKind) -> bool {
+    match stages {
+        None => true,
+        Some(stages) => match kind {
+            WriteKind::Features => stages.features,
+            WriteKind::Structures => stages.structures,
+        },
+    }
+}
+
 /// WorldGenRegion-style view: reads anywhere in the 3×3 region, writes within
 /// the FEATURES step's write radius, biome lookups through the biome zoom.
 struct World<'a> {
@@ -835,6 +862,11 @@ struct World<'a> {
     region: TerrainRegion<'static, GenBlockStates>,
     biomes: BiomeRegion<BiomeId>,
     zone: GenerationWriteZone,
+    /// The vanilla stages each chunk of the region keeps when a mod generator
+    /// owns it, X-major in Z rows; `None` for a chunk no owner claims.
+    keep: [Option<VanillaStages>; 9],
+    /// What the placement running now writes.
+    write: WriteKind,
     center: ChunkPos,
     /// Per biome section of the nine chunks (chunk-major): its one biome id,
     /// MIXED_BIOMES, or UNKNOWN_BIOME until first asked.
@@ -1059,6 +1091,22 @@ impl World<'_> {
     fn is_full_chunk(&self, [x, _, z]: [i32; 3]) -> bool {
         self.full.iter().any(|p| p.x == x >> 4 && p.z == z >> 4)
     }
+    /// Whether a write at `position` is kept: a chunk a mod generator owns
+    /// keeps only the stages it asked for, so a neighbour's features and
+    /// structure pieces do not spill into a chunk that asked for none.
+    fn keeps(&self, [x, _, z]: [i32; 3]) -> bool {
+        let index = (z >> 4)
+            .wrapping_sub(self.center.z)
+            .wrapping_add(1)
+            .wrapping_mul(3)
+            .wrapping_add((x >> 4).wrapping_sub(self.center.x).wrapping_add(1));
+        let stages = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.keep.get(i))
+            .copied()
+            .flatten();
+        keeps_write(stages, self.write)
+    }
 }
 impl FeatureWorld for World<'_> {
     type Error = RegionError;
@@ -1085,6 +1133,9 @@ impl FeatureWorld for World<'_> {
             .zone
             .contains_block(BlockPos::new(position[0], position[1], position[2]))
         {
+            return Ok(false);
+        }
+        if !self.keeps(position) {
             return Ok(false);
         }
         // ImposterProtoChunk(chunk, false): setBlockState, setBlockEntity,
@@ -1447,10 +1498,13 @@ impl PlacementContext for World<'_> {
         &mut self,
         mut nbt: horizon_core::nbt::Compound,
     ) -> Result<(), PlacementQueryError> {
+        let at = block_of(&nbt).unwrap_or([0; 3]);
+        if !self.keeps(at) {
+            return Ok(());
+        }
         if let Some(mobs) = self.structure_mobs.clone()
             && nbt.contains_key(&"horizon:finalize".into())
         {
-            let at = block_of(&nbt).unwrap_or([0; 3]);
             let biome = self
                 .biome_identity(at)
                 .ok()
@@ -1486,6 +1540,9 @@ impl PlacementContext for World<'_> {
         position: [i32; 3],
         nbt: horizon_core::nbt::Compound,
     ) -> Result<(), PlacementQueryError> {
+        if !self.keeps(position) {
+            return Ok(());
+        }
         self.block_entities.retain(|(p, _)| *p != position);
         self.block_entities.push((position, nbt));
         Ok(())
@@ -1594,7 +1651,8 @@ impl PlacementContext for World<'_> {
     fn ensure_can_write(&mut self, position: [i32; 3]) -> Result<bool, PlacementQueryError> {
         Ok(self
             .zone
-            .contains_block(BlockPos::new(position[0], position[1], position[2])))
+            .contains_block(BlockPos::new(position[0], position[1], position[2]))
+            && self.keeps(position))
     }
     /// ProtoChunk.setBlockState: the section and the stage's heightmaps
     /// (nothing on a full chunk: ImposterProtoChunk(chunk, false)).
@@ -1603,7 +1661,7 @@ impl PlacementContext for World<'_> {
         position: [i32; 3],
         state: BlockStateId,
     ) -> Result<(), PlacementQueryError> {
-        if self.is_full_chunk(position) {
+        if self.is_full_chunk(position) || !self.keeps(position) {
             return Ok(());
         }
         self.region
@@ -1618,6 +1676,9 @@ impl PlacementContext for World<'_> {
         [x, y, z]: [i32; 3],
         state: BlockStateId,
     ) -> Result<(), PlacementQueryError> {
+        if !self.keeps([x, y, z]) {
+            return Ok(());
+        }
         self.region
             .chunk_mut(x >> 4, z >> 4)?
             .set_block_raw(x, y, z, state)
@@ -1901,8 +1962,8 @@ pub(crate) fn cannot_snow_fast(settings: BiomeTemperatureSettings, y: i32, sea_l
 #[cfg(test)]
 mod tests {
     use super::{
-        BiomeTemperature, BiomeTemperatureSettings, BlockPos, TemperatureModifier,
-        cannot_freeze_fast, cannot_snow_fast, loot_table_nbt,
+        BiomeTemperature, BiomeTemperatureSettings, BlockPos, TemperatureModifier, VanillaStages,
+        WriteKind, cannot_freeze_fast, cannot_snow_fast, keeps_write, loot_table_nbt,
     };
     use crate::registry::BlockRegistry;
     use horizon_core::random::{LegacyRandom, RandomSource};
@@ -2097,5 +2158,37 @@ mod tests {
         assert!(!cannot_freeze_fast(dry_cold, sea_level, sea_level));
         assert!(cannot_snow_fast(dry_cold, sea_level, sea_level));
         assert!(cannot_snow_fast(dry_cold, 256, sea_level));
+    }
+
+    /// A write into a chunk keeps what its owner asked for: features follow
+    /// `features`, structure pieces follow `structures`, and a chunk no owner
+    /// claims keeps both.
+    #[test]
+    fn writes_follow_the_owners_stages() {
+        assert!(keeps_write(None, WriteKind::Features));
+        assert!(keeps_write(None, WriteKind::Structures));
+        let all = VanillaStages {
+            surface: true,
+            carvers: true,
+            structures: true,
+            features: true,
+        };
+        assert!(keeps_write(Some(all), WriteKind::Features));
+        assert!(keeps_write(Some(all), WriteKind::Structures));
+        let pieces = VanillaStages {
+            structures: true,
+            ..Default::default()
+        };
+        assert!(!keeps_write(Some(pieces), WriteKind::Features));
+        assert!(keeps_write(Some(pieces), WriteKind::Structures));
+        let features = VanillaStages {
+            features: true,
+            ..Default::default()
+        };
+        assert!(keeps_write(Some(features), WriteKind::Features));
+        assert!(!keeps_write(Some(features), WriteKind::Structures));
+        let bare = VanillaStages::default();
+        assert!(!keeps_write(Some(bare), WriteKind::Features));
+        assert!(!keeps_write(Some(bare), WriteKind::Structures));
     }
 }

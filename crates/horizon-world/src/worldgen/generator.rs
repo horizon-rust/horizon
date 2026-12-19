@@ -2413,7 +2413,20 @@ where
         };
         match decoration {
             Some(decoration) => {
-                let mut random = self.region_random_at(region[4].position());
+                // What each chunk of the region keeps, when a mod generator owns
+                // it: a neighbour's features and structure pieces are cut from a
+                // chunk that asked for none. No owner leaves every write.
+                let center = region[4].position();
+                let keep = std::array::from_fn(|i| {
+                    let pos = ChunkPos::new(
+                        center.x.wrapping_add(i as i32 % 3 - 1),
+                        center.z.wrapping_add(i as i32 / 3 - 1),
+                    );
+                    self.mod_terrain
+                        .as_ref()
+                        .map(|terrain| terrain.stages_at(pos))
+                });
+                let mut random = self.region_random_at(center);
                 decoration.decorate(
                     &self.data,
                     self.seed,
@@ -2423,6 +2436,7 @@ where
                     self.generation(),
                     worker,
                     region,
+                    keep,
                     &mut random,
                     self.structures.as_ref(),
                 )

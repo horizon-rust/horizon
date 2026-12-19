@@ -369,6 +369,12 @@ keep it pure, cheap and a function of the level, seed and position only. The lev
 `noise_settings` and resources the stages need, as with `vanilla_stages`, because it runs all of
 them. Chunks generated before a change in the answer keep the terrain they have.
 
+A chunk's stages also say what its neighbours' decoration may write into it: a chunk that asks
+for no features receives none of a neighbour's placed features (trees, ores, lakes), and one
+that asks for no structures none of a neighbour's structure pieces, so a structure crossing the
+border is cut there. A chunk the generator declines keeps everything, and a level with no owner
+is unchanged.
+
 `ChunkAccess::set_block_entity_nbt(nbt)` attaches pending block-entity NBT to the chunk being
 built (`ChunkAccess.setBlockEntityNbt`), promoted when the chunk becomes full
 (`LevelChunk.promotePendingBlockEntity`). The position comes from the tag's `x`, `y` and `z`
