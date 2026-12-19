@@ -76,7 +76,7 @@ The cursor `tick` has:
 | --- | --- |
 | `LoopFlow::Continue` | Vanilla's fluid tick runs once every other slot also continues and the block at `pos` still holds the same fluid kind. |
 | `LoopFlow::Skip` | Vanilla's fluid tick does not run for this tick, it is not deferred, and no `after` runs for it. |
-| `LoopFlow::Stop` | No further due fluid tick runs this game tick. `scheduled_finish` still runs. |
+| `LoopFlow::Stop` | This fluid tick and its `after` do not run, and no further due one runs this game tick: the ones left run next tick. |
 
 ## What you can rely on
 

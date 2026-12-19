@@ -586,6 +586,23 @@ mod tests {
         assert_eq!(level.next_tick(), Err(TickError::NotCollecting));
     }
     #[test]
+    fn a_stopped_pass_leaves_its_unreached_ticks_for_the_next_one() {
+        let mut level = level();
+        for order in 0..3 {
+            level.schedule(tick(0, order, 5, 0, i64::from(order)));
+        }
+        level.begin_tick(5, 10, |_| true).unwrap();
+        assert_eq!(level.next_tick().unwrap().unwrap().pos.x, 0);
+        level.stop_tick().unwrap();
+        assert_eq!(level.next_tick(), Err(TickError::NotCollecting));
+        level.begin_tick(6, 10, |_| true).unwrap();
+        assert_eq!(level.next_tick().unwrap().unwrap().pos.x, 1);
+        assert_eq!(level.next_tick().unwrap().unwrap().pos.x, 2);
+        assert_eq!(level.next_tick().unwrap(), None);
+        level.stop_tick().unwrap();
+        assert_eq!(level.stop_tick(), Err(TickError::NotCollecting));
+    }
+    #[test]
     fn copying_active_ticks_preserves_relative_order_and_wraps() {
         let mut level = level();
         level.schedule(tick(0, 0, 0, 0, i64::MAX - 1));
@@ -1273,6 +1290,17 @@ impl LevelTicks {
         self.to_run_set.clear();
         self.collecting = false;
         Ok(())
+    }
+    /// [`Self::finish_tick`] for a pass that may have stopped early: due ticks it did not reach
+    /// go back to their chunks with the time and order they had, so the next pass runs them.
+    pub fn stop_tick(&mut self) -> Result<(), TickError> {
+        if !self.collecting {
+            return Err(TickError::NotCollecting);
+        }
+        while let Some(tick) = self.to_run.pop_front() {
+            self.schedule(tick);
+        }
+        self.finish_tick()
     }
     pub fn tick(
         &mut self,

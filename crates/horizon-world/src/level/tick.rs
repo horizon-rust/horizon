@@ -2027,10 +2027,11 @@ impl Behaviours {
         }
         true
     }
-    /// End a `scheduled_begin` phase.
+    /// End a `scheduled_begin` phase. Fluid ticks a published loop's slot stopped before stay due
+    /// for the next one.
     pub fn scheduled_finish(&self, ticks: &mut Ticks, fluids: bool) {
         let _ = if fluids {
-            ticks.fluids.finish_tick()
+            ticks.fluids.stop_tick()
         } else {
             ticks.blocks.finish_tick()
         };

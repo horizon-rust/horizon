@@ -46,7 +46,7 @@ pub(crate) trait FluidTickSlot {
     const RECHECK: bool = true;
     /// Just before the visited fluid tick runs. [`LoopFlow::Skip`] leaves vanilla's fluid tick out
     /// this tick (for example, when the slot already moved volume itself) and does not defer the
-    /// tick; [`LoopFlow::Stop`] ends the fluid tick pass (with `scheduled_finish` still running).
+    /// tick; [`LoopFlow::Stop`] ends the fluid tick pass, and the due ticks left run next tick.
     /// After [`LoopFlow::Continue`] from every slot the loop checks `pos` again: if the fluid kind
     /// changed (for example, water replaced by air or lava), vanilla's fluid tick does not run and
     /// no slot's [`Self::after`] is called for it.
@@ -341,6 +341,16 @@ mod tests {
                     BlockPos::new(UNREACHED.x + 1, UNREACHED.y, UNREACHED.z)
                 ),
                 "minecraft:air"
+            );
+
+            // The stopped pass is closed, and the tick it left is still due.
+            game.tick_scheduled_fluids().unwrap();
+            assert_eq!(
+                block_name(
+                    game,
+                    BlockPos::new(UNREACHED.x + 1, UNREACHED.y, UNREACHED.z)
+                ),
+                "minecraft:water"
             );
         });
     }
