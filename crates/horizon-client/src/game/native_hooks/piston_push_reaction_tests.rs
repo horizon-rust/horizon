@@ -303,7 +303,7 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                         registry,
                         chest,
                         client,
-                        false,
+                        true,
                         false,
                         false,
                     );
@@ -444,10 +444,11 @@ fn piston_push_reaction_real_block_entity_payload_lifecycle() {
         NAME,
         FLAG,
         &[
-            "push-refused",
+            "push-no-answer",
             "push-carry",
-            "push-false",
+            "push-veto-ignored",
             "push-pull-refused",
+            "push-pull-false",
             "push-pull-carry",
             "ignore-refused",
             "ignore-carry",
@@ -481,7 +482,7 @@ fn piston_push_reaction_real_block_entity_payload_lifecycle() {
             reaction,
             carry: if carry {
                 Some(true)
-            } else if case == "push-false" {
+            } else if matches!(case.as_str(), "push-veto-ignored" | "push-pull-false") {
                 Some(false)
             } else {
                 None
