@@ -118,7 +118,7 @@ fn thrown_margin(age: u32) -> f64 {
 /// boxes of the thrower's vehicle tree (`owner.getRootVehicle().getSelfAndPassengers()`,
 /// here `ridden`) is within a block of the potion's (0.25 wide) grown by its
 /// motion; true too when there is no thrower (`ridden` empty).
-fn thrown_left_owner(ridden: &[Aabb], position: Vec3, velocity: Vec3) -> bool {
+pub(super) fn thrown_left_owner(ridden: &[Aabb], position: Vec3, velocity: Vec3) -> bool {
     let h = 0.125;
     let reach = Aabb::new(
         Vec3::new(position.x - h, position.y, position.z - h),
@@ -1975,11 +1975,12 @@ impl Game<'_> {
         targets
     }
     /// The thrower's vehicle tree as `Projectile` sees it
-    /// (`owner.getRootVehicle().getSelfAndPassengers()`): the players in it (the
-    /// thrower and who shares their vehicle), the mob that is the vehicle, and
-    /// the boxes of all of them. Until the potion has left it, none can be hit
-    /// (`canHitEntity`: `isPassengerOfSameVehicle`) and any one near keeps it
-    /// from leaving (`isOutsideOwnerCollisionRange`).
+    /// (`owner.getRootVehicle().getSelfAndPassengers()`): the owner, everyone
+    /// sharing their root vehicle (`Entity.isPassengerOfSameVehicle`: the
+    /// fellow passengers, the vehicle itself, anyone riding any of them), and
+    /// the boxes of all of them, the vehicle chain's included. Until the
+    /// potion has left it, none can be hit (`canHitEntity`) and any one near
+    /// keeps it from leaving (`isOutsideOwnerCollisionRange`).
     pub(super) fn thrown_ridden(
         &self,
         owner: Option<Who>,
@@ -1988,31 +1989,96 @@ impl Game<'_> {
         let Some(owner) = owner else {
             return (Vec::new(), None, Vec::new());
         };
+        // One pass over the mobs: each mob's mount, so resolving a mob's
+        // root below is a hash lookup, not a rescan of the list.
+        let mount_of: std::collections::HashMap<u32, Option<u32>> =
+            self.mobs.iter().map(|m| (m.id, m.extra.mount)).collect();
         let vehicle_of = |who: Who| match who {
             Who::Player => self.riding,
-            Who::Mob(id) => self
+            Who::Mob(id) => match self
                 .lan
                 .as_ref()
                 .and_then(|h| h.hub.guests.find_entity(id as i32, |_| true))
-                .and_then(|g| g.vehicle),
+            {
+                Some(g) => g.vehicle,
+                // A mob's mount is its own; a non-living vehicle among the
+                // links (a boat a mob rides, itself ridden) keeps its
+                // riders in the passenger graph instead, so the slots are
+                // followed for those.
+                None => mount_of
+                    .get(&id)
+                    .copied()
+                    .unwrap_or_else(|| self.passenger_vehicle(id)),
+            },
         };
+        // `Entity.getRootVehicle`: follow the stack up until it stops or
+        // repeats (a broken loop stops where it repeats).
+        let root_of = |who: Who| {
+            let mut root = who;
+            let mut seen = std::collections::HashSet::new();
+            while let Some(v) = vehicle_of(root) {
+                if !seen.insert(v) {
+                    break;
+                }
+                root = Who::Mob(v);
+            }
+            root
+        };
+        let owner_root = root_of(owner);
         let vehicle = vehicle_of(owner);
         let mut who = vec![owner];
         let mut boxes = Vec::new();
+        let mut boxed: Vec<Who> = Vec::new();
         for (w, b) in players {
-            if *w == owner || (vehicle.is_some() && vehicle_of(*w) == vehicle) {
-                if *w != owner {
+            if root_of(*w) == owner_root {
+                if !who.contains(w) {
                     who.push(*w);
                 }
                 boxes.push(*b);
+                boxed.push(*w);
             }
         }
-        if let Some(v) = vehicle {
-            if let Some(m) = self.mobs.iter().find(|m| m.id == v) {
-                boxes.push(m.bounds());
+        // The vehicles between the owner and the root (a boat or cart among
+        // them is no target, so its box comes from the entity lists), then
+        // any mob in the tree the targets did not carry (a mount the potion
+        // targets never list).
+        let mut on_chain = vehicle;
+        let mut seen_chain = std::collections::HashSet::new();
+        while let Some(v) = on_chain {
+            if !seen_chain.insert(v) {
+                break;
             }
-            if let Some(b) = self.boats.iter().find(|b| b.id == v) {
-                boxes.push(b.bounds());
+            let member = Who::Mob(v);
+            if !who.contains(&member) {
+                who.push(member);
+            }
+            let chain_box = players
+                .iter()
+                .find(|(w, _)| *w == member)
+                .map(|(_, b)| *b)
+                .or_else(|| self.mobs.iter().find(|m| m.id == v).map(|m| m.bounds()))
+                .or_else(|| self.boats.iter().find(|b| b.id == v).map(|b| b.bounds()))
+                .or_else(|| self.carts.iter().find(|c| c.id == v).map(|c| c.bounds()));
+            if let Some(b) = chain_box
+                && !boxed.contains(&member)
+            {
+                boxes.push(b);
+                boxed.push(member);
+            }
+            on_chain = vehicle_of(member);
+        }
+        for m in self.mobs.iter().filter(|m| m.alive()) {
+            let member = Who::Mob(m.id);
+            if root_of(member) == owner_root {
+                if !who.contains(&member) {
+                    who.push(member);
+                }
+                // The owner is seeded in `who` above, so its own box is
+                // pushed here whenever the targets did not carry it.
+                if !boxed.contains(&member) {
+                    boxed.push(member);
+                    boxes.push(m.bounds());
+                }
             }
         }
         (who, vehicle, boxes)
@@ -2021,7 +2087,7 @@ impl Game<'_> {
     /// the first block, mob or player the step meets
     /// (`ProjectileUtil.getHitResultOnMoveVector`), where the potion splashes
     /// (`Projectile.onHit`). Its thrower is not met until it has left them
-    /// (`Projectile.leftOwner`, checked before the move like `Projectile.tick`),
+    /// (`Projectile.leftOwner`, rechecked after the move by `Projectile.tick`),
     /// nor anything else in their vehicle tree.
     fn tick_thrown_potions(&mut self) {
         let mut thrown = std::mem::take(&mut self.potions.thrown);
@@ -2040,16 +2106,22 @@ impl Game<'_> {
                 return true;
             }
             t.age += 1;
-            // Projectile.tick: whether it has left its thrower's vehicle tree,
-            // before it moves.
+            // `ThrowableProjectile.tick` hit-searches with the `leftOwner`
+            // the previous tick's `Projectile.tick` left behind, then checks
+            // departure again after the move (below). The tree is only
+            // gathered while the potion has not left it yet.
             let owner = self.shooter_who(t.thrower, t.guest);
-            let (ridden, vehicle, boxes) = self.thrown_ridden(owner, &players);
-            if !t.left_owner {
-                t.left_owner = thrown_left_owner(&boxes, t.position, t.velocity);
-            }
+            let (ridden, _vehicle, boxes) = if t.left_owner {
+                (Vec::new(), None, Vec::new())
+            } else {
+                self.thrown_ridden(owner, &players)
+            };
             let skip: &[Who] = if t.left_owner { &[] } else { &ridden };
             t.previous = t.position;
             self.thrown_potion_motion(t);
+            // The forward, drag-scaled motion before any deflection below
+            // reverses it: the departure check at a breeze hit judges it.
+            let forward = t.velocity;
             let next = Vec3::new(
                 t.position.x + t.velocity.x,
                 t.position.y + t.velocity.y,
@@ -2073,7 +2145,7 @@ impl Game<'_> {
                         .block(p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
                 let mob = self.mobs.iter().find(|m| {
                     m.alive()
-                        && (t.left_owner || Some(m.id) != vehicle)
+                        && (t.left_owner || !ridden.contains(&Who::Mob(m.id)))
                         && (m.position.x - p.x).abs() < m.kind.width / 2.0 + 0.125
                         && (m.position.z - p.z).abs() < m.kind.width / 2.0 + 0.125
                         && p.y >= m.position.y
@@ -2137,9 +2209,20 @@ impl Game<'_> {
                 return false;
             }
             if deflect_stop {
+                // `Projectile.tick`'s `checkLeftOwner` runs before
+                // `hitTargetOrDeflectSelf` deflects, so departure at the hit
+                // position is judged with the forward motion.
+                if !t.left_owner {
+                    t.left_owner = thrown_left_owner(&boxes, t.position, forward);
+                }
                 return t.age < 1200 && t.position.y >= self.world.below_world_y();
             }
             t.position = next;
+            // `Projectile.tick` after the move: departure from the end box
+            // grown by the motion (the anchor vanilla checks).
+            if !t.left_owner {
+                t.left_owner = thrown_left_owner(&boxes, t.position, t.velocity);
+            }
             let bounds = Aabb::new(
                 next.add_vector(Vec3::new(-0.125, 0.0, -0.125)),
                 next.add_vector(Vec3::new(0.125, 0.25, 0.125)),
@@ -3868,6 +3951,20 @@ mod tests {
         let beside_mount = Vec3::new(1.9, 0.0, 0.0);
         assert!(thrown_left_owner(&[body(0.0)], beside_mount, up));
         assert!(!thrown_left_owner(&[body(0.0), mount], beside_mount, up));
+        // At a breeze hit the check still uses the forward motion: thrown -x
+        // at a point just clear of the tree box ahead (+x), the forward sweep
+        // has left it, the reversed sweep back toward it has not.
+        let hit_point = Vec3::new(0.0, 1.0, 0.0);
+        assert!(thrown_left_owner(
+            &[body(1.5)],
+            hit_point,
+            Vec3::new(-0.6, 0.0, 0.0)
+        ));
+        assert!(!thrown_left_owner(
+            &[body(1.5)],
+            hit_point,
+            Vec3::new(0.3, 0.0, 0.0)
+        ));
         // No thrower (a dispenser's potion): it has left them already.
         assert!(thrown_left_owner(&[], eye, up));
     }
