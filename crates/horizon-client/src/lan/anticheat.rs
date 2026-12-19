@@ -5,7 +5,10 @@ use super::guest::Guest;
 use super::hub::{HostEvent, Hub, TickCtx};
 use super::prediction::{self, LagCredit};
 use crate::collisions::SceneCollisions;
-use horizon_anticheat::{Check, CircuitBreaker, Config, FlagContext, GraceReason, SkipMetrics};
+use horizon_anticheat::{
+    CaseStore, Check, CheckEvidence, CircuitBreaker, Config, EnglishCatalog, ExportEvent, Exporter,
+    FlagContext, FlagReport, GraceReason, MessageCatalog, MessageKey, RuledOutFactors, SkipMetrics,
+};
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_core::nbt::{JavaString, Tag};
 use std::{
@@ -89,6 +92,12 @@ pub struct Anticheat {
     pub breaker: Arc<Mutex<CircuitBreaker>>,
     /// Data-reliability / skip counters.
     pub skips: SkipMetrics,
+    /// Shared moderator review case store (locked only on slow-path flags / commands).
+    pub cases: Arc<Mutex<CaseStore>>,
+    /// Shared versioned JSONL exporter & hook dispatcher.
+    pub exporter: Arc<Mutex<Exporter>>,
+    /// Moderators who muted chat alerts for their session.
+    pub muted_mods: Arc<Mutex<HashSet<u128>>>,
     /// `[anticheat.recorder]`, when it is on.
     pub recorder: Option<Box<super::recorder::Recorder>>,
 }
@@ -133,6 +142,7 @@ impl Anticheat {
             recorder.start_writer();
             Box::new(recorder)
         });
+        let exporter = Arc::new(Mutex::new(Exporter::new(config.export.clone())));
         Self {
             recorder,
             config,
@@ -156,6 +166,9 @@ impl Anticheat {
             budget_skips: 0,
             breaker: Arc::default(),
             skips: SkipMetrics::default(),
+            cases: Arc::default(),
+            exporter,
+            muted_mods: Arc::default(),
         }
     }
 
@@ -183,6 +196,9 @@ impl Anticheat {
             budget_skips: 0,
             breaker: Arc::clone(&self.breaker),
             skips: SkipMetrics::default(),
+            cases: Arc::clone(&self.cases),
+            exporter: Arc::clone(&self.exporter),
+            muted_mods: Arc::clone(&self.muted_mods),
             recorder: self.recorder.as_deref().map(|r| Box::new(r.for_region())),
         }
     }
@@ -448,13 +464,10 @@ fn near_moving_piston<T>(pistons: &[([i32; 3], T)], player: [f64; 3]) -> bool {
     })
 }
 
-/// The chat alert: one short line (`[AC] Steve failed prediction (VL 7.0), sent back`), with the
-/// full detail in its hover text. `outcome` is what was done, or empty.
-fn alert_component(name: &str, check: &str, vl: f32, outcome: &str, hover: &str) -> Tag {
-    let comma = if outcome.is_empty() { "" } else { ", " };
-    let line = format!("{name} failed {check} (VL {vl:.1}){comma}{outcome}");
+/// The chat alert: one short line rendered via [`MessageCatalog`], with full detail in its hover text.
+fn alert_component(short_line: &str, hover: &str) -> Tag {
     let body = Tag::compound([
-        ("text", Tag::String(JavaString::from(line.as_str()))),
+        ("text", Tag::String(JavaString::from(short_line))),
         ("color", Tag::String(JavaString::from("gray"))),
         (
             "hover_event",
@@ -1377,37 +1390,55 @@ impl Hub {
                 Check::Packets => eff_cfg.packets.mode = effective_mode,
             }
         }
-        let (v, uuid, name, ping_ms, jitter_ms) = self.guests.update(i, |g| {
-            let ping = g
-                .latency
-                .load(Ordering::Relaxed)
-                .clamp(0, i32::from(u16::MAX)) as u16;
-            let verdict = match signal {
-                Some(sig) => g
-                    .anticheat
-                    .flag_with_signal(&eff_cfg, check, weight, now_ms, sig),
-                None => g.anticheat.flag_at(&eff_cfg, check, weight, now_ms),
-            };
-            (verdict, g.uuid, g.name.clone(), ping, g.jitter_ms)
-        });
+        let (v, uuid, name, ping_ms, jitter_ms, flag_pos, dim, samples) =
+            self.guests.update(i, |g| {
+                let ping = g
+                    .latency
+                    .load(Ordering::Relaxed)
+                    .clamp(0, i32::from(u16::MAX)) as u16;
+                let verdict = match signal {
+                    Some(sig) => g
+                        .anticheat
+                        .flag_with_signal(&eff_cfg, check, weight, now_ms, sig),
+                    None => g.anticheat.flag_at(&eff_cfg, check, weight, now_ms),
+                };
+                let samples = if verdict.log && effective_mode.records_case() {
+                    g.anticheat.history.snapshot()
+                } else {
+                    Vec::new()
+                };
+                (
+                    verdict,
+                    g.uuid,
+                    g.name.clone(),
+                    ping,
+                    g.jitter_ms,
+                    g.position,
+                    g.dimension.clone(),
+                    samples,
+                )
+            });
         if !v.log {
             return false;
         }
+        let catalog = EnglishCatalog;
         let breaker_trip = {
             let mut breaker = ac.breaker.lock().unwrap_or_else(PoisonError::into_inner);
             breaker.record_flag(check, uuid, now_ms, &ac.config.circuit_breaker)
         };
         if let Some(trip) = breaker_trip {
-            let msg = format!(
-                "Calibration warning: {} downgraded to {:?} for {:.0}s ({} distinct players, {} flags)",
-                trip.check.name(),
-                trip.downgraded_to,
-                trip.cooldown_ms / 1000.0,
-                trip.distinct_players,
-                trip.total_flags,
-            );
+            let msg = catalog.render(&MessageKey::CircuitBreakerTripped {
+                check: trip.check,
+                downgraded_to: trip.downgraded_to,
+                cooldown_s: (trip.cooldown_ms / 1000.0).round() as u64,
+                distinct_players: trip.distinct_players,
+                total_flags: trip.total_flags,
+            });
             ac.write_log(&msg);
             events.push(HostEvent::Warn(format!("[Anticheat] {msg}")));
+            if let Ok(mut exp) = ac.exporter.lock() {
+                exp.emit(ExportEvent::from_breaker(&trip));
+            }
         }
         let is_lagging = ac.is_lagging();
         let lag_suppressed = v.restrict && allow_setback && is_lagging;
@@ -1446,6 +1477,67 @@ impl Hub {
             expected,
             temp_restriction_applied: restricted,
         };
+        let mut ruled_out = RuledOutFactors::default();
+        if !ac.is_lagging() {
+            ruled_out = ruled_out.with(RuledOutFactors::TPS_NORMAL);
+        }
+        if !ac.config.jitter.should_skip(jitter_ms) {
+            ruled_out = ruled_out.with(RuledOutFactors::PING_WITHIN_TOL);
+        }
+        let evidence = match check {
+            Check::Reach => CheckEvidence::Reach {
+                observed_blocks: observed,
+                allowed_blocks: expected,
+                eye_height: 1.62,
+                target_half_width: 0.3,
+            },
+            Check::Timer => CheckEvidence::Timer {
+                ahead_ms: observed,
+                tolerance_ms: expected,
+            },
+            Check::Prediction | Check::Blatant => CheckEvidence::Movement {
+                observed_offset: observed,
+                expected_limit: expected,
+                ruled_out: ruled_out.0,
+            },
+            Check::Combat => CheckEvidence::Combat {
+                detail_code: 0,
+                observed,
+                expected,
+            },
+            Check::Ground => CheckEvidence::Generic { observed, expected },
+        };
+        let (case_id, agg_summary) = if effective_mode.records_case() {
+            let mut cases = ac.cases.lock().unwrap_or_else(PoisonError::into_inner);
+            cases.record_flag(FlagReport {
+                player_id: uuid,
+                player_name: &name,
+                check,
+                now_ms,
+                vl: v.vl,
+                confidence: v.confidence,
+                severity: v.severity,
+                ping_ms,
+                jitter_ms,
+                server_tick_ms: ac.last_tick_ms,
+                why: detail,
+                ruled_out,
+                data_reliability: if ac.skips.missing_data == 0 {
+                    "all required signals available"
+                } else {
+                    "some skipped checks recorded"
+                },
+                flag_pos,
+                dimension: &dim,
+                evidence,
+                samples,
+            })
+        } else {
+            (0, None)
+        };
+        if let Ok(mut exp) = ac.exporter.lock() {
+            exp.emit(ExportEvent::from_flag(&ctx, &name, case_id, detail));
+        }
         let action = if lag_suppressed {
             ", restriction suppressed (server lag)"
         } else if restricted && check == Check::Combat {
@@ -1462,16 +1554,19 @@ impl Hub {
         } else {
             action.trim_start_matches(", ")
         };
-        let log_line = format!("{name} failed {} ({ctx}): {detail}{action}", check.name());
+        let log_line = format!(
+            "{name} failed {} ({ctx}, case #{case_id}): {detail}{action}",
+            check.name()
+        );
         ac.write_log(&format!("{log_line} {}", client_context(&self.guests[i])));
         ac.record_flag(&name, check.name(), v.vl);
 
         let send_alerts = ac.config.alerts;
         let alert_level = ac.config.alert_level;
         let muted = ac.book().muted.clone();
-        if v.alert {
+        if v.alert && v.confidence >= 0.5 {
             let mod_summary = format!(
-                "{name} failed {} (VL {:.1}, {}, conf {:.0}%, ping {}ms): {detail}{action}",
+                "{name} failed {} (VL {:.1}, {}, conf {:.0}%, ping {}ms, case #{case_id}): {detail}{action}",
                 check.name(),
                 v.vl,
                 v.severity.as_str(),
@@ -1480,15 +1575,38 @@ impl Hub {
             );
             events.push(HostEvent::Warn(format!("[Anticheat] {mod_summary}")));
             if send_alerts {
-                let hover = format!(
-                    "{name} failed {}\nVL {:.1}, {}, conf {:.0}%, ping {}ms\n{detail}{action}",
-                    check.name(),
-                    v.vl,
-                    v.severity.as_str(),
-                    v.confidence * 100.0,
+                let short = if let Some((count, peak_vl)) = agg_summary {
+                    catalog.render(&MessageKey::AlertAggregated {
+                        player: &name,
+                        check,
+                        count,
+                        window_s: 20,
+                        peak_vl,
+                    })
+                } else {
+                    catalog.render(&MessageKey::AlertShort {
+                        player: &name,
+                        check,
+                        vl: v.vl,
+                        outcome,
+                    })
+                };
+                let ruled_str = ruled_out.summary();
+                let hover = catalog.render(&MessageKey::AlertHover {
+                    player: &name,
+                    check,
+                    vl: v.vl,
+                    severity: v.severity,
+                    confidence: v.confidence,
                     ping_ms,
-                );
-                let content = alert_component(&name, check.name(), v.vl, outcome, &hover);
+                    jitter_ms,
+                    server_tick_ms: ac.last_tick_ms,
+                    why: detail,
+                    ruled_out: &ruled_str,
+                    reliability: "all required signals available",
+                    outcome,
+                });
+                let content = alert_component(&short, &hover);
                 self.system_message_to_guests(
                     content,
                     |o| {
@@ -1780,7 +1898,7 @@ mod tests {
     #[test]
     fn alert_is_one_short_line_with_the_detail_on_hover() {
         let hover = "Steve failed prediction\nVL 7.0\nmoved up to 0.110 blocks off";
-        let alert = alert_component("Steve", "prediction", 7.0, "sent back", hover);
+        let alert = alert_component("Steve failed prediction (VL 7.0), sent back", hover);
         let Some(Tag::List(extra)) = alert.get("extra") else {
             panic!("alert has extra");
         };

@@ -1,0 +1,572 @@
+//! Moderator review cases, bounded per-player history windows, check-specific evidence,
+//! alert aggregation, and moderator labeling feedback.
+use crate::{Check, RuledOutFactors, Severity};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+
+/// Compact snapshot of one tick of player state, stored in a fixed per-player ring buffer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HistorySample {
+    pub tick: u64,
+    pub pos: [f64; 3],
+    pub vel: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub dyaw: f32,
+    pub dpitch: f32,
+    pub on_ground: bool,
+    pub effect_bits: u16,
+    pub dt_ms: u16,
+}
+
+const HISTORY_RING_CAP: usize = 16;
+
+/// Zero-allocation per-player ring buffer of recent tick samples.
+/// Samples are copied into a `Case` only when a flag is recorded.
+#[derive(Clone, Debug)]
+pub struct HistoryRing {
+    buf: [HistorySample; HISTORY_RING_CAP],
+    head: usize,
+    len: usize,
+}
+
+impl Default for HistoryRing {
+    fn default() -> Self {
+        Self {
+            buf: [HistorySample::default(); HISTORY_RING_CAP],
+            head: 0,
+            len: 0,
+        }
+    }
+}
+
+impl HistoryRing {
+    pub fn push(&mut self, sample: HistorySample) {
+        if self.len < HISTORY_RING_CAP {
+            let tail = (self.head + self.len) % HISTORY_RING_CAP;
+            self.buf[tail] = sample;
+            self.len += 1;
+        } else {
+            self.buf[self.head] = sample;
+            self.head = (self.head + 1) % HISTORY_RING_CAP;
+        }
+    }
+
+    pub fn snapshot(&self) -> Vec<HistorySample> {
+        let mut out = Vec::with_capacity(self.len);
+        for i in 0..self.len {
+            out.push(self.buf[(self.head + i) % HISTORY_RING_CAP]);
+        }
+        out
+    }
+}
+
+/// Check family used to group related flags of the same player into one case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckFamily {
+    Movement,
+    Combat,
+    World,
+    Inventory,
+    Timer,
+}
+
+impl CheckFamily {
+    pub fn of(check: Check) -> Self {
+        match check {
+            Check::Timer => Self::Timer,
+            Check::Ground | Check::Prediction | Check::Blatant => Self::Movement,
+            Check::Combat | Check::Reach => Self::Combat,
+        }
+    }
+}
+
+/// Recommended triage action for moderators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecommendedAction {
+    Monitor,
+    Spectate,
+    Investigate,
+    HighConfidence,
+}
+
+impl RecommendedAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Monitor => "monitor",
+            Self::Spectate => "spectate",
+            Self::Investigate => "investigate",
+            Self::HighConfidence => "high_confidence",
+        }
+    }
+}
+
+/// Check-specific evidence summary attached to a case.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CheckEvidence {
+    Reach {
+        observed_blocks: f64,
+        allowed_blocks: f64,
+        eye_height: f32,
+        target_half_width: f32,
+    },
+    Movement {
+        observed_offset: f64,
+        expected_limit: f64,
+        ruled_out: u16,
+    },
+    Timer {
+        ahead_ms: f64,
+        tolerance_ms: f64,
+    },
+    Combat {
+        detail_code: u8,
+        observed: f64,
+        expected: f64,
+    },
+    Autoclicker {
+        mean_ms: f64,
+        variance_ms2: f64,
+        entropy: f64,
+        consistency: f64,
+    },
+    Rotation {
+        mean_dyaw: f64,
+        max_snap_deg: f64,
+        gcd_anomaly: f64,
+    },
+    WorldInteraction {
+        observed_ticks: f64,
+        expected_ticks: f64,
+        same_tick_actions: u16,
+    },
+    Inventory {
+        clicks_in_window: u16,
+        moving_while_open: bool,
+    },
+    Generic {
+        observed: f64,
+        expected: f64,
+    },
+}
+
+/// Moderator decision label for case feedback & FP calibration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelDecision {
+    Cheat,
+    Legit,
+    Unsure,
+}
+
+impl LabelDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cheat => "cheat",
+            Self::Legit => "legit",
+            Self::Unsure => "unsure",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "cheat" => Some(Self::Cheat),
+            "legit" => Some(Self::Legit),
+            "unsure" => Some(Self::Unsure),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CaseLabel {
+    pub decision: LabelDecision,
+    pub moderator: String,
+    pub note: String,
+    pub at_ms: f64,
+}
+
+/// Bounded moderator review case grouping related flags.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Case {
+    pub id: u64,
+    pub player_id: u128,
+    pub player_name: String,
+    pub started_ms: f64,
+    pub updated_ms: f64,
+    pub family: CheckFamily,
+    pub last_check: String,
+    pub checks_mask: u32,
+    pub flag_count: u32,
+    pub total_vl: f32,
+    pub peak_vl: f32,
+    pub peak_confidence: f32,
+    pub severity: Severity,
+    pub recommended_action: RecommendedAction,
+    pub why: String,
+    pub ruled_out: String,
+    pub data_reliability: String,
+    pub flag_pos: [f64; 3],
+    pub dimension: String,
+    pub ping_ms: u16,
+    pub jitter_ms: u16,
+    pub server_tick_ms: f32,
+    pub evidence: CheckEvidence,
+    pub samples: Vec<HistorySample>,
+    pub label: Option<CaseLabel>,
+}
+
+/// Bounded per-player review profile (retained across reconnects; VL is never carried over).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PlayerProfile {
+    pub player_id: u128,
+    pub player_name: String,
+    pub total_flags: u32,
+    pub total_cases: u32,
+    pub peak_vl_by_check: [f32; crate::CHECKS],
+    pub recent_case_ids: VecDeque<u64>,
+    pub legit_labels: u32,
+    pub cheat_labels: u32,
+}
+
+/// Alert aggregation / dedup state per (player, check).
+#[derive(Clone, Copy, Debug, Default)]
+struct AlertAgg {
+    window_start_ms: f64,
+    count: u32,
+    peak_vl: f32,
+    last_sent_ms: f64,
+}
+
+const MAX_CASES: usize = 256;
+const MAX_PROFILES: usize = 512;
+const DEFAULT_CASE_WINDOW_MS: f64 = 60_000.0;
+const ALERT_AGG_WINDOW_MS: f64 = 20_000.0;
+
+/// Input to record a flag into `CaseStore`.
+pub struct FlagReport<'a> {
+    pub player_id: u128,
+    pub player_name: &'a str,
+    pub check: Check,
+    pub now_ms: f64,
+    pub vl: f32,
+    pub confidence: f32,
+    pub severity: Severity,
+    pub ping_ms: u16,
+    pub jitter_ms: u16,
+    pub server_tick_ms: f32,
+    pub why: &'a str,
+    pub ruled_out: RuledOutFactors,
+    pub data_reliability: &'a str,
+    pub flag_pos: [f64; 3],
+    pub dimension: &'a str,
+    pub evidence: CheckEvidence,
+    pub samples: Vec<HistorySample>,
+}
+
+/// Bounded store of moderator cases, player review profiles, and alert aggregation state.
+#[derive(Debug)]
+pub struct CaseStore {
+    next_id: u64,
+    cases: VecDeque<Case>,
+    profiles: HashMap<u128, PlayerProfile>,
+    alert_agg: HashMap<(u128, usize), AlertAgg>,
+    pub case_window_ms: f64,
+    pub alert_min_confidence: f32,
+}
+
+impl Default for CaseStore {
+    fn default() -> Self {
+        Self {
+            next_id: 1,
+            cases: VecDeque::with_capacity(MAX_CASES),
+            profiles: HashMap::new(),
+            alert_agg: HashMap::new(),
+            case_window_ms: DEFAULT_CASE_WINDOW_MS,
+            alert_min_confidence: 0.5,
+        }
+    }
+}
+
+impl CaseStore {
+    pub fn record_flag(&mut self, report: FlagReport<'_>) -> (u64, Option<(u32, f32)>) {
+        let family = CheckFamily::of(report.check);
+        let check_bit = 1u32 << (report.check as u32);
+        let ruled_out_str = report.ruled_out.summary();
+        let recommended = if report.severity == Severity::Critical && report.confidence >= 0.85 {
+            RecommendedAction::HighConfidence
+        } else if report.severity >= Severity::High {
+            RecommendedAction::Investigate
+        } else if report.severity == Severity::Medium {
+            RecommendedAction::Spectate
+        } else {
+            RecommendedAction::Monitor
+        };
+
+        let existing_idx = self.cases.iter().rposition(|c| {
+            c.player_id == report.player_id
+                && c.family == family
+                && c.label.is_none()
+                && report.now_ms - c.updated_ms <= self.case_window_ms
+        });
+
+        let case_id = if let Some(idx) = existing_idx {
+            let c = &mut self.cases[idx];
+            c.updated_ms = report.now_ms;
+            c.last_check = report.check.name().to_owned();
+            c.checks_mask |= check_bit;
+            c.flag_count = c.flag_count.saturating_add(1);
+            c.total_vl += report.vl;
+            c.peak_vl = c.peak_vl.max(report.vl);
+            c.peak_confidence = c.peak_confidence.max(report.confidence);
+            if report.severity > c.severity {
+                c.severity = report.severity;
+            }
+            if recommended > c.recommended_action {
+                c.recommended_action = recommended;
+            }
+            c.why = report.why.to_owned();
+            c.ruled_out = ruled_out_str;
+            c.data_reliability = report.data_reliability.to_owned();
+            c.flag_pos = report.flag_pos;
+            c.dimension = report.dimension.to_owned();
+            c.ping_ms = report.ping_ms;
+            c.jitter_ms = report.jitter_ms;
+            c.server_tick_ms = report.server_tick_ms;
+            c.evidence = report.evidence;
+            if !report.samples.is_empty() {
+                c.samples = report.samples;
+            }
+            c.id
+        } else {
+            if self.cases.len() >= MAX_CASES {
+                self.cases.pop_front();
+            }
+            let id = self.next_id;
+            self.next_id = self.next_id.saturating_add(1);
+            self.cases.push_back(Case {
+                id,
+                player_id: report.player_id,
+                player_name: report.player_name.to_owned(),
+                started_ms: report.now_ms,
+                updated_ms: report.now_ms,
+                family,
+                last_check: report.check.name().to_owned(),
+                checks_mask: check_bit,
+                flag_count: 1,
+                total_vl: report.vl,
+                peak_vl: report.vl,
+                peak_confidence: report.confidence,
+                severity: report.severity,
+                recommended_action: recommended,
+                why: report.why.to_owned(),
+                ruled_out: ruled_out_str,
+                data_reliability: report.data_reliability.to_owned(),
+                flag_pos: report.flag_pos,
+                dimension: report.dimension.to_owned(),
+                ping_ms: report.ping_ms,
+                jitter_ms: report.jitter_ms,
+                server_tick_ms: report.server_tick_ms,
+                evidence: report.evidence,
+                samples: report.samples,
+                label: None,
+            });
+            id
+        };
+
+        if self.profiles.len() >= MAX_PROFILES
+            && !self.profiles.contains_key(&report.player_id)
+            && let Some(&evict) = self.profiles.keys().next()
+        {
+            self.profiles.remove(&evict);
+        }
+        let prof = self
+            .profiles
+            .entry(report.player_id)
+            .or_insert_with(|| PlayerProfile {
+                player_id: report.player_id,
+                player_name: report.player_name.to_owned(),
+                ..PlayerProfile::default()
+            });
+        prof.player_name = report.player_name.to_owned();
+        prof.total_flags = prof.total_flags.saturating_add(1);
+        let ci = report.check as usize;
+        prof.peak_vl_by_check[ci] = prof.peak_vl_by_check[ci].max(report.vl);
+        if prof.recent_case_ids.back() != Some(&case_id) {
+            prof.total_cases = prof.total_cases.saturating_add(1);
+            if prof.recent_case_ids.len() >= 16 {
+                prof.recent_case_ids.pop_front();
+            }
+            prof.recent_case_ids.push_back(case_id);
+        }
+
+        // Alert aggregation: suppress low-confidence chat noise; batch repeated alerts over 20s.
+        let agg_summary = if report.confidence < self.alert_min_confidence {
+            None
+        } else {
+            let agg = self.alert_agg.entry((report.player_id, ci)).or_default();
+            if report.now_ms - agg.window_start_ms > ALERT_AGG_WINDOW_MS || agg.count == 0 {
+                agg.window_start_ms = report.now_ms;
+                agg.count = 1;
+                agg.peak_vl = report.vl;
+                agg.last_sent_ms = report.now_ms;
+                None
+            } else {
+                agg.count = agg.count.saturating_add(1);
+                agg.peak_vl = agg.peak_vl.max(report.vl);
+                if report.now_ms - agg.last_sent_ms >= 5000.0 {
+                    agg.last_sent_ms = report.now_ms;
+                    Some((agg.count, agg.peak_vl))
+                } else {
+                    None
+                }
+            }
+        };
+
+        (case_id, agg_summary)
+    }
+
+    pub fn get_case(&self, id: u64) -> Option<&Case> {
+        self.cases.iter().find(|c| c.id == id)
+    }
+
+    /// Priority-sorted cases (highest severity, then peak confidence, then recency).
+    pub fn list_cases(&self, check_filter: Option<&str>, limit: usize) -> Vec<&Case> {
+        let mut items: Vec<&Case> = self
+            .cases
+            .iter()
+            .filter(|c| check_filter.is_none_or(|f| c.last_check.eq_ignore_ascii_case(f)))
+            .collect();
+        items.sort_by(|a, b| {
+            b.severity
+                .cmp(&a.severity)
+                .then_with(|| b.peak_confidence.total_cmp(&a.peak_confidence))
+                .then_with(|| b.updated_ms.total_cmp(&a.updated_ms))
+        });
+        items.truncate(limit);
+        items
+    }
+
+    pub fn top_players(&self, limit: usize) -> Vec<&PlayerProfile> {
+        let mut list: Vec<&PlayerProfile> = self.profiles.values().collect();
+        list.sort_by_key(|a| std::cmp::Reverse(a.total_flags));
+        list.truncate(limit);
+        list
+    }
+
+    pub fn profile_by_name(&self, name: &str) -> Option<&PlayerProfile> {
+        self.profiles
+            .values()
+            .find(|p| p.player_name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn label_case(
+        &mut self,
+        id: u64,
+        decision: LabelDecision,
+        moderator: &str,
+        note: &str,
+        now_ms: f64,
+    ) -> Option<&Case> {
+        let idx = self.cases.iter().position(|c| c.id == id)?;
+        let player_id = self.cases[idx].player_id;
+        self.cases[idx].label = Some(CaseLabel {
+            decision,
+            moderator: moderator.to_owned(),
+            note: note.to_owned(),
+            at_ms: now_ms,
+        });
+        if let Some(prof) = self.profiles.get_mut(&player_id) {
+            match decision {
+                LabelDecision::Cheat => prof.cheat_labels = prof.cheat_labels.saturating_add(1),
+                LabelDecision::Legit => prof.legit_labels = prof.legit_labels.saturating_add(1),
+                LabelDecision::Unsure => {}
+            }
+        }
+        Some(&self.cases[idx])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_related_flags_and_supports_moderator_labeling() {
+        let mut store = CaseStore::default();
+        let mut ring = HistoryRing::default();
+        ring.push(HistorySample {
+            tick: 100,
+            pos: [1.0, 64.0, 2.0],
+            on_ground: true,
+            ..HistorySample::default()
+        });
+
+        let (id1, _) = store.record_flag(FlagReport {
+            player_id: 42,
+            player_name: "Steve",
+            check: Check::Reach,
+            now_ms: 10_000.0,
+            vl: 3.0,
+            confidence: 0.65,
+            severity: Severity::Medium,
+            ping_ms: 40,
+            jitter_ms: 5,
+            server_tick_ms: 10.0,
+            why: "attacked at 4.1b",
+            ruled_out: RuledOutFactors(RuledOutFactors::NO_KNOCKBACK | RuledOutFactors::TPS_NORMAL),
+            data_reliability: "ok",
+            flag_pos: [1.0, 64.0, 2.0],
+            dimension: "minecraft:overworld",
+            evidence: CheckEvidence::Reach {
+                observed_blocks: 4.1,
+                allowed_blocks: 3.5,
+                eye_height: 1.62,
+                target_half_width: 0.3,
+            },
+            samples: ring.snapshot(),
+        });
+
+        let (id2, _) = store.record_flag(FlagReport {
+            player_id: 42,
+            player_name: "Steve",
+            check: Check::Combat,
+            now_ms: 15_000.0,
+            vl: 5.0,
+            confidence: 0.90,
+            severity: Severity::High,
+            ping_ms: 40,
+            jitter_ms: 5,
+            server_tick_ms: 10.0,
+            why: "no swing",
+            ruled_out: RuledOutFactors(RuledOutFactors::TPS_NORMAL),
+            data_reliability: "ok",
+            flag_pos: [1.0, 64.0, 2.0],
+            dimension: "minecraft:overworld",
+            evidence: CheckEvidence::Combat {
+                detail_code: 1,
+                observed: 1.0,
+                expected: 0.0,
+            },
+            samples: Vec::new(),
+        });
+
+        assert_eq!(id1, id2);
+        let c = store.get_case(id1).unwrap();
+        assert_eq!(c.flag_count, 2);
+        assert_eq!(c.samples.len(), 1);
+        assert_eq!(c.severity, Severity::High);
+
+        let labeled = store
+            .label_case(id1, LabelDecision::Legit, "ModAlex", "lag spike", 16_000.0)
+            .unwrap();
+        assert_eq!(
+            labeled.label.as_ref().unwrap().decision,
+            LabelDecision::Legit
+        );
+        assert_eq!(store.profile_by_name("Steve").unwrap().legit_labels, 1);
+    }
+}
