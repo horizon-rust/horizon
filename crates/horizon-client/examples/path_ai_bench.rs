@@ -294,7 +294,7 @@ fn build_world(registry: &horizon_world::registry::BlockRegistry, seed_i64: i64)
 // ---------- loaded resources (setup, untimed) ----------
 
 struct Resources {
-    registry: &'static horizon_world::registry::BlockRegistry,
+    registry: Arc<horizon_world::registry::BlockRegistry>,
     facts: BlockFacts,
     motion: MotionResources,
     data: horizon_client::mobs::MobData,
@@ -310,8 +310,8 @@ struct Resources {
 
 fn load_resources(root: &Path) -> Result<Resources, String> {
     let assets = Assets::load(root).map_err(|e| format!("assets: {e:?}"))?;
-    let registry = &assets.registry;
-    let facts = BlockFacts::load(root, registry).map_err(|e| format!("facts: {e:?}"))?;
+    let registry = assets.registry.clone();
+    let facts = BlockFacts::load(root, &registry).map_err(|e| format!("facts: {e:?}"))?;
     let motion = MotionResources::load(root, &assets).map_err(|e| format!("motion: {e:?}"))?;
     let source = horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf());
     let data = horizon_client::mobs::MobData::load(&source, &facts);
@@ -322,14 +322,14 @@ fn load_resources(root: &Path) -> Result<Resources, String> {
         horizon_world::item_defaults::read(root).map_err(|e| format!("item defaults: {e:?}"))?;
     let items = Items::load(
         root,
-        registry,
+        &registry,
         &facts,
         &horizon_world::loot::PackOverlay::NONE,
         &defaults,
     )
     .map_err(|e| format!("items: {e:?}"))?;
     let collision =
-        Arc::new(collisions::load(root, registry).map_err(|e| format!("collisions: {e:?}"))?);
+        Arc::new(collisions::load(root, &registry).map_err(|e| format!("collisions: {e:?}"))?);
     // `load` borrows the registry for 'static (it is leaked by Assets).
     let collision: Arc<horizon_world::block_collision::BlockCollisionRegistry> = collision;
     let suffocation =
@@ -852,7 +852,7 @@ fn real_main() -> Result<std::process::ExitCode, String> {
 
     // ---- setup (untimed) ----
     let res = load_resources(&config.resources)?;
-    let registry = res.registry;
+    let registry = &res.registry;
     let world = build_world(registry, config.seed);
     let placements = placements(config.seed, config.mobs);
     if placements.len() != config.mobs {
