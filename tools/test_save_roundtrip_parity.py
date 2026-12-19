@@ -637,8 +637,11 @@ def load_regions(folder):
 
 def singleplayer_file(world):
     """players/data/<uuid>.dat named by the world's level.dat `singleplayer_uuid`, or None."""
-    ints = unwrap(anvil_dump.read_dat(str(world / 'level.dat'))).get('Data', {}).get('singleplayer_uuid')
-    if not ints or len(ints) != 4:
+    tag = unwrap(anvil_dump.read_dat(str(world / 'level.dat'))).get('Data', {}).get('singleplayer_uuid')
+    if not isinstance(tag, tuple) or len(tag) != 2 or tag[0] != "I":
+        return None
+    ints = tag[1]
+    if len(ints) != 4:
         return None
     n = int.from_bytes(b''.join((int(i) & 0xFFFFFFFF).to_bytes(4, 'big') for i in ints), 'big')
     return f'players/data/{uuid.UUID(int=n)}.dat'
