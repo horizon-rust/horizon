@@ -18,6 +18,7 @@ pub trait Hooks {
     /// with `-hdr.png`. Agent captures and world icons do not fire this hook.
     #[hook(
         side = "client",
+        version = 2,
         contract = "cancel",
         out = "cancel",
         neoforge = "ScreenshotEvent",
