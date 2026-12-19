@@ -11572,9 +11572,12 @@ fn load_clouds(root: &horizon_assets::resource_source::ResourceSource) -> (u32, 
 /// misc/forcefield.png for the world border wall (square, power of two).
 fn load_forcefield(root: &horizon_assets::resource_source::ResourceSource) -> (u32, u32, Vec<u8>) {
     root.read("assets/minecraft/textures/misc/forcefield.png")
-        .map_err(Into::into)
-        .and_then(|bytes| horizon_client::hud::decode_bytes(&bytes))
         .ok()
+        .filter(|bytes| {
+            horizon_client::hud::png_bytes_size(bytes)
+                .is_some_and(|(w, h)| w == h && w.is_power_of_two())
+        })
+        .and_then(|bytes| horizon_client::hud::decode_bytes(&bytes).ok())
         .filter(|(w, h, _)| w == h && w.is_power_of_two())
         .unwrap_or((1, 1, vec![0; 4]))
 }
