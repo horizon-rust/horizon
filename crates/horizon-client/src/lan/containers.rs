@@ -1479,6 +1479,7 @@ impl Hub {
     /// timer, cooking total), each sent when it changes.
     fn sync_container_data(&mut self, i: usize, world: &World) {
         self.guests.update(i, |g| {
+            let horizon = g.brand == "horizon";
             let Some(m) = g.menu.as_mut() else {
                 return;
             };
@@ -1520,38 +1521,41 @@ impl Hub {
             };
             m.sent_data.resize(data.len(), None);
             let window = m.window;
-            let changed: Vec<(usize, i32)> = data
+            let outside = |value: i32| horizon_protocol::menu_data::short(value).1;
+            // Each changed slot, and whether its value or the one sent before is outside the short.
+            let changed: Vec<(usize, i32, bool)> = data
                 .iter()
                 .enumerate()
                 .filter(|&(k, v)| m.sent_data[k] != Some(*v))
-                .map(|(k, &v)| (k, v))
+                .map(|(k, &v)| (k, v, outside(v) || m.sent_data[k].is_some_and(outside)))
                 .collect();
-            for &(k, value) in &changed {
+            for &(k, value, _) in &changed {
                 m.sent_data[k] = Some(value);
             }
             // ContainerSetData's value is a short, but a mod's data slots are
-            // i32: a value outside the short follows whole on
-            // `horizon:menu_data`, after the shorts.
-            let mut wide = Vec::new();
-            for (k, value) in changed {
-                let (short, whole) = horizon_protocol::menu_data::short(value);
-                if whole && mod_data && k < horizon_protocol::menu_data::MAX_SLOTS {
-                    wide.push((k as u16, value));
-                }
-                g.send(&C::ContainerSetData(play::ContainerSetData {
-                    container: window,
-                    id: k as i16,
-                    value: short,
-                }));
-            }
-            if !wide.is_empty() {
+            // i32. When a value is outside the short, or was, a Horizon client
+            // is sent this broadcast's changed slots whole on `horizon:menu_data`
+            // first, so it never shows a short in between; the shorts follow,
+            // and it keeps a value that already has its short.
+            if horizon && mod_data && changed.iter().any(|&(_, _, wide)| wide) {
                 let values = horizon_protocol::menu_data::Values {
                     window,
-                    slots: wide,
+                    slots: changed
+                        .iter()
+                        .filter(|&&(k, _, _)| k < horizon_protocol::menu_data::MAX_SLOTS)
+                        .map(|&(k, value, _)| (k as u16, value))
+                        .collect(),
                 };
                 g.send(&C::CustomPayload(CustomPayload {
                     channel: horizon_protocol::menu_data::CHANNEL.into(),
                     data: horizon_protocol::menu_data::encode(&values),
+                }));
+            }
+            for (k, value, _) in changed {
+                g.send(&C::ContainerSetData(play::ContainerSetData {
+                    container: window,
+                    id: k as i16,
+                    value: value as i16,
                 }));
             }
         });

@@ -983,6 +983,19 @@ impl OpenNativeScreen {
             None => self.block_origin.map(|(x, y, z)| [x, y, z]),
         }
     }
+    /// `ContainerSetData`'s short for data slot `id` of window `window`'s
+    /// menu: it leaves a value that already has this short, the whole value
+    /// `horizon:menu_data` sent before it, and sets any other.
+    fn set_short(&mut self, window: i32, id: i16, short: i16) -> bool {
+        let whole = usize::try_from(id)
+            .ok()
+            .and_then(|i| self.data.get(i))
+            .is_some_and(|&value| value as i16 == short);
+        if window == self.window && whole {
+            return true;
+        }
+        self.set_data(window, id, i32::from(short))
+    }
     /// Data slot `id` of window `window`'s menu: false for another window's
     /// (an old or replaced one), which this screen leaves alone.
     fn set_data(&mut self, window: i32, id: i16, value: i32) -> bool {
@@ -3985,26 +3998,32 @@ impl Game<'_> {
         let c = self.world.block_entities.mod_container(state)?;
         mod_menu(c.menu.as_deref()?).map(|(menu, _)| menu)
     }
-    /// A data slot of window `window`'s menu (`ContainerSetData`, or
-    /// `horizon:menu_data` for a value its short cannot hold); false when no
-    /// mod screen is showing for that window.
-    pub(super) fn native_screen_data(&mut self, window: i32, id: i16, value: i32) -> bool {
+    /// A data slot of window `window`'s menu (`ContainerSetData`); false
+    /// when no mod screen is showing for that window.
+    pub(super) fn native_screen_data(&mut self, window: i32, id: i16, value: i16) -> bool {
         if self.shown_native_screen().is_none() {
             return false;
         }
         self.mod_screen
             .as_mut()
-            .is_some_and(|s| s.set_data(window, id, value))
+            .is_some_and(|s| s.set_short(window, id, value))
     }
-    /// `horizon:menu_data`, after its menu's `ContainerSetData` shorts: the
-    /// values of the open mod screen's data slots those shorts cannot hold.
+    /// `horizon:menu_data`, before its menu's `ContainerSetData` shorts: the
+    /// open mod screen's changed data slots whole, sent when one of them is
+    /// outside a short.
     pub(super) fn receive_menu_data(&mut self, data: &[u8]) {
         let Ok(values) = horizon_protocol::menu_data::decode(data) else {
             log::debug!("Horizon: a bad menu data payload");
             return;
         };
+        if self.shown_native_screen().is_none() {
+            return;
+        }
+        let Some(screen) = self.mod_screen.as_mut() else {
+            return;
+        };
         for (id, value) in values.slots {
-            if !self.native_screen_data(values.window, id as i16, value) {
+            if !screen.set_data(values.window, id as i16, value) {
                 return;
             }
         }
@@ -6177,8 +6196,9 @@ mod tests {
         assert!(!s.set_data(3, 1, 99));
         assert_eq!(s.data, [0, 7]);
     }
-    /// A data slot keeps an i32 the `ContainerSetData` short cannot hold, as
-    /// `horizon:menu_data` sends it after that short.
+    /// A data slot keeps the i32 `horizon:menu_data` sent, outside a short,
+    /// when that value's `ContainerSetData` short follows; a short that is
+    /// another value's replaces it.
     #[test]
     fn mod_screen_data_keeps_a_value_outside_the_short() {
         let mut s = super::OpenNativeScreen {
@@ -6193,12 +6213,19 @@ mod tests {
             data: Vec::new(),
             extra: None,
         };
-        let (short, whole) = horizon_protocol::menu_data::short(100_000);
-        assert!(whole);
-        assert!(s.set_data(4, 0, i32::from(short)));
         assert!(s.set_data(4, 0, 100_000));
         assert!(s.set_data(4, 2, i32::MIN));
-        assert_eq!(s.data, [100_000, 0, i32::MIN]);
+        assert!(s.set_short(4, 0, 100_000_i32 as i16));
+        assert!(s.set_short(4, 2, 0));
+        assert_eq!(
+            s.data,
+            [100_000, 0, i32::MIN],
+            "each short is its whole value's"
+        );
+        assert!(s.set_short(4, 0, 7));
+        assert!(s.set_short(4, 1, -5));
+        assert!(!s.set_short(3, 2, 9), "another window's");
+        assert_eq!(s.data, [7, -5, i32::MIN]);
     }
 
     #[test]

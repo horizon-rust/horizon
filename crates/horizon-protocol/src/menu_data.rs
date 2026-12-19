@@ -2,10 +2,12 @@
 //!
 //! That packet's value is a short, which is what a vanilla client can store,
 //! but a native mod's data slots are `i32`. A value outside `i16` changes
-//! there (`100000` arrives as `-31072`). A Horizon server still sends the
-//! short, then this payload with the values the shorts could not carry, and a
-//! Horizon client keeps them whole. The counterpart of `horizon:anvil_cost`
-//! for the anvil's cost. Clientbound only.
+//! there (`100000` arrives as `-31072`). When a broadcast has a value outside
+//! the short, or one that was, a Horizon server sends a Horizon client this
+//! payload with every slot the broadcast changed, whole, and then the shorts
+//! as always. The client keeps a value its short then matches, so it never
+//! holds a short in between. A vanilla client gets the shorts alone. The
+//! counterpart of `horizon:anvil_cost` for the anvil's cost. Clientbound only.
 //!
 //! A payload is the window id, then how many slots follow, then each slot's
 //! id and value.
@@ -20,17 +22,17 @@ pub const CHANNEL: &str = "horizon:menu_data";
 /// client keeps ids under this.
 pub const MAX_SLOTS: usize = 256;
 
-/// The values of window `window`'s data slots that `ContainerSetData` sent changed.
+/// The values of window `window`'s data slots a broadcast changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Values {
-    /// The window the shorts were sent for.
+    /// The window the shorts that follow are for.
     pub window: i32,
     /// `(slot id, value)`, each id under [`MAX_SLOTS`].
     pub slots: Vec<(u16, i32)>,
 }
 
-/// The value `ContainerSetData` sends for `value`, and whether this payload
-/// has to follow with `value` itself.
+/// The value `ContainerSetData` sends for `value`, and whether `value` is
+/// outside it, so that this payload goes first.
 pub fn short(value: i32) -> (i16, bool) {
     match i16::try_from(value) {
         Ok(short) => (short, false),
