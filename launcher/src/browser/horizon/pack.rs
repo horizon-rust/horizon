@@ -531,10 +531,10 @@ mod tests {
             r#"{{"schema": 1, "projects": [
               {{"id": "coords_hud", "kind": "mod", "name": "Coordinates HUD", "summary": "", "license": "MIT",
                 "source": "https://x.test", "versions": [{{"version": "0.1.0", "api": "0.2", "side": "client",
-                "capabilities": ["registries"], "game": GAME, "file": {{"name": "coords_hud-0.1.0.hmod",
+                "capabilities": ["registries"], "game": "{GAME}", "file": {{"name": "coords_hud-0.1.0.hmod",
                 "url": "file://{}", "size": {}, "sha256": "{hmod_sha}"}}}}]}},
               {{"id": "cozy", "kind": "modpack", "name": "Cozy", "summary": "", "license": "MIT",
-                "source": "https://x.test", "versions": [{{"version": "{pack_version}", "api": "1", "game": GAME,
+                "source": "https://x.test", "versions": [{{"version": "{pack_version}", "api": "1", "game": "{GAME}",
                 "requires": [{{"id": "coords_hud", "version": "0.1.0", "sha256": "{hmod_sha}"}}],
                 "file": {{"name": "cozy-{pack_version}.hpack", "url": "file://{}", "size": {}, "sha256": "{}"}}}}]}}
             ]{extra}}}"#,
