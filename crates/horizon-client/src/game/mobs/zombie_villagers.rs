@@ -98,6 +98,10 @@ impl Game<'_> {
         // replacement, so this copy wins over any join listener's values.
         self.transfer_conversion_identity(old.id, id);
         self.copy_conversion_attachments(old.id, id, "minecraft:zombie_villager");
+        // `ConversionType.convertCommon`'s portal-cooldown copy (already
+        // copied by `transfer_conversion_identity` above): the source's
+        // id-keyed entry also goes, as the join already succeeded.
+        self.transfer_portal_cooldown(old.id, id);
         for rider in self.mobs.iter_mut() {
             if rider.extra.mount == Some(old.id) {
                 rider.extra.mount = Some(id);
@@ -184,6 +188,10 @@ impl Game<'_> {
         // pre-join copy loses to them.
         self.transfer_conversion_identity(old.id, vid);
         self.copy_conversion_attachments(old.id, vid, "minecraft:villager");
+        // `convertCommon`'s portal-cooldown copy (already copied by
+        // `transfer_conversion_identity` above): the source's entry also
+        // goes, as the join already succeeded.
+        self.transfer_portal_cooldown(old.id, vid);
         for rider in self.mobs.iter_mut() {
             if rider.extra.mount == Some(old.id) {
                 rider.extra.mount = Some(vid);
