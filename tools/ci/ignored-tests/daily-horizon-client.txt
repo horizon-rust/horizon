@@ -331,6 +331,7 @@ horizon-client game::server_travel::hold_tests::a_cross_level_tp_wakes_the_sleep
 horizon-client game::server_travel::respawn_data_tests::a_guest_from_another_level_uses_the_destination_border lib daily resources
 horizon-client game::server_travel::respawn_data_tests::a_missing_bed_faces_the_world_spawn_angle lib daily resources
 horizon-client game::server_travel::respawn_data_tests::a_nether_spawn_search_starts_below_the_roof lib daily resources
+horizon-client game::server_travel::respawn_data_tests::a_new_guest_starts_at_the_stored_spawn_outside_the_border lib daily resources
 horizon-client game::server_travel::respawn_data_tests::a_respawn_at_the_world_spawn_faces_the_saved_angle lib daily resources
 horizon-client game::server_travel::respawn_data_tests::a_stored_point_without_a_block_stays_in_the_overworld lib daily resources
 horizon-client game::server_travel::respawn_data_tests::a_world_spawn_outside_the_border_respawns_inside_it lib daily resources

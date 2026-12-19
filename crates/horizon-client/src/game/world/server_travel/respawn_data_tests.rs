@@ -246,3 +246,87 @@ fn a_guest_from_another_level_uses_the_destination_border() {
     assert_eq!((at[0], at[2]), (500.5, 500.5));
     assert!(!game.on_server_trip(CONN), "the search completed");
 }
+
+/// `PrepareSpawnTask.start`: a player new to the world is searched a place
+/// from the stored world spawn (`overworldData().getRespawnData()`), even
+/// outside the border, while `PlayerList.sendLevelInfo` tells them the
+/// border-adjusted one (`level.getRespawnData()`).
+#[test]
+#[ignore = "daily"]
+fn a_new_guest_starts_at_the_stored_spawn_outside_the_border() {
+    use horizon_protocol::packets::play::Clientbound;
+    let mut resources = None;
+    let (mut game, _rx) = server(&mut resources);
+    let scratch = std::env::temp_dir().join(format!("horizon-new-guest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    game.world_root = scratch;
+    game.level.world_spawn = Some([0, 64, 0]);
+    game.border.set_center([500.0, 500.0]);
+    game.border.set_size(10.0);
+    // The 7x7 around the spawn chunk the placement waits for.
+    for x in -3..=3 {
+        for z in -3..=3 {
+            game.streaming
+                .insert_remote(&mut game.world, Chunk::empty(x, z));
+        }
+    }
+    let shared = &game.lan.as_ref().unwrap().hub.lan.shared;
+    let conn = shared.next_id().unwrap();
+    let (tx, rx) = mpsc::channel();
+    shared
+        .events
+        .send(horizon_client::lan::NetEvent::Joined(Box::new(Joined {
+            conn,
+            uuid: 4242,
+            name: "NewGuest".into(),
+            properties: Vec::new(),
+            info: ClientInformation::new(2),
+            brand: "test".into(),
+            sender: PlayerSender::new(tx, Arc::default()),
+            latency: Arc::new(AtomicI32::new(0)),
+            address: "127.0.0.1:10".parse().unwrap(),
+            expected: false,
+        })))
+        .unwrap();
+    let placed = |game: &Game<'_>| {
+        game.lan
+            .as_ref()
+            .unwrap()
+            .hub
+            .guest(conn)
+            .filter(|g| g.placed)
+            .map(|g| g.position)
+    };
+    for _ in 0..5 {
+        if placed(&game).is_some() {
+            break;
+        }
+        game.tick_lan(false);
+    }
+    let at = placed(&game).expect("the new guest is placed");
+    assert!(
+        (at[0] - 0.5).abs() <= 1.0 && (at[2] - 0.5).abs() <= 1.0,
+        "around the stored spawn, outside the border: {at:?}"
+    );
+    let mut spawn_info = Vec::new();
+    for out in rx.try_iter() {
+        let bodies = match out {
+            Out::Packet(body) => vec![body],
+            Out::Packets(bodies) => bodies,
+            Out::Disconnect(_) => Vec::new(),
+        };
+        for body in bodies {
+            let mut reader = horizon_protocol::buf::Reader::new(&body);
+            let id = reader.varint().unwrap();
+            if let Ok(Clientbound::SetDefaultSpawnPosition(p)) = Clientbound::decode(id, reader.rest()) {
+                spawn_info.push((p.pos.pos[0], p.pos.pos[2]));
+            }
+        }
+    }
+    assert_eq!(
+        spawn_info.first(),
+        Some(&(500, 500)),
+        "the join's spawn info is the border-adjusted spawn"
+    );
+}
