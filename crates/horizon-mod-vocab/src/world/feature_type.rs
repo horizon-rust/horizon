@@ -142,8 +142,9 @@ pub trait FeatureContext {
     /// `face` gives `support` (a full face, or the centre post a lantern or torch needs), from
     /// its shape in this world, as a block's `canSurvive` asks about the neighbour it hangs on.
     /// `None` where this world cannot answer: `SupportType::Rigid` (not backed during
-    /// worldgen), a position outside what the feature may read, or a world with no shape data.
-    /// Decide as if unsupported in that case.
+    /// worldgen) or a world with no shape data. Decide as if unsupported in that case. A
+    /// position outside the region the feature may read ends the feature, as a read of
+    /// `block` does: later writes return `false`.
     fn is_face_sturdy(
         &mut self,
         _pos: [i32; 3],
@@ -156,7 +157,8 @@ pub trait FeatureContext {
     /// `pos` that wants to grow a side on `face`: whether the neighbour `pos + face` has a
     /// supporting face towards it (a sturdy support face or a full collision face, so leaves
     /// count where `is_face_sturdy` says no). It reads the neighbour only; `pos` itself may be
-    /// air. `None` where this world cannot answer.
+    /// air. `None` where this world cannot answer (no attachment data). A neighbour outside
+    /// the region the feature may read ends the feature, as a read of `block` does.
     fn can_attach_to(&mut self, _pos: [i32; 3], _face: crate::BlockFace) -> Option<bool> {
         None
     }
