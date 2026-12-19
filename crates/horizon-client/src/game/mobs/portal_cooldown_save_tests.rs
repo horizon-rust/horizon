@@ -188,9 +188,10 @@ fn merged_portal_cooldowns_reach_live_rockets_and_tridents() {
 }
 
 /// The kinds the portal pass does not walk still run `Entity.handlePortal`:
-/// `AreaEffectCloud`, `EvokerFangs` and `EyeOfEnder` through `Entity.baseTick`,
-/// `EndCrystal` from its own `tick`. Their saved `PortalCooldown` counts down
-/// once a tick, and counts from a merged value (`/data merge` takes no crystal).
+/// `AreaEffectCloud`, `EvokerFangs`, `EyeOfEnder` and `OminousItemSpawner`
+/// through `Entity.baseTick`, `EndCrystal` from its own `tick`. Their saved
+/// `PortalCooldown` counts down once a tick, and counts from a merged value
+/// (`/data merge` takes no crystal or item spawner).
 #[test]
 #[ignore = "daily"]
 fn kinds_outside_the_portal_pass_count_their_cooldown_down() {
@@ -201,6 +202,7 @@ fn kinds_outside_the_portal_pass_count_their_cooldown_down() {
         ("evoker_fangs", "Warmup:100"),
         ("eye_of_ender", "NoGravity:1b"),
         ("end_crystal", "ShowBottom:0b"),
+        ("ominous_item_spawner", "spawn_item_after_ticks:600L"),
     ];
     for (n, (kind, fields)) in kinds.into_iter().enumerate() {
         let n = n as i32 + 10;
@@ -212,7 +214,7 @@ fn kinds_outside_the_portal_pass_count_their_cooldown_down() {
         );
     }
     let cooldowns = |game: &mut Game<'_>| {
-        [10, 11, 12, 13].map(|n| {
+        [10, 11, 12, 13, 14].map(|n| {
             let target = game.target_with_uuid([24725, 0, 0, n]).unwrap();
             match game
                 .command_target_nbt(target)
@@ -224,25 +226,25 @@ fn kinds_outside_the_portal_pass_count_their_cooldown_down() {
             }
         })
     };
-    assert_eq!(cooldowns(&mut game), [10; 4], "loaded");
+    assert_eq!(cooldowns(&mut game), [10; 5], "loaded");
     step(&mut game, 3);
-    assert_eq!(cooldowns(&mut game), [7; 4], "after 3 ticks");
+    assert_eq!(cooldowns(&mut game), [7; 5], "after 3 ticks");
     for n in 10..13 {
         assert!(game.run_command(&format!(
             "data merge entity 00006095-0000-0000-0000-{n:012x} {{PortalCooldown:2}}"
         )));
     }
-    assert_eq!(cooldowns(&mut game), [2, 2, 2, 7], "the merged value");
+    assert_eq!(cooldowns(&mut game), [2, 2, 2, 7, 7], "the merged value");
     step(&mut game, 1);
-    assert_eq!(cooldowns(&mut game), [1, 1, 1, 6], "after the merge");
+    assert_eq!(cooldowns(&mut game), [1, 1, 1, 6, 6], "after the merge");
     step(&mut game, 6);
-    assert_eq!(cooldowns(&mut game), [0; 4], "expired");
+    assert_eq!(cooldowns(&mut game), [0; 5], "expired");
 }
 
 /// What a tick does to a loaded `Fire` and `TicksFrozen` reaches `/data get`
 /// and the chunk save: `EndCrystal` is fire immune and resets its `Fire`, an
-/// `ExperienceOrb` burns down, and a `Fireball` re-ignites itself, which clears
-/// its freeze (`Entity.igniteForTicks`).
+/// `ExperienceOrb` and an `OminousItemSpawner` burn down, and a `Fireball`
+/// re-ignites itself, which clears its freeze (`Entity.igniteForTicks`).
 #[test]
 #[ignore = "daily"]
 fn a_ticked_fire_and_freeze_are_saved_over_the_loaded_ones() {
@@ -253,6 +255,8 @@ fn a_ticked_fire_and_freeze_are_saved_over_the_loaded_ones() {
         "summon experience_orb 8.5 104 12.5 \
          {Fire:300s,Invulnerable:1b,NoGravity:1b,UUID:[I;24725,0,0,21]}",
         "summon fireball 12.5 104 12.5 {TicksFrozen:60,UUID:[I;24725,0,0,22]}",
+        "summon ominous_item_spawner 4.5 108 4.5 \
+         {Fire:300s,spawn_item_after_ticks:600L,UUID:[I;24725,0,0,23]}",
     ] {
         assert!(game.run_command(command), "{command}");
     }
@@ -270,12 +274,20 @@ fn a_ticked_fire_and_freeze_are_saved_over_the_loaded_ones() {
     assert_eq!(read(&mut game, 20), (fire(0), None), "crystal ticked");
     assert_eq!(read(&mut game, 21), (fire(299), None), "orb ticked");
     assert_eq!(read(&mut game, 22), (fire(20), None), "fireball ticked");
+    assert_eq!(read(&mut game, 23), (fire(299), None), "spawner ticked");
 
     let keys = std::collections::HashSet::from([(0, 0)]);
     let saved = game.save_orb(0, &keys).unwrap().1;
     assert_eq!(saved.get("Fire"), Some(&Tag::Short(299)), "orb chunk save");
     let saved = game.save_projectile(0, &keys).unwrap().1;
     assert_eq!(saved.get("TicksFrozen"), None, "fireball chunk save");
+    let chunks = game.entity_chunks(&keys, false);
+    let saved = chunks
+        .iter()
+        .flat_map(|(_, entities)| entities)
+        .find(|tag| horizon_client::entity_nbt::uuid(tag) == Some([24725, 0, 0, 20]))
+        .unwrap();
+    assert_eq!(saved.get("Fire"), Some(&Tag::Short(0)), "crystal save");
 
     let merge = "data merge entity 00006095-0000-0000-0000-000000000015 {Fire:50s}";
     assert!(game.run_command(merge));
