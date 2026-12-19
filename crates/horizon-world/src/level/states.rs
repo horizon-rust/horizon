@@ -5,6 +5,13 @@
 //! and the global state registry lists every block's states contiguously. The
 //! table below derives each property's stride from that layout and verifies it
 //! against every registry descriptor at load, so `setValue` is arithmetic.
+//!
+//! One exception: a vanilla block extended by a mod (`block_extension`) keeps
+//! its old states in place with the new properties at their default, and owns a
+//! second run of ids further on for the other combinations (old state major, the
+//! combination minor). `BlockInfo::extra` describes that run; every property
+//! access still goes through the same arithmetic on the (old state, combination)
+//! pair, so old state ids never move and nothing outside this file notices.
 use crate::{
     compression::invalid,
     registry::{BlockRegistry, BlockStateId},
@@ -47,6 +54,20 @@ struct Slot {
     key: PropKey,
     stride: u32,
     values: Vec<PropValue>,
+    /// A property added by a block extension: its value index is column `ext` of
+    /// the combination (`ExtraRun::combos`), not a digit of the old state offset.
+    ext: Option<usize>,
+}
+
+/// The second run of ids of an extended vanilla block.
+#[derive(Clone, Debug)]
+struct ExtraRun {
+    base: u32,
+    /// Added states per old state (combinations other than the all-default one).
+    per_state: u32,
+    /// Value index of every extension property, per combination; 0 is the all-default one.
+    combos: Vec<Vec<u16>>,
+    lookup: HashMap<Vec<u16>, u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +77,34 @@ pub struct BlockInfo {
     pub count: u32,
     pub default: BlockStateId,
     slots: Vec<Slot>,
+    extra: Option<ExtraRun>,
+}
+
+impl BlockInfo {
+    /// Every state id of the block: the first run, then an extension's second run.
+    pub fn state_ids(&self) -> impl Iterator<Item = BlockStateId> + '_ {
+        let first = (0..self.count).map(|i| BlockStateId(self.base.0 + i));
+        let second = self.extra.iter().flat_map(move |e| {
+            (0..e.per_state * self.count).map(move |i| BlockStateId(e.base + i))
+        });
+        first.chain(second)
+    }
+    /// (old state offset, combination) of a state of this block.
+    fn split(&self, state: BlockStateId) -> (u32, u32) {
+        match &self.extra {
+            Some(e) if state.0 >= e.base => {
+                let r = state.0 - e.base;
+                (r / e.per_state, r % e.per_state + 1)
+            }
+            _ => (state.0 - self.base.0, 0),
+        }
+    }
+    fn join(&self, offset: u32, combo: u32) -> BlockStateId {
+        match (&self.extra, combo) {
+            (Some(e), 1..) => BlockStateId(e.base + offset * e.per_state + combo - 1),
+            _ => BlockStateId(self.base.0 + offset),
+        }
+    }
 }
 
 pub struct StateTable {
@@ -114,6 +163,11 @@ impl StateTable {
                 end += 1;
             }
             let count = (end - index) as u32;
+            if let Some(&block) = table.by_name.get(first.name.as_str()) {
+                table.attach_second_run(registry, block, index, end)?;
+                index = end;
+                continue;
+            }
             let names: Vec<&String> = first.properties.keys().collect();
             let mut slots = Vec::with_capacity(names.len());
             let mut stride = count;
@@ -141,6 +195,7 @@ impl StateTable {
                     key,
                     stride,
                     values,
+                    ext: None,
                 });
             }
             if stride != 1 {
@@ -172,6 +227,7 @@ impl StateTable {
                 count,
                 default,
                 slots,
+                extra: None,
             };
             for offset in 0..count {
                 let state = registry.state(BlockStateId(index as u32 + offset)).unwrap();
@@ -186,13 +242,113 @@ impl StateTable {
                 }
                 table.state_block.push(block.0);
             }
-            if table.by_name.insert(info.name.clone(), block).is_some() {
-                return Err(invalid("block states are not contiguous"));
-            }
+            table.by_name.insert(info.name.clone(), block);
             table.blocks.push(info);
             index = end;
         }
         Ok(table)
+    }
+    /// A block seen again after other blocks: an extension's second run of ids.
+    /// The first run already lists the extension properties at their default
+    /// (single-valued there); the run holds the other combinations, old state
+    /// major, combination minor.
+    fn attach_second_run(
+        &mut self,
+        registry: &BlockRegistry,
+        block: BlockId,
+        index: usize,
+        end: usize,
+    ) -> io::Result<()> {
+        let not_contiguous = || invalid("block states are not contiguous");
+        let info = &self.blocks[block.0 as usize];
+        let total = (end - index) as u32;
+        if info.extra.is_some() || total % info.count != 0 || total < info.count {
+            return Err(not_contiguous());
+        }
+        let per_state = total / info.count;
+        let text = |id: usize, name: &str| -> io::Result<&str> {
+            registry
+                .state(BlockStateId(id as u32))
+                .and_then(|state| state.properties.get(name))
+                .map(String::as_str)
+                .ok_or_else(not_contiguous)
+        };
+        // Extension properties: single-valued in the first run, different in the second.
+        let mut ext: Vec<(usize, Vec<String>)> = Vec::new();
+        for (at, slot) in info.slots.iter().enumerate() {
+            if slot.values.len() != 1 {
+                continue;
+            }
+            let name = &self.key_names[slot.key.0 as usize];
+            let mut values = vec![slot.values[0].text.to_string()];
+            for offset in 0..per_state as usize {
+                let value = text(index + offset, name)?;
+                if !values.iter().any(|v| v == value) {
+                    values.push(value.to_owned());
+                }
+            }
+            if values.len() > 1 {
+                ext.push((at, values));
+            }
+        }
+        let product: u32 = ext.iter().map(|(_, v)| v.len() as u32).product();
+        if ext.is_empty() || product != per_state + 1 {
+            return Err(not_contiguous());
+        }
+        // The combinations as the first old state's added states list them.
+        let mut combos = vec![vec![0u16; ext.len()]];
+        for offset in 0..per_state as usize {
+            let mut combo = Vec::with_capacity(ext.len());
+            for (at, values) in &ext {
+                let name = &self.key_names[info.slots[*at].key.0 as usize];
+                let value = text(index + offset, name)?;
+                combo.push(values.iter().position(|v| v == value).unwrap() as u16);
+            }
+            combos.push(combo);
+        }
+        let lookup: HashMap<Vec<u16>, u32> = combos
+            .iter()
+            .enumerate()
+            .map(|(c, combo)| (combo.clone(), c as u32))
+            .collect();
+        if lookup.len() != combos.len() {
+            return Err(not_contiguous());
+        }
+        // Every added state: the old state's other properties, the combination's own.
+        let names: Vec<String> = info
+            .slots
+            .iter()
+            .map(|slot| self.key_names[slot.key.0 as usize].clone())
+            .collect();
+        for r in 0..total as usize {
+            let (offset, combo) = (r / per_state as usize, r % per_state as usize + 1);
+            for (at, name) in names.iter().enumerate() {
+                let want = match ext.iter().position(|(slot, _)| *slot == at) {
+                    Some(column) => ext[column].1[combos[combo][column] as usize].as_str(),
+                    None => text(info.base.0 as usize + offset, name)?,
+                };
+                if text(index + r, name)? != want {
+                    return Err(invalid(
+                        "registry state order differs from vanilla's state definition",
+                    ));
+                }
+            }
+        }
+        let info = &mut self.blocks[block.0 as usize];
+        for (column, (at, values)) in ext.into_iter().enumerate() {
+            let slot = &mut info.slots[at];
+            slot.values = values.iter().map(|v| PropValue::new(v)).collect();
+            slot.ext = Some(column);
+        }
+        info.extra = Some(ExtraRun {
+            base: index as u32,
+            per_state,
+            combos,
+            lookup,
+        });
+        self.state_block
+            .extend(std::iter::repeat_n(block.0, total as usize));
+        Ok(())
     }
     fn key_or_insert(&mut self, name: &str) -> PropKey {
         if let Some(key) = self.keys.get(name) {
@@ -246,8 +402,12 @@ impl StateTable {
         self.slot(state, key).is_some()
     }
     fn index_in(&self, state: BlockStateId, slot: &Slot) -> u32 {
-        let base = self.info(self.block(state)).base.0;
-        ((state.0 - base) / slot.stride) % slot.values.len() as u32
+        let info = self.info(self.block(state));
+        let (offset, combo) = info.split(state);
+        match (slot.ext, &info.extra) {
+            (Some(column), Some(extra)) => extra.combos[combo as usize][column] as u32,
+            _ => (offset / slot.stride) % slot.values.len() as u32,
+        }
     }
     pub fn value(&self, state: BlockStateId, key: PropKey) -> Option<&PropValue> {
         let slot = self.slot(state, key)?;
@@ -283,8 +443,18 @@ impl StateTable {
             .flat_map(|slot| slot.values.iter())
     }
     fn with_index(&self, state: BlockStateId, slot: &Slot, index: u32) -> BlockStateId {
-        let current = self.index_in(state, slot);
-        BlockStateId(state.0 - current * slot.stride + index * slot.stride)
+        let info = self.info(self.block(state));
+        let (offset, combo) = info.split(state);
+        if let (Some(column), Some(extra)) = (slot.ext, &info.extra) {
+            let mut wanted = extra.combos[combo as usize].clone();
+            wanted[column] = index as u16;
+            return match extra.lookup.get(&wanted) {
+                Some(&combo) => info.join(offset, combo),
+                None => state,
+            };
+        }
+        let current = (offset / slot.stride) % slot.values.len() as u32;
+        info.join(offset - current * slot.stride + index * slot.stride, combo)
     }
     /// `setValue` by text; None if the block lacks the property or value.
     pub fn with_text(&self, state: BlockStateId, key: PropKey, text: &str) -> Option<BlockStateId> {
@@ -349,3 +519,7 @@ impl StateTable {
         result
     }
 }
+
+#[cfg(test)]
+#[path = "states_tests.rs"]
+mod states_tests;
