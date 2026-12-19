@@ -3927,6 +3927,10 @@ mod death_menu_drops_tests;
 mod discarded_mob_tests;
 
 #[cfg(test)]
+#[path = "tests/menu_result_take_tests.rs"]
+mod menu_result_take_tests;
+
+#[cfg(test)]
 #[path = "tests/interaction_target_box_tests.rs"]
 mod interaction_target_box_tests;
 
