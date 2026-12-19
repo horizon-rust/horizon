@@ -155,6 +155,53 @@ fn a_clamped_overanswer_to_a_u32_max_request_is_rolled_back_and_reads_zero() {
     assert_eq!(came, Ok(6));
 }
 
+/// A handler that writes a journaled block entity and answers honestly.
+struct JournaledWrite(BlockEntityRef);
+impl LongEnergyHandler for JournaledWrite {
+    fn amount(&self, _: &mut dyn ServerHost) -> u64 {
+        0
+    }
+    fn capacity(&self, _: &mut dyn ServerHost) -> u64 {
+        u64::MAX
+    }
+    fn insert(&self, host: &mut dyn ServerHost, _: &Transaction, amount: u64) -> u64 {
+        let written: Compound = [("energy".into(), Tag::Int(9))].into_iter().collect();
+        assert_eq!(self.0.merge_data(host, written), Ok(true));
+        amount
+    }
+    fn extract(&self, host: &mut dyn ServerHost, _: &Transaction, amount: u64) -> u64 {
+        let written: Compound = [("energy".into(), Tag::Int(9))].into_iter().collect();
+        assert_eq!(self.0.merge_data(host, written), Ok(true));
+        amount
+    }
+}
+
+#[test]
+fn a_clamped_u32_max_call_refuses_a_stale_or_outer_transaction() {
+    let mut fake = FakeHost::new();
+    let level = fake.level.level();
+    fake.level.block_entity([0, 64, 0]);
+    let battery = fake.block_entity(level, [0, 64, 0]).unwrap();
+    let clamped = ClampingEnergyHandler::new(Box::new(JournaledWrite(battery.clone())));
+    let host: &mut dyn ServerHost = &mut fake;
+    // Retain a transaction token past its closure, as a mod can via `transaction_current()`.
+    let stale = host
+        .transaction(|host, _| Ok::<_, ()>(host.transaction_current().unwrap()))
+        .unwrap();
+    assert_eq!(clamped.insert(host, &stale, u32::MAX), 0);
+    assert_eq!(clamped.extract(host, &stale, u32::MAX), 0);
+    // Inside another transaction, the stale token must still be refused.
+    let stale_inside =
+        host.transaction(|host, _| Ok::<_, ()>(clamped.insert(host, &stale, u32::MAX)));
+    assert_eq!(stale_inside, Ok(0));
+    // An outer open token must not be redirected into a nested transaction.
+    let outer_inside = host.transaction(|host, outer| {
+        host.transaction(|host, _| Ok::<_, ()>(clamped.insert(host, outer, u32::MAX)))
+    });
+    assert_eq!(outer_inside, Ok(0));
+    assert_eq!(battery.data(&fake), Some(Compound::new()));
+}
+
 #[test]
 fn a_limiting_long_handler_passes_at_most_its_limit_per_call() {
     let buffer = Buffer::new(0, u64::MAX);

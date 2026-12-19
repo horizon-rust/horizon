@@ -213,9 +213,10 @@ impl LongEnergyHandler for WideningEnergyHandler {
 /// `getAmountAsInt` and `getCapacityAsInt` saturate at `Integer.MAX_VALUE`. Each move forwards
 /// the request whole and narrows the answer the same way, so an honest handler's answer comes
 /// back exactly. A handler answering more than it was asked reaches the caller's
-/// [`Overanswered`] check, which this view cannot show for a request of `u32::MAX`: there the
-/// call runs in a transaction of its own, and an answer past the request aborts it, putting
-/// back what the handler changed, and reads as 0.
+/// [`Overanswered`] check, which this view cannot show for a request of `u32::MAX`: there, when
+/// `tx` is the current open transaction, the call runs in a transaction of its own, and an answer
+/// past the request aborts it, putting back what the handler changed, and reads as 0. A `tx` that
+/// is not the current open transaction is refused and returns 0 without running the handler.
 // no wire: a mod-side handler, invoked where it was built; never crosses the boundary.
 // exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct ClampingEnergyHandler {
@@ -248,7 +249,8 @@ impl EnergyHandler for ClampingEnergyHandler {
 
 /// `step`'s answer to a request of `amount`, saturated to `u32`. A request of `u32::MAX` runs in
 /// a nested transaction that aborts on an answer past it, which could not otherwise show in a
-/// `u32`: the answer then reads 0 and the handler's changes are put back.
+/// `u32`: the answer then reads 0 and the handler's changes are put back. It refuses a `tx` that
+/// is not the current open transaction instead of opening one in its place.
 fn contained(
     host: &mut dyn ServerHost,
     tx: &Transaction,
@@ -258,8 +260,13 @@ fn contained(
     if amount < u32::MAX {
         return saturated(step(host, tx, u64::from(amount)));
     }
-    host.transaction(|host, tx| u32::try_from(step(host, tx, u64::from(amount))).map_err(|_| ()))
-        .unwrap_or(0)
+    if host.transaction_current().as_ref() != Some(tx) {
+        return 0;
+    }
+    host.transaction(|host, inner| {
+        u32::try_from(step(host, inner, u64::from(amount))).map_err(|_| ())
+    })
+    .unwrap_or(0)
 }
 
 /// [`move_energy`](crate::move_energy) in 64-bit amounts: moves up to `max` energy out of `from`
