@@ -202,6 +202,9 @@ impl QueuedWriter {
                             Ok(())
                         }
                     };
+                    if result.is_err() {
+                        batch.clear();
+                    }
                     while result.is_ok() && !disconnect && batch.len() < 64 * 1024 {
                         let Ok(next) = receiver.try_recv() else {
                             break;
@@ -214,7 +217,8 @@ impl QueuedWriter {
                             jobs_in_batch += 1;
                             writing[0].fetch_add(1, Ordering::Relaxed);
                         }
-                        result = match next {
+                        let batch_end = batch.len();
+                        let next_result = match next {
                             WriteJob::Packet(body) | WriteJob::Disconnect(body) => {
                                 writer.frame_body_into(&body, &mut scratch, &mut batch)
                             }
@@ -223,10 +227,20 @@ impl QueuedWriter {
                                 Ok(())
                             }
                         };
+                        if next_result.is_err() {
+                            batch.truncate(batch_end);
+                            result = next_result;
+                            break;
+                        }
                     }
-                    if result.is_ok() && !batch.is_empty() {
-                        result = writer.write_framed(&batch);
+                    if !batch.is_empty() {
+                        let write_result = writer.write_framed(&batch);
+                        if write_result.is_err() {
+                            result = write_result;
+                        }
                     }
+                    batch.clear();
+                    scratch.clear();
                     if batch.capacity() > 256 * 1024 {
                         batch.shrink_to(64 * 1024);
                     }
