@@ -1746,9 +1746,10 @@ const KEEPALIVE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// `KeepAlive` packets behind them are still answered immediately without
 /// reordering gameplay packets or relaxing the channel's byte budget.
 struct KeepAliveLookahead {
-    deferred: VecDeque<(i32, Vec<u8>)>,
+    deferred: VecDeque<(i32, Vec<u8>, bool)>,
     deferred_bytes: usize,
     pending_error: Option<Reason>,
+    bundle_open: bool,
 }
 
 impl KeepAliveLookahead {
@@ -1757,6 +1758,7 @@ impl KeepAliveLookahead {
             deferred: VecDeque::new(),
             deferred_bytes: 0,
             pending_error: None,
+            bundle_open: false,
         }
     }
 
@@ -1764,23 +1766,26 @@ impl KeepAliveLookahead {
         self.pending_error.take()
     }
 
-    fn pop_front(&mut self) -> Option<(i32, Vec<u8>)> {
+    fn pop_front(&mut self) -> Option<(i32, Vec<u8>, bool)> {
         let entry = self.deferred.pop_front()?;
         self.deferred_bytes = self
             .deferred_bytes
             .saturating_sub(Self::entry_bytes(&entry.1));
+        if self.deferred.is_empty() {
+            self.bundle_open = false;
+        }
         Some(entry)
     }
 
-    fn push_back(&mut self, id: i32, payload: Vec<u8>) {
+    fn push_back(&mut self, id: i32, payload: Vec<u8>, already_answered: bool) {
         self.deferred_bytes = self
             .deferred_bytes
             .saturating_add(Self::entry_bytes(&payload));
-        self.deferred.push_back((id, payload));
+        self.deferred.push_back((id, payload, already_answered));
     }
 
     fn entry_bytes(payload: &[u8]) -> usize {
-        std::mem::size_of::<(i32, Vec<u8>)>().saturating_add(payload.len())
+        std::mem::size_of::<(i32, Vec<u8>, bool)>().saturating_add(payload.len())
     }
 
     fn wait_for_room(
@@ -1858,23 +1863,34 @@ impl KeepAliveLookahead {
             }
             match read {
                 Ok((id, payload)) => {
-                    if id == horizon_protocol::ids::play::clientbound::KEEP_ALIVE
+                    if id == horizon_protocol::ids::play::clientbound::BUNDLE_DELIMITER {
+                        self.bundle_open = !self.bundle_open;
+                        self.push_back(id, payload, false);
+                        continue;
+                    }
+                    if !self.bundle_open
+                        && id == horizon_protocol::ids::play::clientbound::KEEP_ALIVE
                         && let Ok(packet) = play::Clientbound::decode(id, &payload)
                         && matches!(packet, play::Clientbound::KeepAlive(_))
                     {
-                        if let Some(rec) = recorder.lock().unwrap().as_ref()
-                            && rec.is_active()
-                        {
-                            rec.received(&packet, id, &payload);
-                        }
-                        if let play::Clientbound::KeepAlive(k) = packet
+                        if let play::Clientbound::KeepAlive(ref k) = packet
                             && let Some(w) = shared_writer.lock().unwrap().as_mut()
                         {
-                            let _ = w.send(&play::Serverbound::KeepAlive(k).encode());
+                            let _ = w.send(&play::Serverbound::KeepAlive(k.clone()).encode());
+                        }
+                        if self.deferred.is_empty() {
+                            if let Some(rec) = recorder.lock().unwrap().as_ref()
+                                && rec.is_active()
+                            {
+                                rec.received(&packet, id, &payload);
+                            }
+                        } else {
+                            // Keep recorder stream order intact when earlier packets are already deferred.
+                            self.push_back(id, payload, true);
                         }
                         continue;
                     }
-                    self.push_back(id, payload);
+                    self.push_back(id, payload, false);
                 }
                 Err(err) if err.is_timed_out() => {
                     if let Some(limit) = previous
@@ -2001,11 +2017,15 @@ fn receive_play(
     let mut batch: Option<Vec<Event>> = None;
     let mut batch_left = 0usize;
     loop {
+        let mut already_answered = false;
         let (id, payload, packet) = if let Some(packet) = pending.pop_front() {
             packet
         } else {
             let (id, payload) = match lookahead.pop_front() {
-                Some(entry) => entry,
+                Some((id, payload, answered)) => {
+                    already_answered = answered;
+                    (id, payload)
+                }
                 None => {
                     if let Some(err) = lookahead.take_error() {
                         return Err(err);
@@ -2116,7 +2136,11 @@ fn receive_play(
             }
         };
         match packet {
-            play::Clientbound::KeepAlive(k) => reply(play::Serverbound::KeepAlive(k)),
+            play::Clientbound::KeepAlive(k) => {
+                if !already_answered {
+                    reply(play::Serverbound::KeepAlive(k));
+                }
+            }
             play::Clientbound::ResourcePackPush(p) => {
                 let _ = emit(send, &mut batch, Event::PackPush(p));
             }
@@ -6406,5 +6430,86 @@ mod tests {
         session.send(tick_end.clone());
         let (id, bytes) = server.recv().unwrap();
         assert_eq!(play::Serverbound::decode(id, &bytes).unwrap(), tick_end);
+    }
+
+    #[test]
+    fn lookahead_defers_keepalive_inside_open_bundle_and_preserves_stream_order() {
+        let (client, server) = horizon_protocol::connection::Pipe::pair();
+        let (mut reader, writer) = Connection::local(client).split();
+        let shared_writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
+        let recorder: RecorderSlot = Arc::new(Mutex::new(None));
+        let (send, recv) = event_channel();
+        let (mut server_reader, mut server_writer) = Connection::local(server).split();
+
+        let make_filler = || {
+            Event::Packet(Box::new(play::Clientbound::KeepAlive(cfg::KeepAlive {
+                id: 1,
+            })))
+        };
+        // Fill ingress so `wait_for_room` enters `poll_for_room`.
+        while let Ok(p) = send.prepare(make_filler()) {
+            let _ = p.publish();
+        }
+
+        let t = std::thread::spawn(move || {
+            let mut lookahead = KeepAliveLookahead::new();
+            // 1. Open bundle, then KeepAlive(77), then Ping(99), then close bundle.
+            let delim = play::Clientbound::BundleDelimiter(Empty).encode();
+            server_writer.send(&delim).unwrap();
+            server_writer
+                .send(&play::Clientbound::KeepAlive(cfg::KeepAlive { id: 77 }).encode())
+                .unwrap();
+            server_writer
+                .send(&play::Clientbound::Ping(cfg::Ping { id: 99 }).encode())
+                .unwrap();
+            server_writer.send(&delim).unwrap();
+
+            // Drain one slot after a short pause so `wait_for_room` reads the bundle packets.
+            let recv_clone = recv;
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                let _ = recv_clone.take_turn();
+            });
+
+            let lang = Language::default();
+            assert!(
+                lookahead
+                    .wait_for_room(
+                        &mut reader,
+                        &shared_writer,
+                        &recorder,
+                        &send,
+                        &lang,
+                        make_filler(),
+                        |r| refusal(r, &lang),
+                    )
+                    .is_ok()
+            );
+
+            // Because `BundleDelimiter` opened a bundle, KeepAlive(77) MUST be deferred (not answered out-of-band).
+            let mut ids = Vec::new();
+            while let Some((id, _payload, answered)) = lookahead.pop_front() {
+                ids.push((id, answered));
+            }
+            assert_eq!(
+                ids,
+                vec![
+                    (
+                        horizon_protocol::ids::play::clientbound::BUNDLE_DELIMITER,
+                        false
+                    ),
+                    (horizon_protocol::ids::play::clientbound::KEEP_ALIVE, false),
+                    (horizon_protocol::ids::play::clientbound::PING, false),
+                    (
+                        horizon_protocol::ids::play::clientbound::BUNDLE_DELIMITER,
+                        false
+                    ),
+                ]
+            );
+            // Server should NOT have received KeepAlive(77) out-of-band.
+            let _ = server_reader.set_read_timeout(Some(Duration::from_millis(40)));
+            assert!(server_reader.recv().is_err());
+        });
+        t.join().unwrap();
     }
 }
