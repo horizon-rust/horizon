@@ -227,6 +227,17 @@ pub fn native_living_model_posed(
     );
 }
 
+/// The pose `m` interpolates between this frame, beside its render state: its current and
+/// previous position and rotation, for `BlockEntityDrawContext::entity_transform`.
+pub fn entity_transform(m: &Mob) -> mod_api::EntityTransform {
+    mod_api::EntityTransform::new(
+        [m.position.x, m.position.y, m.position.z],
+        [m.previous.x, m.previous.y, m.previous.z],
+        [m.yaw, m.head_pitch],
+        Some([m.previous_yaw, m.previous_head_pitch]),
+    )
+}
+
 /// The frame of `m` at `partial` an entity renderer, layer, or `living_model_posed` listener
 /// reads, told as entity `id`: `LivingEntityRenderer.extractRenderState`'s
 /// `LivingEntityRenderState`.
@@ -4593,6 +4604,7 @@ mod tests {
             armor_toughness: 0.0,
             knockback_resistance: 0.0,
             jump_strength: 0.42,
+            spawn_reinforcements: 0.0,
             attributes: Arc::default(),
             item_stack_limits: Default::default(),
             attribute_bounds: Default::default(),
@@ -6521,6 +6533,9 @@ mod texture_table_tests {
         crate::mobs::pack_variants::install_synced_looks(
             &horizon_protocol::registry::Dynamic::default(),
         );
+        // A new configuration's looks replace the drawn ones at once: the pale
+        // wolf is vanilla's own again (`wolf_variant/pale`'s wild asset).
+        assert_eq!(body(&pale).1, "entity/wolf/wolf");
     }
 
     #[test]

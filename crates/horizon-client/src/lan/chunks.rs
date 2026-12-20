@@ -443,6 +443,9 @@ impl SectionMap {
             e.release(bytes, why);
             false
         });
+        if self.map.capacity() > self.map.len().saturating_mul(2).max(1024) {
+            self.map.shrink_to_fit();
+        }
     }
 
     /// Drop the wires, keeping the entries' `non_air`.
@@ -478,6 +481,7 @@ impl SectionMap {
         }
         if self.seen.len() > 1 << 16 {
             self.seen.clear();
+            self.seen.shrink_to_fit();
         }
     }
 
@@ -1512,8 +1516,37 @@ impl ChunkEncoder {
             for (key, why) in gone {
                 forget_heights(&mut heights, key, why);
             }
+            if heights.capacity() > heights.len().saturating_mul(2).max(1024) {
+                heights.shrink_to_fit();
+            }
         }
         self.enforce_budget();
+    }
+
+    /// Drops dead section/heightmap cache entries and shrinks oversized backing
+    /// tables after a view-distance shrink settles (#19332).
+    pub fn shrink_to_fit(&self) {
+        {
+            let mut cache = self.cache.lock().unwrap();
+            cache.retain_live(Why::Dead);
+            if cache.seen.capacity() > cache.seen.len().saturating_mul(2).max(1024) {
+                cache.seen.shrink_to_fit();
+            }
+        }
+        let mut heights = self.heights.lock().unwrap();
+        let dead: Vec<_> = heights
+            .iter()
+            .filter_map(|(k, h)| {
+                h.sections
+                    .iter()
+                    .any(|w| w.strong_count() == 0)
+                    .then_some(*k)
+            })
+            .collect();
+        for key in dead {
+            forget_heights(&mut heights, key, Why::Dead);
+        }
+        heights.shrink_to_fit();
     }
 
     /// Drop the sections and heightmaps read longest ago while the three caches hold more
@@ -2542,20 +2575,7 @@ impl SectionLight {
         let fill = |out: &mut Vec<u8>, n: u8| out.resize(out.len() + 2048, n | n << 4);
         match self {
             Self::Uniform(v) => fill(out, if sky { v >> 4 } else { v & 15 }),
-            Self::Of(section, ..) => match &section.light {
-                Light::Uniform(v) => fill(out, if sky { v >> 4 } else { v & 15 }),
-                Light::Sky(layer, _) if sky => out.extend_from_slice(&layer[..]),
-                Light::Sky(_, block) => fill(out, *block),
-                Light::Block(layer, _) if !sky => out.extend_from_slice(&layer[..]),
-                Light::Block(_, sky_light) => fill(out, *sky_light),
-                Light::Full(a) => out.extend(a.as_chunks::<2>().0.iter().map(|&[even, odd]| {
-                    if sky {
-                        even >> 4 | (odd & 0xF0)
-                    } else {
-                        (even & 15) | odd << 4
-                    }
-                })),
-            },
+            Self::Of(section, ..) => section.light.extend_layer(sky, out),
         }
     }
 }
@@ -3258,7 +3278,7 @@ mod tests {
         for (i, v) in light.iter_mut().enumerate() {
             *v = (i * 37 % 251) as u8;
         }
-        Arc::make_mut(&mut chunk.sections[3]).light = Light::Full(light.clone());
+        Arc::make_mut(&mut chunk.sections[3]).light = Light::full(&light);
         let data = light_data(&chunk.sections, SectionMask::ALL);
         // Layer 4 holds section 3. Below the world (layer 0) there is no sky
         // light, so the sky layers listed start at layer 1; section 3 has the
@@ -3279,12 +3299,12 @@ mod tests {
         let encoder = encoder();
         let mut chunk = Chunk::empty(0, 0);
         let mut light = Box::new([0x5Au8; 4096]);
-        Arc::make_mut(&mut chunk.sections[2]).light = Light::Full(light.clone());
+        Arc::make_mut(&mut chunk.sections[2]).light = Light::full(&light);
         let first = encoder.encode(&chunk, &HashMap::new()).light;
         assert_eq!(first, light_data(&chunk.sections, SectionMask::ALL));
         // Relighting moves the section, so the cached layers aren't reused.
         light[7] = 0xF3;
-        Arc::make_mut(&mut chunk.sections[2]).light = Light::Full(light);
+        Arc::make_mut(&mut chunk.sections[2]).light = Light::full(&light);
         let second = encoder.encode(&chunk, &HashMap::new()).light;
         assert_ne!(first, second);
         assert_eq!(second, light_data(&chunk.sections, SectionMask::ALL));
@@ -3299,8 +3319,8 @@ mod tests {
         let encoder = encoder();
         let mut chunk = Chunk::empty(0, 0);
         // Sky light 5 and block light 10 in section 2, others in section 5.
-        Arc::make_mut(&mut chunk.sections[2]).light = Light::Full(Box::new([0x5A; 4096]));
-        Arc::make_mut(&mut chunk.sections[5]).light = Light::Full(Box::new([0x21; 4096]));
+        Arc::make_mut(&mut chunk.sections[2]).light = Light::full(&Box::new([0x5A; 4096]));
+        Arc::make_mut(&mut chunk.sections[5]).light = Light::full(&Box::new([0x21; 4096]));
         let mut changed = SectionMask::EMPTY;
         changed.insert(2);
         let bytes = encoder.light_update(&chunk, changed);
@@ -3364,10 +3384,10 @@ mod tests {
         for (i, v) in light.iter_mut().enumerate() {
             *v = (i * 53 % 256) as u8;
         }
-        Arc::make_mut(&mut chunk.sections[4]).light = Light::Full(light);
+        Arc::make_mut(&mut chunk.sections[4]).light = Light::full(&light);
         Arc::make_mut(&mut chunk.sections[5]).light = Light::Uniform(0x07);
         Arc::make_mut(&mut chunk.sections[6]).light = Light::Uniform(0);
-        Arc::make_mut(&mut chunk.sections[7]).light = Light::Full(Box::new([0x30; 4096]));
+        Arc::make_mut(&mut chunk.sections[7]).light = Light::full(&Box::new([0x30; 4096]));
         for (x, y, z, state) in [
             (3, 70, 9, 1),
             (5, 70, 5, 2),
@@ -3475,7 +3495,7 @@ mod tests {
                 for (i, v) in light.iter_mut().enumerate() {
                     *v = (i * 31 + n as usize) as u8;
                 }
-                Arc::make_mut(&mut chunk.sections[(n % 24) as usize]).light = Light::Full(light);
+                Arc::make_mut(&mut chunk.sections[(n % 24) as usize]).light = Light::full(&light);
                 world.block_entities.insert(
                     (x * 16 + 2, 70, z * 16 + 3),
                     BlockEntity::Sign(crate::signs::SignData::default()),
@@ -3877,5 +3897,28 @@ mod tests {
                     .all(|e| e.wire.is_none())
             );
         }
+    }
+
+    #[test]
+    fn section_map_retain_live_shrinks_capacity_after_mass_section_drop() {
+        let encoder = encoder();
+        let mut map = SectionMap::default();
+        let mut sections: Vec<Arc<Section>> =
+            (0..3000).map(|_| Arc::new(Section::default())).collect();
+        for section in &sections {
+            map.entry(&encoder.coder, section);
+        }
+        assert_eq!(map.len(), 3000);
+        let cap_before = map.capacity();
+        assert!(cap_before >= 3000);
+
+        sections.truncate(100);
+        map.retain_live(Why::Dead);
+        assert_eq!(map.len(), 100);
+        assert!(
+            map.capacity() * 2 <= cap_before,
+            "expected capacity to shrink by >=2x after dropping 2900/3000 sections: before={cap_before}, after={}",
+            map.capacity()
+        );
     }
 }
