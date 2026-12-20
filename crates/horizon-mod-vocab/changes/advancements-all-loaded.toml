@@ -1,0 +1,3 @@
+ids = ["hook:advancements_all_loaded", "method:Hooks::advancements_all_loaded", "type:AdvancementsAllLoadedEvent"]
+why = "Adds the advancements all-loaded notice (Fabric's AdvancementEvents.ALL_LOADED), fired once after the advancement tree is installed and readable, so a mod can read the tree or rebuild caches derived from it instead of guessing when first-open loading finished."
+migrate = "Additive. Listen to advancements_all_loaded and read the tree from the ids it carries; per-player progress hooks are unchanged."
