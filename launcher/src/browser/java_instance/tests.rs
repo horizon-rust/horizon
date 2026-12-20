@@ -412,6 +412,15 @@ fn settles_pins_across_the_dependency_tree() {
         ),
         "{err}"
     );
+
+    // Picked freely, `strict` 2 needs Sodium 0.9.4, which pins `strict` 1: refused, not
+    // swapped for `strict` 1 (which wouldn't need Sodium).
+    let strict = fake.project("strict").unwrap();
+    let err = plan(&fake, &t, &strict).unwrap_err();
+    assert_eq!(
+        err,
+        "strict strict@2 needs sodium, which needs version strict@1 of strict instead."
+    );
 }
 
 #[test]

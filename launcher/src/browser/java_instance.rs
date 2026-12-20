@@ -223,6 +223,15 @@ impl Planner<'_> {
             return Self::meet(&project, &s.version.id, first, pin);
         }
         if let Some((_, chosen, first)) = self.resolving.iter().find(|r| r.0 == project.id) {
+            // The mod the player picked isn't swapped for another version of it by what it
+            // needs: that version would no longer need the dependency that pinned it.
+            let root = self.resolving[0].0 == project.id;
+            if let Some((wanted, by)) = pin.as_ref().filter(|(v, _)| root && v != chosen) {
+                return Err(Planning::Fail(format!(
+                    "{} {chosen} needs {by}, which needs version {wanted} of {} instead.",
+                    project.title, project.title
+                )));
+            }
             return Self::meet(&project, chosen, first.as_deref(), pin);
         }
         let (source, target) = (self.source, self.target);
