@@ -102,12 +102,15 @@ impl Game<'_> {
                     item,
                 ))
             });
-            let arrows = self
-                .creatures
-                .projectiles
-                .iter()
-                .filter_map(move |p| burning_arrow(p, alpha).map(|source| (source, None)));
-            player.into_iter().chain(mobs).chain(dropped).chain(arrows)
+            let sources = player.into_iter().chain(mobs).chain(dropped);
+            #[cfg(feature = "horizon-extras")]
+            let sources = sources.chain(
+                self.creatures
+                    .projectiles
+                    .iter()
+                    .filter_map(move |p| burning_arrow(p, alpha).map(|source| (source, None))),
+            );
+            sources
         })
     }
     /// The nearest MAX sources, without building an intermediate list or owning item names.
@@ -128,6 +131,7 @@ impl Game<'_> {
 }
 
 // ArrowState carries both local fire ticks and the server's synchronized fire flag.
+#[cfg(feature = "horizon-extras")]
 fn burning_arrow(p: &horizon_client::projectiles::Projectile, alpha: f64) -> Option<Source> {
     if !p.is_arrow() || !p.arrow.as_ref()?.on_fire() {
         return None;
@@ -139,6 +143,7 @@ fn burning_arrow(p: &horizon_client::projectiles::Projectile, alpha: f64) -> Opt
     })
 }
 
+#[cfg(feature = "horizon-extras")]
 #[test]
 fn burning_arrows_light_the_interpolated_position_until_extinguished() {
     use horizon_client::projectiles::{Projectile, ProjectileKind};
