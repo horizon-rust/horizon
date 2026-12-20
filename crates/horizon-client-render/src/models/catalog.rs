@@ -389,25 +389,229 @@ fn bake_resolved(
     turns: [u8; 3],
     lock: bool,
 ) -> Result<BakedModel> {
-    let particle = model
-        .material("particle")?
-        .map(|material| sprites.insert(&material.sprite))
+    let ahead = prebake_variant(model, turns, lock);
+    finish_variant(sprites, model.ambient_occlusion, ahead)
+}
+
+/// A face's shape and fixed-point UVs, functions of its quad alone.
+fn face_parts(quad: &ModelQuad) -> (PackedShape, [[u16; 2]; 4]) {
+    let shape = PackedShape::new(
+        [false, true].map(|full| QuadShape::new(&quad.positions, quad.facing, full)),
+    );
+    (shape, crate::mesher::baked_uv(quad.uv))
+}
+
+/// What baking a variant takes from its model and nothing from the sprites: the name of its
+/// particle sprite, and its quads with what a face derives from them. Errors are kept as the
+/// text they print, to move between threads.
+struct Prebaked {
+    particle: std::result::Result<Option<String>, String>,
+    quads: std::result::Result<Vec<(ModelQuad, (PackedShape, [[u16; 2]; 4]))>, String>,
+}
+
+fn prebake_variant(
+    model: &horizon_assets::resolve::ResolvedCuboidModel,
+    turns: [u8; 3],
+    lock: bool,
+) -> Prebaked {
+    Prebaked {
+        particle: model
+            .material("particle")
+            .map(|material| material.map(|material| material.sprite.clone()))
+            .map_err(|e| e.to_string()),
+        quads: bake_block_model(model, BlockModelTransform::new(turns, lock))
+            .map(|quads| {
+                quads
+                    .into_iter()
+                    .map(|quad| {
+                        let parts = face_parts(&quad);
+                        (quad, parts)
+                    })
+                    .collect()
+            })
+            .map_err(|e| e.to_string()),
+    }
+}
+
+/// The rest of [`bake_resolved`]: the sprites a prebaked variant names enter `sprites` in the
+/// order its quads give them, the first its particle's.
+fn finish_variant(
+    sprites: &mut Sprites,
+    ambient_occlusion: bool,
+    ahead: Prebaked,
+) -> Result<BakedModel> {
+    let particle = ahead
+        .particle?
+        .map(|sprite| sprites.insert(&sprite))
         .transpose()?;
-    let faces: Vec<BakedFace> = bake_block_model(model, BlockModelTransform::new(turns, lock))?
+    let faces: Vec<BakedFace> = ahead
+        .quads?
         .into_iter()
-        .map(|quad| {
+        .map(|(quad, (shape, uv_fixed))| {
             let layer = sprites.insert(&quad.material.sprite)?;
             let (translucent, opaque) = face_transparency(sprites, &quad, layer);
-            Ok(BakedFace::new(quad, layer, opaque, translucent, None))
+            Ok(BakedFace {
+                quad,
+                layer,
+                opaque,
+                translucent,
+                fusion: None,
+                shape,
+                uv_fixed,
+            })
         })
         .collect::<Result<_>>()?;
     let cube = super::cube::cube_styles(&faces);
     Ok(BakedModel {
-        ambient_occlusion: model.ambient_occlusion,
+        ambient_occlusion,
         particle,
         faces,
         cube,
     })
+}
+
+/// The textures `name`'s model names (the missing model's when it does not resolve, as its
+/// bake will), for decoding them ahead of the bake.
+fn texture_names(library: &horizon_assets::resolve::ModelLibrary, name: &str) -> Vec<String> {
+    match library
+        .resolve(name)
+        .or_else(|_| library.resolve(horizon_assets::resolve::MISSING_MODEL))
+    {
+        Ok(model) => model
+            .textures
+            .values()
+            .map(|material| material.sprite.clone())
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Whether variants bake on every thread ahead of entering their sprites; `HORIZON_BAKE_SERIAL`
+/// bakes them one after the other, as before.
+fn bake_in_parallel() -> bool {
+    horizon_threads::worker_count() > 1
+        && !SERIAL_BAKE.load(std::sync::atomic::Ordering::Relaxed)
+        && std::env::var_os("HORIZON_BAKE_SERIAL").is_none()
+}
+
+/// Bakes serially whatever the environment says: for a test that compares the two.
+static SERIAL_BAKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Variants prebaked at once (about), whose quads are held until their sprites are entered.
+const PREBAKE_BATCH: usize = 2048;
+
+type BakedSlots = Vec<(Variant, OnceLock<Box<BakedModel>>)>;
+
+/// Bakes each of `variants` (sorted, so the runs of one model are together) in order: its
+/// sprites enter `sprites` in that order, and a summary of its model is left behind. With
+/// `parallel` the models resolve and bake their quads on every thread a batch at a time; the
+/// sprites, their transparency and the summaries are the order's, so the result is the one a
+/// serial bake makes.
+fn bake_variants(
+    sprites: &mut Sprites,
+    library: &horizon_assets::resolve::ModelLibrary,
+    variants: Vec<VariantKey>,
+    parallel: bool,
+    batch_size: usize,
+) -> Result<(BakedSlots, Vec<BakedSummary>, BTreeMap<VariantKey, u32>)> {
+    let mut baked = Vec::with_capacity(variants.len());
+    let mut summaries = Vec::with_capacity(variants.len());
+    let mut index = BTreeMap::new();
+    // The runs of one model name, in batches of about `batch_size` variants.
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, (name, ..)) in variants.iter().enumerate() {
+        match runs.last_mut() {
+            Some(run) if variants[run.start].0 == *name => run.end = i + 1,
+            _ => runs.push(i..i + 1),
+        }
+    }
+    let mut batches: Vec<&[std::ops::Range<usize>]> = Vec::new();
+    let mut from = 0;
+    let mut size = 0;
+    for (n, run) in runs.iter().enumerate() {
+        size += run.len();
+        if size >= batch_size {
+            batches.push(&runs[from..=n]);
+            from = n + 1;
+            size = 0;
+        }
+    }
+    if from < runs.len() {
+        batches.push(&runs[from..]);
+    }
+    for batch in batches {
+        let prebake = |run: &std::ops::Range<usize>| -> RunBaked {
+            let name = &variants[run.start].0;
+            // A model that reads but does not resolve (a cycle, a composite past its budget) is
+            // the missing model for its variants only, as an item's is; the other blocks still bake.
+            let (model, warning) = match library.resolve(name) {
+                Ok(model) => (Ok(model), None),
+                Err(e) => (
+                    library
+                        .resolve(horizon_assets::resolve::MISSING_MODEL)
+                        .map_err(|e| e.to_string()),
+                    Some(format!(
+                        "Horizon: block model {name} not resolved ({e}); using the missing model"
+                    )),
+                ),
+            };
+            let ahead = match &model {
+                Ok(model) => (
+                    model.ambient_occlusion,
+                    variants[run.clone()]
+                        .iter()
+                        .map(|(_, turns, lock)| prebake_variant(model, *turns, *lock))
+                        .collect(),
+                ),
+                Err(_) => (false, Vec::new()),
+            };
+            RunBaked {
+                warning,
+                model: model.map(|_| ()),
+                ambient_occlusion: ahead.0,
+                variants: ahead.1,
+            }
+        };
+        let done: Vec<RunBaked> = if parallel {
+            crate::par::par_map(batch, prebake)
+        } else {
+            batch.iter().map(prebake).collect()
+        };
+        for (run, done) in batch.iter().zip(done) {
+            let mut ahead = done.variants.into_iter();
+            for (name, turns, lock) in &variants[run.clone()] {
+                if let Some(warning) = &done.warning {
+                    log::warn!("{warning}");
+                }
+                done.model.clone()?;
+                let model = finish_variant(
+                    sprites,
+                    done.ambient_occlusion,
+                    ahead.next().expect("a prebake per variant"),
+                )?;
+                summaries.push(BakedSummary::new(&model));
+                index.insert((name.clone(), *turns, *lock), baked.len() as u32);
+                baked.push((
+                    Variant {
+                        model: name.clone(),
+                        rotations: *turns,
+                        uv_lock: *lock,
+                    },
+                    OnceLock::new(),
+                ));
+            }
+        }
+    }
+    Ok((baked, summaries, index))
+}
+
+/// One model's variants, prebaked.
+struct RunBaked {
+    warning: Option<String>,
+    /// `Err` when not even the missing model resolves: the bake fails with it.
+    model: std::result::Result<(), String>,
+    ambient_occlusion: bool,
+    variants: Vec<Prebaked>,
 }
 
 fn face_transparency(sprites: &Sprites, quad: &ModelQuad, layer: u32) -> (bool, bool) {
@@ -742,20 +946,26 @@ impl StateModels {
         // Every texture the models name, decoded side by side before the bake adds them one
         // by one in its own order, as many as the renderer's arrays hold. A model that does not
         // resolve names the missing model's, as its bake will; one model at a time is held.
-        let mut named: BTreeSet<String> = BTreeSet::new();
-        let mut seen = BTreeSet::new();
-        for (name, ..) in &variants {
-            if !seen.insert(name.as_str()) {
-                continue;
-            }
-            if let Ok(model) = library
-                .resolve(name)
-                .or_else(|_| library.resolve(horizon_assets::resolve::MISSING_MODEL))
-            {
-                named.extend(model.textures.values().map(|material| material.sprite.clone()));
-            }
-        }
-        drop(seen);
+        let parallel = bake_in_parallel();
+        let names_once: Vec<&str> = {
+            let mut seen = BTreeSet::new();
+            variants
+                .iter()
+                .map(|(name, ..)| name.as_str())
+                .filter(|name| seen.insert(*name))
+                .collect()
+        };
+        let named: BTreeSet<String> = if parallel {
+            crate::par::par_map(&names_once, |name| texture_names(&library, name))
+                .into_iter()
+                .flatten()
+                .collect()
+        } else {
+            names_once
+                .iter()
+                .flat_map(|name| texture_names(&library, name))
+                .collect()
+        };
         sprites.plan_within_capacity(named.iter().map(String::as_str));
         sprites.prefetch(named.iter().map(String::as_str));
         drop(named);
@@ -763,28 +973,7 @@ impl StateModels {
         tag = horizon_threads::heap_tag("bake.models");
         // Each variant bakes once to enter its sprites into `sprites` and to leave a summary
         // behind; its faces are baked again when something first draws it.
-        let mut baked = Vec::with_capacity(variants.len());
-        let mut summaries = Vec::with_capacity(variants.len());
-        let mut index = BTreeMap::new();
-        for (name, turns, lock) in variants {
-            // A model that reads but does not resolve (a cycle, a composite past its budget) is
-            // the missing model for its variants only, as an item's is; the other blocks still bake.
-            let model = library.resolve(&name).or_else(|e| {
-                log::warn!(
-                    "Horizon: block model {name} not resolved ({e}); using the missing model"
-                );
-                library.resolve(horizon_assets::resolve::MISSING_MODEL)
-            });
-            let model = bake_resolved(sprites, &model?, turns, lock)?;
-            summaries.push(BakedSummary::new(&model));
-            index.insert((name.clone(), turns, lock), baked.len() as u32);
-            let variant = Variant {
-                model: name,
-                rotations: turns,
-                uv_lock: lock,
-            };
-            baked.push((variant, OnceLock::new()));
-        }
+        let (baked, summaries, index) = bake_variants(sprites, &library, variants, parallel, PREBAKE_BATCH)?;
         drop(tag);
         let _tag = horizon_threads::heap_tag("bake.choices");
         // Every variant of every definition was baked above.
@@ -1408,6 +1597,141 @@ mod tests {
         };
         assert_eq!(faces(0)?, 1, "the good block keeps its own model");
         assert_eq!(faces(1)?, 6, "the other one is the missing cube");
+        Ok(())
+    }
+
+    /// What a bake leaves of a variant, to compare two bakes by.
+    fn summary_key(
+        s: &BakedSummary,
+    ) -> (bool, Option<u32>, CullFlags, ([f32; 3], [f32; 3], bool), Vec<u32>, bool) {
+        (
+            s.ambient_occlusion,
+            s.particle,
+            s.cull,
+            s.bounds,
+            s.faces.to_vec(),
+            s.cube.is_some(),
+        )
+    }
+
+    /// Baking the variants' quads ahead on every thread, a batch at a time, enters the same
+    /// sprites in the same order and leaves the same summaries as baking them one by one, a
+    /// model that does not resolve (the missing model) and a batch end inside a run included.
+    #[test]
+    fn baking_variants_ahead_is_the_serial_bake() -> Result<()> {
+        use crate::resource_source::ResourceSource;
+        let fixture = Fixture(
+            std::env::temp_dir().join(format!("horizon-prebake-{}", std::process::id())),
+        );
+        for i in 0..9 {
+            fixture.write(
+                &format!("demo:block/m{i}"),
+                &format!(
+                    r##"{{"textures":{{"all":"demo:block/t{i}","side":"demo:block/s{}","particle":"#side"}},"elements":[{{"from":[0,0,0],"to":[16,{},16],"faces":{{"up":{{"texture":"#all","cullface":"up"}},"north":{{"texture":"#side","tintindex":0}},"down":{{"texture":"#all","cullface":"down"}}}}}}]}}"##,
+                    i % 3,
+                    4 + i
+                ),
+            );
+        }
+        // Each alias copies the 64 KiB sprite: past what one resolve may copy.
+        let mut textures = vec![format!(r#""all":"demo:block/{}""#, "a".repeat(64 << 10))];
+        textures.extend((0..32).map(|i| format!(r##""a{i}":"#all""##)));
+        fixture.write(
+            "demo:block/huge",
+            &format!(r#"{{"textures":{{{}}}}}"#, textures.join(",")),
+        );
+        let mut variants = BTreeSet::new();
+        for name in (0..9)
+            .map(|i| format!("demo:block/m{i}"))
+            .chain(["demo:block/huge".to_owned()])
+        {
+            for turns in [[0, 0, 0], [0, 90, 0], [90, 0, 0], [180, 0, 0]] {
+                for lock in [false, true] {
+                    variants.insert((name.clone(), turns, lock));
+                }
+            }
+        }
+        let variants: Vec<VariantKey> = variants.into_iter().collect();
+        let source = ResourceSource::directory(fixture.0.clone());
+        let names: Vec<String> = variants.iter().map(|(n, ..)| n.clone()).collect();
+        let library = ParsedModels::default().block_library_or_missing(&source, names)?;
+        let mut bakes = Vec::new();
+        for (parallel, batch) in [(false, 1 << 20), (true, 1 << 20), (true, 1), (true, 5), (true, 11)] {
+            let mut sprites = Sprites::new(source.clone());
+            let (baked, summaries, index) =
+                bake_variants(&mut sprites, &library, variants.clone(), parallel, batch)?;
+            let layers: Vec<u32> = (0..9)
+                .flat_map(|i| [format!("demo:block/t{i}"), format!("demo:block/s{}", i % 3)])
+                .map(|name| sprites.insert(&name))
+                .collect::<Result<_>>()?;
+            bakes.push((
+                sprites.count(),
+                layers,
+                baked.iter().map(|(v, _)| key(v)).collect::<Vec<_>>(),
+                summaries.iter().map(summary_key).collect::<Vec<_>>(),
+                index,
+            ));
+        }
+        assert!(bakes[0].3.iter().any(|s| s.4.len() == 6), "the missing cube is among them");
+        assert!(bakes[0].3.len() == variants.len());
+        for other in &bakes[1..] {
+            assert_eq!(other.0, bakes[0].0, "the same sprites");
+            assert_eq!(other.1, bakes[0].1, "the same layers");
+            assert_eq!(other.2, bakes[0].2, "the same variants");
+            assert_eq!(other.3, bakes[0].3, "the same summaries");
+            assert_eq!(other.4, bakes[0].4, "the same index");
+        }
+        Ok(())
+    }
+
+    /// The whole pack's block models, baked serially and ahead on every thread: the same
+    /// sprites, summaries and slots, and what each took. Needs `HORIZON_TEST_RESOURCES`.
+    #[test]
+    #[ignore = "daily: HORIZON_TEST_RESOURCES"]
+    fn the_packs_variants_bake_the_same_ahead_and_in_turn() -> Result<()> {
+        use crate::resource_source::{ResourceRoot, ResourceSource};
+        let prepared = std::path::PathBuf::from(
+            std::env::var_os("HORIZON_TEST_RESOURCES").ok_or("HORIZON_TEST_RESOURCES")?,
+        );
+        let assets = crate::assets::Assets::load(&prepared)?;
+        let cache = std::env::temp_dir().join(format!("horizon-prebake-pack-{}", std::process::id()));
+        let root = ResourceRoot::new(
+            prepared.clone(),
+            cache.clone(),
+            ResourceSource::directory(prepared.clone()),
+        );
+        let parsed = ParsedModels::load(root.source());
+        let mut results = Vec::new();
+        for serial in [true, false, true, false] {
+            SERIAL_BAKE.store(serial, std::sync::atomic::Ordering::Relaxed);
+            let mut sprites = Sprites::new(root.source().clone());
+            let started = std::time::Instant::now();
+            let prepared_models = super::super::prepare_with_models(&root, assets.registry, &mut sprites, &parsed)?;
+            let took = started.elapsed();
+            let catalog = prepared_models.catalog;
+            let lazy = catalog.lazy.as_ref().expect("lazy bake");
+            let summaries: Vec<_> = lazy.summaries.iter().map(summary_key).collect();
+            eprintln!(
+                "PROBE bake {}: {:?}, {} variants, {} sprites",
+                if serial { "serial" } else { "ahead" },
+                took,
+                summaries.len(),
+                sprites.count()
+            );
+            results.push((
+                sprites.count(),
+                catalog.baked.iter().map(|(v, _)| key(v)).collect::<Vec<_>>(),
+                summaries,
+                catalog.single_models.clone(),
+            ));
+        }
+        for other in &results[1..] {
+            assert_eq!(other.0, results[0].0, "the same sprites");
+            assert_eq!(other.1, results[0].1, "the same slots");
+            assert!(other.2 == results[0].2, "the same summaries");
+            assert!(other.3 == results[0].3, "the same single models");
+        }
+        let _ = fs::remove_dir_all(cache);
         Ok(())
     }
 
