@@ -28,7 +28,7 @@ fn with_empty_particle_level(test: impl FnOnce(&ParticleLevel<'_>)) {
     .unwrap();
     let collision = BlockCollisionRegistry::new(std::sync::Arc::new(cached)).unwrap();
     let facts = BlockFacts {
-        states: vec![],
+        states: Default::default(),
         air: BlockStateId(0),
         woods: HashMap::new(),
         sign_texts: HashMap::new(),
@@ -1024,7 +1024,7 @@ fn mod_animation_advances_in_the_tick_with_and_without_curves() {
     .unwrap();
     let collision = BlockCollisionRegistry::new(std::sync::Arc::new(cached)).unwrap();
     let facts = BlockFacts {
-        states: vec![],
+        states: Default::default(),
         air: BlockStateId(0),
         woods: HashMap::new(),
         sign_texts: HashMap::new(),
@@ -1124,7 +1124,7 @@ fn mod_particle_ticks_motion_curves_and_removal() {
     .unwrap();
     let collision = BlockCollisionRegistry::new(std::sync::Arc::new(cached)).unwrap();
     let facts = BlockFacts {
-        states: vec![],
+        states: Default::default(),
         air: BlockStateId(0),
         woods: HashMap::new(),
         sign_texts: HashMap::new(),

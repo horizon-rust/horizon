@@ -681,7 +681,7 @@ mod adjacent_flags_tests {
                 make_fact("minecraft:soul_fire", false, 10, Fluid::None),
                 make_fact("minecraft:water", false, 0, Fluid::Water),
                 make_fact("mod:custom_fluid", false, 0, Fluid::Modded),
-            ],
+            ].into(),
             air: BlockStateId(0),
             woods: Default::default(),
             sign_texts: Default::default(),

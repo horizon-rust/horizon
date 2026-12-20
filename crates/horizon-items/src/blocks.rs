@@ -2,6 +2,8 @@
 //! (`gameplay-facts.json`), indexed by registry state ID.
 mod decode;
 mod snapshot;
+mod state_table;
+pub use state_table::{StateTable, StateTableBuilder};
 use crate::Result;
 use horizon_world::json_file::BehaviourDocument;
 use horizon_world::level::removal::BreakExperience;
@@ -312,8 +314,16 @@ impl GameplayStateSource for GameplayProjection {
     }
 }
 
+/// Test only: the records the source loader makes, one per state as they were
+/// before they were deduplicated, when a test asks for them.
+#[cfg(test)]
+thread_local! {
+    static FLAT: std::cell::RefCell<Option<Vec<StateFacts>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub struct BlockFacts {
-    pub states: Vec<StateFacts>,
+    /// Per registry state, deduplicated: see [`StateTable`].
+    pub states: StateTable,
     pub air: BlockStateId,
     /// Each sign block's `SignBlock.getWoodType` name.
     pub woods: HashMap<Arc<str>, Arc<str>>,
@@ -542,7 +552,7 @@ impl BlockFacts {
             name
         };
         let mut shapes = decode::Shapes::default();
-        let mut states = Vec::with_capacity(entries.len());
+        let mut states = StateTableBuilder::with_capacity(entries.len());
         for (index, entry) in entries.iter().enumerate() {
             let id = BlockStateId(index as u32);
             if entry.id != Some(index as u64) {
@@ -581,7 +591,7 @@ impl BlockFacts {
             } else {
                 MAP_COLORS.iter().position(|c| *c == col).unwrap_or(0) as u8
             };
-            states.push(StateFacts {
+            let facts = StateFacts {
                 map_color,
                 outline,
                 outline_edges,
@@ -636,12 +646,19 @@ impl BlockFacts {
                     .get(state.name.as_str())
                     .cloned()
                     .ok_or("missing block behaviour class chain")?,
+            };
+            #[cfg(test)]
+            FLAT.with(|flat| {
+                if let Some(flat) = flat.borrow_mut().as_mut() {
+                    flat.push(facts.clone());
+                }
             });
+            states.push(facts);
         }
         let extra = callback(entries)?;
         Ok((
             Self {
-                states,
+                states: states.finish(),
                 air: registry
                     .default_state("minecraft:air")
                     .ok_or("missing air")?,
@@ -778,7 +795,65 @@ impl GameplayStateSource for decode::Row<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::map_color_rgba;
+    use super::{BlockFacts, FLAT, map_color_rgba};
+
+    /// The whole pack (`HORIZON_TEST_RESOURCES`: a prepared resource root):
+    /// every state of the deduplicated table reads exactly the record the
+    /// loader made for it, from the sources and from the snapshot.
+    #[test]
+    #[ignore = "needs HORIZON_TEST_RESOURCES, a prepared resource root"]
+    fn the_deduplicated_table_reads_the_record_of_every_state_of_the_pack() {
+        let root = std::path::PathBuf::from(
+            std::env::var("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
+        );
+        let (registry, _) =
+            horizon_world::level::data::load_registry_with_flags(&root).expect("registry");
+        let registry: &'static _ = Box::leak(Box::new(registry));
+        FLAT.with(|flat| *flat.borrow_mut() = Some(Vec::new()));
+        let facts = BlockFacts::load(&root, registry).expect("facts");
+        let flat = FLAT.with(|flat| flat.borrow_mut().take()).expect("flat");
+        assert_eq!(flat.len(), registry.len());
+        assert_eq!(facts.states.len(), flat.len());
+        for (i, old) in flat.iter().enumerate() {
+            assert_eq!(format!("{:?}", facts.states[i]), format!("{old:?}"), "state {i}");
+            assert_eq!(format!("{:?}", facts.get(horizon_world::registry::BlockStateId(i as u32))), format!("{old:?}"));
+        }
+        assert!(facts.states.iter().zip(&flat).all(|(a, b)| format!("{a:?}") == format!("{b:?}")));
+        // Lookup cost, the flat table against the deduplicated one: a world
+        // reads a few thousand states over and over, in no order.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for hot in [3_000usize, 100_000, flat.len()] {
+            let ids: Vec<usize> = (0..hot).map(|_| next() as usize % flat.len()).collect();
+            let walk: Vec<usize> = (0..4_000_000).map(|_| ids[next() as usize % hot]).collect();
+            let time = |read: &dyn Fn(usize) -> f32| {
+                let start = std::time::Instant::now();
+                let mut sum = 0.0;
+                for _ in 0..5 {
+                    for &id in &walk {
+                        sum += read(id);
+                    }
+                }
+                (start.elapsed().as_secs_f64() * 1e9 / 20_000_000.0, sum)
+            };
+            let (flat_ns, a) = time(&|id| flat[id].hardness + f32::from(flat[id].emission));
+            let (table_ns, b) = time(&|id| facts.states[id].hardness + f32::from(facts.states[id].emission));
+            assert_eq!(a, b);
+            println!("{hot} hot states: flat {flat_ns:.2} ns/lookup, deduplicated {table_ns:.2} ns/lookup");
+        }
+        println!(
+            "{} states, {} distinct records, {} MB of table (the flat table was {} MB)",
+            flat.len(),
+            facts.states.distinct(),
+            facts.states.heap_bytes() >> 20,
+            (flat.len() * std::mem::size_of::<super::StateFacts>()) >> 20,
+        );
+    }
 
     #[test]
     fn map_color_rgba_decodes_palette_and_shades() {

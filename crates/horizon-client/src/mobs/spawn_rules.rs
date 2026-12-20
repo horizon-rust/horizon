@@ -940,7 +940,7 @@ mod mod_spawn_rule_tests {
                     state("minecraft:air", false),
                     state("minecraft:grass_block", true),
                     state("minecraft:stone", true),
-                ],
+                ].into(),
                 air: AIR,
                 woods: Default::default(),
                 sign_texts: Default::default(),
