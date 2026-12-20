@@ -116,10 +116,17 @@ impl Frustum {
     #[inline]
     pub fn intersects(&self, min: Vec3, max: Vec3) -> bool {
         let (min, max) = self.bent(min, max);
-        if self.sides.eval_box(min, max, true).cmplt(Vec4::ZERO).any() {
-            return false;
+        // For boxes, one plane at a time is faster than four lanes, also when all six planes
+        // are asked, so this query walks the planes itself instead of using the stored lanes.
+        for p in self.planes {
+            let x = if p.x >= 0.0 { max.x } else { min.x };
+            let y = if p.y >= 0.0 { max.y } else { min.y };
+            let z = if p.z >= 0.0 { max.z } else { min.z };
+            if ((p.x * x + p.y * y) + p.z * z) + p.w < 0.0 {
+                return false;
+            }
         }
-        !self.depth.eval_box(min, max, true).cmplt(Vec4::ZERO).any()
+        true
     }
     /// Whether a camera-relative sphere is at least partly inside. Frustum
     /// planes are normalized, so each test needs only one dot product and a
