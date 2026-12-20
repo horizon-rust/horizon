@@ -335,6 +335,10 @@ An overlay showing what each pass draws (F3 already shows what each costs).
 
 ## Changelog
 
+- 2026-12-20: API 0.2 (change, experimental; an older 0.2 build refuses a pack past 128 options): a pack may declare
+  1024 options (was 128), room for a port of a full Iris ray-traced pack, whose camera and lens presets, colour
+  grading and cloud styles take about 810 (#25547). Every pack that passed still passes, unchanged; the 32 option
+  pages of up to 64 items each still bound what the menu lists.
 - 2026-12-19: API 0.2 (change, experimental; an older 0.2 build refuses a pack past 16 `[[resource]]` entries, 4
   `[[before_world]]` entries or 32 MiB of buffers): a pack may declare 32 `[[resource]]` entries (was 16), still from
   binding 96 of group 3, two bindings each, now up to 159; 8 `[[before_world]]` entries (was 4), as many as compute
