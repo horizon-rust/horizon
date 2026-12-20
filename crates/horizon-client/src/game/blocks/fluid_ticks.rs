@@ -234,8 +234,9 @@ mod tests {
         assert!(game.with_level(|_, level, _| level.is_ticking_chunk(ChunkPos::new(0, 0))));
         game.sync_tick_chunks();
         let stone = block_state(&game, "minecraft:stone");
-        for x in 0..16 {
-            for z in 0..16 {
+        // Past the chunk's edges too: water flows only towards a drop within its reach.
+        for x in -8..24 {
+            for z in -8..24 {
                 game.world.set(x, 63, z, stone).unwrap();
             }
         }
