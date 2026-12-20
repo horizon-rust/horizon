@@ -188,7 +188,7 @@ fn is_read_only(line: &str) -> bool {
 }
 
 /// Control-socket commands that play the game: movement, look, camera, keys, the pad, clicks and
-/// the like. Unlike a poll they count as input for the AFK frame limiter (`last_input`), so a
+/// the like (not their `status` polls). Unlike a poll they count as input for the AFK frame limiter (`last_input`), so a
 /// harness that drives the game only through the socket is measured at the real frame rate, not at
 /// the 30 fps an idle window gets after 60 s. `wait`, polls and session commands do not count.
 const INPUT_COMMANDS: &[&str] = &[
@@ -226,9 +226,15 @@ const INPUT_COMMANDS: &[&str] = &[
 
 /// Whether `line` plays the game (see [`INPUT_COMMANDS`]).
 fn is_input_command(line: &str) -> bool {
-    line.split_whitespace()
-        .next()
-        .is_some_and(|name| INPUT_COMMANDS.contains(&name))
+    let mut words = line.split_whitespace();
+    let Some(name) = words.next() else {
+        return false;
+    };
+    // `camera status` and `pad status` only read.
+    if matches!(name, "camera" | "pad") && words.next() == Some("status") {
+        return false;
+    }
+    INPUT_COMMANDS.contains(&name)
 }
 
 /// Whether `line` steers the session, not the game.
@@ -708,6 +714,8 @@ mod tests {
             "wait 5",
             "record-start x",
             "bench",
+            "camera status",
+            "pad status",
             "options set x 1",
             "screenshot",
         ] {
