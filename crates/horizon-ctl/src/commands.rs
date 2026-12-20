@@ -984,6 +984,9 @@ pub fn line_for(c: &Cmd, args: &Value) -> Result<Vec<String>, String> {
             }
         };
         match p.ty {
+            // A boolean word is sent only for `true` (above): `"middle": "right"` must not
+            // send `right`.
+            Ty::Bool => return Err(format!("{} must be a boolean, not {text}", p.name)),
             Ty::Int if text.parse::<i64>().is_err() => {
                 return Err(format!("{} must be an integer, not {text}", p.name));
             }
@@ -1225,6 +1228,11 @@ mod tests {
         assert_eq!(
             line_for(at, &json!({ "x": 200, "y": 120, "middle": true })).unwrap(),
             ["click-at", "200", "120", "middle"]
+        );
+        assert!(
+            line_for(at, &json!({ "x": 200, "y": 120, "middle": "right" }))
+                .unwrap_err()
+                .contains("boolean")
         );
         let open = find("open").unwrap();
         assert!(
