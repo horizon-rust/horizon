@@ -143,7 +143,16 @@ pub fn entity_providers<T: ?Sized + 'static, C: Copy + 'static>(
         return None;
     }
     let kind = entity.kind(host)?.id(host);
+    let exact_empty = !has_exact
+        || keys
+            .entity_capabilities
+            .get(key.name)
+            .and_then(|by_kind| by_kind.get(kind.as_str()))
+            .is_none_or(|parts| parts.is_empty());
     let living_ok = has_living && host.living(entity).is_some();
+    if exact_empty && !living_ok && !has_all {
+        return None;
+    }
     let name = key.name;
     let exact = InstalledField::from_installed_with(
         Some(installed.clone()),

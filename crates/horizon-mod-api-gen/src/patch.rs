@@ -2727,7 +2727,7 @@ mod tests {
         assert!(lib.contains("pubmod__fnr_loop_1_block_entities_tick{usesuper::*;#[derive(Default)]pubstructSkip;implBlockEntityTickSlotforSkip{}}"), "{}", crate_.libs[0].1);
         assert!(
             lib.contains(
-                "id:\"second\",hook:\"loopblock_entities.tick\",part:Some(\"second::Skip\")"
+                "id:\"second\",hook:\"loopblock_entities.tick\",part:Some(::mod_api::content::crash::ModCallPart::Static(\"second::Skip\"))"
             ),
             "{}",
             crate_.libs[0].1

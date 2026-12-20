@@ -54,10 +54,11 @@ pub(crate) fn pop(frame: u64, call: Option<ModCall>) {
         current.call = call;
     });
 }
-// no wire: process-local crash attribution uses static runtime identities; not a hook payload.
 /// A native part name retained by a call scope. Static type names stay borrowed;
 /// declaration ids are shared owned strings, released with the last scope or adapter.
+// no wire: process-local crash attribution uses static runtime identities; not a hook payload.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+// exhaustive: the game builds it; mods only read the name
 pub enum ModCallPart {
     Static(&'static str),
     Owned(Arc<str>),
@@ -92,6 +93,7 @@ impl std::fmt::Display for ModCallPart {
     }
 }
 /// A call into one hook of a native mod.
+// no wire: process-local crash attribution uses static runtime identities; not a hook payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: the game builds it with a literal; mods only read it
 pub struct ModCall {

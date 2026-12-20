@@ -271,6 +271,11 @@ pub fn block_providers<T: ?Sized + 'static>(
     let installed = installed()?;
     // Each table checked for the capability first, so a lookup no mod answers reads nothing at
     // the position.
+    if !installed.keys.capabilities.contains_key(key.name)
+        && !installed.keys.block_capabilities.contains_key(key.name)
+    {
+        return None;
+    }
     let entity_kind = at
         .kind(host)
         .and_then(crate::content::registry_keys::block_entity_type_name);

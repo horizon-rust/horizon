@@ -237,6 +237,11 @@ pub(crate) fn installed_block_providers(
         return None;
     }
     let installed = installed()?;
+    if !installed.keys.capabilities.contains_key(name)
+        && !installed.keys.block_capabilities.contains_key(name)
+    {
+        return Some((InstalledField::empty(), InstalledField::empty()));
+    }
     let kind = kind.and_then(crate::content::registry_keys::block_entity_type_name);
     let block = block.and_then(crate::content::registry_keys::block_id);
     let name = name.to_owned();

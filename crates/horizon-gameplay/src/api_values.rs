@@ -1015,30 +1015,32 @@ mod recipe_list_tests {
 
     #[test]
     fn bad_recipe_in_list_is_skipped_without_emptying_good_recipes() {
-        mod_api::__private::resolve_items(["minecraft:stick"]).unwrap();
-        let mut good = RecipeSnapshot::new(
-            "test:good",
-            "minecraft:crafting",
-            serde_json::json!({}).into(),
-        );
-        good.results = vec![ItemStack::new("minecraft:stick", 1)];
-        let mut bad = RecipeSnapshot::new(
-            "test:bad",
-            "minecraft:crafting",
-            serde_json::json!({}).into(),
-        );
-        bad.results = vec![ItemStack::new("unknown:missing_item", 1)];
+        mod_api::testing::with_mods(Vec::new().into(), || {
+            mod_api::__private::resolve_items(["minecraft:stick"]).unwrap();
+            let mut good = RecipeSnapshot::new(
+                "test:good",
+                "minecraft:crafting",
+                serde_json::json!({}).into(),
+            );
+            good.results = vec![ItemStack::new("minecraft:stick", 1)];
+            let mut bad = RecipeSnapshot::new(
+                "test:bad",
+                "minecraft:crafting",
+                serde_json::json!({}).into(),
+            );
+            bad.results = vec![ItemStack::new("unknown:missing_item", 1)];
 
-        let list: std::sync::Arc<[RecipeSnapshot]> = std::sync::Arc::from([good, bad]);
-        let converted = list
-            .try_into_api()
-            .expect("recipe list conversion succeeds");
-        assert_eq!(converted.len(), 1);
-        assert_eq!(converted[0].id, "test:good");
-        assert_eq!(converted[0].results.len(), 1);
-        assert_eq!(
-            mod_api::__private::item_key_id(converted[0].results[0].item()).as_deref(),
-            Some("minecraft:stick")
-        );
+            let list: std::sync::Arc<[RecipeSnapshot]> = std::sync::Arc::from([good, bad]);
+            let converted = list
+                .try_into_api()
+                .expect("recipe list conversion succeeds");
+            assert_eq!(converted.len(), 1);
+            assert_eq!(converted[0].id, "test:good");
+            assert_eq!(converted[0].results.len(), 1);
+            assert_eq!(
+                mod_api::__private::item_key_id(converted[0].results[0].item()).as_deref(),
+                Some("minecraft:stick")
+            );
+        });
     }
 }

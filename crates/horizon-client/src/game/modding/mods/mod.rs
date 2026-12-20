@@ -334,7 +334,7 @@ pub(super) fn register_components(root: &std::path::Path) -> horizon_client::Res
         .get("minecraft:data_component_type")
         .ok_or("missing data component registry")?;
     let first = i32::try_from(types.names.len())?;
-    horizon_protocol::item::custom::install(first, names)
+    horizon_client::mod_content::install_components(first, names)
         .map_err(|error| format!("invalid native component registration: {error}"))?;
     Ok(())
 }
@@ -2497,11 +2497,13 @@ mod tests {
                 "minecraft:drowned",
                 Species::Drowned,
                 26.0,
+                // 26.4: a drowned saves its freezing tracker, not the drowning one
+                // (`Zombie.addAdditionalSaveData` checks `convertsInWater`).
                 &[
                     "IsBaby",
                     "CanBreakDoors",
-                    "DrownedConversionTime",
-                    "InWaterTime",
+                    "FrostbiteConversionTime",
+                    "FreezingTime",
                 ][..],
             ),
         ] {
@@ -2944,7 +2946,7 @@ mod tests {
         super::super::resource_load::take_modified_attribute_rows(
             &mut types,
             &added,
-            &modifications,
+            modifications,
         );
 
         let zombie = Mob::new(

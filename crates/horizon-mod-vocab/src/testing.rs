@@ -90,7 +90,9 @@ pub fn with_parts_scope<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(Option<crate::parts::InstalledGuard>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            crate::parts::TEST_PARTS.with_borrow_mut(|slot| *slot = self.0.take());
+            let displaced = crate::parts::TEST_PARTS
+                .with_borrow_mut(|slot| std::mem::replace(slot, self.0.take()));
+            drop(displaced);
         }
     }
     let _restore = Restore(crate::parts::TEST_PARTS.with_borrow(Clone::clone));
@@ -112,8 +114,9 @@ pub fn rebuild_parts<R, E>(f: impl FnOnce() -> Result<R, E>) -> Result<R, E> {
     impl Drop for Restore {
         fn drop(&mut self) {
             if !self.committed {
-                crate::parts::TEST_PARTS
-                    .with_borrow_mut(|slot| *slot = self.previous.take());
+                let displaced = crate::parts::TEST_PARTS
+                    .with_borrow_mut(|slot| std::mem::replace(slot, self.previous.take()));
+                drop(displaced);
             }
         }
     }
@@ -200,7 +203,9 @@ pub fn inherit_mods<A, R, F: FnOnce(&A) -> R + Send>(f: F) -> impl FnOnce(&A) ->
         impl Drop for Restore {
             fn drop(&mut self) {
                 TEST_MODS.set(self.0);
-                crate::parts::TEST_PARTS.with_borrow_mut(|slot| *slot = self.1.take());
+                let displaced = crate::parts::TEST_PARTS
+                    .with_borrow_mut(|slot| std::mem::replace(slot, self.1.take()));
+                drop(displaced);
             }
         }
         let _restore = Restore(

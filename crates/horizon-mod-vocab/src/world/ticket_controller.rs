@@ -50,15 +50,9 @@ impl TicketController {
             return crate::parts::InstalledField::from_static(self.registered_id);
         }
         let slot = self.slot;
-        crate::parts::InstalledField::try_from_installed_with(
-            crate::parts::installed(),
-            move |installed| {
-                installed
-                    .controllers
-                    .get(slot as usize)
-                    .map(|info| info.id.as_ref())
-            },
-        )
+        crate::parts::InstalledField::try_from_field(controllers(), move |table| {
+            table.get(slot as usize).map(|info| info.id.as_ref())
+        })
         .unwrap_or_else(|| crate::parts::InstalledField::from_static(""))
     }
     /// The controller in slot `slot` of the installed table. For the game.
@@ -100,10 +94,9 @@ impl TicketController {
     }
     fn info(self) -> Option<crate::parts::InstalledField<ControllerInfo>> {
         let slot = self.slot;
-        crate::parts::InstalledField::try_from_installed_with(
-            crate::parts::installed(),
-            move |installed| installed.controllers.get(slot as usize),
-        )
+        crate::parts::InstalledField::try_from_field(controllers(), move |table| {
+            table.get(slot as usize)
+        })
     }
 }
 

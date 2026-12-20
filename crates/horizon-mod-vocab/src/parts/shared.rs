@@ -215,6 +215,8 @@ impl std::fmt::Debug for InstalledGuard {
 ///
 /// Dereferences to the field, so declaration tables read like the slices
 /// they replace while keeping the owning installation alive.
+// no wire: an owning handle into the installed table; the field it reads crosses separately.
+// exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct InstalledField<T: ?Sized + 'static> {
     owner: Option<InstalledGuard>,
     pick: Pick<T>,
@@ -241,6 +243,10 @@ impl<T: ?Sized> Clone for Pick<T> {
 }
 
 impl<T: ?Sized> InstalledField<T> {
+    /// The installation epoch this field reads, 0 when it retains none.
+    pub fn installation_epoch(&self) -> u64 {
+        self.owner.as_ref().map_or(0, |owner| owner.epoch)
+    }
     pub(crate) fn from_installed(
         owner: Option<InstalledGuard>,
         empty: &'static T,
@@ -264,6 +270,28 @@ impl<T: ?Sized> InstalledField<T> {
             },
             None => Self::from_static(empty),
         }
+    }
+
+    /// A sub-field of another retained field, present only when `pick` finds it.
+    pub(crate) fn try_from_field<U: ?Sized + 'static>(
+        field: InstalledField<U>,
+        pick: impl Fn(&U) -> Option<&T> + Send + Sync + 'static,
+    ) -> Option<Self> {
+        pick(&field)?;
+        Some(Self {
+            owner: field.owner.clone(),
+            pick: Pick::Captured(Arc::new(move |installed| {
+                let parent = match &field.pick {
+                    Pick::Field(get, empty) => field
+                        .owner
+                        .as_ref()
+                        .map_or(*empty, |owner| get(owner)),
+                    Pick::Captured(get) => get(installed),
+                    Pick::Owned(owned) => owned,
+                };
+                pick(parent).expect("sub-field checked present")
+            })),
+        })
     }
 
     /// A field only some installations have: `None` when this one does not.

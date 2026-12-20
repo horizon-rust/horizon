@@ -643,21 +643,16 @@ pub fn general_type_catalog() -> Arc<GeneralTypeCatalog> {
         return catalog;
     }
     thread_local! {
-        // The declarations are retained beside the catalog: their address
-        // is the cache key, and retaining them keeps a released game's
-        // address from answering for the next installation.
-        static CACHED: std::cell::RefCell<
-            Option<(
-                mod_api::InstalledField<[mod_api::__private::GeneralEntityTypeDeclaration]>,
-                Arc<GeneralTypeCatalog>,
-            )>,
-        > = const { std::cell::RefCell::new(None) };
+        // Keyed by installation epoch alone: retaining the declarations
+        // would keep a released game's table alive in this cache.
+        static CACHED: std::cell::RefCell<Option<(u64, Arc<GeneralTypeCatalog>)>> =
+            const { std::cell::RefCell::new(None) };
     }
     let declarations = mod_api::__private::general_entity_type_declarations();
-    let at = declarations.as_ptr() as usize;
+    let epoch = declarations.installation_epoch();
     CACHED.with(|cached| {
         if let Some((frozen, catalog)) = &*cached.borrow()
-            && frozen.as_ptr() as usize == at
+            && *frozen == epoch
         {
             return catalog.clone();
         }
@@ -671,7 +666,7 @@ pub fn general_type_catalog() -> Arc<GeneralTypeCatalog> {
                 unreachable!("duplicate general entity type at freeze: {duplicate}")
             },
         ));
-        *cached.borrow_mut() = Some((declarations, catalog.clone()));
+        *cached.borrow_mut() = Some((epoch, catalog.clone()));
         catalog
     })
 }
