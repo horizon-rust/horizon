@@ -657,6 +657,21 @@ pub(super) fn preload_launch_world(
     }
 }
 
+/// The launch world's preload, which began beside a core load that then failed (its resource
+/// packs did not load) and read their root: forgotten, so the load that follows over the game's
+/// own resources starts its own. The thread already running finishes on its own and leaves
+/// what it read to the next `forget_shared_data`.
+pub(super) fn discard_launch_preload() {
+    discard_started(&mut PRELOAD.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
+/// `discard_launch_preload` on a given state, so a test can check it without the shared one.
+fn discard_started(preload: &mut Preload) {
+    if matches!(*preload, Preload::Started { .. }) {
+        *preload = Preload::Idle;
+    }
+}
+
 /// A world opens: what `preload_world_data` read is the world's from now on.
 pub(super) fn world_data_used() {
     *PRELOAD.lock().unwrap_or_else(|e| e.into_inner()) = Preload::Used;
@@ -1596,6 +1611,25 @@ mod tests {
             matches!(preload, Preload::Idle),
             "releasing an idle preload keeps it idle"
         );
+    }
+
+    /// A launch's preload started beside a core whose packs then failed is forgotten, so the
+    /// load over the game's own resources starts its own; one a world already uses, or none,
+    /// stays as it is.
+    #[test]
+    fn a_launch_preload_over_failed_packs_is_forgotten() {
+        let mut preload = Preload::Started {
+            thread: std::thread::spawn(|| {}),
+            left: None,
+        };
+        discard_started(&mut preload);
+        assert!(matches!(preload, Preload::Idle));
+        let mut used = Preload::Used;
+        discard_started(&mut used);
+        assert!(matches!(used, Preload::Used), "a world's data is not dropped");
+        let mut idle = Preload::Idle;
+        discard_started(&mut idle);
+        assert!(matches!(idle, Preload::Idle));
     }
 
     #[test]

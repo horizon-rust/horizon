@@ -645,10 +645,15 @@ pub(super) fn load_resources(
     let (core, loaded_gui, resolved) = loop {
         let (ui, core) = std::thread::scope(|scope| {
             let core = Step::spawn(scope, parallel, "core", || {
-                // A failed pack starts core again from the game's own
-                // resources, which the world's preload must read: with packs
-                // it waits for the core that loaded.
-                let early = launch_world.filter(|_| root == vanilla_root);
+                // The world's preload starts as soon as the registry and the
+                // biomes are in, with the packs' root too: its worldgen data
+                // and decoration (3 to 6 s on a desktop, about four times
+                // that on a phone) then run beside the rest of core rather
+                // than after it. A failed pack starts core again from the
+                // game's own resources, which the preload must read: that
+                // drops this one first (`discard_launch_preload`).
+                let early = launch_world
+                    .filter(|_| root == vanilla_root || std::env::var_os("HORIZON_LATE_PRELOAD").is_none());
                 startup::time("core", || {
                     load_core(
                         &resolved,
@@ -682,6 +687,7 @@ pub(super) fn load_resources(
         pack_error = Some(failure);
         can_rollback = false;
         root = vanilla_root.to_path_buf();
+        world_loading::discard_launch_preload();
         resolved = client_reload::stage_runtime_sprites(
             horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
             &runtime_sprites,
