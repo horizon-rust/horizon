@@ -759,18 +759,37 @@ impl Game<'_> {
                 full(front),
                 1.0,
             );
-            let b = c - out_dir * d;
-            quad(
-                [
-                    b + right * hw - up * hh,
-                    b - right * hw - up * hh,
-                    b - right * hw + up * hh,
-                    b + right * hw + up * hh,
-                ],
-                -out_dir,
-                full(back),
-                0.8,
+            let (slo, shi) = (
+                std::array::from_fn::<f64, 3, _>(|i| lo[i] - s[i] * 0.5 + 1.0e-7),
+                std::array::from_fn::<f64, 3, _>(|i| hi[i] - s[i] * 0.5 - 1.0e-7),
             );
+            let mut backing_opaque = true;
+            'backing: for x in slo[0].floor() as i32..=shi[0].floor() as i32 {
+                for y in slo[1].floor() as i32..=shi[1].floor() as i32 {
+                    for z in slo[2].floor() as i32..=shi[2].floor() as i32 {
+                        if !horizon_client_gameplay::occlusion_culling::opaque(
+                            self.res.facts().get(self.world.block(x, y, z)),
+                        ) {
+                            backing_opaque = false;
+                            break 'backing;
+                        }
+                    }
+                }
+            }
+            let b = c - out_dir * d;
+            if !backing_opaque {
+                quad(
+                    [
+                        b + right * hw - up * hh,
+                        b - right * hw - up * hh,
+                        b - right * hw + up * hh,
+                        b + right * hw + up * hh,
+                    ],
+                    -out_dir,
+                    full(back),
+                    0.8,
+                );
+            }
             // Edges: a one-pixel strip of the back texture.
             let strip = [
                 [back.u0, back.v0 + (back.v1 - back.v0) / 16.0],
