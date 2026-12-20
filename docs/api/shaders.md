@@ -226,7 +226,7 @@ keeps drawing. What a pack works with:
   shade and hurt flash, its light and a normal, with the material stage's shadow maps and coloured lights. It returns
   the material stage's `Surface`, so a pack lights both with one function. The game draws every
   `kind` through it (0 to 4), the hand under `blend = "gamma"` (or into the world picture before post stages under
-  `hand = "scene"`); the reference lists what stays Horizon's.
+  `hand = "scene"`). Engine TAA and frame generation keep the hand in the overlay. The reference lists what stays Horizon's.
 - **`[frame] primaries`**: `"bt709"` (the default) or `"bt2020"`, the primaries of every colour a stage reads or
   returns. BT.2020 holds colours outside sRGB, which HDR displays show. It needs `blend = "linear"`. `Frame` says
   which in `primaries`, with that space's luminance weights in `luminance`, after `black_level`. `"bt2020"` passes
@@ -347,8 +347,8 @@ An overlay showing what each pass draws (F3 already shows what each costs).
   largest storage binding, resources that don't fit in video memory, or a pass binding more than the device takes.
 - 2026-12-19: API 0.2 (addition): `[entity] hand = "scene"` (`"overlay"` by default) draws the first-person hand
   and what it holds into the world picture before the post stages with its own projection and dedicated depth
-  (leaving `scene_depth` intact), including under HDR output and `[frame] blend = "linear"` (frame generation
-  still draws it after). Raster and compute `[[post]]` passes get `hand_mask` (`texture_2d<f32>`, binding 64,
+  (leaving `scene_depth` intact), including under HDR output and `[frame] blend = "linear"`. Engine TAA and frame
+  generation keep the overlay. Raster and compute `[[post]]` passes get `hand_mask` (`texture_2d<f32>`, binding 64,
   `R8Unorm`): `1.0` where the hand drew and `0.0` elsewhere. Without the key nothing changes (#25322).
 - 2026-12-16: API 0.2 (fix): block entities kept on the GPU (chests, signs, banners, shulker boxes and the
   other cached ones) cast into a pack's `shadow_map` like the rest of the entities, in view or not (#24899, step 5 of #14583).

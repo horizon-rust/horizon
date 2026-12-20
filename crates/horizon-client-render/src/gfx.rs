@@ -58,6 +58,12 @@ fn taa_allowed(title: bool, shaders_pack: bool, executor: Option<external::Capab
     !title && !shaders_pack && executor.is_none_or(|c| c.engine_resolve)
 }
 
+/// Engine TAA and frame generation reproject the world with its depth, which the hand
+/// leaves untouched. Keep the hand in the overlay when either resolves this frame.
+fn scene_hand_allowed(taa_allowed: bool, taa_enabled: bool, frame_generation: bool) -> bool {
+    !(frame_generation || (taa_allowed && taa_enabled))
+}
+
 /// What TAA's history is drawn under this frame: a native pack's world frame (`pack`) is lit
 /// for the display its `Frame` describes; any other frame keys as without a pack.
 fn taa_light_key(
@@ -12104,7 +12110,7 @@ impl Renderer {
                 .is_some();
         let scene_hand = frame.hand.len() >= 4
             && !pack_draws_hand
-            && fg_frames.is_none()
+            && scene_hand_allowed(taa, self.world_post.taa, fg)
             && scaled.is_some()
             && (self.external.as_deref())
                 .filter(|_| !frame.title)
@@ -15339,7 +15345,7 @@ impl Renderer {
         }
         // `[entity] hand = "scene"`: draw the first-person hand into the world target with its
         // own projection and dedicated depth (leaving `scene_depth` intact), and mark its pixels
-        // in `hand_mask`; on frames without a scene hand (or frame generation), clear the mask.
+        // in `hand_mask`. Clear the mask on frames without a scene hand.
         let mut scene_hand_drawn = false;
         if let Some((color, _)) = &scaled
             && native_post
@@ -15348,7 +15354,7 @@ impl Renderer {
         {
             let size = color.texture().size();
             let fits = hand.mask.texture().size() == size && hand.depth.texture().size() == size;
-            if scene_hand && fg_frames.is_none() && fits {
+            if scene_hand && fits {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("First-person hand (scene)"),
                     color_attachments: &[

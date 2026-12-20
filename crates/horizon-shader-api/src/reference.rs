@@ -465,8 +465,9 @@ Where the first-person hand and what it holds are drawn: `\"overlay\"` (the defa
 frame after the post stages, with their own depth, so post effects, `[tonemap]` and `scene_depth` don't see them.
 Under `hand = \"scene\"` Horizon draws them into the world picture before the post stages, with their own projection
 and a dedicated depth buffer so `scene_depth` stays the world's depth; post effects and `[tonemap]` run over them,
-including under HDR output and `[frame] blend = \"linear\"` (frame generation still draws the hand after, as it
-interpolates the world alone). Raster and compute `[[post]]` passes then also get `hand_mask` (a `texture_2d<f32>`
+including under HDR output and `[frame] blend = \"linear\"`. When Horizon's TAA or frame generation runs, the hand
+falls back to the overlay to keep it out of the world's history. A pack with `[[post]]` replaces Horizon's TAA,
+so it still gets the scene hand. Raster and compute `[[post]]` passes also get `hand_mask` (a `texture_2d<f32>`
 at binding 64, `R8Unorm`): `1.0` where the hand drew and `0.0` elsewhere, so temporal passes can leave it out of
 history while it has no motion vectors. Under `[entity] hand = \"scene\"` and `[entity] surface = true`, the hand
 still writes no surface target. Without the key nothing changes: `hand_mask` isn't in any prelude.
@@ -513,7 +514,8 @@ By default (`[entity] hand = \"overlay\"`), the first-person hand is drawn where
 frame after the post stages, with its own projection and a depth of its own: `scene_depth` and the post stages don't
 see it, and temporal passes and upscaling leave it alone. With `[entity] hand = \"scene\"`, it is drawn into the
 world picture before the post stages (with its own projection and dedicated depth, leaving `scene_depth` intact),
-and `hand_mask` marks its pixels for raster and compute `[[post]]` passes; frame generation still draws it after.
+and `hand_mask` marks its pixels for raster and compute `[[post]]` passes. When Horizon runs TAA or frame generation,
+it draws the hand over the finished frame instead.
 What it holds has its item's `entity_material`, the arm 0. Under `hand = \"overlay\"`, where the frame isn't in the
 world's format and gamma (`[frame] blend = \"linear\"`), and with HDR output or frame generation, Horizon lights the
 hand itself, as without the stage.

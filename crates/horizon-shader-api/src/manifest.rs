@@ -64,6 +64,7 @@ pub enum Hand {
     /// Into the world picture before the post stages, with its own projection and dedicated
     /// depth (leaving `scene_depth` intact): post effects and `[tonemap]` run over it, and
     /// `hand_mask` marks its pixels so temporal passes can leave it out of history.
+    /// Engine TAA and frame generation fall back to the overlay.
     Scene,
 }
 
