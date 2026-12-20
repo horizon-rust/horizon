@@ -821,8 +821,9 @@ pub struct ItemView {
     /// Typed snapshot for supported mob equipment views. `None` leaves this
     /// family unprojected and unsupported; an empty compound is actual absence.
     pub custom_data: Option<horizon_core::nbt::Tag>,
-    /// The stack's component patch as saved (`components_tag`); prototype
-    /// defaults are not in it.
+    /// The stack's effective components (its item's prototype under its
+    /// patch, removals out) when a builder projected them; `None` leaves
+    /// exact component tests reading a hand-built patch alone (#25607).
     pub components: Option<horizon_core::nbt::Tag>,
 }
 /// Query snapshot of supported known movement, in blocks/tick, and actual fall distance.
@@ -1104,10 +1105,18 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
         );
         let (damage, data) = crate::item_data::decode_components(Some(&patch));
         let expected = crate::item_data::components_tag(damage, data.as_deref());
-        // shortcut: the patch lacks prototype defaults, so an exact match on a
-        // default-only component fails; project the defaults if a pack needs it.
+        // `DataComponentGetter.get` falls back to the item prototype, which a projected
+        // view already carries in `components`; an unprojected view reads its patch alone.
+        // The expected side re-encodes through the live patch, which drops entries at their
+        // zero value (`repair_cost: 0`), so a dropped entry compares as the JSON value itself,
+        // the decoded component vanilla holds (#25607).
         let actual = it.components.as_ref().and_then(|c| c.get(&id));
-        if expected.as_ref().and_then(|c| c.get(&id)) != actual {
+        let wanted = expected
+            .as_ref()
+            .and_then(|c| c.get(&id))
+            .cloned()
+            .or_else(|| Some(crate::scoreboard::json_to_tag(want)));
+        if wanted.as_ref() != actual {
             return false;
         }
     }
