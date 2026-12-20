@@ -1186,9 +1186,7 @@ fn set_setting(s: &mut backend::Settings, key: &str, value: &str) -> Result<(), 
             if value == "default" || value.is_empty() {
                 s.custom_cert_path = None;
             } else {
-                if let Err(why) = horizon_launcher::proxy::validate_cert_file(value) {
-                    return Err(why);
-                }
+                horizon_launcher::proxy::validate_cert_file(value)?;
                 s.custom_cert_path = Some(value.to_string());
             }
         }
