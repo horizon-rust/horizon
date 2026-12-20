@@ -11,14 +11,17 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from tests.environment import patched_environment
+
+if __package__:
+    from .environment import patched_environment, workflow_bash
+else:
+    from environment import patched_environment, workflow_bash
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -31,12 +34,11 @@ VERIFY_PARTS = ("verify-scope", "verify-tree", "verify-lint", "verify-server", "
 WINDOWS_WASM_JOB = "verify-windows-wasm-cache"
 # native-clippy runs on hosted Windows/macOS, so verify judges it alongside the pooled parts above.
 VERIFY_NEEDS = (*VERIFY_PARTS, WINDOWS_WASM_JOB, "native-clippy")
-# On Windows the bash on PATH is Git's; a bare "bash" there would be WSL's (tests/test_pr_ready.py).
-BASH = shutil.which("bash")
+BASH = workflow_bash()
 
 
 def bash_at_least(major: int, minor: int) -> bool:
-    """Whether the bash on PATH is this version or later. `set -u` treats an empty array as unbound before 4.4, and
+    """Whether the selected bash is this version or later. `set -u` treats an empty array as unbound before 4.4, and
     macOS ships 3.2; the plan step expands one."""
     if not BASH:
         return False
@@ -1002,18 +1004,30 @@ class VerifyGateTests(unittest.TestCase):
                                                "MOD_API": "${{ steps.rust.outputs.mod_api }}",
                                                "WINDOWS_WASM_CACHE": "${{ steps.rust.outputs.windows_wasm_cache }}"})
 
-    def test_windows_cache_and_store_tests_run_natively_only_on_selected_pull_requests(self):
+    def test_windows_cache_and_store_tests_run_as_parallel_legs_on_selected_pull_requests_and_pushes(self):
         job = self.jobs[WINDOWS_WASM_JOB]
         self.assertEqual(job["needs"], "verify-scope")
+        # A push (main's own) is what saves each leg's cache; verify-scope still selects the legs on a pull request.
         self.assertEqual(job["if"],
-                         "github.event_name == 'pull_request' && needs.verify-scope.outputs.windows_wasm_cache != 'false'")
+                         "(github.event_name == 'pull_request' || github.event_name == 'push') && "
+                         "needs.verify-scope.outputs.windows_wasm_cache != 'false'")
+        self.assertEqual(job["name"], "verify (Windows Wasm cache, ${{ matrix.leg }})")
         self.assertEqual(job["runs-on"], "windows-latest")
         self.assertEqual(job["permissions"], {"contents": "read"})
-        checkout, version, toolchain, test, store_test = job["steps"]
+        self.assertEqual(job["strategy"], {"fail-fast": False, "matrix": {"include": [
+            {"leg": "mod-wasm", "cache-key": "windows-mod-wasm-cache"},
+            {"leg": "chunk-store", "cache-key": "windows-chunk-store-cache"}]}})
+        checkout, version, toolchain, cache, test, store_test = job["steps"]
         self.assertIs(checkout["with"]["persist-credentials"], False)
         self.assertIn("tools/ci/rust-version", version["run"])
         self.assertEqual(toolchain["with"]["toolchain"], "${{ steps.rust.outputs.version }}-x86_64-pc-windows-msvc")
+        # Each leg restores its own shared-key cache, saved only from main's pushes, as native-clippy's is.
+        self.assertTrue(cache["uses"].startswith("Swatinem/rust-cache@"), cache["uses"])
+        self.assertEqual(cache["with"], {"shared-key": "${{ matrix.cache-key }}",
+                                         "save-if": "${{ github.ref == 'refs/heads/main' }}"})
+        self.assertEqual(test["if"], "${{ matrix.leg == 'mod-wasm' }}")
         self.assertEqual(test["run"], "cargo test --locked --target x86_64-pc-windows-msvc -p horizon-mod-wasm --lib module_cache")
+        self.assertEqual(store_test["if"], "${{ matrix.leg == 'chunk-store' }}")
         self.assertEqual(store_test["env"]["CARGO_PROFILE_TEST_OPT_LEVEL"], "2")
         self.assertEqual(store_test["run"], "cargo test --locked --target x86_64-pc-windows-msvc -p horizon-chunk-store --features test-support")
 
@@ -1164,7 +1178,11 @@ class InstallRustTests(unittest.TestCase):
                 path = Path(scratch) / name
                 path.write_text("#!/usr/bin/env bash\n" + body, newline="\n")
                 path.chmod(0o755)
-            env = {**os.environ, "HOSTED": "true", **env, "PATH": scratch + os.pathsep + os.environ["PATH"]}
+            # These tests cover apt beside rustup, not sccache: without the opt-out an inherited GITHUB_ENV on a
+            # hosted runner sends install_rust.sh into its real sccache download (120 s per attempt, 3 retries),
+            # past the 60 s cap below, instead of the warn-and-compile-uncached path.
+            env = {**os.environ, "HOSTED": "true", "HORIZON_NO_SCCACHE": "1", **env,
+                   "PATH": scratch + os.pathsep + os.environ["PATH"]}
             return subprocess.run([BASH, str(ROOT / "tools/ci/install_rust.sh"), *packages], env=env,
                                   capture_output=True, text=True, timeout=60)
 

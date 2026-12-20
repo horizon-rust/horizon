@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -853,10 +854,11 @@ class SdkPairTests(unittest.TestCase):
 
     def test_an_sdk_asset_is_trusted_only_under_the_forks_signature_for_its_own_tag(self):
         folder = Path.cwd() / "SDK assets"
-        command = nightly.signature_check("a" * 40, folder, ["sdk.json"])
+        with mock.patch.object(nightly.train, "REPO", "someone/horizon"):
+            command = nightly.signature_check("a" * 40, folder, ["sdk.json"])
         self.assertEqual(command[:6], ["cargo", "run", "--locked", "--quiet", "-p", "horizon-release-sign"])
         arguments = command[command.index("--") + 1:]
-        self.assertEqual(arguments, ["verify", "--repository", "horizon-rust/horizon", "--tag", "sdk-" + "a" * 40,
+        self.assertEqual(arguments, ["verify", "--repository", "someone/horizon", "--tag", "sdk-" + "a" * 40,
                                      "--only", "sdk.json", str(folder)])
         self.assertNotIn("--publishing", command, "an unsigned SDK is refused, as the launcher refuses it")
 
@@ -1040,12 +1042,12 @@ class OffMainDryRunTests(unittest.TestCase):
         # one exception is the vanilla data, which a dry run needs to build at all: its two secrets go to the game
         # build alone, which gives them only to its data jobs, and only for main's commit or a dry-run/* branch's
         # (game-build.yml's plan; tests/test_ci_parity_fuzz.py).
-        data = {f"      {name}: ${{{{ secrets.{name} }}}}" for name in ("VANILLA_DATA_DEPLOY_KEY", "VANILLA_DATA_PASSPHRASE")}
+        data = {f"      {name}: ${{{{ secrets.{name} }}}}" for name in ("VANILLA_DATA_DEPLOY_KEY", "VANILLA_DATA_PASSPHRASE_26_4")}
         self.assertLessEqual(data, set(build.splitlines()))
         for line in build.splitlines():
             if ("secrets." in line or "'release'" in line) and line not in data:
                 self.assertIn(dry, line)
-        self.assertEqual(set(jobs["build"]["secrets"]), {"VANILLA_DATA_DEPLOY_KEY", "VANILLA_DATA_PASSPHRASE"})
+        self.assertEqual(set(jobs["build"]["secrets"]), {"VANILLA_DATA_DEPLOY_KEY", "VANILLA_DATA_PASSPHRASE_26_4"})
         self.assertEqual(set(jobs["sdk-publish"]["secrets"]), {"RELEASE_SIGNING_KEY", "RELEASE_SIGNING_KEY_NEXT"})
         self.assertIn(dry, jobs["sdk-publish"]["with"]["publish"])
         sdk = yaml.safe_load((WORKFLOWS / "sdk-publish.yml").read_text())["jobs"]
@@ -1162,11 +1164,14 @@ class PrebuiltGameBaseTests(unittest.TestCase):
                    **{key: values[key] for key in step["env"]}}
             # The steps call nested `bash tools/ci/...` and `python3` as a runner resolves them; on
             # Windows both names can be stubs (WSL, the Store), so the harness bash's folder and a
-            # folder holding a python3 copy of the base interpreter (not a venv redirector) go first.
+            # folder holding a python3 script that runs this interpreter go first. A copy of python.exe
+            # would not start where its folder is off PATH (its DLL stays there) or the install is not
+            # registered, and a venv's redirector does not start away from its venv.
             harness = folder / "harness-bin"
             harness.mkdir(exist_ok=True)
             if os.name == "nt":
-                shutil.copy(getattr(sys, "base_executable", sys.executable), harness / "python3.exe")
+                with open(harness / "python3", "w", newline="\n", encoding="utf-8") as shim:
+                    shim.write(f'#!/bin/sh\nexec {shlex.quote(Path(sys.executable).as_posix())} "$@"\n')
             env["PATH"] = os.pathsep.join([str(harness), str(Path(BASH).parent), env["PATH"]])
             done = subprocess.run([BASH, "-c", step["run"]], cwd=folder / step["working-directory"],
                                   env=env, capture_output=True, text=True)

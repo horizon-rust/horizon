@@ -404,13 +404,14 @@ pub(super) fn mark_fresh(tag: &mut Tag) {
 const SAME_LEVEL_MOVE: &str = "horizon:same_level_move";
 
 /// `PrimedTnt.readAdditionalSaveData`: `getShortOr("fuse", 80)` accepts any
-/// numeric tag; floating values floor to int before the short narrowing.
+/// numeric tag; floating values floor and saturate into the short range
+/// (26.4 `NumericTag.shortValue`), integral tags wrap.
 pub(super) fn tnt_fuse(tag: &Tag) -> i32 {
-    i32::from(match tag.get("fuse") {
-        Some(Tag::Float(v)) => f32::from_bits(*v).floor() as i32 as i16,
-        Some(Tag::Double(v)) => f64::from_bits(*v).floor() as i32 as i16,
-        other => horizon_client::save::number(other).unwrap_or(80) as i16,
-    })
+    i32::from(
+        tag.get("fuse")
+            .and_then(horizon_client::nbt_path::short_value)
+            .unwrap_or(80),
+    )
 }
 
 /// Whether `tag` was queued as a move within its level; the mark comes off.
@@ -1459,6 +1460,9 @@ impl Game<'_> {
             self.persist.raw.insert(id, original);
         }
         self.others.push(other);
+        // `TextDisplay.readAdditionalSaveData`: a loaded text display's
+        // saved text resolves once, against the display itself.
+        self.resolve_loaded_text_display(id, kind);
         Some(id)
     }
     /// The compound of an entity Horizon does not simulate, with its current
@@ -2555,8 +2559,12 @@ impl Game<'_> {
             }
             self.prune_entity_memory();
             let fence = self.regions.abandoned.as_deref();
-            self.save
-                .save_entities_fenced(chunks, wait || census.is_some(), fence)?;
+            if !wait && census.is_some() {
+                self.save
+                    .save_entities_for_census(chunks, &held_keys, fence)?;
+            } else {
+                self.save.save_entities_fenced(chunks, wait, fence)?;
+            }
             if let Some(census) = census {
                 self.publish_provenance_census(horizon_core::provenance::Pass::Save, &census);
             }
@@ -2656,8 +2664,11 @@ impl Game<'_> {
         }
         self.prune_entity_memory();
         let fence = self.regions.abandoned.as_deref();
-        self.save
-            .save_entities_fenced(chunks, wait || census.is_some(), fence)?;
+        if !wait && census.is_some() {
+            self.save.save_entities_for_census(chunks, &keys, fence)?;
+        } else {
+            self.save.save_entities_fenced(chunks, wait, fence)?;
+        }
         if let Some(census) = census {
             self.publish_provenance_census(horizon_core::provenance::Pass::Save, &census);
         }
@@ -2839,7 +2850,7 @@ impl Game<'_> {
             .map(|(key, entities)| (*key, entities.len()))
             .collect();
         let saved = if census.is_some() {
-            self.save.save_entities(chunks)
+            self.save.save_entities_for_census(chunks, &keys, None)
         } else {
             self.save.save_entities_later(chunks)
         };
@@ -2930,7 +2941,17 @@ impl Game<'_> {
     /// for its own save. A player's is left to the callers that write it.
     pub(in crate::game) fn projectile_owner_uuid(&mut self, i: usize) -> Option<[i32; 4]> {
         let p = &self.creatures.projectiles[i];
-        match (p.owner_uuid, p.owner) {
+        let (owner_uuid, owner) = (p.owner_uuid, p.owner);
+        self.projectile_owner_uuid_of(owner_uuid, owner)
+    }
+    /// [`Self::projectile_owner_uuid`] of a projectile out of the list (one
+    /// landing its hit).
+    pub(in crate::game) fn projectile_owner_uuid_of(
+        &mut self,
+        owner_uuid: Option<[i32; 4]>,
+        owner: Option<Who>,
+    ) -> Option<[i32; 4]> {
+        match (owner_uuid, owner) {
             (Some(uuid), _) => Some(uuid),
             (None, Some(Who::Mob(id))) => Some(self.uuid_for(id)),
             _ => None,

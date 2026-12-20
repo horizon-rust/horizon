@@ -140,7 +140,7 @@ fn a_capability_this_build_does_not_know_blocks_only_its_version() {
     assert_eq!(listed.known(), [Capability::Registries]);
     assert_eq!(listed.unknown(), ["game-read"]);
     assert!(listed.unsupported().unwrap().contains("game-read"));
-    assert!(index.installable(hud, "26.3").is_none());
+    assert!(index.installable(hud, "26.4").is_none());
     let pack = index.project("cozy").unwrap();
     assert!(index.installable(pack, &pack.versions[0].game).is_some());
     // Written back, the unknown name stays.
@@ -320,6 +320,127 @@ fn a_modpack_whose_mod_was_left_out_is_left_out_too() {
 }
 
 #[test]
+fn manifest_requirements_keep_the_declared_version_requirement() {
+    let m = crate::Manifest::parse(
+        "id='user'\nname='User'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n\
+         [dependencies]\nlib='^1.0'\nfoo={version='*',optional=true}",
+    )
+    .unwrap();
+    let reqs = manifest_requirements(&m);
+    assert_eq!(reqs.len(), 1, "optional dependencies are not requirements");
+    assert_eq!(reqs[0].id, "lib");
+    assert!(reqs[0].sha256.is_empty(), "unpinned: no particular file");
+    let req = semver::VersionReq::parse(&reqs[0].version).unwrap();
+    assert!(req.matches(&semver::Version::parse("1.5.0").unwrap()));
+    assert!(!req.matches(&semver::Version::parse("2.0.0").unwrap()));
+}
+
+#[test]
+fn a_mods_unpinned_requirement_needs_a_satisfying_version_in_the_index() {
+    let mut index = sample();
+    index.projects[0].versions[0].dependencies = vec![Requirement {
+        id: "glow".into(),
+        version: "^1".into(),
+        sha256: String::new(),
+    }];
+    let kept = reread(&index);
+    assert!(
+        kept.project("coords_hud").is_some(),
+        "glow 1.0.0 satisfies ^1"
+    );
+    // Short versions like "1" (valid in manifests via `parse_version`) also satisfy "^1".
+    let mut short = index.clone();
+    short
+        .projects
+        .iter_mut()
+        .find(|p| p.id == "glow")
+        .unwrap()
+        .versions[0]
+        .version = "1".into();
+    let kept_short = reread(&short);
+    assert!(
+        kept_short.project("coords_hud").is_some(),
+        "short version 1 satisfies ^1"
+    );
+    kept_short.check().unwrap();
+    assert!(
+        kept.project("coords_hud").unwrap().versions[0]
+            .requires
+            .is_empty(),
+        "mod dependencies stay out of `requires` so older launchers do not drop the mod"
+    );
+    kept.check().unwrap();
+
+    index.projects[0].versions[0].dependencies[0].version = "^9".into();
+    let gone = reread(&index);
+    assert!(gone.project("coords_hud").is_none());
+    assert!(
+        gone.left_out
+            .iter()
+            .any(|l| l.id == "coords_hud"
+                && l.reason.contains("no version in the index satisfies")),
+        "{:?}",
+        gone.left_out
+    );
+    gone.check().unwrap();
+}
+
+#[test]
+fn a_mod_whose_unpinned_dependency_was_left_out_is_left_out_too() {
+    let mut index = sample();
+    index.projects[0].versions[0].dependencies = vec![Requirement {
+        id: "glow".into(),
+        version: "^1".into(),
+        sha256: String::new(),
+    }];
+    index.projects[2].versions[0].file.url = "http://example.org/glow.hshader".into();
+    let index = reread(&index);
+    assert!(index.project("glow").is_none());
+    assert!(
+        index.project("coords_hud").is_none(),
+        "a version naming a left-out dependency goes too"
+    );
+    assert!(
+        index
+            .left_out
+            .iter()
+            .any(|l| l.id == "coords_hud" && l.reason.contains("not in the index")),
+        "{:?}",
+        index.left_out
+    );
+    index.check().unwrap();
+}
+
+#[test]
+fn mod_facts_tolerate_legacy_index_without_dependencies_and_verify_populated_dependencies() {
+    let mut index = sample();
+    let project = &mut index.projects[0];
+    let facts = Facts {
+        id: Some(project.id.clone()),
+        version: Some(project.versions[0].version.clone()),
+        api: project.versions[0].api.clone(),
+        side: project.versions[0].side,
+        capabilities: project.versions[0].capabilities.known().to_vec(),
+        dependencies: vec![Requirement {
+            id: "glow".into(),
+            version: "^1".into(),
+            sha256: String::new(),
+        }],
+        ..Facts::default()
+    };
+    // Legacy index entry (published before `dependencies` existed) leaves it empty: still accepted.
+    assert!(project.versions[0].dependencies.is_empty());
+    facts.matches(project, &project.versions[0]).unwrap();
+
+    // Populated matching `dependencies` passes; mismatched `dependencies` fails.
+    project.versions[0].dependencies = facts.dependencies.clone();
+    facts.matches(project, &project.versions[0]).unwrap();
+
+    project.versions[0].dependencies[0].id = "other_mod".into();
+    assert!(facts.matches(project, &project.versions[0]).is_err());
+}
+
+#[test]
 fn an_id_listed_twice_leaves_out_both() {
     let mut index = sample();
     let twin = index.projects[2].clone();
@@ -440,8 +561,8 @@ fn the_newest_unrevoked_version_for_this_game_is_installed() {
     newer.file.sha256 = "2".repeat(64);
     index.projects[0].versions.insert(0, newer);
     let p = index.project("coords_hud").unwrap();
-    assert_eq!(index.installable(p, "26.3").unwrap().version, "0.2.0");
-    assert_eq!(index.installable(p, "26.4"), None);
+    assert_eq!(index.installable(p, "26.4").unwrap().version, "0.2.0");
+    assert_eq!(index.installable(p, "26.3"), None);
     index.revoked.push(Revoked {
         id: "coords_hud".into(),
         sha256: Some("2".repeat(64)),
@@ -449,10 +570,10 @@ fn the_newest_unrevoked_version_for_this_game_is_installed() {
         date: String::new(),
     });
     let p = index.project("coords_hud").unwrap();
-    assert_eq!(index.installable(p, "26.3").unwrap().version, "0.1.0");
+    assert_eq!(index.installable(p, "26.4").unwrap().version, "0.1.0");
     index.revoked.last_mut().unwrap().sha256 = None;
     let p = index.project("coords_hud").unwrap();
-    assert_eq!(index.installable(p, "26.3"), None);
+    assert_eq!(index.installable(p, "26.4"), None);
 }
 
 /// The shader pack `glow` with one version per API line in `apis`, newest first, each named
@@ -480,7 +601,7 @@ fn a_shader_pack_version_is_for_a_line_the_game_serves() {
     let picked = |apis: &[&str], served: &[&str]| {
         let glow = glow_for(&index, apis);
         index
-            .installable_for(&glow, "26.3", served)
+            .installable_for(&glow, "26.4", served)
             .map(|v| v.api.clone())
     };
     for (served, only_01, only_02, mixed) in [
@@ -499,9 +620,9 @@ fn a_shader_pack_version_is_for_a_line_the_game_serves() {
     // What this build itself serves is the answer where nothing names a game (the game's own
     // mod list), and only shader packs are asked.
     let old = glow_for(&index, &["0.1"]);
-    assert_eq!(index.installable(&old, "26.3"), None);
+    assert_eq!(index.installable(&old, "26.4"), None);
     let hud = index.project("coords_hud").unwrap();
-    assert!(index.installable_for(hud, "26.3", &["0.1"]).is_some());
+    assert!(index.installable_for(hud, "26.4", &["0.1"]).is_some());
     assert!(!needs_other_shader_api(hud, &hud.versions[0], &["0.1"]));
 }
 
@@ -645,6 +766,37 @@ fn shader_packs_pass_the_game_s_own_check() {
     );
     assert_eq!(Kind::Shader.extension(), Some("hshader"));
     assert!(open(&Kind::Shader).is_ok());
+}
+
+#[test]
+fn previous_game_candidates_are_limited_to_the_26_4_transition() {
+    let index = sample();
+    let mut project = index.project("coords_hud").unwrap().clone();
+    project.versions[0].game = "26.3".into();
+    for kind in [
+        Kind::Mod,
+        Kind::NativeMod,
+        Kind::ShaderPack,
+        Kind::ResourcePack,
+        Kind::DataPack,
+    ] {
+        project.kind = kind;
+        assert!(
+            index.installable(&project, "26.4").is_some(),
+            "{:?}",
+            project.kind
+        );
+        assert!(index.installable(&project, "26.5").is_none());
+    }
+    project.kind = Kind::Modpack;
+    assert!(index.installable(&project, "26.4").is_none());
+    project.kind = Kind::Mod;
+    project.versions[0].api = "0.1".into();
+    assert!(index.installable(&project, "26.4").is_none());
+    let mut shader = glow_for(&index, &["0.1"]);
+    shader.versions[0].game = "26.3".into();
+    assert!(index.installable_for(&shader, "26.4", &["0.2"]).is_none());
+    assert!(index.installable_for(&shader, "26.4", &["0.1"]).is_some());
 }
 
 /// A zip of `files` in `dir`, numbered like the pack helpers above.

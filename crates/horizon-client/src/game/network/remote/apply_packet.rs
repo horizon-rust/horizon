@@ -44,6 +44,20 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_protocol::attachment_sync::CHANNEL => {
                 self.remote_attachment_sync(&p.data);
             }
+            // The exact head yaw of entities, where the vanilla rotation packets carry
+            // a byte: applied as `RotateHead` applies its byte, but without the loss.
+            C::CustomPayload(p) if p.channel == horizon_protocol::head_rotation_sync::CHANNEL => {
+                match horizon_protocol::head_rotation_sync::decode(&p.data) {
+                    Ok(message) => {
+                        if let Some(r) = self.remote.as_mut() {
+                            for head in message.heads {
+                                r.head_lerps.insert(head.id, (head.yaw, 3));
+                            }
+                        }
+                    }
+                    Err(e) => log::debug!("Horizon: a bad head rotation sync: {e}"),
+                }
+            }
             // A mod-declared general entity paired by the server.
             C::CustomPayload(p) if p.channel == horizon_protocol::general_entity::CHANNEL => {
                 self.remote_general_entity(&p.data);
@@ -127,6 +141,7 @@ impl Game<'_> {
                 self.debug_subscriber.clear();
                 self.forget_synced_recipes();
                 self.level.hardcore = p.hardcore;
+                self.ui.death_time = 0;
                 // handleLogin: startWaitingForNewLevel with Reason.OTHER, which
                 // replaces ServerReconfigScreen.
                 if let Some(r) = self.remote.as_mut() {
@@ -141,6 +156,13 @@ impl Game<'_> {
                     r.clocks.clear();
                     r.clock_game_time = 0;
                     self.world.game_time = 0;
+                    // ...and fresh chat state: its nextChatIndex is 0, so a
+                    // backend switch that logs in again without reconfiguring
+                    // counts its chat from 0 too.
+                    r.next_chat_index = 0;
+                    r.signatures = Default::default();
+                    r.chat_validators.clear();
+                    r.chat_sessions.clear();
                 }
                 // handleLogin makes a new MultiPlayerGameMode (carried index 0) and a
                 // new LocalPlayer (slot 0, no effects, riding nothing: the server
@@ -205,6 +227,7 @@ impl Game<'_> {
                 }
             }
             C::Respawn(p) => {
+                self.ui.death_time = 0;
                 // The new LocalPlayer copies reduced debug info through its setter.
                 self.debug_entries.invalidate();
                 let old_player = self.remote.as_ref().map(|r| (r.entity_id, r.profile));
@@ -592,7 +615,7 @@ impl Game<'_> {
                 // VecDeltaCodec.decode: each step's position from the last.
                 let path = m.delta.as_ref().map(|d| match d {
                     play::VecDelta::Linear(_) => Path::Linear(d.end(base)),
-                    play::VecDelta::Stepped(steps) => {
+                    play::VecDelta::Stepped(steps, start_immediately) => {
                         let mut at = base;
                         Path::Stepped(
                             steps
@@ -602,6 +625,7 @@ impl Game<'_> {
                                     (at, *ticks)
                                 })
                                 .collect(),
+                            *start_immediately,
                         )
                     }
                 });
@@ -622,11 +646,16 @@ impl Game<'_> {
             C::EntityPositionSync(p) => {
                 let path = match p.path {
                     play::PositionPath::Linear(at) => Path::Linear(at),
-                    play::PositionPath::Stepped(steps) => Path::Stepped(steps),
+                    play::PositionPath::Stepped(steps, immediate) => {
+                        Path::Stepped(steps, immediate)
+                    }
                 };
                 // handleEntityPositionSync: the position codec's base is set.
                 if let Some(t) = self.remote.as_mut().and_then(|r| r.entities.get_mut(&p.id)) {
                     t.codec_base = path.end();
+                }
+                if let Some(r) = self.remote.as_mut() {
+                    r.head_lerps.insert(p.id, (p.head_yaw, 3));
                 }
                 self.remote_position_sync_and_file(p.id, path, p.yaw, p.pitch, p.on_ground);
             }
@@ -1215,6 +1244,18 @@ impl Game<'_> {
             }
             // The same packet for another entity: Entity.lerpMotion.
             C::SetEntityMotion(p) => self.remote_motion(p.id, p.velocity),
+            // ClientPacketListener.handleAddEntityMotion: the impulse added to this player's motion.
+            C::AddEntityMotion(p) if self.remote.as_ref().is_some_and(|r| r.entity_id == p.id) => {
+                if let Some(pl) = self.player.as_mut() {
+                    pl.velocity = Vec3::new(
+                        pl.velocity.x + p.impulse[0],
+                        pl.velocity.y + p.impulse[1],
+                        pl.velocity.z + p.impulse[2],
+                    );
+                }
+            }
+            // And to another entity's.
+            C::AddEntityMotion(p) => self.remote_add_motion(p.id, p.impulse),
             // ClientPacketListener.handleProjectilePowerPacket: the power a
             // hurting projectile accelerates by, sent bundled with its motion.
             C::ProjectilePower(p) => {
@@ -1546,7 +1587,11 @@ impl Game<'_> {
             // ClientPacketListener.handleSetHealth: LocalPlayer.hurtTo.
             C::SetHealth(p) => {
                 let previous = self.remote.as_ref().map(|r| r.health.0);
+                let revived = p.health > 0.0 && previous.is_some_and(|health| health <= 0.0);
                 let flash = self.remote.as_mut().is_some_and(|r| {
+                    if revived {
+                        r.death_message = None;
+                    }
                     r.health = (p.health, p.food, p.saturation);
                     std::mem::replace(&mut r.flash_on_set_health, true)
                 });
@@ -1562,6 +1607,16 @@ impl Game<'_> {
                     self.input_feedback(horizon_client::input_source::Feedback::Hurt(damage));
                 }
                 self.apply_remote_health();
+                // A server can heal a cancelled death without a Respawn, even after
+                // the twentieth dead tick. Resume this body, not a new player.
+                if revived {
+                    self.ui.death_time = 0;
+                    self.ui.death_confirm = None;
+                    if self.screen == Screen::Dead {
+                        self.set_screen(Screen::Playing);
+                        self.capture(true);
+                    }
+                }
                 // The death screen opens (or the respawn is asked for) with the
                 // death packet when the rule hides it.
                 let shown = self.remote.as_ref().is_none_or(|r| r.show_death_screen);
@@ -1569,7 +1624,6 @@ impl Game<'_> {
                 {
                     self.close_dialogs();
                     self.set_screen(Screen::Dead);
-                    self.ui.death_time = 0;
                     self.ui.death_confirm = None;
                     self.capture(false);
                 }
@@ -1593,7 +1647,6 @@ impl Game<'_> {
                     if self.remote.as_ref().is_none_or(|r| r.show_death_screen) {
                         self.close_dialogs();
                         self.set_screen(Screen::Dead);
-                        self.ui.death_time = 0;
                         self.ui.death_confirm = None;
                         self.capture(false);
                     } else {

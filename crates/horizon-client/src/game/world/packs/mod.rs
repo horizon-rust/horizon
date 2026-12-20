@@ -72,8 +72,8 @@ fn compose_root(
     base: horizon_assets::resource_source::ResourceRoot,
     enabled: &[Pack],
 ) -> horizon_client::Result<horizon_assets::resource_source::ResourceRoot> {
-    let overrides_leaves = packs::packs_override_leaves(enabled);
-    let source = packs::resources(base.source().clone(), enabled)?;
+    let (source, overrides_leaves) =
+        packs::resources_with_leaf_overrides(base.source().clone(), enabled)?;
     Ok(horizon_assets::resource_source::ResourceRoot::new(
         base.prepared().to_path_buf(),
         cache_dir(),
@@ -1115,7 +1115,7 @@ mod tests {
     fn resource_pack_overrides_mod_and_vanilla() {
         use std::fs;
         let vanilla =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.3");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.4");
         assert!(
             vanilla.join("facts.json").is_file(),
             "prepared vanilla data required"
@@ -1292,7 +1292,7 @@ mod tests {
         wait_for_worker(&reload);
         let start = Instant::now();
         assert!(reload.finished(Some(start)).is_none());
-        reload.overlay.frame(start, 1.0);
+        reload.overlay.frame(start, 1.0, 0.0);
         let before = start + Duration::from_millis(999);
         assert!(reload.finished(Some(before)).is_none());
         let ready = start + Duration::from_secs(1);

@@ -6,7 +6,7 @@ use super::{Game, Screen, native_mob_draw::PlayerRender, shoulders::shoulder_var
 use crate::game::crossbow::DEFAULT_CROSSBOW_CHARGE_TICKS;
 use horizon_client::{
     blocks::BlockFacts,
-    camera::{CameraEntity, CameraType, LivingCamera},
+    camera::{CameraEntity, CameraType, LivingCamera, lerp, lerp_d},
     collisions::SceneCollisions,
 };
 use horizon_client::{
@@ -242,6 +242,7 @@ fn player_mob_type(
         armor_toughness: 0.0,
         knockback_resistance: 0.0,
         jump_strength: 0.42,
+        spawn_reinforcements: 0.0,
         attributes: Default::default(),
         item_stack_limits: Default::default(),
         attribute_bounds: Default::default(),
@@ -395,6 +396,31 @@ impl Game<'_> {
             },
             facts: self.res.facts(),
         };
+        // `Camera.update`: the field of view is calculated and stored and
+        // the projection set up at the window size before aligning, as
+        // `getMaxZoom`'s near plane reads both. The fluid is taken at the
+        // eye; the rendered field of view still comes from `fov_degrees`
+        // at the aligned camera.
+        let eye = [
+            lerp_d(f64::from(partial), entity.previous[0], entity.position[0]),
+            lerp_d(f64::from(partial), entity.previous[1], entity.position[1])
+                + f64::from(lerp(partial, view.eye_height_old, view.eye_height)),
+            lerp_d(f64::from(partial), entity.previous[2], entity.position[2]),
+        ];
+        view.fov_option = self.settings.fov as i32 as f32;
+        let fov = view.calculate_fov(
+            partial,
+            self.settings.fov as i32,
+            self.fov_effect_scale(),
+            self.death_time(),
+            self.camera_fluid(eye),
+            false,
+        );
+        let [width, height] = self
+            .renderer
+            .as_ref()
+            .map_or([1, 1], |r| [r.config.width, r.config.height]);
+        view.setup_perspective(fov, width as f32, height.max(1) as f32);
         view.align_with_entity_distance(
             &entity,
             partial,
@@ -601,6 +627,7 @@ impl Game<'_> {
         let armor = self.armor.clone();
         let riding = self.riding.is_some();
         let hurt = p.health.hurt_animation_time;
+        let dead_or_dying = p.health.dead_or_dying();
         let avatar = self.avatar;
         let previous_position = self.previous_position;
         // LivingEntity.getBedOrientation: the model lies in the bed as
@@ -608,6 +635,21 @@ impl Game<'_> {
         let bed = self.sleeping.map_or(0, |head| self.bed_facing(head));
         let spectator = self.spectator();
         let ridden = self.ridden_body();
+        if !self.right || self.screen != Screen::Playing || dead_or_dying {
+            self.legacy_block_suppressed = None;
+        }
+        // Combat feel Legacy: mirror first-person 1.8.9 sword blocking in the local player's
+        // third-person arm pose without altering gameplay `self.using`.
+        let legacy_block = self.legacy_sword_blocking(main.as_ref(), self.offhand.as_ref());
+        let (using, using_off_hand, use_animation) = if legacy_block {
+            (
+                using.max(1),
+                false,
+                horizon_core::use_animation::UseAnimation::Block,
+            )
+        } else {
+            (using, using_off_hand, use_animation)
+        };
         let Some(m) = self.player_model.as_mut() else {
             return;
         };
@@ -2554,7 +2596,7 @@ mod preview_tests {
     #[test]
     fn an_invisible_body_keeps_its_armour() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4");
         let Some(kind) = player_type(&root) else {
             return;
         };
