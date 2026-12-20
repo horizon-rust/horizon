@@ -185,6 +185,7 @@ impl LaunchArguments {
                 | "--in-frame"
                 | "--no-server-thread"
                 | "--pregen"
+                | "--no-experimental-warning"
                 | "--warm-cache" => {
                     rest.push(Argument::Switch(arg));
                 }

@@ -2235,51 +2235,99 @@ fn a_customized_world_asks_for_a_backup_before_it_opens() {
     );
 }
 
+fn make_experimental(settings: &mut Tag) {
+    let nether = Tag::compound([
+        ("type", Tag::String("minecraft:the_nether".into())),
+        (
+            "generator",
+            Tag::compound([
+                ("type", Tag::String("minecraft:noise".into())),
+                ("settings", Tag::String("minecraft:nether".into())),
+                (
+                    "biome_source",
+                    Tag::compound([("type", Tag::String("minecraft:fixed".into()))]),
+                ),
+            ]),
+        ),
+    ]);
+    let overworld = Tag::compound([("type", Tag::String("minecraft:overworld".into()))]);
+    let end = Tag::compound([
+        ("type", Tag::String("minecraft:the_end".into())),
+        (
+            "generator",
+            Tag::compound([
+                ("type", Tag::String("minecraft:noise".into())),
+                ("settings", Tag::String("minecraft:end".into())),
+                (
+                    "biome_source",
+                    Tag::compound([("type", Tag::String("minecraft:the_end".into()))]),
+                ),
+            ]),
+        ),
+    ]);
+    if let Tag::Compound(map) = settings {
+        map.insert(
+            "dimensions".into(),
+            Tag::compound([
+                ("minecraft:overworld", overworld),
+                ("minecraft:the_nether", nether),
+                ("minecraft:the_end", end),
+            ]),
+        );
+    }
+}
+
+#[test]
+fn an_experimental_world_opens_at_once_with_the_warning_switched_off() {
+    let mut f = Fixture::new();
+    f.world("Exp", "Exp");
+    set_world_gen(&f, "Exp", make_experimental);
+    f.title.skip_experimental_warning = true;
+    let world = only_world(&f);
+    assert_eq!(
+        f.title.play(world),
+        Action::Play {
+            folder: "Exp".into()
+        }
+    );
+    assert!(!matches!(f.title.mode, Mode::BackupBeforeUpgrade { .. }));
+}
+
+#[test]
+fn switching_the_experimental_warning_off_keeps_the_customized_question() {
+    let mut f = Fixture::new();
+    f.world("Custom", "Custom");
+    set_world_gen(&f, "Custom", |settings| {
+        if let Tag::Compound(map) = settings {
+            map.insert(
+                "legacy_custom_options".into(),
+                Tag::String("{\"seaLevel\":63}".into()),
+            );
+        }
+    });
+    f.title.skip_experimental_warning = true;
+    let world = only_world(&f);
+    assert_eq!(f.title.play(world), Action::None);
+    assert!(matches!(
+        f.title.mode,
+        Mode::BackupBeforeUpgrade {
+            stem: Some(StemIssue::Customized),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn the_experimental_warning_is_on_by_default() {
+    // Not toggled here: the switch is process-wide and other tests build titles in parallel.
+    assert!(!Fixture::new().title.skip_experimental_warning);
+}
+
 #[test]
 fn an_experimental_world_is_backed_up_then_opened_without_asking_again() {
     let mut f = Fixture::new();
     f.world("Exp", "Exp");
-    set_world_gen(&f, "Exp", |settings| {
-        let nether = Tag::compound([
-            ("type", Tag::String("minecraft:the_nether".into())),
-            (
-                "generator",
-                Tag::compound([
-                    ("type", Tag::String("minecraft:noise".into())),
-                    ("settings", Tag::String("minecraft:nether".into())),
-                    (
-                        "biome_source",
-                        Tag::compound([("type", Tag::String("minecraft:fixed".into()))]),
-                    ),
-                ]),
-            ),
-        ]);
-        let overworld = Tag::compound([("type", Tag::String("minecraft:overworld".into()))]);
-        let end = Tag::compound([
-            ("type", Tag::String("minecraft:the_end".into())),
-            (
-                "generator",
-                Tag::compound([
-                    ("type", Tag::String("minecraft:noise".into())),
-                    ("settings", Tag::String("minecraft:end".into())),
-                    (
-                        "biome_source",
-                        Tag::compound([("type", Tag::String("minecraft:the_end".into()))]),
-                    ),
-                ]),
-            ),
-        ]);
-        if let Tag::Compound(map) = settings {
-            map.insert(
-                "dimensions".into(),
-                Tag::compound([
-                    ("minecraft:overworld", overworld),
-                    ("minecraft:the_nether", nether),
-                    ("minecraft:the_end", end),
-                ]),
-            );
-        }
-    });
+    set_world_gen(&f, "Exp", make_experimental);
     let world = only_world(&f);
     assert_eq!(f.title.play(world), Action::None);
     assert!(matches!(
