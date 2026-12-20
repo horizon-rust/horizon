@@ -485,7 +485,7 @@ fn lobotomized_villager_restocks_and_rechecks_under_dab_regardless_of_phase() {
         let mut events = Vec::new();
         for game_time in 1_i64..=400 {
             m.age = (game_time + 1) as u32;
-            if m.age % 4 != 0 {
+            if !m.age.is_multiple_of(4) {
                 continue;
             }
             let w = fx.mob_world(&[], game_time, 3_000);
@@ -506,7 +506,7 @@ fn lobotomized_villager_restocks_and_rechecks_under_dab_regardless_of_phase() {
         let mut woke = false;
         for game_time in 401_i64..=520 {
             m.age = (game_time + 1) as u32;
-            if m.age % 4 != 0 {
+            if !m.age.is_multiple_of(4) {
                 continue;
             }
             let w = fx.mob_world(&[], game_time, 3_000);

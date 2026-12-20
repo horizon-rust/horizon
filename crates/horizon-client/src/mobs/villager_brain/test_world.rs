@@ -541,7 +541,7 @@ fn panic_trigger_fires_golem_check_under_dab_despite_phase_offset() {
     let mut golem_check_ticks = Vec::new();
     for game_time in 1_i64..=350 {
         v.age = (game_time + 1) as u32;
-        if v.age % 4 != 0 {
+        if !v.age.is_multiple_of(4) {
             continue;
         }
         assert_ne!(
@@ -703,4 +703,134 @@ fn use_bonemeal_triggers_under_dab_even_when_age_is_never_divisible_by_ten() {
         bonemealed,
         "farmer must use bonemeal under DAB interval 4 even when age % 10 != 0 on every AI tick"
     );
+}
+
+#[test]
+fn golem_detected_written_while_brain_skipped_only_ages_since_write() {
+    let mut fx = Fixture::new();
+    let mut lent = crate::health::LentLevel::take(&mut fx.world);
+
+    let mut v = villager(1, Vec3::new(0.5, 64.0, 0.5));
+    {
+        let w = fx.mob_world(&[], 100, 3_000);
+        let mut lr = fx.damage_level(&mut lent);
+        tick(&mut v, &w, &mut lr, &mut Vec::new());
+    }
+    // A memory that existed at t=100 must still age by the full 1000-tick skipped interval.
+    mem(&mut v).potential_job_site.set_ttl([0, 64, 0], 500);
+
+    // While the brain is skipped, a nearby golem summon at t=1000 writes TTL=599 (golem_until=1600).
+    golem_detected(&mut v, 1_000);
+    assert_eq!(crate::mobs::villager::ext(&v).unwrap().golem_until, 1_600);
+
+    // Resuming at t=1100 has delta=1000, but golem_detected_recently only existed for 100 ticks.
+    {
+        let w = fx.mob_world(&[], 1_100, 4_000);
+        let mut lr = fx.damage_level(&mut lent);
+        tick(&mut v, &w, &mut lr, &mut Vec::new());
+    }
+    assert!(
+        !mem_ref(&v).unwrap().potential_job_site.present(),
+        "memories that existed before the skip still expire over the full delta"
+    );
+    assert!(
+        mem_ref(&v).unwrap().golem_detected_recently.present(),
+        "golem_detected written at t=1000 must stay alive when resuming at t=1100"
+    );
+    assert_eq!(mem_ref(&v).unwrap().golem_detected_recently.ttl(), 499);
+    assert_eq!(crate::mobs::villager::ext(&v).unwrap().golem_until, 1_600);
+
+    // Still present at t=1599 (TTL 0), then expires at t=1600.
+    {
+        let w = fx.mob_world(&[], 1_599, 4_499);
+        let mut lr = fx.damage_level(&mut lent);
+        tick(&mut v, &w, &mut lr, &mut Vec::new());
+    }
+    assert!(mem_ref(&v).unwrap().golem_detected_recently.present());
+    assert_eq!(mem_ref(&v).unwrap().golem_detected_recently.ttl(), 0);
+    assert_eq!(crate::mobs::villager::ext(&v).unwrap().golem_until, 1_600);
+
+    {
+        let w = fx.mob_world(&[], 1_600, 4_500);
+        let mut lr = fx.damage_level(&mut lent);
+        tick(&mut v, &w, &mut lr, &mut Vec::new());
+    }
+    assert!(!mem_ref(&v).unwrap().golem_detected_recently.present());
+    assert_eq!(crate::mobs::villager::ext(&v).unwrap().golem_until, 0);
+}
+
+#[test]
+fn sensor_timer_carries_overshoot_only_when_delta_exceeds_one() {
+    let mut fx = Fixture::new();
+    let mut lent = crate::health::LentLevel::take(&mut fx.world);
+
+    let mut v = villager(1, Vec3::new(0.5, 64.0, 0.5));
+    {
+        let w = fx.mob_world(&[], 10, 3_000);
+        let mut lr = fx.damage_level(&mut lent);
+        tick(&mut v, &w, &mut lr, &mut Vec::new());
+    }
+
+    // 1) Vanilla `delta == 1`: a sensor initialized to 0 drops to -1 and resets to full rate (20).
+    brain_mut(&mut v).sensors[0] = 0;
+    {
+        let w = fx.mob_world(&[], 11, 3_001);
+        let mut lr = fx.damage_level(&mut lent);
+        tick(&mut v, &w, &mut lr, &mut Vec::new());
+    }
+    assert_eq!(
+        brain_mut(&mut v).sensors[0],
+        SENSOR_RATES[0],
+        "delta == 1 must keep vanilla's full-rate reset even when sensor started at 0"
+    );
+
+    // 2) DAB `delta > 1`: sensor at 1 with delta = 3 overshoots by 2 -> next period is 18.
+    brain_mut(&mut v).sensors[0] = 1;
+    {
+        let w = fx.mob_world(&[], 14, 3_004);
+        let mut lr = fx.damage_level(&mut lent);
+        tick(&mut v, &w, &mut lr, &mut Vec::new());
+    }
+    assert_eq!(
+        brain_mut(&mut v).sensors[0],
+        18,
+        "delta > 1 must carry the 2-tick overshoot into the next 20-tick period"
+    );
+
+    // 3) Overshoot >= rate wraps modulo rate and stays in 1..=rate.
+    brain_mut(&mut v).sensors[0] = 1;
+    {
+        let w = fx.mob_world(&[], 39, 3_029);
+        let mut lr = fx.damage_level(&mut lent);
+        tick(&mut v, &w, &mut lr, &mut Vec::new());
+    }
+    assert_eq!(brain_mut(&mut v).sensors[0], 16);
+
+    brain_mut(&mut v).sensors[0] = 1;
+    {
+        let w = fx.mob_world(&[], 60, 3_050);
+        let mut lr = fx.damage_level(&mut lent);
+        tick(&mut v, &w, &mut lr, &mut Vec::new());
+    }
+    assert_eq!(brain_mut(&mut v).sensors[0], SENSOR_RATES[0]);
+
+    // 4) Over 140 ticks stepped by delta = 7 (not dividing 20), carrying overshoot keeps exact
+    //    20-tick cadence (7 fires, landing back at full rate on tick 200).
+    brain_mut(&mut v).sensors[0] = SENSOR_RATES[0];
+    let mut fires = 0;
+    for step in 1_i64..=20 {
+        let now = 60 + step * 7;
+        let before = brain_mut(&mut v).sensors[0];
+        let w = fx.mob_world(&[], now, 3_000 + now);
+        let mut lr = fx.damage_level(&mut lent);
+        tick(&mut v, &w, &mut lr, &mut Vec::new());
+        if before <= 7 {
+            fires += 1;
+        }
+    }
+    assert_eq!(
+        fires, 7,
+        "140 ticks at 20-tick sensor rate must fire 7 times"
+    );
+    assert_eq!(brain_mut(&mut v).sensors[0], SENSOR_RATES[0]);
 }

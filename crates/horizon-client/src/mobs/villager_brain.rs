@@ -232,7 +232,13 @@ pub struct Memories {
     pub last_worked_at_poi: Slot<i64>,
 }
 impl Memories {
+    pub fn tick(&mut self) {
+        self.tick_by(1);
+    }
     fn tick_by(&mut self, delta: i64) {
+        self.tick_memories(delta, delta);
+    }
+    fn tick_memories(&mut self, delta: i64, golem_delta: i64) {
         self.home.tick_by(delta);
         self.job_site.tick_by(delta);
         self.potential_job_site.tick_by(delta);
@@ -259,7 +265,7 @@ impl Memories {
         self.heard_bell_time.tick_by(delta);
         self.nearest_wanted_item.tick_by(delta);
         self.cant_reach_walk_target_since.tick_by(delta);
-        self.golem_detected_recently.tick_by(delta);
+        self.golem_detected_recently.tick_by(golem_delta);
         self.last_slept.tick_by(delta);
         self.last_woken.tick_by(delta);
         self.last_worked_at_poi.tick_by(delta);
@@ -349,6 +355,11 @@ pub struct Brain {
     /// `game_time` of the last `Brain.tick`; used to advance memory TTLs and
     /// sensor timers by real elapsed ticks when DAB skips brain ticks.
     last_tick: Option<i64>,
+    /// `game_time` when `golem_detected` wrote `golem_detected_recently` outside a brain tick;
+    /// cleared on the next `Brain.tick` so the memory only ages for ticks elapsed since that write.
+    golem_detected_at: Option<i64>,
+    /// Next 100-tick `GolemCheck` timestamp for `B::PanicTrigger` (`i64::MIN` until initialized).
+    panic_next_check: i64,
 }
 #[derive(Clone, Debug)]
 struct Entry {
@@ -393,6 +404,8 @@ impl Brain {
             bed_cache: Vec::new(),
             scan_items: false,
             last_tick: None,
+            golem_detected_at: None,
+            panic_next_check: i64::MIN,
         };
         b.list = packages(baby, shuffle_seed, farmer);
         // The parts' behaviors join before the sort, so each lands after
@@ -505,14 +518,18 @@ pub fn tick(m: &mut Mob, w: &MobWorld, level: &mut DamageLevel<'_>, events: &mut
         let seed = i64::from(m.id);
         init(m, w.game_time, w.day_time, seed);
     }
-    let delta = {
+    let (delta, golem_delta) = {
         let b = brain_mut(m);
         let delta = b.last_tick.map_or(1, |prev| (w.game_time - prev).max(1));
         b.last_tick = Some(w.game_time);
-        delta
+        let golem_delta = b
+            .golem_detected_at
+            .take()
+            .map_or(delta, |written_at| (w.game_time - written_at).max(1));
+        (delta, golem_delta)
     };
     // forgetOutdatedMemories
-    mem(m).tick_by(delta);
+    mem(m).tick_memories(delta, golem_delta);
     tick_sensors(m, w, level.random(), events, delta);
     let mut list = std::mem::take(&mut brain_mut(m).list);
     let mut cx = Bx {
@@ -588,8 +605,10 @@ fn refresh(m: &mut Mob, list: &mut [Entry], current: usize, cx: &mut Bx) {
     let packed = b.mem.pack();
     let seed = b.shuffle_seed;
     let last_tick = b.last_tick;
+    let golem_detected_at = b.golem_detected_at;
     let mut nb = make_brain(m, packed, seed, (cx.w.game_time, cx.w.day_time));
     nb.last_tick = last_tick;
+    nb.golem_detected_at = golem_detected_at;
     super::villager::ext_mut(m).brain = Some(Box::new(nb));
 }
 
@@ -647,7 +666,11 @@ fn tick_sensors(
             let b = brain_mut(m);
             b.sensors[i] -= delta;
             if b.sensors[i] <= 0 {
-                b.sensors[i] = SENSOR_RATES[i];
+                let rate = SENSOR_RATES[i];
+                // Carry elapsed ticks past the due tick into the next period under DAB (`delta > 1`),
+                // while keeping vanilla's full-rate reset at `delta == 1` (e.g. a sensor initialized to 0).
+                let over = if delta > 1 { (-b.sensors[i]) % rate } else { 0 };
+                b.sensors[i] = rate - over;
                 true
             } else {
                 false
@@ -891,7 +914,9 @@ pub fn bonemeal_grown(m: &mut Mob, now: i64, crop: Option<[i32; 3]>) {
 /// `GolemSensor.golemDetected`: a golem was summoned near this villager;
 /// for 599 ticks it wants no other.
 pub fn golem_detected(m: &mut Mob, now: i64) {
-    mem(m).golem_detected_recently.set_ttl(true, 599);
+    let b = brain_mut(m);
+    b.mem.golem_detected_recently.set_ttl(true, 599);
+    b.golem_detected_at = Some(now);
     // What `sync` derives from the memory.
     super::villager::ext_mut(m).golem_until = now + 599 + 1;
 }
@@ -1300,10 +1325,7 @@ enum B {
         cooldown: i32,
     },
     LookAtTargetSink(Timed),
-    PanicTrigger {
-        t: Timed,
-        next_check: i64,
-    },
+    PanicTrigger(Timed),
     WakeUp(bool),
     ReactToBell(bool),
     SetRaidStatus(bool),
@@ -1515,13 +1537,13 @@ impl B {
         match self {
             B::Swim(t)
             | B::LookAtTargetSink(t)
+            | B::PanicTrigger(t)
             | B::FollowTradingPlayer(t)
             | B::GoToPotentialJobSite(t)
             | B::DoNothing(t)
             | B::TradeWithVillager(t)
             | B::Celebrate(t) => t.running,
-            B::PanicTrigger { t, .. }
-            | B::MoveToTargetSink { t, .. }
+            B::MoveToTargetSink { t, .. }
             | B::GiveGiftToHero { t, .. }
             | B::ShowTrades { t, .. }
             | B::WorkAtPoi { t, .. }
@@ -1634,7 +1656,7 @@ impl B {
                 t.begin(cx.level.random(), cx.now);
                 true
             }
-            B::PanicTrigger { t, .. } => {
+            B::PanicTrigger(t) => {
                 t.begin(cx.level.random(), cx.now);
                 // VillagerPanicTrigger.start
                 if panic_condition(m) {
@@ -2853,10 +2875,11 @@ impl B {
                     m.look_at(at);
                 }
             }
-            B::PanicTrigger { t, next_check } => {
+            B::PanicTrigger(t) => {
                 if now > t.end || !panic_condition(m) {
                     self.do_stop(m, cx);
                 } else {
+                    let next_check = &mut brain_mut(m).panic_next_check;
                     if *next_check == i64::MIN {
                         *next_check = ceil_multiple(now, 100);
                     }
@@ -3248,9 +3271,11 @@ impl B {
             B::Gate(g) => g.do_stop(m, cx),
             B::Mod(e) => e.do_stop(m, cx.w),
             B::Swim(t) | B::DoNothing(t) => t.running = false,
-            B::PanicTrigger { t, next_check } => {
+            B::PanicTrigger(t) => {
                 t.running = false;
-                if !panic_condition(m) {
+                let panicking = panic_condition(m);
+                let next_check = &mut brain_mut(m).panic_next_check;
+                if !panicking {
                     *next_check = i64::MIN;
                 } else if cx.delta == 1 && now >= *next_check {
                     // Match vanilla when ticking every tick: a 60-tick duration stop on an exact
@@ -4232,14 +4257,7 @@ fn packages(baby: bool, seed: i64, farmer: bool) -> Vec<Entry> {
         },
     );
     add(0, c, B::LookAtTargetSink(timed(45, 90)));
-    add(
-        0,
-        c,
-        B::PanicTrigger {
-            t: timed(60, 60),
-            next_check: i64::MIN,
-        },
-    );
+    add(0, c, B::PanicTrigger(timed(60, 60)));
     add(0, c, B::WakeUp(false));
     add(0, c, B::ReactToBell(false));
     add(0, c, B::SetRaidStatus(false));

@@ -29,10 +29,9 @@ const RESTOCK_EVERY: i64 = 300;
 /// `WorkAtPoi`: maximum distance from the job site center for restocking.
 const RESTOCK_REACH: f64 = 1.73;
 
-/// Cached runtime state for `[entities] villager_lobotomize` (not saved).
+/// Cached runtime timers for `[entities] villager_lobotomize` (not saved).
 #[derive(Clone, Copy, Debug)]
 pub struct State {
-    stuck: bool,
     next_check: i64,
     next_restock: i64,
 }
@@ -354,6 +353,7 @@ pub fn skips_brain(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) -> boo
     if !enabled() {
         // Off, or turned off: forget the state, so a later start rechecks at once.
         if let Some(e) = m.extra.villager.as_deref_mut() {
+            e.lobotomized = None;
             e.lobotomy = None;
         }
         return false;
@@ -365,27 +365,31 @@ pub fn skips_brain(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) -> boo
 fn step(m: &mut Mob, w: &MobWorld, interval: i64, events: &mut Vec<MobEvent>) -> bool {
     if needs_brain(m, w) {
         if let Some(e) = m.extra.villager.as_deref_mut() {
+            e.lobotomized = None;
             e.lobotomy = None;
         }
         return false;
     }
     let now = w.game_time;
-    let mut state = match super::ext(m).and_then(|e| e.lobotomy) {
-        Some(state) if now < state.next_check => state,
+    let prev = super::ext(m).and_then(|e| e.lobotomized.zip(e.lobotomy));
+    let (stuck, mut state) = match prev {
+        Some((stuck, state)) if now < state.next_check => (stuck, state),
         existing => {
             let stuck = is_stuck(m, w);
             let next_restock = match existing {
-                Some(prev) if prev.stuck => prev.next_restock,
+                Some((true, prev_state)) => prev_state.next_restock,
                 _ => next_staggered_inclusive(now, m.id, RESTOCK_EVERY),
             };
-            State {
+            (
                 stuck,
-                next_check: next_staggered(now, m.id, interval),
-                next_restock,
-            }
+                State {
+                    next_check: next_staggered(now, m.id, interval),
+                    next_restock,
+                },
+            )
         }
     };
-    if state.stuck && now >= state.next_restock {
+    if stuck && now >= state.next_restock {
         state.next_restock = next_staggered(now, m.id, RESTOCK_EVERY);
         // The brain is off, so `WorkAtPoi` never runs: do its restock here, in the same window
         // (an adult's work hours) and with a job site that is still there, without the walk to it.
@@ -394,8 +398,10 @@ fn step(m: &mut Mob, w: &MobWorld, interval: i64, events: &mut Vec<MobEvent>) ->
             restock_at_job_site(m, w, events);
         }
     }
-    super::ext_mut(m).lobotomy = Some(state);
-    state.stuck
+    let ext = super::ext_mut(m);
+    ext.lobotomized = Some(stuck);
+    ext.lobotomy = Some(state);
+    stuck
 }
 
 #[cfg(test)]

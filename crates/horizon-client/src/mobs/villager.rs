@@ -391,7 +391,10 @@ pub struct Ext {
     /// dimension with the position): `None` is the overworld these memories
     /// are made in.
     pub memory_dimensions: [Option<&'static str>; 4],
-    /// `[entities] villager_lobotomize`: cached stuck state and next recheck/restock timestamps
+    /// `[entities] villager_lobotomize`: whether the last check found the villager stuck
+    /// (`villager_lobotomy`). Not saved; `None` until the first check.
+    pub lobotomized: Option<bool>,
+    /// `[entities] villager_lobotomize`: cached next recheck/restock timestamps
     /// (`villager_lobotomy`). Not saved; `None` until the first check.
     pub lobotomy: Option<lobotomy::State>,
 }
