@@ -45,7 +45,14 @@ fn a_dist_fetch_whose_refresh_finds_no_list_still_fetches_by_name() {
         records: records.path().join("dist"),
     };
     let project = tempfile::tempdir().unwrap();
-    let pinned = fetch(&source, &trusting(key), BUILD, &project.path().join(DIR), false).unwrap();
+    let pinned = fetch(
+        &source,
+        &trusting(key),
+        BUILD,
+        &project.path().join(DIR),
+        false,
+    )
+    .unwrap();
     assert_eq!(pinned.build, BUILD);
 }
 

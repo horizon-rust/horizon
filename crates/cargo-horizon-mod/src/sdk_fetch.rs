@@ -972,7 +972,11 @@ fn fetch_into(
     // goes through the signed snapshot like any other read, so signature and rollback checks are
     // the same ones a caller-side refresh already makes; a failed refresh keeps the given trust.
     let refreshed = if matches!(base, Base::Dist { .. })
-        && trust.list.as_ref().and_then(|list| list.tag(&tag)).is_none()
+        && trust
+            .list
+            .as_ref()
+            .and_then(|list| list.tag(&tag))
+            .is_none()
     {
         Trust::read(base, true).ok().filter(|fresh| {
             fresh
