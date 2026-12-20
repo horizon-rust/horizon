@@ -321,7 +321,7 @@ impl Game<'_> {
         }
     }
     fn block_state_at(&self, pos: Pos) -> Option<&BlockState> {
-        state_of(&self.pack.assets.registry, self.world.block(pos.0, pos.1, pos.2))
+        state_of(self.pack.assets.registry, self.world.block(pos.0, pos.1, pos.2))
     }
     fn schedule_command_block(&mut self, pos: Pos) {
         let at = BlockPos::new(pos.0, pos.1, pos.2);
@@ -351,7 +351,7 @@ impl Game<'_> {
     }
     /// `CommandBlockEntity.scheduleTick`.
     fn schedule_command_block_tick(&mut self, pos: Pos) {
-        mark_condition_met(&mut self.world, &self.pack.assets.registry, pos);
+        mark_condition_met(&mut self.world, self.pack.assets.registry, pos);
         self.schedule_command_block(pos);
     }
     fn update_output_signal(&mut self, pos: Pos) {
@@ -425,7 +425,7 @@ impl Game<'_> {
         let at = BlockPos::new(pos.0, pos.1, pos.2);
         let signal = self.with_level(|b, level, ticks| b.has_neighbor_signal(level, ticks, at));
         let registry = self.pack.assets.registry;
-        if let Some((was, auto)) = set_powered(&mut self.world, &registry, pos, signal)
+        if let Some((was, auto)) = set_powered(&mut self.world, registry, pos, signal)
             && signal
             && !was
             && !auto
@@ -448,7 +448,7 @@ impl Game<'_> {
             return;
         };
         if mode == Mode::Auto {
-            mark_condition_met(&mut self.world, &self.pack.assets.registry, key);
+            mark_condition_met(&mut self.world, self.pack.assets.registry, key);
         }
         match command_block::tick_action(mode, was_met, conditional(&state)) {
             Some(true) => self.command_block_execute(key, &state),
@@ -502,7 +502,7 @@ impl Game<'_> {
                 break;
             };
             if c.powered || c.auto {
-                if mark_condition_met(&mut self.world, &registry, pos) {
+                if mark_condition_met(&mut self.world, registry, pos) {
                     if !self.perform_command_block(pos) {
                         break;
                     }

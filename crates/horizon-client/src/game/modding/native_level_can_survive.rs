@@ -217,7 +217,7 @@ impl LevelHost for SurvivalView<'_, '_> {
     }
     fn state_property(&self, state: mod_api::BlockState, key: &str) -> Option<&str> {
         super::native_hooks::state_property(
-            &self.game.pack.assets.registry,
+            self.game.pack.assets.registry,
             state.try_into_engine(&()).ok()?,
             key,
         )
@@ -269,7 +269,7 @@ impl LevelHost for SurvivalView<'_, '_> {
         value: &str,
     ) -> Option<mod_api::BlockState> {
         super::native_hooks::with_property(
-            &self.game.pack.assets.registry,
+            self.game.pack.assets.registry,
             state.try_into_engine(&()).ok()?,
             key,
             value,

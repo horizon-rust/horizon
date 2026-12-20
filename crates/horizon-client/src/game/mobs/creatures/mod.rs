@@ -2425,7 +2425,7 @@ impl Game<'_> {
                     .flatten();
                 let level = horizon_client::health::DamageLevel::of(
                     &mut self.world,
-                    &self.pack.assets.registry,
+                    self.pack.assets.registry,
                     Some(world_items!(self)),
                     Some(&self.pack.block_registries),
                     &self.damage_hooks,
@@ -4024,7 +4024,7 @@ impl Game<'_> {
                     infested,
                     poof,
                 } => {
-                    let registry = &self.pack.assets.registry;
+                    let registry = self.pack.assets.registry;
                     let old = self.world.block(pos[0], pos[1], pos[2]);
                     if let Some(mut state) = registry.state(old).cloned() {
                         let (from, to) = if infested {
@@ -6207,7 +6207,7 @@ impl Game<'_> {
                 entity = None;
             }
             "minecraft:decorated_pot" => {
-                let registry = &self.pack.assets.registry;
+                let registry = self.pack.assets.registry;
                 let Some(mut pot) = registry.state(state).cloned() else {
                     return;
                 };
@@ -11934,7 +11934,7 @@ mod dye_mix_tests {
         let overlay = horizon_world::loot::PackOverlay::NONE;
         let defaults = horizon_world::item_defaults::read(&root).unwrap();
         let items =
-            crate::items::Items::load(&root, &registry, &facts, &overlay, &defaults).unwrap();
+            crate::items::Items::load(&root, registry, &facts, &overlay, &defaults).unwrap();
         let recipes =
             Recipes::load(&root, &items, &overlay, &crate::game::test_server_load()).unwrap();
         let dye = |name: &str| {

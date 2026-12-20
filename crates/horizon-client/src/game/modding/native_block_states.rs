@@ -849,7 +849,7 @@ impl mod_api::prelude::BlockStatesBackend for BlockTables<'_> {
 impl Game<'_> {
     pub(in crate::game) fn block_tables(&self) -> BlockTables<'_> {
         BlockTables {
-            registry: &self.pack.assets.registry,
+            registry: self.pack.assets.registry,
             block_registries: &self.pack.block_registries,
             facts: self.res.facts(),
             behaviours: self.res.behaviours(),
@@ -986,7 +986,7 @@ impl Game<'_> {
     /// (`{...}`); and, as `/setblock`'s argument, for anything after the
     /// block.
     pub(super) fn block_state_id(&self, name: &str) -> Option<BlockStateId> {
-        parse(&self.pack.block_registries, &self.pack.assets.registry, name)
+        parse(&self.pack.block_registries, self.pack.assets.registry, name)
     }
     /// The state `state` as `/setblock` takes it back
     /// (`BlockStateParser.serialize`): its block, then each property in
@@ -1500,7 +1500,7 @@ mod tests {
             // read them the way a world open does.
             let items = horizon_client::items::Items::load(
                 &root,
-                &game.pack.assets.registry,
+                game.pack.assets.registry,
                 game.res.facts(),
                 &horizon_world::loot::PackOverlay::NONE,
                 game.res.item_defaults(),
@@ -1828,7 +1828,7 @@ mod tests {
     #[test]
     fn a_state_name_reads_as_setblock_reads_it_and_round_trips() {
         let (reg, registry) = blocks();
-        let id = |name: &str| parse(&reg, &registry, name);
+        let id = |name: &str| parse(&reg, registry, name);
         assert_eq!(id("minecraft:air"), Some(BlockStateId(0)));
         assert_eq!(id("oak_stairs"), Some(BlockStateId(1)));
         assert_eq!(
@@ -1869,7 +1869,7 @@ mod tests {
             "#minecraft:stairs",
             "",
         ] {
-            assert_eq!(parse(&reg, &registry, name), None, "{name:?}");
+            assert_eq!(parse(&reg, registry, name), None, "{name:?}");
         }
     }
 
@@ -1882,7 +1882,7 @@ mod tests {
             "minecraft:oak_stairs".to_owned(),
             "minecraft:wheat".to_owned(),
         ]);
-        crate::game::api_values::resolve_block_definitions(&registry).unwrap();
+        crate::game::api_values::resolve_block_definitions(registry).unwrap();
         assert_eq!(
             crate::game::api_values::default_state(part_tests::block_key("oak_stairs")).unwrap(),
             BlockStateId(1)
