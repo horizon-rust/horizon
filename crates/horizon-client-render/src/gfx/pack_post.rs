@@ -2690,7 +2690,6 @@ impl Refused {
 
 impl PackPost {
     #[cfg(test)]
-    #[allow(dead_code)]
     fn find_post_pass(&self, name: &str) -> Option<&Pass> {
         self.passes
             .iter()
@@ -2699,21 +2698,18 @@ impl PackPost {
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(super) fn pass_overwrite_state(&self, name: &str) -> Option<(u32, bool)> {
         self.find_post_pass(name)
             .map(|pass| (pass.overwrite_locations, pass.viewport.is_none()))
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(super) fn can_overwrite_location(&self, name: &str, location: u32) -> Option<bool> {
         self.find_post_pass(name)
             .map(|pass| pass.can_overwrite(location))
     }
 
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(super) fn recorded_post_load(
         &self,
         name: &str,

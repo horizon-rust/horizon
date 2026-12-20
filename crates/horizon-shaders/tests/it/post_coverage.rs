@@ -375,9 +375,10 @@ fn load_post_proves_fullscreen_deferred_and_composite_passes() {
 }
 
 #[test]
-#[ignore = "needs HORIZON_TEST_SHADER_PACKS"]
 fn real_packs_post_overwrite_coverage() {
-    let dir = std::env::var_os("HORIZON_TEST_SHADER_PACKS").expect("HORIZON_TEST_SHADER_PACKS");
+    let Some(dir) = std::env::var_os("HORIZON_TEST_SHADER_PACKS") else {
+        return;
+    };
     for found in discover(std::path::Path::new(&dir)) {
         if found.problem.is_some() {
             continue;
