@@ -8,7 +8,7 @@
 //! constructed), then translated to SPIR-V, Metal and HLSL with its options at their
 //! defaults, minimums and maximums. With `[ray_tracing]`, post passes and the other stages that
 //! trace are checked twice: with the stub where rays miss and against the scene. A compute pass that
-//! writes an `atomic<f32>` buffer is also built on the GPU's float atomics.
+//! writes an `atomic<f32>` buffer is also parsed and validated on the GPU's float atomics.
 use crate::inputs::{
     COMPUTE_INPUT, DISPLACEMENT_INPUT, ENTITY_LIGHT_SOURCE, Frame, LIT_TINT, RAY_HIT, SHADED_TINT,
 };

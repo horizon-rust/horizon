@@ -1028,6 +1028,10 @@ defaults, minimums and maximums. Every option must be an `override` of its type 
 or `[[resource]]` entry.
 An `override` without a matching option needs a default.
 
+A compute pass that writes an `atomic<f32>` buffer is parsed and validated once more as built on the GPU's float
+atomics. The check doesn't translate that build: only `x_add`, `x_load` and `x_store`, which are Horizon's, differ
+from the one it translates.
+
 ## Tables and constants
 
 On Vulkan, a read of a module-level `const` array with an index known only at run time first stores the whole array
