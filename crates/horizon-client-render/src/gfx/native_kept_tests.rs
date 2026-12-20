@@ -1267,7 +1267,9 @@ fn every_add_to_a_float_atomic_buffer_counts_on_either_device() {
                     keep = \"view\"\n[[before_world]]\nfile = \"c.wgsl\"\n\
                     dispatch = [256, 256, 1]\nworkgroup = [16, 16, 1]\nwrites = [\"light\"]\n\
                     [[post]]\nfile = \"l.wgsl\"\nreads = [\"light\"]\n";
-    // Sums of a power of two are exact in any order: 16,384 adds of 1/65,536 to each are 0.25.
+    // Sums of a power of two are exact in any order: 16,384 adds of 1/65,536 to each are 0.25. The
+    // last pass compares them exactly and shows the answer in green, as one lost add is far less
+    // than a step of the 8-bit target.
     let files = [
         (
             "c.wgsl",
@@ -1280,7 +1282,9 @@ fn every_add_to_a_float_atomic_buffer_counts_on_either_device() {
         (
             "l.wgsl",
             "fn post(input: PostInput) -> vec4<f32> {\n    \
-             return vec4<f32>(light[0], light[1] + light[2], light[3], 1.0);\n}\n",
+             let quarters = 4.0 * vec4<f32>(light[0], light[1], light[2], light[3]);\n    \
+             let exact = all(quarters == vec4<f32>(round(quarters.x)));\n    \
+             return vec4<f32>(light[0], select(0.0, 1.0, exact), light[3], 1.0);\n}\n",
         ),
     ];
     let Some(adapter) = crate::gfx::test_gpu::adapter() else {
@@ -1302,7 +1306,7 @@ fn every_add_to_a_float_atomic_buffer_counts_on_either_device() {
         let frame = Chain::frame(&device, &queue);
         let post = Chain::post(&device, &frame, manifest, &files);
         let mut chain = Chain::new(&device, frame, post);
-        for (n, want) in [(1, [0.25, 0.5, 0.25]), (2, [0.5, 1.0, 0.5])] {
+        for (n, want) in [(1, [0.25, 1.0, 0.25]), (2, [0.5, 1.0, 0.5])] {
             let got = chain.next(&device, &queue, [1, 1], [4, 4]);
             assert!(
                 shows(got, want),
