@@ -3135,5 +3135,37 @@ fn version_picker_skips_incompatible_wasm_and_install_checks_legacy_index_downlo
     let err = install_from(&index, &Files::LOCAL, &project, &home, &|_, _| {}).unwrap_err();
     assert!(err.contains("ClientHost::clipboard_text"), "{err}");
     assert!(!home.join("horizon-mods/bad_wasm.hmod").exists());
+
+    // Reusing an already-installed incompatible version with an older index must also refuse
+    // before re-enabling the mod.
+    fs::create_dir_all(home.join("horizon-mods")).unwrap();
+    fs::write(home.join("horizon-mods/bad_wasm.hmod"), &hmod_bytes).unwrap();
+    java::set_enabled(&home, "bad_wasm", false).unwrap();
+    let entry = serde_json::json!({
+        "source": "horizon",
+        "project": "bad_wasm",
+        "slug": "bad_wasm",
+        "title": "Bad Wasm",
+        "kind": "mod",
+        "version": "1.0.0",
+        "number": "1.0.0",
+        "file": "horizon-mods/bad_wasm.hmod",
+        "checksum": format!("SHA-256:{}", index::sha256(&hmod_bytes)),
+        "page": ""
+    });
+    installed::Installed {
+        entries: vec![serde_json::from_value(entry).unwrap()],
+    }
+    .save(&home)
+    .unwrap();
+    let reuse_err = install_from(&index, &Files::LOCAL, &project, &home, &|_, _| {}).unwrap_err();
+    assert!(
+        reuse_err.contains("ClientHost::clipboard_text"),
+        "{reuse_err}"
+    );
+    assert!(
+        !java::is_enabled(&home, "bad_wasm"),
+        "reused incompatible Wasm mod must not be re-enabled"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

@@ -16,8 +16,10 @@ pub const DENIED_CALLS: &[&str] = &[
 pub struct WasmImports {
     /// Sorted, deduplicated `Owner::method` keys from [`DENIED_CALLS`] imported by `mod.wasm`.
     pub denied_calls: Vec<String>,
-    /// True when `mod.wasm` imports the legacy `horizon::host` / `horizon::host_reply` transport
-    /// without any named `Owner::method#<sig>` calls (built before named calls, #18253).
+    /// True when `mod.wasm` imports `horizon::host` / `horizon::host_reply` without any named
+    /// `Owner::method#<sig>` calls. `index::Wasm::from_imports` only classifies this as legacy
+    /// pre-#18253 transport when the package also lacks modern `uses.json` SDK metadata, so
+    /// current logging-only guests (`HOST_LOG`) remain compatible.
     pub legacy_transport: bool,
 }
 

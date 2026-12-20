@@ -31,12 +31,22 @@ pub enum WasmIncompatible {
 
 impl Wasm {
     /// Builds index Wasm metadata from inspected `mod.wasm` imports and an optional SDK build id.
+    ///
+    /// Current SDK builds (`uses.json` present, `sdk.is_some()`) may legitimately import only
+    /// `horizon::host` / `horizon::host_reply` for reserved control calls (`HOST_LOG`), so
+    /// reserved-only imports are classified as legacy transport only when `sdk` is absent.
     pub fn from_imports(imports: manifest::WasmImports, sdk: Option<String>) -> Self {
+        let legacy_transport = imports.legacy_transport && sdk.is_none();
         Self {
             denied_calls: imports.denied_calls,
-            legacy_transport: imports.legacy_transport,
+            legacy_transport,
             sdk,
         }
+    }
+
+    /// Inspects a `.hmod` package (or unpacked directory) for Wasm compatibility metadata.
+    pub fn inspect(package: &Package, path: &Path) -> Result<Option<Self>, String> {
+        inspect(package, path)
     }
 
     /// Why a Wasm mod with this metadata won't load on this Horizon, if known.

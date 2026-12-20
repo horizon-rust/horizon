@@ -2087,6 +2087,14 @@ fn install_version_with_jars_and_dep(
     if stale.is_none() && old.as_ref().is_some_and(|o| o.version == v.version) {
         let old = old.expect("checked");
         let installed_path = home.join(&old.file);
+        if p.kind == index::Kind::Mod {
+            let package = horizon_platform::mod_package::Package::read(&installed_path)?;
+            if let Some(why) =
+                index::Wasm::inspect(&package, &installed_path)?.and_then(|w| w.incompatible())
+            {
+                return Err(format!("{}: {}", p.name, incompatible_wasm(&why)));
+            }
+        }
         let enabled = guard(&installed_path)?;
         if project.kind == Kind::Mod {
             ensure_mod_jars(home, &p.name, &installed_path, &mut prepare_jars, progress)?;
@@ -2138,13 +2146,8 @@ fn install_version_with_jars_and_dep(
     let trust = checked?;
     if p.kind == index::Kind::Mod {
         let package = horizon_platform::mod_package::Package::read(&path)?;
-        if package.manifest.wasm.is_some() {
-            let bytes = package.wasm(&path)?;
-            let imports = horizon_platform::mod_package::manifest::inspect_wasm_imports(&bytes)
-                .map_err(|e| e.to_string())?;
-            if let Some(why) = index::Wasm::from_imports(imports, None).incompatible() {
-                return Err(format!("{}: {}", p.name, incompatible_wasm(&why)));
-            }
+        if let Some(why) = index::Wasm::inspect(&package, &path)?.and_then(|w| w.incompatible()) {
+            return Err(format!("{}: {}", p.name, incompatible_wasm(&why)));
         }
         if v.game != GAME && !package.manifest.internals.is_empty() {
             return Err(trf(

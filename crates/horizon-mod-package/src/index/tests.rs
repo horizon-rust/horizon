@@ -1007,6 +1007,13 @@ fn wasm_metadata_is_inspected_and_filtered_from_index() {
         r#"(import "horizon" "host" (func))"#,
         None,
     );
+    let logging_only = write_wasm_hmod(
+        "zoom-3.0.5.hmod",
+        "3.0.5",
+        r#"(import "horizon" "host" (func))
+           (import "horizon" "host_reply" (func))"#,
+        Some(uses_json.as_bytes()),
+    );
     let clean = write_wasm_hmod(
         "zoom-3.0.4.hmod",
         "3.0.4",
@@ -1032,6 +1039,19 @@ fn wasm_metadata_is_inspected_and_filtered_from_index() {
             legacy_transport: true,
             sdk: None,
         })
+    );
+    let logging_only_facts = inspect(&Kind::Mod, &logging_only).unwrap();
+    assert_eq!(
+        logging_only_facts.wasm,
+        Some(Wasm {
+            denied_calls: Vec::new(),
+            legacy_transport: false,
+            sdk: Some("abc1234".into()),
+        })
+    );
+    assert_eq!(
+        logging_only_facts.wasm.as_ref().unwrap().incompatible(),
+        None
     );
     let clean_facts = inspect(&Kind::Mod, &clean).unwrap();
     assert_eq!(clean_facts.wasm, Some(Wasm::default()));
