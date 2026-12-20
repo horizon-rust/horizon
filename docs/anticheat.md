@@ -59,7 +59,7 @@ retention_days = 14
 |---|---|---|---|
 | `combat` | `flag_and_temporary_restriction` | `3.0`, `6.0`, `0.5`, `2` (1000 ms) | Missing swing (`NoSwing`), multi-target same-tick (`TwoTargets`) |
 | `ground` | `flag_and_temporary_restriction` | `4.0`, `8.0`, `2.0`, `2` (500 ms) | False ground claims (no-fall, jesus); drops claim only |
-| `timer` | `log_only` | `2.0`, `5.0`, `0.05`, `2` | Client clock speed-up with jitter/TPS-spike tolerance |
+| `timer` | `log_only` | `2.0`, `2.0`, `0.05`, `2` | Client clock speed-up with jitter/TPS-spike tolerance |
 | `prediction` | `log_only` | `5.0`, `15.0`, `2.0`, `2` | Vanilla movement replay deviation (speed, step, fly, jesus) |
 | `blatant` | `log_only` | `20.0`, `20.0`, `1.0`, `2` (500 ms) | Gross speed / air hover + shadow score |
 | `reach` | `log_only` | `5.0`, `8.0`, `0.5`, `3` | Lag-compensated PvP reach + hitbox ray deviation |

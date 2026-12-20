@@ -578,6 +578,28 @@ impl Config {
         {
             return Err("anticheat.reach: reach and margin settings must be >= 0".into());
         }
+        if !self.rotation.snap_deg.is_finite() || self.rotation.snap_deg <= 0.0 {
+            return Err("anticheat.rotation: snap_deg must be > 0".into());
+        }
+        if !self.autoclicker.max_interval_ms.is_finite() || self.autoclicker.max_interval_ms <= 0.0
+        {
+            return Err("anticheat.autoclicker: max_interval_ms must be > 0".into());
+        }
+        if !self.autoclicker.max_variance_ms2.is_finite() || self.autoclicker.max_variance_ms2 < 0.0
+        {
+            return Err("anticheat.autoclicker: max_variance_ms2 must be >= 0".into());
+        }
+        if !self.autoclicker.max_entropy.is_finite() || self.autoclicker.max_entropy < 0.0 {
+            return Err("anticheat.autoclicker: max_entropy must be >= 0".into());
+        }
+        if !self.criticals.min_fall_distance.is_finite() || self.criticals.min_fall_distance < 0.0 {
+            return Err("anticheat.criticals: min_fall_distance must be >= 0".into());
+        }
+        if !self.world_interaction.fast_break_factor.is_finite()
+            || !(0.0..=1.0).contains(&self.world_interaction.fast_break_factor)
+        {
+            return Err("anticheat.world_interaction: fast_break_factor must be in 0..=1".into());
+        }
         self.grace.check()?;
         self.jitter.check()?;
         self.circuit_breaker.check()?;

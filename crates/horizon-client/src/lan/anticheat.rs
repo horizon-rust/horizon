@@ -347,10 +347,10 @@ impl Anticheat {
     }
 
     /// Enqueues an `ExportEvent` for off-tick JSONL writing & hook dispatch.
-    pub fn enqueue_export(&self, event: ExportEvent) {
+    /// Returns `true` if the event was admitted to the background writer queue.
+    pub fn enqueue_export(&self, event: ExportEvent) -> bool {
         if let Some(tx) = self.export_tx.get() {
-            let _ = tx.try_send(event);
-            return;
+            return tx.try_send(event).is_ok();
         }
         let mut guard = self
             .export_writer
@@ -359,7 +359,7 @@ impl Anticheat {
         if guard.is_none() {
             let (send, rx) = std::sync::mpsc::sync_channel::<ExportEvent>(LOG_CHANNEL_CAP);
             let exporter = Arc::clone(&self.exporter);
-            let thread = std::thread::Builder::new()
+            let Ok(thread) = std::thread::Builder::new()
                 .name("horizon-anticheat-export".into())
                 .spawn(move || {
                     while let Ok(ev) = rx.recv() {
@@ -371,16 +371,18 @@ impl Anticheat {
                         }
                     }
                 })
-                .ok();
+            else {
+                return false;
+            };
             let _ = self.export_tx.set(send.clone());
             *guard = Some(ExportWriter {
                 send: Some(send),
-                thread,
+                thread: Some(thread),
             });
         }
-        if let Some(tx) = self.export_tx.get() {
-            let _ = tx.try_send(event);
-        }
+        self.export_tx
+            .get()
+            .is_some_and(|tx| tx.try_send(event).is_ok())
     }
 
     /// Total log entries dropped due to bounded channel saturation.
@@ -764,7 +766,8 @@ impl Hub {
         let runs_reach = ac.config.runs(Check::Reach);
         let runs_combat = ac.config.runs(Check::Combat);
         let runs_criticals = ac.config.runs(Check::Criticals);
-        if !runs_reach && !runs_combat && !runs_criticals {
+        let runs_rotation = ac.config.runs(Check::Rotation);
+        if !runs_reach && !runs_combat && !runs_criticals && !runs_rotation {
             return false;
         }
         let now_ms = ac.now_ms(self.ticks);

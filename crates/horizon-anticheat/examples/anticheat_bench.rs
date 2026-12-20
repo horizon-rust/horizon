@@ -35,15 +35,38 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn rule_of_3_upper_bound(fp: usize, n: usize) -> f64 {
-    if n == 0 {
+fn one_sided_95_upper_bound(fp: usize, n: usize) -> f64 {
+    if n == 0 || fp >= n {
         return 1.0;
     }
     if fp == 0 {
-        1.0 - 0.05_f64.powf(1.0 / n as f64)
-    } else {
-        (fp as f64 / n as f64).min(1.0)
+        return 1.0 - 0.05_f64.powf(1.0 / n as f64);
     }
+    // Exact one-sided 95% Clopper-Pearson upper bound: find p such that P(X <= fp | n, p) = 0.05.
+    let binom_cdf = |p: f64| -> f64 {
+        let mut sum = 0.0;
+        let mut log_coeff = 0.0;
+        let ln_p = p.ln();
+        let ln_q = (1.0 - p).ln();
+        for k in 0..=fp {
+            if k > 0 {
+                log_coeff += ((n - k + 1) as f64 / k as f64).ln();
+            }
+            sum += (log_coeff + k as f64 * ln_p + (n - k) as f64 * ln_q).exp();
+        }
+        sum
+    };
+    let mut lo = fp as f64 / n as f64;
+    let mut hi = 1.0;
+    for _ in 0..64 {
+        let mid = 0.5 * (lo + hi);
+        if binom_cdf(mid) > 0.05 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi
 }
 
 fn bench_scenario(players: usize, active: bool, mode: &str) {
@@ -141,8 +164,15 @@ fn bench_scenario(players: usize, active: bool, mode: &str) {
 }
 
 fn bench_moderator_slow_path() {
+    struct BenchHook;
+    impl horizon_anticheat::AnticheatHook for BenchHook {
+        fn on_event(&self, env: &horizon_anticheat::ExportEnvelope) {
+            black_box(env);
+        }
+    }
     let mut store = CaseStore::default();
     let mut exporter = Exporter::new(ExportConfig::default());
+    exporter.add_hook(std::sync::Arc::new(BenchHook));
     let p = Player::default();
     let n = 500usize;
     let mut times = Vec::with_capacity(n);
@@ -195,7 +225,7 @@ fn bench_moderator_slow_path() {
     let p95 = percentile(&times, 0.95);
     let p99 = percentile(&times, 0.99);
     println!(
-        "\nModerator slow-path (CaseStore + HistoryRing + ExportEvent, n={n}): avg {avg:.2} us | P95 {p95:.2} us | P99 {p99:.2} us"
+        "\nModerator slow-path (CaseStore + HistoryRing + ExportEvent hook, file I/O excluded, n={n}): avg {avg:.2} us | P95 {p95:.2} us | P99 {p99:.2} us"
     );
 }
 
@@ -453,17 +483,21 @@ fn accuracy_suite() {
 
     println!("\n=== Accuracy Suite ({traces} traces each) ===");
     for (name, tp, fp, jfp) in [
-        ("timer", t_tp, t_fp, t_jfp),
-        ("combat", c_tp, c_fp, c_jfp),
-        ("reach", r_tp, r_fp, r_jfp),
-        ("rotation", rot_tp, rot_fp, 0),
-        ("autoclicker", auto_tp, auto_fp, 0),
-        ("world_inter", world_tp, world_fp, 0),
-        ("inventory", inv_tp, inv_fp, 0),
+        ("timer", t_tp, t_fp, Some(t_jfp)),
+        ("combat", c_tp, c_fp, Some(c_jfp)),
+        ("reach", r_tp, r_fp, Some(r_jfp)),
+        ("rotation", rot_tp, rot_fp, None),
+        ("autoclicker", auto_tp, auto_fp, None),
+        ("world_inter", world_tp, world_fp, None),
+        ("inventory", inv_tp, inv_fp, None),
     ] {
-        let ub = rule_of_3_upper_bound(fp, traces) * 100.0;
+        let ub = one_sided_95_upper_bound(fp, traces) * 100.0;
+        let jfp_str = match jfp {
+            Some(v) => format!("{v}/{traces}"),
+            None => "N/A".to_owned(),
+        };
         println!(
-            "{name:<11} | TPR: {tp}/{traces} | FPR: {fp}/{traces} (95% UB <= {ub:.2}%) | High-Ping/Jitter FP: {jfp}/{traces}"
+            "{name:<11} | TPR: {tp}/{traces} | FPR: {fp}/{traces} (95% UB <= {ub:.2}%) | High-Ping/Jitter FP: {jfp_str}"
         );
     }
     println!(

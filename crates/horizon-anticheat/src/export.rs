@@ -141,16 +141,16 @@ fn rotated_backup_path(base: &std::path::Path, idx: u32) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn rotate_export_files(base: &std::path::Path, retention_days: u32) {
+fn rotate_export_files(base: &std::path::Path, retention_days: u32) -> std::io::Result<()> {
     for idx in (1..MAX_ROTATED_BACKUPS).rev() {
         let src = rotated_backup_path(base, idx);
         let dst = rotated_backup_path(base, idx + 1);
         if src.exists() {
-            let _ = std::fs::rename(&src, &dst);
+            std::fs::rename(&src, &dst)?;
         }
     }
     if base.exists() {
-        let _ = std::fs::rename(base, rotated_backup_path(base, 1));
+        std::fs::rename(base, rotated_backup_path(base, 1))?;
     }
     if retention_days > 0 {
         let max_age = std::time::Duration::from_secs(u64::from(retention_days) * 86_400);
@@ -165,18 +165,27 @@ fn rotate_export_files(base: &std::path::Path, retention_days: u32) {
             }
         }
     }
+    Ok(())
 }
 
 impl Exporter {
     pub fn new(config: ExportConfig) -> Self {
-        if config.enabled && !config.path.is_empty() {
+        let rotation_failed = if config.enabled && !config.path.is_empty() {
             let base = PathBuf::from(&config.path);
             if base.metadata().is_ok_and(|m| m.len() > 0) {
-                rotate_export_files(&base, config.retention_days);
+                rotate_export_files(&base, config.retention_days).is_err()
+            } else {
+                false
             }
+        } else {
+            false
+        };
+        let mut cfg = config;
+        if rotation_failed {
+            cfg.enabled = false;
         }
         Self {
-            config,
+            config: cfg,
             seq: 0,
             prev_hash: "0".repeat(64),
             writer: None,
@@ -196,10 +205,14 @@ impl Exporter {
         let max_bytes = self.config.max_mb.saturating_mul(1024 * 1024);
         if self.config.enabled && max_bytes > 0 && self.written_bytes >= max_bytes {
             self.writer = None;
-            rotate_export_files(
+            if rotate_export_files(
                 &PathBuf::from(&self.config.path),
                 self.config.retention_days,
-            );
+            )
+            .is_err()
+            {
+                return None;
+            }
             self.written_bytes = 0;
             self.seq = 0;
             self.prev_hash = "0".repeat(64);

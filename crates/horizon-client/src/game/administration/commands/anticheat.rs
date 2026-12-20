@@ -377,7 +377,7 @@ impl Game<'_> {
                     self.feedback_unbroadcast(Text::literal(format!("Case #{cid} not found.")));
                     return Ok(0);
                 }
-                ac.enqueue_export(ExportEvent::ModeratorLabel {
+                let exported = ac.enqueue_export(ExportEvent::ModeratorLabel {
                     case_id: cid,
                     decision: decision.as_str().to_owned(),
                     moderator: mod_name.clone(),
@@ -389,7 +389,13 @@ impl Game<'_> {
                     label: decision.as_str(),
                     moderator: &mod_name,
                 });
-                self.feedback_unbroadcast(Text::literal(msg));
+                if exported {
+                    self.feedback_unbroadcast(Text::literal(msg));
+                } else {
+                    self.feedback_unbroadcast(Text::literal(format!(
+                        "{msg} (Warning: export queue full or unavailable; decision was not queued for JSONL export.)"
+                    )));
+                }
                 Ok(1)
             }
             _ => Err(unavailable()),
