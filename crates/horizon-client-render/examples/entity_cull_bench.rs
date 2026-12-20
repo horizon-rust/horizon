@@ -72,8 +72,8 @@ fn build_queries(count: usize) -> Vec<Query> {
 }
 
 // Each query is a call of its own, as `Game::sight` makes one per entity. Inlined into one loop
-// over one frustum, the compiler moves what depends only on the frustum out of the loop, which
-// the game's calls never get.
+// over one frustum, what depends only on the frustum moves out of the loop, and the benchmark no
+// longer measures it.
 #[inline(never)]
 fn sees_box(frustum: &Frustum, min: Vec3, max: Vec3) -> bool {
     frustum.intersects(min, max)
