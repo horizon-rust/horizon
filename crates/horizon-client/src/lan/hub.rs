@@ -3267,6 +3267,7 @@ impl Hub {
     /// (`Relative.DELTA` and `Relative.ROTATION`: an End gateway's).
     pub fn teleport_keeping_motion(&mut self, i: usize, position: [f64; 3]) {
         self.reset_flying_ticks(i);
+        self.anticheat_grace(i, horizon_anticheat::GraceReason::Teleport);
         use play::relative::{DELTA_X, DELTA_Y, DELTA_Z, ROTATE_DELTA, X_ROT, Y_ROT};
         let relatives = Y_ROT | X_ROT | DELTA_X | DELTA_Y | DELTA_Z | ROTATE_DELTA;
         self.teleport_relative(i, Some(position), relatives);
@@ -3289,6 +3290,7 @@ impl Hub {
             relatives |= DELTA_Z;
         }
         self.reset_flying_ticks(i);
+        self.anticheat_grace(i, horizon_anticheat::GraceReason::Teleport);
         self.teleport_relative(i, Some(position), relatives);
     }
 
@@ -3299,6 +3301,7 @@ impl Hub {
     /// (`Relative.DELTA`).
     pub fn teleport_rider(&mut self, i: usize, position: [f64; 3]) {
         self.reset_flying_ticks(i);
+        self.anticheat_grace(i, horizon_anticheat::GraceReason::Teleport);
         use play::relative::{DELTA_X, DELTA_Y, DELTA_Z};
         self.teleport_relative(i, Some(position), DELTA_X | DELTA_Y | DELTA_Z);
     }
@@ -7838,7 +7841,6 @@ impl Hub {
     /// `rotation` is the facing a mod's `player_respawn_position` chose; none
     /// is the level's respawn direction.
     pub fn respawn(&mut self, i: usize, at: [f64; 3], rotation: Option<[f32; 2]>, ctx: &TickCtx) {
-        self.anticheat_grace(i, horizon_anticheat::GraceReason::Respawn);
         self.respawn_with(i, at, rotation, ctx, true);
     }
 
@@ -7944,6 +7946,7 @@ impl Hub {
         send_tree: bool,
     ) {
         let info = self.spawn_info(i, 0, ctx.sea_level);
+        self.anticheat_grace(i, horizon_anticheat::GraceReason::Respawn);
         let credits = self.guests[i].credits_pending;
         if !credits {
             self.prepare_respawn(i);

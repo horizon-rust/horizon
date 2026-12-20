@@ -109,12 +109,14 @@ impl Game<'_> {
                     };
                     (tol, speed, skip)
                 });
-        if skip_jitter {
+        let (tolerance, blatant_speed) = if skip_jitter {
             if let Some(ac) = host.hub.anticheat.as_deref_mut() {
                 ac.skips.unstable_jitter = ac.skips.unstable_jitter.saturating_add(1);
             }
-            return;
-        }
+            (f64::INFINITY, f64::INFINITY)
+        } else {
+            (tolerance, blatant_speed)
+        };
         // What the log says of it: the item and the server's ticks of the use.
         let mut using = host
             .play

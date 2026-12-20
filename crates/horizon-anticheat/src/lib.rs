@@ -442,9 +442,9 @@ impl Config {
                     c.name()
                 ));
             }
-            if a.min_samples == 0 {
+            if a.min_samples == 0 || usize::from(a.min_samples) > WINDOW_SAMPLES {
                 return Err(format!(
-                    "anticheat.{}: min_samples must be at least 1",
+                    "anticheat.{}: min_samples must be between 1 and {WINDOW_SAMPLES}",
                     c.name()
                 ));
             }
@@ -545,10 +545,10 @@ pub struct Verdict {
 }
 
 /// Sliding observation window capacity per check.
-const WINDOW_SAMPLES: usize = 8;
+const WINDOW_SAMPLES: usize = 16;
 
 /// One player's bounded anticheat state. Clean players cost nothing and allocate nothing.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Player {
     vl: [f32; CHECKS],
     /// When each check last flagged, in milliseconds of the server's clock.
@@ -557,10 +557,10 @@ pub struct Player {
     alerted: [Option<f64>; CHECKS],
     /// Wall-clock timestamp (ms) until which a temporary restriction remains active.
     restricted_until: [f64; CHECKS],
-    /// Sliding observation window timestamps (ms) per check.
+    /// Sliding observation window timestamps (ms) per check (`f64::NEG_INFINITY` = empty).
     window_ts: [[f64; WINDOW_SAMPLES]; CHECKS],
-    /// Bitmask of independent signals seen within the active observation window per check.
-    signal_mask: [u16; CHECKS],
+    /// Independent signal bitmask paired with each observation window entry.
+    window_sig: [[u16; WINDOW_SAMPLES]; CHECKS],
     /// Per-player grace/mute expiration timestamps.
     pub grace: GraceState,
     pub timer: timer::Balance,
@@ -574,6 +574,26 @@ pub struct Player {
     pub attacks: combat::Attacks,
     /// Blatant's shadow score.
     pub shadow: shadow::Shadow,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            vl: [0.0; CHECKS],
+            flagged: [0.0; CHECKS],
+            alerted: [None; CHECKS],
+            restricted_until: [0.0; CHECKS],
+            window_ts: [[f64::NEG_INFINITY; WINDOW_SAMPLES]; CHECKS],
+            window_sig: [[0; WINDOW_SAMPLES]; CHECKS],
+            grace: GraceState::default(),
+            timer: timer::Balance::default(),
+            timer_at: None,
+            ground: None,
+            ground_refused: None,
+            attacks: combat::Attacks::default(),
+            shadow: shadow::Shadow::default(),
+        }
+    }
 }
 
 /// What [`Player::vl`] and [`Player::flag`] count a server tick as, in milliseconds.
@@ -634,22 +654,7 @@ impl Player {
         now: f64,
         signal: SignalKind,
     ) -> Verdict {
-        let i = check as usize;
-        if now.is_finite() {
-            let win = config.observation_window_ms.max(1.0);
-            if !self.window_ts[i]
-                .iter()
-                .any(|&ts| ts > 0.0 && now - ts <= win)
-            {
-                self.signal_mask[i] = 0;
-            }
-            self.signal_mask[i] |= signal as u16;
-        }
-        let distinct = self.signal_mask[i]
-            .count_ones()
-            .max(1)
-            .min(u32::from(u8::MAX)) as u8;
-        self.flag_with_signals(config, check, weight, now, distinct)
+        self.flag_inner(config, check, weight, now, Some(signal as u16), 1)
     }
 
     /// `check` failed with `weight` at `now` (wall-clock ms) with `independent_signals` corroborating it.
@@ -660,6 +665,18 @@ impl Player {
         weight: f32,
         now: f64,
         independent_signals: u8,
+    ) -> Verdict {
+        self.flag_inner(config, check, weight, now, None, independent_signals)
+    }
+
+    fn flag_inner(
+        &mut self,
+        config: &Config,
+        check: Check,
+        weight: f32,
+        now: f64,
+        signal_bits: Option<u16>,
+        explicit_signals: u8,
     ) -> Verdict {
         let a = config.actions(check);
         if !config.enabled || !a.mode.is_enabled() || !now.is_finite() {
@@ -695,17 +712,21 @@ impl Player {
         self.vl[i] = vl;
         self.flagged[i] = now;
 
-        // Sliding observation window tracking: evict expired entries and record `now`.
+        // Sliding observation window tracking: evict expired entries and record `(now, signal)`.
         let win = config.observation_window_ms.max(1.0);
+        let sig = signal_bits.unwrap_or(0);
         let mut inserted = false;
         let mut oldest_idx = 0usize;
         let mut oldest_ts = f64::INFINITY;
-        for (idx, slot) in self.window_ts[i].iter_mut().enumerate() {
-            if *slot > 0.0 && (now - *slot > win || now < *slot) {
-                *slot = 0.0;
+        for idx in 0..WINDOW_SAMPLES {
+            let slot = &mut self.window_ts[i][idx];
+            if slot.is_finite() && (now - *slot > win || now < *slot) {
+                *slot = f64::NEG_INFINITY;
+                self.window_sig[i][idx] = 0;
             }
-            if *slot == 0.0 && !inserted {
+            if !slot.is_finite() && !inserted {
                 *slot = now;
+                self.window_sig[i][idx] = sig;
                 inserted = true;
             }
             if *slot < oldest_ts {
@@ -715,11 +736,22 @@ impl Player {
         }
         if !inserted {
             self.window_ts[i][oldest_idx] = now;
+            self.window_sig[i][oldest_idx] = sig;
         }
-        let window_count = self.window_ts[i]
-            .iter()
-            .filter(|&&ts| ts > 0.0 && now - ts <= win)
-            .count() as u8;
+        let mut window_count = 0u8;
+        let mut active_sig_mask = 0u16;
+        for idx in 0..WINDOW_SAMPLES {
+            let ts = self.window_ts[i][idx];
+            if ts.is_finite() && now >= ts && now - ts <= win {
+                window_count = window_count.saturating_add(1);
+                active_sig_mask |= self.window_sig[i][idx];
+            }
+        }
+        let independent_signals = if signal_bits.is_some() {
+            active_sig_mask.count_ones().max(1).min(u32::from(u8::MAX)) as u8
+        } else {
+            explicit_signals
+        };
 
         let min_samples = a.min_samples.max(1);
         let sample_ratio = (f32::from(window_count) / f32::from(min_samples)).min(1.0);
@@ -790,9 +822,9 @@ mod tests {
 
     #[test]
     fn player_state_is_bounded_and_compact() {
-        // Keep per-player anticheat state compact (<= 1 KiB) and free of heap allocations.
+        // Keep per-player anticheat state compact (<= 1.5 KiB) and free of heap allocations.
         assert!(
-            std::mem::size_of::<Player>() <= 1024,
+            std::mem::size_of::<Player>() <= 1536,
             "Player size grew to {} bytes",
             std::mem::size_of::<Player>()
         );

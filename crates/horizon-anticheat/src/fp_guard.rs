@@ -39,7 +39,11 @@ impl GraceReason {
 
     fn applies_to(self, check: Check) -> bool {
         match self {
-            Self::Join | Self::Respawn | Self::DimensionChange | Self::ServerLag => true,
+            Self::Respawn | Self::DimensionChange | Self::ServerLag => true,
+            Self::Join => matches!(
+                check,
+                Check::Timer | Check::Ground | Check::Prediction | Check::Blatant
+            ),
             Self::Teleport | Self::GameModeChange => !matches!(check, Check::Timer),
             Self::ChunkLoad => matches!(check, Check::Ground | Check::Prediction | Check::Blatant),
             Self::Knockback | Self::VehicleTransition => matches!(
@@ -321,9 +325,18 @@ impl CircuitBreakerConfig {
         if !self.cooldown_ms.is_finite() || self.cooldown_ms < 0.0 {
             return Err("anticheat.circuit_breaker: cooldown_ms must be >= 0".into());
         }
-        if self.max_distinct_players == 0 || self.max_flags_in_window == 0 {
+        if self.max_distinct_players == 0
+            || usize::from(self.max_distinct_players) > BREAKER_RING_CAP
+            || self.max_flags_in_window == 0
+            || usize::from(self.max_flags_in_window) > BREAKER_RING_CAP
+        {
+            return Err(format!(
+                "anticheat.circuit_breaker: max_distinct_players and max_flags_in_window must be between 1 and {BREAKER_RING_CAP}"
+            ));
+        }
+        if self.downgrade_to == CheckMode::FlagAndTemporaryRestriction {
             return Err(
-                "anticheat.circuit_breaker: max_distinct_players and max_flags_in_window must be >= 1"
+                "anticheat.circuit_breaker: downgrade_to cannot be flag_and_temporary_restriction"
                     .into(),
             );
         }
@@ -338,6 +351,16 @@ struct BreakerSample {
 }
 
 const BREAKER_RING_CAP: usize = 32;
+
+fn mode_rank(mode: CheckMode) -> u8 {
+    match mode {
+        CheckMode::Disabled => 0,
+        CheckMode::LogOnly => 1,
+        CheckMode::AlertOnly => 2,
+        CheckMode::FlagOnly => 3,
+        CheckMode::FlagAndTemporaryRestriction => 4,
+    }
+}
 
 /// Event emitted when the FP circuit breaker automatically downgrades a check.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -380,7 +403,11 @@ impl CircuitBreaker {
         now_ms: f64,
     ) -> CheckMode {
         if cfg.enabled && self.is_tripped(check, now_ms) && configured.is_enabled() {
-            cfg.downgrade_to
+            if mode_rank(cfg.downgrade_to) < mode_rank(configured) {
+                cfg.downgrade_to
+            } else {
+                configured
+            }
         } else {
             configured
         }
