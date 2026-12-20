@@ -93,10 +93,12 @@ const HURT_TICKS: i32 = 40;
 /// - Ridden, riding, with passengers, or led: a rider's input and a lead's pull expect a reply.
 /// - Tamed and not sitting: it follows or defends its owner, and teleports to them.
 /// - A villager actively breeding (`BREED_TARGET` or running `VillagerMakeLove`), claiming a job
-///   site (`POTENTIAL_JOB_SITE`), or panicking (`HURT_BY`, `NEAREST_HOSTILE`, or `Act::Panic`):
-///   `VillagerMakeLove` gives birth only on an exact tick, job acquisition stalls under
-///   multi-tick throttling, and `VillagerPanicTrigger` emits `GolemCheck` only when
-///   `game_time % 100 == 0` while `GOLEM_DETECTED_RECENTLY` decays per brain tick.
+///   site (`POTENTIAL_JOB_SITE`), or actively panicking (`HURT_BY`, `NEAREST_HOSTILE`, or
+///   `Act::Panic` while not lobotomized): `VillagerMakeLove` gives birth only on an exact tick,
+///   job acquisition stalls under multi-tick throttling, and `VillagerPanicTrigger` emits
+///   `GolemCheck` only when `game_time % 100 == 0` while `GOLEM_DETECTED_RECENTLY` decays per
+///   brain tick. Lobotomized villagers are excluded from the panic exemption so frozen panic state
+///   does not keep spinning their server AI ticks.
 pub fn exempt(m: &Mob) -> bool {
     matches!(m.species(), Species::Wither | Species::Warden)
         || m.ai.target.is_some()
@@ -121,7 +123,8 @@ fn villager_active_task(m: &Mob) -> bool {
     super::villager_brain::has_breed_target(m)
         || super::villager_brain::is_making_love(m)
         || super::villager_brain::has_potential_job_site(m)
-        || super::villager_brain::is_panicking(m)
+        || (super::villager::ext(m).and_then(|e| e.lobotomized) != Some(true)
+            && super::villager_brain::is_panicking(m))
 }
 
 /// Whether the mob runs its AI this tick (`tick_count % interval == 0`). Always, with the setting
@@ -368,6 +371,14 @@ mod tests {
             .set(Who::Mob(99));
         assert!(exempt(&v), "nearest_hostile exempts villager from DAB");
         assert_eq!(deciding(&mut v, 60.0), 280);
+
+        // Frozen panic state on a lobotomized villager must not bypass DAB throttling.
+        crate::mobs::villager::ext_mut(&mut v).lobotomized = Some(true);
+        assert!(
+            !exempt(&v),
+            "lobotomized villager with stale panic state must stay DAB-throttled"
+        );
+        assert_eq!(deciding(&mut v, 60.0), 20);
     }
 
     #[test]
@@ -390,7 +401,7 @@ mod tests {
         zombie_kind.eye_height = 1.74;
         let zombie = Mob::new(2, Arc::new(zombie_kind), Vec3::new(3.5, 64.0, 0.5), 0.0);
 
-        let mut golem_checks = 0_u32;
+        let mut golem_check_ticks = Vec::new();
         for tick in 1_i64..=400 {
             // Offset `v.age` by 1 so `v.age % 4 == 0` never coincides with `tick % 100 == 0`.
             v.age = (tick + 1) as u32;
@@ -400,19 +411,22 @@ mod tests {
             let mut events = Vec::new();
             let mut lr = fx.damage_level(&mut lent);
             step_with(Some(DEFAULTS), &mut v, &w, &mut lr, &mut events);
-            golem_checks += events
+            if events
                 .iter()
-                .filter(|e| matches!(e, MobEvent::GolemCheck { mob: 1, needed: 3 }))
-                .count() as u32;
+                .any(|e| matches!(e, MobEvent::GolemCheck { mob: 1, needed: 3 }))
+            {
+                golem_check_ticks.push(tick);
+            }
         }
         assert!(
             exempt(&v),
             "panicking villager near a zombie must stay exempt from DAB"
         );
-        assert!(
-            golem_checks >= 2,
-            "panicking villager 32 blocks from player must emit GolemCheck on game_time % 100 == 0 \
-             despite (game_time - age) % 4 != 0, got {golem_checks}"
+        assert_eq!(
+            golem_check_ticks,
+            vec![100, 200, 300, 400],
+            "panicking villager 32 blocks from player must emit GolemCheck on every game_time % 100 == 0 \
+             despite (game_time - age) % 4 != 0"
         );
 
         // Once the zombie is gone, the villager calms down and returns to DAB throttling.
