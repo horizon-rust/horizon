@@ -4,6 +4,8 @@ Proposed contract for horizon-rust/horizon issue arismoko/horizon#794; this docu
 agreement and does not claim an implemented feature. One game-owned carrier entity
 owns a sparse collection of local block cells, their block entities and attachments.
 Mods control it through typed handles and Parts, without depending on game internals.
+Simulating a carrier as a rigid body (forces, mass, contact response) is the second motion
+mode in [carrier rigid bodies](carrier-rigid-bodies.md).
 
 ## Proposal reviewed and representation chosen
 
