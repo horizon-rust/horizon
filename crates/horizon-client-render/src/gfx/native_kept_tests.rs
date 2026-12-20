@@ -53,7 +53,7 @@ fn sizes(store: &KeptStore) -> Vec<(u64, Option<[u32; 2]>)> {
     (store.held.iter())
         .map(|h| match h {
             Held::Inactive => (0, None),
-            Held::Buffer(b) => {
+            Held::Buffer(b, _) => {
                 assert_eq!(b.usage(), B::STORAGE | B::COPY_DST);
                 (b.size(), None)
             }
@@ -115,7 +115,7 @@ fn every_shape_allocates_and_binds_without_a_validation_error() {
             });
             let resource = match held {
                 Held::Inactive => panic!("unconditional resource must be allocated"),
-                Held::Buffer(b) => b.as_entire_binding(),
+                Held::Buffer(b, _) => b.as_entire_binding(),
                 Held::Pair([view, _]) => wgpu::BindingResource::TextureView(view),
             };
             let _group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1187,7 +1187,7 @@ fn a_resource_option_switches_its_shape_and_recreates_the_store() {
         match &post.kept.as_ref().unwrap().held[0] {
             Held::Inactive => None,
             Held::Pair(views) => Some([views[0].texture().width(), views[0].texture().height()]),
-            Held::Buffer(_) => panic!("hist is a texture"),
+            Held::Buffer(..) => panic!("hist is a texture"),
         }
     };
     assert_eq!(side(&[("use_hist".into(), 0.0)]), None);
@@ -1275,6 +1275,51 @@ fn a_buffer_with_a_file_starts_and_starts_over_from_it() {
         ([2, 1], [4, 4], [0.75, 0.0, 0.0]),
     ];
     computes(&manifest, &[c, l, ("sum.bin", one)], &frames);
+}
+
+/// #25550: a device that refuses a buffer to fill from its file (past its largest buffer, as a
+/// lost or full device refuses one) refuses the store with a reason, where wgpu's
+/// `create_buffer_init` panics on the render thread (#15464); the same file in a buffer that
+/// fits is made.
+#[test]
+fn a_file_buffer_the_device_refuses_is_reported_not_panicked_on() {
+    use horizon_shader_api::kept::{Data, Element, Keep, Resource};
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+        return;
+    };
+    let mut limits = adapter.limits();
+    limits.max_buffer_size = 1 << 20;
+    limits.max_storage_buffer_binding_size = limits.max_storage_buffer_binding_size.min(1 << 20);
+    let desc = wgpu::DeviceDescriptor {
+        label: Some("Kept file test"),
+        required_limits: limits,
+        ..Default::default()
+    };
+    let Some((device, _)) = crate::gfx::test_gpu::request_device(&adapter, &desc) else {
+        return;
+    };
+    let store = |bytes: usize| {
+        let resource = Resource {
+            name: "table".into(),
+            shape: Shape::Buffer {
+                bytes: bytes as u64,
+                element: Element::U32,
+            },
+            keep: Keep::View,
+            option: None,
+            file: Some("table.bin".into()),
+            data: Some(Data::new(&vec![7; bytes])),
+        };
+        let kept = Kept {
+            resources: vec![resource],
+            ..Default::default()
+        };
+        KeptStore::declared(&kept, [1, 1]).allocate(&device, [1, 1])
+    };
+    let refused = store(2 << 20).unwrap_err();
+    assert!(refused.contains("don't fit in video memory"), "{refused}");
+    store(1 << 10).unwrap();
 }
 
 /// A compute pass writes an `rgba32uint` kept texture (adding to `_previous`), which a post pass

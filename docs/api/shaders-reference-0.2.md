@@ -626,7 +626,8 @@ frame's, and a buffer as it is. A texture only `[[post]]` passes write is writte
 the check refuses its `x` there: read `x_previous`. Its declarations are in the material's module at the same
 bindings, for `material`'s fragments only: the check refuses `displacement` reaching one, and the `[vertex]`
 file naming one, as both also draw the shadow map, which gets no kept resources. On a frame that clears a
-resource the terrain reads zeros, or what a `[[before_world]]` pass wrote since.
+resource the terrain reads zeros (a buffer's `file`, for one with a `file`), or what a `[[before_world]]` pass
+wrote since.
 
 `[entity] reads` and `[sky] reads` follow the same rules: the entities and the sky draw after `[[before_world]]`
 and before `[[post]]`, as the terrain does, and read the same versions. Their declarations are in the stage's
@@ -662,7 +663,9 @@ A pass's prelude declares the resources it lists, the pack's resource i at bindi
 | 9 | `var shadow_map_translucent: texture_depth_2d` | `shadow_map` with the translucent terrain (water, stained glass, ice) the light passes through drawn in too, read with `shadow_sampler` the same way: a point lit in `shadow_map` but not here lies under such a surface, which `shadow_color` gives the colour of. |
 | 10 | `var shadow_color: texture_2d<f32>` | The texture colour times the vertex colour (rgb: the tint, the face's directional shade and ambient occlusion) of the nearest translucent surface the light passes through at each texel of `shadow_map_translucent`, white where there is none; alpha is 1 on a fluid (water) and the texture's alpha, at most 0.99, on anything else. Read it with `textureLoad` at `shadow_position`'s xy times `textureDimensions(shadow_color)`. |
 
-A kept resource starts as zeros and is zeros again when cleared: a `keep = "view"` one when
+A kept resource starts as zeros and is zeros again when cleared (a buffer with a `file` starts as the
+file and is the file again; it takes its size twice in video memory, the second for the copy it is
+cleared from): a `keep = "view"` one when
 `frame.view_epoch` changes, every one when `frame.world_epoch` does (never 0, so a cleared value never
 matches). Both change before the frame that sees them draws, and `frame.reset_reasons` has a bit for each
 reason, a `const` of the prelude (`frame.reset_reasons & REASON_TELEPORT`); only a pack with `[[resource]]`

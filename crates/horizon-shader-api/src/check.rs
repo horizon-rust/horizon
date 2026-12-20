@@ -589,6 +589,9 @@ pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
         }
     }
     let mut manifest = m.clone();
+    // One copy of each file, however many resources name it: the files stay within
+    // `package::MAX_DATA` together.
+    let mut read: std::collections::BTreeMap<String, crate::kept::Data> = Default::default();
     for r in &mut manifest.kept.resources {
         let Some(file) = &r.file else { continue };
         // `file` is a buffer's (`kept::resource`).
@@ -600,7 +603,10 @@ pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
         };
         let bytes = pack.source_bytes(file).unwrap_or_default();
         if bytes.len() as u64 == declared {
-            r.data = Some(crate::kept::Data::new(bytes));
+            let data = read
+                .entry(file.clone())
+                .or_insert_with(|| crate::kept::Data::new(bytes));
+            r.data = Some(data.clone());
         } else {
             let why = format!(
                 "{} bytes, but resource {:?} has buffer = {declared}",

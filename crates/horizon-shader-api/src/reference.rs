@@ -374,7 +374,8 @@ fn kept() -> String {
          the check refuses its `x` there: read `x_previous`. Its declarations are in the material's module at the same\n\
          bindings, for `material`'s fragments only: the check refuses `displacement` reaching one, and the `[vertex]`\n\
          file naming one, as both also draw the shadow map, which gets no kept resources. On a frame that clears a\n\
-         resource the terrain reads zeros, or what a `[[before_world]]` pass wrote since.\n\n\
+         resource the terrain reads zeros (a buffer's `file`, for one with a `file`), or what a `[[before_world]]` pass\n\
+         wrote since.\n\n\
          `[entity] reads` and `[sky] reads` follow the same rules: the entities and the sky draw after `[[before_world]]`\n\
          and before `[[post]]`, as the terrain does, and read the same versions. Their declarations are in the stage's\n\
          module, for its fragments only; the shadow map's entities are Horizon's own draw and read none.\n\n"
@@ -394,7 +395,9 @@ fn kept() -> String {
     for r in StageKind::BeforeWorld.resources() {
         out += &format!("| {} | `{}` | {} |\n", r.binding, r.ty, r.doc);
     }
-    out += "\nA kept resource starts as zeros and is zeros again when cleared: a `keep = \"view\"` one when\n\
+    out += "\nA kept resource starts as zeros and is zeros again when cleared (a buffer with a `file` starts as the\n\
+            file and is the file again; it takes its size twice in video memory, the second for the copy it is\n\
+            cleared from): a `keep = \"view\"` one when\n\
             `frame.view_epoch` changes, every one when `frame.world_epoch` does (never 0, so a cleared value never\n\
             matches). Both change before the frame that sees them draws, and `frame.reset_reasons` has a bit for each\n\
             reason, a `const` of the prelude (`frame.reset_reasons & REASON_TELEPORT`); only a pack with `[[resource]]`\n\
