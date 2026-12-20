@@ -113,10 +113,12 @@ pub fn install_input(input: super::installation::InstalledInput) {
     static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     installed.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
     #[cfg(any(test, feature = "testing"))]
-    let displaced = TEST_PARTS.with_borrow_mut(|slot| {
-slot.replace(InstalledGuard::Owned(std::sync::Arc::new(installed)))
-    });
-    drop(displaced);
+    {
+        let displaced = TEST_PARTS.with_borrow_mut(|slot| {
+            slot.replace(InstalledGuard::Owned(std::sync::Arc::new(installed)))
+        });
+        drop(displaced);
+    }
     #[cfg(not(any(test, feature = "testing")))]
     if INSTALLED.set(installed).is_err() {
         log::warn!("Mod parts already installed; keeping the first table");
