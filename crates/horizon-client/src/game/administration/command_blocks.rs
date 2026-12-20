@@ -424,7 +424,7 @@ impl Game<'_> {
         }
         let at = BlockPos::new(pos.0, pos.1, pos.2);
         let signal = self.with_level(|b, level, ticks| b.has_neighbor_signal(level, ticks, at));
-        let registry = self.pack.assets.registry.clone();
+        let registry = self.pack.assets.registry;
         if let Some((was, auto)) = set_powered(&mut self.world, &registry, pos, signal)
             && signal
             && !was
@@ -482,7 +482,7 @@ impl Game<'_> {
     /// `CommandBlock.executeChain`: the chain command blocks in front, each
     /// facing on to the next, up to `max_command_sequence_length`.
     fn execute_chain(&mut self, start: Pos, mut step: [i32; 3]) {
-        let registry = self.pack.assets.registry.clone();
+        let registry = self.pack.assets.registry;
         let limit = self
             .ui
             .rules
@@ -1135,7 +1135,7 @@ impl Game<'_> {
     /// What `handleSetCommandBlock` does once the player may edit the block.
     pub(super) fn apply_command_block(&mut self, s: &CommandBlockEdit) {
         let pos = s.pos;
-        let registry = self.pack.assets.registry.clone();
+        let registry = self.pack.assets.registry;
         let Some(current) = self.block_state_at(pos) else {
             return;
         };

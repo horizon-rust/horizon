@@ -594,7 +594,7 @@ mod tests {
             game.world
                 .chunks
                 .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
-            let registry = game.pack.assets.registry.clone();
+            let registry = game.pack.assets.registry;
             let air = registry.default_state("minecraft:air").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let api_air = air.try_into_api().unwrap();

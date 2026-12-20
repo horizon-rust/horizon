@@ -174,7 +174,7 @@ mod tests {
         with_game(|game| {
             let registry = game.pack.assets.registry;
             let index = prepare(registry).unwrap();
-            let metadata = WorkerResources::get(registry).unwrap().metadata;
+            let metadata = WorkerResources::get(registry).unwrap().metadata.clone();
             let stone = registry.default_state("minecraft:stone").unwrap();
             let state = index.to_api(stone).unwrap();
             let data = horizon_client::vanillagen::shared_data(&root, registry).unwrap();
@@ -191,7 +191,7 @@ mod tests {
             );
             let index = prepare(registry).unwrap();
             assert!(!Arc::ptr_eq(&old_index, &index));
-            let metadata = WorkerResources::get(registry).unwrap().metadata;
+            let metadata = WorkerResources::get(registry).unwrap().metadata.clone();
             assert!(!std::ptr::eq(&*old_metadata, &*metadata));
             // Repeated queries within a lifetime share the retained index and generator data.
             assert!(Arc::ptr_eq(&index, &prepare(registry).unwrap()));

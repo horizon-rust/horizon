@@ -447,7 +447,7 @@ mod tests {
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
             let level = game.level(game.dim.id()).unwrap();
-            let registry = game.pack.assets.registry.clone();
+            let registry = game.pack.assets.registry;
             let grass = registry.default_state("minecraft:grass_block").unwrap();
             let farmland = registry.default_state("minecraft:farmland").unwrap();
             let stone = registry.default_state("minecraft:stone").unwrap();
@@ -584,7 +584,7 @@ mod tests {
                     .chunks
                     .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
                 let overworld = game.level(Dim::Overworld.id()).unwrap();
-                let registry = game.pack.assets.registry.clone();
+                let registry = game.pack.assets.registry;
                 let diamond = registry.default_state("minecraft:diamond_block").unwrap();
                 let obsidian = registry.default_state("minecraft:obsidian").unwrap();
                 let grass = registry.default_state("minecraft:grass_block").unwrap();
