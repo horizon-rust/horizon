@@ -335,6 +335,12 @@ An overlay showing what each pass draws (F3 already shows what each costs).
 
 ## Changelog
 
+- 2026-12-20: API 0.2 (addition, experimental; an older 0.2 build refuses a pack that uses it): a kept buffer's
+  `element` may be `"atomic<f32>"`, for light splatted by many invocations at once (#25315). A compute pass that writes
+  such a buffer `x` gets `x_add(i, value)`, `x_load(i)` and `x_store(i, value)` in place of the array, and a stage that
+  reads it has `array<f32>`. The add is the GPU's own where it has one (Vulkan and Metal), and a compare-and-swap loop
+  where it doesn't, as on DirectX 12: the pack's WGSL is the same on both, and `frame.has_float_atomics` tells them
+  apart. A pack without such a buffer is built from the same WGSL as before, a test holds.
 - 2026-12-19: API 0.2 (change, experimental; an older 0.2 build refuses a pack past 16 `[[resource]]` entries, 4
   `[[before_world]]` entries or 32 MiB of buffers): a pack may declare 32 `[[resource]]` entries (was 16), still from
   binding 96 of group 3, two bindings each, now up to 159; 8 `[[before_world]]` entries (was 4), as many as compute
