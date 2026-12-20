@@ -114,10 +114,7 @@ pub fn install_input(input: super::installation::InstalledInput) {
     installed.epoch = NEXT_EPOCH.fetch_add(1, Ordering::Relaxed);
     #[cfg(any(test, feature = "testing"))]
     let displaced = TEST_PARTS.with_borrow_mut(|slot| {
-        std::mem::replace(
-            slot,
-            Some(InstalledGuard::Owned(std::sync::Arc::new(installed))),
-        )
+slot.replace(InstalledGuard::Owned(std::sync::Arc::new(installed)))
     });
     drop(displaced);
     #[cfg(not(any(test, feature = "testing")))]
