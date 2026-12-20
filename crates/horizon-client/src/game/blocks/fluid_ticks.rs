@@ -14,10 +14,6 @@ use horizon_world::{
 /// The scheduled fluid tick `fluids.tick` is visiting, as a slot gets it: the behaviours, level
 /// and scheduled-tick queues lent for one call, plus the position and fluid state read when the
 /// due tick was dequeued. Pinned to this build like a mixin's target.
-#[allow(
-    dead_code,
-    reason = "read by `[[native.loop]]` helpers, compiled in a mod build"
-)]
 pub(crate) struct FluidTick<'b, 'l, 'w, 't> {
     /// The world behaviours table, e.g. to call `behaviours.run_fluid_tick(level, ticks, pos)`.
     pub(crate) behaviours: &'b Behaviours,
@@ -30,6 +26,18 @@ pub(crate) struct FluidTick<'b, 'l, 'w, 't> {
     pub(crate) pos: BlockPos,
     /// The fluid state at `pos` when the due tick was dequeued.
     pub(crate) fluid: FluidState,
+}
+
+impl FluidTick<'_, '_, '_, '_> {
+    /// Whether the block at `pos` still holds the kind of fluid the tick was dequeued for.
+    fn holds_its_fluid(&self) -> bool {
+        let now = self.behaviours.fluid(self.level.block_state(self.pos));
+        now.kind() == self.fluid.kind()
+    }
+    /// Vanilla's fluid tick; `true` when an off mod suppressed it, so that it is deferred.
+    fn run(&mut self) -> bool {
+        (self.behaviours).run_fluid_tick(self.level, self.ticks, self.pos)
+    }
 }
 
 /// A `[[native.loop]]` slot of `fluids.tick` (book: Published loops). The loop visits each due
@@ -127,35 +135,30 @@ impl Game<'_> {
                         let more = b.scheduled_fluid_step_with(
                             level,
                             ticks,
-                            |b, level, ticks, pos, fluid| match slot.before(&mut FluidTick {
-                                behaviours: b,
-                                level,
-                                ticks,
-                                pos,
-                                fluid,
-                            }) {
-                                LoopFlow::Continue => {
-                                    if S::RECHECK
-                                        && b.fluid(level.block_state(pos)).kind() != fluid.kind()
-                                    {
-                                        return false;
+                            |behaviours, level, ticks, pos, fluid| {
+                                let mut tick = FluidTick {
+                                    behaviours,
+                                    level,
+                                    ticks,
+                                    pos,
+                                    fluid,
+                                };
+                                match slot.before(&mut tick) {
+                                    LoopFlow::Continue => {
+                                        if S::RECHECK && !tick.holds_its_fluid() {
+                                            return false;
+                                        }
+                                        let deferred = tick.run();
+                                        if !deferred {
+                                            slot.after(&mut tick);
+                                        }
+                                        deferred
                                     }
-                                    let deferred = b.run_fluid_tick(level, ticks, pos);
-                                    if !deferred {
-                                        slot.after(&mut FluidTick {
-                                            behaviours: b,
-                                            level,
-                                            ticks,
-                                            pos,
-                                            fluid,
-                                        });
+                                    LoopFlow::Skip => false,
+                                    LoopFlow::Stop => {
+                                        stopped = true;
+                                        false
                                     }
-                                    deferred
-                                }
-                                LoopFlow::Skip => false,
-                                LoopFlow::Stop => {
-                                    stopped = true;
-                                    false
                                 }
                             },
                         );
