@@ -1061,7 +1061,7 @@ struct StaticEntityUniform {
 struct GpuStaticEntitySection {
     buffer: wgpu::Buffer,
     origin_buffer: wgpu::Buffer,
-    origin: [i32; 3],
+    origin: Option<[i32; 3]>,
     capacity: u64,
     revision: u64,
     vertices: u32,
@@ -6231,6 +6231,7 @@ impl Renderer {
     /// be: black frames, or the last one held, behind one warning. After `GIVEN_UP_LIMIT` in a
     /// row the game ends, as running out of memory did before.
     fn frame_given_up(&mut self) {
+        self.static_entity_pool.clear();
         self.given_up += 1;
         if self.given_up >= GIVEN_UP_LIMIT {
             panic!(
@@ -6255,6 +6256,7 @@ impl Renderer {
         self.static_entity_catalog_revision = 0;
         for section in self.static_entity_sections.values_mut() {
             section.revision = 0;
+            section.origin = None;
         }
         // The camera's transform was written by commands that never ran.
         self.static_entity_camera = None;
@@ -12651,7 +12653,7 @@ impl Renderer {
                         GpuStaticEntitySection {
                             buffer,
                             origin_buffer,
-                            origin: snapshot.origin,
+                            origin: Some(snapshot.origin),
                             capacity,
                             revision: 0,
                             vertices: 0,
@@ -12662,13 +12664,13 @@ impl Renderer {
                     .static_entity_sections
                     .get_mut(&snapshot.section)
                     .expect("made above");
-                if gpu.origin != snapshot.origin {
+                if gpu.origin != Some(snapshot.origin) {
                     self.queue.write_buffer(
                         &gpu.origin_buffer,
                         0,
                         bytemuck::bytes_of(&snapshot.origin),
                     );
-                    gpu.origin = snapshot.origin;
+                    gpu.origin = Some(snapshot.origin);
                     static_bytes_uploaded += std::mem::size_of_val(&snapshot.origin) as u64;
                 }
                 if gpu.revision == snapshot.revision {
