@@ -1,5 +1,8 @@
 //! The `block_entity_collect_components` hook: declarations the mod API generator reads (see `hooks/mod.rs`).
 
+// After the existing unnumbered declarations, so their notes and wire records stay as they were.
+// catalog-order: append
+
 pub trait Hooks {
     /// The data components the mod block entity `entity` at `pos` in `level` puts on
     /// the item it becomes (`BlockEntity.collectImplicitComponents`): set `components`
@@ -12,7 +15,7 @@ pub trait Hooks {
     /// `copy_name` read is unchanged. Leave it unset to add none. Read from `pos`, `level` and `entity`
     /// alone; the block entity is not changed. Its counterpart in the other direction is
     /// `ItemPart::on_block_placed_by`.
-    #[notes = r##"### Components a block entity puts on its item
+    #[notes = r##"## Components a block entity puts on its item
 
 `BlockEntityPart::block_entity_collect_components` is the server-side
 `BlockEntity.collectImplicitComponents` (hook version 1). It runs for a mod block entity
