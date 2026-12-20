@@ -67,6 +67,8 @@ pub struct Anticheat {
     dropped_logs: Arc<AtomicU64>,
     /// The backlog credit of players who left, with the hub tick they left on.
     lag_credits: Arc<Mutex<HashMap<u128, (LagCredit, u64)>>>,
+    /// `timer` / `autoclicker` wall-clock reference.
+    start: Instant,
     /// When the previous server tick started, for the timer's balance and wall-clock VL decay.
     pub(super) last_tick: Option<Instant>,
     #[cfg(any(test, feature = "test-anticheat-clock"))]
@@ -158,6 +160,7 @@ impl Anticheat {
             last_tick: None,
             #[cfg(any(test, feature = "test-anticheat-clock"))]
             test_now_ms: None,
+            start: Instant::now(),
             clock_ms: 0.0,
             last_tick_ms: 0.0,
             ticks: 0,
@@ -191,6 +194,7 @@ impl Anticheat {
             last_tick: None,
             #[cfg(any(test, feature = "test-anticheat-clock"))]
             test_now_ms: self.test_now_ms,
+            start: self.start,
             clock_ms: self.clock_ms,
             last_tick_ms: 0.0,
             ticks: 0,
@@ -759,13 +763,18 @@ impl Hub {
         };
         let runs_reach = ac.config.runs(Check::Reach);
         let runs_combat = ac.config.runs(Check::Combat);
-        if !runs_reach && !runs_combat {
+        let runs_criticals = ac.config.runs(Check::Criticals);
+        if !runs_reach && !runs_combat && !runs_criticals {
             return false;
         }
+        let now_ms = ac.now_ms(self.ticks);
+        self.guests
+            .update(i, |g| g.anticheat.last_attack_ms = now_ms);
         if runs_reach {
             let now_ticks = self.ticks;
             let attacker = &self.guests[i];
             let attacker_creative = attacker.creative();
+            let attacker_reach = attacker.entity_interaction_range();
             let attacker_yaw = attacker.yaw;
             let attacker_pitch = attacker.pitch;
             let eye_h = f64::from(attacker.dimensions().eye_height);
@@ -783,34 +792,34 @@ impl Hub {
                 .iter()
                 .find(|g| g.entity_id == target && g.placed && g.dimension == attacker.dimension)
             {
+                use horizon_anticheat::combat::ReachOutcome;
                 let dims = victim.dimensions();
                 let hw = f64::from(dims.width) * 0.5;
                 let h = f64::from(dims.height);
                 let victim_pos = victim.position;
-                let reach_foul = victim
-                    .anticheat
-                    .target_history
-                    .check_reach_lag_comp(
-                        attacker_eye,
-                        now_ticks,
-                        ping_ms,
-                        attacker_creative,
-                        None,
+                let reach_foul = match victim.anticheat.target_history.check_reach_lag_comp(
+                    attacker_eye,
+                    now_ticks,
+                    ping_ms,
+                    attacker_creative,
+                    Some(attacker_reach),
+                    &ac.config.reach,
+                ) {
+                    ReachOutcome::Exceeded(foul) => Some(foul),
+                    ReachOutcome::InRange => None,
+                    ReachOutcome::NoHistory => horizon_anticheat::combat::check_reach_with_attr(
+                        horizon_anticheat::combat::ReachInput {
+                            attacker_eye,
+                            target_pos: victim_pos,
+                            target_half_width: hw,
+                            target_height: h,
+                            creative: attacker_creative,
+                            ping_ms,
+                        },
+                        Some(attacker_reach),
                         &ac.config.reach,
-                    )
-                    .or_else(|| {
-                        horizon_anticheat::combat::check_reach(
-                            horizon_anticheat::combat::ReachInput {
-                                attacker_eye,
-                                target_pos: victim_pos,
-                                target_half_width: hw,
-                                target_height: h,
-                                creative: attacker_creative,
-                                ping_ms,
-                            },
-                            &ac.config.reach,
-                        )
-                    });
+                    ),
+                };
                 if let Some(foul) = reach_foul {
                     let hitbox_miss = horizon_anticheat::combat::check_hitbox_ray(
                         attacker_eye,
@@ -821,6 +830,11 @@ impl Hub {
                         h,
                         0.45,
                     );
+                    let sig = if hitbox_miss.is_some() {
+                        horizon_anticheat::SignalKind::HitboxAngle
+                    } else {
+                        horizon_anticheat::SignalKind::ReachDistance
+                    };
                     let detail = if let Some(hb) = hitbox_miss {
                         format!(
                             "attacked target {target} at {:.2}b (allowed {:.2}b, ray miss {:.2}b)",
@@ -832,15 +846,20 @@ impl Hub {
                             foul.observed, foul.allowed
                         )
                     };
-                    if self.flag_with_reach_dims(
+                    if self.flag_with_evidence(
                         i,
                         Check::Reach,
                         1.0,
                         &detail,
                         foul.observed,
                         foul.allowed,
-                        Some(horizon_anticheat::SignalKind::ReachDistance),
-                        Some((eye_h as f32, hw as f32)),
+                        Some(sig),
+                        Some(CheckEvidence::Reach {
+                            observed_blocks: foul.observed,
+                            allowed_blocks: foul.allowed,
+                            eye_height: eye_h as f32,
+                            target_half_width: hw as f32,
+                        }),
                         events,
                         Setback::Allow(None),
                     ) {
@@ -852,26 +871,33 @@ impl Hub {
         let Some(ac) = self.anticheat.as_deref() else {
             return false;
         };
-        if ac.config.runs(Check::Criticals) {
+        if runs_criticals {
             let g = &self.guests[i];
             let min_fall = ac.config.criticals.min_fall_distance;
-            let suspect_crit = !g.on_ground
+            // Only flag impossible ground+fall state (spoofed critical packets), never normal rising attacks.
+            let suspect_crit = g.on_ground
                 && !g.creative()
                 && !g.spectator()
                 && !g.fall_flying
                 && g.vehicle.is_none()
                 && g.motion
                     .as_ref()
-                    .is_some_and(|m| m.fall_distance <= min_fall && m.velocity.y >= 0.0);
+                    .is_some_and(|m| m.fall_distance > min_fall);
             if suspect_crit {
                 let fall = g.motion.as_ref().map_or(0.0, |m| m.fall_distance);
-                self.flag_with_obs(
+                self.flag_with_evidence(
                     i,
                     Check::Criticals,
                     1.0,
-                    "attacked claiming airborne without downward fall",
+                    "attacked claiming on-ground with active fall distance",
                     fall,
                     min_fall,
+                    Some(horizon_anticheat::SignalKind::FakeCritical),
+                    Some(CheckEvidence::Combat {
+                        detail_code: 1,
+                        observed: fall,
+                        expected: min_fall,
+                    }),
                     events,
                     None,
                 );
@@ -918,26 +944,32 @@ impl Hub {
         if !ac.config.runs(Check::Rotation) {
             return;
         }
+        let now_ms = ac.now_ms(self.ticks);
         let cfg = ac.config.rotation.clone();
-        let in_combat =
-            self.guests[i].anticheat.attacks != horizon_anticheat::combat::Attacks::default();
+        let in_combat = now_ms - self.guests[i].anticheat.last_attack_ms <= 2000.0;
         let foul = self.guests.update(i, |g| {
             g.anticheat
                 .rotation
-                .record(yaw - g.yaw, pitch - g.pitch, in_combat, &cfg)
+                .record(yaw - g.yaw, pitch - g.pitch, now_ms, in_combat, &cfg)
         });
         if let Some(foul) = foul {
             let detail = format!(
                 "rotation anomaly (mean dyaw {:.1}deg, max snap {:.1}deg, gcd {:.2})",
                 foul.mean_dyaw, foul.max_snap_deg, foul.gcd_anomaly
             );
-            self.flag_with_obs(
+            self.flag_with_evidence(
                 i,
                 Check::Rotation,
                 1.5,
                 &detail,
                 foul.max_snap_deg,
                 cfg.snap_deg,
+                Some(horizon_anticheat::SignalKind::RotationPattern),
+                Some(CheckEvidence::Rotation {
+                    mean_dyaw: foul.mean_dyaw,
+                    max_snap_deg: foul.max_snap_deg,
+                    gcd_anomaly: foul.gcd_anomaly,
+                }),
                 events,
                 None,
             );
@@ -946,17 +978,16 @@ impl Hub {
 
     /// ServerboundPunchPacket: the arm swung, for `combat` and `autoclicker`.
     pub(super) fn anticheat_swing(&mut self, i: usize, events: &mut Vec<HostEvent>) {
-        let ticks = self.ticks;
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
-        let now_ms = ac.now_ms(ticks);
+        let arrival_ms = ac.start.elapsed().as_secs_f64() * 1000.0;
         let run_auto = ac.config.runs(Check::Autoclicker);
         let auto_cfg = ac.config.autoclicker.clone();
         let foul = self.guests.update(i, |g| {
             g.anticheat.attacks.swing();
             if run_auto {
-                g.anticheat.autoclicker.record_click(now_ms, &auto_cfg)
+                g.anticheat.autoclicker.record_click(arrival_ms, &auto_cfg)
             } else {
                 None
             }
@@ -966,13 +997,20 @@ impl Hub {
                 "robotic click cadence (mean {:.1}ms, var {:.2}ms^2, entropy {:.2})",
                 foul.mean_ms, foul.variance_ms2, foul.entropy
             );
-            self.flag_with_obs(
+            self.flag_with_evidence(
                 i,
                 Check::Autoclicker,
                 2.0,
                 &detail,
                 foul.variance_ms2,
                 auto_cfg.max_variance_ms2,
+                Some(horizon_anticheat::SignalKind::ClickCadence),
+                Some(CheckEvidence::Autoclicker {
+                    mean_ms: foul.mean_ms,
+                    variance_ms2: foul.variance_ms2,
+                    entropy: foul.entropy,
+                    consistency: foul.consistency,
+                }),
                 events,
                 None,
             );
@@ -1035,26 +1073,38 @@ impl Hub {
                         "fast-break at {:?}: {observed_ticks:.0} ticks (min expected {expected_ticks:.0})",
                         pos
                     );
-                    self.flag_with_obs(
+                    self.flag_with_evidence(
                         i,
                         Check::WorldInteraction,
                         2.0,
                         &detail,
                         observed_ticks,
                         expected_ticks,
+                        Some(horizon_anticheat::SignalKind::WorldBreak),
+                        Some(CheckEvidence::WorldInteraction {
+                            observed_ticks,
+                            expected_ticks,
+                            same_tick_actions: 1,
+                        }),
                         &mut events,
                         None,
                     );
                 }
                 WorldFoul::Nuker { same_tick_breaks } => {
                     let detail = format!("broke {same_tick_breaks} blocks in a single tick");
-                    self.flag_with_obs(
+                    self.flag_with_evidence(
                         i,
                         Check::WorldInteraction,
                         3.0,
                         &detail,
                         f64::from(same_tick_breaks),
                         f64::from(cfg.max_breaks_per_tick),
+                        Some(horizon_anticheat::SignalKind::WorldBreak),
+                        Some(CheckEvidence::WorldInteraction {
+                            observed_ticks: 0.0,
+                            expected_ticks: 0.0,
+                            same_tick_actions: same_tick_breaks,
+                        }),
                         &mut events,
                         None,
                     );
@@ -1090,13 +1140,19 @@ impl Hub {
                 "placed {places_in_window} blocks within 1s (max {})",
                 cfg.max_places_per_second
             );
-            self.flag_with_obs(
+            self.flag_with_evidence(
                 i,
                 Check::WorldInteraction,
                 2.0,
                 &detail,
                 f64::from(places_in_window),
                 f64::from(cfg.max_places_per_second),
+                Some(horizon_anticheat::SignalKind::WorldPlace),
+                Some(CheckEvidence::WorldInteraction {
+                    observed_ticks: 0.0,
+                    expected_ticks: 20.0,
+                    same_tick_actions: places_in_window,
+                }),
                 &mut events,
                 None,
             );
@@ -1135,13 +1191,18 @@ impl Hub {
                     foul.clicks_in_window, cfg.max_clicks_per_second
                 )
             };
-            self.flag_with_obs(
+            self.flag_with_evidence(
                 i,
                 Check::Inventory,
                 1.5,
                 &detail,
                 f64::from(foul.clicks_in_window),
                 f64::from(cfg.max_clicks_per_second),
+                Some(horizon_anticheat::SignalKind::InventoryAction),
+                Some(CheckEvidence::Inventory {
+                    clicks_in_window: foul.clicks_in_window,
+                    moving_while_open: foul.moving_while_open,
+                }),
                 &mut events,
                 None,
             );
@@ -1749,13 +1810,13 @@ impl Hub {
         events: &mut Vec<HostEvent>,
         setback: Setback,
     ) -> bool {
-        self.flag_with_reach_dims(
+        self.flag_with_evidence(
             i, check, weight, detail, observed, expected, signal, None, events, setback,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn flag_with_reach_dims(
+    fn flag_with_evidence(
         &mut self,
         i: usize,
         check: Check,
@@ -1764,7 +1825,7 @@ impl Hub {
         observed: f64,
         expected: f64,
         signal: Option<horizon_anticheat::SignalKind>,
-        reach_dims: Option<(f32, f32)>,
+        custom_evidence: Option<CheckEvidence>,
         events: &mut Vec<HostEvent>,
         setback: Setback,
     ) -> bool {
@@ -1797,7 +1858,6 @@ impl Hub {
                 Check::Packets => eff_cfg.packets.mode = effective_mode,
                 Check::Rotation => eff_cfg.rotation.mode = effective_mode,
                 Check::Autoclicker => eff_cfg.autoclicker.mode = effective_mode,
-                Check::Velocity => eff_cfg.velocity.mode = effective_mode,
                 Check::Criticals => eff_cfg.criticals.mode = effective_mode,
                 Check::WorldInteraction => eff_cfg.world_interaction.mode = effective_mode,
                 Check::Inventory => eff_cfg.inventory.mode = effective_mode,
@@ -1895,51 +1955,52 @@ impl Hub {
         if !ac.config.jitter.should_skip(jitter_ms) {
             ruled_out = ruled_out.with(RuledOutFactors::PING_WITHIN_TOL);
         }
-        let evidence = match check {
-            Check::Reach => {
-                let (eye_height, target_half_width) = reach_dims.unwrap_or((1.62, 0.3));
-                CheckEvidence::Reach {
+        let evidence = if let Some(ev) = custom_evidence {
+            ev
+        } else {
+            match check {
+                Check::Reach => CheckEvidence::Reach {
                     observed_blocks: observed,
                     allowed_blocks: expected,
-                    eye_height,
-                    target_half_width,
-                }
+                    eye_height: 1.62,
+                    target_half_width: 0.3,
+                },
+                Check::Timer => CheckEvidence::Timer {
+                    ahead_ms: observed,
+                    tolerance_ms: expected,
+                },
+                Check::Prediction | Check::Blatant | Check::Velocity => CheckEvidence::Movement {
+                    observed_offset: observed,
+                    expected_limit: expected,
+                    ruled_out: ruled_out.0,
+                },
+                Check::Combat | Check::Criticals => CheckEvidence::Combat {
+                    detail_code: 0,
+                    observed,
+                    expected,
+                },
+                Check::Rotation => CheckEvidence::Rotation {
+                    mean_dyaw: observed,
+                    max_snap_deg: observed,
+                    gcd_anomaly: expected,
+                },
+                Check::Autoclicker => CheckEvidence::Autoclicker {
+                    mean_ms: observed,
+                    variance_ms2: observed,
+                    entropy: expected,
+                    consistency: 0.0,
+                },
+                Check::WorldInteraction => CheckEvidence::WorldInteraction {
+                    observed_ticks: observed,
+                    expected_ticks: expected,
+                    same_tick_actions: observed as u16,
+                },
+                Check::Inventory => CheckEvidence::Inventory {
+                    clicks_in_window: observed as u16,
+                    moving_while_open: expected == 0.0,
+                },
+                Check::Ground | Check::Packets => CheckEvidence::Generic { observed, expected },
             }
-            Check::Timer => CheckEvidence::Timer {
-                ahead_ms: observed,
-                tolerance_ms: expected,
-            },
-            Check::Prediction | Check::Blatant | Check::Velocity => CheckEvidence::Movement {
-                observed_offset: observed,
-                expected_limit: expected,
-                ruled_out: ruled_out.0,
-            },
-            Check::Combat | Check::Criticals => CheckEvidence::Combat {
-                detail_code: 0,
-                observed,
-                expected,
-            },
-            Check::Rotation => CheckEvidence::Rotation {
-                mean_dyaw: observed,
-                max_snap_deg: observed,
-                gcd_anomaly: expected,
-            },
-            Check::Autoclicker => CheckEvidence::Autoclicker {
-                mean_ms: observed,
-                variance_ms2: observed,
-                entropy: expected,
-                consistency: 0.0,
-            },
-            Check::WorldInteraction => CheckEvidence::WorldInteraction {
-                observed_ticks: observed,
-                expected_ticks: expected,
-                same_tick_actions: observed as u16,
-            },
-            Check::Inventory => CheckEvidence::Inventory {
-                clicks_in_window: observed as u16,
-                moving_while_open: expected == 0.0,
-            },
-            Check::Ground | Check::Packets => CheckEvidence::Generic { observed, expected },
         };
         let (case_id, alert_decision) = if effective_mode.records_case() {
             let mut cases = ac.cases.lock().unwrap_or_else(PoisonError::into_inner);

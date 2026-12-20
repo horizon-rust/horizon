@@ -508,12 +508,6 @@ impl Game<'_> {
         Vec<ItemStack>,
         Option<horizon_client::lan::containers::ObservedClick>,
     ) {
-        if let Some(host) = self.lan.as_mut() {
-            let ac_events = host.hub.anticheat_container_click(conn);
-            for ev in ac_events {
-                self.lan_log_event(ev);
-            }
-        }
         self.with_lan_lifted(|game, host| {
             // A vehicle's slots go into the click's observation under the UUID the entity census
             // files them by (`provenance_entity_uuid`). The residency table knows no cart's or

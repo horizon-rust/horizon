@@ -45,8 +45,13 @@ impl ClickTracker {
         }
         let prev = self.last_click_ms.replace(now_ms)?;
         let dt = now_ms - prev;
-        // Fast-path: ignore coalesced packet bursts (<5ms) and idle gaps (>1000ms).
-        if !(5.0..=1000.0).contains(&dt) {
+        // Fast-path: ignore coalesced packet bursts (<5ms) and clear history on idle gaps (>1000ms).
+        if dt > 1000.0 || dt < 0.0 {
+            self.head = 0;
+            self.len = 0;
+            return None;
+        }
+        if dt < 5.0 {
             return None;
         }
         let dt_u16 = dt.round() as u16;

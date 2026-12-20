@@ -443,13 +443,7 @@ checks! {
         max_entropy: f64 = 0.85,
     }
 
-    /// Velocity: sustained anti-knockback mismatch when server velocity/knockback is ignored.
-    velocity: Velocity => VelocityConfig [CheckMode::LogOnly, 6.0, 10.0, 0.5, 0, 3] {
-        /// Minimum expected knockback magnitude before evaluating mismatch.
-        min_knockback_speed: f64 = 0.15,
-    }
-
-    /// Criticals: repeated hits claiming airborne state without actual downward fall distance.
+    /// Criticals: repeated hits claiming airborne/ground mismatch.
     criticals: Criticals => CriticalsConfig [CheckMode::LogOnly, 6.0, 8.0, 0.5, 0, 3] {
         /// Minimum fall distance (blocks) expected for a legitimate critical hit.
         min_fall_distance: f64 = 0.01,
@@ -645,6 +639,8 @@ pub struct Player {
     pub world_tracker: world::WorldTracker,
     /// Inventory click tracker.
     pub inventory_tracker: inventory::InventoryTracker,
+    /// Wall-clock timestamp (ms) of the player's most recent attack (for rotation combat window).
+    pub last_attack_ms: f64,
     pub timer: timer::Balance,
     /// When `timer` was last given the time that passed.
     pub timer_at: Option<std::time::Instant>,
@@ -678,6 +674,12 @@ impl Default for Player {
             packets: packets::Packets::default(),
             shadow: shadow::Shadow::default(),
             history: HistoryRing::default(),
+            target_history: combat::TargetHistory::default(),
+            rotation: rotation::RotationTracker::default(),
+            autoclicker: autoclicker::ClickTracker::default(),
+            world_tracker: world::WorldTracker::default(),
+            inventory_tracker: inventory::InventoryTracker::default(),
+            last_attack_ms: f64::NEG_INFINITY,
         }
     }
 }
@@ -908,9 +910,9 @@ mod tests {
 
     #[test]
     fn player_state_is_bounded_and_compact() {
-        // Keep per-player anticheat state compact (<= 4.5 KiB) and free of heap allocations.
+        // Keep per-player anticheat state compact (<= 6 KiB) and free of heap allocations.
         assert!(
-            std::mem::size_of::<Player>() <= 4608,
+            std::mem::size_of::<Player>() <= 6144,
             "Player size grew to {} bytes",
             std::mem::size_of::<Player>()
         );

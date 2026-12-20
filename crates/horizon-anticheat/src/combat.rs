@@ -145,6 +145,14 @@ impl Default for TargetHistory {
     }
 }
 
+/// Outcome of lag-compensated reach evaluation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ReachOutcome {
+    NoHistory,
+    InRange,
+    Exceeded(ReachFoul),
+}
+
 impl TargetHistory {
     pub fn push(&mut self, sample: TargetPosSample) {
         if self.len < TARGET_HISTORY_CAP {
@@ -166,9 +174,9 @@ impl TargetHistory {
         creative: bool,
         attribute_reach: Option<f64>,
         config: &crate::ReachConfig,
-    ) -> Option<ReachFoul> {
+    ) -> ReachOutcome {
         if self.len == 0 {
-            return None;
+            return ReachOutcome::NoHistory;
         }
         let ping_ticks = u64::from(ping_ms) / 50;
         let target_tick = now_tick.saturating_sub(ping_ticks);
@@ -193,17 +201,84 @@ impl TargetHistory {
                     attribute_reach,
                     config,
                 );
-                let foul = res?;
+                let Some(foul) = res else {
+                    return ReachOutcome::InRange;
+                };
                 if best.is_none_or(|b| foul.observed < b.observed) {
                     best = Some(foul);
                 }
             }
         }
         if !any_in_window {
-            return None;
+            return ReachOutcome::NoHistory;
         }
-        best
+        match best {
+            Some(foul) => ReachOutcome::Exceeded(foul),
+            None => ReachOutcome::InRange,
+        }
     }
+}
+
+/// Minimum distance from a ray `(origin, unit_dir)` (`t >= 0`) to an AABB `[min, max]`.
+fn ray_aabb_distance(origin: [f64; 3], dir: [f64; 3], min: [f64; 3], max: [f64; 3]) -> f64 {
+    // First check slab intersection for t >= 0.
+    let mut t_min = 0.0_f64;
+    let mut t_max = f64::INFINITY;
+    for a in 0..3 {
+        if dir[a].abs() < 1e-12 {
+            if origin[a] < min[a] || origin[a] > max[a] {
+                t_max = -1.0;
+                break;
+            }
+        } else {
+            let inv = 1.0 / dir[a];
+            let mut t1 = (min[a] - origin[a]) * inv;
+            let mut t2 = (max[a] - origin[a]) * inv;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            t_min = t_min.max(t1);
+            t_max = t_max.min(t2);
+            if t_min > t_max {
+                break;
+            }
+        }
+    }
+    if t_min <= t_max && t_max >= 0.0 {
+        return 0.0;
+    }
+
+    // Otherwise sample candidate t values where the ray is closest to box faces/edges.
+    let mut best_sq = f64::INFINITY;
+    let eval_t = |t: f64| -> f64 {
+        let t = t.max(0.0);
+        let mut sq = 0.0;
+        for a in 0..3 {
+            let p = origin[a] + dir[a] * t;
+            let d = if p < min[a] {
+                min[a] - p
+            } else if p > max[a] {
+                p - max[a]
+            } else {
+                0.0
+            };
+            sq += d * d;
+        }
+        sq
+    };
+    best_sq = best_sq.min(eval_t(0.0));
+    for a in 0..3 {
+        if dir[a].abs() >= 1e-12 {
+            best_sq = best_sq.min(eval_t((min[a] - origin[a]) / dir[a]));
+            best_sq = best_sq.min(eval_t((max[a] - origin[a]) / dir[a]));
+        }
+    }
+    // Also check projection onto box center for oblique misses.
+    let center_t = ((min[0] + max[0]) * 0.5 - origin[0]) * dir[0]
+        + ((min[1] + max[1]) * 0.5 - origin[1]) * dir[1]
+        + ((min[2] + max[2]) * 0.5 - origin[2]) * dir[2];
+    best_sq = best_sq.min(eval_t(center_t));
+    best_sq.sqrt()
 }
 
 /// Checks whether a ray from `attacker_eye` along `(yaw_deg, pitch_deg)` misses the target's
@@ -227,33 +302,14 @@ pub fn check_hitbox_ray(
         -pitch.sin(),
         yaw.cos() * pitch.cos(),
     ];
-    let center = [
-        target_pos[0],
-        target_pos[1] + target_height * 0.5,
-        target_pos[2],
-    ];
-    let to_center = [
-        center[0] - attacker_eye[0],
-        center[1] - attacker_eye[1],
-        center[2] - attacker_eye[2],
-    ];
-    let proj = (to_center[0] * dir[0] + to_center[1] * dir[1] + to_center[2] * dir[2]).max(0.0);
-    let closest = [
-        attacker_eye[0] + dir[0] * proj,
-        attacker_eye[1] + dir[1] * proj,
-        attacker_eye[2] + dir[2] * proj,
-    ];
     let hw = target_half_width + 0.15;
-    let dx = (closest[0] - target_pos[0]).abs() - hw;
-    let dz = (closest[2] - target_pos[2]).abs() - hw;
-    let dy = if closest[1] < target_pos[1] - 0.15 {
-        (target_pos[1] - 0.15) - closest[1]
-    } else if closest[1] > target_pos[1] + target_height + 0.15 {
-        closest[1] - (target_pos[1] + target_height + 0.15)
-    } else {
-        0.0
-    };
-    let miss = (dx.max(0.0).powi(2) + dy.powi(2) + dz.max(0.0).powi(2)).sqrt();
+    let min = [target_pos[0] - hw, target_pos[1] - 0.15, target_pos[2] - hw];
+    let max = [
+        target_pos[0] + hw,
+        target_pos[1] + target_height + 0.15,
+        target_pos[2] + hw,
+    ];
+    let miss = ray_aabb_distance(attacker_eye, dir, min, max);
     (miss > max_miss_blocks).then_some(HitboxFoul {
         ray_miss_blocks: miss,
     })
@@ -406,5 +462,22 @@ mod tests {
         assert_eq!(a.attack(9), Some(Foul::TwoTargets(7, 9)));
         a.swing();
         assert_eq!(a.tick_end(), None);
+    }
+
+    #[test]
+    fn hitbox_ray_intersects_tall_box_even_away_from_center() {
+        // Ray from [0,0,0] at yaw=-90 (+X), pitch=-45 (+Y) crosses box at [4, 4.2, 0] height=4.
+        assert_eq!(
+            check_hitbox_ray(
+                [0.0, 0.0, 0.0],
+                -90.0,
+                -45.0,
+                [4.0, 4.2, 0.0],
+                0.3,
+                4.0,
+                0.45
+            ),
+            None
+        );
     }
 }

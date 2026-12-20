@@ -17,6 +17,7 @@ pub struct RotationTracker {
     deltas: [(f32, f32); ROT_RING_CAP],
     head: usize,
     len: usize,
+    last_sample_ms: Option<f64>,
 }
 
 impl Default for RotationTracker {
@@ -25,6 +26,7 @@ impl Default for RotationTracker {
             deltas: [(0.0, 0.0); ROT_RING_CAP],
             head: 0,
             len: 0,
+            last_sample_ms: None,
         }
     }
 }
@@ -36,16 +38,31 @@ impl RotationTracker {
         &mut self,
         dyaw: f32,
         dpitch: f32,
+        now_ms: f64,
         in_combat: bool,
         cfg: &RotationConfig,
     ) -> Option<RotationFoul> {
-        if !dyaw.is_finite() || !dpitch.is_finite() {
+        if !in_combat {
+            self.head = 0;
+            self.len = 0;
+            self.last_sample_ms = None;
             return None;
         }
+        if !dyaw.is_finite() || !dpitch.is_finite() || !now_ms.is_finite() {
+            return None;
+        }
+        if self
+            .last_sample_ms
+            .is_some_and(|prev| now_ms - prev > 2000.0 || now_ms < prev)
+        {
+            self.head = 0;
+            self.len = 0;
+        }
+        self.last_sample_ms = Some(now_ms);
         let dyaw = wrap_angle_delta(dyaw);
         let dpitch = dpitch.clamp(-180.0, 180.0);
-        // Fast-path: ignore tiny idle jitter or non-combat camera turns.
-        if !in_combat || (dyaw.abs() < 0.05 && dpitch.abs() < 0.05) {
+        // Fast-path: ignore tiny idle jitter.
+        if dyaw.abs() < 0.05 && dpitch.abs() < 0.05 {
             return None;
         }
         if self.len < ROT_RING_CAP {
@@ -149,8 +166,8 @@ mod tests {
             (-3.2, 0.6),
             (8.5, -1.0),
         ];
-        for (dy, dp) in human {
-            assert_eq!(tracker.record(dy, dp, true, &cfg), None);
+        for (idx, (dy, dp)) in human.into_iter().enumerate() {
+            assert_eq!(tracker.record(dy, dp, idx as f64 * 50.0, true, &cfg), None);
         }
     }
 
@@ -161,7 +178,10 @@ mod tests {
         let mut caught = false;
         for i in 0..12 {
             let dy = if i % 2 == 0 { 110.0 } else { -110.0 };
-            if tracker.record(dy, 0.0, true, &cfg).is_some() {
+            if tracker
+                .record(dy, 0.0, i as f64 * 50.0, true, &cfg)
+                .is_some()
+            {
                 caught = true;
             }
         }

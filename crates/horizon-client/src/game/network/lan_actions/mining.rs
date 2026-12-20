@@ -29,11 +29,15 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
-        let ac_events = host.hub.anticheat_dig_stop(conn, pos, per_tick);
         let decision = {
             let play = host.play.entry(conn).or_default();
             play.dig_ended();
             stop_dig(play, pos, air, ticks, per_tick)
+        };
+        let ac_events = if matches!(decision, StopDig::Break) {
+            host.hub.anticheat_dig_stop(conn, pos, per_tick)
+        } else {
+            Vec::new()
         };
         match decision {
             StopDig::Other => {}
