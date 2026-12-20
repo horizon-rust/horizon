@@ -32,7 +32,6 @@ horizon-client-lib item_render::glint_tests::prepared_item_atlas_matches_pinned_
 horizon-client-lib item_render::tests::archive_item_models_use_real_prepared_tables_without_unpacking lib daily resources
 horizon-client-lib item_tooltip::tests::equipment_attributes_with_prepared_items_and_language lib daily resources
 horizon-client-lib lan::data::tests::datapack_damage_registry_reload_keeps_wire_ids_and_reloads_tags_before_future_join lib daily resources
-horizon-client-lib landing::tests::breaking_a_turtle_egg_on_landing_keeps_its_fall_sound_without_mods lib daily resources
 horizon-client-lib landing::tests::datapack_damage_landing_uses_world_armor_tags_and_exhaustion lib daily resources
 horizon-client-lib menu::tests::dfa::dfa_baseline_recipe_placement lib daily resources
 horizon-client-lib menu::tests::dfa::dfa_baseline_recipe_take_consumes_one_per_cell lib daily resources
