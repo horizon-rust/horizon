@@ -824,17 +824,12 @@ impl SectionMesh {
     /// bit-identical and never z-fights.
     pub fn greedy_merge_solid(&mut self) {
         let quads_len = self.solid.len() / 4;
-        if quads_len <= 1 {
+        if quads_len <= 1 || !self.solid_sources.is_empty() {
             return;
         }
         let has_tints = !self.solid_tints.is_empty();
         if has_tints {
             self.solid_tints.resize(quads_len, packed::UNKNOWN_TINT);
-        }
-        let has_sources = !self.solid_sources.is_empty();
-        if has_sources {
-            self.solid_sources
-                .resize(quads_len, TerrainSource::default());
         }
         let has_looks = !self.solid_looks.is_empty();
         if has_looks {
@@ -1212,9 +1207,6 @@ impl SectionMesh {
                 if has_tints {
                     self.solid_tints[write] = self.solid_tints[read];
                 }
-                if has_sources {
-                    self.solid_sources[write] = self.solid_sources[read];
-                }
                 if has_looks {
                     self.solid_looks[write] = self.solid_looks[read];
                 }
@@ -1225,9 +1217,6 @@ impl SectionMesh {
         self.solid.truncate(write * 4);
         if has_tints {
             self.solid_tints.truncate(write);
-        }
-        if has_sources {
-            self.solid_sources.truncate(write);
         }
         if has_looks {
             self.solid_looks.truncate(write);
