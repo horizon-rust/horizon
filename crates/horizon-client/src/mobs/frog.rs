@@ -101,6 +101,29 @@ pub fn attack_target(m: &Mob) -> Option<Who> {
     m.extra.frog.target.map(Who::Mob)
 }
 
+/// Whether the frog is actively targeting or tracking edible prey for `ShootTongue`.
+pub(super) fn dab_active(m: &Mob) -> bool {
+    m.extra.frog.target.is_some() || m.extra.frog.nearest.is_some()
+}
+
+#[cfg(test)]
+pub(super) fn set_dab_test_state(
+    m: &mut Mob,
+    target: Option<u32>,
+    scan: i32,
+    unreachable: Vec<(u32, i32)>,
+) {
+    let f = &mut m.extra.frog;
+    f.target = target;
+    f.scan = scan;
+    f.unreachable = unreachable;
+}
+
+#[cfg(test)]
+pub(super) fn dab_test_timers(m: &Mob) -> (i32, usize) {
+    (m.extra.frog.scan, m.extra.frog.unreachable.len())
+}
+
 pub fn register(m: &mut Mob) {
     let food = m.kind.food.clone();
     // `Frog()`: SmoothSwimmingMoveControl(85, 10, 0.02, 0.1, true). The
@@ -212,13 +235,14 @@ fn can_eat(w: &MobWorld, s: &Seen) -> bool {
 
 /// `FrogAttackablesSensor` (every 20 ticks) and the memory timers.
 pub fn server_ai_step(m: &mut Mob, w: &MobWorld) {
+    let delta = super::dab::ai_step_ticks(m);
     count_down_cooldown(m);
     let f = &mut m.extra.frog;
     f.unreachable.retain_mut(|(_, ttl)| {
-        *ttl -= 1;
+        *ttl -= delta;
         *ttl > 0
     });
-    f.scan -= 1;
+    f.scan -= delta;
     if f.scan > 0 {
         return;
     }
@@ -731,8 +755,9 @@ impl Goal for ShootTongue {
 /// tick, erased the tick after it reaches 0 (the core activity of a frog and
 /// a goat).
 pub(super) fn count_down_cooldown(m: &mut Mob) {
+    let delta = i64::from(super::dab::ai_step_ticks(m));
     match jump_cooldown(m) {
-        Some(t) if t > 0 => set_jump_cooldown(m, Some(t - 1)),
+        Some(t) if t >= delta => set_jump_cooldown(m, Some(t - delta)),
         Some(_) => set_jump_cooldown(m, None),
         None => {}
     }
