@@ -131,20 +131,31 @@ impl VelocityTracker {
         }
     }
 
-    fn enforce_capacity(&mut self, key: Key, protected: &[Key]) -> bool {
-        if self.max_windows == 0 {
+    fn enforce_capacity(
+        max_windows: usize,
+        windows: &mut HashMap<Key, Window>,
+        expiry: &mut BTreeSet<(u64, Key)>,
+        evicted_windows: &mut u64,
+        key: Key,
+        protected: &[Key],
+        protected_extra: &[Key],
+    ) -> bool {
+        if max_windows == 0 {
             return false;
         }
-        if self.windows.contains_key(&key) {
+        if windows.contains_key(&key) {
             return true;
         }
-        while self.windows.len() >= self.max_windows {
-            let Some(&victim) = self.expiry.iter().find(|(_, k)| !protected.contains(k)) else {
+        while windows.len() >= max_windows {
+            let Some(&victim) = expiry
+                .iter()
+                .find(|(_, k)| !protected.contains(k) && !protected_extra.contains(k))
+            else {
                 return false;
             };
-            self.expiry.remove(&victim);
-            if self.windows.remove(&victim.1).is_some() {
-                self.evicted_windows = self.evicted_windows.saturating_add(1);
+            expiry.remove(&victim);
+            if windows.remove(&victim.1).is_some() {
+                *evicted_windows = evicted_windows.saturating_add(1);
             }
         }
         true
@@ -156,14 +167,17 @@ impl VelocityTracker {
 
     fn record_at(&mut self, m: &Minted, now: u64) -> Vec<String> {
         self.evict(now);
-        let Some(indices) = self.by_item.get(m.item.as_ref()).cloned() else {
+        let Some(indices) = self.by_item.get(m.item.as_ref()) else {
             return Vec::new();
         };
         let oldest = self.first_second(now);
         let (bucket, second) = bucket_position(now);
         let mut alerts = Vec::new();
-        let mut protected = Vec::with_capacity(indices.len());
-        for index in indices {
+        const INLINE_PROTECTED: usize = 8;
+        let mut protected_inline = [const { None::<Key> }; INLINE_PROTECTED];
+        let mut protected_len = 0usize;
+        let mut protected_extra = Vec::new();
+        for &index in indices {
             let rule = &self.rules[index];
             if !rule.sources.is_empty()
                 && !rule.sources.iter().any(|source| source.matches(m.source))
@@ -175,10 +189,31 @@ impl VelocityTracker {
             };
             let max = rule.max;
             let key = (subject, index);
-            if !self.enforce_capacity(key, &protected) {
+            let mut inline_slice = [key; INLINE_PROTECTED];
+            let mut n_inline = 0usize;
+            for slot in &protected_inline[..protected_len] {
+                if let Some(k) = *slot {
+                    inline_slice[n_inline] = k;
+                    n_inline += 1;
+                }
+            }
+            if !Self::enforce_capacity(
+                self.max_windows,
+                &mut self.windows,
+                &mut self.expiry,
+                &mut self.evicted_windows,
+                key,
+                &inline_slice[..n_inline],
+                &protected_extra,
+            ) {
                 continue;
             }
-            protected.push(key);
+            if protected_len < INLINE_PROTECTED {
+                protected_inline[protected_len] = Some(key);
+                protected_len += 1;
+            } else {
+                protected_extra.push(key);
+            }
             let window = self.windows.entry(key).or_default();
             self.expiry.remove(&(window.touched, key));
             self.expiry.insert((now, key));
