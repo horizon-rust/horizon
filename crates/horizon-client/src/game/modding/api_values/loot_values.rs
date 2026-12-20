@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(damage.direct.unwrap().kind, "minecraft:arrow");
         let tool = value.tool.unwrap();
         assert_eq!(
-            mod_api::__private::item_key_id(tool.item),
+            mod_api::__private::item_key_id(tool.item).as_deref(),
             Some("minecraft:stick")
         );
         assert_eq!(tool.enchantments, vec![("minecraft:fortune".into(), 3)]);

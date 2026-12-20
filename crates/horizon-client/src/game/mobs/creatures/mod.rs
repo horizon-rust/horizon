@@ -630,7 +630,13 @@ impl Game<'_> {
             knockback_resistance: p
                 .attribute_value("minecraft:knockback_resistance")
                 .unwrap_or(0.0),
-            effects: self.potions.effects.list.iter().map(|e| e.id).collect(),
+            effects: self
+                .potions
+                .effects
+                .list
+                .iter()
+                .map(|e| e.id.to_string())
+                .collect(),
             uuid: self.acting_uuid(),
             allies: std::sync::Arc::new(self.player_allies()),
             remote: false,
@@ -1300,7 +1306,7 @@ impl Game<'_> {
                     mod_api::content::crash::enter_native_mod(mod_api::content::crash::ModCall {
                         id: attached.mod_id(),
                         hook: "spawn_cluster_size",
-                        part: Some(attached.type_name()),
+                        part: Some(attached.type_name().into()),
                     });
                 attached
                     .part()
@@ -4178,7 +4184,7 @@ impl Game<'_> {
                     self.potions
                         .effects
                         .list
-                        .retain(|e| e.id != "mining_fatigue");
+                        .retain(|e| &*e.id != "mining_fatigue");
                     let source = self
                         .mobs
                         .iter()
@@ -11288,7 +11294,7 @@ mod tests {
         let e = mob_effect_instance("minecraft:breath_of_the_nautilus", 60, 0, true, true)
             .expect("applies to a creative player");
         assert_eq!(
-            (e.id, e.duration, e.amplifier),
+            (&*e.id, e.duration, e.amplifier),
             ("breath_of_the_nautilus", 60, 0)
         );
         assert!(e.ambient && e.visible);

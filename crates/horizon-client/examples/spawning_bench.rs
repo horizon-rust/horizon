@@ -799,7 +799,7 @@ fn run_scenario(
         let counted: Vec<Counted<'_>> = snapshot
             .iter()
             .map(|e| Counted {
-                entity: &e.entity,
+                entity: e.entity.as_str().into(),
                 category: e.category,
                 block: e.block,
                 is_mob: true,

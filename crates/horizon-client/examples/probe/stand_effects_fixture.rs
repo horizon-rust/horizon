@@ -185,7 +185,7 @@ pub fn main() {
     snap(&mut out, &loaded, "reloaded");
     ticks(&mut loaded, 5);
     snap(&mut out, &loaded, "reloaded-ticked");
-    let removed = loaded.retain_effects(|e| e.id != "minecraft:speed");
+    let removed = loaded.retain_effects(|e| &*e.id != "minecraft:speed");
     out.push_str(&format!("remove minecraft:speed {removed}\n"));
     snap(&mut out, &loaded, "cleared-speed");
     let cleared = loaded.retain_effects(|_| false);

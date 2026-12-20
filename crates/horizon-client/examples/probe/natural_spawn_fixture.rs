@@ -858,7 +858,7 @@ pub fn main() -> horizon_client::Result<()> {
                 .filter_map(|(t, p, persistent)| {
                     let kind = types.types.get(t)?;
                     Some(Counted {
-                        entity: t,
+                        entity: t.into(),
                         category: Category::from_name(&kind.category),
                         block: [
                             p[0].floor() as i32,

@@ -454,7 +454,7 @@ impl Game<'_> {
         };
         self.load_raids();
         self.load_raid_omen_position();
-        match e.id {
+        match &*e.id {
             "bad_omen" => {
                 if self.difficulty_id() != 0
                     && sections_to_village(&self.village_centers(), section(pos)) <= 1

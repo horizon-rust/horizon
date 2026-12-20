@@ -113,9 +113,9 @@ pub struct EffectIcon {
 
 impl From<&crate::effects::EffectInstance> for EffectIcon {
     fn from(effect: &crate::effects::EffectInstance) -> Self {
-        let def = horizon_client_core::potions::effect(effect.id);
+        let def = horizon_client_core::potions::effect(&effect.id);
         Self {
-            id: effect.id.to_owned(),
+            id: effect.id.to_string(),
             beneficial: def
                 .is_some_and(|d| d.category == horizon_client_core::potions::Category::Beneficial),
             sort_order: def.map_or(0, |d| d.sort_order),

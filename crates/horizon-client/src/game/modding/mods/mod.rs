@@ -1212,9 +1212,11 @@ pub(super) fn content_root(
     );
     register_mob_effects(overlay.root.prepared(), &overlay.mods)?;
     resolve_particle_providers(overlay.root.source())?;
+    let effect_ids: Vec<String> = horizon_client_core::potions::all_effects()
+        .map(|def| horizon_client_core::potions::namespaced(def.id).into_owned())
+        .collect();
     mod_api::__private::resolve_effects(
-        horizon_client_core::potions::all_effects()
-            .map(|def| horizon_client_core::potions::namespaced(def.id)),
+        effect_ids.iter().map(String::as_str),
         |id| horizon_client_core::potions::effect(id).map(|def| def.index),
     )
     .map_err(|errors| errors.join("\n"))?;
@@ -1354,10 +1356,10 @@ fn register_block_entity_types(
                 Ok((
                     mod_api::__private::block_entity_type_name(kind)
                         .ok_or("unknown block entity type key")?
-                        .to_owned(),
+                        .to_string(),
                     mod_api::__private::block_key_id(block)
                         .ok_or("unknown block key")?
-                        .to_owned(),
+                        .to_string(),
                 ))
             })
             .collect::<horizon_client::Result<_>>()?
@@ -1460,7 +1462,7 @@ fn known_attribute_ids(
         .iter()
         .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
         .collect();
-    for declared in mod_api::__private::attribute_declarations() {
+    for declared in &mod_api::__private::attribute_declarations() {
         ids.insert(declared.id.clone());
     }
     Ok(ids)
@@ -2181,7 +2183,7 @@ pub(in crate::game) fn collect_poi_extensions(
             }
         };
         // The predicate was built on this metadata, so its block is known.
-        let Ok(name) = mod_api::BlockMetadata::name(metadata, block) else {
+        let Ok(name) = mod_api::BlockMetadata::name(&*metadata, block) else {
             continue;
         };
         for index in 0..registry.len() {
@@ -2236,11 +2238,11 @@ pub(in crate::game) fn collect_cauldron_fluid_contents(
             mod_api::__private::fluid_id(registration.fluid),
         ) {
             (None, _) => Err("an unknown block was given a cauldron fluid content".to_owned()),
-            (Some(block), None) => Err(format!("{block} was given an unknown fluid")),
+            (Some(block), None) => Err(format!("{} was given an unknown fluid", &*block)),
             (Some(block), Some(fluid)) => CauldronContent::resolve(
                 registry,
-                block,
-                fluid,
+                &block,
+                &fluid,
                 registration.total,
                 registration.level.as_deref(),
             ),
@@ -2336,7 +2338,7 @@ mod tests {
                 native_declared()
                     .blocks
                     .iter()
-                    .any(|b| b.id == "test:blastproof")
+                    .any(|b| &*b.id == "test:blastproof")
             );
         });
         mod_platform::testing::with_mods(Vec::new().into(), || {
@@ -2934,7 +2936,7 @@ mod tests {
         let modifications = mod_api::__private::entity_attribute_modifications();
         assert_eq!(modifications.len(), 1);
         let added = Arc::new(
-            super::super::resource_load::with_mod_attribute_additions(&catalog, modifications)
+            super::super::resource_load::with_mod_attribute_additions(&catalog, &modifications)
                 .unwrap(),
         );
         let mut types: std::collections::HashMap<_, _> = living_mod_types()
@@ -2944,7 +2946,7 @@ mod tests {
         super::super::resource_load::take_modified_attribute_rows(
             &mut types,
             &added,
-            modifications,
+            &modifications,
         );
 
         let zombie = Mob::new(

@@ -2147,7 +2147,7 @@ impl Mob {
             .extra
             .effects
             .iter()
-            .find(|e| e.id == "minecraft:levitation")
+            .find(|e| &*e.id == "minecraft:levitation")
         {
             y += (0.05 * f64::from(amp + 1) - movement.y) * 0.2;
         } else {
@@ -2388,7 +2388,7 @@ impl Mob {
         self.extra
             .effects
             .iter()
-            .find(|e| e.id == "minecraft:jump_boost")
+            .find(|e| &*e.id == "minecraft:jump_boost")
             .map_or(0.0, |e| 0.1 * (e.amplifier + 1) as f32)
     }
     /// `Entity.getBlockJumpFactor`: the block the mob stands in, or the one

@@ -12,7 +12,7 @@ impl BlockPart for Farmland {
         event.fertile = !event.fertile;
     }
     fn can_be_hydrated(&self, _: &dyn LevelHost, event: &mut CanBeHydratedEvent) -> Option<bool> {
-        Some(mod_api::__private::fluid_id(event.fluid.fluid) == Some("minecraft:lava"))
+        Some(mod_api::__private::fluid_id(event.fluid.fluid).as_deref() == Some("minecraft:lava"))
     }
 }
 struct Parts;

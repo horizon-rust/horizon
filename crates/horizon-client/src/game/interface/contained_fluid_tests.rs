@@ -56,7 +56,7 @@ impl Hooks for Canister {
 impl ItemPart for Canister {
     fn contained_fluid(&self, _: &dyn ClientHost, event: &mut ContainedFluidEvent<'_>) {
         let item = mod_api::__private::item_key_id(event.stack.item()).unwrap();
-        self.asked.lock().unwrap().push(item.to_owned());
+        self.asked.lock().unwrap().push(item.to_string());
         *event.fluid = match *self.answer.lock().unwrap() {
             Answer::Nothing => None,
             Answer::Water => WATER.get().copied(),

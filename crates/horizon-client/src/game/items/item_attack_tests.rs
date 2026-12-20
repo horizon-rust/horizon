@@ -32,9 +32,7 @@ struct Heard {
 struct Probe(Arc<Mutex<Heard>>);
 
 fn item(stack: &mod_api::ItemStack) -> String {
-    mod_api::__private::item_key_id(stack.item())
-        .unwrap()
-        .to_owned()
+    mod_api::__private::item_key_id(stack.item()).unwrap().to_string()
 }
 
 #[mod_api::__subscriptions]

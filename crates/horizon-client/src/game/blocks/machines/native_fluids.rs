@@ -149,7 +149,7 @@ fn fillable_tank(
         })
     };
     let allowed = match fluid.key() {
-        Some(key) => mod_api::__private::fluid_id(key).is_some_and(named),
+        Some(key) => mod_api::__private::fluid_id(key).is_some_and(|id| named(&id)),
         None => named(&mod_api::__private::fluid_identity_name(fluid.fluid)),
     };
     allowed.then_some(real)
@@ -176,12 +176,16 @@ fn game_holds(fluid: &FluidStack, at: &FluidAt) -> bool {
     match at {
         FluidAt::Mod(_) => {
             !fluid.has_components()
-                && fluid.key().and_then(mod_api::__private::fluid_id) != Some("minecraft:empty")
+                && fluid
+                    .key()
+                    .and_then(mod_api::__private::fluid_id)
+                    .as_deref()
+                    != Some("minecraft:empty")
         }
         FluidAt::Cauldron(cauldron) => fluid
             .key()
             .and_then(mod_api::__private::fluid_id)
-            .is_some_and(|id| cauldron.contents.of_fluid(id).is_some()),
+            .is_some_and(|id| cauldron.contents.of_fluid(&id).is_some()),
     }
 }
 
@@ -419,7 +423,7 @@ impl Game<'_> {
             Some(FluidAt::Cauldron(cauldron)) if tank == 0 => fluid
                 .key()
                 .and_then(mod_api::__private::fluid_id)
-                .and_then(|id| cauldron.contents.of_fluid(id))
+                .and_then(|id| cauldron.contents.of_fluid(&id))
                 .map_or(0, |(_, content)| content.total),
             _ => 0,
         }
@@ -475,7 +479,7 @@ impl Game<'_> {
                 add
             }
             Some(FluidAt::Cauldron(cauldron)) if tank == 0 => match cauldron.fill(
-                mod_api::__private::fluid_id(fluid.key().expect("validated cauldron fluid"))
+                &mod_api::__private::fluid_id(fluid.key().expect("validated cauldron fluid"))
                     .expect("resolved fluid key"),
                 amount,
             ) {

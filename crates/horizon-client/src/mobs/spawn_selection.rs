@@ -919,7 +919,7 @@ fn same_spawner(a: &SpawnEntry, b: &SpawnEntry) -> bool {
 /// An entity counted by `NaturalSpawner.createState`.
 #[derive(Clone, Debug)]
 pub struct Counted<'a> {
-    pub entity: &'a str,
+    pub entity: std::borrow::Cow<'a, str>,
     pub category: Category,
     /// `blockPosition()`.
     pub block: [i32; 3],
@@ -1068,7 +1068,7 @@ impl SpawnState {
             if !chunk_loaded(x >> 4, z >> 4) {
                 continue;
             }
-            if let Some(cost) = l.spawn_cost(e.entity, x, y, z) {
+            if let Some(cost) = l.spawn_cost(&e.entity, x, y, z) {
                 state.add_charge(e.block, cost.charge);
             }
             if e.is_mob {

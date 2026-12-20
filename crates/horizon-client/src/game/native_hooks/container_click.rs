@@ -37,9 +37,7 @@ mod container_click_tests {
         ) -> Flow {
             let carried = event.carried.map(|c| {
                 (
-                    mod_api::__private::item_key_id(c.item())
-                        .unwrap()
-                        .to_owned(),
+                    mod_api::__private::item_key_id(c.item()).unwrap().to_string(),
                     c.count(),
                 )
             });

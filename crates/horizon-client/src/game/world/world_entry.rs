@@ -983,7 +983,7 @@ impl Game<'_> {
         })?
         .into_iter()
         .collect();
-        mod_api::DatapackCandidate::build(declarations, &files)
+        mod_api::DatapackCandidate::build(&declarations, &files)
             .map(Some)
             .map_err(|error| {
                 format!(

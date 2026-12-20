@@ -940,7 +940,7 @@ mod tests {
         impl ItemPart for Part {
             fn use_animation(&self, _: &dyn Host, event: &mut UseAnimationEvent<'_>) {
                 self.0.fetch_add(1, Ordering::Relaxed);
-                let expected = match mod_api::__private::item_key_id(event.stack.item()).unwrap() {
+                let expected = match &*mod_api::__private::item_key_id(event.stack.item()).unwrap() {
                     "minecraft:bow" => UseAnimation::Bow,
                     "minecraft:crossbow" => UseAnimation::Crossbow,
                     "minecraft:trident" => UseAnimation::Trident,

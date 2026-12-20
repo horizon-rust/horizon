@@ -23,6 +23,7 @@ use horizon_core::nbt::Tag;
 use horizon_world::move_gate::MoveGate;
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// One general entity as a record: what save writes and load reads. The
 /// engine's live row (`GeneralRow`, stage 3) is built from a validated
@@ -605,7 +606,7 @@ impl GeneralTypeCatalog {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_CATALOG_OVERRIDE: std::cell::RefCell<Option<&'static GeneralTypeCatalog>> =
+    static TEST_CATALOG_OVERRIDE: std::cell::RefCell<Option<Arc<GeneralTypeCatalog>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -662,8 +663,8 @@ pub fn general_type_catalog() -> &'static GeneralTypeCatalog {
                 // key and returns `Duplicate`, never reaching here.
                 unreachable!("duplicate general entity type at freeze: {duplicate}")
             }),
-        ));
-        *cached.borrow_mut() = Some((at, catalog));
+        );
+        *cached.borrow_mut() = Some((declarations, catalog.clone()));
         catalog
     })
 }

@@ -101,7 +101,7 @@ fn launch_area(pos: Pos, height: i32) -> Aabb {
 /// `canBeAffected` ask.
 fn apply_nausea_effect_to_mob(mob: &mut Mob) {
     if let Some(nausea) = mob_effect_id("nausea") {
-        mob.add_effect(nausea, EFFECT_DURATION_IN_TICKS, 0);
+        mob.add_effect(&nausea, EFFECT_DURATION_IN_TICKS, 0);
     }
 }
 

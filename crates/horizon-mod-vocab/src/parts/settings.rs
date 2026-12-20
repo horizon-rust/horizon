@@ -1,20 +1,29 @@
 use super::*;
 /// Owner-bound settings retained for the client's mod pages and typed reads.
-pub fn settings() -> &'static [(&'static str, crate::SettingSpec)] {
-    installed().map_or(&[], |installed| &installed.keys.settings)
+pub fn settings() -> InstalledField<[(&'static str, crate::SettingSpec)]> {
+    InstalledField::from_installed(installed(), &[], |installed| &installed.keys.settings)
 }
 
 /// The setting `key` mod `mod_id` registered, if any.
-pub fn setting(mod_id: &str, key: &str) -> Option<&'static crate::SettingSpec> {
-    settings()
-        .iter()
-        .find(|(owner, spec)| *owner == mod_id && spec.key == key)
-        .map(|(_, spec)| spec)
+pub fn setting(
+    mod_id: &str,
+    key: &str,
+) -> Option<InstalledField<crate::SettingSpec>> {
+    let (mod_id, key) = (mod_id.to_owned(), key.to_owned());
+    InstalledField::try_from_installed_with(installed(), move |installed| {
+        installed
+            .keys
+            .settings
+            .iter()
+            .find(|(owner, spec)| *owner == mod_id && spec.key == key)
+            .map(|(_, spec)| spec)
+    })
 }
 
 /// The category mod `mod_id` gave its setting `key`, if any.
-pub fn setting_category(mod_id: &str, key: &str) -> Option<&'static str> {
-    installed().and_then(|installed| {
+pub fn setting_category(mod_id: &str, key: &str) -> Option<InstalledField<str>> {
+    let (mod_id, key) = (mod_id.to_owned(), key.to_owned());
+    InstalledField::try_from_installed_with(installed(), move |installed| {
         installed
             .keys
             .setting_categories
@@ -26,14 +35,17 @@ pub fn setting_category(mod_id: &str, key: &str) -> Option<&'static str> {
 
 /// The visibility rule mod `mod_id` gave its setting `key`, if any: the earlier setting's key and
 /// the value it must hold for `key` to appear on the mod's page.
-pub fn setting_visibility(mod_id: &str, key: &str) -> Option<(&'static str, crate::SettingValue)> {
+pub fn setting_visibility(
+    mod_id: &str,
+    key: &str,
+) -> Option<(String, crate::SettingValue)> {
     installed().and_then(|installed| {
         installed
             .keys
             .setting_visibility
             .iter()
             .find(|(owner, k, _, _)| *owner == mod_id && k.as_str() == key)
-            .map(|(_, _, when_key, when_value)| (when_key.as_str(), *when_value))
+            .map(|(_, _, when_key, when_value)| (when_key.to_string(), *when_value))
     })
 }
 

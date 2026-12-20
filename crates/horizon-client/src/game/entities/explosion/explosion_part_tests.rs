@@ -13,7 +13,7 @@ struct Xp(Arc<AtomicI32>);
 #[mod_api::horizon_part]
 impl BlockPart for Xp {
     fn exp_drop(&self, level: &dyn LevelHost, event: &mut ExpDropEvent<'_>) -> Option<i32> {
-        if level.state_block(event.state) == Some("minecraft:chest") {
+        if level.state_block(event.state).as_deref() == Some("minecraft:chest") {
             let data = level
                 .block_entity_data(event.block_entity.expect("live XP block entity"))
                 .unwrap();

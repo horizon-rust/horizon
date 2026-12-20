@@ -1330,7 +1330,7 @@ use super::villager_client::unhappy_counter;
 /// A mob's effects as its swirls are computed from.
 fn mob_effects(m: &Mob) -> impl Iterator<Item = ShownEffect> + '_ {
     (m.extra.effects.iter()).map(|e| ShownEffect {
-        effect: e.id,
+        effect: e.id.clone(),
         amplifier: e.amplifier,
         visible: !m.extra.hidden_effects.contains(&e.id),
         ambient: m.extra.ambient_effects.contains(&e.id),
@@ -1382,7 +1382,7 @@ pub(super) fn mob_freeze_meta(
         meta.push((1, serializer::INT, Value::Int(m.air)));
     }
     defaults.push((1, serializer::INT, Value::Int(max)));
-    if m.kind.id == "minecraft:strider" {
+    if &*m.kind.id == "minecraft:strider" {
         if m.extra.flag {
             meta.push((19, serializer::BOOLEAN, Value::Bool(true)));
         }
@@ -2596,7 +2596,7 @@ impl Game<'_> {
             .map(|epoch| mod_api::LivingRef::new(mod_api::EntityRef::new(epoch, entity)));
         let (particles, ambient) =
             visible_effect_particles(effects().enumerate().filter_map(|(i, e)| {
-                let original = effect_particle(e.effect, e.ambient);
+                let original = effect_particle(&e.effect, e.ambient);
                 let mut particle = original.clone();
                 let mut visible = e.visible;
                 // An effect with no particle has no registry entry to name it by.
@@ -6627,7 +6627,7 @@ mod tests {
                 ]
                 .map(|(id, amplifier)| horizon_client::mobs::StoredEffect::new(id, 600, amplifier)),
             );
-            zombie.extra.hidden_effects.push("strength");
+            zombie.extra.hidden_effects.push("strength".into());
             game.mobs.push(zombie);
 
             let builtin = super::sync::sync_data(

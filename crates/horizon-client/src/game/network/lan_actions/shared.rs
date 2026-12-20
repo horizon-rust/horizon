@@ -610,7 +610,7 @@ mod tests {
                         event.max_stack = 3;
                     }
                     if matches!(
-                        mod_api::__private::item_key_id(event.stack.item()).unwrap(),
+                        &*mod_api::__private::item_key_id(event.stack.item()).unwrap(),
                         "minecraft:andesite" | "minecraft:stone"
                     ) {
                         event.max_stack = 3;

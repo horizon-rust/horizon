@@ -62,11 +62,11 @@ impl ModChunkGenerator for Adapter {
 
 struct Converting<'a> {
     inner: &'a mut dyn EngineChunk,
-    worker: &'a WorkerResources,
+    worker: Arc<WorkerResources>,
 }
 impl ChunkAccess for Converting<'_> {
     fn metadata(&self) -> &dyn BlockMetadata {
-        self.worker.metadata
+        &*self.worker.metadata
     }
     fn pos(&self) -> ChunkPos {
         self.inner.pos()

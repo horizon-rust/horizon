@@ -580,7 +580,7 @@ impl Game<'_> {
                 // over it (on a server's client, only what the server's Cooldown packets told it).
                 "shield_cooldown_shown": self.cooldowns.percent("minecraft:shield", 0.0),
                 "xp": { "level": self.experience.level, "progress": self.experience.progress, "total": self.experience.total },
-                "effects": self.potions.effects.list.iter().map(|e| json!({ "id": e.id, "duration_ticks": e.duration, "amplifier": e.amplifier })).collect::<Vec<_>>(),
+                "effects": self.potions.effects.list.iter().map(|e| json!({ "id": &*e.id, "duration_ticks": e.duration, "amplifier": e.amplifier })).collect::<Vec<_>>(),
             })
         });
         let mut state = json!({

@@ -467,7 +467,7 @@ fn transient_mod_tickets_hold_chunks_without_reopening_them_on_restart() {
     tickets.insert(block.clone());
     tickets.insert(entity.clone());
     assert!(tickets.holds((8, 9)));
-    save.save_mod_tickets(&tickets, |_| Some("test:teleport"))
+    save.save_mod_tickets(&tickets, |_| Some("test:teleport".to_string()))
         .unwrap();
     let mut loaded = save.load_mod_tickets(|_| Some(0));
     loaded.sort();

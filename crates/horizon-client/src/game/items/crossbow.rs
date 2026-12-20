@@ -258,7 +258,7 @@ impl Game<'_> {
     pub(super) fn arrow_from_ammo(ammo: &ItemStack, arrow: &mut Projectile) {
         if let ProjectileKind::Arrow { effect, .. } = &mut arrow.kind {
             if &*ammo.item == "minecraft:spectral_arrow" {
-                *effect = Some(("minecraft:glowing", 200));
+                *effect = Some((std::borrow::Cow::Borrowed("minecraft:glowing"), 200));
             } else if effect.is_none()
                 && let Some(tipped) = super::dispenser::tipped_effect(ammo)
             {
@@ -526,7 +526,7 @@ impl Game<'_> {
                     .clamp(0.0, 127.0) as u8;
                 let effect = super::dispenser::tipped_effect(ammo).or_else(|| {
                     (&*ammo.item == "minecraft:spectral_arrow")
-                        .then_some(("minecraft:glowing", 200))
+                        .then_some((std::borrow::Cow::Borrowed("minecraft:glowing"), 200))
                 });
                 let kind = ProjectileKind::Arrow {
                     base_damage: 2.0,

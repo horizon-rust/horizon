@@ -6,10 +6,10 @@ use super::*;
 
 /// One of a living vehicle's effects this tick, as [`Hub::sync_vehicle_effects`]
 /// compares it with what the rider's client was told.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VehicleEffect {
     /// The effect's id, with or without its namespace.
-    pub id: &'static str,
+    pub id: std::sync::Arc<str>,
     pub amplifier: i32,
     pub duration: i32,
     /// `ClientboundUpdateMobEffectPacket`'s flags: ambient 1, visible 2, show icon 4.
@@ -41,7 +41,7 @@ impl Hub {
                 told = sent;
             } else {
                 for s in sent {
-                    self.send_vehicle_effect_removed(g, *old, s.id);
+                    self.send_vehicle_effect_removed(g, *old, &s.id);
                 }
             }
         }
@@ -49,7 +49,7 @@ impl Hub {
         if let Some((id, effects)) = vehicle {
             for s in told {
                 if !effects.iter().any(|e| e.id == s.id) {
-                    self.send_vehicle_effect_removed(g, id, s.id);
+                    self.send_vehicle_effect_removed(g, id, &s.id);
                 }
             }
             for e in effects {
@@ -70,7 +70,7 @@ impl Hub {
                     self.send_vehicle_effect(g, id, e);
                 }
                 now.push(SentEffect {
-                    id: e.id,
+                    id: e.id.clone(),
                     amplifier: e.amplifier,
                     flags: e.flags,
                     duration: e.duration,
@@ -86,7 +86,7 @@ impl Hub {
     fn send_vehicle_effect(&self, g: &Guest, vehicle: u32, e: &VehicleEffect) {
         let Some(effect) = self
             .sync
-            .id("minecraft:mob_effect", crate::brewing::namespaced(e.id))
+            .id("minecraft:mob_effect", &crate::brewing::namespaced(&e.id))
         else {
             return;
         };
@@ -100,10 +100,10 @@ impl Hub {
     }
 
     /// `new ClientboundRemoveMobEffectPacket(vehicle.getId(), effect)`.
-    fn send_vehicle_effect_removed(&self, g: &Guest, vehicle: u32, id: &'static str) {
+    fn send_vehicle_effect_removed(&self, g: &Guest, vehicle: u32, id: &str) {
         if let Some(effect) = self
             .sync
-            .id("minecraft:mob_effect", crate::brewing::namespaced(id))
+            .id("minecraft:mob_effect", &crate::brewing::namespaced(id))
         {
             g.send(&C::RemoveMobEffect(play::RemoveMobEffect {
                 id: vehicle as i32,

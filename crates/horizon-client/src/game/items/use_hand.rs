@@ -941,7 +941,7 @@ impl Game<'_> {
         let p = Vec3::new(eye[0], eye[1] - f64::from(0.1_f32), eye[2]);
         let ammo = ammo.stack;
         let effect = dispenser::tipped_effect(&ammo).or_else(|| {
-            (&*ammo.item == "minecraft:spectral_arrow").then_some(("minecraft:glowing", 200))
+            (&*ammo.item == "minecraft:spectral_arrow").then_some((std::borrow::Cow::Borrowed("minecraft:glowing"), 200))
         });
         let kind = horizon_client::projectiles::ProjectileKind::Arrow {
             base_damage: 2.0,

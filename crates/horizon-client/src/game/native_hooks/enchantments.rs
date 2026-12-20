@@ -84,7 +84,7 @@ impl Game<'_> {
             return false;
         };
         self.item_enchantments()
-            .is_supported_item(self.items(), id, item)
+            .is_supported_item(self.items(), id, &item)
     }
 }
 

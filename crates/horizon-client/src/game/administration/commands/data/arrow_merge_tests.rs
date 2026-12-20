@@ -143,7 +143,7 @@ fn a_merged_tipped_item_recomputes_the_arrows_effect_like_a_fresh_load() {
             ProjectileKind::Arrow {
                 base_damage: 2.0,
                 critical: false,
-                effect: Some(("minecraft:poison", 112)),
+                effect: Some((std::borrow::Cow::Borrowed("minecraft:poison"), 112)),
             }
         );
         assert_ne!(p.arrow_effect_color(), -1);

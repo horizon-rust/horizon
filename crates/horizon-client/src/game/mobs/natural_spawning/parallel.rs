@@ -462,7 +462,7 @@ mod tests {
             plain(game);
             let level = game.natural_level();
             let nearby = Counted {
-                entity: "minecraft:zombie",
+                entity: "minecraft:zombie".into(),
                 category: Category::Monster,
                 block: [8, 64, 8],
                 is_mob: true,

@@ -409,7 +409,7 @@ mod tests {
             ProjectileKind::Arrow {
                 base_damage: 2.0,
                 critical: false,
-                effect: Some(("minecraft:glowing", 200)),
+                effect: Some((std::borrow::Cow::Borrowed("minecraft:glowing"), 200)),
             },
             at,
             None,

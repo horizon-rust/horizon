@@ -954,7 +954,7 @@ impl Game<'_> {
         // The mob effect registry: every effect `/effect` and the
         // `mob_effect` resource arguments accept.
         reg.effects = horizon_client::brewing::all_effects()
-            .map(|e| horizon_client::brewing::namespaced(e.id).to_owned())
+            .map(|e| horizon_client::brewing::namespaced(e.id).into_owned())
             .collect();
         reg.effects.sort();
         reg.enchantments = ids.enchantments.clone();

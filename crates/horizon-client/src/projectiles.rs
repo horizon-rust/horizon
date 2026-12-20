@@ -210,7 +210,7 @@ pub enum ProjectileKind {
     Arrow {
         base_damage: f64,
         critical: bool,
-        effect: Option<(&'static str, i32)>,
+        effect: Option<(std::borrow::Cow<'static, str>, i32)>,
     },
     /// `ThrownTrident` of a mob (a drowned's): flies and sticks with
     /// `AbstractArrow`'s tick; the trident itself is the arrow state's
@@ -1259,7 +1259,9 @@ impl Projectile {
         let ProjectileKind::Arrow { effect, .. } = &self.kind else {
             return false;
         };
-        effect.is_some_and(|(id, _)| id == "minecraft:glowing")
+        effect
+            .as_ref()
+            .is_some_and(|(id, _)| &**id == "minecraft:glowing")
             || self
                 .arrow
                 .as_ref()
@@ -4374,7 +4376,7 @@ mod render_light_tests {
         let spectral = shot(ProjectileKind::Arrow {
             base_damage: 2.0,
             critical: false,
-            effect: Some(("minecraft:glowing", 200)),
+            effect: Some((std::borrow::Cow::Borrowed("minecraft:glowing"), 200)),
         });
         assert_eq!(spectral.entity_type(), "minecraft:spectral_arrow");
         assert_eq!(

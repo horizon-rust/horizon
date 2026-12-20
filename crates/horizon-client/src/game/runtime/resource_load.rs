@@ -426,21 +426,21 @@ pub(super) fn gameplay_tables(
             let declared = mod_api::__private::attribute_declarations();
             if !declared.is_empty() {
                 motion.attributes =
-                    std::sync::Arc::new(with_mod_attributes(&motion.attributes, declared)?);
+                    std::sync::Arc::new(with_mod_attributes(&motion.attributes, &declared)?);
             }
             // arismoko/horizon#3728: then the bounds mods widen, on vanilla's attributes and
             // the declared ones alike, before anything reads a definition.
             let widenings = mod_api::__private::attribute_bounds_widenings();
             if !widenings.is_empty() {
                 motion.attributes =
-                    std::sync::Arc::new(with_mod_widened_bounds(&motion.attributes, widenings)?);
+                    std::sync::Arc::new(with_mod_widened_bounds(&motion.attributes, &widenings)?);
             }
             // arismoko/horizon#845: a mod's declared attribute sets
             // (`EntityAttributeCreationEvent`) become their entity types' rows
             // in the live attribute map's catalog — the one record the mob
             // logic and the attribute sync read (arismoko/horizon#1493) — built from the
             // template's row, as the type's content row is.
-            for declaration in mod_api::__private::entity_attribute_declarations() {
+            for declaration in &mod_api::__private::entity_attribute_declarations() {
                 motion.attributes = std::sync::Arc::new(
                     motion
                         .attributes
@@ -461,7 +461,7 @@ pub(super) fn gameplay_tables(
             if !modifications.is_empty() {
                 motion.attributes = std::sync::Arc::new(with_mod_attribute_additions(
                     &motion.attributes,
-                    modifications,
+                    &modifications,
                 )?);
             }
             Ok::<_, Box<dyn std::error::Error>>(motion)

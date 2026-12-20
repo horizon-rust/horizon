@@ -1,5 +1,5 @@
 //! Exports of `crate::parts` items defined in `parts/shared.rs`.
-pub use parts::{Attached, Parts, ProvidedBy};
+pub use parts::{Attached, InstalledField, Parts, ProvidedBy};
 pub(crate) use parts::{has_part_hook, parts, worldgen_parts};
 mod __private {
     pub use crate::parts::{

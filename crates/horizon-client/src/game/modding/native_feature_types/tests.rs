@@ -218,7 +218,7 @@ fn pillar_adapter() -> TypeAdapter {
     TypeAdapter {
         owner: Owner {
             mod_id: "test",
-            id: "test:pillar",
+            id: "test:pillar".into(),
         },
         config: pillar_config().into(),
         feature_type: Arc::new(Pillar {
@@ -348,7 +348,7 @@ impl FeatureType for Breaks {
             "{} {} {}",
             call.id,
             call.hook,
-            call.part.unwrap_or_default()
+            call.part.as_deref().unwrap_or_default()
         )
     }
 }
@@ -417,7 +417,7 @@ fn a_features_block_writes_keep_their_flags() {
     let flagged = TypeAdapter {
         owner: Owner {
             mod_id: "test",
-            id: "test:flags",
+            id: "test:flags".into(),
         },
         config: Arc::new([]),
         feature_type: Arc::new(Flagged {
@@ -621,7 +621,7 @@ fn a_feature_queries_the_published_biome_key_snapshot_and_places_by_biome() {
     let adapter = TypeAdapter {
         owner: Owner {
             mod_id: "test",
-            id: "test:biome_placer",
+            id: "test:biome_placer".into(),
         },
         config: Arc::new([]),
         feature_type: placer.clone(),

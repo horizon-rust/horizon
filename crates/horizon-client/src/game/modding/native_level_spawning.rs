@@ -295,7 +295,7 @@ mod tests {
     /// spawnable chunks, with one loose zombie counted in chunk (0, 0).
     fn next_pass(game: &Game<'_>) -> (SpawnState, Vec<Category>) {
         let zombie = [Counted {
-            entity: "minecraft:zombie",
+            entity: "minecraft:zombie".into(),
             category: Category::Monster,
             block: [8, 64, 8],
             is_mob: true,

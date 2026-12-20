@@ -190,11 +190,11 @@ impl Scope {
     pub(crate) fn replace(self, guard: &mut ModGuard, call: ModCall) {
         guard.clear();
         if self.installed {
-            let owner = crate::content::crash::push(call);
             if let Some((enter, leave)) = self.timing {
+                let owner = crate::content::crash::push(call.clone());
                 *guard = enter(ModGuardFactory { leave, owner }, call);
             } else {
-                guard.owner = Some(owner);
+                guard.owner = Some(crate::content::crash::push(call));
             }
         }
     }

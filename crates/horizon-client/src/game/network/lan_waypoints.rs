@@ -130,7 +130,7 @@ impl Game<'_> {
                 || m.extra
                     .effects
                     .iter()
-                    .any(|e| e.id == "minecraft:invisibility")
+                    .any(|e| &*e.id == "minecraft:invisibility")
             {
                 continue;
             }

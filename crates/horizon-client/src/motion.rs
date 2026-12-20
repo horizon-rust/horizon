@@ -315,7 +315,7 @@ pub struct LocationEffects {
 
 /// Ordered requests and phase records for world/audio/network consumers. Landing
 /// hurt dispatch updates stored health synchronously before these are drained.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum MotionEvent {
     Waypoint {
         receiver: bool,
@@ -393,7 +393,7 @@ pub enum MotionEvent {
     /// An `entity_inside` part's `EntityWrite::AddEffect`: the server adds the
     /// effect, unless peaceful.
     InsideEffect {
-        id: &'static str,
+        id: std::sync::Arc<str>,
         duration: i32,
         amplifier: u8,
     },
@@ -2594,7 +2594,7 @@ impl MotionWorld<'_, '_, '_> {
             } => {
                 if let Some(id) = mod_api::__private::effect_key_id(effect) {
                     self.player.events.push(MotionEvent::InsideEffect {
-                        id,
+                        id: (&*id).into(),
                         duration,
                         amplifier,
                     });

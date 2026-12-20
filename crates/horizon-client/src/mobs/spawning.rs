@@ -272,10 +272,11 @@ pub(in crate::mobs) mod tests {
             let effects = &m.extra.effects;
             assert!(effects.len() <= 1, "{id}: {effects:?}");
             for stored in effects {
-                let (effect, duration, amplifier) = (stored.id, stored.duration, stored.amplifier);
+                let (effect, duration, amplifier) =
+                    (stored.id.clone(), stored.duration, stored.amplifier);
                 let i = SPIDER_EFFECTS
                     .iter()
-                    .position(|e| *e == effect)
+                    .position(|e| **e == *effect)
                     .unwrap_or_else(|| panic!("{id}: {effect}"));
                 assert_eq!((duration, amplifier), (-1, 0), "{id}: {effect}");
                 kinds[i] += 1;

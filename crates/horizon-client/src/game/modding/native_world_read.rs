@@ -126,7 +126,7 @@ fn fluid_kind(fluid: &str) -> Option<FluidKind> {
 /// The world fluid a registered key names. None for a tank-only fluid, which has no world
 /// form, and for a key the registry doesn't hold.
 pub(super) fn engine_fluid_kind(fluid: FluidKey) -> Option<FluidKind> {
-    FluidKind::from_name(mod_api::__private::fluid_id(fluid)?)
+    FluidKind::from_name(&mod_api::__private::fluid_id(fluid)?)
 }
 
 /// The blocks around one position of a level, as `FluidState.getHeight` reads them: an unloaded
@@ -359,16 +359,16 @@ impl Game<'_> {
     /// bucket, mob buckets, non-bucket items, and ambiguous declarations.
     pub(super) fn bucket_fluid(&self, item: mod_api::ItemKey) -> Option<mod_api::FluidKey> {
         let id = mod_api::__private::item_key_id(item)?;
-        let fluid = match id {
+        let fluid = match &*id {
             "minecraft:water_bucket" => "minecraft:water",
             "minecraft:lava_bucket" => "minecraft:lava",
             _ => {
-                if let Some(fluid) = horizon_world::fluid::mod_fluid_of_bucket(id) {
+                if let Some(fluid) = horizon_world::fluid::mod_fluid_of_bucket(&id) {
                     return mod_api::__private::fluid_key(&fluid.get().id);
                 }
-                self.mod_declared_bucket(id)?;
+                self.mod_declared_bucket(&id)?;
                 return horizon_client::mod_content::declared_bucket_fluid(
-                    id,
+                    &id,
                     mod_api::__private::fluid_key,
                 );
             }
@@ -498,7 +498,7 @@ mod tests {
             let api = api_fluid_state(engine).unwrap();
             assert_eq!(api.is_empty(), kind == FluidKind::Empty);
             assert_eq!(api.is_source(), engine.is_source());
-            assert_eq!(mod_api::__private::fluid_id(api.fluid), Some(kind.name()));
+            assert_eq!(mod_api::__private::fluid_id(api.fluid).as_deref(), Some(kind.name()));
         }
         let source = api_fluid_state(EngineFluidState::new(FluidKind::Water, 8, true)).unwrap();
         let flowing =
@@ -608,7 +608,7 @@ mod tests {
             let smelting = game.recipes_of_type("minecraft:smelting");
             let iron = smelting
                 .iter()
-                .find(|recipe| recipe.id == "minecraft:iron_ingot_from_smelting_raw_iron")
+                .find(|recipe| &*recipe.id == "minecraft:iron_ingot_from_smelting_raw_iron")
                 .expect("vanilla's smelting recipe of raw iron");
             assert_eq!(iron.json["cookingtime"], 200);
             assert_eq!(iron.cooking_time, Some(200));
@@ -619,7 +619,7 @@ mod tests {
             let shaped = game.recipes_of_type("minecraft:crafting");
             let bucket = shaped
                 .iter()
-                .find(|recipe| recipe.id == "minecraft:bucket")
+                .find(|recipe| &*recipe.id == "minecraft:bucket")
                 .expect("vanilla's bucket recipe");
             assert_eq!(bucket.ingredients.len(), 3, "its pattern's three cells");
             assert_eq!(bucket.results[0].item.as_ref(), "minecraft:bucket");
@@ -1026,12 +1026,12 @@ mod tests {
 
             assert_eq!(
                 host.fluid_bucket("minecraft:flowing_water")
-                    .and_then(mod_api::__private::item_key_id),
+                    .and_then(mod_api::__private::item_key_id).as_deref(),
                 Some("minecraft:water_bucket")
             );
             assert_eq!(
                 host.fluid_bucket("lava")
-                    .and_then(mod_api::__private::item_key_id),
+                    .and_then(mod_api::__private::item_key_id).as_deref(),
                 Some("minecraft:lava_bucket")
             );
             assert_eq!(host.fluid_bucket("minecraft:empty"), None);
@@ -1039,12 +1039,12 @@ mod tests {
 
             assert_eq!(
                 host.bucket_fluid(mod_api::__private::item_key("minecraft:water_bucket").unwrap())
-                    .and_then(mod_api::__private::fluid_id),
+                    .and_then(mod_api::__private::fluid_id).as_deref(),
                 Some("minecraft:water")
             );
             assert_eq!(
                 host.bucket_fluid(mod_api::__private::item_key("minecraft:lava_bucket").unwrap())
-                    .and_then(mod_api::__private::fluid_id),
+                    .and_then(mod_api::__private::fluid_id).as_deref(),
                 Some("minecraft:lava")
             );
             assert_eq!(

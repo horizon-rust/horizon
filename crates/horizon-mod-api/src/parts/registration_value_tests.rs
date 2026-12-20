@@ -279,7 +279,7 @@ impl ItemPart for Probe {
         let player = host.players().acting_player().expect("a player acts");
         let level = host.level("minecraft:overworld").expect("a loaded level");
         let block = level.block(host, event.pos).expect("a loaded block");
-        let name = __private::block_key_id(block).unwrap().to_owned();
+        let name = (*__private::block_key_id(block).unwrap()).to_owned();
         player
             .action_bar(host, Text::literal(name.clone()))
             .unwrap();

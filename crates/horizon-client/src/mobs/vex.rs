@@ -245,7 +245,7 @@ pub fn travel(m: &mut Mob, w: &super::MobWorld) -> bool {
             .extra
             .effects
             .iter()
-            .find(|e| e.id == "minecraft:levitation")
+            .find(|e| &*e.id == "minecraft:levitation")
         {
             y += (0.05 * f64::from(effect.amplifier + 1) - y) * 0.2;
         } else {

@@ -1176,6 +1176,11 @@ struct Game<'a> {
     data_map_registries: Vec<String>,
     /// This game's resource packs (`reload_packs` replaces them).
     pack: PackResources,
+    /// The installed block metadata table, retained once first read so name
+    /// and property answers borrow from this game, not a leaked table.
+    block_metadata: std::sync::OnceLock<
+        mod_api::InstalledField<horizon_mod_runtime::block_definitions::Blocks>,
+    >,
     /// The title and menu bundle (GUI atlas, font and panorama).
     gui: UiResources,
     instance_groups: std::cell::RefCell<native_instance_groups::InstanceGroupStorage>,
@@ -3599,6 +3604,7 @@ impl Game<'_> {
                 },
                 profession_declarations: self.mods.profession_declarations.get().map(Vec::as_slice),
                 state_transforms,
+                metadata: native_block_states::block_metadata_table().ok(),
             },
             rules,
             difficulty: i32::from(self.ui.difficulty),
@@ -11763,6 +11769,7 @@ impl<'a> Game<'a> {
             damage_tag_generation: 1,
             data_map_registries: Vec::new(),
             pack,
+            block_metadata: std::sync::OnceLock::new(),
             gui,
             instance_groups: Default::default(),
             prepared_world_texts: Default::default(),

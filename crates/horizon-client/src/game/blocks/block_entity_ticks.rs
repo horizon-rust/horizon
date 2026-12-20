@@ -1468,7 +1468,7 @@ mod slot_guard_tests {
         const CALL: ModCall = ModCall {
             id: "slot_guard",
             hook: "loop block_entities.tick",
-            part: Some("slot_guard::Probe"),
+            part: Some(mod_api::content::crash::ModCallPart::Static("slot_guard::Probe")),
         };
     }
 

@@ -988,7 +988,7 @@ fn contains_invalid_values([x, y, z]: [f64; 3], yaw: f32, pitch: f32) -> bool {
 fn vehicle_effects(m: &horizon_client::mobs::Mob) -> Vec<VehicleEffect> {
     (m.extra.effects.iter())
         .map(|e| VehicleEffect {
-            id: e.id,
+            id: e.id.clone(),
             amplifier: e.amplifier,
             duration: e.duration,
             flags: i8::from(m.extra.ambient_effects.contains(&e.id))

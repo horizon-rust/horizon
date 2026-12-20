@@ -4214,9 +4214,11 @@ fn a_native_mod_reaches_players_in_every_region_and_its_tasks_run_where_their_pl
         .into();
         crate::game::api_values::install_parts(&mods).unwrap();
         // The effects' keys, as loading the content does: a mod is told of each one that ends.
+        let effect_ids: Vec<String> = horizon_client_core::potions::all_effects()
+            .map(|def| horizon_client_core::potions::namespaced(def.id).into_owned())
+            .collect();
         mod_api::__private::resolve_effects(
-            horizon_client_core::potions::all_effects()
-                .map(|def| horizon_client_core::potions::namespaced(def.id)),
+            effect_ids.iter().map(String::as_str),
             |id| horizon_client_core::potions::effect(id).map(|def| def.index),
         )
         .unwrap();

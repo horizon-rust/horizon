@@ -284,8 +284,8 @@ fn block_values_keep_frozen_ordinals_when_world_state_ids_reorder() {
     let metadata = block_metadata_table().unwrap();
     assert_eq!(east.ordinal(), 1);
     assert_eq!(north.ordinal(), 0);
-    assert_eq!(east.property(metadata, "facing"), Ok(Some("east")));
-    assert_eq!(north.property(metadata, "facing"), Ok(Some("north")));
+    assert_eq!(east.property(&*metadata, "facing"), Ok(Some("east")));
+    assert_eq!(north.property(&*metadata, "facing"), Ok(Some("north")));
     let mut invalid = reordered.state(BlockStateId(1)).unwrap().clone();
     invalid.properties.insert("facing".into(), "south".into());
     assert_eq!(
@@ -313,25 +313,38 @@ pub(in crate::game) fn mod_tint_values(
 }
 
 impl super::Game<'_> {
+    fn retained_block_metadata(
+        &self,
+    ) -> Result<&mod_api::InstalledField<horizon_mod_runtime::block_definitions::Blocks>, mod_api::BlockStateError>
+    {
+        if self.block_metadata.get().is_none()
+            && let Ok(table) = block_metadata_table()
+        {
+            let _ = self.block_metadata.set(table);
+        }
+        self.block_metadata
+            .get()
+            .ok_or(mod_api::BlockStateError::Unavailable)
+    }
     pub(in crate::game) fn block_metadata_name(
         &self,
         block: mod_api::BlockKey,
     ) -> Result<&str, mod_api::BlockStateError> {
-        mod_api::BlockMetadata::name(block_metadata_table()?, block)
+        mod_api::BlockMetadata::name(&**self.retained_block_metadata()?, block)
     }
     pub(in crate::game) fn block_metadata_property(
         &self,
         state: mod_api::BlockStateRecord,
         name: &str,
     ) -> Result<Option<&str>, mod_api::BlockStateError> {
-        mod_api::BlockMetadata::property(block_metadata_table()?, state, name)
+        mod_api::BlockMetadata::property(&**self.retained_block_metadata()?, state, name)
     }
     pub(in crate::game) fn block_metadata_visit_properties(
         &self,
         state: mod_api::BlockStateRecord,
         visit: &mut dyn FnMut(&str, &str),
     ) -> Result<(), mod_api::BlockStateError> {
-        mod_api::BlockMetadata::visit_properties(block_metadata_table()?, state, visit)
+        mod_api::BlockMetadata::visit_properties(&*block_metadata_table()?, state, visit)
     }
     pub(in crate::game) fn block_metadata_with(
         &self,
@@ -339,14 +352,14 @@ impl super::Game<'_> {
         name: &str,
         value: &str,
     ) -> Result<mod_api::BlockStateRecord, mod_api::BlockStateError> {
-        mod_api::BlockMetadata::with(block_metadata_table()?, state, name, value)
+        mod_api::BlockMetadata::with(&*block_metadata_table()?, state, name, value)
     }
     pub(in crate::game) fn block_metadata_of(
         &self,
         block: mod_api::BlockKey,
         properties: &[mod_api::StateConstraint],
     ) -> Result<mod_api::BlockStateRecord, mod_api::BlockStateError> {
-        mod_api::BlockMetadata::of(block_metadata_table()?, block, properties)
+        mod_api::BlockMetadata::of(&*block_metadata_table()?, block, properties)
     }
 }
 
@@ -795,7 +808,7 @@ mod attribute_boundary_tests {
     #[mod_api::__subscriptions]
     impl Hooks for Heavy {
         fn item_attribute_modifier(&self, event: &mut ItemAttributeModifierEvent<'_>) {
-            if mod_api::__private::item_key_id(event.stack.item())
+            if mod_api::__private::item_key_id(event.stack.item()).as_deref()
                 != Some("minecraft:netherite_chestplate")
             {
                 return;
@@ -992,7 +1005,7 @@ mod enchantment_boundary_tests {
     #[mod_api::__subscriptions]
     impl Hooks for Keen {
         fn get_enchantment_level(&self, event: &mut GetEnchantmentLevelEvent<'_>) {
-            if mod_api::__private::item_key_id(event.stack.item()) != Some("minecraft:iron_sword") {
+            if mod_api::__private::item_key_id(event.stack.item()).as_deref() != Some("minecraft:iron_sword") {
                 return;
             }
             let looting = id("minecraft:looting");
@@ -1070,9 +1083,7 @@ mod brewed_boundary_tests {
             self.0.lock().unwrap().push((
                 event.player,
                 event.player_entity_id,
-                mod_api::__private::item_key_id(event.stack.item())
-                    .unwrap()
-                    .to_owned(),
+                mod_api::__private::item_key_id(event.stack.item()).unwrap().to_string(),
                 event.stack.count(),
             ));
         }
@@ -2300,9 +2311,11 @@ pub(in crate::game) fn register_game_keys(ids: impl IntoIterator<Item = String>)
             super::native_dimensions::valid_shape,
         )
     });
+    let effect_ids: Vec<String> = horizon_client_core::potions::all_effects()
+        .map(|def| horizon_client_core::potions::namespaced(def.id).into_owned())
+        .collect();
     mod_api::__private::resolve_effects(
-        horizon_client_core::potions::all_effects()
-            .map(|def| horizon_client_core::potions::namespaced(def.id)),
+        effect_ids.iter().map(String::as_str),
         |id| horizon_client_core::potions::effect(id).map(|def| def.index),
     )
     .unwrap();
@@ -2329,7 +2342,7 @@ pub(in crate::game) fn game_rule_registry() -> horizon_client_core::gamerules::R
         .map(|rule| rule.try_into_engine(&()).unwrap())
         .collect();
     horizon_client_core::gamerules::RuleRegistry::with_mod_rules(
-        mod_api::__private::game_rule_categories(),
+        &mod_api::__private::game_rule_categories(),
         &rules,
     )
     .expect("validated at registration")

@@ -2283,9 +2283,9 @@ pub struct ArmorStand {
     /// The weaker instances hidden behind an active effect, by effect id.
     pub effect_chains: Vec<crate::effects::EffectInstance>,
     /// The effects above given with `hideParticles`: no swirls for them.
-    pub hidden_effects: Vec<&'static str>,
+    pub hidden_effects: Vec<std::sync::Arc<str>>,
     /// The effects above that are ambient, whose swirls are faint.
-    pub ambient_effects: Vec<&'static str>,
+    pub ambient_effects: Vec<std::sync::Arc<str>>,
     /// `Entity`'s air supply (`Air`): refills by 4 a tick below the max (300).
     pub air_supply: i32,
     /// `LivingEntity` shared flag 7 (`FallFlying`): `updateFallFlying`
@@ -2615,7 +2615,7 @@ impl ArmorStand {
     }
     /// Whether `effect` (namespaced) is active on the stand.
     pub fn has_effect(&self, effect: &str) -> bool {
-        self.effects.iter().any(|e| e.id == effect)
+        self.effects.iter().any(|e| *e.id == *effect)
     }
     /// `LivingEntity.addEffect` for a stand, as `Mob::add_effect_with` stores
     /// it: `MobEffectInstance.update`'s rules for one already there, hidden
@@ -2624,29 +2624,29 @@ impl ArmorStand {
     /// asks before this.
     pub fn add_effect_with(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         ticks: i32,
         amplifier: i32,
         ambient: bool,
         visible: bool,
     ) -> bool {
         let effect = horizon_client_core::potions::namespaced(effect);
-        let incoming = crate::effects::EffectInstance::new(effect, ticks, amplifier)
+        let incoming = crate::effects::EffectInstance::new(&effect, ticks, amplifier)
             .with_flags(ambient, visible);
-        self.add_effect_instance(effect, incoming)
+        self.add_effect_instance(&effect, incoming)
     }
     /// [`ArmorStand::add_effect_with`] of an already resolved instance.
     pub fn add_effect_instance(
         &mut self,
-        effect: &'static str,
+        effect: &str,
         mut incoming: crate::effects::EffectInstance,
     ) -> bool {
-        incoming.id = effect;
-        let index = self.effects.iter().position(|e| e.id == effect);
+        incoming.id = effect.into();
+        let index = self.effects.iter().position(|e| *e.id == *effect);
         let mut active = if let Some(i) = index {
             let stored = &self.effects[i];
             let mut active = crate::effects::EffectInstance {
-                id: stored.id,
+                id: stored.id.clone(),
                 registry_index: stored.registry_index,
                 duration: stored.duration,
                 amplifier: stored.amplifier,
@@ -2656,9 +2656,9 @@ impl ArmorStand {
                 client_blend: (false, false),
                 hidden: None,
             };
-            active.ambient = self.ambient_effects.contains(&effect);
-            active.visible = !self.hidden_effects.contains(&effect);
-            if let Some(i) = self.effect_chains.iter().position(|e| e.id == effect) {
+            active.ambient = self.ambient_effects.iter().any(|h| **h == *effect);
+            active.visible = !self.hidden_effects.iter().any(|h| **h == *effect);
+            if let Some(i) = self.effect_chains.iter().position(|e| *e.id == *effect) {
                 active.hidden = Some(Box::new(self.effect_chains.remove(i)));
             }
             active
@@ -2675,13 +2675,13 @@ impl ArmorStand {
                 .effects
                 .push(crate::mobs::StoredEffect::from_instance(effect, &active)),
         }
-        self.ambient_effects.retain(|h| *h != effect);
+        self.ambient_effects.retain(|h| **h != *effect);
         if active.ambient {
-            self.ambient_effects.push(effect);
+            self.ambient_effects.push(effect.into());
         }
-        self.hidden_effects.retain(|h| *h != effect);
+        self.hidden_effects.retain(|h| **h != *effect);
         if !active.visible {
-            self.hidden_effects.push(effect);
+            self.hidden_effects.push(effect.into());
         }
         changed
     }
@@ -2731,7 +2731,7 @@ impl ArmorStand {
     /// `applyEffectTick` applications are not modelled for a stand.
     pub fn tick_effects(&mut self) {
         for slot in 0..self.effects.len() {
-            let effect = self.effects[slot].id;
+            let effect = self.effects[slot].id.clone();
             // `hasRemainingDuration`: infinite (-1) or positive. Anything
             // else (0, or a loaded negative such as i32::MIN) ticks nothing
             // (not even the hidden chain) and the retain below drops it;
@@ -2740,24 +2740,24 @@ impl ArmorStand {
             if duration != -1 && duration <= 0 {
                 continue;
             }
-            if let Some(hidden) = self.effect_chains.iter_mut().find(|e| e.id == effect) {
+            if let Some(hidden) = self.effect_chains.iter_mut().find(|e| *e.id == *effect) {
                 hidden.tick_down();
             }
             if duration > 0 {
                 self.effects[slot].duration -= 1;
             }
             if self.effects[slot].duration == 0
-                && let Some(chain) = self.effect_chains.iter().position(|e| e.id == effect)
+                && let Some(chain) = self.effect_chains.iter().position(|e| *e.id == *effect)
             {
                 let mut hidden = self.effect_chains.remove(chain);
-                self.effects[slot] = crate::mobs::StoredEffect::from_instance(effect, &hidden);
+                self.effects[slot] = crate::mobs::StoredEffect::from_instance(&effect, &hidden);
                 self.ambient_effects.retain(|e| *e != effect);
                 if hidden.ambient {
-                    self.ambient_effects.push(effect);
+                    self.ambient_effects.push(effect.clone());
                 }
                 self.hidden_effects.retain(|e| *e != effect);
                 if !hidden.visible {
-                    self.hidden_effects.push(effect);
+                    self.hidden_effects.push(effect.clone());
                 }
                 if let Some(next) = hidden.hidden.take() {
                     self.effect_chains.push(*next);
@@ -2860,13 +2860,9 @@ impl ArmorStand {
     /// `LivingEntity.addEffect` for a stand: the incoming instance updates
     /// the active one by vanilla's comparison, as in
     /// [`Self::add_effect_instance`].
-    pub fn add_effect(
-        &mut self,
-        effect: &'static str,
-        incoming: crate::effects::EffectInstance,
-    ) -> bool {
+    pub fn add_effect(&mut self, effect: &str, incoming: crate::effects::EffectInstance) -> bool {
         let effect = horizon_client_core::potions::namespaced(effect);
-        self.add_effect_instance(effect, incoming)
+        self.add_effect_instance(&effect, incoming)
     }
     /// The cells [`Self::on_pos_legacy`] answers one of, whatever `tall` says: the supporting
     /// block and the cell 0.2 below the feet in its column, or the cell the feet are in.
@@ -6380,7 +6376,7 @@ mod stand_effect_tests {
             stand
                 .effects
                 .iter()
-                .find(|e| e.id == "minecraft:speed")
+                .find(|e| &*e.id == "minecraft:speed")
                 .map(|e| e.duration),
             Some(1)
         );
@@ -6390,17 +6386,17 @@ mod stand_effect_tests {
         let speed = stand
             .effects
             .iter()
-            .find(|e| e.id == "minecraft:speed")
+            .find(|e| &*e.id == "minecraft:speed")
             .expect("promoted hidden speed");
         assert_eq!((speed.amplifier, speed.duration), (0, 198));
         assert_eq!(stand.effect_chains.len(), 0);
-        assert!(stand.ambient_effects.contains(&"minecraft:speed"));
-        assert!(stand.hidden_effects.contains(&"minecraft:speed"));
+        assert!(stand.ambient_effects.contains(&"minecraft:speed".into()));
+        assert!(stand.hidden_effects.contains(&"minecraft:speed".into()));
         assert_eq!(
             stand
                 .effects
                 .iter()
-                .find(|e| e.id == "minecraft:unluck")
+                .find(|e| &*e.id == "minecraft:unluck")
                 .map(|e| e.duration),
             Some(-1),
             "an infinite effect never counts down"

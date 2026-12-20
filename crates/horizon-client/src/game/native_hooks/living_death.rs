@@ -20,9 +20,8 @@ impl Game<'_> {
         // The death is decided; the loot and the message follow. `causing` is 0
         // when the blow has no attacker.
         let killer = u32::try_from(source.causing).unwrap_or(0);
-        let weapon = weapon
-            .and_then(|stack| mod_api::__private::item_key_id(stack.item()))
-            .unwrap_or("");
+        let weapon = weapon.and_then(|stack| mod_api::__private::item_key_id(stack.item()));
+        let weapon = weapon.as_deref().unwrap_or("");
         self.native_mob_died(mod_api::__private::MobDiedCall {
             entity,
             kind,

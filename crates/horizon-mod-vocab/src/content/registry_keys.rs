@@ -47,10 +47,10 @@ impl ItemKey {
 }
 
 pub(crate) fn resolved_items()
--> &'static std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names> {
+-> crate::parts::InstalledField<std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names>> {
     static EMPTY: std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names> =
         std::sync::OnceLock::new();
-    crate::parts::installed().map_or(&EMPTY, |installed| &installed.resolved_items)
+    crate::parts::InstalledField::from_installed(crate::parts::installed(), &EMPTY, |installed| &installed.resolved_items)
 }
 
 /// Complete the load-owned item table with all registry entries, preserving requested slots.
@@ -69,17 +69,21 @@ pub fn resolve_items<'a>(
 }
 
 fn resolved_block_keys()
--> &'static std::sync::OnceLock<horizon_mod_runtime::block_definitions::Blocks> {
+-> crate::parts::InstalledField<std::sync::OnceLock<horizon_mod_runtime::block_definitions::Blocks>> {
     static EMPTY: std::sync::OnceLock<horizon_mod_runtime::block_definitions::Blocks> =
         std::sync::OnceLock::new();
-    crate::parts::installed().map_or(&EMPTY, |installed| &installed.resolved_blocks)
+    crate::parts::InstalledField::from_installed(crate::parts::installed(), &EMPTY, |installed| &installed.resolved_blocks)
 }
 
-fn block_names() -> &'static horizon_mod_runtime::registry_keys::Names {
-    resolved_block_keys()
-        .get()
-        .map(|blocks| &blocks.names)
-        .unwrap_or(&crate::parts::requested_keys().blocks)
+fn block_names() -> crate::parts::InstalledField<horizon_mod_runtime::registry_keys::Names> {
+    static EMPTY: std::sync::LazyLock<horizon_mod_runtime::registry_keys::Names> =
+        std::sync::LazyLock::new(Default::default);
+    crate::parts::InstalledField::from_installed(crate::parts::installed(), &EMPTY, |installed| {
+        installed
+            .resolved_blocks
+            .get()
+            .map_or(&installed.registry_keys.blocks, |blocks| &blocks.names)
+    })
 }
 
 /// Publish completed identities and immutable definitions together before constructing mesh tables.
@@ -107,8 +111,11 @@ pub fn block_key(id: &str) -> Option<BlockKey> {
 }
 
 /// Borrow the immutable definitions published with completed block identities.
-pub fn block_definitions() -> Option<&'static horizon_mod_runtime::block_definitions::Blocks> {
-    resolved_block_keys().get()
+pub fn block_definitions()
+-> Option<crate::parts::InstalledField<horizon_mod_runtime::block_definitions::Blocks>> {
+    crate::parts::InstalledField::try_from_installed_with(crate::parts::installed(), |installed| {
+        installed.resolved_blocks.get()
+    })
 }
 
 /// Find an item in the completed registry without allocating at a hook boundary.
@@ -123,19 +130,19 @@ pub fn item_key_by_identifier(id: &crate::Identifier) -> Option<ItemKey> {
 
 /// Entity types use the same requested-slot and immutable resolved-table lifecycle as items.
 pub(crate) fn resolved_entity_types()
--> &'static std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names> {
+-> crate::parts::InstalledField<std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names>> {
     static EMPTY: std::sync::OnceLock<horizon_mod_runtime::registry_keys::Names> =
         std::sync::OnceLock::new();
-    crate::parts::installed().map_or(&EMPTY, |installed| &installed.resolved_entity_types)
+    crate::parts::InstalledField::from_installed(crate::parts::installed(), &EMPTY, |installed| &installed.resolved_entity_types)
 }
 /// Menus live on the installed `Parts` table so parallel fixtures and successive
 /// installations do not leak or reorder each other's menu keys.
 pub(crate) fn resolved_menus()
--> &'static std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>> {
+-> crate::parts::InstalledField<std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>>> {
     static FALLBACK: std::sync::LazyLock<
         std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>>,
     > = std::sync::LazyLock::new(|| std::sync::RwLock::new(None));
-    crate::parts::installed().map_or(&FALLBACK, |installed| &installed.resolved_menus)
+    crate::parts::InstalledField::from_installed(crate::parts::installed(), &FALLBACK, |installed| &installed.resolved_menus)
 }
 pub(crate) static ENCHANTMENTS: std::sync::LazyLock<
     std::sync::RwLock<Option<horizon_mod_runtime::registry_keys::Names>>,
@@ -207,7 +214,7 @@ pub fn resolve_entity_types<'a>(ids: impl IntoIterator<Item = &'a str>) -> Resul
 
 /// Complete the built-in menu registry in `ids`' registration order.
 pub fn resolve_menus<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), Vec<String>> {
-    resolve_ordered(resolved_menus(), ids, "menu")
+    resolve_ordered(&resolved_menus(), ids, "menu")
 }
 
 /// Complete the data-loaded enchantment registry in `ids`' registry order.
@@ -238,13 +245,15 @@ pub fn resolved_entity_type_key(id: &str) -> Option<EntityTypeKey> {
     if !id.contains(':') {
         return resolved_entity_type_key_parts(&["minecraft:", id]);
     }
-    let names = resolved_entity_types().get()?;
+    let resolved = resolved_entity_types();
+    let names = resolved.get()?;
     Some(EntityTypeKey(*names.slots.get(id)?))
 }
 
 /// Resolve a composed engine name (notably boat/raft types) without heap formatting.
 pub fn resolved_entity_type_key_parts(parts: &[&str]) -> Option<EntityTypeKey> {
-    let names = resolved_entity_types().get()?;
+    let resolved = resolved_entity_types();
+    let names = resolved.get()?;
     names.slots.iter().find_map(|(name, slot)| {
         name.bytes()
             .eq(parts.iter().flat_map(|part| part.bytes()))
@@ -267,7 +276,7 @@ pub fn entity_type_keys() -> Vec<EntityTypeKey> {
 
 /// Every built-in menu key in registry order.
 pub fn menu_keys() -> Vec<MenuKey> {
-    ordered_keys(resolved_menus(), MenuKey)
+    ordered_keys(&resolved_menus(), MenuKey)
 }
 
 /// Every loaded enchantment key in registry order.
@@ -294,7 +303,7 @@ impl MenuKey {
     /// Validate an incoming slot against the built-in registry, not a world's mapping.
     #[cfg(any(not(target_arch = "wasm32"), test))]
     pub(crate) fn from_slot(slot: u32) -> Result<Self, &'static str> {
-        ordered_slot_is_live(resolved_menus(), slot)
+        ordered_slot_is_live(&resolved_menus(), slot)
             .then_some(Self(slot))
             .ok_or("unknown MenuKey slot")
     }
@@ -318,7 +327,7 @@ pub fn entity_type_key_id(key: EntityTypeKey) -> Option<String> {
 
 /// The canonical name of a built-in menu key, for diagnostics.
 pub fn menu_key_id(key: MenuKey) -> Option<String> {
-    ordered_id(resolved_menus(), key.0)
+    ordered_id(&resolved_menus(), key.0)
 }
 
 /// The canonical name of a loaded enchantment key, for diagnostics.
@@ -483,7 +492,8 @@ pub fn world_fluid_key(index: usize) -> Option<FluidKey> {
 
 /// Find a fluid key at a data-loading boundary; a bare name means `minecraft:`.
 pub fn fluid_key(id: &str) -> Option<FluidKey> {
-    let names = crate::parts::resolved_fluids().get()?;
+    let resolved = crate::parts::resolved_fluids();
+    let names = resolved.get()?;
     let slot = if id.contains(':') {
         names.slots.get(id)
     } else {
@@ -500,8 +510,11 @@ pub fn fluid_key_utf16(id: &[u16]) -> Option<FluidKey> {
 }
 
 /// The canonical registry name of a resolved fluid key.
-pub fn fluid_id(key: FluidKey) -> Option<&'static str> {
-    crate::parts::resolved_fluids().get()?.id(key.0)
+pub fn fluid_id(key: FluidKey) -> Option<crate::parts::InstalledField<str>> {
+    crate::parts::InstalledField::try_from_installed_with(
+        crate::parts::installed(),
+        move |installed| installed.fluids.get()?.id(key.0),
+    )
 }
 
 /// The load-owned slot index of a fluid key.
@@ -534,16 +547,24 @@ pub fn block_entity_type_key(id: &str) -> Option<BlockEntityTypeKey> {
 }
 
 /// Canonical name of a load-owned block entity type slot.
-pub fn block_entity_type_name(key: BlockEntityTypeKey) -> Option<&'static str> {
-    crate::parts::resolved_block_entity_types()
-        .get()
-        .unwrap_or(&crate::parts::requested_keys().block_entity_types)
-        .id(key.0)
+pub fn block_entity_type_name(
+    key: BlockEntityTypeKey,
+) -> Option<crate::parts::InstalledField<str>> {
+    crate::parts::InstalledField::try_from_installed_with(
+        crate::parts::installed(),
+        move |installed| {
+            installed
+                .resolved_block_entity_types
+                .get()
+                .unwrap_or(&installed.registry_keys.block_entity_types)
+                .id(key.0)
+        },
+    )
 }
 
 pub(crate) fn block_entity_type_display_name(key: BlockEntityTypeKey) -> String {
     crate::parts::registration_name(crate::parts::RegistrationKeyKind::BlockEntityType, key.0)
-        .or_else(|| block_entity_type_name(key).map(str::to_owned))
+        .or_else(|| block_entity_type_name(key).map(|name| name.to_string()))
         .unwrap_or_else(|| "<invalid>".into())
 }
 
@@ -577,21 +598,47 @@ pub fn effect_index(key: EffectKey) -> Option<usize> {
 }
 
 /// Canonical diagnostic name, unavailable until the process effect registry is resolved.
-pub fn effect_id(key: EffectKey) -> Option<&'static str> {
-    Some(&crate::parts::resolved_effects().get()?.names.entries[key.0 as usize].id)
+pub fn effect_id(key: EffectKey) -> Option<crate::parts::InstalledField<str>> {
+    crate::parts::InstalledField::try_from_installed_with(
+        crate::parts::installed(),
+        move |installed| {
+            installed
+                .effects
+                .get()?
+                .names
+                .entries
+                .get(key.0 as usize)
+                .map(|entry| entry.id.as_str())
+        },
+    )
 }
 
 /// Canonical diagnostic name of a trusted, load-owned slot, independent of world resolution.
-pub fn block_id(key: BlockKey) -> Option<&'static str> {
-    block_names().id(key.0)
+pub fn block_id(key: BlockKey) -> Option<crate::parts::InstalledField<str>> {
+    crate::parts::InstalledField::try_from_installed_with(
+        crate::parts::installed(),
+        move |installed| {
+            installed
+                .resolved_blocks
+                .get()
+                .map_or(&installed.registry_keys.blocks, |blocks| &blocks.names)
+                .id(key.0)
+        },
+    )
 }
 
 /// Canonical diagnostic name retained by an item registration slot.
-pub fn item_id(key: ItemKey) -> Option<&'static str> {
-    resolved_items()
-        .get()
-        .unwrap_or(&crate::parts::requested_keys().items)
-        .id(key.0)
+pub fn item_id(key: ItemKey) -> Option<crate::parts::InstalledField<str>> {
+    crate::parts::InstalledField::try_from_installed_with(
+        crate::parts::installed(),
+        move |installed| {
+            installed
+                .resolved_items
+                .get()
+                .unwrap_or(&installed.registry_keys.items)
+                .id(key.0)
+        },
+    )
 }
 
 /// Find an effect by its full registry name in the completed registry, without allocating.
@@ -709,7 +756,8 @@ pub fn resolve_game_events<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result
 }
 /// Resolve an exact id in the installed load.
 pub fn game_event_key(id: &str) -> Option<crate::GameEventKey> {
-    let names = crate::parts::installed()?.resolved_game_events.get()?;
+    let installed = crate::parts::installed()?;
+    let names = installed.resolved_game_events.get()?;
     Some(crate::GameEventKey(*names.slots.get(id)?))
 }
 /// Read an installed slot without trusting a retained mod key.
@@ -729,9 +777,12 @@ impl crate::GameEventKey {
     pub(crate) fn from_slot(slot: u32) -> Result<Self, &'static str> {
         crate::parts::registration_membership(crate::parts::RegistrationKeyKind::GameEvent, slot)
             .unwrap_or_else(|| {
-                crate::parts::installed()
-                    .and_then(|installed| installed.resolved_game_events.get())
-                    .is_some_and(|names| names.id(slot).is_some())
+                crate::parts::installed().is_some_and(|installed| {
+                    installed
+                        .resolved_game_events
+                        .get()
+                        .is_some_and(|names| names.id(slot).is_some())
+                })
             })
             .then_some(Self(slot))
             .ok_or("unknown GameEventKey slot")

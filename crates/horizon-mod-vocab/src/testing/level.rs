@@ -30,7 +30,7 @@ pub struct FakeLevel {
 #[derive(Clone, Debug)]
 pub(super) struct QueuedFluidEffects {
     pub(super) at: [f64; 3],
-    pub(super) fluid: &'static str,
+    pub(super) fluid: crate::parts::InstalledField<str>,
     pub(super) pickup: bool,
     pub(super) player: Option<crate::PlayerRef>,
 }
@@ -127,7 +127,7 @@ impl FakeLevel {
     /// A source of `fluid` put at `pos`, where no block or block entity is: whether it went.
     pub(super) fn put_source(&mut self, level: LevelRef, pos: [i32; 3], fluid: FluidKey) -> bool {
         let Some(id) =
-            crate::content::registry_keys::fluid_id(fluid).filter(|id| *id != "minecraft:empty")
+            crate::content::registry_keys::fluid_id(fluid).filter(|id| &**id != "minecraft:empty")
         else {
             return false;
         };
@@ -137,7 +137,7 @@ impl FakeLevel {
         {
             return false;
         }
-        self.blocks.insert(pos, id.to_owned());
+        self.blocks.insert(pos, id.to_string());
         true
     }
     pub(super) fn standing(&self, level: LevelRef, pos: [i32; 3]) -> Option<&FakeBlockEntity> {
@@ -281,7 +281,9 @@ impl FakeContainer {
         self.slots
             .iter()
             .flatten()
-            .filter(|held| crate::content::registry_keys::item_id(held.item()) == Some(item))
+            .filter(|held| {
+                crate::content::registry_keys::item_id(held.item()).as_deref() == Some(item)
+            })
             .map(ItemStack::count)
             .sum()
     }

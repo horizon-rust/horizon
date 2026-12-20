@@ -1632,7 +1632,7 @@ impl Game<'_> {
             let items = self.res.items();
             let glides = !a.on_ground
                 && a.vehicle.is_none()
-                && !a.effects.iter().any(|e| e.id == "minecraft:levitation")
+                && !a.effects.iter().any(|e| &*e.id == "minecraft:levitation")
                 && (0..horizon_items::equipment::SLOT_NAMES.len()).any(|s| {
                     a.equipment[s].as_ref().is_some_and(|stack| {
                         horizon_client::item_sync::can_glide_using(

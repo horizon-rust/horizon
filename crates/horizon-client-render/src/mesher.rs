@@ -1569,7 +1569,7 @@ impl MeshTables {
             ModLayer::Source(source) => Some(
                 source.color(
                     &self.mod_tints.values().states[state.0 as usize],
-                    self.mod_tints.values().metadata,
+                    &*self.mod_tints.values().metadata,
                 ) & 0xFF_FFFF,
             ),
         }
@@ -1594,7 +1594,7 @@ impl MeshTables {
             ModLayer::Source(source) => Some(TintSource::Fixed(
                 source.color(
                     &self.mod_tints.values().states[state.0 as usize],
-                    self.mod_tints.values().metadata,
+                    &*self.mod_tints.values().metadata,
                 ) & 0xFF_FFFF,
             )),
         }

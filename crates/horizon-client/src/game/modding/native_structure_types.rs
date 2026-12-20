@@ -79,7 +79,7 @@ struct Start<'a> {
 
 impl GenerationContext for Start<'_> {
     fn metadata(&self) -> &dyn BlockMetadata {
-        self.worker.metadata
+        &*self.worker.metadata
     }
     fn chunk(&self) -> ChunkPos {
         self.chunk
@@ -152,7 +152,7 @@ impl<'a> Placing<'a> {
 
 impl PieceContext for Placing<'_> {
     fn metadata(&self) -> &dyn BlockMetadata {
-        self.worker.metadata
+        &*self.worker.metadata
     }
     fn chunk(&self) -> ChunkPos {
         self.chunk

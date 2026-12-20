@@ -95,7 +95,7 @@ fn a_struck_pig_leaves_a_zombified_piglin_that_keeps_its_state() {
             .extra
             .effects
             .iter()
-            .any(|e| e.id == "minecraft:nausea"),
+            .any(|e| &*e.id == "minecraft:nausea"),
         "a pig struck by lightning is not nauseous"
     );
 }
@@ -200,7 +200,7 @@ fn a_zombifying_piglin_leaves_a_nauseous_zombified_piglin() {
         .extra
         .effects
         .iter()
-        .find(|e| e.id == "minecraft:nausea");
+        .find(|e| &*e.id == "minecraft:nausea");
     assert_eq!(
         nausea.map(|e| e.duration),
         Some(200),

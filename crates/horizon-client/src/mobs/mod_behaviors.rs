@@ -362,7 +362,7 @@ pub fn attach(mob_id: &str, backend: &mut dyn BehaviorRegistrarBackend) {
         let _guard = enter_native_mod(ModCall {
             id: attached.mod_id(),
             hook: "register_behaviors",
-            part: Some(attached.type_name()),
+            part: Some(attached.type_name().into()),
         });
         let mut registrar = mod_api::BehaviorRegistrar::new(
             backend,

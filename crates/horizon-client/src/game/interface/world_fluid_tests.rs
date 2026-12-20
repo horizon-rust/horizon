@@ -189,7 +189,8 @@ fn a_mods_fluid_is_placed_flows_is_collected_and_saved() {
             assert_eq!(host.fluid_bucket("oily:xp_flowing"), Some(xp_bucket_key));
             assert_eq!(
                 host.bucket_fluid(xp_bucket_key)
-                    .and_then(mod_api::__private::fluid_id),
+                    .and_then(mod_api::__private::fluid_id)
+                    .as_deref(),
                 Some("oily:xp_still")
             );
             // Tank-only fluid without a bucket has no bucket or sounds.

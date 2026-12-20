@@ -3102,7 +3102,7 @@ fn client_handle_reads_answer_from_the_clients_copy() {
         let held = living.hand_item(game, Hand::Main).unwrap();
         assert_eq!(
             (
-                mod_api::__private::item_key_id(held.item()).unwrap(),
+                &*mod_api::__private::item_key_id(held.item()).unwrap(),
                 held.count()
             ),
             ("minecraft:stone", 3)
@@ -3123,7 +3123,8 @@ fn client_handle_reads_answer_from_the_clients_copy() {
         assert_eq!(
             level
                 .block(game, at)
-                .and_then(mod_api::__private::block_key_id),
+                .and_then(mod_api::__private::block_key_id)
+                .as_deref(),
             Some("minecraft:stone")
         );
         assert!(level.block_state(game, at).is_some());

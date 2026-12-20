@@ -81,7 +81,7 @@ impl Game<'_> {
             return false;
         }
         let Some(kind) = mod_api::__private::fluid_id(fluid)
-            .and_then(FluidKind::from_name)
+            .and_then(|id| FluidKind::from_name(&id))
             .filter(|kind| *kind != FluidKind::Empty)
         else {
             return false;
@@ -168,8 +168,8 @@ impl Game<'_> {
             return false;
         };
         let sound = match pickup {
-            true => self.fluid_pickup_sound(id),
-            false => self.fluid_empty_sound(id),
+            true => self.fluid_pickup_sound(&id),
+            false => self.fluid_empty_sound(&id),
         };
         self.after_commit(After::FluidEffects(Box::new(FluidEffects {
             level,

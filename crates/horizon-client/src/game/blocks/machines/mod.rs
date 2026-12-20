@@ -1579,7 +1579,7 @@ impl Game<'_> {
                 };
                 let resource = ItemResource::of(&snapshot);
                 let item = mod_api::__private::item_key_id(snapshot.item()).unwrap();
-                if game.part_move_canceled(from, at, item) {
+                if game.part_move_canceled(from, at, &item) {
                     continue;
                 }
                 let (source, index) = hopper.locate(slot).ok_or(())?;

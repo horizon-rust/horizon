@@ -146,8 +146,8 @@ impl Hooks for Observer {
             side(&host),
             event.hand,
             event.result.as_ref().map(|r| {
-                let item = mod_api::__private::item_key_id(r.item()).unwrap_or("?");
-                (item.to_owned(), r.count())
+                let item = mod_api::__private::item_key_id(r.item());
+                (item.as_deref().unwrap_or("?").to_owned(), r.count())
             }),
         ));
         match state.finish_replacement {

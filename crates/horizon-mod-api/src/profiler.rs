@@ -3,7 +3,7 @@
 //! in-flight guards. Repeated start is a no-op; repeated stop preserves the last report.
 #[path = "profiler/firefox.rs"]
 mod firefox;
-use crate::content::crash::ModCall;
+use crate::content::crash::{ModCall, ModCallPart};
 use std::cell::{Cell, UnsafeCell};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::SeqCst};
@@ -24,11 +24,11 @@ static CONTROL: Mutex<()> = Mutex::new(());
 thread_local! { static SLOT: Cell<(usize, usize)> = const { Cell::new((0, 0)) }; }
 
 /// One call, shared by native and wasm timing producers. Names are resolved at load time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Record {
     pub mod_id: &'static str,
     pub hook: &'static str,
-    pub part: Option<&'static str>,
+    pub part: Option<ModCallPart>,
     pub nanoseconds: u64,
 }
 /// Inclusive nanoseconds; bucket 0 contains 0 and 1, bucket n contains [2^n, 2^(n+1)).
@@ -51,7 +51,7 @@ impl Default for Aggregate {
         }
     }
 }
-type Key = (&'static str, &'static str, Option<&'static str>);
+type Key = (&'static str, &'static str, Option<ModCallPart>);
 #[derive(Default, Debug)]
 pub(crate) struct Report {
     pub calls: BTreeMap<Key, Aggregate>,
@@ -101,12 +101,16 @@ impl Report {
                 .iter()
                 .filter(|((m, _, _), _)| *m == id)
                 .collect();
-            calls.sort_by_key(|(key, a)| (std::cmp::Reverse(a.total), **key));
+            calls.sort_by(|(ka, a), (kb, b)| {
+                std::cmp::Reverse(a.total)
+                    .cmp(&std::cmp::Reverse(b.total))
+                    .then_with(|| ka.cmp(kb))
+            });
             for ((_, hook, part), a) in calls {
                 writeln!(
                     text,
                     "  {hook} [{}]: count={} total={} min={} max={}",
-                    part.unwrap_or("-"),
+                    part.as_deref().unwrap_or("-"),
                     a.count,
                     a.total,
                     a.min,
@@ -118,7 +122,7 @@ impl Report {
         text
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct StoredRecord {
     record: Record,
     completed: bool,
@@ -312,7 +316,7 @@ pub(crate) fn stop_report() -> Report {
                 unsafe_code,
                 reason = "Profiling has drained all writers before reading records."
             )]
-            if let Some(record) = unsafe { *record.get() } {
+            if let Some(record) = unsafe { (*record.get()).clone() } {
                 report.completed(record);
             }
         }
@@ -469,7 +473,11 @@ mod tests {
         })
     }
     fn call(id: &'static str, hook: &'static str, part: Option<&'static str>) -> ModCall {
-        ModCall { id, hook, part }
+        ModCall {
+            id,
+            hook,
+            part: part.map(Into::into),
+        }
     }
     #[test]
     fn incomplete_records_are_skipped_and_counted() {
@@ -609,7 +617,15 @@ mod tests {
         // Unrelated crate tests may enter other native hooks while this session runs.
         for (key, count, total) in [
             (("a", "outer", None), 1, 3),
-            (("b", "inner", Some("Part")), 1, 1),
+            (
+                (
+                    "b",
+                    "inner",
+                    Some(mod_vocab::content::crash::ModCallPart::Static("Part")),
+                ),
+                1,
+                1,
+            ),
             (("c", "panic", None), 1, 1),
             (("d", "thread", None), 2, 2),
         ] {
@@ -826,7 +842,7 @@ mod tests {
         report.record(Record {
             mod_id: "z",
             hook: "first",
-            part: Some("P"),
+            part: Some("P".into()),
             nanoseconds: u64::MAX,
         });
         report.record(Record {

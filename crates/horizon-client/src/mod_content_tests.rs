@@ -1732,7 +1732,7 @@ fn content_root_loads_with_every_table() {
                 .is_some()
         );
 
-        let old_facts = BlockFacts::load(&base, old).unwrap();
+        let old_facts = BlockFacts::load(&base, &old).unwrap();
         let facts = BlockFacts::load(&root, new).unwrap();
         let shared_json: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
             fs::File::open(root.join("block-behaviours.json")).unwrap(),

@@ -181,7 +181,7 @@ impl mod_api::Hooks for SeenBlocks {
     ) -> mod_api::Flow {
         let block = host
             .block_state(AT)
-            .and_then(|state| host.state_block(state).map(str::to_owned));
+            .and_then(|state| host.state_block(state).map(|name| name.into_owned()));
         self.0.lock().unwrap().push(block);
         if self.1 {
             mod_api::Flow::Cancel

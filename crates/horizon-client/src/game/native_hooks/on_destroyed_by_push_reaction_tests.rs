@@ -39,7 +39,7 @@ impl BlockPart for Torch {
         assert_eq!(level.block_state(pos), Some(event.state));
         // The cell holds no fluid.
         assert!(event.fluid.is_empty());
-        assert_eq!(level.state_block(event.state), Some("minecraft:torch"));
+        assert_eq!(level.state_block(event.state).as_deref(), Some("minecraft:torch"));
         self.heard
             .lock()
             .unwrap()

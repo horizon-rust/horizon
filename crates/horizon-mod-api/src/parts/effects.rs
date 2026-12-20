@@ -79,11 +79,11 @@ pub mod tests {
         assert_eq!(keys[0], keys[2]);
         assert_eq!(keys[1], keys[3]);
         assert_eq!(
-            mod_vocab::__private::parts_installation::effect_id(keys[0]),
+            mod_vocab::__private::parts_installation::effect_id(keys[0]).as_deref(),
             Some("minecraft:speed")
         );
         assert_eq!(
-            mod_vocab::__private::parts_installation::effect_id(keys[1]),
+            mod_vocab::__private::parts_installation::effect_id(keys[1]).as_deref(),
             Some("key_test:later")
         );
         assert_eq!(mod_vocab::__private::effect_key_by_index(0), Some(keys[1]));
@@ -92,7 +92,7 @@ pub mod tests {
         for (id, index) in effects {
             let key = mod_vocab::__private::effect_key_by_index(index).unwrap();
             assert_eq!(
-                mod_vocab::__private::parts_installation::effect_id(key),
+                mod_vocab::__private::parts_installation::effect_id(key).as_deref(),
                 Some(id)
             );
         }
@@ -101,8 +101,8 @@ pub mod tests {
         struct Table;
         impl mod_api::prelude::KeysBackend for Table {
             fn effect_key_id(&self, key: EffectKey) -> String {
-                mod_vocab::__private::parts_installation::effect_id(key)
-                    .expect("invalid effect key slot")
+                (*mod_vocab::__private::parts_installation::effect_id(key)
+                    .expect("invalid effect key slot"))
                     .to_owned()
             }
         }

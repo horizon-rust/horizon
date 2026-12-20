@@ -26,7 +26,7 @@ impl Hooks for Probe {
             hook: "client_tick_pre",
             part: None,
         };
-        assert_eq!(current_native_call(), Some(expected));
+        assert_eq!(current_native_call(), Some(expected.clone()));
         self.state.calls[self.index].fetch_add(1, SeqCst);
         let phase = self.state.phase.load(SeqCst);
         if phase == 0 && self.index == 0 {
@@ -37,7 +37,7 @@ impl Hooks for Probe {
         if phase == 1 && self.index == 0 && !self.state.nested.swap(true, SeqCst) {
             let frame = mod_vocab::content::crash::native_frame();
             dispatch_client_tick_pre(host);
-            assert_eq!(current_native_call(), Some(expected));
+            assert_eq!(current_native_call(), Some(expected.clone()));
             assert_eq!(mod_vocab::content::crash::native_frame(), frame);
             self.state.nested.store(false, SeqCst);
         }
@@ -79,7 +79,7 @@ fn dispatch_snapshot_nested_scopes_and_unwind_restore_the_outer_owner() {
         hook: "host",
         part: None,
     };
-    let outer = mod_api::content::crash::enter_native_mod(outer_call);
+    let outer = mod_api::content::crash::enter_native_mod(outer_call.clone());
     let frame = mod_vocab::content::crash::native_frame();
     let mut host = FakeHost::new();
     dispatch_client_tick_pre(&mut host);
@@ -91,7 +91,7 @@ fn dispatch_snapshot_nested_scopes_and_unwind_restore_the_outer_owner() {
     dispatch_client_tick_pre(&mut host);
     assert_eq!(
         mod_api::content::crash::current_native_call(),
-        Some(outer_call)
+        Some(outer_call.clone())
     );
     state.phase.store(2, SeqCst);
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -100,7 +100,7 @@ fn dispatch_snapshot_nested_scopes_and_unwind_restore_the_outer_owner() {
     assert!(panic.is_err());
     assert_eq!(
         mod_api::content::crash::current_native_call(),
-        Some(outer_call)
+        Some(outer_call.clone())
     );
     assert_eq!(mod_vocab::content::crash::native_frame(), frame);
     mod_api::__private::profiler::stop();

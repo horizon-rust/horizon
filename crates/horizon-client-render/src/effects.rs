@@ -10,7 +10,7 @@ use horizon_protocol::entity_data::Value;
 pub struct EffectInstance {
     /// Effect id: vanilla's without namespace (`speed`, `poison`, ...), a
     /// content mod's `<ns>:<path>`.
-    pub id: &'static str,
+    pub id: std::sync::Arc<str>,
     /// The registry index, resolved at the instance boundary; unknown internal fixtures have none.
     pub registry_index: Option<usize>,
     /// Remaining ticks; -1 is infinite.
@@ -38,14 +38,9 @@ impl EffectInstance {
     pub fn from_def(def: &potions::EffectDef, duration: i32, amplifier: i32) -> Self {
         Self::resolved(def.id, Some(def.index), duration, amplifier)
     }
-    fn resolved(
-        id: &'static str,
-        registry_index: Option<usize>,
-        duration: i32,
-        amplifier: i32,
-    ) -> Self {
+    fn resolved(id: &str, registry_index: Option<usize>, duration: i32, amplifier: i32) -> Self {
         Self {
-            id,
+            id: id.into(),
             registry_index,
             duration,
             amplifier: amplifier.clamp(0, 255),
@@ -78,7 +73,7 @@ impl EffectInstance {
     /// This effect as its entity's swirls are computed from.
     pub fn shown(&self) -> ShownEffect {
         ShownEffect {
-            effect: self.id,
+            effect: self.id.clone(),
             amplifier: self.amplifier,
             visible: self.visible,
             ambient: self.ambient,
@@ -259,9 +254,9 @@ pub fn effect_particle(effect: &str, ambient: bool) -> Option<ParticleOptions> {
 /// An active effect as `LivingEntity.updateSynchronizedMobEffectParticles`
 /// sees it; vanilla recomputes the particles when one of these changes
 /// (`onEffectAdded`, `onEffectUpdated`, `onEffectsRemoved`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShownEffect {
-    pub effect: &'static str,
+    pub effect: std::sync::Arc<str>,
     pub amplifier: i32,
     pub visible: bool,
     pub ambient: bool,
@@ -275,7 +270,7 @@ pub fn effect_particles(
     visible_effect_particles(
         (effects.into_iter())
             .filter(|e| e.visible)
-            .map(|e| (e.ambient, effect_particle(e.effect, e.ambient))),
+            .map(|e| (e.ambient, effect_particle(&e.effect, e.ambient))),
     )
 }
 /// The swirls of an entity's `visible` effects, each as whether it is ambient
@@ -315,7 +310,7 @@ impl ModifiedEffectParticles {
     }
     /// Whether these were computed for `effects`.
     pub fn computed_for(&self, effects: impl IntoIterator<Item = ShownEffect>) -> bool {
-        self.effects.iter().copied().eq(effects)
+        self.effects.iter().cloned().eq(effects)
     }
 }
 /// What an omen's `applyEffectTick` decided.
@@ -359,7 +354,7 @@ impl SavedEffect {
     }
     fn of(e: &EffectInstance) -> Self {
         Self {
-            id: potions::namespaced(e.id).to_owned(),
+            id: potions::namespaced(&e.id).into_owned(),
             duration: e.duration,
             amplifier: e.amplifier,
             ambient: e.ambient,
@@ -389,7 +384,7 @@ pub struct PlayerEffects {
 }
 impl PlayerEffects {
     pub fn get(&self, id: &str) -> Option<&EffectInstance> {
-        self.list.iter().find(|e| e.id == id)
+        self.list.iter().find(|e| &*e.id == id)
     }
     /// Read by the registry identity already resolved at creation, without comparing names.
     pub fn get_registered(&self, index: usize) -> Option<&EffectInstance> {
@@ -455,7 +450,7 @@ impl PlayerEffects {
         &mut self,
         omen: &mut dyn FnMut(&EffectInstance, i32, &mut Vec<EffectAction>, bool) -> OmenTick,
         absorption_empty: bool,
-        keep_expired: &[&'static str],
+        keep_expired: &[std::sync::Arc<str>],
     ) -> (Vec<EffectAction>, bool) {
         self.tick_count = self.tick_count.wrapping_add(1);
         let mut actions = Vec::new();
@@ -478,11 +473,11 @@ impl PlayerEffects {
             } else {
                 e.duration
             };
-            if let Some(a) = periodic(e.id, t, e.amplifier) {
+            if let Some(a) = periodic(&e.id, t, e.amplifier) {
                 actions.push(a);
             }
             omen(e, t, &mut actions, false);
-            let answer = match e.id {
+            let answer = match &*e.id {
                 "bad_omen" => omen(e, t, &mut actions, true),
                 "raid_omen" if t == 1 => omen(e, t, &mut actions, true),
                 id if potions::is_mod_effect(id) => omen(e, t, &mut actions, true),
@@ -529,7 +524,7 @@ impl PlayerEffects {
                 return false;
             }
             let t = if e.infinite() { tick_count } else { e.duration };
-            if let Some(a) = periodic(e.id, t, e.amplifier) {
+            if let Some(a) = periodic(&e.id, t, e.amplifier) {
                 actions.push(a);
             }
             e.tick_down();
@@ -563,8 +558,8 @@ impl PlayerEffects {
         let mut lasting = Vec::new();
         let mut now = Vec::new();
         for effect in effects {
-            if potions::effect(effect.id).is_some_and(|e| e.instant) {
-                now.extend(instant(effect.id, effect.amplifier, 1.0));
+            if potions::effect(&effect.id).is_some_and(|e| e.instant) {
+                now.extend(instant(&effect.id, effect.amplifier, 1.0));
             } else {
                 lasting.push(effect.with_scaled_duration(scale));
             }
@@ -594,7 +589,7 @@ impl PlayerEffects {
         let mut out = Vec::new();
         for e in &self.list {
             let scale = f64::from(e.amplifier + 1);
-            for (a, id, amount, op) in effect_modifiers(e.id) {
+            for (a, id, amount, op) in effect_modifiers(&e.id) {
                 out.push((a, id, amount * scale, op));
             }
         }
@@ -608,7 +603,7 @@ impl PlayerEffects {
         let mut applied = applied.iter();
         for e in &self.list {
             let scale = f64::from(e.amplifier + 1);
-            for (a, id, amount, op) in effect_modifiers(e.id) {
+            for (a, id, amount, op) in effect_modifiers(&e.id) {
                 if applied.next() != Some(&(a, id, amount * scale, op)) {
                     return false;
                 }
@@ -894,7 +889,7 @@ mod tests {
         let mut convert = |e: &EffectInstance,
                            _: i32,
                            _: &mut Vec<EffectAction>,
-                           dispatch: bool| match (dispatch, e.id) {
+                           dispatch: bool| match (dispatch, &*e.id) {
             (true, "bad_omen") => OmenTick::Add(EffectInstance::new("raid_omen", 600, e.amplifier)),
             _ => OmenTick::Continue,
         };
@@ -1049,8 +1044,8 @@ mod tests {
             if !dispatch {
                 return OmenTick::Continue;
             }
-            seen.push((e.id, t));
-            match (e.id, t) {
+            seen.push((e.id.clone(), t));
+            match (&*e.id, t) {
                 ("ruby:glow", 2) => OmenTick::Remove,
                 _ => OmenTick::Continue,
             }
@@ -1063,7 +1058,10 @@ mod tests {
             ("ruby:glow", 2),
             ("ruby:bleed", 2),
         ];
-        assert_eq!(seen, ticks);
+        assert_eq!(
+            seen.iter().map(|(id, t)| (&**id, *t)).collect::<Vec<_>>(),
+            ticks
+        );
         assert!(fx.get("ruby:glow").is_none());
         assert_eq!(fx.get("ruby:bleed").unwrap().duration, -1);
     }
@@ -1134,7 +1132,7 @@ mod tests {
         assert!(lasting.is_empty());
         assert_eq!(now, vec![EffectAction::Heal(8.0)]);
         let (lasting, _) = PlayerEffects::potion_effects(Some("minecraft:long_swiftness"), 0.25);
-        assert_eq!((lasting[0].id, lasting[0].duration), ("speed", 2400));
+        assert_eq!((&*lasting[0].id, lasting[0].duration), ("speed", 2400));
         let (lasting, _) = PlayerEffects::potion_effects(Some("minecraft:turtle_master"), 1.0);
         assert_eq!(lasting.len(), 2);
         let mut fx = PlayerEffects::default();

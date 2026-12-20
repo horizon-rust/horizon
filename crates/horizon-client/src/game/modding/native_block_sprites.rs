@@ -38,8 +38,8 @@ impl Game<'_> {
             .iter()
             .map(|key| {
                 let id = mod_api::__private::item_key_id(*key)?;
-                self.items().get(id)?;
-                let stack = StackView::new(id, 1);
+                self.items().get(&id)?;
+                let stack = StackView::new(&id, 1);
                 let state = self.pack.item_renderer.resolve(
                     &stack,
                     DisplayContext::Gui,

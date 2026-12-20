@@ -13,6 +13,7 @@ use std::{
     collections::HashMap,
     io::{BufRead, Write},
     path::Path,
+    sync::Arc,
 };
 
 struct Cells {

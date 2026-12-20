@@ -46,12 +46,12 @@ fn effect_tick_adding_effect_stops_pass_and_counts_current_once() {
         m.extra
             .effects
             .iter()
-            .map(|e| (e.id, e.duration))
+            .map(|e| (e.id.clone(), e.duration))
             .collect::<Vec<_>>(),
         [
-            ("testfx:adder", 9),
-            ("minecraft:speed", 20),
-            ("minecraft:strength", 30),
+            ("testfx:adder".into(), 9),
+            ("minecraft:speed".into(), 20),
+            ("minecraft:strength".into(), 30),
         ]
     );
     // Next tick runs all three normally.
@@ -66,12 +66,12 @@ fn effect_tick_adding_effect_stops_pass_and_counts_current_once() {
         m.extra
             .effects
             .iter()
-            .map(|e| (e.id, e.duration))
+            .map(|e| (e.id.clone(), e.duration))
             .collect::<Vec<_>>(),
         [
-            ("testfx:adder", 8),
-            ("minecraft:speed", 19),
-            ("minecraft:strength", 29),
+            ("testfx:adder".into(), 8),
+            ("minecraft:speed".into(), 19),
+            ("minecraft:strength".into(), 29),
         ]
     );
 }
@@ -97,13 +97,13 @@ fn effect_tick_removing_earlier_or_self_stops_pass_without_miscounting() {
         ) -> bool {
             match self.0 {
                 RemoveMode::Earlier => {
-                    m.retain_effects(|e| e.id != "minecraft:speed");
+                    m.retain_effects(|e| e.id != "minecraft:speed".into());
                 }
                 RemoveMode::SelfOnly => {
-                    m.retain_effects(|e| e.id != "testfx:remover");
+                    m.retain_effects(|e| e.id != "testfx:remover".into());
                 }
                 RemoveMode::SelfAndReadd => {
-                    m.retain_effects(|e| e.id != "testfx:remover");
+                    m.retain_effects(|e| e.id != "testfx:remover".into());
                     m.add_effect("testfx:remover", 50, 0);
                 }
             }
@@ -128,9 +128,12 @@ fn effect_tick_removing_earlier_or_self_stops_pass_without_miscounting() {
         m.extra
             .effects
             .iter()
-            .map(|e| (e.id, e.duration))
+            .map(|e| (e.id.clone(), e.duration))
             .collect::<Vec<_>>(),
-        [("testfx:remover", 9), ("minecraft:strength", 30)]
+        [
+            ("testfx:remover".into(), 9),
+            ("minecraft:strength".into(), 30)
+        ]
     );
 
     // Removing itself stops before later effects tick.
@@ -149,9 +152,9 @@ fn effect_tick_removing_earlier_or_self_stops_pass_without_miscounting() {
         m.extra
             .effects
             .iter()
-            .map(|e| (e.id, e.duration))
+            .map(|e| (e.id.clone(), e.duration))
             .collect::<Vec<_>>(),
-        [("minecraft:speed", 20)]
+        [("minecraft:speed".into(), 20)]
     );
 
     // Removing and re-adding the same ID leaves the replacement un-ticked.
@@ -170,9 +173,12 @@ fn effect_tick_removing_earlier_or_self_stops_pass_without_miscounting() {
         m.extra
             .effects
             .iter()
-            .map(|e| (e.id, e.duration))
+            .map(|e| (e.id.clone(), e.duration))
             .collect::<Vec<_>>(),
-        [("minecraft:speed", 20), ("testfx:remover", 50)]
+        [
+            ("minecraft:speed".into(), 20),
+            ("testfx:remover".into(), 50)
+        ]
     );
 }
 
@@ -210,8 +216,11 @@ fn effect_tick_inplace_update_does_not_stop_pass() {
         m.extra
             .effects
             .iter()
-            .map(|e| (e.id, e.duration, e.amplifier))
+            .map(|e| (e.id.clone(), e.duration, e.amplifier))
             .collect::<Vec<_>>(),
-        [("testfx:inplace", 14, 0), ("minecraft:speed", 39, 1)]
+        [
+            ("testfx:inplace".into(), 14, 0),
+            ("minecraft:speed".into(), 39, 1)
+        ]
     );
 }

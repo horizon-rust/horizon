@@ -19,14 +19,14 @@ impl BlockPart for Sealed {
         event: &mut ShouldHideAdjacentFluidFaceEvent,
     ) {
         event.hidden = event.direction == mod_api::Direction::Up
-            && mod_api::__private::fluid_id(event.fluid.fluid) == Some("minecraft:water");
+            && mod_api::__private::fluid_id(event.fluid.fluid).as_deref() == Some("minecraft:water");
     }
     fn should_display_fluid_overlay(
         &self,
         _: &dyn ClientHost,
         event: &mut ShouldDisplayFluidOverlayEvent,
     ) {
-        if mod_api::__private::fluid_id(event.fluid.fluid) == Some("minecraft:flowing_lava") {
+        if mod_api::__private::fluid_id(event.fluid.fluid).as_deref() == Some("minecraft:flowing_lava") {
             event.overlay = false;
         }
     }

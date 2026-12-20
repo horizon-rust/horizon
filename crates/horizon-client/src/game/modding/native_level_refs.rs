@@ -137,14 +137,14 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
         use super::api_values::TryIntoApi;
         self.world.block(x, y, z).try_into_api().ok()
     }
-    fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
+    fn state_block(&self, state: mod_api::BlockState) -> Option<std::borrow::Cow<'_, str>> {
         use super::api_values::TryIntoEngine;
         self.game
             .pack
             .assets
             .registry
             .state(state.try_into_engine(&()).ok()?)
-            .map(|s| &*s.name)
+            .map(|s| std::borrow::Cow::Borrowed(&*s.name))
     }
     fn block_state_id(&self, name: &str) -> Option<mod_api::BlockState> {
         use super::api_values::TryIntoApi;
@@ -726,7 +726,7 @@ impl Game<'_> {
             .controllers_at(pos)
             .filter_map(TicketController::from_slot)
         {
-            push(controller.id(), forced_level);
+            push(&controller.id(), forced_level);
         }
         if streaming.has_unknown_ticket(pos) {
             push("unknown", i32::from(ticket_levels::FULL));
@@ -2819,7 +2819,7 @@ mod tests {
         fn validate_tickets(&self, _: &mut dyn ServerHost, e: &mut ValidateTicketsEvent<'_>) {
             SEEN.with_borrow_mut(|seen| {
                 seen.push((
-                    e.controller.id(),
+                    e.controller.id().to_string(),
                     e.validation
                         .block_tickets()
                         .into_iter()
@@ -2842,7 +2842,7 @@ mod tests {
         fn validate_tickets(&self, _: &mut dyn ServerHost, e: &mut ValidateTicketsEvent<'_>) {
             SEEN.with_borrow_mut(|seen| {
                 seen.push((
-                    e.controller.id(),
+                    e.controller.id().to_string(),
                     e.validation
                         .block_tickets()
                         .into_iter()
@@ -2855,7 +2855,7 @@ mod tests {
     }
     thread_local! {
         /// What each validation was shown: its controller, then the block positions.
-        static SEEN: std::cell::RefCell<Vec<(&'static str, Vec<[i32; 3]>)>> =
+        static SEEN: std::cell::RefCell<Vec<(String, Vec<[i32; 3]>)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
@@ -3677,9 +3677,9 @@ mod tests {
             // A validation is shown one controller's tickets, whichever mod hears it.
             let seen = SEEN.take();
             let quarry_seen = vec![[1, 64, 1], [9, 64, 9]];
-            assert!(seen.contains(&("machines:quarry", quarry_seen.clone())));
-            assert!(seen.contains(&("machines:drill", vec![[1, 64, 1]])));
-            assert!(seen.contains(&("other:vault", vec![[1, 64, 1]])));
+            assert!(seen.contains(&("machines:quarry".to_string(), quarry_seen.clone())));
+            assert!(seen.contains(&("machines:drill".to_string(), vec![[1, 64, 1]])));
+            assert!(seen.contains(&("other:vault".to_string(), vec![[1, 64, 1]])));
             assert!(
                 seen.iter().all(|(id, _)| *id != "machines:plain"),
                 "never asked"
@@ -3719,7 +3719,7 @@ mod tests {
                 tickets.insert(saved("machines:quarry", [1, 64, 1], (7, 7)));
                 tickets.insert(saved("machines:quarry", [9, 64, 9], (8, 8)));
                 save.save_mod_tickets(&tickets, |slot| {
-                    TicketController::from_slot(slot).map(TicketController::id)
+                    TicketController::from_slot(slot).map(|c| c.id().to_string())
                 })
                 .unwrap();
                 let back = game.dim;

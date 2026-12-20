@@ -406,10 +406,10 @@ impl Game<'_> {
             .ui
             .rules
             .bool_at(horizon_client::gamerules::vanilla::SEND_COMMAND_FEEDBACK);
-        let Some(name) = self.block_state_at(pos).map(|s| s.name.as_str()) else {
+        let Some(name) = self.block_state_at(pos).map(|s| s.name.clone()) else {
             return;
         };
-        let auto = command_block::automatic_block(name);
+        let auto = command_block::automatic_block(&name);
         if defaults && let Some(c) = command_block_mut(&mut self.world, pos) {
             c.track_output = feedback;
             c.auto = auto;
@@ -439,7 +439,7 @@ impl Game<'_> {
     /// `CommandBlock.tick`.
     pub(super) fn command_block_tick(&mut self, pos: BlockPos) {
         let key = (pos.x, pos.y, pos.z);
-        let Some(state) = self.block_state_at(key) else {
+        let Some(state) = self.block_state_at(key).cloned() else {
             return;
         };
         let Some(mode) = Mode::of_block(&state.name) else {
@@ -493,7 +493,7 @@ impl Game<'_> {
         while remaining > 0 {
             remaining -= 1;
             pos = offset(pos, step);
-            let Some(state) = self.block_state_at(pos) else {
+            let Some(state) = self.block_state_at(pos).cloned() else {
                 break;
             };
             if Mode::of_block(&state.name) != Some(Mode::Sequence) {
@@ -550,7 +550,7 @@ impl Game<'_> {
             if let Some(c) = command_block_mut(&mut self.world, pos) {
                 c.last_output = None;
             }
-            let Some(state) = self.block_state_at(pos) else {
+            let Some(state) = self.block_state_at(pos).cloned() else {
                 return false;
             };
             // The mods' `command_block_command`: they may run the line themselves and answer.
@@ -579,7 +579,7 @@ impl Game<'_> {
                             f64::from(pos.1) + 0.5,
                             f64::from(pos.2) + 0.5,
                         ],
-                        rot: [facing_yaw(state), 0.0],
+                        rot: [facing_yaw(&state), 0.0],
                         eyes: false,
                         silent: false,
                         store: None,

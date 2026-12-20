@@ -186,29 +186,29 @@ impl Game<'_> {
                             || !self.can_be_affected(
                                 Some(id as i32),
                                 kind.as_deref().unwrap_or_default(),
-                                name,
+                                &name,
                             )
                         {
                             false
                         } else {
                             match self.mobs.iter_mut().find(|m| m.id == id) {
                                 Some(m) => {
-                                    let new = !m.has_effect(name);
+                                    let new = !m.has_effect(&name);
                                     // `new MobEffectInstance(effect, duration, amplifier, false, particles)`.
                                     let changed = m.add_effect_with(
-                                        name, duration, amplifier, false, particles,
+                                        &name, duration, amplifier, false, particles,
                                     );
                                     if new
                                         && changed
                                         && let Some(sound) =
-                                            super::super::potions::sound_on_added(name)
+                                            super::super::potions::sound_on_added(&name)
                                     {
                                         let at = [m.position.x, m.position.y, m.position.z];
                                         self.audio.play(sound, Some(at), 1.0, 1.0);
                                     }
-                                    self.mod_effect_added(name, Some(id as i32), amplifier, new);
+                                    self.mod_effect_added(&name, Some(id as i32), amplifier, new);
                                     self.effect_added_detail(
-                                        name,
+                                        &name,
                                         Some(id as i32),
                                         amplifier,
                                         duration,
@@ -230,16 +230,16 @@ impl Game<'_> {
                         if !self.can_be_affected(
                             Some(stand_id as i32),
                             "minecraft:armor_stand",
-                            name,
+                            &name,
                         ) {
                             false
                         } else {
-                            let incoming = EffectInstance::new(name, duration, amplifier)
+                            let incoming = EffectInstance::new(&name, duration, amplifier)
                                 .with_flags(false, particles);
                             let (changed, new, at) = {
                                 let stand = &mut self.armor_stands[index];
-                                let new = !stand.effects.iter().any(|e| e.id == name);
-                                let changed = stand.add_effect(name, incoming);
+                                let new = !stand.effects.iter().any(|e| *e.id == *name);
+                                let changed = stand.add_effect(&name, incoming);
                                 (
                                     changed,
                                     new,
@@ -248,13 +248,13 @@ impl Game<'_> {
                             };
                             if new
                                 && changed
-                                && let Some(sound) = super::super::potions::sound_on_added(name)
+                                && let Some(sound) = super::super::potions::sound_on_added(&name)
                             {
                                 self.audio.play(sound, Some(at), 1.0, 1.0);
                             }
-                            self.mod_effect_added(name, Some(stand_id as i32), amplifier, new);
+                            self.mod_effect_added(&name, Some(stand_id as i32), amplifier, new);
                             self.effect_added_detail(
-                                name,
+                                &name,
                                 Some(stand_id as i32),
                                 amplifier,
                                 duration,
@@ -362,7 +362,7 @@ impl Game<'_> {
                     let mut removed = 0;
                     for e in effects {
                         if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
-                            && m.retain_effects(|x| x.id != namespaced(e.id))
+                            && m.retain_effects(|x| *x.id != *namespaced(e.id))
                         {
                             removed += 1;
                         }
@@ -380,7 +380,7 @@ impl Game<'_> {
                     for e in effects {
                         let name = namespaced(e.id);
                         if let Some(a) = self.armor_stands.iter_mut().find(|a| a.id == id)
-                            && a.retain_effects(|x| x.id != name)
+                            && a.retain_effects(|x| *x.id != *name)
                         {
                             removed += 1;
                         }
