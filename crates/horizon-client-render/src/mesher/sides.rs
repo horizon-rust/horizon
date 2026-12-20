@@ -334,7 +334,13 @@ fn sort(solid: &mut [TerrainVertex]) -> Sides {
 /// `sort`, moving each quad's tint in `tints` (one per quad, or none) with it.
 #[cfg(test)]
 pub fn sort_tinted(solid: &mut [TerrainVertex], tints: &mut [u32]) -> Sides {
-    sort_sourced(solid, tints, &mut Vec::new(), &mut Vec::new(), &mut Vec::new())
+    sort_sourced(
+        solid,
+        tints,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
 }
 
 /// `sort`, moving each quad's tint, source, look and greedy dimensions with it.
@@ -900,6 +906,7 @@ fn sort_order_full_width(
     }
 }
 
+#[cfg(test)]
 fn sort_with(
     solid: &mut [TerrainVertex],
     tints: &mut [u32],

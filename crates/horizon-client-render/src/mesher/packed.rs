@@ -133,7 +133,8 @@ pub fn pack_quad_with_size(
     } else if ext_u == 0 || ext_u > GRID || ext_w == 0 || ext_w > GRID {
         return None;
     }
-    let cube = !greedy && ((plane | lo_u | lo_w) & (GRID - 1)) == 0 && ext_u == GRID && ext_w == GRID;
+    let cube =
+        !greedy && ((plane | lo_u | lo_w) & (GRID - 1)) == 0 && ext_u == GRID && ext_w == GRID;
     if !cube
         && (quad[1].color != quad[0].color
             || quad[2].color != quad[0].color

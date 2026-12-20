@@ -833,7 +833,8 @@ impl SectionMesh {
         }
         let has_sources = !self.solid_sources.is_empty();
         if has_sources {
-            self.solid_sources.resize(quads_len, TerrainSource::default());
+            self.solid_sources
+                .resize(quads_len, TerrainSource::default());
         }
         let has_looks = !self.solid_looks.is_empty();
         if has_looks {
@@ -888,8 +889,14 @@ impl SectionMesh {
                 continue;
             };
             let (u_axis, w_axis) = ((axis + 1) % 3, (axis + 2) % 3);
-            let lo_u = p[0][u_axis].min(p[1][u_axis]).min(p[2][u_axis]).min(p[3][u_axis]);
-            let lo_w = p[0][w_axis].min(p[1][w_axis]).min(p[2][w_axis]).min(p[3][w_axis]);
+            let lo_u = p[0][u_axis]
+                .min(p[1][u_axis])
+                .min(p[2][u_axis])
+                .min(p[3][u_axis]);
+            let lo_w = p[0][w_axis]
+                .min(p[1][w_axis])
+                .min(p[2][w_axis])
+                .min(p[3][w_axis]);
             if lo_u > 15 || lo_w > 15 {
                 continue;
             }
@@ -985,8 +992,14 @@ impl SectionMesh {
                 continue;
             };
             let (u_axis, w_axis) = ((axis + 1) % 3, (axis + 2) % 3);
-            let lo_u = p[0][u_axis].min(p[1][u_axis]).min(p[2][u_axis]).min(p[3][u_axis]);
-            let lo_w = p[0][w_axis].min(p[1][w_axis]).min(p[2][w_axis]).min(p[3][w_axis]);
+            let lo_u = p[0][u_axis]
+                .min(p[1][u_axis])
+                .min(p[2][u_axis])
+                .min(p[3][u_axis]);
+            let lo_w = p[0][w_axis]
+                .min(p[1][w_axis])
+                .min(p[2][w_axis])
+                .min(p[3][w_axis]);
             if lo_u > 15 || lo_w > 15 {
                 continue;
             }
@@ -4274,9 +4287,12 @@ mod quarter_tests {
         };
         // Two adjacent opaque faces merge into a single 1x2 (u=z, w=x) greedy quad.
         let mut mesh = SectionMesh::default();
-        mesh.solid.extend_from_slice(&make_quad(0.0, 0.0, OPAQUE_LAYER | 1, 0xFFFF_FFFF));
-        mesh.solid.extend_from_slice(&make_quad(1.0, 0.0, OPAQUE_LAYER | 1, 0xFFFF_FFFF));
-        mesh.solid_tints.extend_from_slice(&[packed::WHITE, packed::WHITE]);
+        mesh.solid
+            .extend_from_slice(&make_quad(0.0, 0.0, OPAQUE_LAYER | 1, 0xFFFF_FFFF));
+        mesh.solid
+            .extend_from_slice(&make_quad(1.0, 0.0, OPAQUE_LAYER | 1, 0xFFFF_FFFF));
+        mesh.solid_tints
+            .extend_from_slice(&[packed::WHITE, packed::WHITE]);
         mesh.greedy_merge_solid();
         assert_eq!(mesh.solid.len(), 4);
         assert_eq!(mesh.solid_greedy, [[1, 2]]);
@@ -4284,10 +4300,18 @@ mod quarter_tests {
         // A coplanar non-opaque overlay on cell (0, 0) prevents both base quads at (0, 0)
         // from merging so grass-side overlays stay bit-identical 1x1.
         let mut overlay = SectionMesh::default();
-        overlay.solid.extend_from_slice(&make_quad(0.0, 0.0, OPAQUE_LAYER | 1, 0xFFFF_FFFF));
-        overlay.solid.extend_from_slice(&make_quad(0.0, 0.0, 2, 0xFF7F_BF55));
-        overlay.solid.extend_from_slice(&make_quad(1.0, 0.0, OPAQUE_LAYER | 1, 0xFFFF_FFFF));
-        overlay.solid.extend_from_slice(&make_quad(2.0, 0.0, OPAQUE_LAYER | 1, 0xFFFF_FFFF));
+        overlay
+            .solid
+            .extend_from_slice(&make_quad(0.0, 0.0, OPAQUE_LAYER | 1, 0xFFFF_FFFF));
+        overlay
+            .solid
+            .extend_from_slice(&make_quad(0.0, 0.0, 2, 0xFF7F_BF55));
+        overlay
+            .solid
+            .extend_from_slice(&make_quad(1.0, 0.0, OPAQUE_LAYER | 1, 0xFFFF_FFFF));
+        overlay
+            .solid
+            .extend_from_slice(&make_quad(2.0, 0.0, OPAQUE_LAYER | 1, 0xFFFF_FFFF));
         overlay.solid_tints.extend_from_slice(&[packed::WHITE; 4]);
         overlay.greedy_merge_solid();
         // Cells (1, 0) and (2, 0) merge into 1 quad; (0, 0) base + overlay stay 2 separate 1x1 quads.
