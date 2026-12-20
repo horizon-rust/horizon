@@ -377,10 +377,17 @@ pub(crate) fn convert_world_inner(
         }
     };
 
-    if into == Format::Native {
+    if !resuming {
         match CarrierStore::open(&world) {
             Ok(Opened::NeverUsed) => (),
-            Ok(Opened::Live(_)) => return Err("carrier worlds require Anvil chunk storage".into()),
+            Ok(Opened::Live(store)) => {
+                if store.journal().in_progress.is_some() {
+                    return Err(
+                        "world has an unfinished carrier transfer; open the world to recover it before converting"
+                            .into(),
+                    );
+                }
+            }
             Err(error) => return Err(format!("cannot convert carrier world: {error}").into()),
         }
     }

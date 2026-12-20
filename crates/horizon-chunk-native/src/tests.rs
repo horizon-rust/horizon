@@ -2104,3 +2104,337 @@ fn registry_store_refuses_symlinks_and_reads_read_only_maps() {
         "expected regular-file error, got: {err}"
     );
 }
+
+#[test]
+fn carrier_recovery_round_trips_assemble_disassemble_and_write_failure_on_native_backend() {
+    use horizon_client_lib::{
+        carrier_store::{
+            BackendRecovery, CellImage, OpKind, Opened, Operation, OperationCell, RecoveryRefused,
+            RegistryStates, Store, encode_operation, in_use_flag, recover_with,
+        },
+        save::SaveTables,
+    };
+    use horizon_world::carrier::{
+        codec as carrier_codec,
+        model::{Carrier, Cell, LocalPos},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    fs::create_dir_all(world.join("data")).unwrap();
+    save::write_dat(
+        &world.join(save::NATIVE_LEVEL),
+        Tag::compound([(
+            "Data",
+            Tag::compound([("DataVersion", Tag::Int(DATA_VERSION))]),
+        )]),
+    )
+    .unwrap();
+    save::write_native_guard(world).unwrap();
+
+    let ctx = conversion::tables();
+    let tables = Arc::new(SaveTables::new(&Assets {
+        registry: ctx.registry,
+        properties: Properties::for_tests(&[
+            (true, false, false, false),
+            (false, false, true, true),
+            (false, false, true, true),
+            (false, false, true, true),
+            (false, false, true, true),
+        ]),
+        material_states: [BlockStateId(0); 6],
+        blocks_fluid_flow: Default::default(),
+    }));
+    let vfs = Arc::new(SimVfs::new());
+    let backend = open(vfs.clone());
+
+    let y = 0;
+    let moved_pos = (TARGET.0 * 16, y, TARGET.1 * 16);
+    let kept_pos = (TARGET.0 * 16 + 2, y, TARGET.1 * 16);
+    let mut moved_slots = vec![None; 27];
+    moved_slots[0] = Some(ItemStack {
+        stack_id: StackId::NONE,
+        item: "minecraft:stone".into(),
+        count: 5,
+        damage: 0,
+        extra: None,
+    });
+    let mut kept_slots = vec![None; 27];
+    kept_slots[1] = Some(ItemStack {
+        stack_id: StackId::NONE,
+        item: "minecraft:stone".into(),
+        count: 9,
+        damage: 0,
+        extra: None,
+    });
+
+    let mut original = chunk(TARGET, 21);
+    original.set(0, y, 0, 2); // minecraft:chest
+    original.set(2, y, 0, 2); // unrelated minecraft:chest
+    original.set_revised_block_entities(
+        vec![
+            (moved_pos, BlockEntity::Chest(moved_slots.clone())),
+            (kept_pos, BlockEntity::Chest(kept_slots.clone())),
+        ],
+        [None, None],
+    );
+    backend
+        .write(
+            "region",
+            &[(
+                TARGET,
+                BackendRecord::Chunk(&original, conversion::tables(), None),
+            )],
+        )
+        .unwrap();
+
+    // Extract the canonical encoded chest NBT from the saved chunk so the carrier witness matches.
+    let encoded_chunk =
+        save::encode_with(&original, ctx.registry, ctx.biomes, Some(&tables), SHAPE);
+    let Tag::List(entities) = encoded_chunk.tag.get("block_entities").unwrap() else {
+        panic!("expected block_entities");
+    };
+    let chest_entity = entities
+        .iter()
+        .find(|tag| {
+            tag.get("x") == Some(&Tag::Int(moved_pos.0))
+                && tag.get("y") == Some(&Tag::Int(moved_pos.1))
+                && tag.get("z") == Some(&Tag::Int(moved_pos.2))
+        })
+        .unwrap()
+        .clone();
+    let chest_bytes = write_named(
+        &NamedTag {
+            name: "".into(),
+            tag: chest_entity.clone(),
+        },
+        Limits::saved(),
+    )
+    .unwrap();
+
+    // First use on a native world writes the flag into level.horizon.dat.
+    let mut store = Store::first_use(world, true).unwrap();
+    assert!(in_use_flag(world));
+
+    let states = RegistryStates::new(ctx.registry);
+    let chest_image = CellImage {
+        name: "minecraft:chest".into(),
+        properties: Vec::new(),
+        entity: Some(chest_entity),
+    };
+    let air_image = CellImage {
+        name: "minecraft:air".into(),
+        properties: Vec::new(),
+        entity: None,
+    };
+
+    // 1. Assemble crash before chunk flush: recovery removes moved chest, keeps unrelated chest.
+    let transform = horizon_world::carrier::contact::RigidTransform::identity_at(
+        horizon_core::geometry::Vec3::new(0.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let carrier = Carrier::new(
+        77,
+        1,
+        0,
+        transform,
+        vec![
+            Cell::new(
+                LocalPos::new(0, 0, 0),
+                "minecraft:chest",
+                Vec::new(),
+                Some(chest_bytes),
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    store
+        .write_carrier(77, 1, &carrier_codec::encode(&carrier).unwrap())
+        .unwrap();
+    let op_id = store
+        .begin(OpKind::Assemble, 77, 1, "minecraft:overworld")
+        .unwrap();
+    let assemble_op = Operation {
+        op_id,
+        kind: OpKind::Assemble,
+        uuid: 77,
+        generation: 1,
+        dimension: "minecraft:overworld".into(),
+        cells: vec![OperationCell {
+            world: [moved_pos.0, moved_pos.1, moved_pos.2],
+            local: [0, 0, 0],
+            before: chest_image.clone(),
+            after: air_image.clone(),
+        }],
+    };
+    store
+        .write_operation(op_id, &encode_operation(&assemble_op).unwrap())
+        .unwrap();
+
+    let mut recovery =
+        BackendRecovery::new(&backend, ctx.registry, ctx.biomes, tables.clone(), SHAPE);
+    let report = recover_with(&mut store, &mut recovery, &states, "minecraft:overworld").unwrap();
+    assert_eq!(report.applied, 1);
+    assert_eq!(report.verified, 0);
+    assert!(store.journal().in_progress.is_none());
+    assert!(store.journal().lists(77, 1));
+
+    // Verify native record format is preserved, moved chest is air, unrelated chest is untouched.
+    let raw = backend
+        .store
+        .read(Key::chunk(TARGET.0, TARGET.1))
+        .unwrap()
+        .unwrap();
+    assert!(is_native_record(&raw));
+    let BackendChunk::Chunk(after_assemble) = backend
+        .load_chunk(TARGET.0, TARGET.1, &ctx)
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected native chunk");
+    };
+    assert_eq!(after_assemble.block(0, y, 0), BlockStateId(0)); // air
+    assert_eq!(after_assemble.block(2, y, 0), BlockStateId(2)); // unrelated chest
+    assert!(
+        after_assemble
+            .block_entities
+            .iter()
+            .all(|(pos, _)| *pos != moved_pos)
+    );
+    assert!(
+        after_assemble
+            .block_entities
+            .iter()
+            .any(|(pos, entity)| *pos == kept_pos
+                && matches!(entity, BlockEntity::Chest(slots) if *slots == kept_slots))
+    );
+
+    // 2. Disassemble with simulated native write failure must refuse and leave journal uncommitted.
+    let dis_op_id = store
+        .begin(OpKind::Disassemble, 77, 1, "minecraft:overworld")
+        .unwrap();
+    let disassemble_op = Operation {
+        op_id: dis_op_id,
+        kind: OpKind::Disassemble,
+        uuid: 77,
+        generation: 1,
+        dimension: "minecraft:overworld".into(),
+        cells: vec![OperationCell {
+            world: [moved_pos.0, moved_pos.1, moved_pos.2],
+            local: [0, 0, 0],
+            before: air_image.clone(),
+            after: chest_image.clone(),
+        }],
+    };
+    store
+        .write_operation(dis_op_id, &encode_operation(&disassemble_op).unwrap())
+        .unwrap();
+
+    vfs.set_faults(FaultPlan {
+        ops: Op::Write.bit(),
+        nth: 1,
+        repeat: 1,
+        sync_lands: 0,
+        ..FaultPlan::NONE
+    });
+    let mut failing =
+        BackendRecovery::new(&backend, ctx.registry, ctx.biomes, tables.clone(), SHAPE);
+    assert!(matches!(
+        recover_with(&mut store, &mut failing, &states, "minecraft:overworld"),
+        Err(RecoveryRefused::Io(_))
+    ));
+    assert!(store.journal().in_progress.is_some());
+    vfs.set_faults(FaultPlan::NONE);
+    drop(backend);
+
+    // 3. Reopen native store and retry disassemble recovery: chest + items return, journal commits.
+    let reopened = open(vfs);
+    let Opened::Live(mut reopened_store) = Store::open(world).unwrap() else {
+        panic!("expected live carrier store");
+    };
+    let mut recovery =
+        BackendRecovery::new(&reopened, ctx.registry, ctx.biomes, tables.clone(), SHAPE);
+    let report = recover_with(
+        &mut reopened_store,
+        &mut recovery,
+        &states,
+        "minecraft:overworld",
+    )
+    .unwrap();
+    assert_eq!(report.applied, 1);
+    assert_eq!(report.verified, 0);
+    assert!(reopened_store.journal().in_progress.is_none());
+    assert!(reopened_store.journal().tombstoned(77, 1));
+
+    let BackendChunk::Chunk(after_disassemble) = reopened
+        .load_chunk(TARGET.0, TARGET.1, &ctx)
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected native chunk");
+    };
+    assert_eq!(after_disassemble.block(0, y, 0), BlockStateId(2)); // chest restored
+    assert!(
+        after_disassemble
+            .block_entities
+            .iter()
+            .any(|(pos, entity)| *pos == moved_pos
+                && matches!(entity, BlockEntity::Chest(slots) if *slots == moved_slots))
+    );
+    assert!(
+        after_disassemble
+            .block_entities
+            .iter()
+            .any(|(pos, entity)| *pos == kept_pos
+                && matches!(entity, BlockEntity::Chest(slots) if *slots == kept_slots))
+    );
+
+    // 4. Crash between chunk write and journal commit (chunk already holds after-image): verified only.
+    let noop_op_id = reopened_store
+        .begin(OpKind::Assemble, 78, 1, "minecraft:overworld")
+        .unwrap();
+    let stone_image = CellImage {
+        name: "minecraft:stone".into(),
+        properties: Vec::new(),
+        entity: None,
+    };
+    let carrier78 = Carrier::new(
+        78,
+        1,
+        0,
+        transform,
+        vec![Cell::new(LocalPos::new(0, 0, 0), "minecraft:stone", Vec::new(), None).unwrap()],
+    )
+    .unwrap();
+    reopened_store
+        .write_carrier(78, 1, &carrier_codec::encode(&carrier78).unwrap())
+        .unwrap();
+    let already_applied = Operation {
+        op_id: noop_op_id,
+        kind: OpKind::Assemble,
+        uuid: 78,
+        generation: 1,
+        dimension: "minecraft:overworld".into(),
+        cells: vec![OperationCell {
+            world: [moved_pos.0, moved_pos.1, moved_pos.2],
+            local: [0, 0, 0],
+            before: stone_image,
+            after: chest_image,
+        }],
+    };
+    reopened_store
+        .write_operation(noop_op_id, &encode_operation(&already_applied).unwrap())
+        .unwrap();
+    let mut verify_only = BackendRecovery::new(&reopened, ctx.registry, ctx.biomes, tables, SHAPE);
+    let report = recover_with(
+        &mut reopened_store,
+        &mut verify_only,
+        &states,
+        "minecraft:overworld",
+    )
+    .unwrap();
+    assert_eq!(report.applied, 0);
+    assert_eq!(report.verified, 1);
+    assert!(reopened_store.journal().in_progress.is_none());
+}
