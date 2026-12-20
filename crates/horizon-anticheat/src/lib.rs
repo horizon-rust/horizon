@@ -57,7 +57,8 @@ impl CheckMode {
         matches!(self, Self::FlagAndTemporaryRestriction)
     }
 
-    /// Whether flags in this mode are recorded into moderator review cases.
+    /// Whether flags in this mode are recorded into moderator review cases
+    /// (consumed by the moderator case store introduced in the stacked case-review PR).
     pub fn records_case(self) -> bool {
         matches!(self, Self::FlagOnly | Self::FlagAndTemporaryRestriction)
     }
@@ -73,22 +74,14 @@ impl CheckMode {
 /// Auto-ban is intentionally absent: all permanent punishments are issued manually by moderators.
 /// Auto-kick is disabled by default (`allow_auto_kick = false`) and requires explicit opt-in both
 /// here and on the individual check.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PunishmentConfig {
     /// Master switch for optional auto-kick (default: `false`).
     pub allow_auto_kick: bool,
     /// Player-facing kick message when an opt-in check triggers auto-kick.
+    /// Empty uses the translatable `multiplayer.disconnect.kicked` key.
     pub kick_reason: String,
-}
-
-impl Default for PunishmentConfig {
-    fn default() -> Self {
-        Self {
-            allow_auto_kick: false,
-            kick_reason: "Unusual movement or combat activity detected".into(),
-        }
-    }
 }
 
 /// Severity classification attached to a flag for moderator triage.
@@ -617,7 +610,13 @@ impl Player {
             return Verdict::default();
         }
         let i = check as usize;
-        let cap = MAX_VL.max(a.restrict).max(a.alert);
+        let cap = MAX_VL.max(a.restrict).max(a.alert).max(
+            if config.punishment.allow_auto_kick && a.auto_kick {
+                a.kick_vl
+            } else {
+                0.0
+            },
+        );
         let weight = if weight.is_finite() && weight > 0.0 {
             weight
         } else {

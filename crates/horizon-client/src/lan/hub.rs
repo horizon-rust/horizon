@@ -6717,7 +6717,7 @@ impl Hub {
         let conn = self.guests[i].conn;
         // containsInvalidValues, on the packet's values (0 where it has none).
         let (yaw, pitch) = rot.unwrap_or_default();
-        if pos.is_some_and(|p| p.iter().any(|v| !v.is_finite() || v.abs() > 3.0e7))
+        if pos.is_some_and(|p| p.iter().any(|v| v.is_nan()))
             || !yaw.is_finite()
             || !pitch.is_finite()
         {

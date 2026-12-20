@@ -906,7 +906,7 @@ impl Hub {
         let kick_reason = kicked.then(|| ac.config.punishment.kick_reason.clone());
         if let Some(recorder) = ac.recorder.as_deref_mut() {
             let conn = self.guests[i].conn;
-            recorder.flag(conn, check.name(), weight, v.vl, restricted, false, ticks);
+            recorder.flag(conn, check.name(), weight, v.vl, restricted, kicked, ticks);
         }
         let ctx = FlagContext {
             player_id: uuid,
@@ -1018,7 +1018,12 @@ impl Hub {
         }
         if let Some(reason) = kick_reason {
             let conn = self.guests[i].conn;
-            self.kick(conn, horizon_protocol::text::literal(&reason));
+            let text = if reason.is_empty() {
+                horizon_protocol::text::translatable("multiplayer.disconnect.kicked", &[])
+            } else {
+                horizon_protocol::text::literal(&reason)
+            };
+            self.kick(conn, text);
         }
         restricted
     }
