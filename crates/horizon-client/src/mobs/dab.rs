@@ -137,6 +137,7 @@ pub fn runs_ai(m: &Mob, w: &MobWorld) -> bool {
 /// - Piglins admiring gold or holding a gold ingot in the off hand (`ADMIRE = 119`).
 /// - Bees actively pollinating a flower, carrying nectar back to a hive, or angry.
 /// - Sheep actively grazing (`EatBlock` 40-tick graze animation).
+/// - Turtles actively laying eggs (`TurtleLayEggGoal` 200-tick dig animation and stay timer).
 /// - Copper golems actively transporting items between chests.
 /// - Mobs actively fleeing via `AvoidEntity` (e.g. creepers from cats) or lured to a turtle egg
 ///   (`AttackTurtleEgg`).
@@ -150,6 +151,9 @@ fn farm_active_task(m: &Mob) -> bool {
                 || super::bee::get(m).is_some_and(|b| b.angry_at.is_some())))
         || (species == Species::Sheep
             && (m.extra.anim_ticks > 0 || m.ai.goals.is_running("EatBlock")))
+        || (species == Species::Turtle
+            && super::turtle::has_egg(m)
+            && (super::turtle::is_laying_egg(m) || m.ai.goals.is_running("TurtleLayEggGoal")))
         || (species == Species::CopperGolem && super::animal_brain::copper_golem_transporting(m))
         || m.ai.goals.is_running("AvoidEntity")
         || m.ai.goals.is_running("AttackTurtleEgg")
@@ -203,18 +207,30 @@ fn step_with(
         super::ai::armadillo_server_ai_step(m, w.mob_drops, events);
     }
     // CubeMobMoveControl resets `Operation::MoveTo` to `Wait` each tick; preserve the active hop
-    // request across DAB-skipped ticks so slimes and magma cubes keep mid-air horizontal momentum
-    // and vanilla jump cadence.
+    // request across DAB-skipped ticks at the running goal's vanilla cadence (`CubeFloat` has
+    // `every_tick() == true`; `CubeKeepJumping` uses the default `every_tick() == false` so it
+    // only renews on alternating selector ticks, keeping mid-air movement and grounded jump-delay
+    // countdown at the DAB-off rate).
     if matches!(
         m.species(),
         Species::Slime | Species::MagmaCube | Species::SulfurCube
     ) && !m.extra.passenger
-        && (m.ai.goals.is_running("CubeKeepJumping") || m.ai.goals.is_running("CubeFloat"))
     {
-        if m.ai.mov.speed_modifier == 0.0 {
-            m.ai.mov.speed_modifier = 1.0;
+        let floating = m.ai.goals.is_running("CubeFloat");
+        let keep_jumping = !floating && m.ai.goals.is_running("CubeKeepJumping");
+        let renew = floating
+            || (keep_jumping && {
+                let tick = if m.ai.dab_turns == 0 {
+                    u64::from(m.age)
+                } else {
+                    u64::from(m.ai.dab_turns) + u64::from(m.ai.dab_skipped)
+                };
+                (tick + u64::from(m.id)).is_multiple_of(2)
+            });
+        if renew {
+            m.ai.mov.speed_modifier = if floating { 1.2 } else { 1.0 };
+            m.ai.mov.operation = super::control::Operation::MoveTo;
         }
-        m.ai.mov.operation = super::control::Operation::MoveTo;
     }
     // Then the rest of `serverAiStep`: the navigation follows its path, the controls carry it out.
     navigation_and_controls(m, w, events);
@@ -485,76 +501,170 @@ mod tests {
 
     #[test]
     fn slime_and_magma_cube_keep_momentum_and_jump_cadence_under_dab() {
-        // 32 blocks away with defaults (start=12, mod=8): 1024 >> 8 = interval 4.
-        let nearest = Some(Vec3::new(32.5, 64.0, 0.5));
-        assert_eq!(DEFAULTS.interval(32.0 * 32.0), 4);
         let mut fx = crate::mobs::villager_brain::test_world::Fixture::new();
         let mut lent = crate::health::LentLevel::take(&mut fx.world);
 
+        // Paired DAB-on vs DAB-off grounded jump-delay countdown across odd/even IDs and
+        // even/odd DAB intervals: `CubeKeepJumping` has `every_tick() == false`, so grounded
+        // cubes must decrement their jump delay at the exact same alternating cadence as DAB-off.
+        for (distance, expected_interval) in [(32.0_f64, 4_i64), (36.0, 5), (200.0, 20)] {
+            assert_eq!(DEFAULTS.interval(distance * distance), expected_interval);
+            let nearest = Some(Vec3::new(0.5 + distance, 64.0, 0.5));
+            for (name, species) in [
+                ("minecraft:slime", Species::Slime),
+                ("minecraft:magma_cube", Species::MagmaCube),
+            ] {
+                for id in [1_u32, 2] {
+                    let mut off = mob_of(id, name, species);
+                    let mut on = mob_of(id, name, species);
+                    crate::mobs::cube::register(&mut off);
+                    crate::mobs::cube::register(&mut on);
+                    off.on_ground = true;
+                    on.on_ground = true;
+                    off.extra.counter = 200;
+                    on.extra.counter = 200;
+                    let mut events = Vec::new();
+                    // Bootstrap ticks 0..=1 so `CubeKeepJumping` is running on both.
+                    for tick in 0_u32..=1 {
+                        off.age = tick;
+                        on.age = tick;
+                        let mut w = fx.mob_world(&[], i64::from(tick), i64::from(tick));
+                        w.nearest_player = nearest;
+                        let mut lr = fx.damage_level(&mut lent);
+                        step_with(None, &mut off, &w, &mut lr, &mut events);
+                        step_with(Some(DEFAULTS), &mut on, &w, &mut lr, &mut events);
+                    }
+                    assert!(off.ai.goals.is_running("CubeKeepJumping"));
+                    assert!(on.ai.goals.is_running("CubeKeepJumping"));
+
+                    // Measure steady-state countdown over 40 ticks (a common multiple of 2*4, 2*5, 2*20).
+                    off.extra.counter = 100;
+                    on.extra.counter = 100;
+                    for tick in 2_u32..42 {
+                        off.age = tick;
+                        on.age = tick;
+                        let mut w = fx.mob_world(&[], i64::from(tick), i64::from(tick));
+                        w.nearest_player = nearest;
+                        let mut lr = fx.damage_level(&mut lent);
+                        step_with(None, &mut off, &w, &mut lr, &mut events);
+                        step_with(Some(DEFAULTS), &mut on, &w, &mut lr, &mut events);
+                    }
+                    assert_eq!(off.extra.counter, 80, "{name} id={id}: DAB-off baseline");
+                    assert_eq!(
+                        on.extra.counter, off.extra.counter,
+                        "{name} id={id} interval={expected_interval}: DAB-on grounded jump-delay countdown must match DAB-off"
+                    );
+                }
+            }
+        }
+
+        // 32 blocks away with defaults (start=12, mod=8): 1024 >> 8 = interval 4.
+        let nearest = Some(Vec3::new(32.5, 64.0, 0.5));
         for (id, name, species) in [
             (1, "minecraft:slime", Species::Slime),
             (2, "minecraft:magma_cube", Species::MagmaCube),
         ] {
-            let mut m = mob_of(id, name, species);
-            crate::mobs::cube::register(&mut m);
-            m.on_ground = false;
+            let mut off = mob_of(id, name, species);
+            let mut on = mob_of(id, name, species);
+            crate::mobs::cube::register(&mut off);
+            crate::mobs::cube::register(&mut on);
+            off.on_ground = false;
+            on.on_ground = false;
 
-            // Tick 0 runs AI (`0 % 4 == 0`) and starts `CubeKeepJumping`.
+            // Bootstrap ticks 0..=7 and then compare mid-air forward cadence over 8 ticks.
             let mut events = Vec::new();
-            {
-                let mut w = fx.mob_world(&[], 0, 0);
-                w.nearest_player = nearest;
-                let mut lr = fx.damage_level(&mut lent);
-                m.age = 0;
-                step_with(Some(DEFAULTS), &mut m, &w, &mut lr, &mut events);
-            }
-            assert!(m.ai.goals.is_running("CubeKeepJumping"));
-
-            // Ticks 1..=3 are DAB-skipped: mid-air horizontal speed must not be zeroed.
-            for tick in 1_u32..=3 {
-                m.age = tick;
-                m.ai.zza = 0.0;
+            for tick in 0_u32..8 {
+                off.age = tick;
+                on.age = tick;
                 let mut w = fx.mob_world(&[], i64::from(tick), i64::from(tick));
                 w.nearest_player = nearest;
                 let mut lr = fx.damage_level(&mut lent);
-                step_with(Some(DEFAULTS), &mut m, &w, &mut lr, &mut events);
-                assert!(
-                    m.ai.zza > 0.0,
-                    "{name}: mid-air zza stalled on DAB-skipped tick {tick}"
-                );
+                step_with(None, &mut off, &w, &mut lr, &mut events);
+                step_with(Some(DEFAULTS), &mut on, &w, &mut lr, &mut events);
             }
+            assert!(on.ai.goals.is_running("CubeKeepJumping"));
+            let (mut off_thrust, mut on_thrust) = (0_u32, 0_u32);
+            for tick in 8_u32..16 {
+                off.age = tick;
+                on.age = tick;
+                off.ai.zza = 0.0;
+                on.ai.zza = 0.0;
+                let mut w = fx.mob_world(&[], i64::from(tick), i64::from(tick));
+                w.nearest_player = nearest;
+                let mut lr = fx.damage_level(&mut lent);
+                step_with(None, &mut off, &w, &mut lr, &mut events);
+                step_with(Some(DEFAULTS), &mut on, &w, &mut lr, &mut events);
+                off_thrust += u32::from(off.ai.zza > 0.0);
+                on_thrust += u32::from(on.ai.zza > 0.0);
+            }
+            assert_eq!(off_thrust, 4, "{name}: DAB-off mid-air thrust cadence");
+            assert_eq!(
+                on_thrust, off_thrust,
+                "{name}: DAB-on mid-air thrust cadence must match DAB-off"
+            );
 
-            // On the ground, jump delay counts down every skipped tick and fires on schedule.
-            m.on_ground = true;
-            m.extra.counter = 2;
-            m.ai.jumping = false;
+            // On the ground, jump delay counts down and fires across DAB-skipped ticks.
+            on.on_ground = true;
+            on.extra.counter = 1;
+            on.ai.jumping = false;
             let mut jumped = false;
-            for tick in 5_u32..=7 {
-                m.age = tick;
+            for tick in 16_u32..24 {
+                on.age = tick;
                 let mut w = fx.mob_world(&[], i64::from(tick), i64::from(tick));
                 w.nearest_player = nearest;
                 let mut lr = fx.damage_level(&mut lent);
-                step_with(Some(DEFAULTS), &mut m, &w, &mut lr, &mut events);
-                jumped |= m.ai.jumping;
+                step_with(Some(DEFAULTS), &mut on, &w, &mut lr, &mut events);
+                jumped |= on.ai.jumping;
             }
             assert!(
                 jumped,
                 "{name}: jump delay must count down and jump across DAB-skipped ticks"
             );
 
-            // A passenger cube does not keep jumping on skipped ticks.
-            m.extra.passenger = true;
-            m.on_ground = false;
-            m.ai.zza = 1.0;
-            m.ai.mov.operation = crate::mobs::control::Operation::Wait;
-            m.age = 9;
+            // `CubeFloat` has `every_tick() == true` and renews `MoveTo` every skipped tick.
+            let mut floater = mob_of(id, name, species);
+            crate::mobs::cube::register(&mut floater);
+            floater.on_ground = false;
+            floater.fluids.in_water = true;
+            floater.fluids.water = 0.0;
+            assert!(
+                !exempt(&floater),
+                "shallow water does not exempt via floats()"
+            );
             {
-                let mut w = fx.mob_world(&[], 9, 9);
+                floater.age = 0;
+                let mut w = fx.mob_world(&[], 0, 0);
                 w.nearest_player = nearest;
                 let mut lr = fx.damage_level(&mut lent);
-                step_with(Some(DEFAULTS), &mut m, &w, &mut lr, &mut events);
+                step_with(Some(DEFAULTS), &mut floater, &w, &mut lr, &mut events);
             }
-            assert_eq!(m.ai.zza, 0.0, "{name}: riding cube must stay still");
+            assert!(floater.ai.goals.is_running("CubeFloat"));
+            for tick in 1_u32..=3 {
+                floater.age = tick;
+                floater.ai.zza = 0.0;
+                let mut w = fx.mob_world(&[], i64::from(tick), i64::from(tick));
+                w.nearest_player = nearest;
+                let mut lr = fx.damage_level(&mut lent);
+                step_with(Some(DEFAULTS), &mut floater, &w, &mut lr, &mut events);
+                assert!(
+                    floater.ai.zza > 0.0,
+                    "{name}: CubeFloat must renew MoveTo on every DAB-skipped tick {tick}"
+                );
+            }
+
+            // A passenger cube does not keep jumping on skipped ticks.
+            on.extra.passenger = true;
+            on.on_ground = false;
+            on.ai.zza = 1.0;
+            on.ai.mov.operation = crate::mobs::control::Operation::Wait;
+            on.age = 25;
+            {
+                let mut w = fx.mob_world(&[], 25, 25);
+                w.nearest_player = nearest;
+                let mut lr = fx.damage_level(&mut lent);
+                step_with(Some(DEFAULTS), &mut on, &w, &mut lr, &mut events);
+            }
+            assert_eq!(on.ai.zza, 0.0, "{name}: riding cube must stay still");
         }
     }
 
@@ -919,6 +1029,87 @@ mod tests {
         assert!(
             lure_mob.ai.nav.path.is_some(),
             "MoveToBlock must repath when try_ticks crosses a multiple of 40 under DAB"
+        );
+    }
+
+    #[test]
+    fn turtle_egg_laying_completes_without_timeout_under_dab_interval_20() {
+        use std::collections::{HashMap, HashSet};
+
+        // 200 blocks away -> max DAB interval 20.
+        let nearest = Some(Vec3::new(200.5, 64.0, 0.5));
+        assert_eq!(DEFAULTS.interval(200.0 * 200.0), 20);
+
+        let mut fx = crate::mobs::villager_brain::test_world::Fixture::new();
+        let sand_tags = HashMap::from([(
+            "minecraft:sand".to_string(),
+            HashSet::from(["minecraft:stone".to_string()]),
+        )]);
+        let mut lent = crate::health::LentLevel::take(&mut fx.world);
+
+        let mut turtle = mob_of(1, "minecraft:turtle", Species::Turtle);
+        crate::mobs::turtle::register(&mut turtle);
+        turtle.on_ground = true;
+        turtle.extra.home = Some([0, 64, 0]);
+        assert!(!exempt(&turtle), "idle turtle is not exempt from DAB");
+
+        // Run ticks 0..=19 idle so tick 20 enters AI with 19 DAB-skipped ticks (`dab_step == 20`).
+        let mut events = Vec::new();
+        for tick in 0_u32..20 {
+            turtle.age = tick;
+            let mut w = fx.mob_world(&[], i64::from(tick), i64::from(tick));
+            w.nearest_player = nearest;
+            w.block_tags = &sand_tags;
+            let mut lr = fx.damage_level(&mut lent);
+            step_with(Some(DEFAULTS), &mut turtle, &w, &mut lr, &mut events);
+        }
+        assert_eq!(turtle.ai.dab_skipped, 19);
+
+        // Give the turtle an egg at home over sand; `TurtleLayEggGoal` starts on the next full
+        // selector turn (tick 40 for odd id=1, entering with `dab_step == 20`) and must finish
+        // digging without timing out or being interrupted.
+        turtle.extra.flag = true;
+        let mut started_at = None;
+        let mut laid_at = None;
+        for tick in 20_u32..=280 {
+            turtle.age = tick;
+            let mut w = fx.mob_world(&[], i64::from(tick), i64::from(tick));
+            w.nearest_player = nearest;
+            w.block_tags = &sand_tags;
+            let mut lr = fx.damage_level(&mut lent);
+            events.clear();
+            step_with(Some(DEFAULTS), &mut turtle, &w, &mut lr, &mut events);
+            if events
+                .iter()
+                .any(|e| matches!(e, MobEvent::SourcedSound("entity.turtle.lay_egg", ..)))
+            {
+                laid_at = Some(tick);
+                break;
+            }
+            if started_at.is_none() && turtle.ai.goals.is_running("TurtleLayEggGoal") {
+                started_at = Some(tick);
+            }
+            if started_at.is_some() {
+                assert!(
+                    turtle.ai.goals.is_running("TurtleLayEggGoal"),
+                    "tick {tick}: TurtleLayEggGoal must stay uninterrupted until digging finishes"
+                );
+                assert!(
+                    exempt(&turtle),
+                    "tick {tick}: turtle actively laying eggs must be exempt from DAB"
+                );
+            }
+        }
+        let started_at = started_at.expect("TurtleLayEggGoal must start under DAB");
+        assert!(
+            laid_at.is_some_and(|t| t <= started_at + 205),
+            "turtle must finish laying eggs in ~200 ticks without timing out (started={started_at}, laid={laid_at:?})"
+        );
+        assert!(!crate::mobs::turtle::has_egg(&turtle));
+        assert!(!crate::mobs::turtle::is_laying_egg(&turtle));
+        assert!(
+            !exempt(&turtle),
+            "turtle returns to DAB throttling once egg laying finishes"
         );
     }
 }
