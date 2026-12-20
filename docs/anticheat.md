@@ -1,125 +1,87 @@
 # The dedicated server's anticheat
 
-Horizon's dedicated server checks what players send beyond what vanilla checks. It is **on** by default,
-every check with it, and **never auto-kicks or auto-bans** players — permanent punishments are always issued
-manually by moderators.
+Horizon's dedicated server checks player packets and movement beyond vanilla's built-in checks. It is **on** by default, **never auto-bans**, and **auto-kick is disabled by default** (`[anticheat.punishment] allow_auto_kick = false`). Permanent punishments are always issued manually by moderators.
+
+## Check Modes
 
 Each check runs in one of five modes (`mode`):
-- `disabled`: skipped completely on the hot path
-- `log_only`: records structured `FlagContext` lines to `logs/anticheat.log` (default for `timer`, `prediction`, `blatant`)
-- `alert_only`: logs and notifies online moderators / console (`permission >= alert_level`)
-- `flag_only`: tracks VL/confidence, logs, and alerts moderators without restricting actions
-- `flag_and_temporary_restriction`: logs, alerts, and temporarily restricts only the invalid action (e.g., drops invalid `combat` attacks or false `ground` claims; default for `combat` and `ground`)
+- `disabled`: skipped completely on the hot path.
+- `log_only`: records structured `FlagContext` lines to `logs/anticheat.log` (default for `timer`, `prediction`, `blatant`, `reach`, `rotation`, `autoclicker`, `criticals`, `world_interaction`, `inventory`).
+- `alert_only`: logs and notifies online moderators / console without escalating into tracked review cases or restrictions.
+- `flag_only`: logs, notifies moderators, and records review cases (`CaseStore`) without restricting actions.
+- `flag_and_temporary_restriction`: logs, notifies moderators, records review cases, and temporarily restricts only the targeted invalid action (e.g., drops invalid `combat` attacks or false `ground` claims; default for `combat` and `ground`).
 
-An owner changes it in `server.toml`:
+## Configuration (`server.toml`)
 
 ```toml
 [anticheat]
-enabled = true             # false: vanilla's checks only ("moved too quickly", "moved wrongly"...)
+enabled = true             # false: vanilla's checks only
 alerts = true              # tell online moderators (alert_level, default 2) in their chat
 alert_level = 2
-log = "logs/anticheat.log" # every flag, structured line each; "" writes none
-lenient_floating = false   # true: also spare floating within wider reach of those entities (below)
+log = "logs/anticheat.log" # structured flag log; "" writes none
+lenient_floating = false   # true: spare floating near collidable entities
+observation_window_ms = 5000.0
+
+[anticheat.punishment]
+allow_auto_kick = false    # master switch (default OFF); auto-ban is intentionally absent
+kick_reason = "Unusual movement or combat activity detected"
 
 [anticheat.budget]
 max_replay_ticks_per_server_tick = 256
 max_tick_budget_us = 2000
 
-[anticheat.timer]          # each check has a table like this one; every key is optional
-enabled = true             # false turns this check off
-mode = "log_only"          # disabled | log_only | alert_only | flag_only | flag_and_temporary_restriction
-restrict = 2.0
-alert = 5.0
-decay = 0.05
-restrict_duration_ms = 0
-min_samples = 2
-tolerance_ms = 300.0
-max_lag_ms = 1000.0
+[anticheat.jitter]
+unstable_jitter_ms = 80
+skip_jitter_ms = 150
+
+[anticheat.circuit_breaker]
+enabled = true
+window_ms = 30000.0
+max_distinct_players = 5
+max_flags_in_window = 30
+cooldown_ms = 300000.0
+downgrade_to = "log_only"
+
+[anticheat.export]
+enabled = false
+path = "logs/anticheat-events.jsonl"
+max_mb = 50
+retention_days = 14
 ```
 
-| Check | Default Mode | Thresholds (`restrict`, `alert`, `decay`, `min_samples`) |
-|---|---|---|
-| `combat` | `flag_and_temporary_restriction` | `3.0`, `6.0`, `0.5`, `2` (1000 ms restriction) |
-| `ground` | `flag_and_temporary_restriction` | `4.0`, `8.0`, `2.0`, `2` (500 ms restriction) |
-| `timer` | `log_only` | `2.0`, `5.0`, `0.05`, `2` |
-| `prediction` | `log_only` | `5.0`, `15.0`, `2.0`, `2` |
-| `blatant` | `log_only` | `20.0`, `20.0`, `1.0`, `2` |
-| `packets` | `log_only` | `1.0`, `1.0`, `0.05`, `1` |
+### Migration from Legacy `strikes` Configuration
+- Legacy `anticheat.strikes` and automatic bans have been removed.
+- Use per-check `mode = "flag_and_temporary_restriction"` for targeted action drops, and `[anticheat.punishment] allow_auto_kick = true` + per-check `auto_kick = true` + `kick_vl` only if your SMP explicitly opts in to auto-kick.
 
-It lives in the server for now, in its own crate (`horizon-anticheat`) plus one file of the hub
-(`lan/anticheat.rs`), because the native mod API ([modding/src/how-to/native-mods.md](modding/src/how-to/native-mods.md)) has no hooks yet for a
-player's moves (the position, the on-ground claim, cancelling a move) or for packet timing. It moves into a
-native mod once those hooks exist.
+## Checks Overview
 
-horizon-server checks the section before every start: with a wrong one, `horizon-server start` and `run` don't
-start and print the error, which names the key. The game reads it from `server.toml` when it starts
-(`horizon-client --dedicated` run by hand reads the same file from its folder, if there is one); a wrong section
-there turns the anticheat off, with an error in the log.
+| Check | Default Mode | Thresholds (`restrict`, `alert`, `decay`, `min_samples`) | Catches |
+|---|---|---|---|
+| `combat` | `flag_and_temporary_restriction` | `3.0`, `6.0`, `0.5`, `2` (1000 ms) | Missing swing (`NoSwing`), multi-target same-tick (`TwoTargets`) |
+| `ground` | `flag_and_temporary_restriction` | `4.0`, `8.0`, `2.0`, `2` (500 ms) | False ground claims (no-fall, jesus); drops claim only |
+| `timer` | `log_only` | `2.0`, `5.0`, `0.05`, `2` | Client clock speed-up with jitter/TPS-spike tolerance |
+| `prediction` | `log_only` | `5.0`, `15.0`, `2.0`, `2` | Vanilla movement replay deviation (speed, step, fly, jesus) |
+| `blatant` | `log_only` | `20.0`, `20.0`, `1.0`, `2` (500 ms) | Gross speed / air hover + shadow score |
+| `reach` | `log_only` | `5.0`, `8.0`, `0.5`, `3` | Lag-compensated PvP reach + hitbox ray deviation |
+| `rotation` | `log_only` | `8.0`, `10.0`, `0.4`, `2` | Snap-and-return spikes and constant-velocity aimbot sweeps |
+| `autoclicker` | `log_only` | `8.0`, `10.0`, `0.4`, `2` | Low-variance / low-entropy robotic click cadence (never flags human jitter) |
+| `criticals` | `log_only` | `6.0`, `8.0`, `0.5`, `3` | Attacks claiming on-ground state with active fall distance |
+| `world_interaction` | `log_only` | `8.0`, `10.0`, `0.5`, `2` | Fast-break, same-tick nuker, fast-place/scaffold bursts |
+| `inventory` | `log_only` | `6.0`, `8.0`, `0.5`, `2` | Clicking open containers while actively sprinting or at burst rates |
 
-Standing on an entity vanilla collides with is support, not floating, with or without this option: an
-adult happy ghast held still by the player above it, a living shulker, and a boat or raft. A baby happy
-ghast, a dead ghast or shulker, and every other entity are not (`canBeCollidedWith`).
-`lenient_floating = true` spares more players than that vanilla floating kick ("Flying is not enabled on
-this server"), as the Season 3 server did: a player whose feet are within wider reach of the top of one
-of those entities, a rider whose mount flies or levitates, and a rider whose vehicle rests on a happy
-ghast or a shulker. Its reach is wider than vanilla's collision with those entities, so it is off by
-default. It needs the anticheat on.
+### Intentionally Omitted Checks
+- **Duplication:** Handled by the dedicated `horizon-antidupe` system (WAL, provenance ledger, quarantine, `/antidupe`), not duplicated here.
+- **Anti-Xray / Chunk Obfuscation:** Requires server-side chunk packet block masking and reveal-on-exposure in the chunk streaming/meshing pipeline.
 
-## How a check acts
+## False-Positive Protection & Moderator Review
+- **Grace / Mute Windows (`[anticheat.grace]`):** Automatically mutes relevant checks after join, respawn, teleport, dimension/gamemode changes, chunk loads, server lag, knockback, and vehicle transitions.
+- **Independent-Signal Rule:** Single isolated signals are capped at `0.65` confidence and `medium` severity; `high`/`critical` requires multiple independent signals corroborating within the sliding observation window.
+- **FP Circuit Breaker:** If a check flags abnormally across multiple players in a short window, it automatically downgrades to `log_only` and alerts moderators of a calibration issue.
+- **Moderator Commands (`/anticheat`):** `status`, `alerts on|off`, `top`, `cases [check]`, `case <id>`, `history <player>`, `spectate <id>`, and `label <id> <cheat|legit|unsure> [note]`. See [docs/anticheat-moderator-guide.md](anticheat-moderator-guide.md).
+- **Signed JSONL Export (`schema_version: 1`):** Each record carries `seq`, `prev_hash`, and chained SHA-256 `integrity_hash`. External wrappers (Discord, web panels) can implement `AnticheatHook` or tail the JSONL file; external routing is intentionally out of scope.
 
-A check that fails **flags** the player: its violation level (VL) rises and decays by `decay` per wall-clock
-second. An observation window (`min_samples` within 5 seconds) prevents single isolated outliers from triggering
-alerts or temporary restrictions. Every flag records bounded structured context (`player_id`, `check`,
-`timestamp_ms`, `vl`, `confidence`, `severity`, `ping_ms`, `jitter_ms`, `server_tick_ms`, `observed`,
-`expected`, `temp_restriction_applied`). Temporary restrictions are suppressed during server lag
-(`MSPT > 40 ms` or post-stall grace).
-
-When one check flags many players at once, it is probably the check that is wrong. The circuit breaker
-(`[anticheat.circuit_breaker]`) then sets it to `log_only` for everyone for `cooldown_ms` (5 minutes) and warns the
-console: at `max_distinct_players` (5) flagged players within `window_ms` (30 seconds), or at `max_flags_in_window` (30)
-flags from three or more players, where each player counts for at most a third of those flags. One or two players
-flooding a check with flags never switch it off.
-
-In chat an alert is one short line, `[AC] Steve failed prediction (VL 12.4), sent back`; hover it for the severity,
-confidence, ping and what it saw.
-
-A moderator who finds the chat lines too many turns their own off with `/anticheat alerts off` (and back on with
-`/anticheat alerts on`; it lasts until the server stops, the flags still go to the log and the console). To see
-who flagged lately instead, `/anticheat top [minutes]` lists the players with the most flags in the last 15
-minutes (up to 60), each with their checks and highest level. Both need `alert_level` (at least 1); `alerts = false` in
-`server.toml` stops the chat lines for everyone.
-
-Every flag goes to `log`, with the time, the player, the check, its level, what it saw and what was done:
-
-```
-[2026-10-30 17:29:55] Steve failed timer (VL 5.9): 301 ms ahead, sent back
-[2026-10-31 18:02:11] Alex failed combat (VL 20.0): attacked without swinging (1 more attacks than swings in a tick), kicked (1 of 2 before a ban)
-[2026-10-31 18:09:40] Alex failed combat (VL 20.0): attacked entities 41 and 57 in one tick, banned
-[2026-11-01 03:14:02] Steve failed prediction (VL 12.4): moved up to 0.173 blocks off what its keys allow (1 tick; off +0.000 +0.173 +0.000, moved 0.281, air sprinting, keys forward jump sprint, at 12.30 64.00 -5.50, velocity +0.000 +0.248 +0.000)
-```
-
-A `prediction` line ends with its worst tick as the replay played it: where the client said it went less
-where the replay ended (x, y, z), how far the client said it moved, and what the replayed body was doing
-(`ground` or `air`, then `water`, `gliding`, `sprinting`, `sneaking`, `swimming`, `flying`, `riding`), so a
-lag, a glide or a ladder can be told from a cheat before the check acts. Then the tick's keys, where the
-client said it ended (x, y, z) and the replay's velocity: enough to find the place again and play the tick
-there. Last come the dimension and the item in use: `using none`, or the item and the server's ticks of its
-use, or a Riptide trident the client raised that the server's copy didn't (`the client's, riptide <level>`),
-which slows the replay as any item in use.
-
-## Checks
-
-| Check | Catches | How |
-|---|---|---|
-| `timer` | a sped-up game (more ticks a second than the server's clock) | vanilla's client ends each tick with ServerboundClientTickEndPacket, at the server's tick rate. Each one spends one tick of a balance that wall-clock time fills. A client more than `tolerance_ms` (300) ahead is flagged; a quiet connection banks at most `max_lag_ms` (1000), so a lag spike's backlog isn't flagged and a pause can't be saved for a burst. A slow server tick adds its own time before its backlog is counted, and none is flagged in a server tick over 250 ms or in the 40 ticks after one (a stall's backlog). |
-| `ground` | no-fall (claiming the ground to skip fall damage) and walking on water | a move that says it ends on the ground is judged only when every block around the feet (0.6 below them, 1/16 wider than the body) is air or a fluid (a block beside the body with another on it doesn't count: a wall has nothing on it to stand on), nothing collides a tenth of a block down, and no boat, minecart, shulker or happy ghast is near. Anything else (powder snow, scaffolding, a waterlogged slab...) isn't judged. A false claim is dropped, so vanilla's fall damage follows (not while the check only logs); the player is never sent back, and a move whose claim was dropped never counts toward vanilla's floating kick (sent back into the air it claimed to stand in, an honest player on a block the server doesn't have claimed it again until that kick: only the anticheat's own kick, logged and told to the operators, ends a false claim); creative, spectators and gliders are skipped (no fall damage to dodge), and so is a claim standing still where the server has the player at rest, on the ground or not falling (no fall to skip; hovering is vanilla's floating kick); one without a new position while the server has the player falling is judged, and the same claim again at the spot where one was dropped is dropped without another flag. |
-| `prediction` | speed, step, fly, jesus: any move vanilla's movement can't make from the player's own keys | each client tick (the packets between two ServerboundClientTickEndPackets: keys, sprinting, rotation, the move) is recorded, and every server tick ends with a ping so the server knows from which client tick on what it changed (a push, a teleport, an effect) was in effect. A client whose answers are more than 100 pings (5 seconds) behind is taken to have handled all but the last 100, and flagged once a second while they are, weighing a tick as far off as one can. Each tick is then played again with the client's own movement code, from where the last one ended (it starts at a teleport the client accepted), and compared with where the client said it went; the replay then goes on from the client's position. What the server sent the player that changes its movement (a velocity, an explosion's knockback, attributes, effects, the sprinting flag) is applied on the first client tick that had seen it, so a client that ignores a push (anti-knockback) is off too; attributes and effects are kept as each packet left them, since the server's own may have changed again before the client handles the first change. The keys and sprinting are the client's own (its sprint commands, not the server's player, whose sprint a hit stops), so they are never guessed; a sprint the server stopped that the client says goes on is played only if vanilla's client starts it again (the sprint key held, or forward pressed again); what the server can't know is tried (the ground on the first tick after a teleport, the item use on the tick the server's changed; the client's use and release packets mark the client tick they came in, so a use heard in a burst slows only its own ticks, up to its release, and as its own item does: what the server made of each use when it heard it), and of two guesses that land the same, the one with the ground the replay stood on up to the teleport is kept. Not played: riding, sleeping, dead, spectators. A move that lands farther than `tolerance` (0.03 blocks) from the replay flags, weighing its offset in tolerances (at most 5 a tick); the setback puts the player back where its moves last agreed. A tick on the ground, at the replay's height, that went no farther across than the replay, the way it went or not at all, counts for nothing and sets nobody back: less is no advantage. In the air, and on ice or slime, momentum carries the move, and dropping it for a tick would let a client brake and turn round: there only what was lost along an axis the replay hit something on is forgiven. The replay then keeps only the share of its velocity across that the client used, so nothing is saved up for later. Not in water, lava, a glide or a launch, nor for a second after a push from the server (longer while still in the air), where moving less is ignoring it. A tick the replay ended in water (or swimming) is allowed 0.125 blocks more up and down: the client's fluid contact, the sprint flag the water drag reads and the falling adjustment can't be replayed exactly from its packets, and the official server's honest water lines were 0.03 to 0.09 off; across, or past that (a water speed cheat, a teleport), it counts as any other. What the replay can't play yet excuses the tick, and the ticks after it until the moves agree again (2 seconds at most): another entity or player within 3 blocks (a push, a boat or shulker to stand on, a firework to fly with; not an item, an experience orb, a painting, an item frame, a marker, a display, an interaction or a leash knot, which move no one), an entity within 4 blocks that the server removed and the client hadn't heard of yet, a block change within 4 blocks the client hadn't seen or the server hasn't sent yet, abilities (a game mode, flight, a glider put on) the client hadn't seen, a moving piston, a chunk around the player the client doesn't have, a teleport that keeps the player's motion (an End gateway's). A Riptide launch is told from the client's packets, not from the server's copy of the player (which refuses launches a client makes in good faith): a use and a release of a Riptide trident at least 9 client ticks apart, raised wet and not one use from breaking, still in that hand when let go at a position wet by the server's blocks or rain (another slot, the hands swapped, the trident taken, a respawn or a level change ends the charge, and the slowing with it). The replay gives its body the trident's push along the look (1.5 blocks a tick, 0.75 more a level above I) and the lift from the ground, then plays the spin with the same movement code; each of its 20 ticks is judged alone, and the push's tick may be off only by a lift a ceiling cut short; a tick off by a change near it the client hadn't seen is excused, as any other, with the prediction check off too. A push stronger than the level's, in another direction, a second one or one after the spin flags `blatant`. The hub's own "moved too quickly" limit still sends a launch heard in a burst back, and flags it `blatant` unless it went the launch's way from where the release found the player: along the look as far as the level reaches on the ticks heard, the lift above, the fall below, and only within the spin's 20 ticks. A teleport ends that way. Around a fast player (an elytra) these distances grow by two ticks of its speed, as what the server has around it is a tick or so behind. Under an excuse the replay takes the client's velocity, so it agrees again within a few ticks (not where a block holds the player, a cobweb or powder snow: neither has a velocity there). When the server can no longer replay the ticks or changes it kept (it stalled for seconds), the replay starts again from the server's own position for the player and is excused until its moves agree with the client's again (40 ticks at most), so the check goes on without waiting for a teleport. A client tick heard 20 or more pings behind (a lag spike's backlog, played at once) is excused, and so are the ticks after it until the moves agree, while the player's credit lasts: 200 such ticks, each costing 68, earned back at 13 (a fifth of a tick's cost) for each tick that agrees exactly and answered a newer ping than the tick before, however far behind (short of 100 pings): a slow connection always recovers, a client that delays its answers on purpose has at most about a sixth of its time excused, and one that stops answering earns nothing. While the credit is spent, a tick 20 or more pings behind gets no new excuse for a change it hadn't seen. The credit goes on through riding and sleeping as it is; a respawn, a level change and a reconnect within 10 minutes keep it too, topped up to 140 ticks at most once in 10 minutes (one honest lag burst where clients lag most), and a second login goes on with the lower of the two connections' credits. While the credit lasts, the hub's own "moved too quickly" limit still sends such a client back but doesn't flag `blatant`. It costs one ping and one replayed tick a tick per player. |
-| `packets` | packets an unmodified client cannot send | no thresholds and no prediction, so one flag is enough, and it only flags: it never drops a packet or sends the player back, whatever its mode. Every rule is read from the vanilla 26.3 client (method in `crates/horizon-anticheat/src/packets.rs`). **Values:** a move or use with a pitch beyond 90 (`Entity.turn`; skipped while the server's own pitch for the player is out of range); an x or z beyond 30,000,000 in a move, a vehicle move or a teleport's accept; move flags besides on-ground and wall-collision; a hotbar slot outside 0 to 8, or the slot the client sent last (`ensureHasSentCarriedItem` sends only a change; the server's own `SetHeldSlot` doesn't count); a player command for another entity, a riding jump outside 0 to 100, data on any other command; an anvil name over 50 characters. **Repeats:** the same sprint command or the same keys twice in a row (`sendIsSprintingIfNeeded`, `sendChanges`), two key packets in a tick; block-action sequences that are not above the last (`startPredicting`), a sequence on an action the client does not predict, a drop, release or swap with a position or a direction other than (0,0,0) and DOWN; a dig stopped that is not under way or stopped or aborted at another block. **Tick order** (`Minecraft.tick`: hotbar slot, then `handleKeybinds`, then `aiStep`, then `sendChanges`'s keys and move, then the tick end): an attack, use, hotbar slot or keys after the tick's move; an attack after a use; a drop or offhand swap after an attack or use; a use after the use key's release; a glide start without a jump pressed after it (or with jump already held, twice in a tick, or after a move claiming the ground). **Answers:** a pong for a ping the server never sent (not judged once the server's list of pings has dropped one) or that skips an earlier ping; a teleport accepted that was never sent. After a Login or Respawn the client's own memory is new, so the rules that compare with an earlier packet forget it and stay quiet for 10 client ticks. A bare `Rot` is never counted as the tick's move: the client answers a server rotation with one between ticks. |
-| `blatant` | gross speed and flight far beyond the replay | logs only by default. Beside its level it keeps a *shadow score* that only logs: each gross tick weighs how many times its limit it went over by (1 to 5; a refused move 5) against `shadow_kick` (28) with `shadow_decay` (0.3) a second, and `shadow_ticks` (40) gross ticks within `shadow_window_s` (600) seconds count too; either writes a "would be kicked" line and nothing else. `shadow_kick = 0` or `shadow_ticks = 0` turns that part off. |
-| `combat` | a kill aura: attacks a vanilla client can't send | vanilla's client attacks from one place only (`Minecraft.startAttack`, once a client tick, with no screen open): the entity under the crosshair, picked once a tick, then it swings (ServerboundPunchPacket) at once. An attack with no swing before the next attack or the tick's end (a kill aura hiding its swing), or a second entity attacked in the same client tick (a multi-target aura), flags once. From `setback` (2) on the player's attacks are dropped until the level decays below it (`decay` 0.5 a second); `kick` is 20. It costs nothing until a player attacks. |
-
-More checks (aim, world, anti-xray) come in their own pull requests; this table lists the
-ones in this version.
+### `packets` check details
+- **Values, Repeats, Tick order, Answers** (31 rules read from the vanilla 26.3 client; see `crates/horizon-anticheat/src/packets.rs`). It only flags and never drops a packet or sends the player back, regardless of mode. After a Login or Respawn, rules comparing with earlier packets forget prior state and stay quiet for 10 client ticks.
 
 ## Reviewing prediction corrections
 
@@ -145,10 +107,7 @@ intent, actual gain, independence or the probability of cheating.
 
 ## Flag windows
 
-`prediction` logs only because real players trip it where the fuzz can't (a riptide at a water's
-surface, play 200,000 blocks out, an elytra landing, a flying machine): the fuzz's honest player moves
-with the same code the replay plays. The recorder keeps such moments so later builds can be played
-against them. It is off by default:
+`prediction` logs only by default because real players can hit edge cases that synthetic fuzzers do not model. The recorder keeps bounded movement windows around flags (off by default):
 
 ```toml
 [anticheat.recorder]
@@ -164,6 +123,7 @@ max_total_mb = 0            # cap on all windows together; 0 (default) is none
 retention_days = 14         # older windows are deleted
 record_pvp_deaths = true    # also persist involved participants' windows on PvP deaths
 ```
+<<<<<<< HEAD
 
 A `max_total_mb` above 0 deletes the oldest windows to stay under it, ones written before it was set
 included. It does so when the next window is written, so nothing goes while none is (too little
@@ -235,3 +195,5 @@ python3 tools/anticheat_e2e.py --bin-dir target/fast
 python3 tools/server_bench.py --servers horizon --bots 60 --behaviour walk --anticheat   # its cost
 python3 tools/server_bench.py --servers horizon --bots 60 --behaviour walk --ground --anticheat   # survival, on the ground
 ```
+=======
+>>>>>>> e953947c05 (test(anticheat): add E2E moderator flow, 3-state benchmark, and SMP docs)
