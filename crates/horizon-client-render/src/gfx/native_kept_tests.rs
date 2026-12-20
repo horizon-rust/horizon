@@ -281,18 +281,18 @@ fn layout_entries_follow_the_access_and_the_format() {
         view_dimension: wgpu::TextureViewDimension::D2,
         multisampled: false,
     };
-    assert_eq!(ty(at(5, KeptAccess::Previous)), texture(true));
-    assert_eq!(ty(at(7, KeptAccess::Read)), texture(false));
-    assert_eq!(ty(at(9, KeptAccess::Previous)), texture(false));
+    assert_eq!(ty(at(6, KeptAccess::Previous)), texture(true));
+    assert_eq!(ty(at(8, KeptAccess::Read)), texture(false));
+    assert_eq!(ty(at(10, KeptAccess::Previous)), texture(false));
     let uint = wgpu::BindingType::Texture {
         sample_type: wgpu::TextureSampleType::Uint,
         view_dimension: wgpu::TextureViewDimension::D2,
         multisampled: false,
     };
-    assert_eq!(ty(at(11, KeptAccess::Read)), uint);
-    assert_eq!(ty(at(12, KeptAccess::Previous)), uint);
+    assert_eq!(ty(at(12, KeptAccess::Read)), uint);
+    assert_eq!(ty(at(13, KeptAccess::Previous)), uint);
     assert_eq!(
-        ty(at(11, KeptAccess::Write)),
+        ty(at(12, KeptAccess::Write)),
         wgpu::BindingType::StorageTexture {
             access: wgpu::StorageTextureAccess::WriteOnly,
             format: wgpu::TextureFormat::Rgba32Uint,
@@ -300,7 +300,7 @@ fn layout_entries_follow_the_access_and_the_format() {
         }
     );
     assert_eq!(
-        ty(at(8, KeptAccess::Write)),
+        ty(at(9, KeptAccess::Write)),
         wgpu::BindingType::StorageTexture {
             access: wgpu::StorageTextureAccess::WriteOnly,
             format: wgpu::TextureFormat::R32Float,
