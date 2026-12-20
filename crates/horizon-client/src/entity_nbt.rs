@@ -166,7 +166,7 @@ fn saved_amplifier(details: &Tag) -> i32 {
         .map_or(0, |n| i32::from(n.byte_value() as u8))
 }
 
-fn hidden_effect_from_nbt(effect: &'static str, tag: &Tag) -> crate::effects::EffectInstance {
+fn hidden_effect_from_nbt(effect: &str, tag: &Tag) -> crate::effects::EffectInstance {
     let mut instance = crate::effects::EffectInstance::new(
         effect,
         number(tag.get("duration")).unwrap_or(0) as i32,

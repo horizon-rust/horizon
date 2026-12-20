@@ -26,7 +26,7 @@ pub struct EffectInstance {
     pub client_blend: (bool, bool),
 }
 impl EffectInstance {
-    pub fn new(id: &'static str, duration: i32, amplifier: i32) -> Self {
+    pub fn new(id: &str, duration: i32, amplifier: i32) -> Self {
         Self::resolved(
             id,
             potions::effect(id).map(|def| def.index),

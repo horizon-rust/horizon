@@ -5665,10 +5665,10 @@ impl Mob {
     /// `immune_to_regeneration` `#minecraft:undead`, `immune_to_poison` the undead,
     /// a spider, a cave spider and both nautiluses, `immune_to_wither` a wither and
     /// a wither skeleton, and `immune_to_weakness` a parched.
-    pub fn can_be_affected(&self, effect: &'static str) -> bool {
+    pub fn can_be_affected(&self, effect: &str) -> bool {
         let effect = horizon_client_core::potions::namespaced(effect);
         let undead = self.kind.flags.undead;
-        let refused = match effect {
+        let refused = match effect.as_ref() {
             "minecraft:infested" => self.species() == Species::Silverfish,
             "minecraft:freezing" => {
                 undead || matches!(self.species(), Species::PolarBear | Species::SnowGolem)

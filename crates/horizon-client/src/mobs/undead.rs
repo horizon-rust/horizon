@@ -1218,9 +1218,9 @@ pub fn perform_ranged_attack(m: &mut Mob, who: Who, cx: &mut Cx, power: f32) {
     // AbstractArrow.setBaseDamageFromMob: power * 2 + triangle(difficulty * 0.11, 0.57425).
     let id = i32::from(cx.w.difficulty.id);
     let effect = match m.species() {
-        Species::Stray => Some(("minecraft:slowness", 600)),
-        Species::Bogged => Some(("minecraft:poison", 100)),
-        Species::Parched => Some(("minecraft:weakness", 600)),
+        Species::Stray => Some((std::borrow::Cow::Borrowed("minecraft:slowness"), 600)),
+        Species::Bogged => Some((std::borrow::Cow::Borrowed("minecraft:poison"), 100)),
+        Species::Parched => Some((std::borrow::Cow::Borrowed("minecraft:weakness"), 600)),
         _ => None,
     };
     let mut p = Projectile::new(
