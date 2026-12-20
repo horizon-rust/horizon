@@ -59,6 +59,7 @@ impl Game<'_> {
             self.tick_hit.set(None);
         }
         self.client_targeting.set(targeting);
+        self.crosshair_memo.borrow_mut().clear();
         true
     }
     pub(super) fn clip_targeting_ray(

@@ -2039,6 +2039,8 @@ struct Game<'a> {
     /// `remote_handle_input`): picked once, so a creative break does not
     /// move the use that follows it past the broken block.
     tick_hit: std::cell::Cell<Option<Option<Hit>>>,
+    /// `crosshair_target`'s answer for the frame being built (game/entities/pick_entity.rs).
+    crosshair_memo: std::cell::RefCell<pick_entity::CrosshairMemo>,
     /// The mob of that `hitResult`, picked with the item held at the pick
     /// (`LocalPlayer.raycastHitResult`: a spear's `attack_range`), before the
     /// tick's number keys change it.
@@ -8914,6 +8916,17 @@ impl Game<'_> {
         &mut self,
         consume: impl FnOnce(&mut Renderer, &Frame<'_>) -> Result<bool>,
     ) -> Result<bool> {
+        // `crosshair_target` answers once per aim while the frame is built: nothing that moves the
+        // pick runs between its calls, and nothing outside the frame is answered from it.
+        self.crosshair_memo.get_mut().open();
+        let built = self.render_frame_with(consume);
+        self.crosshair_memo.get_mut().close();
+        built
+    }
+    fn render_frame_with(
+        &mut self,
+        consume: impl FnOnce(&mut Renderer, &Frame<'_>) -> Result<bool>,
+    ) -> Result<bool> {
         // Every read of `hud_layer_bounds` in this frame sees the last HUD pass's boxes.
         self.hud_layers_drawn.frame_start();
         self.begin_frame_draws();
@@ -12397,6 +12410,7 @@ impl<'a> Game<'a> {
             world_icon: None,
             forced_hit: None,
             tick_hit: Default::default(),
+            crosshair_memo: Default::default(),
             tick_mob: None,
             hotbar_presses: horizon_client::input_queue::InputQueue::new(hand::HOTBAR_PRESSES),
             entity_reach: 3.0,

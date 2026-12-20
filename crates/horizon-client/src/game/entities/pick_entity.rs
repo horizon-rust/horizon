@@ -87,6 +87,51 @@ fn nearest_entity(
     })
 }
 
+/// What `crosshair_target` depends on within one frame: the aim, the targeting the mods set and
+/// the level the entity handles belong to.
+#[derive(Clone, Copy, PartialEq)]
+struct CrosshairKey {
+    eye: [f64; 3],
+    dir: [f64; 3],
+    targeting: mod_api::ClientTargeting,
+    level: Option<mod_api::WorldEpoch>,
+}
+
+/// `crosshair_target`'s answer for the frame being built, if it has been asked for: only
+/// while a frame is open (`Game::render_with`), so ticks, clicks and commands always pick afresh.
+#[derive(Default)]
+pub(super) struct CrosshairMemo {
+    open: bool,
+    answer: Option<(CrosshairKey, Option<CrosshairTarget>)>,
+}
+
+impl CrosshairMemo {
+    /// A frame starts: answers are kept from here to [`Self::close`].
+    pub(super) fn open(&mut self) {
+        self.open = true;
+        self.answer = None;
+    }
+    /// The frame is built: nothing is kept past it.
+    pub(super) fn close(&mut self) {
+        self.open = false;
+        self.answer = None;
+    }
+    /// Forget the kept answer (the targeting changed).
+    pub(super) fn clear(&mut self) {
+        self.answer = None;
+    }
+    fn get(&self, key: &CrosshairKey) -> Option<Option<CrosshairTarget>> {
+        self.answer
+            .filter(|(kept, _)| self.open && kept == key)
+            .map(|(_, answer)| answer)
+    }
+    fn store(&mut self, key: CrosshairKey, answer: Option<CrosshairTarget>) {
+        if self.open {
+            self.answer = Some((key, answer));
+        }
+    }
+}
+
 impl Game<'_> {
     fn crosshair_entity_hit(&self) -> Option<CrosshairEntityHit> {
         if let Some(entity) = self.targeting().entity {
@@ -140,11 +185,36 @@ impl Game<'_> {
     /// or on a miss. Entity hits carry this client level's epoch. Unlike
     /// view_hit, this never traces distant terrain.
     pub(super) fn crosshair_target(&self) -> Option<CrosshairTarget> {
-        use crate::game::api_values::TryIntoApi;
         if !self.native_window() || self.title.is_some() {
             return None;
         }
         self.player.as_ref()?;
+        // While a frame is built the pick is the same for the same aim: the first call answers
+        // for the ones after it (mods ask for it from every render hook, the HUD too). Not
+        // while a mod listens to `client_targeting`: its answer can differ call to call.
+        let key = (!mod_api::__private::listened(mod_api::HookId::ClientTargeting))
+            .then(|| self.aim().map(|(eye, dir)| CrosshairKey {
+                eye,
+                dir,
+                targeting: self.targeting(),
+                level: self.native_lifecycle.epoch(),
+            }))
+            .flatten();
+        if let Some(key) = key
+            && let Some(answer) = self.crosshair_memo.borrow().get(&key)
+        {
+            return answer;
+        }
+        let answer = self.crosshair_target_picked();
+        if let Some(key) = key {
+            self.crosshair_memo.borrow_mut().store(key, answer);
+        }
+        answer
+    }
+
+    /// [`Self::crosshair_target`] without the frame's memo: block ray, mobs, projectiles, dragon.
+    fn crosshair_target_picked(&self) -> Option<CrosshairTarget> {
+        use crate::game::api_values::TryIntoApi;
         if let Some(entity) = self.targeting().entity {
             let (point, _) = self.targeting_entity_hit(entity)?;
             return Some(CrosshairTarget::Entity { entity, point });
@@ -609,5 +679,55 @@ mod frame_pick_tests {
         .expect("empty sulfur cube should be picked from inside");
         assert_eq!(empty_hit.0, 0);
         assert_eq!(empty_hit.1, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod memo_tests {
+    use super::*;
+
+    fn key(yaw: f64) -> CrosshairKey {
+        CrosshairKey {
+            eye: [0.0, 64.0, 0.0],
+            dir: [yaw, 0.0, 1.0],
+            targeting: mod_api::ClientTargeting::default(),
+            level: Some(mod_api::WorldEpoch::new(1)),
+        }
+    }
+    fn block() -> Option<CrosshairTarget> {
+        Some(CrosshairTarget::Entity {
+            entity: EntityRef::new(mod_api::WorldEpoch::new(1), 7),
+            point: [1.0, 2.0, 3.0],
+        })
+    }
+
+    #[test]
+    fn a_closed_frame_keeps_nothing() {
+        let mut memo = CrosshairMemo::default();
+        memo.store(key(0.0), block());
+        assert_eq!(memo.get(&key(0.0)), None);
+    }
+
+    #[test]
+    fn an_open_frame_answers_the_same_aim_and_forgets_on_a_new_aim_clear_and_close() {
+        let mut memo = CrosshairMemo::default();
+        memo.open();
+        assert_eq!(memo.get(&key(0.0)), None, "nothing asked yet");
+        memo.store(key(0.0), None);
+        assert_eq!(memo.get(&key(0.0)), Some(None), "a miss is kept too");
+        assert_eq!(memo.get(&key(0.5)), None, "another aim is another pick");
+        memo.store(key(0.5), block());
+        assert_eq!(memo.get(&key(0.5)), Some(block()));
+        assert_eq!(memo.get(&key(0.0)), None, "one answer is kept");
+        let mut other = key(0.5);
+        other.targeting.hit_through_walls = true;
+        assert_eq!(memo.get(&other), None, "the targeting is part of the key");
+        memo.clear();
+        assert_eq!(memo.get(&key(0.5)), None);
+        memo.store(key(0.5), block());
+        memo.close();
+        assert_eq!(memo.get(&key(0.5)), None, "nothing outlives the frame");
+        memo.open();
+        assert_eq!(memo.get(&key(0.5)), None, "a new frame starts empty");
     }
 }
