@@ -1,0 +1,4 @@
+# Split chat contracts edit and cancel by surface, and the split send
+# contract dispatches after the combined hook, using prepared resources.
+horizon-client game::remote::tests::split_chat_contracts_edit_and_cancel_by_surface lib daily resources
+horizon-client game::remote::tests::split_chat_send_dispatches_after_combined lib daily resources

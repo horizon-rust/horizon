@@ -17,7 +17,7 @@ pub trait Hooks {
         side = "client",
         contract = "cancel",
         out = "cancel",
-        fabric = "ClientReceiveMessageEvents.ALLOW_CHAT, ClientReceiveMessageEvents.ALLOW_GAME, ClientReceiveMessageEvents.MODIFY_GAME",
+        fabric = ["ClientReceiveMessageEvents.ALLOW_CHAT", "ClientReceiveMessageEvents.ALLOW_GAME", "ClientReceiveMessageEvents.MODIFY_GAME"],
         cancellable = true
     )]
     fn client_chat_receive_game(

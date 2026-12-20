@@ -1131,6 +1131,75 @@ fn split_chat_contracts_edit_and_cancel_by_surface() {
     });
 }
 
+/// The split send contract dispatches after the combined hook: the
+/// combined edit reaches it, `original_message` stays as typed, its own
+/// edit and cancel apply, and a combined cancel means it is not asked.
+#[test]
+#[ignore = "daily"]
+fn split_chat_send_dispatches_after_combined() {
+    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use horizon_protocol::connection::Pipe;
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    struct Send;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Send {
+        fn client_chat(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatEvent<'_>,
+        ) -> mod_api::Flow {
+            if event.message.contains("block") {
+                return mod_api::Flow::Cancel;
+            }
+            if event.message.contains("edit") {
+                *event.message = format!("{} combined", event.message);
+            }
+            mod_api::Flow::Continue
+        }
+        fn client_chat_send(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatSendEvent<'_>,
+        ) -> mod_api::Flow {
+            SEEN.lock()
+                .unwrap()
+                .push((event.original_message.to_string(), event.message.clone()));
+            if event.message.contains("drop") {
+                return mod_api::Flow::Cancel;
+            }
+            if event.message.contains("edit") {
+                *event.message = format!("{} split", event.message);
+            }
+            mod_api::Flow::Continue
+        }
+    }
+    mod_platform::__private::install(std::sync::Arc::from([mod_api::ModEntry::new(
+        "test-chat-send-split",
+        Box::new(Send),
+    )]));
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "ChatSendSplitTest").unwrap();
+        game.send_chat_from_screen("hello");
+        game.send_chat_from_screen("edit me");
+        game.send_chat_from_screen("drop this");
+        game.send_chat_from_screen("block this");
+        assert_eq!(
+            *SEEN.lock().unwrap(),
+            [
+                ("hello".into(), "hello".into()),
+                ("edit me".into(), "edit me combined".into()),
+                ("drop this".into(), "drop this".into()),
+            ],
+            "combined cancel is not asked, original stays as typed"
+        );
+    });
+}
+
 /// `ChatListener.handleSystemMessage`: with Hide Matched Names on (its default), a system
 /// line's `<Name>` is matched against the player list's discovered names, and a hidden
 /// player's line is dropped even after their player-list entry is gone.

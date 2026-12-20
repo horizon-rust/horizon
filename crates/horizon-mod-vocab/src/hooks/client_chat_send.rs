@@ -12,7 +12,7 @@ pub trait Hooks {
         side = "client",
         contract = "cancel",
         out = "cancel",
-        fabric = "ClientSendMessageEvents.ALLOW_CHAT, ClientSendMessageEvents.MODIFY_CHAT",
+        fabric = ["ClientSendMessageEvents.ALLOW_CHAT", "ClientSendMessageEvents.MODIFY_CHAT"],
         cancellable = true
     )]
     fn client_chat_send(
