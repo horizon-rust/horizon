@@ -587,7 +587,10 @@ These bindings are Horizon's, as their `horizon_` names say, and change with the
   (`rgba16float`, `r32float`, `rgba32float`, `rgba32uint`, `r32uint`) with `size = [w, h]` texels or `scale` (1, 0.5 or 0.25 of the render size); `keep`, `"view"`
   (screen history) or `"world"` (a cache, fixed `size` only, which needs `[kept] reach`: a teleport further, in
   blocks, clears it). A texture has this frame's version, `<name>`, and last frame's, `<name>_previous`; a buffer
-  has one. Both names are free WGSL names, as an `output`'s, and no word WGSL reserves.
+  has one. Both names are free WGSL names, as an `output`'s, and no word WGSL reserves. A buffer's `file`, a
+  `.bin` path in the pack holding exactly `buffer` bytes (raw, little-endian as WGSL reads them), is what it
+  holds when it is made and again whenever `keep` clears it, in place of zeros: a noise volume, a star catalogue
+  or a lookup table shipped with the pack.
 - `[[before_world]]`: a compute pass once a frame, before the world draws: `file`, `dispatch` (`[x, y, z]`
   cells, or `"pixels"`, one per texel of the render size), `workgroup = [x, y, z]`, `reads` and `writes`.
 - `[[post]]` with `compute = true` and the same keys: a dispatch in the chain where it stands. It has no `output`
@@ -1004,7 +1007,7 @@ Each `[[options]]` entry sets the WGSL `override` of the same name when the pipe
 - The device: each pass binds the earlier `output`s beside the frame's textures, so a device's sampled textures a
   stage can refuse a chain the check passes (sixteen `output`s and the final pass take 23 where a device may give
   16); the game then refuses the pack with the device's error.
-- 256 KiB per WGSL file, 8 MiB per pack.
+- 256 KiB per WGSL file, 8 MiB per pack, besides 64 MiB of `[[resource]]` files.
 - Per stage: 24000 naga expressions over all its functions, 64 texture reads (samples,
   gathers and loads, the prelude's included).
 

@@ -33,6 +33,8 @@ fn every_shape() -> Kept {
         shape,
         keep: Keep::View,
         option: None,
+        file: None,
+        data: None,
     });
     Kept {
         resources: resources.collect(),
@@ -1256,6 +1258,23 @@ fn a_compute_pass_accumulates_in_a_buffer_and_starts_over_on_a_reset() {
         ([2, 1], [4, 4], [0.25, 0.0, 0.0]),
     ];
     computes(manifest, &files, &frames);
+}
+
+/// #25550: `SUMMING`'s buffer with a `file` starts from it, not zeros (1 in `sum[0]`), and a
+/// reset starts it over from the file. Run with `WGPU_BACKEND=vulkan` and `WGPU_BACKEND=dx12`
+/// for each backend.
+#[test]
+fn a_buffer_with_a_file_starts_and_starts_over_from_it() {
+    let (manifest, [c, l]) = SUMMING;
+    let manifest = manifest.replace("keep = \"view\"\n", "keep = \"view\"\nfile = \"sum.bin\"\n");
+    let one = "\u{1}\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    let frames = [
+        ([1, 1], [4, 4], [0.5, 0.0, 0.0]),
+        ([1, 1], [4, 4], [0.75, 0.0, 0.0]),
+        ([2, 1], [4, 4], [0.5, 0.0, 0.0]),
+        ([2, 1], [4, 4], [0.75, 0.0, 0.0]),
+    ];
+    computes(&manifest, &[c, l, ("sum.bin", one)], &frames);
 }
 
 /// A compute pass writes an `rgba32uint` kept texture (adding to `_previous`), which a post pass

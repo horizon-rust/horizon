@@ -588,6 +588,28 @@ pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
             Err(e) => problems.push(problem(&t.file, e)),
         }
     }
+    let mut manifest = m.clone();
+    for r in &mut manifest.kept.resources {
+        let Some(file) = &r.file else { continue };
+        // `file` is a buffer's (`kept::resource`).
+        let crate::kept::Shape::Buffer {
+            bytes: declared, ..
+        } = r.shape
+        else {
+            continue;
+        };
+        let bytes = pack.source_bytes(file).unwrap_or_default();
+        if bytes.len() as u64 == declared {
+            r.data = Some(crate::kept::Data::new(bytes));
+        } else {
+            let why = format!(
+                "{} bytes, but resource {:?} has buffer = {declared}",
+                bytes.len(),
+                r.name
+            );
+            problems.push(problem(file, why));
+        }
+    }
     if problems.is_empty() {
         Ok(Report {
             sky: pack.manifest.sky.clone(),
@@ -596,7 +618,7 @@ pub fn check(pack: &Pack) -> Result<Report, Vec<Problem>> {
             reflection: m.reflection.clone(),
             shadow: m.shadow.clone(),
             material_fog: m.fog == crate::Fog::Engine,
-            manifest: m.clone(),
+            manifest,
         })
     } else {
         Err(problems)

@@ -179,8 +179,9 @@ impl KeptStore {
 
     /// Starts a frame of the chain at R `size`: fits R, and once a real frame (however often
     /// it is called) swaps the textures' versions and clears, in `encoder`, the `keep = "view"`
-    /// resources when the view epoch moved and the `keep = "world"` ones when the world's did.
-    /// Whether textures were remade, so bind groups holding them go.
+    /// resources when the view epoch moved and the `keep = "world"` ones when the world's did:
+    /// to zeros, or to its `file` for a buffer with one. Whether textures were remade, so bind
+    /// groups holding them go.
     pub(super) fn begin(
         &mut self,
         device: &wgpu::Device,
@@ -201,7 +202,10 @@ impl KeptStore {
             }
             match held {
                 Held::Inactive => (),
-                Held::Buffer(buffer) => encoder.clear_buffer(buffer, 0, None),
+                Held::Buffer(buffer) => match &r.data {
+                    Some(data) => refill(device, encoder, buffer, data),
+                    None => encoder.clear_buffer(buffer, 0, None),
+                },
                 // `CLEAR_TEXTURE` is optional: a render pass clears.
                 Held::Pair(views) => {
                     for view in views {
@@ -1088,7 +1092,7 @@ fn made<'a>(
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let held: Vec<_> = (resources.into_iter())
-        .map(|r| make(device, &r.name, r.shape, size))
+        .map(|r| make(device, r, size))
         .collect();
     // Native error scopes resolve at once.
     let error = pollster::block_on(memory.pop()).or(pollster::block_on(validation.pop()));
@@ -1116,7 +1120,9 @@ fn bytes(shape: Shape, size: [u32; 2]) -> u64 {
     }
 }
 
-fn make(device: &wgpu::Device, name: &str, shape: Shape, size: [u32; 2]) -> Held {
+/// Resource `r` at R `size`: zeros, or a buffer's `file`.
+fn make(device: &wgpu::Device, r: &kept::Resource, size: [u32; 2]) -> Held {
+    let name = r.name.as_str();
     let pair = |f, [width, height]: [u32; 2]| {
         [0, 1].map(|_| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1137,19 +1143,48 @@ fn make(device: &wgpu::Device, name: &str, shape: Shape, size: [u32; 2]) -> Held
             texture.create_view(&Default::default())
         })
     };
-    match shape {
+    let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+    match r.shape {
         Shape::Buffer { bytes: 0, .. } => Held::Inactive,
-        Shape::Buffer { bytes, .. } => {
-            Held::Buffer(device.create_buffer(&wgpu::BufferDescriptor {
+        Shape::Buffer { bytes, .. } => Held::Buffer(match &r.data {
+            Some(data) => wgpu::util::DeviceExt::create_buffer_init(
+                device,
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some(name),
+                    contents: data.bytes(),
+                    usage,
+                },
+            ),
+            None => device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(name),
                 size: bytes,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                usage,
                 mapped_at_creation: false,
-            }))
-        }
+            }),
+        }),
         Shape::Fixed { format, size } => Held::Pair(pair(format, size)),
         Shape::Scaled { format, scale } => Held::Pair(pair(format, super::scaled(size, scale))),
     }
+}
+
+/// Writes `data` over `buffer` in `encoder`, where a clear would go, so the passes after it
+/// read the file again: from a copy of its own, which goes once the GPU is done with it. A
+/// `queue.write_buffer` would land before the encoder's work and under a clear in it.
+fn refill(
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+    buffer: &wgpu::Buffer,
+    data: &kept::Data,
+) {
+    let source = wgpu::util::DeviceExt::create_buffer_init(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some("Kept resource file"),
+            contents: data.bytes(),
+            usage: wgpu::BufferUsages::COPY_SRC,
+        },
+    );
+    encoder.copy_buffer_to_buffer(&source, 0, buffer, 0, data.bytes().len() as u64);
 }
 
 /// The kept resources a stage that draws the world reads (`reads` of `[material]`, `[entity]`,

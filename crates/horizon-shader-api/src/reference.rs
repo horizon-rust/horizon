@@ -13,7 +13,7 @@ use crate::kept::{
 use crate::manifest::{
     API, MAX_GPU_MS, MAX_OPTIONS, MAX_POST_PASSES, MAX_POST_TARGETS, POST_TARGET_BUDGET,
 };
-use crate::package::{MAX_TOTAL, MAX_WGSL};
+use crate::package::{MAX_DATA, MAX_TOTAL, MAX_WGSL};
 use crate::stages::{
     GROUP, KEPT_BINDING, MOTION_BINDING, POST_PBR_NORMALS_BINDING, POST_PBR_SPECULAR_BINDING,
     RAY_ENTITY_RETAINED_BINDING, RAY_ENTITY_STORE_BINDING, RAY_LIGHTS_BINDING, RAY_LOOKS_BINDING,
@@ -338,7 +338,10 @@ fn kept() -> String {
          ({formats}) with `size = [w, h]` texels or `scale` (1, 0.5 or 0.25 of the render size); `keep`, `\"view\"`\n  \
          (screen history) or `\"world\"` (a cache, fixed `size` only, which needs `[kept] reach`: a teleport further, in\n  \
          blocks, clears it). A texture has this frame's version, `<name>`, and last frame's, `<name>_previous`; a buffer\n  \
-         has one. Both names are free WGSL names, as an `output`'s, and no word WGSL reserves.\n\
+         has one. Both names are free WGSL names, as an `output`'s, and no word WGSL reserves. A buffer's `file`, a\n  \
+         `.bin` path in the pack holding exactly `buffer` bytes (raw, little-endian as WGSL reads them), is what it\n  \
+         holds when it is made and again whenever `keep` clears it, in place of zeros: a noise volume, a star catalogue\n  \
+         or a lookup table shipped with the pack.\n\
          - `[[before_world]]`: a compute pass once a frame, before the world draws: `file`, `dispatch` (`[x, y, z]`\n  \
          cells, or `\"pixels\"`, one per texel of the render size), `workgroup = [x, y, z]`, `reads` and `writes`.\n\
          - `[[post]]` with `compute = true` and the same keys: a dispatch in the chain where it stands. It has no `output`\n  \
@@ -760,7 +763,7 @@ pub fn markdown() -> String {
          - The device: each pass binds the earlier `output`s beside the frame's textures, so a device's sampled textures a\n  \
          stage can refuse a chain the check passes (sixteen `output`s and the final pass take 23 where a device may give\n  \
          16); the game then refuses the pack with the device's error.\n\
-         - {} KiB per WGSL file, {} MiB per pack.\n\
+         - {} KiB per WGSL file, {} MiB per pack, besides {} MiB of `[[resource]]` files.\n\
          - Per stage: {MAX_EXPRESSIONS} naga expressions over all its functions, {MAX_TEXTURE_READS} texture reads (samples,\n  \
          gathers and loads, the prelude's included).\n\n\
          ## The check\n\n\
@@ -790,7 +793,8 @@ pub fn markdown() -> String {
          and choose its arguments before it (the origin, the direction, the layers, the distance) instead of writing it\n\
          in each branch.\n",
         MAX_WGSL >> 10,
-        MAX_TOTAL >> 20
+        MAX_TOTAL >> 20,
+        MAX_DATA >> 20
     );
     out
 }
