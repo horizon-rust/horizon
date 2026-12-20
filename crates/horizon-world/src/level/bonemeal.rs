@@ -1322,8 +1322,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
     }
     /// The 12.5 % branch of `GrassBlock.placeBonemealEffect`: one of the biome's bone meal features
-    /// (its flower patches) placed at `test`. False when the biome has none or the world has no
-    /// feature data.
+    /// (its flower patches) placed at `test`. False when the biome has none, the world has no
+    /// feature data, or the chosen feature did not place (a flower that cannot survive there).
     fn place_biome_bone_meal_feature(&mut self, test: BlockPos) -> bool {
         let Some(features) = self.b.live_features() else {
             return false;
@@ -1340,8 +1340,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
             return false;
         }
         let feature = list[self.next_int(list.len() as i32) as usize].clone();
-        self.place_configured_feature(&feature, test);
-        true
+        self.place_configured_feature(&feature, test)
     }
     /// `GrassBlock.placeBonemealEffect`.
     fn grass_bonemeal_effect(&mut self, test: BlockPos) {
