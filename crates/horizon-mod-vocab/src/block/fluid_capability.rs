@@ -359,8 +359,10 @@ pub(crate) fn builtin_item_fluid(item: &str) -> bool {
 /// A bucket holds this much, all or nothing.
 const BUCKET: u32 = 1000;
 
-/// A water bottle holds this much, all or nothing: a third of a bucket, as a
-/// water cauldron's level does (333, 666, 1000).
+/// A water bottle holds this much, all or nothing: a third of a bucket. A
+/// water cauldron's levels are 333, 666, and 1000 mB, so a bottle fills from
+/// or drains to the first two levels only; the top step is 334 mB and a
+/// 333 mB bottle transfer there refuses whole rather than rounding.
 const BOTTLE: u32 = 333;
 
 /// The game's own [`ITEM_FLUIDS`] for one bucket place.
@@ -583,7 +585,12 @@ impl ResourceHandler<FluidResource> for GameBottle {
         resource: &FluidResource,
         amount: u32,
     ) -> u32 {
-        if index != 0 || amount < BOTTLE || !self.is_plain_water(host, resource) {
+        // Extraction answers only the held resource itself, `minecraft:water`
+        // as `resource` reports it; flowing water is accepted on insert only.
+        if index != 0
+            || amount < BOTTLE
+            || *resource != FluidResource::of(&FluidStack::new(self.water, 1))
+        {
             return 0;
         }
         let held = self
