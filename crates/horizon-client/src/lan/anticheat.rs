@@ -343,7 +343,7 @@ impl Anticheat {
     }
 
     /// Enqueues an `ExportEvent` for off-tick JSONL writing & hook dispatch.
-    pub(crate) fn enqueue_export(&self, event: ExportEvent) {
+    pub fn enqueue_export(&self, event: ExportEvent) {
         if let Some(tx) = self.export_tx.get() {
             let _ = tx.try_send(event);
             return;
