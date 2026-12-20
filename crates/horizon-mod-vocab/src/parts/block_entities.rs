@@ -44,13 +44,13 @@ impl crate::LevelHost for ServerLevelView<'_> {
     fn state_block(
         &self,
         state: crate::BlockState,
-    ) -> Option<std::borrow::Cow<'_, str>> {
+    ) -> Option<&str> {
         crate::backend_of(self.host)
             .and_then(|backend| backend.block_metadata_name(state.block()).ok())
             
             .or_else(|| {
                 crate::content::registry_keys::block_id(state.block())
-                    .map(|id| std::borrow::Cow::Owned(id.to_string()))
+                    .map(|id| &*Box::leak(id.to_string().into_boxed_str()))
             })
     }
     fn state_property(&self, state: crate::BlockState, key: &str) -> Option<&str> {
