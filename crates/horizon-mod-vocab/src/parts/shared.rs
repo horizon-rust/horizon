@@ -287,7 +287,7 @@ impl<T: ?Sized> InstalledField<T> {
                         .as_ref()
                         .map_or(*empty, |owner| get(owner)),
                     Pick::Captured(get) => get(installed),
-                    Pick::Owned(owned) => owned,
+                    Pick::Owned(owned) => &**owned,
                 };
                 pick(parent).expect("sub-field checked present")
             })),
