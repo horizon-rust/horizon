@@ -11,6 +11,7 @@ mod tables;
 
 pub use delta::{DeltaCodec, DurableLoad, PreparedSave, SavePlan, SaveRecord};
 pub use native::ChunkCodec;
+pub use tables::{BlockMap, NameMap, TableResolver, TableSnapshots, table_snapshots};
 
 const NATIVE_NONE: u8 = 0x40;
 const NATIVE_LZ4: u8 = 0x41;
