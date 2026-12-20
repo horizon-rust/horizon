@@ -1015,7 +1015,7 @@ mod recipe_list_tests {
 
     #[test]
     fn bad_recipe_in_list_is_skipped_without_emptying_good_recipes() {
-        mod_api::testing::with_mods(Vec::new().into(), || {
+        mod_api::testing::with_parts_scope(|| {
             mod_api::__private::resolve_items(["minecraft:stick"]).unwrap();
             let mut good = RecipeSnapshot::new(
                 "test:good",

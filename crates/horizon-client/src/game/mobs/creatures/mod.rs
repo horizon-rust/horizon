@@ -11288,7 +11288,7 @@ mod tests {
         let e = mob_effect_instance("minecraft:breath_of_the_nautilus", 60, 0, true, true)
             .expect("applies to a creative player");
         assert_eq!(
-            (e.id, e.duration, e.amplifier),
+            (&*e.id, e.duration, e.amplifier),
             ("breath_of_the_nautilus", 60, 0)
         );
         assert!(e.ambient && e.visible);

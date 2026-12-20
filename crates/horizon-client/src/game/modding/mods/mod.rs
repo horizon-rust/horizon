@@ -2946,7 +2946,7 @@ mod tests {
         super::super::resource_load::take_modified_attribute_rows(
             &mut types,
             &added,
-            modifications,
+            &modifications,
         );
 
         let zombie = Mob::new(
