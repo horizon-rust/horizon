@@ -1,0 +1,1 @@
+horizon-client game::villagers::pickup_loot_tests::villager_without_can_pick_up_loot_leaves_bread lib daily resources
