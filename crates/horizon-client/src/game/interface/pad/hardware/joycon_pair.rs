@@ -29,40 +29,52 @@ pub(super) fn role(vendor: Option<u16>, product: Option<u16>) -> Option<Half> {
     }
 }
 
+/// Deterministically pairs Left and Right Joy-Con IDs in sorted order, independent of which
+/// half is active, returning `(left_id, right_id)` if `active` belongs to a pair and no combined
+/// Joy-Con Grip (`057e:2008`) is present.
+pub(super) fn pair_from_devices<Id: Eq + Copy>(
+    devices: impl IntoIterator<Item = (Id, Option<u16>, Option<u16>)>,
+    active: Id,
+    key_of: impl Fn(Id) -> usize,
+) -> Option<(Id, Id)> {
+    let mut lefts = Vec::new();
+    let mut rights = Vec::new();
+    for (id, vendor, product) in devices {
+        if (vendor, product) == (Some(NINTENDO_VID), Some(JOYCON_GRIP_PID)) {
+            return None;
+        }
+        match role(vendor, product) {
+            Some(Half::Left) => lefts.push(id),
+            Some(Half::Right) => rights.push(id),
+            None => {}
+        }
+    }
+    lefts.sort_unstable_by_key(|&id| key_of(id));
+    rights.sort_unstable_by_key(|&id| key_of(id));
+    lefts
+        .into_iter()
+        .zip(rights)
+        .find(|&(l, r)| l == active || r == active)
+}
+
 /// If `active` is one half of a split Joy-Con pair and the matching opposite half is connected
 /// (with no combined Joy-Con Grip present), returns `(left_id, right_id)`.
 pub(super) fn pair_ids(active: GamepadId, gilrs: &Gilrs) -> Option<(GamepadId, GamepadId)> {
     let pad = gilrs.connected_gamepad(active)?;
-    let active_half = role(pad.vendor_id(), pad.product_id())?;
-    let mut partner = None;
-    for (id, other) in gilrs.gamepads() {
-        let (vendor, product) = (other.vendor_id(), other.product_id());
-        if (vendor, product) == (Some(NINTENDO_VID), Some(JOYCON_GRIP_PID)) {
-            return None;
-        }
-        if id != active && partner.is_none() && role(vendor, product) == Some(opposite(active_half))
-        {
-            partner = Some(id);
-        }
-    }
-    let partner = partner?;
-    Some(match active_half {
-        Half::Left => (active, partner),
-        Half::Right => (partner, active),
-    })
+    role(pad.vendor_id(), pad.product_id())?;
+    pair_from_devices(
+        gilrs
+            .gamepads()
+            .map(|(id, other)| (id, other.vendor_id(), other.product_id())),
+        active,
+        usize::from,
+    )
 }
 
 /// Whether `a` and `b` belong to the same logical controller (either the same device or opposite
 /// halves of an active split Joy-Con pair).
 pub(super) fn same_pair(a: GamepadId, b: GamepadId, gilrs: &Gilrs) -> bool {
     a == b || pair_ids(a, gilrs).is_some_and(|(left, right)| b == left || b == right)
-}
-
-fn opposite(half: Half) -> Half {
-    match half {
-        Half::Left => Half::Right,
-        Half::Right => Half::Left,
-    }
 }
 
 /// Undo the 90° counter-clockwise sideways rotation of the Left Joy-Con Linux SDL row after
@@ -262,5 +274,28 @@ mod tests {
         assert!(merged.held(Button::RightStick));
         assert!(merged.held(Button::Select));
         assert!(merged.held(Button::Start));
+    }
+
+    #[test]
+    fn pairing_is_symmetric_and_deterministic_with_two_left_halves() {
+        let devs = [
+            (2u32, Some(NINTENDO_VID), Some(JOYCON_LEFT_PID)),
+            (1u32, Some(NINTENDO_VID), Some(JOYCON_LEFT_PID)),
+            (3u32, Some(NINTENDO_VID), Some(JOYCON_RIGHT_PID)),
+        ];
+        // Sorted lefts: [1, 2], sorted rights: [3] -> only (1, 3) pairs.
+        assert_eq!(pair_from_devices(devs, 1, |id| id as usize), Some((1, 3)));
+        assert_eq!(pair_from_devices(devs, 3, |id| id as usize), Some((1, 3)));
+        assert_eq!(pair_from_devices(devs, 2, |id| id as usize), None);
+    }
+
+    #[test]
+    fn grip_device_disables_split_pairing() {
+        let devs = [
+            (1u32, Some(NINTENDO_VID), Some(JOYCON_LEFT_PID)),
+            (2u32, Some(NINTENDO_VID), Some(JOYCON_RIGHT_PID)),
+            (3u32, Some(NINTENDO_VID), Some(JOYCON_GRIP_PID)),
+        ];
+        assert_eq!(pair_from_devices(devs, 1, |id| id as usize), None);
     }
 }

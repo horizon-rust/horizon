@@ -491,11 +491,8 @@ impl Pads {
             // The furthest each stick of the active pad leant between the events, which a read
             // after them all misses (`Pads::peaks`).
             if matches!(event, E::AxisChanged(..))
-                && self
-                    .devices
-                    .active
-                    .is_some_and(|cur| joycon_pair::same_pair(cur, id, gilrs))
                 && let Some(cur) = self.devices.active
+                && joycon_pair::same_pair(cur, id, gilrs)
             {
                 let state = state_for_id(gilrs, cur);
                 keep_peaks(&mut self.peaks, [state.left, state.right]);
@@ -524,13 +521,20 @@ impl Pads {
                     self.devices.known.retain(|known| *known != id);
                     self.played.gone(id);
                     self.devices.heard.retain(|heard| *heard != id);
+                    let was_active_pair = self
+                        .devices
+                        .active
+                        .is_some_and(|cur| joycon_pair::same_pair(cur, id, gilrs));
                     self.connections.push(Connection::Disconnected {
-                        active: self.devices.active == Some(id),
+                        active: was_active_pair,
                     });
-                    if self.devices.active == Some(id) {
+                    if was_active_pair {
                         self.devices.active = None;
                         // It may be back under its id before this read ends.
                         self.seen = gamepad::Seen::broken();
+                        self.menu.armed = None;
+                        self.radial.cancel();
+                        self.menu.stop_craft();
                     }
                     if let Some(output) = &self.devices.output {
                         output.scan();
@@ -1103,8 +1107,8 @@ impl PadRouter {
     pub(in crate::game) fn state(&self, id: PadId) -> PadState {
         self.gilrs
             .as_ref()
-            .and_then(|g| g.connected_gamepad(id))
-            .map_or_else(PadState::default, |pad| state_of(&pad))
+            .filter(|g| g.connected_gamepad(id).is_some())
+            .map_or_else(PadState::default, |g| state_for_id(g, id))
     }
 
     /// Its glyphs (Xbox, PlayStation, Nintendo), as `read` finds them for the active pad.
