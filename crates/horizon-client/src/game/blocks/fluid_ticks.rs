@@ -215,6 +215,8 @@ mod tests {
     fn with_floor(test: impl FnOnce(&mut Game<'_>)) {
         let mut game_resources = None;
         let mut game = server_game(&mut game_resources);
+        // Fluids tick in a lit chunk whose neighbours are loaded.
+        Arc::make_mut(game.world.chunks.get_mut(&(0, 0)).unwrap()).lit = true;
         for x in -1..=1 {
             for z in -1..=1 {
                 if x != 0 || z != 0 {
