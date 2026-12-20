@@ -4335,6 +4335,7 @@ struct Quad {
                     },
                     &naga::back::hlsl::PipelineOptions {
                         entry_point: Some((stage, entry_name.clone())),
+                        multisampled: false,
                     },
                 )
                 .write(&module, &info, None)

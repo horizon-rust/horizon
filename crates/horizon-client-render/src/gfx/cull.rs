@@ -786,6 +786,7 @@ impl Hiz {
                         format: wgpu::TextureFormat::R32Float,
                         usage: wgpu::TextureUsages::STORAGE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&Default::default())
             };
@@ -3171,6 +3172,7 @@ struct Rect {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = tex.create_view(&Default::default());
             let mut encoder = device.create_command_encoder(&Default::default());
