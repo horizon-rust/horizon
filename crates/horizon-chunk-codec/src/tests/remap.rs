@@ -292,3 +292,259 @@ fn corrupt_or_missing_table_map_is_refused() {
         "{err}"
     );
 }
+
+#[test]
+fn ignores_unused_stale_palette_entries_when_remapping() {
+    let ctx_a = context();
+    let resolver = Arc::new(MemoryResolver::from_context(&ctx_a));
+    let writer = ChunkCodec::new(Codec::None);
+
+    let mut chunk_a = chest_chunk();
+    let plains_a = u32::from(ctx_a.biomes.id("minecraft:plains"));
+    for sec in &mut chunk_a.sections {
+        Arc::make_mut(sec).biomes = PalettedContainer::new(BIOME_STRATEGY, plains_a);
+    }
+    {
+        let sec = Arc::make_mut(&mut chunk_a.sections[0]);
+        // Place lever (3) then overwrite it back to stone (1): lever remains in the
+        // resident indirect palette even though zero cells reference it.
+        sec.blocks.set(1, 3);
+        sec.blocks.set(1, 1);
+        assert!(sec.blocks.palette().unwrap().contains(&3));
+    }
+    let record = writer.encode_chunk(&chunk_a, None, &ctx_a).unwrap();
+
+    // Registry C lacks minecraft:lever.
+    let assets_c = registry_from_json(
+        br#"{"states":[
+            ["minecraft:air",true,false,"",{"id":"minecraft:air"}],
+            ["minecraft:chest",false,false,"",{"id":"minecraft:chest"}],
+            ["minecraft:stone",false,false,"",{"id":"minecraft:stone"}]
+        ],"defaults":{"minecraft:air":0,"minecraft:chest":1,"minecraft:stone":2}}"#,
+    );
+    let biomes_c = biomes_from_names(&["plains"]);
+    let tables_c = SaveTables::new(&assets_c);
+    let ctx_c = BackendContext {
+        registry: assets_c.registry,
+        biomes: &biomes_c,
+        tables: Some(&tables_c),
+        shape: LevelShape::OVERWORLD,
+    };
+
+    let reader = ChunkCodec::with_resolver(Codec::None, resolver);
+    let loaded = reader.decode_with_delta(&record, None, &ctx_c).unwrap();
+    assert_eq!(loaded.sections[0].blocks.get(0), 1); // chest
+    assert_eq!(loaded.sections[0].blocks.get(1), 2); // stone
+}
+
+#[test]
+fn remaps_global_palette_across_global_width_change() {
+    use horizon_core::paletted::Strategy;
+
+    // Build a synthetic 65,537-state BlockMap (17-bit global width) whose first 3 states
+    // are air, stone, chest and the remaining 65,534 are mod states, and encode a native
+    // record with a 17-bit global-palette section (1366 words) referencing only states 0..3.
+    let wide_states: u32 = 65_537;
+    let mut body = Vec::new();
+    crate::native::put_varint(&mut body, wide_states);
+    crate::native::put_varint(&mut body, 4); // 4 interned block names
+    for name in [
+        "minecraft:air",
+        "minecraft:stone",
+        "minecraft:chest",
+        "mod:extra",
+    ] {
+        crate::native::put_varint(&mut body, name.len() as u32);
+        body.extend_from_slice(name.as_bytes());
+    }
+    for id in 0..wide_states {
+        let name_idx = id.min(3);
+        crate::native::put_varint(&mut body, name_idx);
+        crate::native::put_varint(&mut body, 0);
+    }
+    let wide_hash = xxhash_rust::xxh3::xxh3_64(&body);
+    let mut map_bytes = Vec::with_capacity(24 + body.len());
+    map_bytes.extend_from_slice(b"HZBLKMP1");
+    map_bytes.extend_from_slice(&1u32.to_le_bytes());
+    map_bytes.extend_from_slice(&wide_hash.to_le_bytes());
+    map_bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    map_bytes.extend_from_slice(&body);
+    let wide_map = BlockMap::decode(&map_bytes).unwrap();
+    assert_eq!(wide_map.state_count(), wide_states as usize);
+
+    // Start from a valid native record under ctx_a and replace its header states/hash +
+    // section 0's block container with a 17-bit global-palette container.
+    let ctx_a = context();
+    let writer = ChunkCodec::new(Codec::None);
+    let base_chunk = chest_chunk();
+    let template = writer.encode_chunk(&base_chunk, None, &ctx_a).unwrap();
+    let raw = &template[1..template.len() - 8];
+
+    // Reconstruct payload with 17-bit global-palette section 0 (all other sections uniform air).
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&raw[..10]); // version, flags, x, z
+    payload.extend_from_slice(&wide_states.to_le_bytes());
+    payload.extend_from_slice(&raw[14..22]); // stamp
+    payload.extend_from_slice(&0u32.to_le_bytes()); // tail placeholder
+    payload.extend_from_slice(&raw[26..29]); // first, count
+    payload.extend_from_slice(&wide_hash.to_le_bytes());
+    payload.extend_from_slice(&raw[37..53]); // biome + fluid hashes
+
+    let wide_strategy = Strategy::blocks(17);
+    let mut values = vec![0u32; 4096];
+    values[0] = 2; // chest
+    values[1] = 1; // stone
+    let mut words = vec![0u64; 1366];
+    for (i, &v) in values.iter().enumerate() {
+        let word = i / 3;
+        let shift = (i % 3) * 17;
+        words[word] |= u64::from(v) << shift;
+    }
+    let wide_container =
+        PalettedContainer::from_wire(wide_strategy, 17, Vec::new(), words).unwrap();
+    assert!(wide_container.is_global());
+    let (bits, palette, wire_words) = wide_container.to_wire();
+    assert_eq!(bits, 17);
+    assert!(palette.is_empty());
+
+    let plains_a = u32::from(ctx_a.biomes.id("minecraft:plains"));
+    for si in 0..base_chunk.sections.len() {
+        if si == 0 {
+            payload.push(bits);
+            crate::native::put_varint(&mut payload, 0);
+            crate::native::put_varint(&mut payload, wire_words.len() as u32);
+            for &w in wire_words.iter() {
+                payload.extend_from_slice(&w.to_le_bytes());
+            }
+        } else {
+            // Single-entry uniform air section
+            payload.push(0);
+            crate::native::put_varint(&mut payload, 1);
+            crate::native::put_varint(&mut payload, 0);
+            crate::native::put_varint(&mut payload, 0);
+        }
+        // Single-entry uniform plains biome
+        payload.push(0);
+        crate::native::put_varint(&mut payload, 1);
+        crate::native::put_varint(&mut payload, plains_a);
+        crate::native::put_varint(&mut payload, 0);
+    }
+    let tail_at = payload.len() as u32;
+    payload[22..26].copy_from_slice(&tail_at.to_le_bytes());
+    let orig_tail = u32::from_le_bytes(raw[22..26].try_into().unwrap()) as usize;
+    payload.extend_from_slice(&raw[orig_tail..]);
+
+    let mut frame = Vec::with_capacity(1 + payload.len() + 8);
+    frame.push(0x40); // NATIVE_NONE
+    frame.extend_from_slice(&payload);
+    let checksum = xxhash_rust::xxh3::xxh3_64(&frame);
+    frame.extend_from_slice(&checksum.to_le_bytes());
+
+    let mut resolver = MemoryResolver::from_context(&ctx_a);
+    resolver.blocks.insert(wide_hash, wide_map);
+
+    // Decode into the active 16-bit block_strategy() registry (air=0, chest=1, stone=2).
+    let assets_narrow = registry_from_json(
+        br#"{"states":[
+            ["minecraft:air",true,false,"",{"id":"minecraft:air"}],
+            ["minecraft:chest",false,false,"",{"id":"minecraft:chest"}],
+            ["minecraft:stone",false,false,"",{"id":"minecraft:stone"}]
+        ],"defaults":{"minecraft:air":0,"minecraft:chest":1,"minecraft:stone":2}}"#,
+    );
+    let tables_narrow = SaveTables::new(&assets_narrow);
+    let ctx_narrow = BackendContext {
+        registry: assets_narrow.registry,
+        biomes: ctx_a.biomes,
+        tables: Some(&tables_narrow),
+        shape: LevelShape::OVERWORLD,
+    };
+
+    let reader = ChunkCodec::with_resolver(Codec::None, Arc::new(resolver));
+    let decoded = reader.decode_with_delta(&frame, None, &ctx_narrow).unwrap();
+    assert_eq!(
+        decoded.sections[0].blocks.strategy(),
+        horizon_client_lib::chunk::block_strategy()
+    );
+    assert_eq!(decoded.sections[0].blocks.get(0), 1); // chest
+    assert_eq!(decoded.sections[0].blocks.get(1), 2); // stone
+    assert_eq!(decoded.sections[0].blocks.get(2), 0); // air
+}
+
+#[test]
+fn delta_replacing_removed_block_section_remaps_cleanly_and_missing_property_is_refused() {
+    let ctx_a = context();
+    let resolver = Arc::new(MemoryResolver::from_context(&ctx_a));
+
+    // Base has lever[powered=true] (3) in section 0, plus incompressible sections 2..10 so
+    // replacing section 0 produces a delta.
+    let mut delta_a = DeltaCodec::new(Codec::default());
+    let mut chunk_a = chest_chunk();
+    let plains_a = u32::from(ctx_a.biomes.id("minecraft:plains"));
+    for sec in &mut chunk_a.sections {
+        Arc::make_mut(sec).biomes = PalettedContainer::new(BIOME_STRATEGY, plains_a);
+    }
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    for si in 2..10 {
+        let sec = Arc::make_mut(&mut chunk_a.sections[si]);
+        for i in 0..4096 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            sec.blocks.set(i, ((rng >> 32) as u32) % 3); // air, stone, chest only
+        }
+    }
+    Arc::make_mut(&mut chunk_a.sections[0]).blocks.set(1, 3); // lever[powered=true]
+    let base_plan = delta_a.encode(&chunk_a, None, &ctx_a).unwrap();
+    let SaveRecord::Full(base_bytes) = &base_plan.record else {
+        panic!("expected full base");
+    };
+    let base_bytes = base_bytes.clone();
+    delta_a.confirm_durable(base_plan);
+
+    // Delta replaces section 0 entirely without lever.
+    {
+        let sec = Arc::make_mut(&mut chunk_a.sections[0]);
+        sec.blocks = PalettedContainer::new(sec.blocks.strategy(), 0);
+        sec.blocks.set(0, 2); // chest
+        sec.blocks.set(1, 1); // stone
+    }
+    let delta_plan = delta_a.encode(&chunk_a, None, &ctx_a).unwrap();
+    let SaveRecord::Delta(delta_bytes) = &delta_plan.record else {
+        panic!("expected delta");
+    };
+    let delta_bytes = delta_bytes.clone();
+    delta_a.confirm_durable(delta_plan);
+
+    // Registry D has lever[powered=false] only (powered=true removed!):
+    // - Base alone must be refused rather than substituting powered=false.
+    // - Base + delta (delta replaced section 0 with stone/chest) must decode cleanly.
+    let assets_d = registry_from_json(
+        br#"{"states":[
+            ["minecraft:air",true,false,"",{"id":"minecraft:air"}],
+            ["minecraft:chest",false,false,"",{"id":"minecraft:chest"}],
+            ["minecraft:stone",false,false,"",{"id":"minecraft:stone"}],
+            ["minecraft:lever",false,false,"",{"id":"minecraft:lever","properties":{"powered":"false"}}]
+        ],"defaults":{"minecraft:air":0,"minecraft:chest":1,"minecraft:stone":2,"minecraft:lever":3}}"#,
+    );
+    let biomes_d = biomes_from_names(&["plains"]);
+    let tables_d = SaveTables::new(&assets_d);
+    let ctx_d = BackendContext {
+        registry: assets_d.registry,
+        biomes: &biomes_d,
+        tables: Some(&tables_d),
+        shape: LevelShape::OVERWORLD,
+    };
+
+    let reader = ChunkCodec::with_resolver(Codec::default(), resolver);
+    let Err(err) = reader.decode_with_delta(&base_bytes, None, &ctx_d) else {
+        panic!("expected exact state mismatch when lever[powered=true] is absent");
+    };
+    assert!(
+        err.to_string().contains("minecraft:lever[powered=true]"),
+        "{err}"
+    );
+
+    let decoded = reader
+        .decode_with_delta(&base_bytes, Some(&delta_bytes), &ctx_d)
+        .unwrap();
+    assert_eq!(decoded.sections[0].blocks.get(0), 1); // chest
+    assert_eq!(decoded.sections[0].blocks.get(1), 2); // stone
+}

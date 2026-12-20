@@ -2007,3 +2007,100 @@ fn power_cut_never_leaves_native_chunk_without_its_registry_map() {
     }
     assert!(acknowledged > 0 && interrupted > 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn registry_store_refuses_symlinks_and_reads_read_only_maps() {
+    use horizon_chunk_store::vfs::{RealVfs, SyncMode};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store_root = dir.path().join(STORE_DIR);
+    std::fs::create_dir_all(&store_root).unwrap();
+    let outside = dir.path().join("outside.txt");
+    std::fs::write(&outside, b"do not touch").unwrap();
+
+    let ctx1 = context();
+    let [blocks_hash, _, _] = ChunkCodec::new(Codec::default())
+        .table_hashes(&ctx1)
+        .unwrap();
+    let map_name = format!("reg.blocks.{blocks_hash:016x}.bin");
+    let tmp_path = store_root.join(format!(".{map_name}.tmp"));
+    symlink(&outside, &tmp_path).unwrap();
+
+    let vfs: Arc<dyn Vfs> = Arc::new(RealVfs::new(SyncMode::None));
+    let backend = NativeBackend::open(vfs.clone(), &store_root, SHAPE, Arc::default()).unwrap();
+    let mut sample = chunk(TARGET, 11);
+    Arc::make_mut(&mut sample.sections[0]).blocks.set(0, 2); // chest
+    backend
+        .write(
+            "region",
+            &[(TARGET, BackendRecord::Chunk(&sample, ctx1, None))],
+        )
+        .unwrap();
+    drop(backend);
+
+    // Planting a symlink at the temporary staging path must not truncate or overwrite its target.
+    assert_eq!(std::fs::read(&outside).unwrap(), b"do not touch");
+
+    // Make the persisted block map read-only and verify read-only remapping succeeds without write access.
+    let map_path = store_root.join(&map_name);
+    let mut perms = std::fs::metadata(&map_path).unwrap().permissions();
+    perms.set_mode(0o444);
+    std::fs::set_permissions(&map_path, perms).unwrap();
+
+    let reg2 = test_registry(
+        br#"{"states":[
+            ["minecraft:air",true,false,"",{"id":"minecraft:air"}],
+            ["minecraft:stone",false,false,"",{"id":"minecraft:stone"}],
+            ["minecraft:trial_spawner",false,false,"",{"id":"minecraft:trial_spawner"}],
+            ["minecraft:chest",false,false,"",{"id":"minecraft:chest"}],
+            ["minecraft:comparator",false,false,"",{"id":"minecraft:comparator"}]
+        ],"defaults":{"minecraft:air":0,"minecraft:stone":1,"minecraft:trial_spawner":2,"minecraft:chest":3,"minecraft:comparator":4}}"#,
+    );
+    let ctx2 = BackendContext {
+        registry: &reg2,
+        ..context()
+    };
+    let ro_options = SectorOptions {
+        read_only: true,
+        ..SectorOptions::default()
+    };
+    let ro_store = SectorStore::open(vfs.clone(), &store_root, ro_options).unwrap();
+    let ro_backend = NativeBackend::from_store(
+        ro_store,
+        vfs.clone(),
+        &store_root,
+        SHAPE,
+        Arc::default(),
+        true,
+    );
+    let BackendChunk::Chunk(loaded) = ro_backend
+        .load_chunk(TARGET.0, TARGET.1, &ctx2)
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected native chunk");
+    };
+    assert_eq!(loaded.sections[0].blocks.get(0), 3); // chest in reg2
+    drop(ro_backend);
+
+    // Replacing the map file with a symlink must be refused on load.
+    let mut rw_perms = std::fs::metadata(&map_path).unwrap().permissions();
+    rw_perms.set_mode(0o644);
+    std::fs::set_permissions(&map_path, rw_perms).unwrap();
+    std::fs::remove_file(&map_path).unwrap();
+    symlink(&outside, &map_path).unwrap();
+
+    let ro_store = SectorStore::open(vfs.clone(), &store_root, ro_options).unwrap();
+    let ro_backend =
+        NativeBackend::from_store(ro_store, vfs, &store_root, SHAPE, Arc::default(), true);
+    let Err(error) = ro_backend.load_chunk(TARGET.0, TARGET.1, &ctx2) else {
+        panic!("expected symlinked map file to be refused");
+    };
+    let err = error.to_string();
+    assert!(
+        err.contains("not a regular file"),
+        "expected regular-file error, got: {err}"
+    );
+}

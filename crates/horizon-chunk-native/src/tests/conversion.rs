@@ -1261,7 +1261,7 @@ fn refuses_a_native_store_written_with_a_different_registry() {
     let reordered_root = reordered_dir.path();
     fixture(reordered_root);
     run(reordered_root, Format::Native);
-    let (reordered, _) = BlockRegistry::from_facts_json_bytes(
+    let (reordered_reg, _) = BlockRegistry::from_facts_json_bytes(
         br#"{"states":[
         ["minecraft:air",true,false,"",{"id":"minecraft:air"}],
         ["minecraft:chest",false,false,"",{"id":"minecraft:chest"}],
@@ -1269,8 +1269,11 @@ fn refuses_a_native_store_written_with_a_different_registry() {
     ],"defaults":{"minecraft:air":0,"minecraft:chest":1,"minecraft:stone":2}}"#,
     )
     .unwrap();
+    let reordered: &'static BlockRegistry = Box::leak(Box::new(reordered_reg));
+    let reordered_tables = save_tables(reordered);
     let reordered_ctx = BackendContext {
-        registry: &reordered,
+        registry: reordered,
+        tables: Some(&reordered_tables),
         ..tables()
     };
     convert_dimension(
@@ -1281,6 +1284,16 @@ fn refuses_a_native_store_written_with_a_different_registry() {
         |_| {},
     )
     .unwrap();
+    // Independently verify the exported Anvil chunk's block tick still names minecraft:stone.
+    let exported_anvil = read(reordered_root, FULL_FILE, TARGET);
+    let Some(Tag::List(ticks)) = exported_anvil.tag.get("block_ticks") else {
+        panic!("expected exported block_ticks");
+    };
+    assert_eq!(ticks.len(), 1);
+    assert_eq!(
+        ticks[0].get("i"),
+        Some(&Tag::String("minecraft:stone".into()))
+    );
 
     // A registry missing a block referenced by the store (chest) is refused even with the map.
     let (missing_chest, _) = BlockRegistry::from_facts_json_bytes(
@@ -1324,7 +1337,8 @@ fn refuses_a_native_store_written_with_a_different_registry() {
     }
 
     let wrong = BackendContext {
-        registry: &reordered,
+        registry: reordered,
+        tables: Some(&reordered_tables),
         ..tables()
     };
     let error =

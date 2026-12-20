@@ -12,7 +12,7 @@ use horizon_client_lib::{
 };
 use horizon_core::{
     nbt::{self, NamedTag, Tag},
-    paletted::{PalettedContainer, Strategy},
+    paletted::{PalettedContainer, Strategy, ceil_log2},
     position::BlockPos,
     provenance,
     ticks::{SavedTick, TickPriority, TickTypeId},
@@ -354,6 +354,12 @@ impl ChunkCodec {
             None
         };
         let remapped = block_remap.is_some() || biome_remap.is_some() || fluid_remap.is_some();
+        let target_blocks = block_strategy();
+        let source_blocks = if block_remap.is_some() {
+            block_strategy_for(header.states)
+        } else {
+            target_blocks
+        };
         let biome_count = biome_remap
             .as_deref()
             .map_or(tables.biomes.0, NameRemap::old_count);
@@ -362,27 +368,13 @@ impl ChunkCodec {
             header.z,
             context.shape.column(),
         ));
-        read_sections(
-            &header,
-            sections,
-            &mut chunk,
-            biome_count,
-            block_remap.as_deref(),
-            biome_remap.as_deref(),
-        )?;
+        read_sections(&header, sections, &mut chunk, source_blocks, biome_count)?;
         let delta = delta.map(native_payload).transpose()?;
         let mut mask = vec![0; header.count.div_ceil(8)];
         let mut tail = if let Some(payload) = delta.as_deref() {
             let (overlay, sections, delta_tail) = Header::split(payload)?;
             if let Some(bits) = overlay.mask_for(&header)? {
-                read_sections(
-                    &overlay,
-                    sections,
-                    &mut chunk,
-                    biome_count,
-                    block_remap.as_deref(),
-                    biome_remap.as_deref(),
-                )?;
+                read_sections(&overlay, sections, &mut chunk, source_blocks, biome_count)?;
                 mask.copy_from_slice(bits);
                 delta_tail
             } else {
@@ -391,6 +383,17 @@ impl ChunkCodec {
         } else {
             tail
         };
+        // Remap only the effective sections after any matching delta has replaced
+        // superseded base sections, so removed states overwritten by the delta do
+        // not falsely fail the read.
+        if block_remap.is_some() || biome_remap.is_some() {
+            remap_sections(
+                &mut chunk,
+                target_blocks,
+                block_remap.as_deref(),
+                biome_remap.as_deref(),
+            )?;
+        }
         // SavedTick.filterTickListForChunk drops ticks outside the chunk; a
         // strict (conversion) read refuses them, as the strict Anvil decode does.
         let in_chunk =
@@ -481,60 +484,67 @@ fn remap_ticks(
     Ok(())
 }
 
+fn block_strategy_for(states: usize) -> Strategy {
+    Strategy::blocks(ceil_log2(states).max(16))
+}
+
 fn remap_container(
     container: PalettedContainer,
+    target: Strategy,
     mut map: impl FnMut(u32) -> io::Result<u32>,
 ) -> io::Result<PalettedContainer> {
-    let strategy = container.strategy();
     if let Some(palette) = container.palette() {
         let mut remapped = Vec::with_capacity(palette.len());
-        let mut has_duplicate = false;
+        let mut fast = true;
         for &old_id in palette {
-            let new_id = map(old_id)?;
-            if !has_duplicate && remapped.contains(&new_id) {
-                has_duplicate = true;
+            match map(old_id) {
+                Ok(new_id) => {
+                    if remapped.contains(&new_id) {
+                        fast = false;
+                        break;
+                    }
+                    remapped.push(new_id);
+                }
+                Err(_) => {
+                    // An unmapped entry may be a stale unused palette slot left behind by
+                    // `PalettedContainer::set`; remap live cell values before failing.
+                    fast = false;
+                    break;
+                }
             }
-            remapped.push(new_id);
         }
-        if !has_duplicate {
+        if fast {
             let (bits, _, words) = container.to_wire();
-            return PalettedContainer::from_wire(strategy, bits, remapped, words.to_vec())
+            return PalettedContainer::from_wire(target, bits, remapped, words.to_vec())
                 .map_err(|err| invalid(format!("remapped native palette invalid: {err:?}")));
         }
-        let values = (0..strategy.entries())
+        let values = (0..container.strategy().entries())
             .map(|index| map(container.get(index)))
             .collect::<io::Result<Vec<_>>>()?;
-        return Ok(PalettedContainer::from_values(strategy, &values));
+        return Ok(PalettedContainer::from_values(target, &values));
     }
     if !container.is_global() {
-        return Ok(PalettedContainer::new(strategy, map(container.get(0))?));
+        return Ok(PalettedContainer::new(target, map(container.get(0))?));
     }
-    let values = (0..strategy.entries())
+    let values = (0..container.strategy().entries())
         .map(|index| map(container.get(index)))
         .collect::<io::Result<Vec<_>>>()?;
-    Ok(PalettedContainer::from_values(strategy, &values))
+    Ok(PalettedContainer::from_values(target, &values))
 }
 
 fn read_sections(
     header: &Header<'_>,
     mut reader: Reader<'_>,
     chunk: &mut Chunk,
+    block_strat: Strategy,
     biome_count: usize,
-    block_remap: Option<&BlockRemap>,
-    biome_remap: Option<&NameRemap>,
 ) -> io::Result<()> {
     for (index, section) in chunk.sections.iter_mut().enumerate() {
         if header.mask.is_some_and(|mask| !section_bit(mask, index)) {
             continue;
         }
-        let mut blocks = reader.container(block_strategy(), header.states)?;
-        if let Some(remap) = block_remap {
-            blocks = remap_container(blocks, |id| remap.map_state(id))?;
-        }
-        let mut biomes = reader.container(BIOME_STRATEGY, biome_count)?;
-        if let Some(remap) = biome_remap {
-            biomes = remap_container(biomes, |id| remap.map_biome(id))?;
-        }
+        let blocks = reader.container(block_strat, header.states)?;
+        let biomes = reader.container(BIOME_STRATEGY, biome_count)?;
         let light = if header.lit {
             reader.light()?
         } else {
@@ -548,6 +558,31 @@ fn read_sections(
     }
     if !reader.0.is_empty() {
         return Err(invalid("trailing bytes after native sections"));
+    }
+    Ok(())
+}
+
+fn remap_sections(
+    chunk: &mut Chunk,
+    target_blocks: Strategy,
+    block_remap: Option<&BlockRemap>,
+    biome_remap: Option<&NameRemap>,
+) -> io::Result<()> {
+    for section in &mut chunk.sections {
+        let mut blocks = section.blocks.clone();
+        if let Some(remap) = block_remap {
+            blocks = remap_container(blocks, target_blocks, |id| remap.map_state(id))?;
+        }
+        let mut biomes = section.biomes.clone();
+        if let Some(remap) = biome_remap {
+            let target_biomes = biomes.strategy();
+            biomes = remap_container(biomes, target_biomes, |id| remap.map_biome(id))?;
+        }
+        *section = Arc::new(Section {
+            blocks,
+            biomes,
+            light: section.light.clone(),
+        });
     }
     Ok(())
 }

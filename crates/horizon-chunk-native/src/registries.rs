@@ -1,4 +1,6 @@
-use horizon_chunk_codec::{BlockMap, ChunkCodec, NameMap, TableResolver, table_snapshots};
+use horizon_chunk_codec::{
+    BlockMap, ChunkCodec, MAX_MAP_BYTES, NameMap, TableResolver, table_snapshots,
+};
 use horizon_chunk_store::vfs::{Vfs, read_exact_at};
 use horizon_client_lib::save::BackendContext;
 use std::{
@@ -119,24 +121,44 @@ impl RegistryStore {
         }
         self.vfs.create_dir_all_durable(&self.root)?;
         let temporary = self.root.join(format!(".{name}.tmp"));
-        let file = self.vfs.open(&temporary, true)?;
-        file.set_len(0)?;
-        file.write_at(bytes, 0)?;
-        file.sync()?;
+        match self.vfs.remove(&temporary) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let file = self.vfs.create_new(&temporary)?;
+        let write_result = (|| -> io::Result<()> {
+            file.write_at(bytes, 0)?;
+            file.sync()?;
+            Ok(())
+        })();
         drop(file);
-        self.vfs.rename(&temporary, &target)?;
+        if let Err(error) = write_result {
+            let _ = self.vfs.remove(&temporary);
+            return Err(error);
+        }
+        if let Err(error) = self.vfs.rename(&temporary, &target) {
+            let _ = self.vfs.remove(&temporary);
+            return Err(error);
+        }
         self.vfs.sync_dir(&self.root)?;
         Ok(())
     }
 
     fn read_file(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        if !self.vfs.exists(path) {
-            return Ok(None);
+        let file = match self.vfs.open_read_only(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let raw_len = file.len()?;
+        if raw_len > MAX_MAP_BYTES as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "registry map exceeds size limit",
+            ));
         }
-        let file = self.vfs.open(path, false)?;
-        let len = usize::try_from(file.len()?)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "registry map too large"))?;
-        let mut bytes = vec![0; len];
+        let mut bytes = vec![0; raw_len as usize];
         read_exact_at(&*file, &mut bytes, 0)?;
         Ok(Some(bytes))
     }

@@ -15,7 +15,8 @@ const BLOCK_MAP_MAGIC: &[u8; 8] = b"HZBLKMP1";
 const NAME_MAP_MAGIC: &[u8; 8] = b"HZNAMMP1";
 const MAP_VERSION: u32 = 1;
 const MAP_HEADER: usize = 8 + 4 + 8 + 4;
-const MAX_MAP_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum serialized byte length accepted for a persisted registry map file.
+pub const MAX_MAP_BYTES: usize = 64 * 1024 * 1024;
 
 type CountedHash = (usize, u64);
 
@@ -199,7 +200,7 @@ impl BlockMap {
             let name = self.state_name(id).expect("state name");
             props.clear();
             props.extend(self.state_properties(id));
-            states.push(registry.tolerant_state_id(name, &props).map(|sid| sid.0));
+            states.push(registry.id_by_properties(name, &props).map(|sid| sid.0));
         }
 
         // Derive active block-tick IDs in consecutive block-name run order,
