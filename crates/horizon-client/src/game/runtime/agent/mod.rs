@@ -59,7 +59,7 @@ pub(super) const HELP: &[&str] = &[
     "drop [all]                     drop one of the held item (all: the stack)",
     "open-inventory                 open the inventory screen",
     "click-button LABEL             click a button of the open screen or menu by its label",
-    "click-at X Y [right]           click at GUI pixel X Y of the window",
+    "click-at X Y [right|middle]    click at GUI pixel X Y of the window",
     "drag-at [right] X Y X Y...     press at the first GUI point, move through the others, release",
     "scroll-at X Y STEPS            turn the wheel at GUI pixel X Y (positive scrolls up)",
     "command TEXT                   run a /command",
@@ -189,6 +189,15 @@ fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
 }
 fn whole(v: &str) -> bool {
     !v.contains(['.', 'e', 'E'])
+}
+/// `click-at X Y [right|middle]`: the button its third word names, left without one.
+fn click_at_button(word: Option<&str>) -> Result<MouseButton> {
+    match word {
+        None => Ok(MouseButton::Left),
+        Some("right") => Ok(MouseButton::Right),
+        Some("middle") => Ok(MouseButton::Middle),
+        Some(other) => Err(format!("click-at: no button {other:?} (right or middle)").into()),
+    }
 }
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
@@ -749,7 +758,7 @@ impl Game<'_> {
                 json!({ "mode": "missing-biome-regions", "folder": world.folder, "name": world.name, "missing": missing.iter().map(|(owner, region)| json!({ "mod": owner, "region": region })).collect::<Vec<_>>() })
             }
             Mode::MissingMods { world, missing } => {
-                json!({ "mode": "missing-mods", "folder": world.folder, "name": world.name, "missing": missing.iter().map(|m| json!({ "mod": m.id, "saved_version": m.saved_version, "code": m.code, "content": m.content, "blocks": m.blocks })).collect::<Vec<_>>() })
+                json!({ "mode": "missing-mods", "folder": world.folder, "name": world.name, "missing": missing.iter().map(|m| json!({ "mod": m.id, "saved_version": m.saved_version, "current_version": m.current_version, "code": m.code, "content": m.content, "blocks": m.blocks })).collect::<Vec<_>>() })
             }
             Mode::Recover { world, issues } => {
                 let issue = |i: &Option<horizon_client::save::DatIssue>| match i {
@@ -1661,11 +1670,7 @@ impl Game<'_> {
             }
             "click-at" => {
                 let (x, y) = (a.f64(0, "X")? as f32, a.f64(1, "Y")? as f32);
-                let button = if a.pos.get(2) == Some(&"right") {
-                    MouseButton::Right
-                } else {
-                    MouseButton::Left
-                };
+                let button = click_at_button(a.pos.get(2).copied())?;
                 self.synth_click(event_loop, x, y, button)?;
                 ok(json!({ "ok": true, "screen": self.screen_label() }))
             }
@@ -2367,6 +2372,17 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn click_at_names_left_right_and_middle() {
+        assert_eq!(click_at_button(None).unwrap(), MouseButton::Left);
+        assert_eq!(click_at_button(Some("right")).unwrap(), MouseButton::Right);
+        assert_eq!(
+            click_at_button(Some("middle")).unwrap(),
+            MouseButton::Middle
+        );
+        assert!(click_at_button(Some("shift")).is_err());
+    }
 
     #[test]
     #[ignore = "daily"]
