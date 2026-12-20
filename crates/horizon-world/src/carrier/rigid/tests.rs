@@ -76,11 +76,9 @@ fn step_free(
 fn two_cell_bar_has_its_centre_and_inertia() {
     // Unit cubes of 1 kg centred at (0.5,0.5,0.5) and (1.5,0.5,0.5): each
     // has m/6 = 1/6 about its own centre, plus m·0.5² off the X axis.
-    let mass = MassProperties::from_cells([
-        (BlockPos::new(0, 0, 0), 1.0),
-        (BlockPos::new(1, 0, 0), 1.0),
-    ])
-    .unwrap();
+    let mass =
+        MassProperties::from_cells([(BlockPos::new(0, 0, 0), 1.0), (BlockPos::new(1, 0, 0), 1.0)])
+            .unwrap();
     assert_eq!(mass.mass(), 2.0);
     assert_vec(mass.center(), Vec3::new(1.0, 0.5, 0.5));
     assert_matrix(
@@ -213,7 +211,10 @@ fn off_centre_force_pushes_and_turns() {
         .unwrap();
     step_free(&mut body, &geometry, &start, &no_gravity());
     assert_vec(body.linear_velocity(), Vec3::new(0.0, 0.0, 0.5 * 0.05));
-    assert_vec(body.angular_velocity(), Vec3::new(0.0, -0.05 * 6.0 / 5.0, 0.0));
+    assert_vec(
+        body.angular_velocity(),
+        Vec3::new(0.0, -0.05 * 6.0 / 5.0, 0.0),
+    );
 }
 
 #[test]
@@ -262,8 +263,12 @@ fn a_still_body_sleeps_and_a_force_wakes_it() {
     // Asleep it does not move, even under gravity.
     let parked = step_free(&mut body, &geometry, &placement, &Environment::default());
     assert_eq!(parked.translation(), placement.translation());
-    body.apply_force(&placement, Vec3::new(0.5, 0.5, 0.5), Vec3::new(1.0, 0.0, 0.0))
-        .unwrap();
+    body.apply_force(
+        &placement,
+        Vec3::new(0.5, 0.5, 0.5),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
     assert!(!body.is_sleeping());
     step_free(&mut body, &geometry, &placement, &no_gravity());
     assert_vec(body.linear_velocity(), Vec3::new(0.05, 0.0, 0.0));
@@ -329,7 +334,10 @@ fn a_blocked_axis_stops_while_the_free_axis_slides() {
         )
         .unwrap();
     assert!(!step.contacts.is_empty());
-    assert_vec(step.placement.to_world(Vec3::ZERO), Vec3::new(0.1, 64.0, 0.0));
+    assert_vec(
+        step.placement.to_world(Vec3::ZERO),
+        Vec3::new(0.1, 64.0, 0.0),
+    );
     assert_vec(body.linear_velocity(), Vec3::new(2.0, 0.0, 0.0));
 }
 
