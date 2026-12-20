@@ -244,7 +244,39 @@ pub struct NativeBinary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeBinaryAbsent;
 
+/// The game this build is pinned to: what a new mod or release targets by default.
+pub const PINNED_GAME: &str = horizon_core::version::VERSION_ID;
+
+/// The (source, target) pairs where a package built for one game is offered on another. Two
+/// explicit pairs, never "anything older": 26.4 is the release just before 26.4.1 and uses the same
+/// registries; 26.3 also carries over because 26.4 never shipped as a nightly, so 26.3 players move
+/// straight to 26.4.1. Never infer compatibility from numeric ordering.
+pub const PREVIOUS_GAMES: [(&str, &str); 2] = [("26.4", "26.4.1"), ("26.3", "26.4.1")];
+
+pub fn previous_game(source: &str, target: &str) -> bool {
+    PREVIOUS_GAMES
+        .iter()
+        .any(|&(from, to)| source == from && target == to)
+}
+
 impl Version {
+    /// Candidate before revocation, capability and shader-line checks. Native source
+    /// still needs the target SDK's fit verdict. The index lacks wasm internals,
+    /// so the installer checks those in the verified manifest.
+    pub fn targets(&self, kind: &Kind, game: &str) -> bool {
+        self.game == game
+            || previous_game(&self.game, game)
+                && match kind {
+                    Kind::Mod => self.api == crate::manifest::API,
+                    Kind::NativeMod
+                    | Kind::Shader
+                    | Kind::ShaderPack
+                    | Kind::ResourcePack
+                    | Kind::DataPack => true,
+                    Kind::Modpack | Kind::Other(_) => false,
+                }
+    }
+
     /// Exact lookup only. Absence lets the caller prepare from source.
     pub fn native_binary(
         &self,
@@ -599,7 +631,7 @@ impl Index {
         served: &[impl AsRef<str>],
     ) -> Option<&'a Version> {
         project.versions.iter().find(|v| {
-            v.game == game
+            v.targets(&project.kind, game)
                 && v.capabilities.unknown().is_empty()
                 && !needs_other_shader_api(project, v, served)
                 && self.revoked(&project.id, &v.file.sha256).is_none()
