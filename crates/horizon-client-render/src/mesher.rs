@@ -2565,10 +2565,11 @@ impl<'a> Tints<'a> {
         let first_z = (bz - r).wrapping_sub(2) >> 2;
         let span = dim / 4 + 2;
         let (mut red, mut green, mut blue) = (0u32, 0u32, 0u32);
-        if cells.is_empty() {
+        let was_empty = cells.is_empty();
+        if was_empty {
             cells.resize(dim * dim, UNSET);
         }
-        if r > 0 && r <= 7 {
+        if r > 0 && r <= 7 && !was_empty && !matches!(resolver, Resolver::Mod(_)) {
             let diam = (2 * r + 1) as usize;
             let n = (diam * diam) as u32;
             let mut horiz = [[0u32; 3]; 30 * 16];
