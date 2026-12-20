@@ -559,7 +559,7 @@ impl Game<'_> {
             return false;
         };
         let lock = horizon_client::item_render::tag_json(lock);
-        let hand = hand.map(item_view);
+        let hand = hand.map(|s| item_view(s, &self.items().component_defaults));
         !adv::can_unlock(&lock, spectator, hand.as_ref(), &View(self))
     }
 }
@@ -1061,10 +1061,10 @@ impl Game<'_> {
             return EntityView::default();
         };
         let mut eq: [Option<ItemView>; 7] = Default::default();
-        eq[0] = self.held().map(item_view);
-        eq[1] = self.offhand.as_ref().map(item_view);
+        eq[0] = self.held().map(|s| item_view(s, &self.items().component_defaults));
+        eq[1] = self.offhand.as_ref().map(|s| item_view(s, &self.items().component_defaults));
         for (i, a) in self.armor.iter().enumerate() {
-            eq[2 + i] = a.as_ref().map(item_view);
+            eq[2 + i] = a.as_ref().map(|s| item_view(s, &self.items().component_defaults));
         }
         let vehicle = self.riding.and_then(|id| {
             self.mobs
@@ -1231,7 +1231,7 @@ impl Game<'_> {
         equipment[3] = slot(m.extra.slot_id(horizon_items::equipment::CHEST));
         equipment[4] = slot(m.extra.slot_id(horizon_items::equipment::LEGS));
         equipment[5] = slot(m.extra.slot_id(horizon_items::equipment::FEET));
-        equipment[6] = m.extra.body_stack().map(item_view);
+        equipment[6] = m.extra.body_stack().map(|s| item_view(s, &self.items().component_defaults));
         // Only the new snapshot is adopted; the existing view fields stay as
         // constructed above. Body and other view consumers stay unprojected.
         use horizon_client::mobs::finalize;
@@ -1990,7 +1990,7 @@ impl Game<'_> {
             .chain(self.armor.iter())
             .chain(std::iter::once(&self.offhand))
             .flatten()
-            .map(item_view)
+            .map(|s| item_view(s, &self.items().component_defaults))
             .collect();
         // InventoryChangeTrigger slots: occupied, full and empty counts.
         let all: Vec<&Option<ItemStack>> = self
@@ -2246,7 +2246,7 @@ impl Game<'_> {
     ) {
         let me = self.player_entity_for("minecraft:killed_by_arrow");
         let victims = victims.to_vec();
-        let weapon = weapon.map(item_view);
+        let weapon = weapon.map(|s| item_view(s, &self.items().component_defaults));
         self.trigger("minecraft:killed_by_arrow", move |c, w| {
             adv::killed_by_arrow(c, &me, &victims, weapon.as_ref(), w)
         });
@@ -2887,7 +2887,7 @@ impl Game<'_> {
         #[cfg(test)]
         crate::game::block_use_completion_tests::record(name, stack);
         let me = self.player_entity_for(name);
-        let it = stack.map(item_view);
+        let it = stack.map(|s| item_view(s, &self.items().component_defaults));
         let centre = pos.map(|c| f64::from(c) + 0.5);
         self.trigger(name, move |c, w| {
             let player = adv::Entities {
@@ -2990,7 +2990,7 @@ impl Game<'_> {
             return;
         };
         let me = self.player_entity_for("minecraft:bee_nest_destroyed");
-        let tool = tool.map(item_view).unwrap_or_default();
+        let tool = tool.map(|s| item_view(s, &self.items().component_defaults)).unwrap_or_default();
         self.trigger("minecraft:bee_nest_destroyed", move |c, w| {
             let pctx = adv::Entities {
                 this: Some(&me),
