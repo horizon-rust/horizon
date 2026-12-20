@@ -292,23 +292,12 @@ pub fn push_sprite(out: &mut String, id: &str) {
     out.push_str(path);
 }
 /// Namespaced effect ids for mob effect storage; a mod's id already is.
-pub fn namespaced(id: &'static str) -> &'static str {
-    static IDS: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    let key = id.strip_prefix("minecraft:").unwrap_or(id);
-    IDS.get_or_init(|| {
-        EFFECTS
-            .iter()
-            .map(|e| {
-                (
-                    e.id,
-                    &*Box::leak(format!("minecraft:{}", e.id).into_boxed_str()),
-                )
-            })
-            .collect()
-    })
-    .get(key)
-    .copied()
-    .unwrap_or(id)
+pub fn namespaced(id: &str) -> std::borrow::Cow<'_, str> {
+    if id.contains(':') {
+        std::borrow::Cow::Borrowed(id)
+    } else {
+        std::borrow::Cow::Owned(format!("minecraft:{id}"))
+    }
 }
 /// A `Potion`: id, name suffix (`item.minecraft.potion.effect.<name>`) and
 /// effects as (effect, duration ticks, amplifier).
@@ -574,7 +563,7 @@ mod tests {
         assert_eq!(effect("speed").unwrap().sort_order, 3402751);
         assert!(effect("glow").is_none() && effect("ruby:late").is_none());
         assert!(is_mod_effect(glow.id) && !is_mod_effect("speed"));
-        assert!(!is_mod_effect(namespaced("speed")));
+        assert!(!is_mod_effect(&namespaced("speed")));
         assert_eq!(namespaced(glow.id), "ruby:glow");
         assert_eq!(effect("minecraft:speed").unwrap().id, "speed");
         let ids: Vec<_> = all_effects().map(|e| e.id).collect();
