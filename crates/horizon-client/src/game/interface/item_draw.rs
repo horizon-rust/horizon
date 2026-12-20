@@ -1193,7 +1193,8 @@ fn item_hdr_light(state: &ItemRenderState, light: u32) -> u32 {
 }
 
 /// `GuiGraphicsExtractor.item`'s catch category ("Item being rendered"):
-/// the detail keys its `setDetail` calls use.
+/// the detail keys its `setDetail` calls use (the ones [`item_crash_details`] gives).
+#[cfg(test)]
 const ITEM_CRASH_KEYS: [&str; 3] = ["Item Type", "Item Components", "Item Foil"];
 
 /// Those three details of `stack` (`ItemStack.getItem` / `getComponents` /
@@ -1213,37 +1214,47 @@ fn item_crash_details(stack: &ItemStack, foil: bool) -> [(&'static str, String);
     ]
 }
 
-/// [`item_crash_details`] as crash details for one item draw: set on entry
-/// (the report is built at panic time, before any unwind), the values they
-/// replace restored on exit, unwind included.
-struct ItemCrashGuard {
-    previous: [Option<String>; 3],
+thread_local! {
+    /// The items this thread is drawing, innermost last: a stack (two `Arc` clones) and the
+    /// game's `hasFoil` answer, with nothing formatted until a crash report asks.
+    static ITEMS_BEING_DRAWN: RefCell<Vec<(ItemStack, bool)>> = const { RefCell::new(Vec::new()) };
 }
+
+/// The crash report's lines for the innermost item this thread is drawing (see
+/// [`ItemCrashGuard`]); the report asks on the panicking thread, before any unwind.
+fn item_crash_lines() -> Vec<(&'static str, String)> {
+    ITEMS_BEING_DRAWN.with(|items| {
+        items
+            .try_borrow()
+            .ok()
+            .and_then(|items| items.last().map(|(stack, foil)| item_crash_details(stack, *foil)))
+            .map(Vec::from)
+            .unwrap_or_default()
+    })
+}
+
+/// [`item_crash_details`] as crash details for one item draw: in force from entry (the report
+/// is built at panic time, before any unwind) until the guard drops, unwind included, when the
+/// draw it nests in (if any) is the one reported again. The strings are formatted by the report
+/// builder, not per draw: entry only pushes a clone of the stack.
+struct ItemCrashGuard;
 
 impl ItemCrashGuard {
     fn new(stack: &ItemStack, foil: bool) -> Self {
-        let current = mod_api::content::crash::details();
-        let previous = ITEM_CRASH_KEYS.map(|key| {
-            current
-                .iter()
-                .find(|(name, _)| *name == key)
-                .map(|(_, value)| value.clone())
-        });
-        for (key, value) in item_crash_details(stack, foil) {
-            mod_api::content::crash::set_detail(key, value);
-        }
-        Self { previous }
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        REGISTERED.call_once(|| horizon_client::crash::register_lazy_details(item_crash_lines));
+        ITEMS_BEING_DRAWN.with(|items| items.borrow_mut().push((stack.clone(), foil)));
+        Self
     }
 }
 
 impl Drop for ItemCrashGuard {
     fn drop(&mut self) {
-        for (key, previous) in ITEM_CRASH_KEYS.iter().zip(self.previous.iter()) {
-            match previous {
-                Some(value) => mod_api::content::crash::set_detail(key, value.clone()),
-                None => mod_api::content::crash::clear_detail(key),
+        ITEMS_BEING_DRAWN.with(|items| {
+            if let Ok(mut items) = items.try_borrow_mut() {
+                items.pop();
             }
-        }
+        });
     }
 }
 
@@ -1714,12 +1725,15 @@ mod tests {
         );
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _guard = ItemCrashGuard::new(&stack, true);
-            let mut present: Vec<_> = mod_api::content::crash::details()
+            let mut present: Vec<_> = horizon_client::crash::system_details("client")
                 .into_iter()
-                .filter(|(key, _)| ITEM_CRASH_KEYS.contains(key))
+                .filter(|(key, _)| ITEM_CRASH_KEYS.contains(&key.as_str()))
                 .collect();
             present.sort();
-            let mut expected = item_crash_details(&stack, true).to_vec();
+            let mut expected: Vec<_> = item_crash_details(&stack, true)
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect();
             expected.sort();
             assert_eq!(present, expected);
             panic!("item draw panic");
@@ -1734,10 +1748,30 @@ mod tests {
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
             .unwrap_or("");
         assert_eq!(message, "item draw panic");
-        let left: Vec<_> = mod_api::content::crash::details()
+        let left: Vec<_> = horizon_client::crash::system_details("client")
             .into_iter()
-            .filter(|(key, _)| ITEM_CRASH_KEYS.contains(key))
+            .filter(|(key, _)| ITEM_CRASH_KEYS.contains(&key.as_str()))
             .collect();
         assert!(left.is_empty(), "restored after the draw: {left:?}");
+    }
+
+    /// A draw inside a draw reports the inner item, and the outer one again once it ends.
+    #[test]
+    fn item_crash_guard_nests() {
+        let outer = ItemStack::new("minecraft:diamond", 1);
+        let inner = ItemStack::new("minecraft:stick", 1);
+        let reported = || item_crash_lines().into_iter().next().map(|(_, value)| value);
+        assert_eq!(reported(), None);
+        let first = ItemCrashGuard::new(&outer, false);
+        assert_eq!(reported().as_deref(), Some("minecraft:diamond"));
+        {
+            let _second = ItemCrashGuard::new(&inner, true);
+            assert_eq!(reported().as_deref(), Some("minecraft:stick"));
+            assert_eq!(item_crash_lines()[2].1, "true");
+        }
+        assert_eq!(reported().as_deref(), Some("minecraft:diamond"));
+        assert_eq!(item_crash_lines()[2].1, "false");
+        drop(first);
+        assert_eq!(reported(), None);
     }
 }

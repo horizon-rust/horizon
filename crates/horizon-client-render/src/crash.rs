@@ -450,8 +450,45 @@ pub fn system_details(side: &str) -> Vec<(String, String)> {
             .filter(|(k, _)| side != "server" || *k != "Render Settings")
             .map(|(k, v)| (k.to_owned(), v)),
     );
+    // What this thread is doing right now, formatted only here (see `register_lazy_details`):
+    // a value replaces the one set under its key, else it follows the set ones.
+    for (key, value) in lazy_details() {
+        match out.iter_mut().find(|(k, _)| k == key) {
+            Some(entry) => entry.1 = value,
+            None => out.push((key.to_owned(), value)),
+        }
+    }
     out.extend(mod_lines(false));
     out
+}
+
+/// One source of report details that costs nothing until a report is built: it answers for the
+/// calling thread's own state (a thread-local the hot path pushes a cheap handle to), so the
+/// hot path never formats a `String` or touches the shared detail list.
+pub type LazyDetails = fn() -> Vec<(&'static str, String)>;
+
+static LAZY_DETAILS: Mutex<Vec<LazyDetails>> = Mutex::new(Vec::new());
+
+/// Registers `provider` once (a second registration of the same function is a no-op). Every report
+/// asks each provider, on the thread that is building the report (the panicking one, at panic time,
+/// before any unwind), for lines that [`system_details`] then adds to those set with [`set_detail`].
+/// A value a provider gives replaces the one set under the same key.
+pub fn register_lazy_details(provider: LazyDetails) {
+    let mut providers = LAZY_DETAILS.lock().unwrap_or_else(|e| e.into_inner());
+    if !providers.iter().any(|known| *known as usize == provider as usize) {
+        providers.push(provider);
+    }
+}
+
+/// The registered providers' lines, in registration order. Never blocks: the report may be
+/// written from a panic hook, where a lock another thread holds must not stop it.
+fn lazy_details() -> Vec<(&'static str, String)> {
+    let providers: Vec<LazyDetails> = match LAZY_DETAILS.try_lock() {
+        Ok(providers) => providers.clone(),
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().clone(),
+        Err(std::sync::TryLockError::WouldBlock) => return Vec::new(),
+    };
+    providers.into_iter().flat_map(|provider| provider()).collect()
 }
 
 /// The lines mods put under a report's title, `<mod id>: <text>`.
@@ -1800,5 +1837,53 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert!(seen[0].contains("other test failure"), "{}", seen[0]);
         assert!(seen[1].contains("matched panic"), "{}", seen[1]);
+    }
+
+    thread_local! {
+        static LAZY_STATE: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) };
+    }
+
+    fn lazy_state_provider() -> Vec<(&'static str, String)> {
+        LAZY_STATE
+            .with(|state| *state.borrow())
+            .map(|value| vec![("Lazy Test", value.to_owned())])
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn lazy_details_are_asked_on_the_reporting_thread_and_replace_a_set_value() {
+        register_lazy_details(lazy_state_provider);
+        // A second registration of the same function adds nothing.
+        register_lazy_details(lazy_state_provider);
+        let own = |details: &[(String, String)]| {
+            details
+                .iter()
+                .filter(|(key, _)| key == "Lazy Test")
+                .map(|(_, value)| value.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(own(&system_details("client")).is_empty(), "nothing pushed yet");
+        LAZY_STATE.with(|state| *state.borrow_mut() = Some("drawing"));
+        assert_eq!(own(&system_details("client")), ["drawing"]);
+        // Another thread has its own state: this thread's value is not in its report.
+        let other = std::thread::spawn(|| own_lazy(&system_details("client")))
+            .join()
+            .unwrap();
+        assert!(other.is_empty(), "{other:?}");
+        // A value a provider gives wins over one set under the same key, in place.
+        set_detail("Lazy Test", "set");
+        let details = system_details("client");
+        assert_eq!(own(&details), ["drawing"]);
+        clear_detail("Lazy Test");
+        LAZY_STATE.with(|state| *state.borrow_mut() = None);
+        assert!(own(&system_details("client")).is_empty());
+    }
+
+    fn own_lazy(details: &[(String, String)]) -> Vec<String> {
+        details
+            .iter()
+            .filter(|(key, _)| key == "Lazy Test")
+            .map(|(_, value)| value.clone())
+            .collect()
     }
 }
