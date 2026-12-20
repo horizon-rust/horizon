@@ -589,6 +589,10 @@ mod witness_tests;
 mod hurt_gossip_tests;
 
 #[cfg(test)]
+#[path = "tests/villager_pickup_loot_tests.rs"]
+mod pickup_loot_tests;
+
+#[cfg(test)]
 mod birth_tests {
     use super::*;
     use horizon_client::mobs::MobEvent;
