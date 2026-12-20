@@ -3026,7 +3026,7 @@ mod tests {
         let view = glam::Mat4::look_at_rh(glam::Vec3::ZERO, glam::Vec3::NEG_Y, glam::Vec3::NEG_Z);
         let view_proj = proj * view;
         let frustum = crate::gfx::Frustum::from_view_projection(view_proj);
-        let planes = frustum.planes.map(|p| p.to_array());
+        let planes = frustum.planes().map(|p| p.to_array());
 
         let mut globals: crate::gfx::Globals = bytemuck::Zeroable::zeroed();
         globals.view_proj = view_proj.to_cols_array_2d();
@@ -3617,7 +3617,7 @@ mod tests {
         let view = glam::Mat4::look_at_rh(glam::Vec3::ZERO, glam::Vec3::NEG_Y, glam::Vec3::NEG_Z);
         let view_proj = proj * view;
         let frustum = crate::gfx::Frustum::from_view_projection(view_proj);
-        let planes = frustum.planes.map(|p| p.to_array());
+        let planes = frustum.planes().map(|p| p.to_array());
 
         let mut globals: crate::gfx::Globals = bytemuck::Zeroable::zeroed();
         globals.view_proj = view_proj.to_cols_array_2d();
@@ -4702,7 +4702,7 @@ mod tests {
         let view = glam::Mat4::look_at_rh(glam::Vec3::ZERO, glam::Vec3::NEG_Y, glam::Vec3::NEG_Z);
         let view_proj = proj * view;
         let frustum = crate::gfx::Frustum::from_view_projection(view_proj);
-        let planes = frustum.planes.map(|p| p.to_array());
+        let planes = frustum.planes().map(|p| p.to_array());
 
         let mut globals: crate::gfx::Globals = bytemuck::Zeroable::zeroed();
         globals.view_proj = view_proj.to_cols_array_2d();
@@ -5391,7 +5391,7 @@ mod tests {
         let view = glam::Mat4::look_at_rh(glam::Vec3::ZERO, glam::Vec3::NEG_Y, glam::Vec3::NEG_Z);
         let view_proj = proj * view;
         let frustum = crate::gfx::Frustum::from_view_projection(view_proj);
-        let planes = frustum.planes.map(|p| p.to_array());
+        let planes = frustum.planes().map(|p| p.to_array());
 
         let mut globals: crate::gfx::Globals = bytemuck::Zeroable::zeroed();
         globals.view_proj = view_proj.to_cols_array_2d();
