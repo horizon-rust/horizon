@@ -965,6 +965,25 @@ fn fetch_into(
     api: bool,
 ) -> Result<(Index, Vec<u8>), Unread> {
     let tag = format!("sdk-{build}");
+    // A cached list from before this SDK was published names no tag for it, and the by-name
+    // fallback then checks the release's signed sums against the list's keys, which are not the
+    // keys the SDK release was signed with: refresh Horizon's lists once, and only a refreshed
+    // list that now names the tag replaces the trust this fetch started from (#25144). Refreshing
+    // goes through the signed snapshot like any other read, so signature and rollback checks are
+    // the same ones a caller-side refresh already makes; a failed refresh keeps the given trust.
+    let refreshed = if matches!(base, Base::Dist { .. })
+        && trust.list.as_ref().and_then(|list| list.tag(&tag)).is_none()
+    {
+        Trust::read(base, true).ok().filter(|fresh| {
+            fresh
+                .list
+                .as_ref()
+                .is_some_and(|list| list.tag(&tag).is_some())
+        })
+    } else {
+        None
+    };
+    let trust = refreshed.as_ref().unwrap_or(trust);
     let hosts = base.hosts(trust);
     let listed = trust.list.as_ref().and_then(|list| list.tag(&tag));
     let (bytes, index, proof) = first_of_release(&hosts, |host| {

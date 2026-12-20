@@ -33,6 +33,22 @@ fn listing(base: &Path, tags: &[&str]) -> Releases {
     }
 }
 
+/// A Dist base whose hosts serve no signed list naming the SDK: the fetch's one refresh finds no
+/// such list and leaves the given trust alone, so the by-name signature path still fetches (#25144).
+#[test]
+fn a_dist_fetch_whose_refresh_finds_no_list_still_fetches_by_name() {
+    let (base, key) = release(None);
+    let port = serve(vec![base.path().to_owned()]);
+    let records = tempfile::tempdir().unwrap();
+    let source = Base::Dist {
+        bases: vec![format!("http://127.0.0.1:{port}/0/{{tag}}/{{file}}")],
+        records: records.path().join("dist"),
+    };
+    let project = tempfile::tempdir().unwrap();
+    let pinned = fetch(&source, &trusting(key), BUILD, &project.path().join(DIR), false).unwrap();
+    assert_eq!(pinned.build, BUILD);
+}
+
 /// CI publishes an SDK before its Nightly exists, so its `sdk.json` names no Nightly: the Nightly's
 /// tag still finds it by the commit it starts with.
 #[test]
