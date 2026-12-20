@@ -312,15 +312,15 @@ pub const ITEM_FLUIDS: ItemCapabilityKey<dyn ResourceHandler<FluidResource>> = I
         let glass = host.item_key(&BOTTLE_IDS[0]);
         let potion = host.item_key(&BOTTLE_IDS[1]);
         let water = host.fluid_key("minecraft:water");
-        if let (Some(glass), Some(potion), Some(water)) = (glass, potion, water) {
-            if stack.item() == glass || stack.item() == potion {
-                return Some(Box::new(GameBottle {
-                    place: place.clone(),
-                    glass,
-                    potion,
-                    water,
-                }) as Box<dyn ResourceHandler<FluidResource>>);
-            }
+        if let (Some(glass), Some(potion), Some(water)) = (glass, potion, water)
+            && (stack.item() == glass || stack.item() == potion)
+        {
+            return Some(Box::new(GameBottle {
+                place: place.clone(),
+                glass,
+                potion,
+                water,
+            }) as Box<dyn ResourceHandler<FluidResource>>);
         }
         let empty = host.item_key(&BUCKET_IDS[0])?;
         if stack.item() != empty && host.bucket_fluid(stack.item()).is_none() {
