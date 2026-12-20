@@ -603,6 +603,23 @@ mod tests {
         assert_eq!(level.stop_tick(), Err(TickError::NotCollecting));
     }
     #[test]
+    fn a_stopped_pass_keeps_an_unreached_tick_that_was_scheduled_again() {
+        let mut level = level();
+        let unreached = tick(0, 1, 5, 0, 1);
+        level.schedule(tick(0, 0, 5, 0, 0));
+        level.schedule(unreached);
+        level.begin_tick(5, 10, |_| true).unwrap();
+        assert_eq!(level.next_tick().unwrap().unwrap().pos.x, 0);
+        let later = level.schedule(tick(0, 1, 100, 0, 2));
+        assert_eq!(later, ScheduleResult::Added);
+        level.stop_tick().unwrap();
+        assert_eq!(level.count(), 1);
+        level.begin_tick(6, 10, |_| true).unwrap();
+        assert_eq!(level.next_tick().unwrap(), Some(unreached));
+        assert_eq!(level.next_tick().unwrap(), None);
+        level.finish_tick().unwrap();
+    }
+    #[test]
     fn copying_active_ticks_preserves_relative_order_and_wraps() {
         let mut level = level();
         level.schedule(tick(0, 0, 0, 0, i64::MAX - 1));
@@ -1292,10 +1309,24 @@ impl LevelTicks {
         Ok(())
     }
     /// [`Self::finish_tick`] for a pass that may have stopped early: due ticks it did not reach
-    /// go back to their chunks with the time and order they had, so the next pass runs them.
+    /// go back to their chunks with the time and order they had, so the next pass runs them. Each
+    /// replaces a tick of its kind and position scheduled during the pass: the first one wins, as
+    /// in [`ChunkTicks::schedule`].
     pub fn stop_tick(&mut self) -> Result<(), TickError> {
         if !self.collecting {
             return Err(TickError::NotCollecting);
+        }
+        let mut replaced: FxHashMap<i64, FxHashSet<(TickTypeId, BlockPos)>> = FxHashMap::default();
+        for tick in &self.to_run {
+            if self.has_scheduled(tick.pos, tick.kind) {
+                let key = tick.pos.chunk().pack();
+                replaced.entry(key).or_default().insert(tick.key());
+            }
+        }
+        for (key, again) in replaced {
+            if let Some(chunk) = self.chunks.get_mut(&key) {
+                chunk.remove_if(|tick| again.contains(&tick.key()));
+            }
         }
         while let Some(tick) = self.to_run.pop_front() {
             self.schedule(tick);

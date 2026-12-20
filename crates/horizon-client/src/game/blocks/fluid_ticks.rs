@@ -106,6 +106,16 @@ impl<N: LoopMod, T: FluidTickSlot> FluidTickSlot for Attributed<N, T> {
     }
 }
 
+/// Closes the fluid tick pass however it ends: after a slot's panic or an error too, the due
+/// ticks it did not reach stay due and the next pass can begin.
+struct OpenPass<'g, 'a>(&'g mut Game<'a>);
+impl Drop for OpenPass<'_, '_> {
+    fn drop(&mut self) {
+        let game = &mut *self.0;
+        (game.res.behaviours()).scheduled_finish(&mut game.block_ticks, true);
+    }
+}
+
 impl Game<'_> {
     /// The published loop `fluids.tick` (`published_loops.rs`): with no `[[native.loop]]` mod its
     /// slot is `()`, and a mod build installs its own copy of this function, with the mods' slots,
@@ -123,11 +133,13 @@ impl Game<'_> {
         if !self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, true)) {
             return Ok(());
         }
+        let pass = OpenPass(self);
+        let this = &mut *pass.0;
         loop {
             // Due ticks run against one level while each leaves nothing for the game to apply
             // (level events, spilled items or orbs): the next one would see the same level built
             // again.
-            let more = self.with_level(|b, level, ticks| {
+            let more = this.with_level(|b, level, ticks| {
                 loop {
                     let (more, stopped) = if S::CUSTOM {
                         let slot = &mut *slot;
@@ -174,14 +186,14 @@ impl Game<'_> {
                     }
                 }
             });
-            if !self.level_events.is_empty() {
-                self.process_level_events()?;
+            if !this.level_events.is_empty() {
+                this.process_level_events()?;
             }
             if !more {
                 break;
             }
         }
-        self.with_level(|b, _, ticks| b.scheduled_finish(ticks, true));
+        this.with_level(|b, _, ticks| b.scheduled_finish(ticks, true));
         Ok(())
     }
 }
@@ -261,6 +273,30 @@ mod tests {
             place_water_and_schedule(game, source, 10);
             game.tick_scheduled_fluids().unwrap();
             assert_eq!(block_name(game, BlockPos::new(5, 64, 4)), "minecraft:water");
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_slot_s_panic_leaves_the_unreached_ticks_due() {
+        struct Panics;
+        impl FluidTickSlot for Panics {
+            fn before(&mut self, _: &mut FluidTick<'_, '_, '_, '_>) -> LoopFlow {
+                panic!("fixture")
+            }
+        }
+
+        with_floor(|game| {
+            place_water_and_schedule(game, BlockPos::new(2, 64, 2), 6);
+            place_water_and_schedule(game, BlockPos::new(10, 64, 10), 10);
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                game.tick_scheduled_fluids_with(&mut Panics)
+            }));
+            assert!(caught.is_err());
+            let beside = BlockPos::new(11, 64, 10);
+            assert_eq!(block_name(game, beside), "minecraft:air");
+            game.tick_scheduled_fluids().unwrap();
+            assert_eq!(block_name(game, beside), "minecraft:water");
         });
     }
 

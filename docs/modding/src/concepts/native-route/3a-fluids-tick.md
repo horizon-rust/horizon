@@ -76,7 +76,7 @@ The cursor `tick` has:
 | --- | --- |
 | `LoopFlow::Continue` | Vanilla's fluid tick runs once every other slot also continues and the block at `pos` still holds the same fluid kind. |
 | `LoopFlow::Skip` | Vanilla's fluid tick does not run for this tick, it is not deferred, and no `after` runs for it. |
-| `LoopFlow::Stop` | This fluid tick and its `after` do not run, and no further due one runs this game tick: the ones left run next tick. |
+| `LoopFlow::Stop` | This fluid tick and its `after` do not run, and no further due one runs this game tick: the ones left run next tick. If a slot scheduled the same fluid again at the position of one left, only the one left stays. |
 
 ## What you can rely on
 
@@ -90,7 +90,8 @@ The cursor `tick` has:
   water levels 0 to 8, so finite-volume levels above 8 or per-block volumes have to live in your mod's own block or
   chunk data (for example, attachments on `tick.level.world`).
 - A panic in a slot is reported naming your mod and the loop: `in native mod <id>, hook loop fluids.tick, part
-  <id>::<Type>`. Subsequent calls on that `Game` run the loop without any mod's slots.
+  <id>::<Type>`. Subsequent calls on that `Game` run the loop without any mod's slots, starting with the due
+  ticks the slot's pass did not reach.
 
 ## Mixins on the loop
 
