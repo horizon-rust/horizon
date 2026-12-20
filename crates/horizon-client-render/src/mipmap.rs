@@ -133,6 +133,15 @@ fn alpha_test_coverage(image: &Image, alpha_ref: f32, alpha_scale: f32) -> f32 {
         for x in 0..width - 1 {
             let xu = x as usize;
             let (a00, a10, a01, a11) = (top[xu], top[xu + 1], bottom[xu], bottom[xu + 1]);
+            // `fx` and `fy` are exact dyadic rationals (1/8..7/8), so a uniform 2x2
+            // cell that is entirely above or at/below `alpha_ref` skips the 4x4 loop.
+            if a00.min(a10).min(a01).min(a11) > alpha_ref {
+                coverage += 1.0;
+                continue;
+            }
+            if a00.max(a10).max(a01).max(a11) <= alpha_ref {
+                continue;
+            }
             let mut texel = 0.0f32;
             for sy in 0..4 {
                 let fy = (sy as f32 + 0.5) / 4.0;
