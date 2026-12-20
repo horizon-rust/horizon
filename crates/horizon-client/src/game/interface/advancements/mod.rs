@@ -283,6 +283,9 @@ impl adv::World for View<'_, '_> {
     fn predicate(&self, id: &str) -> Option<&Value> {
         self.0.fns.store.predicates.get(id)
     }
+    fn item_prototype(&self, item: &str) -> Option<&horizon_core::nbt::Compound> {
+        self.0.items().component_defaults.get(item)
+    }
     /// The entity a relation names (`TargetedEntityPredicate`): the local
     /// player with every fact a player predicate may read, or a live mob by
     /// id. The view names its own target rather than expanding it, so a
@@ -453,6 +456,9 @@ impl<'a, 'g> CachedView<'a, 'g> {
 impl adv::World for CachedView<'_, '_> {
     fn predicate(&self, id: &str) -> Option<&Value> {
         self.game.fns.store.predicates.get(id)
+    }
+    fn item_prototype(&self, item: &str) -> Option<&horizon_core::nbt::Compound> {
+        self.game.items().component_defaults.get(item)
     }
     fn dimension(&self) -> &str {
         self.game.dim.id()

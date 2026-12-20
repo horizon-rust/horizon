@@ -533,6 +533,104 @@ fn item_predicate_reads_bare_component_keys() {
     let bare = serde_json::json!({"components": {"minecraft:potion_contents": "swiftness"}});
     assert!(item(&bare, &potion, &Flat));
 }
+/// `DataComponentExactPredicate.test` reads `ItemStack.getComponents`: the
+/// item prototype under the stack's patch. A component left at its default
+/// matches its default value (Incendium's grindstone check asks for
+/// `repair_cost` 0); one the patch sets or removes reads as the patch says.
+#[test]
+fn exact_components_read_the_item_prototype_under_the_patch() {
+    use horizon_core::nbt::{Compound, JavaString, Tag};
+    struct Prototypes(Compound);
+    impl World for Prototypes {
+        fn dimension(&self) -> &str {
+            Flat.dimension()
+        }
+        fn weather(&self) -> (bool, bool) {
+            Flat.weather()
+        }
+        fn biome(&self, p: [i32; 3]) -> String {
+            Flat.biome(p)
+        }
+        fn structures(&self, p: [i32; 3]) -> Vec<String> {
+            Flat.structures(p)
+        }
+        fn block(&self, p: [i32; 3]) -> (String, BTreeMap<String, String>) {
+            Flat.block(p)
+        }
+        fn fluid(&self, p: [i32; 3]) -> Option<String> {
+            Flat.fluid(p)
+        }
+        fn can_see_sky(&self, p: [i32; 3]) -> bool {
+            Flat.can_see_sky(p)
+        }
+        fn light(&self, p: [i32; 3]) -> i32 {
+            Flat.light(p)
+        }
+        fn smokey(&self, p: [i32; 3]) -> bool {
+            Flat.smokey(p)
+        }
+        fn in_tag(&self, registry: &str, tag: &str, id: &str) -> bool {
+            Flat.in_tag(registry, tag, id)
+        }
+        fn item_prototype(&self, item: &str) -> Option<&Compound> {
+            (item == "minecraft:iron_sword").then_some(&self.0)
+        }
+    }
+    let w = Prototypes(Compound::from([
+        (JavaString::from("minecraft:max_damage"), Tag::Int(250)),
+        (JavaString::from("minecraft:repair_cost"), Tag::Int(0)),
+    ]));
+    let patch = |entries: &[(&str, Tag)]| ItemView {
+        id: "minecraft:iron_sword".into(),
+        count: 1,
+        components: Some(Tag::Compound(
+            entries
+                .iter()
+                .map(|(k, v)| (JavaString::from(*k), v.clone()))
+                .collect(),
+        )),
+        ..Default::default()
+    };
+    let plain = ItemView {
+        id: "minecraft:iron_sword".into(),
+        count: 1,
+        ..Default::default()
+    };
+    let repaired = patch(&[("minecraft:repair_cost", Tag::Int(5))]);
+    let unbounded = patch(&[("!minecraft:max_damage", Tag::Compound(Compound::new()))]);
+    let wants = |c: serde_json::Value| serde_json::json!({ "components": c });
+    let max_250 = wants(serde_json::json!({"minecraft:max_damage": 250}));
+    let cost_0 = wants(serde_json::json!({"minecraft:repair_cost": 0}));
+    let cost_5 = wants(serde_json::json!({"minecraft:repair_cost": 5}));
+    assert!(
+        item(&max_250, &plain, &w),
+        "a plain sword has its prototype's max_damage"
+    );
+    assert!(!item(
+        &wants(serde_json::json!({"minecraft:max_damage": 251})),
+        &plain,
+        &w
+    ));
+    assert!(
+        item(&cost_0, &plain, &w),
+        "an unrepaired stack reads repair_cost 0"
+    );
+    assert!(!item(&cost_5, &plain, &w));
+    assert!(item(&cost_5, &repaired, &w), "the patch's value wins");
+    assert!(!item(&cost_0, &repaired, &w));
+    assert!(
+        item(&max_250, &repaired, &w),
+        "the rest still reads the prototype"
+    );
+    assert!(
+        !item(&max_250, &unbounded, &w),
+        "a removed component is absent"
+    );
+    assert!(
+        !item(&cost_0, &plain, &Flat),
+        "no prototype without an item registry"
+    );
+}
 /// `PassengerPredicate.matches`: ride_a_boat_with_a_goat's vehicle holds a goat.
 #[test]
 fn passenger_predicate_needs_a_matching_passenger() {

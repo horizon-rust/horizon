@@ -807,6 +807,11 @@ pub trait World {
     fn entity_view(&self, _who: crate::mobs::Who) -> Option<EntityView> {
         None
     }
+    /// Item `item`'s prototype components (`Item.components()`), read where a
+    /// stack's patch leaves a component out. `None` without an item registry.
+    fn item_prototype(&self, _item: &str) -> Option<&horizon_core::nbt::Compound> {
+        None
+    }
 }
 /// An item stack as predicates see it.
 #[derive(Clone, Debug, Default)]
@@ -822,7 +827,7 @@ pub struct ItemView {
     /// family unprojected and unsupported; an empty compound is actual absence.
     pub custom_data: Option<horizon_core::nbt::Tag>,
     /// The stack's component patch as saved (`components_tag`); prototype
-    /// defaults are not in it.
+    /// defaults are not in it (`World::item_prototype` has them).
     pub components: Option<horizon_core::nbt::Tag>,
 }
 /// Query snapshot of supported known movement, in blocks/tick, and actual fall distance.
@@ -1104,10 +1109,32 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
         );
         let (damage, data) = crate::item_data::decode_components(Some(&patch));
         let expected = crate::item_data::components_tag(damage, data.as_deref());
-        // shortcut: the patch lacks prototype defaults, so an exact match on a
-        // default-only component fails; project the defaults if a pack needs it.
-        let actual = it.components.as_ref().and_then(|c| c.get(&id));
-        if expected.as_ref().and_then(|c| c.get(&id)) != actual {
+        // `PatchedDataComponentMap.get`: a component the patch neither sets
+        // nor removes reads as the item prototype's (an unrepaired stack's
+        // `repair_cost` is the prototype's 0, an iron sword's `max_damage` 250).
+        let patched = it.components.as_ref();
+        let actual = patched.and_then(|c| c.get(&id)).or_else(|| {
+            let removed = patched.is_some_and(|c| c.get(&format!("!{id}")).is_some());
+            if removed {
+                return None;
+            }
+            w.item_prototype(&full(&it.id))
+                .and_then(|p| p.get(&horizon_core::nbt::JavaString::from(id.as_ref())))
+        });
+        // The patch codec leaves a default value out (`repair_cost` 0), so
+        // the wanted value is then the one written.
+        let raw;
+        let want = match expected.as_ref().and_then(|c| c.get(&id)) {
+            Some(want) => want,
+            None => {
+                raw = crate::scoreboard::json_to_tag(want);
+                &raw
+            }
+        };
+        let same = actual.is_some_and(|have| {
+            have == want || crate::item_data::same_component_value(&id, have, want)
+        });
+        if !same {
             return false;
         }
     }
