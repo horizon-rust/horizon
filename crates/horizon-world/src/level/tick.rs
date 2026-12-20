@@ -2054,6 +2054,31 @@ impl Behaviours {
             next_ticking(level, from).map(|min_y| (min_y, RandomTickMaskUpdate::Replace(None)))
         });
     }
+    /// The part of `ServerLevel.tickChunk` that runs in every ticking chunk
+    /// whatever its sections hold: `randomTickSpeed` draws for the precipitation
+    /// tick. A chunk with no randomly ticking section needs nothing else of
+    /// [`Self::tick_chunk_random_masked`].
+    pub fn tick_chunk_precipitation<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        chunk: ChunkPos,
+    ) {
+        let speed = level.game_rules().random_tick_speed;
+        if speed <= 0 {
+            return;
+        }
+        let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
+        horizon_threads::work::set_chunk(chunk.x, chunk.z);
+        for _ in 0..speed {
+            if level.random().next_int_bound(48).unwrap_or(1) == 0 {
+                let pos = ticks.block_random_pos(min_x, 0, min_z, 15);
+                if let Some(info) = level.precipitation(pos) {
+                    self.sim(level, ticks).precipitation_tick(info);
+                }
+            }
+        }
+    }
     /// [`Self::tick_chunk_random`], where `next_ticking` may also give the
     /// section's [`RandomTickMask`]: a drawn position in a clear group is not
     /// read, as its random tick would do nothing; one in a set group is read
@@ -2061,6 +2086,19 @@ impl Behaviours {
     /// position that did tick, the section is asked for again (its blocks may
     /// have changed): a mask is only trusted for the blocks as they are.
     pub fn tick_chunk_random_masked<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        chunk: ChunkPos,
+        next_ticking: impl FnMut(&mut L, i32) -> Option<(i32, RandomTickMaskUpdate)>,
+    ) {
+        self.tick_chunk_precipitation(level, ticks, chunk);
+        self.tick_chunk_sections_masked(level, ticks, chunk, next_ticking);
+    }
+    /// [`Self::tick_chunk_random_masked`] after its precipitation draws: the
+    /// section phase of `ServerLevel.tickChunk`, for a caller that ran
+    /// [`Self::tick_chunk_precipitation`] itself.
+    pub fn tick_chunk_sections_masked<L: LevelAccess + ?Sized>(
         &self,
         level: &mut L,
         ticks: &mut Ticks,
@@ -2079,15 +2117,6 @@ impl Behaviours {
         // still in flight, as `PistonBaseBlock.checkIfExtend`
         // (PistonBaseBlock.java:108) asks.
         let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
-        horizon_threads::work::set_chunk(chunk.x, chunk.z);
-        for _ in 0..speed {
-            if level.random().next_int_bound(48).unwrap_or(1) == 0 {
-                let pos = ticks.block_random_pos(min_x, 0, min_z, 15);
-                if let Some(info) = level.precipitation(pos) {
-                    self.sim(level, ticks).precipitation_tick(info);
-                }
-            }
-        }
         let mut from = level.min_y();
         let mut mask = None;
         while let Some((min_y, update)) = next_ticking(level, from) {

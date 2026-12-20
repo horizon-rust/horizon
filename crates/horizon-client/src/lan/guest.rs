@@ -531,6 +531,7 @@ pub struct Guest {
     /// (ServerGamePacketListenerImpl.clientLoadedTimeoutTimer): 60 at join and
     /// after a respawn, 0 once it comes.
     pub load_timeout: u8,
+    pub(super) restart_grace: Option<std::sync::Arc<super::restart::Grace>>,
     /// The hub tick until which `loading` excuses a hovering move from floating: set at a join and
     /// a respawn, and moved by nothing else.
     pub loading_exempt_until: u64,
@@ -699,6 +700,10 @@ pub struct Guest {
     pub last_death: Option<(String, [i32; 3])>,
     /// The last action sequence to acknowledge at the next tick (-1: none).
     pub ack_up_to: std::cell::Cell<i32>,
+    /// The blocks this client was told it got wrong since the last tick (`send_block_correction`).
+    /// Their block entities are sent after the acknowledgement. Each is of the level named: one
+    /// left over when the player changes level is not the new level's block.
+    pub corrected_blocks: std::cell::RefCell<Vec<(horizon_core::LevelName, [i32; 3])>>,
     /// The locator bar's `waypoint_transmit_range` and `waypoint_receive_range` of the body (None each
     /// without the attribute), as read when its attributes had the revision given
     /// (`lan_waypoints::guest_waypoint_attributes`).
@@ -1149,6 +1154,7 @@ impl Guest {
             loaded: false,
             loading: true,
             load_timeout: CLIENT_LOADED_TIMEOUT,
+            restart_grace: None,
             loading_exempt_until: 0,
             unsent_exempt_until: 0,
             center: None,
@@ -1224,6 +1230,7 @@ impl Guest {
             sent_stuck: (0, 0),
             last_death: None,
             ack_up_to: std::cell::Cell::new(-1),
+            corrected_blocks: Default::default(),
             waypoint_ranges: std::cell::Cell::new(None),
             waypoint_icon: Default::default(),
             sent_selected: 0,
