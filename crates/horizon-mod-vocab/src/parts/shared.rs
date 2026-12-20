@@ -273,7 +273,7 @@ impl<T: ?Sized> InstalledField<T> {
     }
 
     /// A sub-field of another retained field, present only when `pick` finds it.
-    pub(crate) fn try_from_field<U: ?Sized + 'static>(
+    pub(crate) fn try_from_field<U: ?Sized + Send + Sync + 'static>(
         field: InstalledField<U>,
         pick: impl Fn(&U) -> Option<&T> + Send + Sync + 'static,
     ) -> Option<Self> {
