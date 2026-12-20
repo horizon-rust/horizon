@@ -446,6 +446,7 @@ impl Game<'_> {
                 in_water: false,
                 owner: None,
                 guest: None,
+                primer: None,
                 power: 4.0,
                 used_portal: false,
                 block_state: None,
