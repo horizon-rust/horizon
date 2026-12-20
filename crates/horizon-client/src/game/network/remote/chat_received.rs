@@ -55,7 +55,10 @@ impl Game<'_> {
         player: Option<&mod_api::PlayerChatInfo>,
         line: &mut horizon_client::text::Text,
     ) -> bool {
-        if !mod_api::__private::listened(mod_api::HookId::ClientChatReceived) {
+        if !mod_api::__private::listened(mod_api::HookId::ClientChatReceived)
+            && !mod_api::__private::listened(mod_api::HookId::ClientChatReceiveGame)
+            && !mod_api::__private::listened(mod_api::HookId::ClientChatReceiveOverlay)
+        {
             return true;
         }
         let registries = self.remote.as_ref().map(|r| Arc::clone(&r.registries));
@@ -67,15 +70,38 @@ impl Game<'_> {
             return true;
         };
         let mut cancel = false;
-        self.native_client_chat_received(mod_api::__private::ClientChatReceivedCall {
-            system,
-            overlay,
-            sender,
-            chat_type: name,
-            player_message: player,
-            message: &mut message,
-            cancel: &mut cancel,
-        });
+        if mod_api::__private::listened(mod_api::HookId::ClientChatReceived) {
+            self.native_client_chat_received(mod_api::__private::ClientChatReceivedCall {
+                system,
+                overlay,
+                sender,
+                chat_type: name,
+                player_message: player,
+                message: &mut message,
+                cancel: &mut cancel,
+            });
+        }
+        if !cancel && overlay {
+            if mod_api::__private::listened(mod_api::HookId::ClientChatReceiveOverlay) {
+                self.native_client_chat_receive_overlay(
+                    mod_api::__private::ClientChatReceiveOverlayCall {
+                        message: &mut message,
+                        cancel: &mut cancel,
+                    },
+                );
+            }
+        } else if !cancel
+            && mod_api::__private::listened(mod_api::HookId::ClientChatReceiveGame)
+        {
+            self.native_client_chat_receive_game(mod_api::__private::ClientChatReceiveGameCall {
+                system,
+                sender,
+                chat_type: name,
+                player_message: player,
+                message: &mut message,
+                cancel: &mut cancel,
+            });
+        }
         if let Ok(text) = horizon_client_lib::api_text::to_engine(&message) {
             *line = text;
         }

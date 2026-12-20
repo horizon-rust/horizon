@@ -1038,6 +1038,99 @@ fn mods_replace_and_cancel_received_chat() {
     });
 }
 
+/// The split chat contracts: `client_chat_receive_game` edits and cancels
+/// non-overlay lines and `client_chat_receive_overlay` edits and cancels
+/// action-bar lines, each without the combined hook.
+#[test]
+#[ignore = "daily"]
+fn split_chat_contracts_edit_and_cancel_by_surface() {
+    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use horizon_core::nbt::Tag;
+    use horizon_protocol::{
+        connection::Pipe,
+        packets::play::{self, Clientbound as C},
+    };
+
+    struct Split;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Split {
+        fn client_chat_receive_game(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatReceiveGameEvent<'_>,
+        ) -> mod_api::Flow {
+            use mod_api::text::TextContent;
+            let TextContent::Literal(text) = &event.message.content else {
+                return mod_api::Flow::Continue;
+            };
+            if text.contains("drop") {
+                return mod_api::Flow::Cancel;
+            }
+            if event.system {
+                *event.message = mod_api::Text::literal(format!("[game] {text}"));
+            }
+            mod_api::Flow::Continue
+        }
+        fn client_chat_receive_overlay(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatReceiveOverlayEvent<'_>,
+        ) -> mod_api::Flow {
+            use mod_api::text::TextContent;
+            let TextContent::Literal(text) = &event.message.content else {
+                return mod_api::Flow::Continue;
+            };
+            if text.contains("hide") {
+                return mod_api::Flow::Cancel;
+            }
+            *event.message = mod_api::Text::literal(format!("[overlay] {text}"));
+            mod_api::Flow::Continue
+        }
+    }
+    mod_platform::__private::install(std::sync::Arc::from([mod_api::ModEntry::new(
+        "test-chat-split",
+        Box::new(Split),
+    )]));
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "ChatSplitTest").unwrap();
+        let lines = |game: &super::super::Game| -> Vec<String> {
+            game.remote
+                .as_ref()
+                .unwrap()
+                .chat
+                .iter()
+                .map(|(line, _)| line.clone())
+                .collect()
+        };
+        let system = |content: &str, overlay: bool| {
+            C::SystemChat(play::SystemChat {
+                content: Tag::String(content.into()),
+                overlay,
+            })
+        };
+        game.handle_packet(system("hello", false)).unwrap();
+        game.handle_packet(system("drop me", false)).unwrap();
+        assert_eq!(lines(game), ["[game] hello"]);
+
+        game.handle_packet(system("status", true)).unwrap();
+        assert_eq!(
+            game.titles
+                .overlay
+                .as_ref()
+                .map(horizon_client::text::Text::plain)
+                .as_deref(),
+            Some("[overlay] status")
+        );
+        game.titles.overlay = None;
+        game.handle_packet(system("hide this", true)).unwrap();
+        assert!(game.titles.overlay.is_none(), "cancelled overlay never shows");
+        assert_eq!(lines(game), ["[game] hello"], "overlay stays out of chat");
+    });
+}
+
 /// `ChatListener.handleSystemMessage`: with Hide Matched Names on (its default), a system
 /// line's `<Name>` is matched against the player list's discovered names, and a hidden
 /// player's line is dropped even after their player-list entry is gone.
