@@ -1,4 +1,5 @@
 //! The `client_chat_receive_overlay` hooks and helpers: declarations the mod API generator reads (see `hooks/mod.rs`).
+// catalog-order: append
 
 pub trait Hooks {
     /// System overlay (action bar) lines only, fired after the combined

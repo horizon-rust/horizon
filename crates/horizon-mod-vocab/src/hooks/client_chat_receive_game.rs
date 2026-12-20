@@ -1,4 +1,5 @@
 //! The `client_chat_receive_game` hooks and helpers: declarations the mod API generator reads (see `hooks/mod.rs`).
+// catalog-order: append
 
 pub trait Hooks {
     /// Every non-overlay received line (player, disguised, system game

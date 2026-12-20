@@ -1,4 +1,5 @@
 //! The `client_chat_send` hooks and helpers: declarations the mod API generator reads (see `hooks/mod.rs`).
+// catalog-order: append
 
 pub trait Hooks {
     /// Fabric-shaped send contract, fired after the combined `client_chat` hook
