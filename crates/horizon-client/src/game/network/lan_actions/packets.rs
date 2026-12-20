@@ -737,7 +737,7 @@ impl Game<'_> {
                     .update(gi, |g| g.use_on_waiting = g.use_on_waits.pop_front());
                 let hit = Hit::from_use_item_on(&p);
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
-                let place_pos = hit.place_pos();
+                let place_pos = hit.beside();
                 let before_hit = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
                 let before_place = self.world.block(place_pos[0], place_pos[1], place_pos[2]);
                 // An item put in a decorated pot: the ledger sees the hand and the pot.
