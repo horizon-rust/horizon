@@ -141,12 +141,21 @@ impl MobWorld<'_> {
         state: BlockStateId,
         resolved: &[ResolvedState],
     ) -> PathType {
+        if self.mob_hooks.is_none() {
+            return resolved
+                .get(state.0 as usize)
+                .map_or_else(|| self.data.path_type(state), ResolvedState::path_type);
+        }
         self.world
             .cached_path_type(BlockPos::new(pos[0], pos[1], pos[2]), || {
                 self.classify_state_resolved(state, pos, resolved)
             })
     }
+    #[inline]
     pub fn path_type_from_state(&self, x: i32, y: i32, z: i32) -> PathType {
+        if self.mob_hooks.is_none() {
+            return self.data.path_type(self.world.block(x, y, z));
+        }
         self.world.cached_path_type(BlockPos::new(x, y, z), || {
             let state = self.world.block(x, y, z);
             self.mob_hooks
