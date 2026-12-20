@@ -826,9 +826,21 @@ pub fn load_tag_definitions(
     kind: &str,
     overlay: &PackOverlay,
 ) -> TagDefinitions {
+    load_tag_definitions_with(root, namespaces, kind, overlay, true)
+}
+
+/// [`load_tag_definitions`], with the built-in convention layer (`c:` names no
+/// vanilla data file defines) left out when `conventions` is false.
+pub fn load_tag_definitions_with(
+    root: &Path,
+    namespaces: &[String],
+    kind: &str,
+    overlay: &PackOverlay,
+    conventions: bool,
+) -> TagDefinitions {
     let mut definitions = TagDefinitions::default();
     let folder = format!("tags/{kind}");
-    for (id, entries) in horizon_core::convention_tags::defaults(kind) {
+    for (id, entries) in horizon_core::convention_tags::defaults(kind).filter(|_| conventions) {
         if !overlay.hides_id(&folder, id)
             && let Err(e) = definitions.add_convention(id, entries)
         {
@@ -3858,6 +3870,22 @@ impl<R: RandomSource> LootContext<'_, R> {
                         let included = include.as_ref().is_none_or(|l| l.contains(&id));
                         let excluded = exclude.as_ref().is_some_and(|l| l.contains(&id));
                         if included && !excluded {
+                            // `ItemStack.set` drops a value equal to the item's own
+                            // default: an empty container copied from the block
+                            // entity leaves no component, and clears one an earlier
+                            // function set.
+                            if matches!(
+                                id.as_str(),
+                                "minecraft:container"
+                                    | "minecraft:bees"
+                                    | "minecraft:banner_patterns"
+                            ) && matches!(&tag, Tag::List(l) if l.is_empty())
+                            {
+                                if stack.data().is_some() {
+                                    stack.data_mut().set_loot_component(&id, &None);
+                                }
+                                continue;
+                            }
                             stack.data_mut().set_loot_component(&id, &Some(tag));
                         }
                     }
