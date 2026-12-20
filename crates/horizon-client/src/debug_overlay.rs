@@ -18,9 +18,9 @@ const TEXT: u32 = 0xFFE0_E0E0;
 /// `Font.lineHeight`.
 const LINE_HEIGHT: i32 = 9;
 
-/// How long the painted overlay is reused: 20 times a second, the tick rate most of its lines
-/// change at or below (fps once a second, memory twice).
-const REPAINT: Duration = Duration::from_millis(50);
+/// How long the painted overlay is reused: 10 times a second, saving CPU layout work
+/// while F3 is open (fps once a second, memory twice).
+const REPAINT: Duration = Duration::from_millis(100);
 /// Least time between frames timed for the overlay's GPU lines. Their medians still span about
 /// 1.5 s of samples.
 pub const GPU_TIMING_GAP: Duration = Duration::from_millis(100);
