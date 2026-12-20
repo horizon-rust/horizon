@@ -32,7 +32,7 @@ impl FluidTick<'_, '_, '_, '_> {
     /// Whether the block at `pos` still holds the kind of fluid the tick was dequeued for.
     fn holds_its_fluid(&self) -> bool {
         let now = self.behaviours.fluid(self.level.block_state(self.pos));
-        now.kind() == self.fluid.kind()
+        now.kind().tick_type_id() == self.fluid.kind().tick_type_id()
     }
     /// Vanilla's fluid tick; `true` when an off mod suppressed it, so that it is deferred.
     fn run(&mut self) -> bool {
