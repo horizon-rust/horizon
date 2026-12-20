@@ -964,6 +964,7 @@ mod tests {
                 skipped: vec![],
                 namespaces: vec![],
                 required_deps: vec![],
+                pinned_deps: Default::default(),
             }],
         }
         .save(&home)

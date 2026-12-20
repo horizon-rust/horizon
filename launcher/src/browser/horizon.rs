@@ -2144,6 +2144,7 @@ fn install_version_with_jars_and_dep(
         skipped: Vec::new(),
         namespaces: Vec::new(),
         required_deps: v.requirements().iter().map(|r| r.id.clone()).collect(),
+        pinned_deps: Default::default(),
     };
     list.entries.retain(|e| !ours(e));
     list.entries.push(entry.clone());

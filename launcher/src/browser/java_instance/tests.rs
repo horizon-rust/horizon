@@ -241,7 +241,13 @@ fn installs_jars_with_dependencies_then_updates_and_removes() {
         .lookup("map")
         .cloned()
         .unwrap();
-    assert_eq!(update_for(&fake, &t, &entry).unwrap().unwrap().number, "2");
+    assert_eq!(
+        update_for(&fake, &t, &home, &entry)
+            .unwrap()
+            .unwrap()
+            .number,
+        "2"
+    );
     // Turned off, the mod is kept as `.jar.disabled`, which the loaders skip.
     set_on(&home, &entry, false).unwrap();
     assert!(!is_on(&home, &entry));
@@ -263,7 +269,7 @@ fn installs_jars_with_dependencies_then_updates_and_removes() {
         .cloned()
         .unwrap();
     assert!(!is_on(&home, &entry));
-    assert!(update_for(&fake, &t, &entry).unwrap().is_none());
+    assert!(update_for(&fake, &t, &home, &entry).unwrap().is_none());
     install(&fake, &t, &map, &home, NONE).unwrap();
     assert!(!is_on(&home, &entry));
     set_on(&home, &entry, true).unwrap();
@@ -309,12 +315,38 @@ fn installs_the_version_a_dependency_is_pinned_to() {
         fs::read(home.join("mods/sodium-0.9.4.jar")).unwrap(),
         b"sodium 0.9.4"
     );
+    let entry = |id: &str| Installed::load(&home).unwrap().lookup(id).cloned().unwrap();
+    assert_eq!(entry("iris").required_deps, ["sodium"]);
+
+    // Iris's pin holds once installed: a mod that takes any Sodium, Sodium installed again or
+    // its update, all keep 0.9.4.
+    fake.release(
+        "addon",
+        Kind::Mod,
+        "1",
+        &["26.4.1"],
+        &["fabric"],
+        &["sodium"],
+    );
+    install(&fake, &t, &fake.project("addon").unwrap(), &home, NONE).unwrap();
+    install(&fake, &t, &sodium, &home, NONE).unwrap();
+    assert_eq!(entry("sodium").version, "sodium@0.9.4");
+    assert!(update_for(&fake, &t, &home, &entry("sodium"))
+        .unwrap()
+        .is_none());
+    // Without Iris, Sodium updates again.
+    remove(&home, "iris").unwrap();
+    let newer = update_for(&fake, &t, &home, &entry("sodium")).unwrap();
+    assert_eq!(newer.unwrap().id, "sodium@0.9.5");
 
     // A pin to a version the source doesn't list, or one that doesn't run here, is refused.
     fake.versions.get_mut("iris").unwrap()[0].pinned =
         vec![("sodium".into(), "sodium@gone".into())];
     let err = plan(&fake, &t, &iris).unwrap_err();
-    assert!(err.contains("doesn't list"), "{err}");
+    assert!(
+        err.contains("version sodium@gone") && err.contains("doesn't list"),
+        "{err}"
+    );
     let err = plan(&fake, &target("26.3", Some("fabric")), &iris).unwrap_err();
     assert!(err.contains("iris has no version"), "{err}");
     fake.release("sodium", Kind::Mod, "0.9.0", &["26.3"], &["fabric"], &[]);
@@ -326,6 +358,60 @@ fn installs_the_version_a_dependency_is_pinned_to() {
         "{err}"
     );
     let _ = fs::remove_dir_all(&home);
+}
+
+/// A pin deep in the tree counts for all of it, whichever branch is planned first; two pins
+/// that disagree, also with a mod whose dependencies are being planned, are refused.
+#[test]
+fn settles_pins_across_the_dependency_tree() {
+    let t = target("26.4.1", Some("fabric"));
+    let mut fake = Fake::default();
+    let mut mod_ = |id: &str, needs: &[&str]| {
+        fake.release(id, Kind::Mod, "1", &["26.4.1"], &["fabric"], needs);
+    };
+    mod_("free", &["sodium"]);
+    mod_("strict", &[]);
+    mod_("app", &["free", "strict"]);
+    fake.release("sodium", Kind::Mod, "0.9.4", &["26.4.1"], &["fabric"], &[]);
+    fake.release("sodium", Kind::Mod, "0.9.5", &["26.4.1"], &["fabric"], &[]);
+    let pin = |fake: &mut Fake, id: &str, pins: &[(&str, &str)]| {
+        fake.versions.get_mut(id).unwrap()[0].pinned = pins
+            .iter()
+            .map(|(p, v)| (p.to_string(), v.to_string()))
+            .collect();
+    };
+    pin(&mut fake, "strict", &[("sodium", "sodium@0.9.4")]);
+    let app = fake.project("app").unwrap();
+
+    let steps = plan(&fake, &t, &app).unwrap();
+    let sodium = steps.iter().find(|s| s.project.id == "sodium").unwrap();
+    assert_eq!(sodium.version.id, "sodium@0.9.4");
+    assert_eq!(steps.len(), 4);
+
+    pin(&mut fake, "free", &[("sodium", "sodium@0.9.5")]);
+    let err = plan(&fake, &t, &app).unwrap_err();
+    assert!(
+        err.contains("sodium@0.9.5 by free") && err.contains("sodium@0.9.4 by strict"),
+        "{err}"
+    );
+
+    // `app` pins `strict` 2, which pins Sodium 0.9.4, which pins `strict` back at 1: refused
+    // while `strict`'s own dependencies are being planned.
+    pin(&mut fake, "free", &[]);
+    fake.release("strict", Kind::Mod, "2", &["26.4.1"], &["fabric"], &[]);
+    pin(&mut fake, "strict", &[("sodium", "sodium@0.9.4")]);
+    pin(&mut fake, "app", &[("strict", "strict@2")]);
+    let sodium_094 = fake.versions.get_mut("sodium").unwrap().iter_mut();
+    sodium_094
+        .filter(|v| v.id == "sodium@0.9.4")
+        .for_each(|v| v.pinned = vec![("strict".into(), "strict@1".into())]);
+    let err = plan(&fake, &t, &app).unwrap_err();
+    assert!(
+        err.contains(
+            "strict is needed at two different versions: strict@2 by app and strict@1 by sodium"
+        ),
+        "{err}"
+    );
 }
 
 #[test]

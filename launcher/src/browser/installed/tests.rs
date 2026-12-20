@@ -1372,6 +1372,7 @@ fn removing_last_jar_owner_deletes_cached_jar_while_shared_owner_keeps_it() {
         skipped: Vec::new(),
         namespaces: Vec::new(),
         required_deps: Vec::new(),
+        pinned_deps: Default::default(),
     };
     Installed {
         entries: vec![entry("alpha"), entry("beta")],

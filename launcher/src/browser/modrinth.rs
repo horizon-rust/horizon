@@ -292,6 +292,9 @@ pub(super) fn parse_version(v: &Value) -> Option<Version> {
         .filter(|d| d["dependency_type"] == "required");
     let blocked = required.clone().find_map(|d| {
         use crate::i18n::tr;
+        if !d["version_id"].is_null() && d["version_id"].as_str().is_none() {
+            return Some(tr("This version has a required dependency Modrinth describes badly. It cannot be installed.").into());
+        }
         d["project_id"].as_str().is_none().then(|| {
             tr("This version has a required dependency without a project ID. It cannot be installed.").into()
         })

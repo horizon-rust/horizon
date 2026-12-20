@@ -53,6 +53,10 @@ pub struct Entry {
     /// Required dependency project/mod IDs recorded at install time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_deps: Vec<String>,
+    /// Required dependencies pinned to one version, project id to version id, recorded at
+    /// install time (a Java instance's Modrinth mods): the installer keeps them at that version.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pinned_deps: std::collections::BTreeMap<String, String>,
 }
 
 /// Whether `file` names something inside one of the folders the browser installs into, made of
@@ -539,7 +543,11 @@ pub(super) fn put(
             verdict: None,
             skipped: Vec::new(),
             namespaces: Vec::new(),
-            required_deps: step.version.required.clone(),
+            required_deps: (step.version.required.iter())
+                .chain(step.version.pinned.iter().map(|(id, _)| id))
+                .cloned()
+                .collect(),
+            pinned_deps: step.version.pinned.iter().cloned().collect(),
         };
         debug_assert!(path.ends_with(name));
         installed

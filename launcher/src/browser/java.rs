@@ -360,6 +360,7 @@ impl Job<'_> {
             skipped,
             namespaces: check.namespaces.clone(),
             required_deps: version.required.clone(),
+            pinned_deps: Default::default(),
         };
         let mut installed = super::installed::Installed::load(home)?;
         installed
