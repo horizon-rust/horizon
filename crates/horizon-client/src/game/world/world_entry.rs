@@ -425,7 +425,12 @@ impl Game<'_> {
         // recomputes the pack files it contributes every time.
         let mut contributed = Vec::new();
         self.native_data_pack_files(&mut contributed);
-        let has_native_files = !contributed.is_empty();
+        // What a native mod contributes the item tables do not read: its `data_maps/` files go to
+        // the native data maps alone (`data_map_files`, `native_data_maps`), where every other
+        // kind of file is one a table reads (loot tables, tags, enchantments, recipes, ...).
+        let has_native_files = contributed
+            .iter()
+            .any(|(key, _)| !key.starts_with("data_maps/"));
         let files = functions::overlay_files(stack, contributed);
         let filters = functions::pack_filters(stack);
         let inventory = horizon_mod_package::enabled::EnabledMods::read(root)?;
@@ -446,18 +451,42 @@ impl Game<'_> {
         // The startup tables of the same data. The items read nothing a code mod adds (its
         // recipe kinds are another matter), so a pack with code mods shares them too: the items
         // are a quarter of a gigabyte a second copy would hold.
-        let shared_data = self.res.rest.get().filter(|rest| {
-            let inputs = &rest.table_inputs;
-            !reload
-                && !has_native_files
-                && stack.builtin.is_some()
-                && stack.enabled_packs().next().is_none()
-                && !conditions.has_registered()
-                && inputs.root == root
-                && inputs.content.same_generation(stack.content.source())
-                && inputs.conditions == conditions
-                && std::ptr::eq(inputs.registry, self.pack.assets.registry)
-        });
+        let startup_tables = self.res.rest.get();
+        let not_shared = match startup_tables {
+            None => Some("no startup tables"),
+            Some(rest) => {
+                let inputs = &rest.table_inputs;
+                if reload {
+                    Some("a reload")
+                } else if has_native_files {
+                    Some("a native mod's data files")
+                } else if stack.builtin.is_none() {
+                    Some("no built-in pack")
+                } else if stack.enabled_packs().next().is_some() {
+                    Some("data packs")
+                } else if conditions.has_registered() {
+                    Some("registered load conditions")
+                } else if inputs.root != root {
+                    Some("another resource root")
+                } else if !inputs.content.same_generation(stack.content.source()) {
+                    Some("other content")
+                } else if inputs.conditions != conditions {
+                    Some("other load conditions")
+                } else if !std::ptr::eq(inputs.registry, self.pack.assets.registry) {
+                    Some("another registry")
+                } else {
+                    None
+                }
+            }
+        };
+        log::info!(
+            "Horizon: the world's item tables are {}",
+            not_shared.map_or_else(
+                || "the startup tables".to_owned(),
+                |reason| format!("loaded again: {reason}")
+            )
+        );
+        let shared_data = startup_tables.filter(|_| not_shared.is_none());
         // Code mods register recipe kinds: the recipes and stations load again with them.
         let shared = shared_data.filter(|_| mod_api::__private::installed_code_ids().next().is_none());
         let (items, bindings_match) = startup::time("world.items", || -> Result<_> {
