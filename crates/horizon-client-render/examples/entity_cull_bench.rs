@@ -71,16 +71,32 @@ fn build_queries(count: usize) -> Vec<Query> {
     out
 }
 
+// Each query is a call of its own, as `Game::sight` makes one per entity. Inlined into one loop
+// over one frustum, the compiler moves what depends only on the frustum out of the loop, which
+// the game's calls never get.
+#[inline(never)]
+fn sees_box(frustum: &Frustum, min: Vec3, max: Vec3) -> bool {
+    frustum.intersects(min, max)
+}
+
+#[inline(never)]
+fn sees_sphere(frustum: &Frustum, center: Vec3, radius: f32) -> bool {
+    frustum.intersects_sphere(center, radius)
+}
+
+#[inline(never)]
+fn sees_point(frustum: &Frustum, point: Vec3) -> bool {
+    frustum.contains_point(point)
+}
+
 fn run_pass(frustum: &Frustum, queries: &[Query]) -> (u64, usize) {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let mut visible = 0usize;
     for query in queries {
         let hit = match *query {
-            Query::Box { min, max } => frustum.intersects(black_box(min), black_box(max)),
-            Query::Sphere { center, radius } => {
-                frustum.intersects_sphere(black_box(center), black_box(radius))
-            }
-            Query::Point(point) => frustum.contains_point(black_box(point)),
+            Query::Box { min, max } => sees_box(frustum, min, max),
+            Query::Sphere { center, radius } => sees_sphere(frustum, center, radius),
+            Query::Point(point) => sees_point(frustum, point),
         };
         let hit = black_box(hit);
         visible += usize::from(hit);
