@@ -103,7 +103,14 @@ impl Key {
     }
 }
 
-/// One append-only file of records: `[u32 length][key][lz4 columns]`.
+/// Truncated SHA-256 tag prepended to each LZ4-compressed bake record so bit flips in valid
+/// fields (e.g. `Span::light`) are rejected the same way zlib's Adler-32 checksum rejected them.
+fn record_tag(payload: &[u8]) -> [u8; 4] {
+    let digest = Sha256::digest(payload);
+    [digest[0], digest[1], digest[2], digest[3]]
+}
+
+/// One append-only file of records: `[u32 length][key][4-byte tag][lz4 columns]`.
 struct Bucket {
     file: fs::File,
     /// Each record's compressed columns: offset and length.
@@ -282,19 +289,35 @@ impl LodBake {
         let mut files = bucket_files(&self.dir);
         files.sort_by_key(|(modified, ..)| *modified);
         let mut size: u64 = files.iter().map(|(_, _, len)| len).sum();
+        let mut removed: u64 = 0;
         let target = limit / 100 * SWEEP_TO;
         for (_, name, len) in files.iter().take(files.len().saturating_sub(1)) {
             if size <= target {
                 break;
             }
+            if buckets
+                .get(name)
+                .is_some_and(|slot| Arc::strong_count(slot) > 1)
+            {
+                continue;
+            }
             // Its handle first (a file can't go while it is open on some systems).
             buckets.remove(name);
             match fs::remove_file(self.dir.join(name)) {
-                Ok(()) => size -= len,
+                Ok(()) => {
+                    size -= len;
+                    removed += len;
+                }
                 Err(e) => log::warn!("Horizon: baked far terrain {name}: {e}"),
             }
         }
-        self.size.store(size, Ordering::Relaxed);
+        if removed > 0 {
+            let _ = self
+                .size
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_sub(removed))
+                });
+        }
     }
     fn with_bucket<T>(&self, key: Key, f: impl FnOnce(&mut Bucket) -> Option<T>) -> Option<T> {
         let name = key.file();
@@ -319,8 +342,10 @@ impl LodBake {
     fn get(&self, key: Key, count: usize) -> Option<Vec<Column>> {
         const MAX_BAKE_RAW: usize = 64 << 20;
         let (offset, length, body) = self.with_bucket(key, |bucket| bucket.read(key))?;
-        let columns = lz4_flex::block::uncompressed_size(&body)
-            .ok()
+        let columns = body
+            .split_first_chunk::<4>()
+            .filter(|(tag, lz4)| record_tag(lz4) == **tag)
+            .and_then(|(_, lz4)| lz4_flex::block::uncompressed_size(lz4).ok())
             .filter(|(size, _)| *size <= MAX_BAKE_RAW)
             .and_then(|(size, payload)| lz4_flex::block::decompress(payload, size).ok())
             .and_then(|raw| decode(&raw, count));
@@ -338,7 +363,10 @@ impl LodBake {
         if self.with_bucket(key, |bucket| Some(bucket.index.contains_key(&key))) != Some(false) {
             return;
         }
-        let body = lz4_flex::compress_prepend_size(&encode(columns));
+        let lz4 = lz4_flex::compress_prepend_size(&encode(columns));
+        let mut body = Vec::with_capacity(4 + lz4.len());
+        body.extend_from_slice(&record_tag(&lz4));
+        body.extend_from_slice(&lz4);
         self.with_bucket(key, |bucket| {
             if !bucket.index.contains_key(&key) {
                 match bucket.append(key, &body) {

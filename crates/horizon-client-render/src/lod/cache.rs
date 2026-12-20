@@ -158,7 +158,7 @@ impl DiskCache {
             let mut record = [0; RECORD as usize];
             while at + RECORD <= size {
                 if reader.read_exact(&mut record).is_err() {
-                    break;
+                    return None;
                 }
                 let field = |i: usize| u32::from_le_bytes(record[i..i + 4].try_into().unwrap());
                 let len = field(8);
@@ -167,7 +167,7 @@ impl DiskCache {
                 }
                 index.insert((field(0) as i32, field(4) as i32), (at + RECORD, len));
                 if reader.seek_relative(i64::from(len)).is_err() {
-                    break;
+                    return None;
                 }
                 at += RECORD + u64::from(len);
             }
