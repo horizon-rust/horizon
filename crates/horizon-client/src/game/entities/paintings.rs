@@ -759,36 +759,34 @@ impl Game<'_> {
                 full(front),
                 1.0,
             );
-            let (slo, shi) = (
-                std::array::from_fn::<f64, 3, _>(|i| lo[i] - s[i] * 0.5 + 1.0e-7),
-                std::array::from_fn::<f64, 3, _>(|i| hi[i] - s[i] * 0.5 - 1.0e-7),
-            );
-            let mut backing_opaque = true;
-            'backing: for x in slo[0].floor() as i32..=shi[0].floor() as i32 {
-                for y in slo[1].floor() as i32..=shi[1].floor() as i32 {
-                    for z in slo[2].floor() as i32..=shi[2].floor() as i32 {
-                        if !horizon_client_gameplay::occlusion_culling::opaque(
-                            self.res.facts().get(self.world.block(x, y, z)),
-                        ) {
-                            backing_opaque = false;
-                            break 'backing;
+            let b = c - out_dir * d;
+            let back_corners = [
+                b + right * hw - up * hh,
+                b - right * hw - up * hh,
+                b - right * hw + up * hh,
+                b + right * hw + up * hh,
+            ];
+            if faces_camera(&back_corners, -out_dir) {
+                let world_b = c + camera - out_dir * (d + 0.5);
+                let ext = right.abs() * hw + up.abs() * hh;
+                let blo = world_b - ext + glam::DVec3::splat(1.0e-7);
+                let bhi = world_b + ext - glam::DVec3::splat(1.0e-7);
+                let mut backing_opaque = true;
+                'backing: for x in blo.x.floor() as i32..=bhi.x.floor() as i32 {
+                    for y in blo.y.floor() as i32..=bhi.y.floor() as i32 {
+                        for z in blo.z.floor() as i32..=bhi.z.floor() as i32 {
+                            if !horizon_client_gameplay::occlusion_culling::opaque(
+                                self.res.facts().get(self.world.block(x, y, z)),
+                            ) {
+                                backing_opaque = false;
+                                break 'backing;
+                            }
                         }
                     }
                 }
-            }
-            let b = c - out_dir * d;
-            if !backing_opaque {
-                quad(
-                    [
-                        b + right * hw - up * hh,
-                        b - right * hw - up * hh,
-                        b - right * hw + up * hh,
-                        b + right * hw + up * hh,
-                    ],
-                    -out_dir,
-                    full(back),
-                    0.8,
-                );
+                if !backing_opaque {
+                    quad(back_corners, -out_dir, full(back), 0.8);
+                }
             }
             // Edges: a one-pixel strip of the back texture.
             let strip = [

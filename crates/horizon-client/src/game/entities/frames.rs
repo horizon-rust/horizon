@@ -249,7 +249,10 @@ fn prepare_frame_quads(
             (n.z.clamp(-1.0, 1.0) * 127.0) as i8,
             -127,
         ];
-        let back_face = n.dot(-step) > 0.99 && rotated[0].dot(step) <= -0.49;
+        let within_backing = rotated.iter().all(|p| {
+            p.x.abs() <= 0.5 + 1.0e-5 && p.y.abs() <= 0.5 + 1.0e-5 && p.z.abs() <= 0.5 + 1.0e-5
+        });
+        let back_face = within_backing && n.dot(-step) > 0.99 && rotated[0].dot(step) <= -0.49;
         let mapped_uv = uv.map(|[u, v]| [r.u0 + u * (r.u1 - r.u0), r.v0 + v * (r.v1 - r.v0)]);
         out.push(PreparedFrameQuad {
             corners: rotated,
