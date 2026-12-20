@@ -236,10 +236,13 @@ impl KeptStore {
 /// API's resources of that stage (`StageKind::resources`) and the pack's `[[textures]]`, which
 /// every stage reads.
 fn before_world_binds(e: &wgpu::BindGroupLayoutEntry) -> bool {
-    use horizon_shader_api::stages::{POST_TARGET_BINDING, TEXTURE_BINDING};
+    use horizon_shader_api::stages::{
+        BLOCK_GRID_BINDING, BLOCK_IDS_BINDING, POST_TARGET_BINDING, TEXTURE_BINDING,
+    };
     let own = StageKind::BeforeWorld.resources().iter();
     own.map(|r| r.binding).any(|b| b == e.binding)
         || (TEXTURE_BINDING..POST_TARGET_BINDING).contains(&e.binding)
+        || [BLOCK_IDS_BINDING, BLOCK_GRID_BINDING].contains(&e.binding)
 }
 
 /// Match checked stages to their declarations in order within each kind. A file may
@@ -758,6 +761,7 @@ impl NativePost {
         .into_iter()
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
         .collect::<Vec<_>>();
+        entries.extend(self.block_group_entries());
         entries.extend(super::pack_texture_group_entries(&self.textures));
         entries.extend(self::entries(&self.kept, Some(pass), parity));
         let layout =
@@ -1421,3 +1425,7 @@ mod material_tests;
 #[cfg(test)]
 #[path = "native_entity_sky_kept_tests.rs"]
 mod entity_sky_tests;
+
+#[cfg(test)]
+#[path = "native_block_grid_tests.rs"]
+mod block_grid_tests;

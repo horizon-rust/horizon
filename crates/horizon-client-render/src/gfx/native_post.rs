@@ -325,6 +325,9 @@ pub(super) fn scaled(size: [u32; 2], scale: f32) -> [u32; 2] {
 
 pub struct NativePost {
     passes: Vec<(String, wgpu::RenderPipeline)>,
+    /// The blocks around the camera and their corner (bindings 84 and 85,
+    /// `block_grid::BlockGrid`), where a pass of the pack reads them.
+    blocks: Option<(wgpu::TextureView, wgpu::Buffer)>,
     layout: wgpu::BindGroupLayout,
     /// `layout`'s entries, which the scene's join (`trace`), the passes built against the
     /// scene where the device traces rays, and the scene's generation `groups` hold (none
@@ -391,6 +394,9 @@ pub struct NativeFrame {
     /// The light sources a `[ray_tracing]` pack's rays aim at, where its files name them
     /// (`NativePack::build` adds them).
     pub ray_lights: Option<super::ray_lights::RayLights>,
+    /// The blocks around the camera, where a pass's files name them (`blocks = true`;
+    /// `NativePack::build` adds them).
+    pub block_grid: Option<super::block_grid::BlockGrid>,
     pub group: wgpu::BindGroup,
     /// The world's depth before translucent terrain (the material stage's `opaque_depth`,
     /// binding 6), copied each frame.
@@ -742,6 +748,7 @@ impl NativeFrame {
             textures,
             block_light,
             ray_lights: None,
+            block_grid: None,
             pbr,
             entity_maps: None,
             buffer,
@@ -1369,6 +1376,56 @@ fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::Bi
     }
 }
 
+/// The blocks around the camera (`BLOCK_IDS_BINDING`, an `r32uint` 3D texture) and their corner
+/// (`BLOCK_GRID_BINDING`), for every post, compute and `[[before_world]]` pass of a pack where one
+/// reads them.
+fn block_grid_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
+    use horizon_shader_api::stages::{BLOCK_GRID_BINDING, BLOCK_IDS_BINDING};
+    [
+        wgpu::BindGroupLayoutEntry {
+            binding: BLOCK_IDS_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: BLOCK_GRID_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ]
+}
+
+impl NativePost {
+    /// The group entries of `block_grid_entries`, where the pack reads the blocks.
+    pub(super) fn block_group_entries(&self) -> Vec<wgpu::BindGroupEntry<'_>> {
+        use horizon_shader_api::stages::{BLOCK_GRID_BINDING, BLOCK_IDS_BINDING};
+        (self.blocks.iter())
+            .flat_map(|(view, corner)| {
+                [
+                    wgpu::BindGroupEntry {
+                        binding: BLOCK_IDS_BINDING,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: BLOCK_GRID_BINDING,
+                        resource: corner.as_entire_binding(),
+                    },
+                ]
+            })
+            .collect()
+    }
+}
+
 /// A LabPBR map's array, read by the material entries (`native_material.rs`).
 fn pbr_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -1515,6 +1572,9 @@ impl NativePost {
                 texture_entry(POST_OPAQUE_COLOR_BINDING, float),
             ]);
         }
+        if frame.block_grid.is_some() {
+            entries.extend(block_grid_entries());
+        }
         entries.extend(pack_texture_entries(&frame.textures));
         entries
             .extend((0..targets.len() as u32).map(|j| {
@@ -1592,6 +1652,7 @@ impl NativePost {
         };
         Ok(Self {
             passes,
+            blocks: (frame.block_grid.as_ref()).map(|g| (g.view.clone(), g.corner.clone())),
             layout,
             entries,
             trace: None,
@@ -1872,6 +1933,7 @@ impl NativePost {
                     },
                 ]);
             }
+            entries.extend(self.block_group_entries());
             entries.extend(pack_texture_group_entries(&self.textures));
             // The pack's targets, a blank one in place of the one this pass writes.
             if let Some((_, views)) = &self.named {
