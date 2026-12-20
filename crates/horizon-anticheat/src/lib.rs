@@ -354,7 +354,7 @@ macro_rules! checks {
 checks! {
     /// Timer: more client ticks than the server's clock allows (a sped-up game).
     /// Logs only by default; supports jitter and tick-spike tolerance scaling.
-    timer: Timer => TimerConfig [CheckMode::LogOnly, 2.0, 5.0, 0.05, 0, 2] {
+    timer: Timer => TimerConfig [CheckMode::LogOnly, 2.0, 2.0, 0.05, 0, 2] {
         /// How far ahead of the clock, in milliseconds, a client may get before it is flagged.
         tolerance_ms: f64 = 300.0,
         /// The most time, in milliseconds, a quiet connection banks for the ticks that follow.

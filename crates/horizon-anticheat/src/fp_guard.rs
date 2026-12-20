@@ -312,7 +312,7 @@ impl Default for CircuitBreakerConfig {
             enabled: true,
             window_ms: 30_000.0,
             max_distinct_players: 5,
-            max_flags_in_window: 30,
+            max_flags_in_window: 50,
             cooldown_ms: 300_000.0,
             downgrade_to: CheckMode::LogOnly,
         }
@@ -352,7 +352,7 @@ struct BreakerSample {
     player_id: u128,
 }
 
-const BREAKER_RING_CAP: usize = 32;
+const BREAKER_RING_CAP: usize = 64;
 
 /// Fewest players whose flags together can reach `max_flags_in_window`: a check that flags only one or two
 /// players a lot has found cheaters, not failed.

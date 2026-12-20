@@ -1649,7 +1649,7 @@ impl Hub {
             ""
         };
         let outcome = if lag_suppressed {
-            "suppressed (lag)"
+            "restriction suppressed (server lag)"
         } else {
             action.trim_start_matches(", ")
         };
