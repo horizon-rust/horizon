@@ -333,18 +333,19 @@ fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: 
 fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
     var out: horizon_vanilla_Out;
     out.clip = in.clip;
-    out.uv = in.uv;
+    out.uv_glint = vec4(in.uv, in.glint_uv);
     out.color = in.color;
-    out.fog_distance = in.fog_distance;
-    out.overlay_color = in.overlay_color;
-    out.overlay = in.overlay;
-    out.wrap = in.wrap;
+    out.back_fog_x = vec4(in.back_color.rgb, in.fog_distance.x);
+    out.light_fog_y = vec4(in.light_color.rgb, in.fog_distance.y);
     out.proj = in.proj;
-    out.back_color = in.back_color;
-    out.light_color = in.light_color;
-    out.glint_uv = in.glint_uv;
-    out.cull = in.flags & 1u;
-    out.tier = (in.flags >> 8u) & 0xffu;
+    let cull = in.flags & 1u;
+    let tier = (in.flags >> 8u) & 0xffu;
+    out.flat_data = vec4(
+        (in.overlay & 0xffffu) | (cull << 16u) | (tier << 17u),
+        pack2x16unorm(in.wrap),
+        0u,
+        0u,
+    );
     return out;
 }
 @fragment fn horizon_entity_fs(in: horizon_entity_out, @builtin(front_facing) front: bool)
