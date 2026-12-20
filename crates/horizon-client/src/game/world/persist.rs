@@ -1884,15 +1884,19 @@ impl Game<'_> {
     }
     /// `EndCrystal.tick` calls `Entity.handlePortal`, which counts the loaded
     /// `PortalCooldown` down. Only a crystal that ticked: one in an
-    /// entity-ticking chunk.
+    /// entity-ticking chunk. Crystals at one position share the loaded
+    /// compound, which counts once a tick.
     pub(super) fn count_down_crystal_portal_cooldowns(&mut self) {
         let ticking = self.entity_ticking_area();
+        let mut counted = HashSet::new();
         for c in &self.crystals {
             if !ticking(c.position.x.floor() as i32, c.position.z.floor() as i32) {
                 continue;
             }
             let key = anon_key("minecraft:end_crystal", c.position);
-            if let Some((_, raw)) = self.persist.anon.get_mut(&key) {
+            if let Some((_, raw)) = self.persist.anon.get_mut(&key)
+                && counted.insert(key)
+            {
                 entity_nbt::count_down_portal_cooldown(raw);
             }
         }

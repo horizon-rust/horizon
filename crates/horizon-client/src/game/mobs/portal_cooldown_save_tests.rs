@@ -201,6 +201,8 @@ fn kinds_outside_the_portal_pass_count_their_cooldown_down() {
         ("area_effect_cloud", "Duration:600,Radius:1f"),
         ("evoker_fangs", "Warmup:100"),
         ("eye_of_ender", "NoGravity:1b"),
+        // Two crystals at one position share what they were loaded with.
+        ("end_crystal", "ShowBottom:0b"),
         ("end_crystal", "ShowBottom:0b"),
         ("ominous_item_spawner", "spawn_item_after_ticks:600L"),
     ];
@@ -214,7 +216,7 @@ fn kinds_outside_the_portal_pass_count_their_cooldown_down() {
         );
     }
     let cooldowns = |game: &mut Game<'_>| {
-        [10, 11, 12, 13, 14].map(|n| {
+        [10, 11, 12, 13, 14, 15].map(|n| {
             let target = game.target_with_uuid([24725, 0, 0, n]).unwrap();
             match game
                 .command_target_nbt(target)
@@ -226,19 +228,19 @@ fn kinds_outside_the_portal_pass_count_their_cooldown_down() {
             }
         })
     };
-    assert_eq!(cooldowns(&mut game), [10; 5], "loaded");
+    assert_eq!(cooldowns(&mut game), [10; 6], "loaded");
     step(&mut game, 3);
-    assert_eq!(cooldowns(&mut game), [7; 5], "after 3 ticks");
+    assert_eq!(cooldowns(&mut game), [7; 6], "after 3 ticks");
     for n in 10..13 {
         assert!(game.run_command(&format!(
             "data merge entity 00006095-0000-0000-0000-{n:012x} {{PortalCooldown:2}}"
         )));
     }
-    assert_eq!(cooldowns(&mut game), [2, 2, 2, 7, 7], "the merged value");
+    assert_eq!(cooldowns(&mut game), [2, 2, 2, 7, 7, 7], "the merged value");
     step(&mut game, 1);
-    assert_eq!(cooldowns(&mut game), [1, 1, 1, 6, 6], "after the merge");
+    assert_eq!(cooldowns(&mut game), [1, 1, 1, 6, 6, 6], "after the merge");
     step(&mut game, 6);
-    assert_eq!(cooldowns(&mut game), [0; 5], "expired");
+    assert_eq!(cooldowns(&mut game), [0; 6], "expired");
 }
 
 /// What a tick does to a loaded `Fire` and `TicksFrozen` reaches `/data get`
