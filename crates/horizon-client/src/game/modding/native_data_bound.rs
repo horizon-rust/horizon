@@ -18,8 +18,9 @@ mod tests {
         play::{self, Clientbound as C},
     };
     use mod_api::{
-        DataLoadContext, DefaultComponentsBoundEvent, Hooks, Host, HostSide, Identifier, ModEntry,
-        ModifyDefaultComponentsEvent, TagsUpdateCause, TagsUpdatedEvent,
+        AdvancementsAllLoadedEvent, DataLoadContext, DefaultComponentsBoundEvent, Hooks, Host,
+        HostSide, Identifier, ModEntry, ModifyDefaultComponentsEvent, TagsUpdateCause,
+        TagsUpdatedEvent,
     };
     use std::sync::{Arc, Mutex};
 
@@ -251,6 +252,64 @@ mod tests {
             });
         });
         assert_eq!(*heard.lock().unwrap(), ["bound", "tags"]);
+    }
+
+    /// A listened first open joins the background prefetch before the
+    /// notice, so the tree is installed when mods read it; a reload notice
+    /// names the reloaded tree as it stands.
+    #[test]
+    #[ignore = "daily"]
+    fn advancements_all_loaded_joins_the_prefetch_then_names_the_reloaded_tree() {
+        struct Probe(Arc<Mutex<Vec<(bool, Vec<String>)>>>);
+        #[mod_api::__subscriptions]
+        impl Hooks for Probe {
+            fn advancements_all_loaded(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                event: &mut AdvancementsAllLoadedEvent,
+            ) {
+                self.0.lock().unwrap().push((
+                    event.reload,
+                    event.ids.iter().map(ToString::to_string).collect(),
+                ));
+            }
+        }
+        fn tree_with(id: &str) -> Arc<horizon_client::advancements::Tree> {
+            let mut tree = horizon_client::advancements::Tree::default();
+            tree.list.push(horizon_client::advancements::Advancement {
+                id: id.into(),
+                parent: None,
+                display: None,
+                criteria: Vec::new(),
+                requirements: Vec::new(),
+                rewards: Default::default(),
+            });
+            Arc::new(tree)
+        }
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let mods = vec![ModEntry::new(
+            "advancements_probe",
+            Box::new(Probe(heard.clone())),
+        )]
+        .into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                game.adv.tree = Arc::new(horizon_client::advancements::Tree::default());
+                game.adv.pending_tree =
+                    Some(std::thread::spawn(|| tree_with("pack:first")));
+                game.announce_advancements_all_loaded(false);
+                assert_eq!(game.adv.tree.list[0].id, "pack:first");
+                game.adv.tree = tree_with("pack:reloaded");
+                game.announce_advancements_all_loaded(true);
+            });
+        });
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                (false, vec!["pack:first".to_string()]),
+                (true, vec!["pack:reloaded".to_string()]),
+            ]
+        );
     }
 
     /// The login packet the remote-tags tests use.

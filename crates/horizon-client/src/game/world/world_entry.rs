@@ -1167,6 +1167,7 @@ impl Game<'_> {
         self.resolve_enchantment_answers();
         self.resolve_enchant_particles();
         self.announce_data_maps_updated(mod_api::DataMapsUpdateCause::ServerReload);
+        self.announce_advancements_all_loaded(true);
         self.build_screen();
     }
 
