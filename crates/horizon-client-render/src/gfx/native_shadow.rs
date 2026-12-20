@@ -463,7 +463,7 @@ fn entity_pipeline(
             targets: &[],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::pipeline_cache::shared(),
     })
 }
 
@@ -701,7 +701,7 @@ impl NativeShadow {
                             targets: if translucent { &color_target } else { &[] },
                         }),
                         multiview_mask: None,
-                        cache: None,
+                        cache: crate::pipeline_cache::shared(),
                     })
                 };
                 let pipeline = |layout: &wgpu::PipelineLayout,

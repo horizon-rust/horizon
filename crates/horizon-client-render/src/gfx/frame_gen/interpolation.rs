@@ -324,7 +324,7 @@ impl Interpolation {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         };
         let view = |t: wgpu::Texture| t.create_view(&Default::default());

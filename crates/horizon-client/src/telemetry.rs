@@ -213,6 +213,8 @@ impl Session {
         if !self.title_measured {
             self.title_measured = true;
             crate::spans::startup::mark("title.shown");
+            // The pipelines the title drew with are built: keep them for the next start.
+            horizon_client_render::pipeline_cache::save();
             // The frame itself: the menu bundle can be ready seconds before
             // the renderer that draws it (pipelines compiling on a slow driver).
             self.to_title_ms = STARTED.get().map(|s| s.elapsed().as_millis() as u32);
@@ -249,6 +251,8 @@ impl Session {
         }
         if let Some(opening) = self.opening.take() {
             crate::spans::startup::mark("world.first_frame");
+            // The world's pipelines too (nothing is written when the cache did not change).
+            horizon_client_render::pipeline_cache::save();
             if self.to_world_ms.is_none() {
                 self.to_world_ms = Some(opening.elapsed().as_millis() as u32);
             }

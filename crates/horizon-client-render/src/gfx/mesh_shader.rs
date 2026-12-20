@@ -1708,7 +1708,7 @@ pub(in crate::gfx) fn new_store(
             module: &cull_module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         })
     };
     let cull_phase1_pipeline = make_compute(
@@ -1755,7 +1755,7 @@ pub(in crate::gfx) fn new_store(
                 module: &cull_module,
                 entry_point: Some("cs_hiz_test_meshlets"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         });
 
@@ -3428,7 +3428,7 @@ mod tests {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         };
         let ref_opaque = make_ref_pipe(

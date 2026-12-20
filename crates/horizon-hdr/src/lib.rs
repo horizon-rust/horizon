@@ -147,6 +147,32 @@ pub fn empty_pipeline_cache(
     })
 }
 
+/// A driver-managed [`wgpu::PipelineCache`] seeded with `data`, the bytes an earlier
+/// [`wgpu::PipelineCache::get_data`] of the same adapter and driver returned (`None`: an empty
+/// cache, as [`empty_pipeline_cache`]). `None` when `device` has no `PIPELINE_CACHE`.
+///
+/// The caller vouches that `data` is what `get_data` wrote (a checksum over what it stored): wgpu
+/// and the driver then check its header against the device and fall back to an empty cache for
+/// bytes from another driver (`fallback: true`), but nothing checks the bytes after the header.
+pub fn pipeline_cache_from(
+    device: &wgpu::Device,
+    label: Option<&str>,
+    data: Option<&[u8]>,
+) -> Option<wgpu::PipelineCache> {
+    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        return None;
+    }
+    // Safety: the caller guarantees `data` is an unmodified `get_data` of this device's adapter,
+    // checked by a checksum it wrote beside it; the driver's own header check rejects the rest.
+    Some(unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label,
+            data,
+            fallback: true,
+        })
+    })
+}
+
 #[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     #[test]

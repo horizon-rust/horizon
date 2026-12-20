@@ -933,7 +933,7 @@ impl NativeMaterial {
                             },
                         }),
                         multiview_mask: None,
-                        cache: None,
+                        cache: crate::pipeline_cache::shared(),
                     })
                 };
                 let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
@@ -1671,7 +1671,7 @@ mod tests {
                 targets: &[Some(format.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let size = wgpu::Extent3d {
             width: 16,
@@ -1842,7 +1842,7 @@ mod tests {
                     targets: &[Some(format.into())],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             });
             // Group 0 of blank resources, as `native_pack`'s looks test binds it.
             let texture = |layers: u32, usage| {
@@ -2202,7 +2202,7 @@ struct TestOut {{
                 targets: &[Some(format.into()), Some(format.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         // 16 texels of 16 bytes: a row is the 256 bytes a copy's rows align to.
         let targets = [0, 1].map(|_| {
@@ -2452,7 +2452,7 @@ struct TestOut {{
                         targets: &[Some(format.into())],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache: crate::pipeline_cache::shared(),
                 })
             };
             let pipelines = [pipeline(&engine), pipeline(&pack)];
@@ -2676,7 +2676,7 @@ struct TestOut {{
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let out = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,

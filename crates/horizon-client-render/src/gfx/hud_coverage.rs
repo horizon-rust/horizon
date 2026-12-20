@@ -425,7 +425,7 @@ mod tests {
             multisample: Default::default(),
             fragment: None,
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         };
         // The coverage source must not even be parsed outside the lane.
         let pipeline = Pipeline::new(

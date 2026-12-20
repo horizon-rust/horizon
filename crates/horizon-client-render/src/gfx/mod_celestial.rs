@@ -143,7 +143,7 @@ impl Material {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Native celestial triangles"),

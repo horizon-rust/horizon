@@ -167,7 +167,7 @@ fn fullscreen_pipeline(
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::pipeline_cache::shared(),
     })
 }
 
@@ -1226,7 +1226,7 @@ fn post_pipeline(
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::pipeline_cache::shared(),
     })
 }
 
@@ -2939,7 +2939,7 @@ api = \"0.2\"
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let mut read = |depth_of_world: f64| {
             let mut encoder = device.create_command_encoder(&Default::default());
@@ -3082,7 +3082,7 @@ api = \"0.2\"
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
@@ -4123,7 +4123,7 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             });
             let target = device.create_texture(&wgpu::TextureDescriptor {
                 label: None,

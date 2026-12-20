@@ -106,7 +106,7 @@ impl CenterDepth {
                 targets: &[Some(format.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let texel = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Shader pack centre depth"),

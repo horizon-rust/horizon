@@ -790,7 +790,7 @@ fn calibrate_fragment_unit(device: &wgpu::Device, queue: &wgpu::Queue) -> Option
             targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::pipeline_cache::shared(),
     });
     let target = device
         .create_texture(&wgpu::TextureDescriptor {
@@ -1528,7 +1528,7 @@ mod tests {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         };
         let (light, heavy) = (pipeline("light"), pipeline("heavy"));
@@ -1682,7 +1682,7 @@ mod tests {
                     targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             });
             Self {
                 color: target(wgpu::TextureFormat::Rgba8Unorm, "color"),

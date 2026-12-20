@@ -753,7 +753,7 @@ impl NativeEntity {
                     ][..1 + usize::from(surface)],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         };
         let surface = manifest.entity_surface;

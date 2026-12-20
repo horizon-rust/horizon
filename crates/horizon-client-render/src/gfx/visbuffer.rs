@@ -310,7 +310,7 @@ impl Visbuffer {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         };
         let opaque = ids("Visibility buffer opaque", "vs_vis_opaque", "fs_vis_id");
@@ -341,7 +341,7 @@ impl Visbuffer {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         Self {
             opaque,
@@ -897,7 +897,7 @@ mod tests {
                         targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache: crate::pipeline_cache::shared(),
                 })
             };
         let dummy_pipeline_ref = &dummy_pipeline;

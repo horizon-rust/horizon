@@ -471,7 +471,7 @@ impl Hiz {
                 module: &module,
                 entry_point: Some("hiz_downsample"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             });
         let fallback = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -1064,7 +1064,7 @@ impl Cull {
                     module: &module,
                     entry_point: Some("cs_box_test"),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: crate::pipeline_cache::shared(),
                 });
             (None, Some(compute_pipeline), layout, None)
         } else {
@@ -1151,7 +1151,7 @@ impl Cull {
                     targets,
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             });
             (Some(pipeline), None, layout, depth_layout)
         };
@@ -2080,7 +2080,7 @@ struct Rect {
             multisample: Default::default(),
             fragment: None,
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let rect_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("depth rect"),

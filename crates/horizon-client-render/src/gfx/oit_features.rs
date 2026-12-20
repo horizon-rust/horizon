@@ -158,7 +158,7 @@ impl Features {
                         targets: &stage_targets(stage),
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache: crate::pipeline_cache::shared(),
                 })
             })
         };

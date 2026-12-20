@@ -53,7 +53,7 @@ impl Dispatch {
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Indirect argument bounds"),

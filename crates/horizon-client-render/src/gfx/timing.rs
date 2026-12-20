@@ -129,7 +129,7 @@ impl GpuTimer {
                         module: &module,
                         entry_point: Some("mark"),
                         compilation_options: Default::default(),
-                        cache: None,
+                        cache: crate::pipeline_cache::shared(),
                     }),
                     module,
                     end: None,
@@ -306,7 +306,7 @@ pub(in crate::gfx) fn end_pipeline(
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: crate::pipeline_cache::shared(),
     })
 }
 

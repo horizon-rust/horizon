@@ -105,7 +105,7 @@ impl ObjectMotion {
                 targets: &[Some(FORMAT.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let translucent_items = atlas.is_some();
         let atlas = atlas.unwrap_or_else(|| {

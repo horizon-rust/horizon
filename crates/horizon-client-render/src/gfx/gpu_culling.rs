@@ -975,7 +975,7 @@ impl BoxTest {
                     module: &module,
                     entry_point: Some("prepare_boxes"),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: crate::pipeline_cache::shared(),
                 });
                 let box_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("GPU culling Hi-Z test"),
@@ -988,7 +988,7 @@ impl BoxTest {
                     module: &module,
                     entry_point: Some("test_boxes"),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: crate::pipeline_cache::shared(),
                 });
                 (None, Some(HizTest { prepare, test }), layout, module)
             }
@@ -1053,7 +1053,7 @@ impl BoxTest {
                         })],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache: crate::pipeline_cache::shared(),
                 });
                 (Some(pipeline), None, layout, module)
             }
@@ -1065,7 +1065,7 @@ impl BoxTest {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         });
         let memory = pollster::block_on(memory.pop());
@@ -1234,7 +1234,7 @@ impl GpuCulling {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         });
         let memory = pollster::block_on(memory.pop());
@@ -2246,7 +2246,7 @@ mod tests {
             multisample: Default::default(),
             fragment: None,
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let depth = device
             .create_texture(&wgpu::TextureDescriptor {
@@ -3984,7 +3984,7 @@ struct Quad {
                 targets: &[Some(format.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: None,

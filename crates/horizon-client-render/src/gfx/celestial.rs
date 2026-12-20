@@ -56,7 +56,7 @@ impl Celestial {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         };
         let component = |src_factor, dst_factor, operation| wgpu::BlendComponent {

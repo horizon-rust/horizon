@@ -1304,7 +1304,7 @@ pub(in crate::gfx) fn unpack_pipeline(device: &wgpu::Device) -> wgpu::ComputePip
         module: &module,
         entry_point: Some("cs_rt_unpack"),
         compilation_options: Default::default(),
-        cache: None,
+        cache: crate::pipeline_cache::shared(),
     })
 }
 

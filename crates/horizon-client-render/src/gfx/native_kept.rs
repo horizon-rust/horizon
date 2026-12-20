@@ -373,7 +373,7 @@ pub(super) fn compute_pipeline(
             constants: &present,
             ..Default::default()
         },
-        cache: None,
+        cache: crate::pipeline_cache::shared(),
     })
 }
 

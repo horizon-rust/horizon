@@ -659,7 +659,7 @@ struct Io { warp: array<vec4<f32>, 2>, flat: array<vec4<f32>, 2>, points: array<
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,

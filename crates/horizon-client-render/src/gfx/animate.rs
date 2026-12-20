@@ -577,7 +577,7 @@ fn pipeline(device: &wgpu::Device) -> Option<(wgpu::ComputePipeline, wgpu::BindG
         module: &module,
         entry_point: Some("animate"),
         compilation_options: Default::default(),
-        cache: None,
+        cache: crate::pipeline_cache::shared(),
     });
     let layout = pipeline.get_bind_group_layout(0);
     let internal = pollster::block_on(internal.pop());

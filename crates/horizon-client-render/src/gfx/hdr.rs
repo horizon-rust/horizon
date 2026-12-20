@@ -472,7 +472,7 @@ impl Hdr {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         };
         let layout_bindings: &[u32] = if coverage { &[0, 3, 4, 5] } else { &[0, 3] };
@@ -740,7 +740,7 @@ impl Hdr {
                     targets: &[Some(format.into())],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             });
             l.screenshot = Some((format, world_only, keeps_hue, pipeline));
         }
@@ -1232,7 +1232,7 @@ var<private> params: ReferenceParams;
             module: &shader,
             entry_point: Some("check"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let count = 256 * 32;
         let output = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

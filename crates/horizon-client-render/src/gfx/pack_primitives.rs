@@ -90,7 +90,7 @@ impl PackPrimitives {
                 targets: &[],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         Self {
             pipeline,
@@ -225,7 +225,7 @@ mod tests {
                 targets: &[],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: None,

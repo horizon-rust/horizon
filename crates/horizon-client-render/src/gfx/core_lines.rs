@@ -134,7 +134,7 @@ impl CoreLines {
                     })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             })
         };
         let lines = pipeline("Resource pack block outline", true);

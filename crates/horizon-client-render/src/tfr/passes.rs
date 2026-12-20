@@ -493,7 +493,7 @@ impl TfrPipelines {
             module: &motion_shader,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let prepare_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("TFR prepare"),
@@ -501,7 +501,7 @@ impl TfrPipelines {
             module: &prepare_shader,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let compose_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("TFR compose"),
@@ -509,7 +509,7 @@ impl TfrPipelines {
             module: &compose_shader,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let blit_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("TFR blit"),
@@ -517,7 +517,7 @@ impl TfrPipelines {
             module: &blit_shader,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let depth_copy_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -526,7 +526,7 @@ impl TfrPipelines {
                 module: &depth_copy_shader,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             });
 
         Self {

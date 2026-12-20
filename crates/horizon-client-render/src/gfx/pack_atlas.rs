@@ -345,7 +345,7 @@ impl PackAtlas {
                 targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let groups = arrays
             .iter()
@@ -1051,7 +1051,7 @@ void main() {{
                 module: &shader,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,

@@ -432,7 +432,7 @@ impl Translated {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         self.pipelines.insert(format, pipeline);
     }
@@ -849,7 +849,7 @@ impl PostEffects {
                     depth_stencil: None,
                     multisample: Default::default(),
                     multiview_mask: None,
-                    cache: None,
+                    cache: crate::pipeline_cache::shared(),
                 })
             })
     }
@@ -1440,7 +1440,7 @@ impl PostEffects {
                 depth_stencil: None,
                 multisample: Default::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: crate::pipeline_cache::shared(),
             });
             (layout, pipeline)
         });

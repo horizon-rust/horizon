@@ -74,7 +74,7 @@ impl Weather {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Weather time"),
@@ -314,7 +314,7 @@ pub(super) fn native_pipeline(
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         })
     })
     .map_err(|e| format!("{}: {e}", stage.file))?;
@@ -482,7 +482,7 @@ mod tests {
             module: &shader,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_cache::shared(),
         });
         let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,

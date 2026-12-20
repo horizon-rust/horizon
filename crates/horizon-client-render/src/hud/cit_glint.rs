@@ -418,7 +418,7 @@ impl CitGlintPass {
                         })],
                     }),
                     multiview_mask: None,
-                    cache: None,
+                    cache: crate::pipeline_cache::shared(),
                 };
                 let source = wgpu::ShaderSource::Wgsl(include_str!("../hud.wgsl").into());
                 Pipeline::new(device, &desc, source, coverage).expect("the CIT glint's coverage")
