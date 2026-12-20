@@ -48,11 +48,12 @@ struct FlagBook {
 pub struct Anticheat {
     pub config: Config,
     book: Arc<Mutex<FlagBook>>,
+    /// Lock-free sender populated once the log writer starts, avoiding mutex contention on flags.
+    /// Declared before `log` so all cached senders drop before `LogWriter::drop` joins the writer thread.
+    log_tx: Arc<std::sync::OnceLock<std::sync::mpsc::SyncSender<String>>>,
     /// The thread writing `log`, started at the first flag: the tick only hands it the lines.
     /// Shared with the anticheats of the server's resident regions ([`Anticheat::for_region`]).
     log: Arc<Mutex<Option<LogWriter>>>,
-    /// Lock-free sender populated once the log writer starts, avoiding mutex contention on flags.
-    log_tx: Arc<std::sync::OnceLock<std::sync::mpsc::SyncSender<String>>>,
     /// Number of log entries dropped because the bounded log channel was full.
     dropped_logs: Arc<AtomicU64>,
     /// The backlog credit of players who left, with the hub tick they left on.

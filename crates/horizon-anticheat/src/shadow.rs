@@ -10,7 +10,7 @@
 use crate::BlatantConfig;
 
 /// Fixed capacity of the inline gross-tick ring buffer (zero heap allocations).
-const SHADOW_RING_CAP: usize = 64;
+pub const SHADOW_RING_CAP: usize = 64;
 
 /// A player's shadow score (zero heap allocations).
 #[derive(Clone, Debug)]
