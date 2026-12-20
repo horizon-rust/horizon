@@ -779,6 +779,9 @@ pub fn markdown() -> String {
          `[sky]`'s `moon_period_option` or `sun_path_rotation_option`, or the `option` of a `[[post]]`, `[[before_world]]`\n\
          or `[[resource]]` entry.\n\
          An `override` without a matching option needs a default.\n\n\
+         A compute pass that writes an `atomic<f32>` buffer is parsed and validated once more as built on the GPU's float\n\
+         atomics. The check doesn't translate that build: only `x_add`, `x_load` and `x_store`, which are Horizon's, differ\n\
+         from the one it translates.\n\n\
          ## Tables and constants\n\n\
          On Vulkan, a read of a module-level `const` array with an index known only at run time first stores the whole array\n\
          to a temporary, again on each turn of a loop, which can cost milliseconds a frame. Declare such a table\n\
