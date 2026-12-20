@@ -101,7 +101,8 @@ pub(super) fn touching_orbs(
 pub(in crate::game) struct OrbGrid {
     tick: u64,
     valid: bool,
-    cells: FxHashMap<(i32, i32), Vec<(usize, crate::join_seq::JoinSeq)>>,
+    max_half_extent: f64,
+    cells: FxHashMap<(i32, i32), Vec<crate::join_seq::JoinSeq>>,
 }
 
 impl OrbGrid {
@@ -121,6 +122,7 @@ impl OrbGrid {
         }
         self.tick = tick;
         self.valid = true;
+        self.max_half_extent = 0.0;
         if self.cells.len() > orbs.len().saturating_mul(4).max(64) {
             self.cells.clear();
         } else {
@@ -128,27 +130,46 @@ impl OrbGrid {
                 bucket.clear();
             }
         }
-        for (idx, orb) in orbs.iter().enumerate() {
+        for orb in orbs.iter() {
+            let b = orb.bounds();
+            let hx = (b.max.x - orb.position.x).max(orb.position.x - b.min.x);
+            let hz = (b.max.z - orb.position.z).max(orb.position.z - b.min.z);
+            self.max_half_extent = self.max_half_extent.max(hx).max(hz);
             let key = Self::cell_key(orb.position.x, orb.position.z);
-            self.cells.entry(key).or_default().push((idx, orb.join));
+            self.cells.entry(key).or_default().push(orb.join);
         }
     }
 
     #[inline]
-    fn insert(&mut self, x: f64, z: f64, idx: usize, join: crate::join_seq::JoinSeq) {
+    fn insert(&mut self, orb: &ExperienceOrb) {
+        let b = orb.bounds();
+        let hx = (b.max.x - orb.position.x).max(orb.position.x - b.min.x);
+        let hz = (b.max.z - orb.position.z).max(orb.position.z - b.min.z);
+        self.max_half_extent = self.max_half_extent.max(hx).max(hz);
         self.cells
-            .entry(Self::cell_key(x, z))
+            .entry(Self::cell_key(orb.position.x, orb.position.z))
             .or_default()
-            .push((idx, join));
+            .push(orb.join);
     }
 
-    fn collect_near_ordered(&self, x: f64, z: f64, out: &mut Vec<(usize, crate::join_seq::JoinSeq)>) {
+    fn collect_near_ordered(
+        &self,
+        area: Aabb,
+        orbs: &horizon_client::join_seq::JoinList<ExperienceOrb>,
+        out: &mut Vec<(usize, crate::join_seq::JoinSeq)>,
+    ) {
         out.clear();
-        let (cx, cz) = Self::cell_key(x, z);
-        for dx in -1..=1 {
-            for dz in -1..=1 {
-                if let Some(bucket) = self.cells.get(&(cx + dx, cz + dz)) {
-                    out.extend_from_slice(bucket);
+        let pad = self.max_half_extent;
+        let (cx0, cz0) = Self::cell_key(area.min.x - pad, area.min.z - pad);
+        let (cx1, cz1) = Self::cell_key(area.max.x + pad, area.max.z + pad);
+        for cx in cx0..=cx1 {
+            for cz in cz0..=cz1 {
+                if let Some(bucket) = self.cells.get(&(cx, cz)) {
+                    for &join in bucket {
+                        if let Some(idx) = orbs.locate(join) {
+                            out.push((idx, join));
+                        }
+                    }
                 }
             }
         }
@@ -813,7 +834,7 @@ impl Game<'_> {
                 let orbs = &self.orbs;
                 self.orb_grid.ensure(tick, orbs);
                 let mut near = Vec::new();
-                self.orb_grid.collect_near_ordered(at[0], at[2], &mut near);
+                self.orb_grid.collect_near_ordered(area, orbs, &mut near);
                 Some(near.into_iter().map(|(_, join)| join).collect())
             } else {
                 None
@@ -910,12 +931,11 @@ impl Game<'_> {
         let into_join = self.orbs[i].join;
         let area = self.orbs[i].bounds().inflate(Vec3::new(0.5, 0.5, 0.5));
         let candidates: Vec<_> = if self.orbs.len() >= 16 {
-            let pos = self.orbs[i].position;
             let tick = self.ticks;
             let orbs = &self.orbs;
             self.orb_grid.ensure(tick, orbs);
             let mut near = Vec::new();
-            self.orb_grid.collect_near_ordered(pos.x, pos.z, &mut near);
+            self.orb_grid.collect_near_ordered(area, orbs, &mut near);
             near.into_iter()
                 .map(|(_, join)| join)
                 .filter(|&join| {
@@ -1052,9 +1072,7 @@ impl Game<'_> {
             && self.orb_grid.tick == self.ticks
             && let Some(orb) = self.orbs.last()
         {
-            let idx = self.orbs.len() - 1;
-            let join = orb.join;
-            self.orb_grid.insert(p.x, p.z, idx, join);
+            self.orb_grid.insert(orb);
         }
         // ServerLevel.addFreshEntity.
         self.native_joins_flush(false, 0);
