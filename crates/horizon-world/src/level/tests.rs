@@ -5693,3 +5693,48 @@ fn a_shulker_lid_updates_the_shapes_and_redstone_of_its_neighbours() {
 mod sticky {
     include!("tests/sticky.rs");
 }
+
+/// Lookup cost of the deduplicated facts against a flat copy of them: a world
+/// reads a few thousand states over and over, in no order.
+#[test]
+#[ignore = "benchmark: needs the prepared client resources"]
+fn deduplicated_behaviour_facts_read_as_fast_as_a_flat_table() {
+    let f = fixture();
+    let b = &f.behaviours;
+    let flat: Vec<StateFacts> = b.facts.iter().cloned().collect();
+    println!(
+        "{} states, {} distinct rows ({} bytes a row)",
+        flat.len(),
+        b.facts.distinct(),
+        std::mem::size_of::<StateFacts>()
+    );
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for hot in [3_000usize, 100_000, flat.len()] {
+        let ids: Vec<usize> = (0..hot).map(|_| next() as usize % flat.len()).collect();
+        let walk: Vec<usize> = (0..4_000_000).map(|_| ids[next() as usize % hot]).collect();
+        let time = |read: &dyn Fn(usize) -> u32| {
+            let start = std::time::Instant::now();
+            let mut sum = 0u32;
+            for _ in 0..5 {
+                for &id in &walk {
+                    sum = sum.wrapping_add(read(id));
+                }
+            }
+            (start.elapsed().as_secs_f64() * 1e9 / 20_000_000.0, sum)
+        };
+        let (flat_ns, a) = time(&|id| flat[id].flags ^ flat[id].sturdy);
+        let (table_ns, c) = time(&|id| {
+            let facts = b.facts(BlockStateId(id as u32));
+            facts.flags ^ facts.sturdy
+        });
+        assert_eq!(a, c);
+        println!("{hot} hot states: flat {flat_ns:.2} ns/lookup, deduplicated {table_ns:.2} ns/lookup");
+    }
+    assert!(flat.iter().zip(b.facts.iter()).all(|(a, b)| format!("{a:?}") == format!("{b:?}")));
+}
