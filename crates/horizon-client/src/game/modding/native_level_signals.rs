@@ -190,13 +190,13 @@ impl LevelHost for ReadLevel<'_, '_> {
     fn block_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::BlockState> {
         self.game.world.block(x, y, z).try_into_api().ok()
     }
-    fn state_block(&self, state: mod_api::BlockState) -> Option<std::borrow::Cow<'_, str>> {
+    fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
         self.game
             .pack
             .assets
             .registry
             .state(state.try_into_engine(&()).ok()?)
-            .map(|s| std::borrow::Cow::Borrowed(&*s.name))
+            .map(|s| &*s.name)
     }
     fn block_state_id(&self, name: &str) -> Option<mod_api::BlockState> {
         self.game.block_state_id(name)?.try_into_api().ok()

@@ -11,14 +11,8 @@ impl BlockPart for NoticePart {
         assert_eq!(event.dimension, LevelDimension::Overworld);
         assert_eq!(event.pos, mod_api::BlockPos::new(1, 64, 1));
         assert_eq!(event.state, event.old);
-        assert_eq!(
-            level.state_block(event.old).as_deref(),
-            Some("minecraft:stone")
-        );
-        assert_eq!(
-            level.state_block(event.new).as_deref(),
-            Some("minecraft:air")
-        );
+        assert_eq!(level.state_block(event.old), Some("minecraft:stone"));
+        assert_eq!(level.state_block(event.new), Some("minecraft:air"));
         // Return the field through an actual guest host call, not host-side event writeback.
         assert!(level.is_loaded([i32::from(event.predicted), 64, 1]));
     }

@@ -99,6 +99,14 @@ pub fn with_parts_scope<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Install an empty Parts table on this thread for a fixture that resolves
+/// registry keys without registering mods.
+// hidden: game fixtures use this vocabulary fixture, not mod authoring code.
+#[doc(hidden)]
+pub fn install_empty_parts() {
+    crate::parts::install_input(crate::parts::installation::InstalledInput::default());
+}
+
 /// Rebuild a fixture's Parts snapshot from a fresh registration epoch on this thread.
 ///
 /// On success the replacement stays installed. An error or unwinding restores the previous snapshot.

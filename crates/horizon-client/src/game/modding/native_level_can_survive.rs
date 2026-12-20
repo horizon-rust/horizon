@@ -207,13 +207,13 @@ impl LevelHost for SurvivalView<'_, '_> {
         self.track(x, y, z);
         self.world.block(x, y, z).try_into_api().ok()
     }
-    fn state_block(&self, state: mod_api::BlockState) -> Option<std::borrow::Cow<'_, str>> {
+    fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
         self.game
             .pack
             .assets
             .registry
             .state(state.try_into_engine(&()).ok()?)
-            .map(|s| std::borrow::Cow::Borrowed(&*s.name))
+            .map(|s| &*s.name)
     }
     fn state_property(&self, state: mod_api::BlockState, key: &str) -> Option<&str> {
         super::native_hooks::state_property(

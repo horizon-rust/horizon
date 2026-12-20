@@ -9,7 +9,7 @@ impl LevelHost for Level {
     fn state_with_property(&self, _: BlockState, _: &str, _: &str) -> Option<BlockState> {
         None
     }
-    fn state_block(&self, state: BlockState) -> Option<std::borrow::Cow<'_, str>> {
+    fn state_block(&self, state: BlockState) -> Option<&str> {
         let metadata = crate::__private::block_definitions()?;
         let slot = mod_vocab::__private::parts_installation::block_key_slot(state.block()) as usize;
         if u32::from(state.ordinal()) >= metadata.definitions.get(slot)?.state_count() {
@@ -19,6 +19,6 @@ impl LevelHost for Level {
             .names
             .entries
             .get(slot)
-            .map(|entry| std::borrow::Cow::Owned(entry.id.clone()))
+            .map(|entry| &*Box::leak(entry.id.clone().into_boxed_str()))
     }
 }

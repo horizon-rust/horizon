@@ -1,7 +1,6 @@
 ids = [
     "core:wire",
     "handle:TicketController::id",
-    "method:LevelHost::state_block",
 ]
-why = "Test Parts installations are owned and released between games instead of leaking for the process, so declaration reads return installation-bound InstalledField handles and LevelHost::state_block returns a borrowed-or-owned Cow instead of a static string. TicketController::id likewise returns an InstalledField. The new InstalledField type updates core:wire."
-migrate = "Rebuild wasm mods against this SDK for the updated wire layout. Native callers retain the returned InstalledField or Cow while borrowing from it, or copy the text they keep."
+why = "Test Parts installations are owned and released between games instead of leaking for the process, so declaration reads return installation-bound InstalledField handles. TicketController::id likewise returns an InstalledField. The new InstalledField type updates core:wire."
+migrate = "Rebuild wasm mods against this SDK for the updated wire layout. Native callers retain the returned InstalledField while borrowing from it, or copy the text they keep."

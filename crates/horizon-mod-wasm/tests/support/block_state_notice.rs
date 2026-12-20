@@ -7,11 +7,11 @@ pub struct World {
     pub read: RefCell<Vec<[i32; 3]>>,
 }
 impl LevelHost for World {
-    fn state_block(&self, state: BlockState) -> Option<std::borrow::Cow<'_, str>> {
+    fn state_block(&self, state: BlockState) -> Option<&str> {
         if state == self.stone {
-            Some(std::borrow::Cow::Borrowed("minecraft:stone"))
+            Some("minecraft:stone")
         } else if state == self.air {
-            Some(std::borrow::Cow::Borrowed("minecraft:air"))
+            Some("minecraft:air")
         } else {
             None
         }

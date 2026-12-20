@@ -57,7 +57,7 @@ pub trait LevelHost {
     }
     /// The block `state` is a state of (`BlockState.getBlock()`): `mymod:shaft`. None for an
     /// unknown state.
-    fn state_block(&self, _state: BlockState) -> Option<std::borrow::Cow<'_, str>> {
+    fn state_block(&self, _state: BlockState) -> Option<&str> {
         unimplemented!("LevelHost::state_block")
     }
     /// Property `key` of block state `state` (a machine's `facing`), if it has one. A registry
