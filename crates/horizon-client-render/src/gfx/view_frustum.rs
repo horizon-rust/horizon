@@ -364,14 +364,20 @@ mod tests {
     /// The shadow pass's box has no depth planes, so no direction: it must not move.
     #[test]
     fn a_frustum_without_depth_planes_stays_where_it_is() {
-        let mut flat = looking_down_minus_z();
-        flat.planes[4] = glam::Vec4::W;
-        flat.planes[5] = glam::Vec4::W;
+        let perspective = looking_down_minus_z();
+        let mut planes = perspective.planes();
+        planes[4] = glam::Vec4::W;
+        planes[5] = glam::Vec4::W;
+        let flat = Frustum::new(planes);
+        let past_far = Vec3::new(0.0, 0.0, -1.0e6);
+        assert!(!perspective.contains_point(past_far));
+        assert!(flat.contains_point(past_far));
         let moved = flat.pulled_back(3.0);
         for p in [
             Vec3::new(0.0, 0.0, 2.0),
             Vec3::new(0.0, 0.0, -9.0),
             Vec3::new(80.0, 0.0, -9.0),
+            past_far,
         ] {
             assert_eq!(flat.contains_point(p), moved.contains_point(p));
         }
