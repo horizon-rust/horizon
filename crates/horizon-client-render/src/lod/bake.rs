@@ -312,11 +312,15 @@ impl LodBake {
             }
         }
         if removed > 0 {
-            let _ = self
-                .size
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                    Some(cur.saturating_sub(removed))
-                });
+            let mut cur = self.size.load(Ordering::Relaxed);
+            while let Err(next) = self.size.compare_exchange_weak(
+                cur,
+                cur.saturating_sub(removed),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                cur = next;
+            }
         }
     }
     fn with_bucket<T>(&self, key: Key, f: impl FnOnce(&mut Bucket) -> Option<T>) -> Option<T> {
