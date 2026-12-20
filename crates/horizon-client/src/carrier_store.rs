@@ -920,6 +920,7 @@ pub struct BackendRecovery<'a> {
     tables: Arc<SaveTables>,
     shape: LevelShape,
     trusted_fluid_load: bool,
+    provenance: bool,
     native_chunks: HashMap<[i32; 2], bool>,
 }
 
@@ -939,8 +940,15 @@ impl<'a> BackendRecovery<'a> {
             tables,
             shape,
             trusted_fluid_load: false,
+            provenance: false,
             native_chunks: HashMap::new(),
         }
+    }
+
+    /// Preserve item-stack provenance IDs across the recovery load/encode/decode/write cycle.
+    pub fn with_provenance(mut self, provenance: bool) -> Self {
+        self.provenance = provenance;
+        self
     }
 
     /// Build a recovery adapter from a [`SaveDir`] when it uses a storage backend.
@@ -958,6 +966,7 @@ impl<'a> BackendRecovery<'a> {
             tables,
             shape: save.shape,
             trusted_fluid_load: save.trusted_fluid_load(),
+            provenance: save.provenance_on(),
             native_chunks: HashMap::new(),
         })
     }
@@ -975,72 +984,76 @@ impl<'a> BackendRecovery<'a> {
 impl RecoveryChunks for BackendRecovery<'_> {
     fn read_chunk(&mut self, chunk: [i32; 2]) -> Result<NamedTag, RecoveryRefused> {
         let context = self.context();
-        match self
-            .backend
-            .load_chunk(chunk[0], chunk[1], &context)
-            .map_err(|error| RecoveryRefused::Io(error.to_string()))?
-        {
-            Some(BackendChunk::Chunk(loaded)) => {
-                if self.trusted_fluid_load {
-                    intern_chunk_fluids(&loaded);
+        let (root, is_native) = crate::lan::provenance::maybe_disk_codec(self.provenance, || {
+            match self
+                .backend
+                .load_chunk_strict(chunk[0], chunk[1], &context)
+                .map_err(|error| RecoveryRefused::Io(error.to_string()))?
+            {
+                Some(BackendChunk::Chunk(loaded)) => {
+                    if self.trusted_fluid_load {
+                        intern_chunk_fluids(&loaded);
+                    }
+                    let root = encode_with(
+                        &loaded,
+                        self.registry,
+                        self.biomes,
+                        Some(&self.tables),
+                        self.shape,
+                    );
+                    Ok((root, true))
                 }
-                let root = encode_with(
-                    &loaded,
-                    self.registry,
-                    self.biomes,
-                    Some(&self.tables),
-                    self.shape,
-                );
-                self.native_chunks.insert(chunk, true);
-                Ok(root)
-            }
-            Some(BackendChunk::Tag(tag)) => {
-                if self.trusted_fluid_load {
-                    intern_saved_fluids(&tag);
+                Some(BackendChunk::Tag(tag)) => {
+                    if self.trusted_fluid_load {
+                        intern_saved_fluids(&tag);
+                    }
+                    Ok((tag, false))
                 }
-                self.native_chunks.insert(chunk, false);
-                Ok(tag)
+                None => Err(RecoveryRefused::Region {
+                    chunk: (chunk[0], chunk[1]),
+                    why: horizon_world::carrier::region_strict::Strict::Missing,
+                }),
             }
-            None => Err(RecoveryRefused::Region {
-                chunk: (chunk[0], chunk[1]),
-                why: horizon_world::carrier::region_strict::Strict::Missing,
-            }),
-        }
+        })?;
+        self.native_chunks.insert(chunk, is_native);
+        Ok(root)
     }
 
     fn write_chunk(&mut self, chunk: [i32; 2], root: NamedTag) -> Result<(), RecoveryRefused> {
         let is_native = self.native_chunks.get(&chunk).copied().unwrap_or(false);
-        if is_native {
-            let context = self.context();
-            let decoded = decode_saved_full_strict(&root, &context).map_err(|error| {
-                RecoveryRefused::Chunk(format!(
-                    "replayed chunk ({},{}) did not decode: {error}",
-                    chunk[0], chunk[1]
-                ))
-            })?;
-            if (decoded.x, decoded.z) != (chunk[0], chunk[1]) {
-                return Err(RecoveryRefused::Chunk(format!(
-                    "replayed chunk ({},{}) decoded at ({},{})",
-                    chunk[0], chunk[1], decoded.x, decoded.z
-                )));
+        crate::lan::provenance::maybe_disk_codec(self.provenance, || {
+            if is_native {
+                let context = self.context();
+                let decoded = decode_saved_full_strict(&root, &context).map_err(|error| {
+                    RecoveryRefused::Chunk(format!(
+                        "replayed chunk ({},{}) did not decode: {error}",
+                        chunk[0], chunk[1]
+                    ))
+                })?;
+                if (decoded.x, decoded.z) != (chunk[0], chunk[1]) {
+                    return Err(RecoveryRefused::Chunk(format!(
+                        "replayed chunk ({},{}) decoded at ({},{})",
+                        chunk[0], chunk[1], decoded.x, decoded.z
+                    )));
+                }
+                self.backend
+                    .write(
+                        "region",
+                        &[(
+                            (chunk[0], chunk[1]),
+                            BackendRecord::Chunk(&decoded, context, None),
+                        )],
+                    )
+                    .map_err(|error| RecoveryRefused::Io(error.to_string()))
+            } else {
+                self.backend
+                    .write(
+                        "region",
+                        &[((chunk[0], chunk[1]), BackendRecord::Tag(&root))],
+                    )
+                    .map_err(|error| RecoveryRefused::Io(error.to_string()))
             }
-            self.backend
-                .write(
-                    "region",
-                    &[(
-                        (chunk[0], chunk[1]),
-                        BackendRecord::Chunk(&decoded, context, None),
-                    )],
-                )
-                .map_err(|error| RecoveryRefused::Io(error.to_string()))
-        } else {
-            self.backend
-                .write(
-                    "region",
-                    &[((chunk[0], chunk[1]), BackendRecord::Tag(&root))],
-                )
-                .map_err(|error| RecoveryRefused::Io(error.to_string()))
-        }
+        })
     }
 }
 

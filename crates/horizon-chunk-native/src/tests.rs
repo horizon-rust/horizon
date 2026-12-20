@@ -2438,3 +2438,253 @@ fn carrier_recovery_round_trips_assemble_disassemble_and_write_failure_on_native
     assert_eq!(report.verified, 1);
     assert!(reopened_store.journal().in_progress.is_none());
 }
+
+#[test]
+fn carrier_recovery_preserves_mixed_block_biomes_and_provenance_stack_ids() {
+    use horizon_client_lib::{
+        carrier_store::{
+            BackendRecovery, CellImage, OpKind, Operation, OperationCell, RegistryStates, Store,
+            encode_operation, recover_with,
+        },
+        chunk::BLOCK_BIOME_STRATEGY,
+        save::SaveTables,
+    };
+    use horizon_core::paletted::PalettedContainer;
+    use horizon_world::carrier::{
+        codec as carrier_codec,
+        model::{Carrier, Cell, LocalPos},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    fs::create_dir_all(world.join("data")).unwrap();
+    save::write_dat(
+        &world.join(save::NATIVE_LEVEL),
+        Tag::compound([(
+            "Data",
+            Tag::compound([("DataVersion", Tag::Int(DATA_VERSION))]),
+        )]),
+    )
+    .unwrap();
+    save::write_native_guard(world).unwrap();
+
+    // Two biomes so the saved section carries a mixed 4,096-entry block-biome palette.
+    let biome_dir = tempfile::tempdir().unwrap();
+    let biome_path = biome_dir.path().join("data/minecraft/worldgen/biome");
+    fs::create_dir_all(&biome_path).unwrap();
+    fs::write(biome_path.join("plains.json"), "{}").unwrap();
+    fs::write(biome_path.join("desert.json"), "{}").unwrap();
+    let biomes = Arc::new(
+        Biomes::load_for_server(&ResourceRoot::directory(biome_dir.path().to_path_buf())).unwrap(),
+    );
+    let plains = u32::from(biomes.id("minecraft:plains"));
+    let desert = u32::from(biomes.id("minecraft:desert"));
+    assert_ne!(plains, desert);
+
+    let (registry, _) = fixture_tables();
+    let tables = Arc::new(SaveTables::new(&Assets {
+        registry,
+        properties: Properties::for_tests(&[
+            (true, false, false, false),
+            (false, false, true, true),
+            (false, false, true, true),
+            (false, false, true, true),
+            (false, false, true, true),
+        ]),
+        material_states: [BlockStateId(0); 6],
+        blocks_fluid_flow: Default::default(),
+    }));
+    let ctx = || BackendContext {
+        registry,
+        biomes: &biomes,
+        tables: Some(&tables),
+        shape: SHAPE,
+    };
+
+    let vfs = Arc::new(SimVfs::new());
+    let backend = open(vfs);
+    let y = 0;
+    let moved_pos = (TARGET.0 * 16, y, TARGET.1 * 16);
+    let kept_pos = (TARGET.0 * 16 + 3, y, TARGET.1 * 16);
+    let tracked_id = StackId::from_raw(0x1234_5678_9abc_def0);
+
+    let mut original = chunk(TARGET, 33);
+    original.set(0, y, 0, 1); // minecraft:stone
+    original.set(3, y, 0, 2); // unrelated minecraft:chest with tracked StackId
+    original.set_revised_block_entities(vec![(kept_pos, provenance_chest(tracked_id))], [None]);
+    let blending_tag =
+        Tag::compound([("min_section", Tag::Int(-4)), ("max_section", Tag::Int(20))]);
+    Arc::make_mut(original.saved.get_or_insert_with(Default::default))
+        .root
+        .insert("blending_data".into(), blending_tag.clone());
+
+    let section_idx = ((y - original.min_y()) >> 4) as usize;
+    let biome_values: [u32; 4096] =
+        std::array::from_fn(|index| if index % 2 == 0 { plains } else { desert });
+    Arc::make_mut(&mut original.sections[section_idx]).biomes =
+        PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, &biome_values);
+
+    provenance::with_disk_codec(|| {
+        backend
+            .write(
+                "region",
+                &[(TARGET, BackendRecord::Chunk(&original, ctx(), None))],
+            )
+            .unwrap();
+    });
+
+    let mut store = Store::first_use(world, true).unwrap();
+    let transform = horizon_world::carrier::contact::RigidTransform::identity_at(
+        horizon_core::geometry::Vec3::new(0.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let carrier = Carrier::new(
+        88,
+        1,
+        0,
+        transform,
+        vec![Cell::new(LocalPos::new(0, 0, 0), "minecraft:stone", Vec::new(), None).unwrap()],
+    )
+    .unwrap();
+    store
+        .write_carrier(88, 1, &carrier_codec::encode(&carrier).unwrap())
+        .unwrap();
+    let op_id = store
+        .begin(OpKind::Assemble, 88, 1, "minecraft:overworld")
+        .unwrap();
+    let op = Operation {
+        op_id,
+        kind: OpKind::Assemble,
+        uuid: 88,
+        generation: 1,
+        dimension: "minecraft:overworld".into(),
+        cells: vec![OperationCell {
+            world: [moved_pos.0, moved_pos.1, moved_pos.2],
+            local: [0, 0, 0],
+            before: CellImage {
+                name: "minecraft:stone".into(),
+                properties: Vec::new(),
+                entity: None,
+            },
+            after: CellImage {
+                name: "minecraft:air".into(),
+                properties: Vec::new(),
+                entity: None,
+            },
+        }],
+    };
+    store
+        .write_operation(op_id, &encode_operation(&op).unwrap())
+        .unwrap();
+
+    let states = RegistryStates::new(registry);
+    let mut recovery = BackendRecovery::new(&backend, registry, &biomes, tables.clone(), SHAPE)
+        .with_provenance(true);
+    let report = recover_with(&mut store, &mut recovery, &states, "minecraft:overworld").unwrap();
+    assert_eq!(report.applied, 1);
+    assert!(store.journal().in_progress.is_none());
+
+    let loaded = provenance::with_disk_codec(|| {
+        let BackendChunk::Chunk(loaded) = backend
+            .load_chunk(TARGET.0, TARGET.1, &ctx())
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected native chunk");
+        };
+        loaded
+    });
+    assert_eq!(loaded.block(0, y, 0), BlockStateId(0)); // stone -> air
+    assert_eq!(loaded.sections[section_idx].biomes.get(0), plains);
+    assert_eq!(loaded.sections[section_idx].biomes.get(1), desert);
+    assert_eq!(loaded.sections[section_idx].biomes.get(4095), desert);
+    let kept = loaded
+        .block_entities
+        .iter()
+        .find_map(|(pos, entity)| (*pos == kept_pos).then_some(entity))
+        .expect("unrelated chest must survive");
+    let BlockEntity::Chest(slots) = kept else {
+        panic!("expected chest");
+    };
+    assert_eq!(slots[0].as_ref().unwrap().stack_id, tracked_id);
+    assert!(
+        loaded
+            .saved
+            .as_deref()
+            .is_some_and(|saved| saved.root.get(&"blending_data".into()) == Some(&blending_tag)),
+        "existing saved blending_data must survive recovery rewrite"
+    );
+
+    // A native record carrying legacy inline entities must be strictly refused before rewriting.
+    let mut bad_chunk = chunk(ANCHOR, 44);
+    bad_chunk.set(0, y, 0, 1);
+    Arc::make_mut(bad_chunk.saved.get_or_insert_with(Default::default))
+        .root
+        .insert(
+            "entities".into(),
+            Tag::List(vec![Tag::compound([(
+                "id",
+                Tag::String("minecraft:pig".into()),
+            )])]),
+        );
+    backend
+        .write(
+            "region",
+            &[(ANCHOR, BackendRecord::Chunk(&bad_chunk, ctx(), None))],
+        )
+        .unwrap();
+    let bad_pos = (ANCHOR.0 * 16, y, ANCHOR.1 * 16);
+    let carrier89 = Carrier::new(
+        89,
+        1,
+        0,
+        transform,
+        vec![Cell::new(LocalPos::new(0, 0, 0), "minecraft:stone", Vec::new(), None).unwrap()],
+    )
+    .unwrap();
+    store
+        .write_carrier(89, 1, &carrier_codec::encode(&carrier89).unwrap())
+        .unwrap();
+    let bad_op_id = store
+        .begin(OpKind::Assemble, 89, 1, "minecraft:overworld")
+        .unwrap();
+    let bad_op = Operation {
+        op_id: bad_op_id,
+        kind: OpKind::Assemble,
+        uuid: 89,
+        generation: 1,
+        dimension: "minecraft:overworld".into(),
+        cells: vec![OperationCell {
+            world: [bad_pos.0, bad_pos.1, bad_pos.2],
+            local: [0, 0, 0],
+            before: CellImage {
+                name: "minecraft:stone".into(),
+                properties: Vec::new(),
+                entity: None,
+            },
+            after: CellImage {
+                name: "minecraft:air".into(),
+                properties: Vec::new(),
+                entity: None,
+            },
+        }],
+    };
+    store
+        .write_operation(bad_op_id, &encode_operation(&bad_op).unwrap())
+        .unwrap();
+    let mut strict_recovery =
+        BackendRecovery::new(&backend, registry, &biomes, tables, SHAPE).with_provenance(true);
+    let Err(err) = recover_with(
+        &mut store,
+        &mut strict_recovery,
+        &states,
+        "minecraft:overworld",
+    ) else {
+        panic!("legacy inline entities in a native chunk must refuse recovery");
+    };
+    assert!(
+        err.to_string().contains("legacy inline entities"),
+        "unexpected error: {err}"
+    );
+    assert!(store.journal().in_progress.is_some());
+}

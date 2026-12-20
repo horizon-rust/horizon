@@ -3310,6 +3310,17 @@ pub trait Backend: Send + Sync {
         z: i32,
         context: &BackendContext<'_>,
     ) -> Result<Option<BackendChunk>>;
+    /// Strictly validate and load a saved chunk before rewriting it (for example
+    /// during carrier crash recovery), rejecting legacy inline entities or lossy
+    /// block-entity decodes before the record is normalized.
+    fn load_chunk_strict(
+        &self,
+        x: i32,
+        z: i32,
+        context: &BackendContext<'_>,
+    ) -> Result<Option<BackendChunk>> {
+        self.load_chunk(x, z, context)
+    }
     /// A record as NBT. For a native chunk this is its rest data ([`encode_rest`]), with an
     /// empty `sections` list and without heightmaps or saved ticks, as saved: readers of
     /// single fields need its `DataVersion`, `Status`, `blending_data` and
