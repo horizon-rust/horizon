@@ -56,6 +56,32 @@ pub fn worker_count() -> usize {
     })
 }
 
+/// The most threads each far terrain pool (sampling, meshing and decoration of
+/// the distant terrain, `Lod`) may start, or `None` for no cap.
+///
+/// Far terrain is background work, but on a handheld it still runs on every
+/// core the SoC has and holds it hot while the frame and the server tick need
+/// the same power budget: two samplers, two meshers and one decorator keep it
+/// moving (a cold build takes longer, a built one costs the same) at a
+/// fraction of the heat. Android defaults to 2; `HORIZON_FAR_THREADS=N` sets it
+/// anywhere (`0` or `off` removes the cap); a value that isn't a number is
+/// ignored.
+pub fn far_thread_cap() -> Option<usize> {
+    static CAP: OnceLock<Option<usize>> = OnceLock::new();
+    *CAP.get_or_init(|| parse_far_thread_cap(std::env::var("HORIZON_FAR_THREADS").ok()))
+}
+
+fn parse_far_thread_cap(value: Option<String>) -> Option<usize> {
+    match value.as_deref().map(str::trim) {
+        Some("off") | Some("0") => None,
+        Some(v) => v
+            .parse::<usize>()
+            .ok()
+            .or(cfg!(target_os = "android").then_some(2)),
+        None => cfg!(target_os = "android").then_some(2),
+    }
+}
+
 /// The CPUs this process may use, for sizing a pool: `std::thread::available_parallelism`,
 /// except while the server thread holds a core of its own ([`server_core`]), when the calling
 /// thread's own mask is narrower than the process's (the server thread's is that core alone,
@@ -1431,6 +1457,18 @@ mod tests {
     }
 
     /// Only a positive number overrides the machine's count.
+    #[test]
+    fn far_thread_cap_parses() {
+        assert_eq!(crate::parse_far_thread_cap(Some("3".into())), Some(3));
+        assert_eq!(crate::parse_far_thread_cap(Some(" 1 ".into())), Some(1));
+        assert_eq!(crate::parse_far_thread_cap(Some("off".into())), None);
+        assert_eq!(crate::parse_far_thread_cap(Some("0".into())), None);
+        // Unset or unreadable: the platform default (2 on Android, no cap elsewhere).
+        let default = cfg!(target_os = "android").then_some(2);
+        assert_eq!(crate::parse_far_thread_cap(None), default);
+        assert_eq!(crate::parse_far_thread_cap(Some("lots".into())), default);
+    }
+
     #[test]
     fn worker_count_override_parses() {
         for (value, parsed) in [

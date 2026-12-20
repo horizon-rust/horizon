@@ -123,7 +123,11 @@ impl Builder {
         // ticks and the frame leave, so more cores can share it: a third of
         // the threads, rounded up (a 4-thread machine's one thread left idle
         // time while the far trees and structures came in).
-        let count = horizon_threads::worker_count().div_ceil(3).clamp(1, 12);
+        let mut count = horizon_threads::worker_count().div_ceil(3).clamp(1, 12);
+        if let Some(cap) = horizon_threads::far_thread_cap() {
+            // Half the far cap: decoration is the heaviest far pool.
+            count = count.min(cap.div_ceil(2).max(1));
+        }
         // One level's tables for every thread (about 68 MB each once their caches fill): the
         // first thread to start builds the generator, the others wait for it and take siblings.
         let level = Arc::new(FarLevel::default());
