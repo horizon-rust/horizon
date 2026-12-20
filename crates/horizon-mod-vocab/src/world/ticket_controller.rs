@@ -49,10 +49,24 @@ impl TicketController {
         if !self.registered_id.is_empty() {
             return crate::parts::InstalledField::from_static(self.registered_id);
         }
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(table) = TEST_CONTROLLERS.get() {
+            return crate::parts::InstalledField::from_static(
+                table
+                    .get(self.slot as usize)
+                    .map_or("", |info| &*info.id),
+            );
+        }
         let slot = self.slot;
-        crate::parts::InstalledField::try_from_field(controllers(), move |table| {
-            table.get(slot as usize).map(|info| info.id.as_ref())
-        })
+        crate::parts::InstalledField::try_from_installed_with(
+            crate::parts::installed(),
+            move |installed| {
+                installed
+                    .controllers
+                    .get(slot as usize)
+                    .map(|info| info.id.as_ref())
+            },
+        )
         .unwrap_or_else(|| crate::parts::InstalledField::from_static(""))
     }
     /// The controller in slot `slot` of the installed table. For the game.
@@ -93,10 +107,17 @@ impl TicketController {
         self.info().is_some_and(|info| info.validates)
     }
     fn info(self) -> Option<crate::parts::InstalledField<ControllerInfo>> {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(table) = TEST_CONTROLLERS.get() {
+            return table
+                .get(self.slot as usize)
+                .map(crate::parts::InstalledField::from_static);
+        }
         let slot = self.slot;
-        crate::parts::InstalledField::try_from_field(controllers(), move |table| {
-            table.get(slot as usize)
-        })
+        crate::parts::InstalledField::try_from_installed_with(
+            crate::parts::installed(),
+            move |installed| installed.controllers.get(slot as usize),
+        )
     }
 }
 

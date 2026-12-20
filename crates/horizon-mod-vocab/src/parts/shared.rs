@@ -272,28 +272,6 @@ impl<T: ?Sized> InstalledField<T> {
         }
     }
 
-    /// A sub-field of another retained field, present only when `pick` finds it.
-    pub(crate) fn try_from_field<U: ?Sized + Send + Sync + 'static>(
-        field: InstalledField<U>,
-        pick: impl Fn(&U) -> Option<&T> + Send + Sync + 'static,
-    ) -> Option<Self> {
-        pick(&field)?;
-        Some(Self {
-            owner: field.owner.clone(),
-            pick: Pick::Captured(Arc::new(move |installed| {
-                let parent = match &field.pick {
-                    Pick::Field(get, empty) => field
-                        .owner
-                        .as_ref()
-                        .map_or(*empty, |owner| get(owner)),
-                    Pick::Captured(get) => get(installed),
-                    Pick::Owned(owned) => &**owned,
-                };
-                pick(parent).expect("sub-field checked present")
-            })),
-        })
-    }
-
     /// A field only some installations have: `None` when this one does not.
     pub(crate) fn try_from_installed_with(
         owner: Option<InstalledGuard>,
