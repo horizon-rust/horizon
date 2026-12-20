@@ -133,8 +133,48 @@ pub struct Exporter {
     hooks: Vec<Arc<dyn AnticheatHook>>,
 }
 
+const MAX_ROTATED_BACKUPS: u32 = 5;
+
+fn rotated_backup_path(base: &std::path::Path, idx: u32) -> PathBuf {
+    let mut name = base.as_os_str().to_os_string();
+    name.push(format!(".{idx}"));
+    PathBuf::from(name)
+}
+
+fn rotate_export_files(base: &std::path::Path, retention_days: u32) {
+    for idx in (1..MAX_ROTATED_BACKUPS).rev() {
+        let src = rotated_backup_path(base, idx);
+        let dst = rotated_backup_path(base, idx + 1);
+        if src.exists() {
+            let _ = std::fs::rename(&src, &dst);
+        }
+    }
+    if base.exists() {
+        let _ = std::fs::rename(base, rotated_backup_path(base, 1));
+    }
+    if retention_days > 0 {
+        let max_age = std::time::Duration::from_secs(u64::from(retention_days) * 86_400);
+        let now = std::time::SystemTime::now();
+        for idx in 1..=MAX_ROTATED_BACKUPS {
+            let p = rotated_backup_path(base, idx);
+            if let Ok(meta) = std::fs::metadata(&p)
+                && let Ok(modified) = meta.modified()
+                && now.duration_since(modified).is_ok_and(|age| age > max_age)
+            {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
 impl Exporter {
     pub fn new(config: ExportConfig) -> Self {
+        if config.enabled && !config.path.is_empty() {
+            let base = PathBuf::from(&config.path);
+            if base.metadata().is_ok_and(|m| m.len() > 0) {
+                rotate_export_files(&base, config.retention_days);
+            }
+        }
         Self {
             config,
             seq: 0,
@@ -153,55 +193,66 @@ impl Exporter {
         if !self.config.enabled && self.hooks.is_empty() {
             return None;
         }
+        let max_bytes = self.config.max_mb.saturating_mul(1024 * 1024);
+        if self.config.enabled && max_bytes > 0 && self.written_bytes >= max_bytes {
+            self.writer = None;
+            rotate_export_files(
+                &PathBuf::from(&self.config.path),
+                self.config.retention_days,
+            );
+            self.written_bytes = 0;
+            self.seq = 0;
+            self.prev_hash = "0".repeat(64);
+        }
         let payload_json = serde_json::to_string(&payload).ok()?;
         let seq = self.seq;
-        self.seq = self.seq.saturating_add(1);
         let chained = format!("{seq}:{}:{payload_json}", self.prev_hash);
         let integrity_hash = sha256_hex(chained.as_bytes());
         let env = ExportEnvelope {
             schema_version: EXPORT_SCHEMA_VERSION,
             seq,
-            prev_hash: std::mem::replace(&mut self.prev_hash, integrity_hash.clone()),
-            integrity_hash,
+            prev_hash: self.prev_hash.clone(),
+            integrity_hash: integrity_hash.clone(),
             payload,
         };
+        if self.config.enabled {
+            let line = serde_json::to_string(&env).ok()?;
+            if !self.write_line(&line) {
+                return None;
+            }
+        }
+        self.seq = self.seq.saturating_add(1);
+        self.prev_hash = integrity_hash;
         for hook in &self.hooks {
             hook.on_event(&env);
-        }
-        if self.config.enabled
-            && let Ok(line) = serde_json::to_string(&env)
-        {
-            self.write_line(&line);
         }
         Some(env)
     }
 
-    fn write_line(&mut self, line: &str) {
-        let max_bytes = self.config.max_mb.saturating_mul(1024 * 1024);
-        if max_bytes > 0 && self.written_bytes >= max_bytes {
-            self.writer = None;
-            let path = PathBuf::from(&self.config.path);
-            let mut rotated = path.as_os_str().to_os_string();
-            rotated.push(".1");
-            let _ = std::fs::rename(&path, PathBuf::from(rotated));
-            self.written_bytes = 0;
-        }
+    fn write_line(&mut self, line: &str) -> bool {
         if self.writer.is_none() {
             let path = PathBuf::from(&self.config.path);
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
-                self.written_bytes = file.metadata().map_or(0, |m| m.len());
-                self.writer = Some(BufWriter::new(file));
+            match OpenOptions::new().create(true).append(true).open(&path) {
+                Ok(file) => {
+                    self.written_bytes = file.metadata().map_or(0, |m| m.len());
+                    self.writer = Some(BufWriter::new(file));
+                }
+                Err(_) => return false,
             }
         }
-        if let Some(w) = self.writer.as_mut() {
-            let bytes = line.as_bytes();
-            if w.write_all(bytes).is_ok() && w.write_all(b"\n").is_ok() {
-                self.written_bytes = self.written_bytes.saturating_add(bytes.len() as u64 + 1);
-                let _ = w.flush();
-            }
+        let Some(w) = self.writer.as_mut() else {
+            return false;
+        };
+        let bytes = line.as_bytes();
+        if w.write_all(bytes).is_ok() && w.write_all(b"\n").is_ok() && w.flush().is_ok() {
+            self.written_bytes = self.written_bytes.saturating_add(bytes.len() as u64 + 1);
+            true
+        } else {
+            self.writer = None;
+            false
         }
     }
 }

@@ -42,6 +42,13 @@ impl Default for HistoryRing {
 
 impl HistoryRing {
     pub fn push(&mut self, sample: HistorySample) {
+        if self.len > 0 {
+            let newest = (self.head + self.len - 1) % HISTORY_RING_CAP;
+            if self.buf[newest].tick == sample.tick {
+                self.buf[newest] = sample;
+                return;
+            }
+        }
         if self.len < HISTORY_RING_CAP {
             let tail = (self.head + self.len) % HISTORY_RING_CAP;
             self.buf[tail] = sample;
@@ -267,6 +274,14 @@ pub struct FlagReport<'a> {
     pub samples: Vec<HistorySample>,
 }
 
+/// Chat alert decision returned by [`CaseStore::record_flag`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AlertDecision {
+    First,
+    Suppressed,
+    Summary { count: u32, peak_vl: f32 },
+}
+
 /// Bounded store of moderator cases, player review profiles, and alert aggregation state.
 #[derive(Debug)]
 pub struct CaseStore {
@@ -292,7 +307,7 @@ impl Default for CaseStore {
 }
 
 impl CaseStore {
-    pub fn record_flag(&mut self, report: FlagReport<'_>) -> (u64, Option<(u32, f32)>) {
+    pub fn record_flag(&mut self, report: FlagReport<'_>) -> (u64, AlertDecision) {
         let family = CheckFamily::of(report.check);
         let check_bit = 1u32 << (report.check as u32);
         let ruled_out_str = report.ruled_out.summary();
@@ -313,6 +328,7 @@ impl CaseStore {
                 && report.now_ms - c.updated_ms <= self.case_window_ms
         });
 
+        let mut created_new_case = false;
         let case_id = if let Some(idx) = existing_idx {
             let c = &mut self.cases[idx];
             c.updated_ms = report.now_ms;
@@ -342,6 +358,7 @@ impl CaseStore {
             }
             c.id
         } else {
+            created_new_case = true;
             if self.cases.len() >= MAX_CASES {
                 self.cases.pop_front();
             }
@@ -382,6 +399,11 @@ impl CaseStore {
             && let Some(&evict) = self.profiles.keys().next()
         {
             self.profiles.remove(&evict);
+            self.alert_agg.retain(|&(pid, _), _| pid != evict);
+        }
+        if self.alert_agg.len() > MAX_PROFILES * 4 {
+            self.alert_agg
+                .retain(|_, a| report.now_ms - a.window_start_ms <= ALERT_AGG_WINDOW_MS);
         }
         let prof = self
             .profiles
@@ -395,7 +417,7 @@ impl CaseStore {
         prof.total_flags = prof.total_flags.saturating_add(1);
         let ci = report.check as usize;
         prof.peak_vl_by_check[ci] = prof.peak_vl_by_check[ci].max(report.vl);
-        if prof.recent_case_ids.back() != Some(&case_id) {
+        if created_new_case {
             prof.total_cases = prof.total_cases.saturating_add(1);
             if prof.recent_case_ids.len() >= 16 {
                 prof.recent_case_ids.pop_front();
@@ -404,8 +426,8 @@ impl CaseStore {
         }
 
         // Alert aggregation: suppress low-confidence chat noise; batch repeated alerts over 20s.
-        let agg_summary = if report.confidence < self.alert_min_confidence {
-            None
+        let decision = if report.confidence < self.alert_min_confidence {
+            AlertDecision::Suppressed
         } else {
             let agg = self.alert_agg.entry((report.player_id, ci)).or_default();
             if report.now_ms - agg.window_start_ms > ALERT_AGG_WINDOW_MS || agg.count == 0 {
@@ -413,20 +435,23 @@ impl CaseStore {
                 agg.count = 1;
                 agg.peak_vl = report.vl;
                 agg.last_sent_ms = report.now_ms;
-                None
+                AlertDecision::First
             } else {
                 agg.count = agg.count.saturating_add(1);
                 agg.peak_vl = agg.peak_vl.max(report.vl);
                 if report.now_ms - agg.last_sent_ms >= 5000.0 {
                     agg.last_sent_ms = report.now_ms;
-                    Some((agg.count, agg.peak_vl))
+                    AlertDecision::Summary {
+                        count: agg.count,
+                        peak_vl: agg.peak_vl,
+                    }
                 } else {
-                    None
+                    AlertDecision::Suppressed
                 }
             }
         };
 
-        (case_id, agg_summary)
+        (case_id, decision)
     }
 
     pub fn get_case(&self, id: u64) -> Option<&Case> {
@@ -435,10 +460,17 @@ impl CaseStore {
 
     /// Priority-sorted cases (highest severity, then peak confidence, then recency).
     pub fn list_cases(&self, check_filter: Option<&str>, limit: usize) -> Vec<&Case> {
+        let filter_bit = check_filter
+            .and_then(|f| Check::from_name(&f.to_ascii_lowercase()))
+            .map(|c| 1u32 << (c as u32));
         let mut items: Vec<&Case> = self
             .cases
             .iter()
-            .filter(|c| check_filter.is_none_or(|f| c.last_check.eq_ignore_ascii_case(f)))
+            .filter(|c| match (check_filter, filter_bit) {
+                (None, _) => true,
+                (Some(_), Some(bit)) => c.checks_mask & bit != 0,
+                (Some(f), None) => c.last_check.eq_ignore_ascii_case(f),
+            })
             .collect();
         items.sort_by(|a, b| {
             b.severity
@@ -473,13 +505,25 @@ impl CaseStore {
     ) -> Option<&Case> {
         let idx = self.cases.iter().position(|c| c.id == id)?;
         let player_id = self.cases[idx].player_id;
+        let prev_decision = self.cases[idx].label.as_ref().map(|l| l.decision);
         self.cases[idx].label = Some(CaseLabel {
             decision,
             moderator: moderator.to_owned(),
             note: note.to_owned(),
             at_ms: now_ms,
         });
-        if let Some(prof) = self.profiles.get_mut(&player_id) {
+        if let Some(prof) = self.profiles.get_mut(&player_id)
+            && prev_decision != Some(decision)
+        {
+            match prev_decision {
+                Some(LabelDecision::Cheat) => {
+                    prof.cheat_labels = prof.cheat_labels.saturating_sub(1);
+                }
+                Some(LabelDecision::Legit) => {
+                    prof.legit_labels = prof.legit_labels.saturating_sub(1);
+                }
+                _ => {}
+            }
             match decision {
                 LabelDecision::Cheat => prof.cheat_labels = prof.cheat_labels.saturating_add(1),
                 LabelDecision::Legit => prof.legit_labels = prof.legit_labels.saturating_add(1),

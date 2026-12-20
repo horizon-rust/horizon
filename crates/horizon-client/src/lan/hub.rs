@@ -1209,9 +1209,9 @@ impl Hub {
             {
                 own.test_now_ms = server.test_now_ms;
             }
-            // A live change of the settings reaches the players of every region.
-            if own.config != server.config {
-                own.config = server.config.clone();
+            // A live change of settings/state reaches the players of every region.
+            if own.config != server.config || !std::sync::Arc::ptr_eq(&own.cases, &server.cases) {
+                *own = server.for_region();
             }
         }
     }
@@ -3934,6 +3934,9 @@ impl Hub {
                 });
             } else {
                 ac.keep_lag_credit(&g, self.ticks);
+            }
+            if let Ok(mut muted) = ac.muted_mods.lock() {
+                muted.remove(&g.uuid);
             }
         }
         if !g.placed {

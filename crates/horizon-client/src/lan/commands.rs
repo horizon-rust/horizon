@@ -117,6 +117,47 @@ pub(super) fn with_provenance_tools(extra: &mut Value, level: u8, quarantine: bo
     }
 }
 
+pub(super) fn with_anticheat_tools(extra: &mut Value, level: u8) {
+    extra["children"]["anticheat"] = serde_json::json!({
+        "type": "literal",
+        "permissions": {"permission": {"level": level}},
+        "children": {
+            "status": {"type": "literal", "executable": true},
+            "alerts": {"type": "literal", "children": {
+                "state": {"type": "argument", "parser": "brigadier:string",
+                          "properties": {"type": "word"}, "executable": true}
+            }},
+            "top": {"type": "literal", "executable": true},
+            "cases": {"type": "literal", "executable": true, "children": {
+                "check": {"type": "argument", "parser": "brigadier:string",
+                          "properties": {"type": "word"}, "executable": true}
+            }},
+            "case": {"type": "literal", "children": {
+                "id": {"type": "argument", "parser": "brigadier:integer",
+                       "properties": {"min": 1}, "executable": true}
+            }},
+            "history": {"type": "literal", "children": {
+                "player": {"type": "argument", "parser": "brigadier:string",
+                           "properties": {"type": "word"}, "executable": true}
+            }},
+            "spectate": {"type": "literal", "children": {
+                "id": {"type": "argument", "parser": "brigadier:integer",
+                       "properties": {"min": 1}, "executable": true}
+            }},
+            "label": {"type": "literal", "children": {
+                "id": {"type": "argument", "parser": "brigadier:integer",
+                       "properties": {"min": 1}, "children": {
+                    "decision": {"type": "argument", "parser": "brigadier:string",
+                                 "properties": {"type": "word"}, "executable": true, "children": {
+                        "note": {"type": "argument", "parser": "brigadier:string",
+                                 "properties": {"type": "greedy"}, "executable": true}
+                    }}
+                }}
+            }}
+        }
+    });
+}
+
 /// A node of the filtered tree.
 struct Node {
     name: String,

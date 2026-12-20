@@ -24,8 +24,8 @@ pub mod shadow;
 pub mod timer;
 
 pub use cases::{
-    Case, CaseLabel, CaseStore, CheckEvidence, CheckFamily, FlagReport, HistoryRing, HistorySample,
-    LabelDecision, PlayerProfile, RecommendedAction,
+    AlertDecision, Case, CaseLabel, CaseStore, CheckEvidence, CheckFamily, FlagReport, HistoryRing,
+    HistorySample, LabelDecision, PlayerProfile, RecommendedAction,
 };
 pub use export::{AnticheatHook, ExportConfig, ExportEnvelope, ExportEvent, Exporter};
 pub use fp_guard::{
@@ -619,6 +619,7 @@ impl Default for Player {
             attacks: combat::Attacks::default(),
             packets: packets::Packets::default(),
             shadow: shadow::Shadow::default(),
+            history: HistoryRing::default(),
         }
     }
 }
@@ -849,9 +850,9 @@ mod tests {
 
     #[test]
     fn player_state_is_bounded_and_compact() {
-        // Keep per-player anticheat state compact (<= 2.5 KiB) and free of heap allocations.
+        // Keep per-player anticheat state compact (<= 3.5 KiB) and free of heap allocations.
         assert!(
-            std::mem::size_of::<Player>() <= 2560,
+            std::mem::size_of::<Player>() <= 3584,
             "Player size grew to {} bytes",
             std::mem::size_of::<Player>()
         );

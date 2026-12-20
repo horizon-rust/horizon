@@ -6,8 +6,9 @@ use super::hub::{HostEvent, Hub, TickCtx};
 use super::prediction::{self, LagCredit};
 use crate::collisions::SceneCollisions;
 use horizon_anticheat::{
-    CaseStore, Check, CheckEvidence, CircuitBreaker, Config, EnglishCatalog, ExportEvent, Exporter,
-    FlagContext, FlagReport, GraceReason, MessageCatalog, MessageKey, RuledOutFactors, SkipMetrics,
+    AlertDecision, CaseStore, Check, CheckEvidence, CircuitBreaker, Config, EnglishCatalog,
+    ExportEvent, Exporter, FlagContext, FlagReport, GraceReason, MessageCatalog, MessageKey,
+    RuledOutFactors, SkipMetrics,
 };
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_core::nbt::{JavaString, Tag};
@@ -96,6 +97,10 @@ pub struct Anticheat {
     pub cases: Arc<Mutex<CaseStore>>,
     /// Shared versioned JSONL exporter & hook dispatcher.
     pub exporter: Arc<Mutex<Exporter>>,
+    /// Lock-free sender for async export dispatch off the tick path (declared before `export_writer`).
+    export_tx: Arc<std::sync::OnceLock<std::sync::mpsc::SyncSender<ExportEvent>>>,
+    /// Background thread draining `ExportEvent`s into `exporter` so disk I/O never stalls ticks.
+    export_writer: Arc<Mutex<Option<ExportWriter>>>,
     /// Moderators who muted chat alerts for their session.
     pub muted_mods: Arc<Mutex<HashSet<u128>>>,
     /// `[anticheat.recorder]`, when it is on.
@@ -168,6 +173,8 @@ impl Anticheat {
             skips: SkipMetrics::default(),
             cases: Arc::default(),
             exporter,
+            export_tx: Arc::default(),
+            export_writer: Arc::default(),
             muted_mods: Arc::default(),
         }
     }
@@ -198,6 +205,8 @@ impl Anticheat {
             skips: SkipMetrics::default(),
             cases: Arc::clone(&self.cases),
             exporter: Arc::clone(&self.exporter),
+            export_tx: Arc::clone(&self.export_tx),
+            export_writer: Arc::clone(&self.export_writer),
             muted_mods: Arc::clone(&self.muted_mods),
             recorder: self.recorder.as_deref().map(|r| Box::new(r.for_region())),
         }
@@ -331,6 +340,43 @@ impl Anticheat {
         let configured = self.config.actions(check).mode;
         let breaker = self.breaker.lock().unwrap_or_else(PoisonError::into_inner);
         breaker.effective_mode(check, configured, &self.config.circuit_breaker, now_ms)
+    }
+
+    /// Enqueues an `ExportEvent` for off-tick JSONL writing & hook dispatch.
+    pub(crate) fn enqueue_export(&self, event: ExportEvent) {
+        if let Some(tx) = self.export_tx.get() {
+            let _ = tx.try_send(event);
+            return;
+        }
+        let mut guard = self
+            .export_writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() {
+            let (send, rx) = std::sync::mpsc::sync_channel::<ExportEvent>(LOG_CHANNEL_CAP);
+            let exporter = Arc::clone(&self.exporter);
+            let thread = std::thread::Builder::new()
+                .name("horizon-anticheat-export".into())
+                .spawn(move || {
+                    while let Ok(ev) = rx.recv() {
+                        if let Ok(mut exp) = exporter.lock() {
+                            exp.emit(ev);
+                            for more in rx.try_iter() {
+                                exp.emit(more);
+                            }
+                        }
+                    }
+                })
+                .ok();
+            let _ = self.export_tx.set(send.clone());
+            *guard = Some(ExportWriter {
+                send: Some(send),
+                thread,
+            });
+        }
+        if let Some(tx) = self.export_tx.get() {
+            let _ = tx.try_send(event);
+        }
     }
 
     /// Total log entries dropped due to bounded channel saturation.
@@ -725,6 +771,7 @@ impl Hub {
             {
                 let dims = victim.dimensions();
                 let eye_h = f64::from(attacker.dimensions().eye_height);
+                let half_w = f64::from(dims.width) * 0.5;
                 let input = horizon_anticheat::combat::ReachInput {
                     attacker_eye: [
                         attacker.position[0],
@@ -732,7 +779,7 @@ impl Hub {
                         attacker.position[2],
                     ],
                     target_pos: victim.position,
-                    target_half_width: f64::from(dims.width) * 0.5,
+                    target_half_width: half_w,
                     target_height: f64::from(dims.height),
                     creative: attacker.creative(),
                     ping_ms: attacker
@@ -746,7 +793,7 @@ impl Hub {
                         "attacked target {target} at {:.2} blocks (allowed {:.2})",
                         foul.observed, foul.allowed
                     );
-                    if self.flag_with_obs(
+                    if self.flag_with_reach_dims(
                         i,
                         Check::Reach,
                         1.0,
@@ -754,6 +801,7 @@ impl Hub {
                         foul.observed,
                         foul.allowed,
                         Some(horizon_anticheat::SignalKind::ReachDistance),
+                        Some((eye_h as f32, half_w as f32)),
                         events,
                         Setback::Allow(None),
                     ) {
@@ -1252,6 +1300,31 @@ impl Hub {
         dimension: &str,
         using: &str,
     ) -> Vec<HostEvent> {
+        self.anticheat_prediction_with_thresholds(
+            conn,
+            over,
+            agreed,
+            blatant_boundary,
+            dimension,
+            using,
+            f64::INFINITY,
+            f64::INFINITY,
+        )
+    }
+
+    /// `prediction`: guest `conn`'s ticks that landed off the replay, with effective thresholds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn anticheat_prediction_with_thresholds(
+        &mut self,
+        conn: u32,
+        over: &super::prediction::Over,
+        agreed: [f64; 3],
+        blatant_boundary: Option<super::prediction::MoveBoundary>,
+        dimension: &str,
+        using: &str,
+        eff_tolerance: f64,
+        eff_blatant_speed: f64,
+    ) -> Vec<HostEvent> {
         let mut events = Vec::new();
         let Some(ac) = self.anticheat.as_deref() else {
             return events;
@@ -1275,15 +1348,20 @@ impl Hub {
                 "ground speed exceeded replay"
             };
             let gdetail = format!("{kind} ({} {gticks}{gworst})", over.gross);
+            let exp_speed = if eff_blatant_speed.is_finite() {
+                eff_blatant_speed
+            } else {
+                self.anticheat
+                    .as_deref()
+                    .map_or(0.25, |ac| ac.config.blatant.speed)
+            };
             self.flag_with_obs(
                 i,
                 Check::Blatant,
                 over.gross as f32,
                 &gdetail,
                 over.gross_worst.map_or(f64::from(over.gross), |p| p.offset),
-                self.anticheat
-                    .as_deref()
-                    .map_or(0.25, |ac| ac.config.blatant.speed),
+                exp_speed,
                 Some(horizon_anticheat::SignalKind::BlatantSpeed),
                 &mut events,
                 Setback::Allow(Some((over.gross_from.unwrap_or(agreed), blatant_boundary))),
@@ -1299,10 +1377,13 @@ impl Hub {
                 "moved up to {:.3} blocks off what its keys allow ({} {ticks}{worst})",
                 over.worst, over.ticks
             );
-            let exp = self
-                .anticheat
-                .as_deref()
-                .map_or(0.03, |ac| ac.config.prediction.tolerance);
+            let exp = if eff_tolerance.is_finite() {
+                eff_tolerance
+            } else {
+                self.anticheat
+                    .as_deref()
+                    .map_or(0.03, |ac| ac.config.prediction.tolerance)
+            };
             self.flag_with_obs(
                 i,
                 Check::Prediction,
@@ -1358,6 +1439,25 @@ impl Hub {
         observed: f64,
         expected: f64,
         signal: Option<horizon_anticheat::SignalKind>,
+        events: &mut Vec<HostEvent>,
+        setback: Setback,
+    ) -> bool {
+        self.flag_with_reach_dims(
+            i, check, weight, detail, observed, expected, signal, None, events, setback,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flag_with_reach_dims(
+        &mut self,
+        i: usize,
+        check: Check,
+        weight: f32,
+        detail: &str,
+        observed: f64,
+        expected: f64,
+        signal: Option<horizon_anticheat::SignalKind>,
+        reach_dims: Option<(f32, f32)>,
         events: &mut Vec<HostEvent>,
         setback: Setback,
     ) -> bool {
@@ -1436,9 +1536,7 @@ impl Hub {
             });
             ac.write_log(&msg);
             events.push(HostEvent::Warn(format!("[Anticheat] {msg}")));
-            if let Ok(mut exp) = ac.exporter.lock() {
-                exp.emit(ExportEvent::from_breaker(&trip));
-            }
+            ac.enqueue_export(ExportEvent::from_breaker(&trip));
         }
         let is_lagging = ac.is_lagging();
         let lag_suppressed = v.restrict && allow_setback && is_lagging;
@@ -1485,12 +1583,15 @@ impl Hub {
             ruled_out = ruled_out.with(RuledOutFactors::PING_WITHIN_TOL);
         }
         let evidence = match check {
-            Check::Reach => CheckEvidence::Reach {
-                observed_blocks: observed,
-                allowed_blocks: expected,
-                eye_height: 1.62,
-                target_half_width: 0.3,
-            },
+            Check::Reach => {
+                let (eye_height, target_half_width) = reach_dims.unwrap_or((1.62, 0.3));
+                CheckEvidence::Reach {
+                    observed_blocks: observed,
+                    allowed_blocks: expected,
+                    eye_height,
+                    target_half_width,
+                }
+            }
             Check::Timer => CheckEvidence::Timer {
                 ahead_ms: observed,
                 tolerance_ms: expected,
@@ -1507,7 +1608,7 @@ impl Hub {
             },
             Check::Ground => CheckEvidence::Generic { observed, expected },
         };
-        let (case_id, agg_summary) = if effective_mode.records_case() {
+        let (case_id, alert_decision) = if effective_mode.records_case() {
             let mut cases = ac.cases.lock().unwrap_or_else(PoisonError::into_inner);
             cases.record_flag(FlagReport {
                 player_id: uuid,
@@ -1533,11 +1634,9 @@ impl Hub {
                 samples,
             })
         } else {
-            (0, None)
+            (0, AlertDecision::First)
         };
-        if let Ok(mut exp) = ac.exporter.lock() {
-            exp.emit(ExportEvent::from_flag(&ctx, &name, case_id, detail));
-        }
+        ac.enqueue_export(ExportEvent::from_flag(&ctx, &name, case_id, detail));
         let action = if lag_suppressed {
             ", restriction suppressed (server lag)"
         } else if restricted && check == Check::Combat {
@@ -1574,22 +1673,25 @@ impl Hub {
                 ping_ms,
             );
             events.push(HostEvent::Warn(format!("[Anticheat] {mod_summary}")));
-            if send_alerts {
-                let short = if let Some((count, peak_vl)) = agg_summary {
-                    catalog.render(&MessageKey::AlertAggregated {
-                        player: &name,
-                        check,
-                        count,
-                        window_s: 20,
-                        peak_vl,
-                    })
-                } else {
-                    catalog.render(&MessageKey::AlertShort {
-                        player: &name,
-                        check,
-                        vl: v.vl,
-                        outcome,
-                    })
+            if send_alerts && alert_decision != AlertDecision::Suppressed {
+                let short = match alert_decision {
+                    AlertDecision::Summary { count, peak_vl } => {
+                        catalog.render(&MessageKey::AlertAggregated {
+                            player: &name,
+                            check,
+                            count,
+                            window_s: 20,
+                            peak_vl,
+                        })
+                    }
+                    AlertDecision::First | AlertDecision::Suppressed => {
+                        catalog.render(&MessageKey::AlertShort {
+                            player: &name,
+                            check,
+                            vl: v.vl,
+                            outcome,
+                        })
+                    }
                 };
                 let ruled_str = ruled_out.summary();
                 let hover = catalog.render(&MessageKey::AlertHover {
@@ -1675,6 +1777,20 @@ impl Hub {
             self.kick(conn, text);
         }
         restricted
+    }
+}
+
+struct ExportWriter {
+    send: Option<std::sync::mpsc::SyncSender<ExportEvent>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ExportWriter {
+    fn drop(&mut self) {
+        self.send.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

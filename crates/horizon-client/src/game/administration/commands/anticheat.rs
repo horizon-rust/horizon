@@ -174,7 +174,7 @@ impl Game<'_> {
                     "Anticheat: enabled={}, alerts={}, budget_skips={}, unstable_jitter_skips={}, cases={case_count}",
                     ac.config.enabled, ac.config.alerts, ac.budget_skips, ac.skips.unstable_jitter,
                 );
-                self.system_message(Text::literal(line));
+                self.feedback_unbroadcast(Text::literal(line));
                 Ok(1)
             }
             "anticheat.cases" => {
@@ -208,11 +208,11 @@ impl Game<'_> {
                         .collect()
                 };
                 if lines.is_empty() {
-                    self.system_message(Text::literal("No matching cases."));
+                    self.feedback_unbroadcast(Text::literal("No matching cases."));
                 } else {
-                    self.system_message(Text::literal("Priority cases:"));
+                    self.feedback_unbroadcast(Text::literal("Priority cases:"));
                     for line in lines {
-                        self.system_message(Text::literal(line));
+                        self.feedback_unbroadcast(Text::literal(line));
                     }
                 }
                 Ok(1)
@@ -268,11 +268,11 @@ impl Game<'_> {
                     })
                 };
                 let Some(lines) = lines else {
-                    self.system_message(Text::literal(format!("Case #{cid} not found.")));
+                    self.feedback_unbroadcast(Text::literal(format!("Case #{cid} not found.")));
                     return Ok(0);
                 };
                 for line in lines {
-                    self.system_message(Text::literal(line));
+                    self.feedback_unbroadcast(Text::literal(line));
                 }
                 Ok(1)
             }
@@ -300,9 +300,10 @@ impl Game<'_> {
                     })
                 };
                 match summary {
-                    Some(line) => self.system_message(Text::literal(line)),
-                    None => self
-                        .system_message(Text::literal(format!("No history found for {player}."))),
+                    Some(line) => self.feedback_unbroadcast(Text::literal(line)),
+                    None => self.feedback_unbroadcast(Text::literal(format!(
+                        "No history found for {player}."
+                    ))),
                 }
                 Ok(1)
             }
@@ -312,26 +313,44 @@ impl Game<'_> {
                 };
                 let cid = *raw_id as u64;
                 if self.lan_acting.is_none() {
-                    self.system_message(Text::literal(
+                    self.feedback_unbroadcast(Text::literal(
                         "Only an in-game moderator can spectate a case.",
                     ));
                     return Ok(0);
                 }
-                let pos = {
+                if self.ui.registries.permission < 2 {
+                    self.feedback_unbroadcast(Text::literal(
+                        "Spectating a case requires operator permission level 2.",
+                    ));
+                    return Ok(0);
+                }
+                let target = {
                     let cases = ac.cases.lock().unwrap_or_else(PoisonError::into_inner);
-                    cases.get_case(cid).map(|c| c.flag_pos)
+                    cases
+                        .get_case(cid)
+                        .map(|c| (c.flag_pos, c.dimension.clone()))
                 };
-                let Some(pos) = pos else {
-                    self.system_message(Text::literal(format!("Case #{cid} not found.")));
+                let Some((pos, dim)) = target else {
+                    self.feedback_unbroadcast(Text::literal(format!("Case #{cid} not found.")));
                     return Ok(0);
                 };
-                let _ = self.run_command(&format!("gamemode spectator {mod_name}"));
-                let _ = self.run_command(&format!(
-                    "tp {mod_name} {:.2} {:.2} {:.2}",
-                    pos[0], pos[1], pos[2]
-                ));
-                self.system_message(Text::literal(format!(
-                    "Teleported to case #{cid} ({:.2}, {:.2}, {:.2}) in spectator mode.",
+                let gm_ok = self
+                    .run_command(&format!("gamemode spectator {mod_name}"))
+                    .is_ok_and(|n| n > 0);
+                let tp_ok = self
+                    .run_command(&format!(
+                        "execute in {dim} run tp {mod_name} {:.2} {:.2} {:.2}",
+                        pos[0], pos[1], pos[2]
+                    ))
+                    .is_ok_and(|n| n > 0);
+                if !(gm_ok && tp_ok) {
+                    self.feedback_unbroadcast(Text::literal(format!(
+                        "Failed to spectate case #{cid} in {dim}."
+                    )));
+                    return Ok(0);
+                }
+                self.feedback_unbroadcast(Text::literal(format!(
+                    "Teleported to case #{cid} ({dim} at {:.2}, {:.2}, {:.2}) in spectator mode.",
                     pos[0], pos[1], pos[2]
                 )));
                 Ok(1)
@@ -351,7 +370,7 @@ impl Game<'_> {
                     _ => String::new(),
                 };
                 let cid = *raw_id as u64;
-                let now_ms = host.hub.ticks as f64 * 50.0;
+                let now_ms = ac.now_ms(host.hub.ticks);
                 let updated = {
                     let mut cases = ac.cases.lock().unwrap_or_else(PoisonError::into_inner);
                     cases
@@ -359,24 +378,22 @@ impl Game<'_> {
                         .is_some()
                 };
                 if !updated {
-                    self.system_message(Text::literal(format!("Case #{cid} not found.")));
+                    self.feedback_unbroadcast(Text::literal(format!("Case #{cid} not found.")));
                     return Ok(0);
                 }
-                if let Ok(mut exp) = ac.exporter.lock() {
-                    exp.emit(ExportEvent::ModeratorLabel {
-                        case_id: cid,
-                        decision: decision.as_str().to_owned(),
-                        moderator: mod_name.clone(),
-                        note,
-                        at_ms: now_ms,
-                    });
-                }
+                ac.enqueue_export(ExportEvent::ModeratorLabel {
+                    case_id: cid,
+                    decision: decision.as_str().to_owned(),
+                    moderator: mod_name.clone(),
+                    note,
+                    at_ms: now_ms,
+                });
                 let msg = catalog.render(&MessageKey::LabelRecorded {
                     case_id: cid,
                     label: decision.as_str(),
                     moderator: &mod_name,
                 });
-                self.system_message(Text::literal(msg));
+                self.feedback_unbroadcast(Text::literal(msg));
                 Ok(1)
             }
             _ => Err(unavailable()),
