@@ -320,9 +320,8 @@ impl Game<'_> {
             None => self.command_block(s.pos),
         }
     }
-    fn block_state_at(&self, pos: Pos) -> Option<&'static BlockState> {
-        let registry = self.pack.assets.registry;
-        state_of(registry, self.world.block(pos.0, pos.1, pos.2))
+    fn block_state_at(&self, pos: Pos) -> Option<&BlockState> {
+        state_of(&self.pack.assets.registry, self.world.block(pos.0, pos.1, pos.2))
     }
     fn schedule_command_block(&mut self, pos: Pos) {
         let at = BlockPos::new(pos.0, pos.1, pos.2);
@@ -352,7 +351,7 @@ impl Game<'_> {
     }
     /// `CommandBlockEntity.scheduleTick`.
     fn schedule_command_block_tick(&mut self, pos: Pos) {
-        mark_condition_met(&mut self.world, self.pack.assets.registry, pos);
+        mark_condition_met(&mut self.world, &self.pack.assets.registry, pos);
         self.schedule_command_block(pos);
     }
     fn update_output_signal(&mut self, pos: Pos) {
@@ -425,12 +424,12 @@ impl Game<'_> {
         }
         let at = BlockPos::new(pos.0, pos.1, pos.2);
         let signal = self.with_level(|b, level, ticks| b.has_neighbor_signal(level, ticks, at));
-        let registry = self.pack.assets.registry;
-        if let Some((was, auto)) = set_powered(&mut self.world, registry, pos, signal)
+        let registry = self.pack.assets.registry.clone();
+        if let Some((was, auto)) = set_powered(&mut self.world, &registry, pos, signal)
             && signal
             && !was
             && !auto
-            && !command_block::automatic_block(name)
+            && !command_block::automatic_block(&name)
         {
             self.schedule_command_block(pos);
         }
@@ -449,10 +448,10 @@ impl Game<'_> {
             return;
         };
         if mode == Mode::Auto {
-            mark_condition_met(&mut self.world, self.pack.assets.registry, key);
+            mark_condition_met(&mut self.world, &self.pack.assets.registry, key);
         }
-        match command_block::tick_action(mode, was_met, conditional(state)) {
-            Some(true) => self.command_block_execute(key, state),
+        match command_block::tick_action(mode, was_met, conditional(&state)) {
+            Some(true) => self.command_block_execute(key, &state),
             Some(false) => {
                 if let Some(c) = command_block_mut(&mut self.world, key) {
                     c.success_count = 0;
@@ -483,7 +482,7 @@ impl Game<'_> {
     /// `CommandBlock.executeChain`: the chain command blocks in front, each
     /// facing on to the next, up to `max_command_sequence_length`.
     fn execute_chain(&mut self, start: Pos, mut step: [i32; 3]) {
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let limit = self
             .ui
             .rules
@@ -503,18 +502,18 @@ impl Game<'_> {
                 break;
             };
             if c.powered || c.auto {
-                if mark_condition_met(&mut self.world, registry, pos) {
+                if mark_condition_met(&mut self.world, &registry, pos) {
                     if !self.perform_command_block(pos) {
                         break;
                     }
                     self.update_output_signal(pos);
-                } else if conditional(state)
+                } else if conditional(&state)
                     && let Some(c) = command_block_mut(&mut self.world, pos)
                 {
                     c.success_count = 0;
                 }
             }
-            step = facing_step(state);
+            step = facing_step(&state);
         }
         if remaining <= 0 {
             log::warn!(
@@ -1136,7 +1135,7 @@ impl Game<'_> {
     /// What `handleSetCommandBlock` does once the player may edit the block.
     pub(super) fn apply_command_block(&mut self, s: &CommandBlockEdit) {
         let pos = s.pos;
-        let registry = self.pack.assets.registry;
+        let registry = self.pack.assets.registry.clone();
         let Some(current) = self.block_state_at(pos) else {
             return;
         };

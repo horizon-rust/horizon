@@ -334,7 +334,7 @@ pub(super) fn register_components(root: &std::path::Path) -> horizon_client::Res
         .get("minecraft:data_component_type")
         .ok_or("missing data component registry")?;
     let first = i32::try_from(types.names.len())?;
-    horizon_client::mod_content::install_components(first, names)
+    horizon_protocol::item::custom::install(first, names)
         .map_err(|error| format!("invalid native component registration: {error}"))?;
     Ok(())
 }
@@ -2167,7 +2167,7 @@ pub(in crate::game) fn collect_poi_extensions(
     let Some(metadata) = mod_api::__private::block_definitions() else {
         return (Vec::new(), Vec::new());
     };
-    let mut extensions = mod_api::PoiTypeExtensionRegistry::new(metadata);
+    let mut extensions = mod_api::PoiTypeExtensionRegistry::new(&*metadata);
     Game::native_extend_poi_types(&RegistrationContext::new(), &mut extensions);
     let mut additions = Vec::new();
     let mut refusals = Vec::new();
@@ -2497,13 +2497,11 @@ mod tests {
                 "minecraft:drowned",
                 Species::Drowned,
                 26.0,
-                // 26.4: a drowned saves its freezing tracker, not the drowning one
-                // (`Zombie.addAdditionalSaveData` checks `convertsInWater`).
                 &[
                     "IsBaby",
                     "CanBreakDoors",
-                    "FrostbiteConversionTime",
-                    "FreezingTime",
+                    "DrownedConversionTime",
+                    "InWaterTime",
                 ][..],
             ),
         ] {
