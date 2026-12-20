@@ -487,11 +487,30 @@ impl Game<'_> {
             )
         );
         let shared_data = startup_tables.filter(|_| not_shared.is_none());
+        // What a world's own data packs and load conditions cannot change: the item definitions
+        // are the startup tables' as long as the packs add no entity type tag
+        // (`Items::load_over`), which is most worlds.
+        let item_base = startup_tables.filter(|rest| {
+            let inputs = &rest.table_inputs;
+            stack.builtin.is_some()
+                && inputs.root == root
+                && inputs.content.same_generation(stack.content.source())
+                && std::ptr::eq(inputs.registry, self.pack.assets.registry)
+        });
         // Code mods register recipe kinds: the recipes and stations load again with them.
         let shared = shared_data.filter(|_| mod_api::__private::installed_code_ids().next().is_none());
         let (items, bindings_match) = startup::time("world.items", || -> Result<_> {
             let mut items = if let Some(rest) = shared_data {
                 (*rest.items).clone()
+            } else if let Some(rest) = item_base {
+                Items::load_over(
+                    root,
+                    self.pack.assets.registry,
+                    self.res.facts(),
+                    &overlay,
+                    self.res.item_defaults(),
+                    &rest.items,
+                )?
             } else {
                 Items::load(
                     root,

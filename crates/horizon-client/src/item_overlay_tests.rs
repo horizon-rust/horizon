@@ -99,17 +99,24 @@ fn canonical(text: &str) -> String {
 }
 
 fn load(root: &std::path::Path, files: &[(String, Vec<Vec<u8>>)]) -> Items {
+    load_from(root, files, None)
+}
+
+fn load_from(
+    root: &std::path::Path,
+    files: &[(String, Vec<Vec<u8>>)],
+    base: Option<&Items>,
+) -> Items {
     let assets = crate::assets::Assets::load(root).unwrap();
     let facts = crate::blocks::BlockFacts::load(root, assets.registry).unwrap();
     let defaults = horizon_world::item_defaults::read(root).unwrap();
-    Items::load(
-        root,
-        assets.registry,
-        &facts,
-        &PackOverlay::new(files),
-        &defaults,
-    )
-    .unwrap()
+    let overlay = PackOverlay::new(files);
+    match base {
+        Some(base) => {
+            Items::load_over(root, assets.registry, &facts, &overlay, &defaults, base).unwrap()
+        }
+        None => Items::load(root, assets.registry, &facts, &overlay, &defaults).unwrap(),
+    }
 }
 
 /// A native mod's `data_maps/` files (Create's copper and simple_copper_pipes' are the pack's)
@@ -155,4 +162,59 @@ fn item_tables_do_not_read_a_native_mods_data_maps() {
         json(r#"{"values":["minecraft:stick"]}"#),
     ));
     assert_ne!(startup, fingerprint(&load(&root, &other)), "an item tag is read");
+}
+
+/// A world with data packs reads its own tags, loot tables and enchantments but not another
+/// copy of the item definitions: `Items::load_over` the startup tables answers what a fresh
+/// `load` of the same packs does, with the definitions shared unless the packs add an entity
+/// type tag (which the definitions read).
+#[test]
+#[ignore = "daily"]
+fn items_loaded_over_the_startup_ones_equal_a_fresh_load() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"),
+    );
+    let json = |text: &str| vec![text.as_bytes().to_vec()];
+    let base = load(&root, &[]);
+    let packs = vec![
+        (
+            "tags/test:block/probe".to_owned(),
+            json(r#"{"values":["minecraft:stone"]}"#),
+        ),
+        (
+            "tags/test:item/probe".to_owned(),
+            json(r#"{"values":["minecraft:stick"]}"#),
+        ),
+        (
+            "tags/minecraft:item/planks".to_owned(),
+            json(r#"{"values":["minecraft:stick"]}"#),
+        ),
+        (
+            "loot_table/test:probe".to_owned(),
+            json(r#"{"type":"minecraft:generic","pools":[]}"#),
+        ),
+    ];
+    let fresh = load(&root, &packs);
+    let over = load_from(&root, &packs, Some(&base));
+    assert_ne!(fingerprint(&base), fingerprint(&fresh), "the packs are read");
+    assert_eq!(fingerprint(&fresh), fingerprint(&over), "packs without entity type tags");
+    assert!(std::sync::Arc::ptr_eq(&over.items, &base.items), "the definitions are shared");
+    assert!(std::sync::Arc::ptr_eq(&over.block_items, &base.block_items));
+    assert!(std::sync::Arc::ptr_eq(&over.component_defaults, &base.component_defaults));
+    // No packs at all: the startup tables again.
+    assert_eq!(
+        fingerprint(&base),
+        fingerprint(&load_from(&root, &[], Some(&base))),
+        "no packs"
+    );
+    // An entity type tag the definitions may read: loaded afresh, still the same answers.
+    let mut with_entities = packs;
+    with_entities.push((
+        "tags/minecraft:entity_type/can_equip_saddle".to_owned(),
+        json(r#"{"values":["minecraft:cow"]}"#),
+    ));
+    let fresh = load(&root, &with_entities);
+    let over = load_from(&root, &with_entities, Some(&base));
+    assert_eq!(fingerprint(&fresh), fingerprint(&over), "packs with an entity type tag");
+    assert!(!std::sync::Arc::ptr_eq(&over.items, &base.items), "the definitions are loaded again");
 }

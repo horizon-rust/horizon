@@ -1017,6 +1017,31 @@ impl Items {
         overlay: &PackOverlay,
         defaults: &ItemDefaults,
     ) -> Result<Self> {
+        Self::load_from(root, registry, facts, overlay, defaults, None)
+    }
+    /// What `load` returns, for a load of the same root, registry, block facts and item defaults
+    /// as `base`'s: when the overlay leaves the entity type tags as they are in `base` (the only
+    /// thing of a pack the item definitions read), the definitions themselves are `base`'s, not
+    /// a second copy. Everything the overlay does reach (tags, loot, enchantments, songs) is
+    /// loaded afresh.
+    pub fn load_over(
+        root: &Path,
+        registry: &BlockRegistry,
+        facts: &BlockFacts,
+        overlay: &PackOverlay,
+        defaults: &ItemDefaults,
+        base: &Items,
+    ) -> Result<Self> {
+        Self::load_from(root, registry, facts, overlay, defaults, Some(base))
+    }
+    fn load_from(
+        root: &Path,
+        registry: &BlockRegistry,
+        facts: &BlockFacts,
+        overlay: &PackOverlay,
+        defaults: &ItemDefaults,
+        reuse: Option<&Items>,
+    ) -> Result<Self> {
         let mut block_for_item: HashMap<&str, BlockStateId> = HashMap::new();
         for (i, s) in facts.states.iter().enumerate() {
             let default = registry.default_state(&s.name);
@@ -1060,7 +1085,12 @@ impl Items {
                 block_for_item.entry(item).or_insert(state);
             }
         }
-        let mut items = Self::load_with(root, &block_for_item, overlay, defaults)?;
+        let mut items = Self::load_with(root, &block_for_item, overlay, defaults, reuse)?;
+        if let Some(base) = reuse.filter(|base| Arc::ptr_eq(&base.items, &items.items)) {
+            // The definitions are `base`'s, with their block states and the blocks' items.
+            items.block_items = base.block_items.clone();
+            return Ok(items);
+        }
         items.block_items = Arc::new(
             facts
                 .states
@@ -1091,7 +1121,7 @@ impl Items {
     /// Every item's defaults, tags and block-to-item identities, without
     /// placement state ids (for headless tools that never place blocks).
     pub fn catalog(root: &Path, overlay: &PackOverlay, defaults: &ItemDefaults) -> Result<Self> {
-        let mut items = Self::load_with(root, &HashMap::new(), overlay, defaults)?;
+        let mut items = Self::load_with(root, &HashMap::new(), overlay, defaults, None)?;
         items.block_items = Arc::new(ingredient_defaults::block_items(root)?);
         ingredient_defaults::load_component_damage_registry(root, overlay, &mut items)?;
         Ok(items)
@@ -1104,7 +1134,7 @@ impl Items {
         defaults: &ItemDefaults,
         damage: horizon_client_core::registries::RegistryIds,
     ) -> Result<Self> {
-        let mut items = Self::load_with(root, &HashMap::new(), overlay, defaults)?;
+        let mut items = Self::load_with(root, &HashMap::new(), overlay, defaults, None)?;
         items.block_items = Arc::new(ingredient_defaults::block_items(root)?);
         Arc::make_mut(&mut items.component_registry)
             .by_registry
@@ -1116,8 +1146,11 @@ impl Items {
         block_for_item: &HashMap<&str, BlockStateId>,
         overlay: &PackOverlay,
         defaults: &ItemDefaults,
+        base: Option<&Items>,
     ) -> Result<Self> {
         let entity_tags = load_tags(root, "entity_type", overlay)?;
+        // The definitions read the entity type tags and the defaults alone.
+        let reuse = base.filter(|base| *base.entity_type_tags == entity_tags);
         let by_item = |name: &str| -> Result<HashMap<String, String>> {
             let path = root.join(name);
             match fs::read(&path) {
@@ -1137,6 +1170,13 @@ impl Items {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
                 Err(e) => return Err(format!("{}: {e}", path.display()).into()),
             };
+        let (items, order, mob_visibility) = if let Some(base) = reuse {
+            (
+                base.items.clone(),
+                base.order.clone(),
+                base.mob_visibility.clone(),
+            )
+        } else {
         let mut items = HashMap::new();
         let mut order = Vec::new();
         let mut mob_visibility = HashMap::new();
@@ -1347,6 +1387,8 @@ impl Items {
             }
             order.push(id);
         }
+        (Arc::new(items), order, mob_visibility)
+        };
         // Every loot table, keyed by its id (blocks/stone, entities/sheep/white,
         // gameplay/chicken_lay, shearing/sheep/red...), of every namespace
         // (content mods' tables, docs/modpacks.md), with the packs' over the
@@ -1358,14 +1400,18 @@ impl Items {
             root, overlay, defaults,
         )?);
         Ok(Self {
-            items: Arc::new(items),
+            items,
             block_items: Default::default(),
             component_registry: ingredient_defaults::component_registry(
                 root,
                 &enchantments,
                 &entity_tags,
             )?,
-            component_defaults: ingredient_defaults::component_defaults(defaults)?,
+            // Built from the defaults alone.
+            component_defaults: match base {
+                Some(base) => base.component_defaults.clone(),
+                None => ingredient_defaults::component_defaults(defaults)?,
+            },
             mob_visibility,
             order,
             registry_order,
