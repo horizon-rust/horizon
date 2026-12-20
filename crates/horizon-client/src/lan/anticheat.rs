@@ -280,7 +280,7 @@ impl Anticheat {
 
     /// Monotonic wall-clock time (ms) for VL decay and restriction expiration.
     /// Falls back to `ticks * 50.0` in tests that call `flag()` without `anticheat_tick()`.
-    pub(super) fn now_ms(&self, hub_ticks: u64) -> f64 {
+    pub fn now_ms(&self, hub_ticks: u64) -> f64 {
         #[cfg(any(test, feature = "test-anticheat-clock"))]
         if let Some(now) = self.test_now_ms {
             return now;
@@ -1514,7 +1514,7 @@ impl Hub {
                     ping,
                     g.jitter_ms,
                     g.position,
-                    g.dimension.clone(),
+                    g.dimension,
                     samples,
                 )
             });

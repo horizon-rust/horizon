@@ -334,15 +334,11 @@ impl Game<'_> {
                     self.feedback_unbroadcast(Text::literal(format!("Case #{cid} not found.")));
                     return Ok(0);
                 };
-                let gm_ok = self
-                    .run_command(&format!("gamemode spectator {mod_name}"))
-                    .is_ok_and(|n| n > 0);
-                let tp_ok = self
-                    .run_command(&format!(
-                        "execute in {dim} run tp {mod_name} {:.2} {:.2} {:.2}",
-                        pos[0], pos[1], pos[2]
-                    ))
-                    .is_ok_and(|n| n > 0);
+                let gm_ok = self.run_command(&format!("gamemode spectator {mod_name}"));
+                let tp_ok = self.run_command(&format!(
+                    "execute in {dim} run tp {mod_name} {:.2} {:.2} {:.2}",
+                    pos[0], pos[1], pos[2]
+                ));
                 if !(gm_ok && tp_ok) {
                     self.feedback_unbroadcast(Text::literal(format!(
                         "Failed to spectate case #{cid} in {dim}."
