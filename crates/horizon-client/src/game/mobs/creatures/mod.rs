@@ -2805,7 +2805,7 @@ impl Game<'_> {
             let broke = &mut frame.broke;
             match e {
                 // The mob ticks' routing takes it out; one left over does nothing.
-                MobEvent::SeePlayer { .. } => {}
+                MobEvent::SeePlayer { .. } | MobEvent::LevelEventSoundUniform { .. } => {}
                 MobEvent::ForPlayer { conn, event } => {
                     let mut event = *event;
                     // An alert carries its player itself rather than running as a guest.
@@ -6324,10 +6324,10 @@ impl Game<'_> {
     pub(super) fn arrow_scene<'s>(
         &'s self,
         rain: &'s dyn Fn(BlockPos) -> bool,
-    ) -> horizon_client::arrows::ArrowScene<'s> {
+    ) -> horizon_client::arrows::ArrowScene<'s, 's> {
         horizon_client::arrows::ArrowScene {
             world: &self.world,
-            registry: &self.pack.assets.registry,
+            registry: self.pack.assets.registry,
             facts: self.res.facts(),
             collision: self.collision,
             fluids: &self.motion.fluids,

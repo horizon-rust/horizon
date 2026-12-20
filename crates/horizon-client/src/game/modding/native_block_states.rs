@@ -22,7 +22,7 @@ use mod_api::{
     StructureMirror, StructureRotation,
 };
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 /// Borrowed view over the game's read-only block and fluid tables, shared between `Game`
 /// (`Host::block_states`) and level views (`LevelHost::block_states`).
@@ -34,8 +34,8 @@ pub(in crate::game) struct BlockTables<'a> {
     pub behaviours: &'a Behaviours,
     pub items: &'a Items,
     pub motion: &'a horizon_client::motion::MotionResources,
-    pub collision: &'a BlockCollisionRegistry,
-    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry,
+    pub collision: &'a BlockCollisionRegistry<'a>,
+    pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry<'a>,
     pub mob_data: Option<&'a horizon_client::mobs::MobData>,
     pub mob_types: Option<&'a HashMap<String, Arc<horizon_client::mobs::MobType>>>,
     pub stations: &'a horizon_client::stations::StationData,

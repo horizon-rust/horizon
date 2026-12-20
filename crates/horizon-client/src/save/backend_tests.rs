@@ -835,9 +835,7 @@ fn backend_chunk_tags_decode_without_a_metadata_read() {
         .unwrap()
         .insert((0, 0), encode(&chunk, registry(), biomes()));
     assert_eq!(
-        save.load(0, 0, registry(), biomes())
-            .unwrap()
-            .get(1, 70, 2),
+        save.load(0, 0, registry(), biomes()).unwrap().get(1, 70, 2),
         1
     );
     assert_eq!(

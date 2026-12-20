@@ -192,7 +192,7 @@ mod tests {
             let index = prepare(registry).unwrap();
             assert!(!Arc::ptr_eq(&old_index, &index));
             let metadata = WorkerResources::get(registry).unwrap().metadata;
-            assert!(!std::ptr::eq(old_metadata, metadata));
+            assert!(!std::ptr::eq(&*old_metadata, &*metadata));
             // Repeated queries within a lifetime share the retained index and generator data.
             assert!(Arc::ptr_eq(&index, &prepare(registry).unwrap()));
             let data = horizon_client::vanillagen::shared_data(&root, registry).unwrap();
@@ -207,7 +207,7 @@ mod tests {
             std::thread::spawn(move || {
                 let worker = WorkerResources::get(old_registry).unwrap();
                 assert!(Arc::ptr_eq(&worker.index, &old_index));
-                assert!(std::ptr::eq(worker.metadata, old_metadata));
+                assert!(std::ptr::eq(&*worker.metadata, &*old_metadata));
                 assert_eq!(worker.index.to_api(stone), Ok(state));
                 assert_eq!(worker.index.to_engine(state), Ok(stone));
                 assert_eq!(worker.metadata.name(state.block()), Ok("minecraft:stone"));

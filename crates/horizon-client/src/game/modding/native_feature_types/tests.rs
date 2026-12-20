@@ -217,7 +217,7 @@ fn registry() -> &'static BlockRegistry {
 fn pillar_adapter() -> TypeAdapter {
     TypeAdapter {
         owner: Owner {
-            mod_id: "test",
+            mod_id: "test".into(),
             id: "test:pillar".into(),
         },
         config: pillar_config().into(),
@@ -360,7 +360,7 @@ impl FeatureType for Breaks {
 fn a_panic_in_a_mod_feature_propagates_naming_the_mod_and_type() {
     drop(mod_platform::content::crash::enter_native_mod(
         mod_api::content::crash::ModCall {
-            id: "test",
+            id: "test".into(),
             hook: "setup",
             part: None,
         },
@@ -369,8 +369,8 @@ fn a_panic_in_a_mod_feature_propagates_naming_the_mod_and_type() {
     let registry = registry();
     let breaks = TypeAdapter {
         owner: Owner {
-            mod_id: "breaker",
-            id: "breaker:boulder",
+            mod_id: "breaker".into(),
+            id: "breaker:boulder".into(),
         },
         config: Arc::new([]),
         feature_type: Arc::new(Breaks),
@@ -416,7 +416,7 @@ fn a_features_block_writes_keep_their_flags() {
     let registry = registry();
     let flagged = TypeAdapter {
         owner: Owner {
-            mod_id: "test",
+            mod_id: "test".into(),
             id: "test:flags".into(),
         },
         config: Arc::new([]),
@@ -467,8 +467,8 @@ fn a_features_face_sturdy_and_attach_questions_reach_the_world() {
     let answers = Arc::new(std::sync::Mutex::new(Vec::new()));
     let probe = TypeAdapter {
         owner: Owner {
-            mod_id: "test",
-            id: "test:probe",
+            mod_id: "test".into(),
+            id: "test:probe".into(),
         },
         config: Arc::new([]),
         feature_type: Arc::new(Probe {
@@ -620,7 +620,7 @@ fn a_feature_queries_the_published_biome_key_snapshot_and_places_by_biome() {
     });
     let adapter = TypeAdapter {
         owner: Owner {
-            mod_id: "test",
+            mod_id: "test".into(),
             id: "test:biome_placer".into(),
         },
         config: Arc::new([]),
@@ -711,8 +711,8 @@ fn feature_context_forwards_seed_and_dimension() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let adapter = TypeAdapter {
         owner: Owner {
-            mod_id: "test",
-            id: "test:recorder",
+            mod_id: "test".into(),
+            id: "test:recorder".into(),
         },
         config: Arc::new([]),
         feature_type: Arc::new(Recorder(seen.clone())),

@@ -695,7 +695,7 @@ fn compiled_book_piece_resolves_on_worker_load_and_refuses_bad_saved_values() {
         ] {
             let mut invalid = tag.clone();
             invalid.insert(key.into(), value);
-            assert!(implementation.load_piece(metadata, &invalid).is_err());
+            assert!(implementation.load_piece(&*metadata, &invalid).is_err());
             assert!(adapter.load_piece(resources.registry, &invalid).is_none());
         }
         let piece = adapter.load_piece(resources.registry, &tag).unwrap();
