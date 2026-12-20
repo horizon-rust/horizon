@@ -714,6 +714,9 @@ impl Hiz {
             && limits.max_compute_workgroup_size_y >= 16
         {
             use wgpu::util::DeviceExt as _;
+            let spd_validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let spd_internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let spd_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let storage_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: compute,
@@ -791,12 +794,20 @@ impl Hiz {
                     .create_view(&Default::default())
             };
             let dummy_views = [make_dummy(), make_dummy(), make_dummy()];
-            Some(HizSpd {
-                pipeline,
-                layout,
-                params,
-                dummy_views,
-            })
+            let spd_memory = pollster::block_on(spd_memory.pop());
+            let spd_internal = pollster::block_on(spd_internal.pop());
+            let spd_validation = pollster::block_on(spd_validation.pop());
+            if let Some(e) = spd_memory.or(spd_internal).or(spd_validation) {
+                log::warn!("Hi-Z SPD setup failed, falling back to per-mip downsample: {e}");
+                None
+            } else {
+                Some(HizSpd {
+                    pipeline,
+                    layout,
+                    params,
+                    dummy_views,
+                })
+            }
         } else {
             None
         };
@@ -3083,8 +3094,12 @@ struct Rect {
             return;
         }
         let limits = adapter.limits();
-        if limits.max_storage_textures_per_shader_stage < 5 {
-            eprintln!("skipped: adapter max_storage_textures_per_shader_stage < 5");
+        if limits.max_storage_textures_per_shader_stage < 5
+            || limits.max_compute_invocations_per_workgroup < 256
+            || limits.max_compute_workgroup_size_x < 16
+            || limits.max_compute_workgroup_size_y < 16
+        {
+            eprintln!("skipped: adapter lacks Hi-Z SPD compute limits");
             return;
         }
         let features = (adapter.features() & wgpu::Features::INDIRECT_FIRST_INSTANCE)
