@@ -97,6 +97,7 @@ impl Fake {
                 required: strings(needs),
                 optional: Vec::new(),
                 dependencies: Vec::new(),
+                pinned: Vec::new(),
                 blocked: None,
             },
         );
@@ -275,6 +276,55 @@ fn installs_jars_with_dependencies_then_updates_and_removes() {
     );
     assert!(Installed::load(&home).unwrap().lookup("map").is_none());
     assert!(home.join("mods/lib-1.jar").is_file());
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// Iris pins one Sodium version (#25546): that one is installed, kept when it is there already,
+/// and put back over a newer one.
+#[test]
+fn installs_the_version_a_dependency_is_pinned_to() {
+    let home = home("pinned");
+    let t = target("26.4.1", Some("fabric"));
+    let mut fake = Fake::default();
+    fake.release("sodium", Kind::Mod, "0.9.4", &["26.4.1"], &["fabric"], &[]);
+    fake.release("sodium", Kind::Mod, "0.9.5", &["26.4.1"], &["fabric"], &[]);
+    fake.release("iris", Kind::Mod, "1.12.5", &["26.4.1"], &["fabric"], &[]);
+    fake.versions.get_mut("iris").unwrap()[0].pinned =
+        vec![("sodium".into(), "sodium@0.9.4".into())];
+    let (iris, sodium) = (
+        fake.project("iris").unwrap(),
+        fake.project("sodium").unwrap(),
+    );
+
+    install(&fake, &t, &sodium, &home, NONE).unwrap();
+    assert!(home.join("mods/sodium-0.9.5.jar").is_file());
+    install(&fake, &t, &iris, &home, NONE).unwrap();
+    assert!(home.join("mods/iris-1.12.5.jar").is_file());
+    assert!(home.join("mods/sodium-0.9.4.jar").is_file());
+    assert!(!home.join("mods/sodium-0.9.5.jar").exists());
+    // Already at the pinned version: nothing to replace.
+    let done = install(&fake, &t, &iris, &home, NONE).unwrap();
+    assert_eq!(done.len(), 2);
+    assert_eq!(
+        fs::read(home.join("mods/sodium-0.9.4.jar")).unwrap(),
+        b"sodium 0.9.4"
+    );
+
+    // A pin to a version the source doesn't list, or one that doesn't run here, is refused.
+    fake.versions.get_mut("iris").unwrap()[0].pinned =
+        vec![("sodium".into(), "sodium@gone".into())];
+    let err = plan(&fake, &t, &iris).unwrap_err();
+    assert!(err.contains("doesn't list"), "{err}");
+    let err = plan(&fake, &target("26.3", Some("fabric")), &iris).unwrap_err();
+    assert!(err.contains("iris has no version"), "{err}");
+    fake.release("sodium", Kind::Mod, "0.9.0", &["26.3"], &["fabric"], &[]);
+    fake.versions.get_mut("iris").unwrap()[0].pinned =
+        vec![("sodium".into(), "sodium@0.9.0".into())];
+    let err = plan(&fake, &t, &iris).unwrap_err();
+    assert!(
+        err.contains("doesn't run on Minecraft 26.4.1 with fabric"),
+        "{err}"
+    );
     let _ = fs::remove_dir_all(&home);
 }
 

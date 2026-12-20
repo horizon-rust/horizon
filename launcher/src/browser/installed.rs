@@ -285,7 +285,7 @@ fn select_version<'a>(
 ) -> Result<&'a Version, String> {
     use crate::i18n::trf;
     pick(project.kind, versions, everything).ok_or_else(|| {
-        match versions.iter().find_map(|v| v.blocked.as_deref()) {
+        match versions.iter().find_map(Version::why_blocked).as_deref() {
             Some(why) => trf(
                 "{pack} can't be installed from here: {why}",
                 &[("pack", &project.title), ("why", why)],

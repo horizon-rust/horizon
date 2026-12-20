@@ -102,6 +102,7 @@ impl Fake {
             required: needs.iter().map(|s| s.to_string()).collect(),
             optional: Vec::new(),
             dependencies: Vec::new(),
+            pinned: Vec::new(),
             blocked: None,
         };
         let mut served = body.to_vec();

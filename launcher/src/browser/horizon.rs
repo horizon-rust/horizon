@@ -695,6 +695,7 @@ fn version_of(index: &Index, p: &index::Project, v: &index::Version) -> Version 
         required: v.requirements().iter().map(|r| r.id.clone()).collect(),
         optional: Vec::new(),
         dependencies: dependencies_of(index, v),
+        pinned: Vec::new(),
         blocked: index
             .revoked(&p.id, &v.file.sha256)
             .map(|r| format!("taken down: {}", r.reason))

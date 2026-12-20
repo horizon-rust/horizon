@@ -104,22 +104,33 @@ impl Target {
 }
 
 /// What installing `project` into the instance takes, its required dependencies first, each
-/// checked against the instance before any byte is downloaded.
+/// checked against the instance before any byte is downloaded. A dependency pinned to one
+/// version ([`Version::pinned`]) gets that version, which replaces another one installed.
 pub fn plan(source: &dyn Source, target: &Target, project: &Project) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
-    add(source, target, project.clone(), false, 0, &mut steps)?;
+    add(source, target, project.clone(), None, 0, &mut steps)?;
     Ok(steps)
 }
 
+/// Adds `project`'s step and its dependencies' to `steps`. `pin` is `None` for the project the
+/// player picked, else the dependency's pinned version id, if it has one.
 fn add(
     source: &dyn Source,
     target: &Target,
     project: Project,
-    dependency: bool,
+    pin: Option<Option<&str>>,
     depth: usize,
     steps: &mut Vec<Step>,
 ) -> Result<(), String> {
-    if steps.iter().any(|s| s.project.id == project.id) {
+    let dependency = pin.is_some();
+    let pin = pin.flatten();
+    if let Some(s) = steps.iter().find(|s| s.project.id == project.id) {
+        if pin.is_some_and(|p| p != s.version.id) {
+            return Err(format!(
+                "{} is needed at two different versions: the installer can't pick one.",
+                project.title
+            ));
+        }
         return Ok(());
     }
     if depth > MAX_DEPTH {
@@ -127,7 +138,30 @@ fn add(
     }
     target.folder(project.kind)?;
     let versions = source.versions(&project)?;
-    let Some(version) = target.pick(project.kind, &versions).cloned() else {
+    let version = match pin {
+        Some(id) => {
+            let pinned = versions.iter().find(|v| v.id == id).ok_or_else(|| {
+                format!(
+                    "{} needs a version of itself that {} doesn't list.",
+                    project.title,
+                    source.id().label()
+                )
+            })?;
+            // The pinned version, if it runs here: `pick` with only it to choose from.
+            target
+                .pick(project.kind, std::slice::from_ref(pinned))
+                .cloned()
+        }
+        None => target.pick(project.kind, &versions).cloned(),
+    };
+    let Some(version) = version else {
+        if let Some(id) = pin {
+            return Err(format!(
+                "A required version of {} ({id}) doesn't run on {}.",
+                project.title,
+                target.describe(project.kind)
+            ));
+        }
         return Err(match versions.iter().find_map(|v| v.blocked.clone()) {
             Some(why) => format!("{} can't be installed from here: {why}", project.title),
             None => format!(
@@ -141,11 +175,14 @@ fn add(
             ),
         });
     };
-    for id in &version.required {
+    // Pinned first: a dependency any version of which will do then takes the pinned one.
+    let pinned = (version.pinned.iter()).map(|(id, v)| (id, Some(v.as_str())));
+    let any = version.required.iter().map(|id| (id, None));
+    for (id, pin) in pinned.chain(any) {
         let needed = source
             .project(id)
             .map_err(|e| format!("{} needs {id}: {e}", project.title))?;
-        add(source, target, needed, true, depth + 1, steps)?;
+        add(source, target, needed, Some(pin), depth + 1, steps)?;
     }
     steps.push(Step {
         project,
