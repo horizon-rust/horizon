@@ -102,7 +102,12 @@ impl Game<'_> {
                     item,
                 ))
             });
-            player.into_iter().chain(mobs).chain(dropped)
+            let arrows = self
+                .creatures
+                .projectiles
+                .iter()
+                .filter_map(move |p| burning_arrow(p, alpha).map(|source| (source, None)));
+            player.into_iter().chain(mobs).chain(dropped).chain(arrows)
         })
     }
     /// The nearest MAX sources, without building an intermediate list or owning item names.
@@ -120,4 +125,42 @@ impl Game<'_> {
         );
         self.dynamic_lights = out;
     }
+}
+
+// ArrowState carries both local fire ticks and the server's synchronized fire flag.
+fn burning_arrow(p: &horizon_client::projectiles::Projectile, alpha: f64) -> Option<Source> {
+    if !p.is_arrow() || !p.arrow.as_ref()?.on_fire() {
+        return None;
+    }
+    let pos = p.previous.lerp(p.position, alpha);
+    Some(Source {
+        at: DVec3::new(pos.x, pos.y, pos.z),
+        level: BURNING,
+    })
+}
+
+#[test]
+fn burning_arrows_light_the_interpolated_position_until_extinguished() {
+    use horizon_client::projectiles::{Projectile, ProjectileKind};
+    use horizon_core::geometry::Vec3;
+
+    let mut arrow = Projectile::new(
+        ProjectileKind::Arrow {
+            base_damage: 2.0,
+            critical: false,
+            effect: None,
+        },
+        Vec3::new(1.0, 64.0, 2.0),
+        None,
+    );
+    arrow.previous = Vec3::new(1.0, 64.0, 0.0);
+    assert!(burning_arrow(&arrow, 0.5).is_none());
+    arrow.arrow.as_mut().unwrap().fire_ticks = 20;
+    let light = burning_arrow(&arrow, 0.5).unwrap();
+    assert_eq!(light.at, DVec3::new(1.0, 64.0, 1.0));
+    assert_eq!(light.level, 15);
+    arrow.arrow.as_mut().unwrap().clear_fire();
+    assert!(burning_arrow(&arrow, 0.5).is_none());
+    arrow.arrow.as_mut().unwrap().synced_fire = true;
+    assert!(burning_arrow(&arrow, 0.5).is_some());
 }
