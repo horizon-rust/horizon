@@ -151,3 +151,64 @@ pub(crate) fn with_client_peer<R>(
         },
     )
 }
+
+pub(crate) const RAW_SECRET: &str = "voicechat:secret";
+pub(crate) const RAW_REQUEST: &str = "voicechat:request_secret";
+pub(crate) const RAW_PROXY: &str = "bungeecord:main";
+
+/// A client mod declaring raw channels, each with or without a client handler.
+pub(crate) struct RawClientMod(pub(crate) Vec<(String, bool)>);
+#[mod_api::__subscriptions]
+impl Hooks for RawClientMod {
+    fn register(&self, registrar: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+        {
+            let mut payloads = registrar.payload_handlers();
+            let mut raw = payloads.registrar("1");
+            for (id, _) in &self.0 {
+                raw.play_raw(PayloadId(id.clone()), None);
+            }
+        }
+        for (id, receives) in &self.0 {
+            if *receives {
+                registrar
+                    .client_payload_handlers()
+                    .register(&PayloadId(id.clone()), Arc::new(Probe));
+            }
+        }
+    }
+}
+fn raw_client_mod(channels: &[(&str, bool)]) -> Box<RawClientMod> {
+    Box::new(RawClientMod(
+        channels
+            .iter()
+            .map(|(id, receives)| ((*id).to_owned(), *receives))
+            .collect(),
+    ))
+}
+
+/// A client with three raw-channel mods, in this load order: `voicechat` receives
+/// `voicechat:secret` and only sends `voicechat:request_secret`; `voicebridge` receives
+/// `voicechat:secret` and `bungeecord:main`; `voicequiet` declares `voicechat:secret` without
+/// a client handler. Joined to a vanilla-shaped server: configuration ended with no
+/// `horizon:payloads` offer, as `configure` admits a Paper server.
+pub(crate) fn with_raw_client<R>(run: impl FnOnce(Arc<Transport>) -> R) -> R {
+    let mods = vec![
+        ModEntry::new(
+            "voicechat",
+            raw_client_mod(&[(RAW_SECRET, true), (RAW_REQUEST, false)]),
+        ),
+        ModEntry::new(
+            "voicebridge",
+            raw_client_mod(&[(RAW_SECRET, true), (RAW_PROXY, true)]),
+        ),
+        ModEntry::new("voicequiet", raw_client_mod(&[(RAW_SECRET, false)])),
+    ];
+    mod_platform::testing::with_mods(mods.into(), || {
+        mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
+            .unwrap();
+        let transport = Transport::capture(Side::Client).unwrap();
+        transport.accept_negotiated(&[], false).unwrap();
+        transport.finish_configuration().unwrap();
+        run(transport)
+    })
+}

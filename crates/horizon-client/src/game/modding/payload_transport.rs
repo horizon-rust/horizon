@@ -70,6 +70,10 @@ impl Game<'_> {
             .transport()
             .connection_type()
     }
+    pub(super) fn server_address(&self) -> Option<(String, u16)> {
+        let address = self.remote.as_ref()?.session.server_address()?;
+        Some((address.ip().to_canonical().to_string(), address.port()))
+    }
     pub(super) fn player_send_payload(
         &mut self,
         player: PlayerRef,

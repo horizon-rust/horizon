@@ -138,8 +138,11 @@ impl Endpoint {
             return Err(PayloadSendError::StaleEpoch);
         }
         epoch.can_send(id)?;
-        // A raw channel keeps vanilla's clientbound custom-payload limit, by name.
-        let limit = horizon_protocol::packets::custom_payload::CLIENTBOUND_LIMIT;
+        // A raw channel keeps vanilla's custom-payload limit in its direction, by name.
+        let limit = match self.side() {
+            Side::Server => horizon_protocol::packets::custom_payload::CLIENTBOUND_LIMIT,
+            Side::Client => horizon_protocol::packets::custom_payload::SERVERBOUND_LIMIT,
+        };
         if epoch.peer.local.is_raw(&id.0) && bytes.0.len() > limit {
             return Err(PayloadSendError::PayloadTooLarge {
                 id: id.clone(),

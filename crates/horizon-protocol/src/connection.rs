@@ -824,6 +824,15 @@ impl ConnWriter {
         self.encrypt.is_some()
     }
 
+    /// The socket's remote address (`Connection.getRemoteAddress`); `None` for an in-memory
+    /// connection or a detached writer.
+    pub fn peer_addr(&self) -> Option<SocketAddr> {
+        match &self.stream {
+            Stream::Tcp(stream) => stream.peer_addr().ok(),
+            Stream::Memory(_) | Stream::Detached => None,
+        }
+    }
+
     /// Remove this exact writer, leaving an explicitly disconnected placeholder.
     pub fn take(&mut self) -> Self {
         let placeholder = Self {

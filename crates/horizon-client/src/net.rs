@@ -14,6 +14,9 @@ use known_packs::{fill_known_entries, select_known_packs};
 #[path = "net/mod_packet_tests.rs"]
 mod mod_packet_tests;
 pub(crate) mod queued_writer;
+#[cfg(test)]
+#[path = "net/raw_channel_tests.rs"]
+mod raw_channel_tests;
 use horizon_protocol::{
     PROTOCOL_VERSION,
     connection::{ConnReader, Connection, Counters},
@@ -381,6 +384,16 @@ impl Session {
             .and_then(QueuedWriter::legacy_secure_chat_enforcement)
     }
 
+    /// The connected server's socket address as this client reached it (after an SRV
+    /// redirect, the address it led to; through a proxy, the proxy's). `None` before the
+    /// socket opens, after it closes, and over the integrated server's in-memory connection.
+    pub fn server_address(&self) -> Option<std::net::SocketAddr> {
+        self.writer
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(QueuedWriter::peer_addr)
+    }
     /// Start connecting in the background, as `auth`'s account when there is one.
     pub fn connect(
         address: &str,
@@ -2323,6 +2336,18 @@ fn receive_play(
                 let _ = w.send(&p.encode());
             }
         };
+        // After the join (each Login, so a proxy's next server hears it too), announce the
+        // raw channels mods receive on, as Fabric's client does: Paper sends a plugin message
+        // only on a channel the client registered. Before the Login reaches the game, so a
+        // mod's first send on joining follows it.
+        if matches!(&packet, play::Clientbound::Login(_))
+            && let Some(data) = crate::raw_payloads::registration(&payloads.local)
+        {
+            reply(play::Serverbound::CustomPayload(cfg::CustomPayload {
+                channel: crate::raw_payloads::REGISTER_CHANNEL.into(),
+                data,
+            }));
+        }
         match packet {
             play::Clientbound::KeepAlive(k) => {
                 if !already_answered {
@@ -2653,41 +2678,43 @@ fn receive_application(
                 }
             }
         };
-    match classified {
-        crate::raw_payloads::Classified::Other(payload) => Ok(Some(payload)),
-        crate::raw_payloads::Classified::Application(incoming) => {
-            match bundle {
-                // A bundled MAIN handler is applied by the game inside the
-                // group; its payload event is the bundle's own, so the handler
-                // never runs on the network executor and never publishes on
-                // the ordinary stream.
-                Some(staged)
-                    if matches!(&incoming.body, crate::raw_payloads::Body::Payload(_))
-                        && incoming.receiver.thread == mod_api::HandlerThread::Main =>
-                {
-                    staged
-                        .lock()
-                        .unwrap()
-                        .push(Event::RawPayload(Box::new(incoming)));
-                }
-                // A NETWORK handler still runs on this executor, in sub-packet
-                // order, but everything it enqueues on main joins the bundle.
-                Some(staged) => crate::raw_payloads::dispatch(
-                    incoming,
-                    endpoint.clone(),
-                    crate::raw_payloads::MainQueue::client_bundled(send.clone(), staged.clone()),
-                ),
-                None => crate::raw_payloads::dispatch(
-                    incoming,
-                    endpoint.clone(),
-                    crate::raw_payloads::MainQueue::Client(send.clone()),
-                ),
-            }
-            Ok(None)
+    let deliver = |incoming: crate::raw_payloads::Incoming| match bundle {
+        // A bundled MAIN handler is applied by the game inside the
+        // group; its payload event is the bundle's own, so the handler
+        // never runs on the network executor and never publishes on
+        // the ordinary stream.
+        Some(staged)
+            if matches!(&incoming.body, crate::raw_payloads::Body::Payload(_))
+                && incoming.receiver.thread == mod_api::HandlerThread::Main =>
+        {
+            staged
+                .lock()
+                .unwrap()
+                .push(Event::RawPayload(Box::new(incoming)));
         }
-        // Raw channels are server-side: a client's table has none.
-        crate::raw_payloads::Classified::Raw(_) => Ok(None),
+        // A NETWORK handler still runs on this executor, in sub-packet
+        // order, but everything it enqueues on main joins the bundle.
+        Some(staged) => crate::raw_payloads::dispatch(
+            incoming,
+            endpoint.clone(),
+            crate::raw_payloads::MainQueue::client_bundled(send.clone(), staged.clone()),
+        ),
+        None => crate::raw_payloads::dispatch(
+            incoming,
+            endpoint.clone(),
+            crate::raw_payloads::MainQueue::Client(send.clone()),
+        ),
+    };
+    match classified {
+        crate::raw_payloads::Classified::Other(payload) => return Ok(Some(payload)),
+        crate::raw_payloads::Classified::Application(incoming) => deliver(incoming),
+        // A raw channel's message (a plugin's, from any server): once for each
+        // mod receiving it, in load order.
+        crate::raw_payloads::Classified::Raw(deliveries) => {
+            deliveries.into_iter().for_each(deliver)
+        }
     }
+    Ok(None)
 }
 
 /// The configuration phase: registries, tags and known packs until the

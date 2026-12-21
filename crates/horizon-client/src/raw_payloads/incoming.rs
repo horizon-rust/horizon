@@ -202,8 +202,8 @@ impl Incoming {
             busy: None,
         }))
     }
-    /// A serverbound play message on a raw channel: one delivery for each
-    /// declaring mod, in load order, each charged its own ingress credit. An
+    /// A play message on a raw channel: one delivery for each mod receiving it
+    /// on this side, in load order, each charged its own ingress credit. An
     /// undeclared or send-only channel stays an unrelated plugin channel.
     fn raw(
         transport: &Transport,
@@ -212,7 +212,7 @@ impl Incoming {
         packet: CustomPayload,
     ) -> Result<Classified, Failure> {
         let receivers = transport.local.raw_receivers(&packet.channel);
-        if phase != Phase::Play || epoch.peer.side != super::Side::Server || receivers.is_empty() {
+        if phase != Phase::Play || receivers.is_empty() {
             return Ok(Classified::Other(packet));
         }
         let mut deliveries = Vec::with_capacity(receivers.len());

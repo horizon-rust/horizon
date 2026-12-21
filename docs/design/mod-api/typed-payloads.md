@@ -174,7 +174,22 @@ be declared, and a raw id that a typed payload also registers refuses load,
 naming both mods. `PlayerRef::announced_channels` reads what the client
 announced in `minecraft:register` (less `minecraft:unregister`), in
 configuration and play: at most 128 channels of up to 64 bytes. Raw channels
-are server-side only and take exact ids. Namespace wildcards are not supported.
+take exact ids. Namespace wildcards are not supported.
+
+The same declaration works on a client, towards any server (a Paper plugin
+included). `ClientHost::send_payload_to_server` sends the exact bytes in play,
+up to vanilla's serverbound limit of 32,767 bytes (`PayloadTooLarge` above it,
+`WrongProtocol` in configuration). A mod receives what the server sends on the
+channel through a client handler attached with
+`RegisterClientPayloadHandlersEvent::register` (or `register_on`, which picks
+the executor) to a raw channel it declared itself; every such mod receives it
+once, in mod load order, and one mod's error rolls back its own work only. On
+each Login the client announces those channels in `minecraft:register` (sorted,
+NUL-separated, leaving out any id over 64 bytes and any past the 128th, which
+Paper refuses by ending the connection), since Paper sends a plugin message
+only on a channel the client registered. `ClientHost::server_address` gives the
+IP address and port the client's socket reached, for a plugin that names a
+second service by an empty host.
 
 A trait mod declares its raw channels in its own `Hooks::register`, through the
 same registrar as typed payloads; no Part and no manifest entry are needed:

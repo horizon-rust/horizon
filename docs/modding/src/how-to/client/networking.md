@@ -80,6 +80,44 @@ inferring capabilities from the self-declared `minecraft:brand` string (`PlayerR
 - **`ClientHost::server_connection_type() -> Option<ConnectionType>`** (client): `None` when disconnected or before configuration negotiation finishes; `Some(ConnectionType::Horizon)` or `Some(ConnectionType::Other)` once negotiation completes.
 - **`IPayloadContext::connection_type() -> ConnectionType`** (both sides, main and network threads, configuration and play): the negotiated connection type for the receiving connection.
 
+## Plugin channels on any server (raw channels)
+
+A client mod talks to a Paper or Spigot plugin (Simple Voice Chat's `voicechat:*`,
+`bungeecord:main`) on a plain plugin channel that nobody negotiates. Declare it by its exact id
+with `play_raw` and attach a client handler for what the server sends on it:
+
+```rust,ignore
+fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+    let request = PayloadId("voicechat:request_secret".into());
+    let secret = PayloadId("voicechat:secret".into());
+    {
+        let mut payloads = r.payload_handlers();
+        let mut raw = payloads.registrar("1");
+        raw.play_raw(request, None); // this client only sends on it
+        raw.play_raw(secret.clone(), None);
+    }
+    r.client_payload_handlers().register(&secret, Arc::new(SecretHandler));
+}
+```
+
+- **Sending:** in play, `ClientHost::send_payload_to_server(&id, bytes)` sends the exact bytes in
+  a vanilla custom payload to any server, a vanilla or Paper one included; `has_channel(&id)` is
+  true. Above vanilla's serverbound limit of 32,767 bytes the send returns `PayloadTooLarge`; in
+  configuration it returns `WrongProtocol`.
+- **Receiving:** what the server sends on the channel reaches every mod that declared it and
+  attached a client handler, once each, in mod load order, on the handler's thread (`register_on`
+  chooses it; main by default). A handler's error is logged and rolls back its own work only; the
+  connection stays. Attaching a client handler to a raw channel the mod did not declare refuses load.
+- **Announcing:** when the server's Login arrives (after the join, and again after each
+  reconfiguration), the client sends `minecraft:register` with the raw channels it has client
+  handlers for, so Paper's `Player.sendPluginMessage` reaches it. Channels longer than 64 bytes and
+  any past the 128th are left out, since Paper would end the connection over them.
+- **The server's address:** `ClientHost::server_address() -> Option<(String, u16)>` is the IP
+  address and TCP port the client's socket reached (after an SRV redirect, where it led; through a
+  proxy, the proxy's). A plugin that names a second service with an empty host, such as a voice
+  server, is reached at that IP. `None` with no connection and over the integrated server's
+  in-memory connection.
+
 ## Bundled clientbound play payloads (`PayloadBundle`)
 
 Use `PayloadBundle` to queue multiple clientbound play payloads (typed via `push(&token, &value)`

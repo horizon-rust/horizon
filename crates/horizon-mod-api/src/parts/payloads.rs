@@ -199,6 +199,33 @@ impl PayloadsRegistrar for PartRegistrar {
             ));
             return;
         };
+        // A raw channel takes one client receiver from each mod that declared it.
+        if let Some(owners) = payloads.raw.get(&id.0) {
+            let Some(position) = owners.iter().position(|owner| owner.owner == self.mod_id) else {
+                let owners: Vec<_> = owners.iter().map(|owner| owner.owner).collect();
+                self.refused.push(format!(
+                    "{} cannot attach a client handler to raw channel {} declared by {}: a mod receives a raw channel only after declaring it itself",
+                    self.mod_id,
+                    id.0,
+                    owners.join(", ")
+                ));
+                return;
+            };
+            if owners[position].client.is_some() {
+                self.refused.push(format!(
+                    "{} registered a second client payload handler for {}",
+                    self.mod_id, id.0
+                ));
+                return;
+            }
+            let entry = &mut Arc::make_mut(payloads)
+                .raw
+                .get_mut(&id.0)
+                .expect("the raw channel was just found")[position];
+            entry.client = Some(handler);
+            entry.client_thread = thread;
+            return;
+        }
         let mut found = false;
         for phase in &payloads.phases {
             if let Some(entry) = phase.get(&id.0) {
@@ -287,6 +314,9 @@ impl PayloadsRegistrar for PartRegistrar {
                 owner_index,
                 server,
                 panicked: Arc::default(),
+                client: None,
+                client_thread: HandlerThread::Main,
+                client_panicked: Arc::default(),
             });
     }
 }

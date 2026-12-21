@@ -53,6 +53,12 @@ pub(crate) struct RawRegistered {
     pub(crate) server: Option<Arc<dyn IPayloadHandler>>,
     /// Set once the server callback panicked: it is never invoked again.
     pub(crate) panicked: Arc<std::sync::atomic::AtomicBool>,
+    /// What this mod receives from the server on the channel, attached through
+    /// `RegisterClientPayloadHandlersEvent`, with its executor.
+    pub(crate) client: Option<Arc<dyn IPayloadHandler>>,
+    pub(crate) client_thread: HandlerThread,
+    /// The same for the client callback.
+    pub(crate) client_panicked: Arc<std::sync::atomic::AtomicBool>,
 }
 
 // no wire: resolved process-local callback and its owning mod's live enable guard.
@@ -209,6 +215,26 @@ impl Payloads {
                 .collect()
         })
     }
+    /// The enabled mods receiving raw channel `id` from the server, in load order,
+    /// each on the executor its client handler chose. Empty for an undeclared
+    /// channel or one no declaring mod attached a client handler to.
+    pub fn raw_client_receivers(&self, id: &str) -> Vec<PayloadReceiver> {
+        self.raw.get(id).map_or_else(Vec::new, |owners| {
+            owners
+                .iter()
+                .filter(|owner| crate::mod_index_on(owner.owner_index))
+                .filter_map(|owner| {
+                    Some(PayloadReceiver {
+                        handler: owner.client.clone()?,
+                        owner: owner.owner,
+                        thread: owner.client_thread,
+                        owner_index: owner.owner_index,
+                        panicked: owner.client_panicked.clone(),
+                    })
+                })
+                .collect()
+        })
+    }
     /// Validate the client-only handler requirement before a client starts its
     /// connection. Dedicated servers do not require unused client callbacks.
     pub fn validate_client_handlers(&self) -> Result<(), Vec<String>> {
@@ -265,7 +291,8 @@ pub trait PayloadsRegistrar {
         client: Option<Arc<dyn IPayloadHandler>>,
     );
     /// Attach the client callback to this owner's already declared clientbound
-    /// entries in every protocol. Duplicates and unknown ids refuse startup.
+    /// entries in every protocol, or to a raw channel this owner declared.
+    /// Duplicates and unknown ids refuse startup.
     fn add_client_payload_handler(
         &mut self,
         id: &PayloadId,
@@ -283,7 +310,8 @@ pub trait PayloadsRegistrar {
         server: Option<Arc<dyn IPayloadHandler>>,
         client: Option<Arc<dyn IPayloadHandler>>,
     ) -> PayloadToken;
-    /// Declare a raw play channel by exact id, with an optional server receiver.
+    /// Declare a raw play channel by exact id, with an optional server receiver;
+    /// a client receiver is attached by [`add_client_payload_handler`](Self::add_client_payload_handler).
     /// Reserved namespaces, a second declaration by the same mod and an id a
     /// typed payload uses refuse startup, naming the mods involved.
     fn add_raw_payload(&mut self, id: PayloadId, server: Option<Arc<dyn IPayloadHandler>>);

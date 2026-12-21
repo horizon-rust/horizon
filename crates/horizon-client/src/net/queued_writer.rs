@@ -45,6 +45,8 @@ pub(crate) struct Inner {
     secure_chat: Box<dyn Fn() -> Option<bool> + Send + Sync>,
     biome_seed: Box<dyn Fn() -> Option<i64> + Send + Sync>,
     phase: Mutex<(u64, Phase)>,
+    /// The server's socket address, read once: the socket moves to the writer thread.
+    peer: Option<std::net::SocketAddr>,
 }
 impl std::ops::Deref for QueuedWriter {
     type Target = Inner;
@@ -164,6 +166,7 @@ impl QueuedWriter {
         let client = writer.older_client();
         let secure_chat = Box::new(writer.legacy_secure_chat_observer());
         let biome_seed = Box::new(writer.biome_seed_observer());
+        let peer = writer.peer_addr();
         let (sender, receiver) = byte_channel::channel(CAPACITY).expect("nonzero writer capacity");
         #[cfg(any(test, feature = "test-payload-probe"))]
         let probe = Arc::new(std::array::from_fn::<_, 4, _>(|_| {
@@ -224,6 +227,7 @@ impl QueuedWriter {
             secure_chat,
             biome_seed,
             phase: Mutex::new((0, Phase::Configuration)),
+            peer,
         })))
     }
     /// Stop acceptance, cancel unpublished reservations and drain published writes.
@@ -255,6 +259,10 @@ impl QueuedWriter {
     }
     pub(crate) fn server_version(&self) -> ServerVersion {
         self.version
+    }
+    /// The remote socket address; `None` over an in-memory connection.
+    pub(crate) fn peer_addr(&self) -> Option<std::net::SocketAddr> {
+        self.peer
     }
     pub(crate) fn older_client(&self) -> Option<ServerVersion> {
         self.client

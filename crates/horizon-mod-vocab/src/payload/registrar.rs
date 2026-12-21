@@ -73,13 +73,19 @@ impl<'a> PayloadRegistrar<'a> {
 
 impl PayloadRegistrar<'_> {
     /// Declare a raw play channel by its exact id (`bungeecord:main`,
-    /// `voicechat:secret`): opaque bytes towards any peer, a vanilla client
-    /// included, as a Paper plugin channel. It is not a negotiated payload:
+    /// `voicechat:secret`): opaque bytes towards any peer, a vanilla client or
+    /// server included, as a Paper plugin channel. It is not a negotiated payload:
     /// it is absent from the negotiation offer, makes no client mod-required
     /// and ignores this view's version and optional settings. The server sends
     /// on it with `PlayerRef::send_payload` (vanilla's 1,048,576-byte limit)
     /// and `server`, when given, receives what a client sends on it (vanilla's
-    /// 32,767-byte limit), on the main thread. Several mods may declare one raw
+    /// 32,767-byte limit), on the main thread. A client sends on it in play
+    /// with `ClientHost::send_payload_to_server` to any server, Paper or
+    /// vanilla included (the 32,767-byte limit). It receives what the server
+    /// sends on it through a client handler attached by
+    /// `RegisterClientPayloadHandlersEvent::register`, and after the join it
+    /// announces those channels in `minecraft:register`, which Paper needs
+    /// before it sends a plugin message. Several mods may declare one raw
     /// channel; each receives it once, in mod load order. `minecraft:` and
     /// `horizon:` ids, and an id a typed payload uses, refuse load.
     pub fn play_raw(
@@ -171,7 +177,8 @@ impl RegisterPayloadHandlersEvent<'_> {
 }
 
 // no wire: the load event borrows its registrar; handler callbacks cross separately.
-/// Assign client handlers to already declared clientbound payloads before freeze.
+/// Assign client handlers to already declared clientbound payloads before freeze,
+/// and to raw channels ([`PayloadRegistrar::play_raw`]) the same mod declared.
 #[non_exhaustive]
 pub struct RegisterClientPayloadHandlersEvent<'a> {
     registrar: &'a mut dyn Registrar,

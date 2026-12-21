@@ -1,5 +1,7 @@
 //! Frozen raw-payload declarations and per-connection dispatch tables.
 //! Application packets retain their declared vanilla custom-payload channel.
+mod announce;
+pub use announce::{REGISTER_CHANNEL, registration};
 pub mod connection;
 mod encode;
 mod engine;
@@ -13,6 +15,8 @@ mod endpoint;
 pub use endpoint::{Endpoint, Prepared};
 #[cfg(test)]
 mod busy_wasm_tests;
+#[cfg(test)]
+mod client_raw_channel_tests;
 mod executor;
 #[cfg(test)]
 mod executor_tests;
@@ -81,8 +85,8 @@ pub struct Local {
     pub codecs: PayloadCodecs,
     registry: Option<Arc<Payloads>>,
     declarations: [HashMap<String, Flow>; 2],
-    /// Raw play channels (server side only), frozen at capture: each id's
-    /// receiving mods in load order, empty for a send-only declaration.
+    /// Raw play channels, frozen at capture: each id's receiving mods on this
+    /// side in load order, empty for a channel this side only sends on.
     raw: HashMap<String, Vec<PayloadReceiver>>,
     // Shared by a server installation's connections: abandoned epochs must not
     // accumulate uncharged tables while the main executor is stalled.
@@ -134,14 +138,20 @@ impl Local {
         }
         engine::register(&mut manifest).map_err(|error| error.to_string())?;
         let manifest = manifest.finish().map_err(|error| error.to_string())?;
-        // Raw channels are a server's plugin-channel policy: a client sends none.
-        let raw: HashMap<_, _> = match (side, &registry) {
-            (Side::Server, Some(registry)) => registry
-                .raw_channels()
-                .map(|id| (id.to_owned(), registry.raw_receivers(id)))
-                .collect(),
-            _ => HashMap::new(),
-        };
+        // Raw channels are plugin channels either side may send on; each side
+        // freezes its own receivers (a server's from clients, a client's from the server).
+        let raw: HashMap<_, _> = registry
+            .iter()
+            .flat_map(|registry| {
+                registry.raw_channels().map(move |id| {
+                    let receivers = match side {
+                        Side::Server => registry.raw_receivers(id),
+                        Side::Client => registry.raw_client_receivers(id),
+                    };
+                    (id.to_owned(), receivers)
+                })
+            })
+            .collect();
         let mut local = Self::new(manifest, registry);
         local.raw = raw;
         Ok(Arc::new(local))
@@ -214,9 +224,21 @@ impl Local {
     pub(crate) fn for_manifest(manifest: Manifest) -> Arc<Self> {
         Arc::new(Self::new(manifest, None))
     }
-    /// Whether `id` is a raw play channel a mod declared on this server.
+    /// Whether `id` is a raw play channel an enabled mod declared.
     pub fn is_raw(&self, id: &str) -> bool {
         self.raw.contains_key(id)
+    }
+    /// The raw channels this side receives on, sorted: what a client announces in
+    /// `minecraft:register` so a Paper server sends on them.
+    pub fn raw_receiving_channels(&self) -> Vec<&str> {
+        let mut channels: Vec<_> = self
+            .raw
+            .iter()
+            .filter(|(_, receivers)| !receivers.is_empty())
+            .map(|(id, _)| id.as_str())
+            .collect();
+        channels.sort_unstable();
+        channels
     }
     /// The mods receiving raw channel `id`, in load order; empty when undeclared.
     pub fn raw_receivers(&self, id: &str) -> &[PayloadReceiver] {
@@ -352,12 +374,12 @@ impl Peer {
     }
     /// Resolve local authority, phase, direction and peer support without allocating.
     pub fn send_refusal(&self, phase: Phase, id: &str) -> Option<SendRefusal> {
-        // A raw channel needs no peer declaration: it goes to any client in play.
+        // A raw channel needs no peer declaration: it goes to any peer in play,
+        // a client or a server.
         if self.local.is_raw(id) {
-            return match (phase, self.side) {
-                (Phase::Play, Side::Server) => None,
-                (Phase::Configuration, _) => Some(SendRefusal::WrongProtocol),
-                (_, Side::Client) => Some(SendRefusal::WrongDirection),
+            return match phase {
+                Phase::Play => None,
+                Phase::Configuration => Some(SendRefusal::WrongProtocol),
             };
         }
         let Some(flow) = self.local.declarations[index(phase)].get(id) else {

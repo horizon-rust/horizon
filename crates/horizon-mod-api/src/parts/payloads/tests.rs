@@ -255,3 +255,59 @@ fn raw_channels_refuse_engine_namespaces_bare_ids_and_typed_collisions() {
     assert!(registrar.refused[0].starts_with("typed registered payload typed:data"));
     assert!(registrar.refused[0].contains("declared by rawmod"));
 }
+
+#[test]
+fn raw_channels_take_a_client_handler_from_each_declaring_mod_only() {
+    let id = PayloadId("voicechat:secret".into());
+    let mut registrar = PartRegistrar::new("first");
+    declare_raw(&mut registrar, "first", 0, &id.0);
+    declare_raw(&mut registrar, "second", 1, &id.0);
+    declare_raw(&mut registrar, "third", 2, &id.0);
+    registrar.mod_id = "first";
+    registrar.mod_index = 0;
+    (&mut registrar as &mut dyn Registrar)
+        .client_payload_handlers()
+        .register(&id, handler());
+    registrar.mod_id = "second";
+    registrar.mod_index = 1;
+    (&mut registrar as &mut dyn Registrar)
+        .client_payload_handlers()
+        .register_on(&id, HandlerThread::Network, handler());
+    assert!(registrar.refused.is_empty(), "{:?}", registrar.refused);
+    let payloads = frozen(&registrar);
+    let receivers = payloads.raw_client_receivers(&id.0);
+    let owners: Vec<_> = receivers.iter().map(|r| (r.owner(), r.thread)).collect();
+    // `third` declared it without a client handler: it receives nothing from the server.
+    assert_eq!(
+        owners,
+        [
+            ("first", HandlerThread::Main),
+            ("second", HandlerThread::Network)
+        ]
+    );
+    assert_eq!(
+        payloads.raw_receivers(&id.0).len(),
+        3,
+        "the server receivers are unchanged"
+    );
+    // A second client handler from the same mod is a mistake.
+    registrar.mod_id = "first";
+    registrar.mod_index = 0;
+    (&mut registrar as &mut dyn Registrar)
+        .client_payload_handlers()
+        .register(&id, handler());
+    assert_eq!(registrar.refused.len(), 1);
+    assert!(registrar.refused[0].contains("second client payload handler"));
+    // A mod that did not declare the channel cannot listen in on it.
+    registrar.mod_id = "outsider";
+    registrar.mod_index = 3;
+    (&mut registrar as &mut dyn Registrar)
+        .client_payload_handlers()
+        .register(&id, handler());
+    assert_eq!(registrar.refused.len(), 2);
+    assert!(
+        registrar.refused[1].starts_with("outsider cannot attach a client handler to raw channel voicechat:secret declared by first, second, third"),
+        "{}",
+        registrar.refused[1]
+    );
+}

@@ -77,7 +77,8 @@ pub trait PayloadsClientHost {
     /// Side: client.
     /// Queue exact application bytes to the connected server, using the frozen
     /// declaration for its current protocol. Optional absent channels return
-    /// UnsupportedPeer. Frame refusal and Backpressure write no application bytes.
+    /// UnsupportedPeer; a raw channel (`play_raw`) goes to any server in play, up to
+    /// 32,767 bytes. Frame refusal and Backpressure write no application bytes.
     /// The root transaction owns publication and cancellation on both native and wasm.
     #[access(ClientSetup)]
     fn send_payload_to_server(
@@ -105,7 +106,8 @@ pub trait PayloadsClientHost {
     /// declared locally for the current protocol phase and outgoing direction
     /// and was negotiated with the connected server, so
     /// [`Self::send_payload_to_server`] will not refuse it as
-    /// `UnsupportedPeer` (byte-size limits and backpressure still apply).
+    /// `UnsupportedPeer` (byte-size limits and backpressure still apply). A raw
+    /// channel needs no negotiation: it is true in play on any server.
     /// False with no connection or before negotiation completes.
     #[access(ClientSetup)]
     fn has_channel(&self, id: &PayloadId) -> bool;
@@ -113,4 +115,15 @@ pub trait PayloadsClientHost {
     /// before configuration negotiation finishes. Never inferred from `minecraft:brand`.
     #[access(ClientSetup)]
     fn server_connection_type(&self) -> Option<ConnectionType>;
+    /// Side: client.
+    /// The connected server's address as this client's socket reached it
+    /// (`Connection.getRemoteAddress`): the IP address as text (`203.0.113.5`,
+    /// `2001:db8::1`; an IPv4 server is never shown in IPv4-mapped IPv6 form) and the
+    /// TCP port. After an SRV redirect it is the address the redirect led to; through a
+    /// proxy or relay, the proxy's. A plugin that names a second service on the same
+    /// machine (a voice server with an empty host) is reached at this IP. `None` with no
+    /// server connection, before its socket opened, and over the integrated server's
+    /// in-memory connection or a replay.
+    #[access(ClientSetup)]
+    fn server_address(&self) -> Option<(String, u16)>;
 }
