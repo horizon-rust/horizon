@@ -553,39 +553,51 @@ fn a_panicking_picker_is_asked_no_more() {
 }
 
 /// A resource load puts a picker's sprites in the block atlas, a sheet no model names included,
-/// each on a layer of its own even where its pixels are another sprite's.
+/// each on a layer of its own even where its pixels are another sprite's, the built-in materials
+/// the atlas starts with among them.
 #[test]
 fn a_resource_load_places_a_pickers_sprites_apart() {
     let world = world();
     let path = world._scratch.0.clone();
     let textures = path.join("assets/fixture/textures/block");
-    // Three textures with the casing's very pixels: alone, the atlas gives them all one layer.
-    for name in ["casing_connected", "plain"] {
-        std::fs::copy(
-            textures.join("casing.png"),
-            textures.join(format!("{name}.png")),
-        )
-        .unwrap();
+    let vanilla = path.join("assets/minecraft/textures/block");
+    std::fs::create_dir_all(&vanilla).unwrap();
+    // The sheet and every material have the casing's very pixels, as a resource pack can make them:
+    // alone, the atlas gives them all one layer.
+    let copies = crate::assets::MATERIALS
+        .iter()
+        .map(|name| vanilla.join(format!("{name}.png")))
+        .chain([textures.join("casing_connected.png")]);
+    for copy in copies {
+        std::fs::copy(textures.join("casing.png"), copy).unwrap();
     }
     let mut sprites = crate::sprites::Sprites::new(
         horizon_assets::resource_source::ResourceSource::directory(path),
     );
-    let plain = sprites.insert("fixture:block/plain").unwrap();
-    crate::assets::insert_picker_sprites(&mut sprites, [CASING_SPRITE, SHEET_SPRITE]).unwrap();
-    let casing = sprites.layers[CASING_SPRITE];
-    let sheet = *sprites
-        .layers
-        .get(SHEET_SPRITE)
-        .expect("the sheet no model names");
-    assert_ne!(
-        casing, plain,
-        "the casing keeps apart from a texture with its pixels"
+    let picked = [
+        CASING_SPRITE,
+        SHEET_SPRITE,
+        "minecraft:block/bedrock",
+        "minecraft:block/dirt",
+    ];
+    crate::assets::insert_first_sprites(&mut sprites, picked).unwrap();
+    let stone = sprites.layers["minecraft:block/stone"];
+    assert_eq!(
+        sprites.layers["minecraft:block/sand"], stone,
+        "materials no picker names still share a layer"
     );
-    assert_ne!(sheet, plain);
-    assert_ne!(
-        casing, sheet,
-        "two identical sprites of a picker keep two layers"
+    let layers: std::collections::BTreeSet<u32> = picked
+        .iter()
+        .map(|&name| *sprites.layers.get(name).expect(name))
+        .chain([stone])
+        .collect();
+    assert_eq!(
+        layers.len(),
+        picked.len() + 1,
+        "each picked sprite has a layer to itself: {:?}",
+        sprites.layers
     );
     // A model naming the casing afterwards draws the picker's layer.
+    let casing = sprites.layers[CASING_SPRITE];
     assert_eq!(sprites.insert(CASING_SPRITE).unwrap(), casing);
 }
