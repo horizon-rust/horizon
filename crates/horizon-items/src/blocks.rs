@@ -292,8 +292,8 @@ impl GameplayStateSource for GameplayProjection {
     }
 }
 
-/// Test only: the records the source loader makes, one per state as they were
-/// before they were deduplicated, when a test asks for them.
+// Test only: the records the source loader makes, one per state as they were
+// before they were deduplicated, when a test asks for them.
 #[cfg(test)]
 thread_local! {
     static FLAT: std::cell::RefCell<Option<Vec<StateFacts>>> = const { std::cell::RefCell::new(None) };
