@@ -543,7 +543,7 @@ impl Game<'_> {
     /// LocalCoordinates use the anchored position; world coordinates the position.
     pub(super) fn resolve_coords(&self, c: &Coordinates) -> [f64; 3] {
         let origin = match (c, &self.command_source) {
-            (Coordinates::Local(_), Some(s)) => self.anchor_position(s),
+            (Coordinates::Local(_) | Coordinates::LocalXZ(_), Some(s)) => self.anchor_position(s),
             _ => self.source_position(),
         };
         c.position(origin, self.source_rotation())
@@ -1218,7 +1218,7 @@ impl Game<'_> {
             id if id.starts_with("whitelist.") => self.cmd_whitelist(id, ctx),
             "setidletimeout" => self.cmd_setidle_timeout(ctx),
             "stop" => self.cmd_stop(),
-            "restart" => self.cmd_restart(),
+            "restart" => self.cmd_restart(ctx),
             "save-all" => self.cmd_save_all(),
             "save-off" | "save-on" => self.cmd_auto_save(id == "save-on"),
             "transfer" => self.cmd_transfer(ctx),
@@ -1587,7 +1587,11 @@ impl Game<'_> {
             }
             target_entity_mut!(g, t, e => {
                 e.velocity_mut().y = 0.0;
-                e.set_on_ground(true);
+                e.set_ground_with_support(&mut horizon_client::collisions::SceneCollisions {
+                    world: &g.world,
+                    binding: g.collision,
+                    subject: None,
+                }, true);
             });
             // `Entity.setOnGround` runs `checkSupportingBlock(onGround, null)`
             // before it returns, so a mob's supporting block is settled at its
@@ -1619,7 +1623,7 @@ impl Game<'_> {
     }
     /// Writes `rotation` to the saved compound of an entity whose model has no slot for it (a cloud, a
     /// cushion's pitch): where `/data get` and the save read it.
-    fn write_raw_rotation(&mut self, id: u32, rotation: [f32; 2]) {
+    pub(in crate::game) fn write_raw_rotation(&mut self, id: u32, rotation: [f32; 2]) {
         use horizon_core::nbt::{Compound, JavaString, Tag};
         let float = |v: f32| Tag::Float(if v == 0.0 { 0 } else { v.to_bits() });
         if let Tag::Compound(raw) = self
@@ -2031,6 +2035,7 @@ impl Game<'_> {
         // this region's part of its level: another region's, nobody's, or another level's (game/runtime/
         // region_tasks.rs). No region comes home for it.
         if let Some(uuid) = self.guest_uuid_of(t)
+            && !self.guest_is_virtual_operator(t)
             && let Some(link) = self.regions.link.as_ref()
         {
             let chunk = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
@@ -2112,6 +2117,23 @@ impl Game<'_> {
                 .and_then(|c| host.hub.guest(c))
                 .map(|g| g.uuid),
             _ => None,
+        }
+    }
+    /// Whether `t` refers to the hidden dedicated-server virtual operator actor.
+    fn guest_is_virtual_operator(&self, t: Target) -> bool {
+        let Some(host) = self.lan.as_ref() else {
+            return false;
+        };
+        match t {
+            Target::Guest(conn) => host
+                .hub
+                .guest(conn)
+                .is_some_and(|g| g.is_virtual_operator()),
+            Target::Player => self
+                .lan_acting
+                .and_then(|c| host.hub.guest(c))
+                .is_some_and(|g| g.is_virtual_operator()),
+            _ => false,
         }
     }
     /// `ServerPlayer.lookAt`: besides turning the player, tell their client
@@ -2344,7 +2366,7 @@ impl Game<'_> {
         }
         let relative = match ctx.get("location") {
             Some(Arg::Coords(Coordinates::World(coords))) => coords.each_ref().map(|c| c.relative),
-            Some(Arg::Coords(Coordinates::Local(_))) => [true; 3],
+            Some(Arg::Coords(Coordinates::Local(_) | Coordinates::LocalXZ(_))) => [true; 3],
             _ => [false; 3],
         };
         let rotation = match ctx.get("rotation") {
@@ -3152,60 +3174,6 @@ impl Game<'_> {
                 crate::game::container_loot::LootTarget::Block(other),
                 player,
             );
-        }
-    }
-    /// Install a command's table without rolling. Raw NBT reads keep it pending.
-    pub(super) fn take_loot_table(
-        &mut self,
-        key: (i32, i32, i32),
-        tag: &horizon_core::nbt::Tag,
-        entity: &mut horizon_client::containers::BlockEntity,
-    ) -> bool {
-        let pending = matches!(entity, horizon_client::containers::BlockEntity::Chest(_))
-            .then(|| horizon_client::save::PendingContainerLoot::from_tag(tag))
-            .flatten();
-        let mut changed = false;
-        let key = self.world.block_entities.stored(key);
-        self.world.with_chunk_extras(key, |extras| {
-            changed = extras.pending_loot.get(&key) != pending.as_ref();
-            extras.pending_loot.remove(&key);
-            extras.pending_loot.extend(pending.map(|p| (key, p)));
-        });
-        changed
-    }
-    /// Raw NBT inspection overlays metadata without unpacking the inventory.
-    pub(super) fn write_pending_loot(
-        world: &horizon_client::world::World,
-        key: (i32, i32, i32),
-        tag: &mut horizon_core::nbt::Tag,
-    ) {
-        // Pending loot is kept at the stored position (`take_loot_table`).
-        let key = world.block_entities.stored(key);
-        if !matches!(
-            world.block_entities.get(&key),
-            Some(horizon_client::containers::BlockEntity::Chest(_))
-        ) {
-            return;
-        }
-        if let horizon_core::nbt::Tag::Compound(map) = tag {
-            map.remove(&"LootTable".into());
-            map.remove(&"LootTableSeed".into());
-            if let Some(pending) = world
-                .chunks
-                .get(&(key.0 >> 4, key.2 >> 4))
-                .and_then(|c| c.saved.as_ref())
-                .and_then(|s| s.pending_loot.get(&key))
-            {
-                let items = map.get(&"Items".into()).cloned();
-                pending.write_tags(map);
-                if world
-                    .block_entities
-                    .get(&key)
-                    .is_some_and(|e| e.slots().iter().any(Option::is_some))
-                {
-                    map.extend(items.map(|items| ("Items".into(), items)));
-                }
-            }
         }
     }
     fn cmd_fill(&mut self, ctx: &Context) -> R<i32> {

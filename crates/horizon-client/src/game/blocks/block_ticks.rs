@@ -402,6 +402,29 @@ impl Game<'_> {
                 }
                 horizon_client::spans::time("random_ticks", || {
                     for (x, z) in scratch.ticking.drain(..) {
+                        // A chunk read with no randomly ticking section, with no block
+                        // changed and no chunk loaded or unloaded since: only the
+                        // precipitation draws of `tickChunk` are left.
+                        let stamp = (
+                            level.world.revision,
+                            level.world.chunks.membership_revision(),
+                        );
+                        let pos = horizon_core::position::ChunkPos::new(x, z);
+                        let mut precipitated = false;
+                        if level.random_tick_sections.known_empty((x, z), stamp) {
+                            b.tick_chunk_precipitation(level, ticks, pos);
+                            // Precipitation may have changed a block (water to ice):
+                            // vanilla reads the sections after it, so then run the
+                            // section phase as well, without drawing precipitation again.
+                            if (
+                                level.world.revision,
+                                level.world.chunks.membership_revision(),
+                            ) == stamp
+                            {
+                                continue;
+                            }
+                            precipitated = true;
+                        }
                         // The chunk's cached sections, out of the map for this
                         // tick: asking it for the next section (below) is then
                         // no map lookup, and no chunk fetch while no block has
@@ -412,15 +435,16 @@ impl Game<'_> {
                         // that section's until a block changes; the mask itself is
                         // retained by tick_chunk_random_masked between callback asks.
                         let mut last: Option<(u64, i32, Option<i32>)> = None;
-                        let pos = horizon_core::position::ChunkPos::new(x, z);
-                        b.tick_chunk_random_masked(level, ticks, pos, |level, from| {
+                        if !precipitated {
+                            b.tick_chunk_precipitation(level, ticks, pos);
+                        }
+                        b.tick_chunk_sections_masked(level, ticks, pos, |level, from| {
                             let revision = level.world.revision;
                             if let Some((r, f, next_y)) = last
                                 && r == revision
                             {
                                 if f <= from && next_y.is_none_or(|y| from <= y) {
-                                    return next_y
-                                        .map(|y| (y, RandomTickMaskUpdate::Keep));
+                                    return next_y.map(|y| (y, RandomTickMaskUpdate::Keep));
                                 }
                                 // The next section up in a chunk no block has
                                 // changed in since it was read: the cursor's
@@ -447,7 +471,17 @@ impl Game<'_> {
                             last = Some((revision, from, next_y));
                             next.map(|(y, mask)| (y, RandomTickMaskUpdate::Replace(Some(mask))))
                         });
-                        level.random_tick_sections.put_back((x, z), cursor);
+                        if (
+                            level.world.revision,
+                            level.world.chunks.membership_revision(),
+                        ) == stamp
+                        {
+                            level
+                                .random_tick_sections
+                                .put_back_at((x, z), cursor, stamp);
+                        } else {
+                            level.random_tick_sections.put_back((x, z), cursor);
+                        }
                     }
                 });
             });
@@ -607,24 +641,20 @@ impl Game<'_> {
         // keeps the partition below by join order even for a list edited
         // from outside.
         pistons.sort_by_key(|&(_, id)| id);
-        let mut deltas = super::piston_push::PistonDeltas::default();
+        let mut pricked = Vec::new();
         let mut next = 0;
         for (slot, joined) in geysers {
             let end = next + pistons[next..].partition_point(|&(_, id)| id < joined);
-            self.tick_piston_run(&pistons[next..end], &mut deltas);
+            self.tick_piston_run(&pistons[next..end], &mut pricked);
             next = end;
             self.launch_geyser(slot);
         }
-        self.tick_piston_run(&pistons[next..], &mut deltas);
-        self.end_piston_pushes(deltas);
+        self.tick_piston_run(&pistons[next..], &mut pricked);
+        self.hurt_cactus_pricked_vehicles(pricked);
     }
 
     /// The moving pistons in `run`, in order, then the pushes they asked for.
-    fn tick_piston_run(
-        &mut self,
-        run: &[(BlockPos, u64)],
-        deltas: &mut super::piston_push::PistonDeltas,
-    ) {
+    fn tick_piston_run(&mut self, run: &[(BlockPos, u64)], pricked: &mut Vec<u32>) {
         if run.is_empty() {
             return;
         }
@@ -634,7 +664,7 @@ impl Game<'_> {
             }
         });
         let pushes = std::mem::take(&mut self.block_ticks.piston_pushes);
-        self.push_piston_entities_in(pushes, deltas);
+        self.push_piston_entities_in(pushes, pricked);
     }
 
     fn finish_moving_pistons(&mut self) -> Result<()> {
@@ -652,6 +682,25 @@ impl Game<'_> {
         for fluids in [false, true] {
             let mut laps = horizon_client::spans::laps();
             let name = if fluids { "tb_fluids" } else { "tb_scheduled" };
+            // An empty collection would build three level views (begin, step,
+            // finish), each listing the players. Keep the normal path if
+            // flushing pending work could run callbacks. Recheck fluids
+            // after block ticks, which may have scheduled them for this tick.
+            let queue = if fluids {
+                &self.block_ticks.fluids
+            } else {
+                &self.block_ticks.blocks
+            };
+            if queue.can_skip_tick(self.world.game_time)
+                && self.level_events.is_empty()
+                && self.spill.is_empty()
+                && self.creatures.lan_particles.is_empty()
+                && self.creatures.lan_sounds.is_empty()
+            {
+                self.skip_level_call();
+                laps.lap(name);
+                continue;
+            }
             if !self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, fluids)) {
                 laps.lap(name);
                 continue;

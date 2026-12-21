@@ -1965,6 +1965,24 @@ impl Game<'_> {
             }),
             _ => None,
         };
+        // `AttributeCommand.getAttributeInstance` (the base-set and modifier
+        // add/remove arms) creates the instance before the write is even
+        // tried, so a stand's save packs it (`AttributeMap.pack`) from then
+        // on — a failed modifier remove included. The get arms and base
+        // reset create none (the map's cached reads; `resetBaseValue` on an
+        // absent instance is a no-op). A stand's live map is the one the
+        // save packs, so it is the one that registers the instance here.
+        if let Target::Stand(stand_id) = target
+            && matches!(
+                id,
+                "attribute.base.set" | "attribute.modifier.add" | "attribute.modifier.remove"
+            )
+            && catalog.default_base("minecraft:armor_stand", key).is_some()
+            && let Some(a) = self.armor_stands.iter_mut().find(|a| a.id == stand_id)
+        {
+            a.live
+                .ensure_instance(&catalog, "minecraft:armor_stand", attribute, Vec::new);
+        }
         let map = self
             .generic_attributes(target, attribute)
             .ok_or_else(no_attribute)?;
@@ -2125,6 +2143,11 @@ impl Game<'_> {
             match target {
                 Target::Player => self.stop_riding(),
                 Target::Mob(rider) => self.dismount_mob(rider),
+                Target::General(rider) => {
+                    if let Some(vehicle) = super::super::native_entities::target_id(v) {
+                        self.stop_general_riding(rider, vehicle);
+                    }
+                }
                 _ => {
                     if let Some(id) = super::super::native_entities::target_id(target) {
                         let vehicle = super::super::native_entities::target_id(v);
@@ -2195,7 +2218,7 @@ impl Game<'_> {
     }
 
     /// `RideCommand.mount` once the targets are known: `target` (the player
-    /// in place or a mob) rides `vehicle`, as `startRiding(vehicle, true,
+    /// in place, a mob or a general entity) rides `vehicle`, as `startRiding(vehicle, true,
     /// true)` forces it (also for `native_mount`).
     pub(in crate::game) fn ride_mount(&mut self, target: Target, vehicle: Target) -> R<()> {
         let name = self.target_name(target);
@@ -2237,7 +2260,8 @@ impl Game<'_> {
         }
         // Existing simulated seats keep their rules. Other registered entities
         // use Entity.startRiding's forced relationship, not a mob-only stand-in.
-        if target != Target::Player
+        if !matches!(target, Target::Player | Target::General(_))
+            && !matches!(vehicle, Target::General(_))
             && (!matches!(target, Target::Mob(_))
                 || !matches!(
                     vehicle,
@@ -2829,6 +2853,10 @@ fn command_operation(ctx: &Context) -> horizon_world::attributes::Operation {
 #[cfg(test)]
 #[path = "attribute_missing_tests.rs"]
 mod attribute_missing_tests;
+
+#[cfg(test)]
+#[path = "stand_effect_tests.rs"]
+mod stand_effect_tests;
 
 #[cfg(test)]
 #[path = "swing_command_tests.rs"]

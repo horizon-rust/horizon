@@ -96,9 +96,15 @@ impl Game<'_> {
         if r.on_ground {
             if r.fall_distance > 0.0 {
                 // Block.fallOn, then HIT_GROUND.
-                self.non_living_fall_on(r.id, r.position, r.bounds(), r.fall_distance);
+                self.non_living_fall_on(
+                    r.id,
+                    r.position,
+                    r.bounds(),
+                    r.support.supporting_block,
+                    r.fall_distance,
+                );
                 let p = r.position;
-                let state = self.landing_state(p, r.bounds());
+                let state = self.landing_state(p, r.support.supporting_block);
                 let at = [p.x, p.y, p.z];
                 self.projectile_own_event(
                     "minecraft:hit_ground",
@@ -186,6 +192,7 @@ impl Game<'_> {
             item: stack.clone(),
             random: horizon_core::random::EntityRandom::own(own.clone()),
             on_ground: false,
+            support: Default::default(),
             horizontal_collision: false,
             has_been_shot: false,
             can_break: None,
@@ -195,6 +202,7 @@ impl Game<'_> {
             was_touching_water: false,
             first_tick: true,
             fire_ticks: 0,
+            last_deflected_by: None,
             size_answer: None,
         }
     }
@@ -392,7 +400,7 @@ impl Game<'_> {
             let mut r = self.rockets.extract(join).unwrap();
             r.previous = r.position;
             // Entity.baseTick's setOldRot: where updateRotation eases from.
-            let old_rotation = r.rotation;
+            let mut old_rotation = r.rotation;
             // Projectile.tick: the first tick posts the shot, with its owner.
             if !r.has_been_shot {
                 let at = [r.position.x, r.position.y, r.position.z];
@@ -485,10 +493,36 @@ impl Game<'_> {
             // (ProjectileDeflection.REVERSE), anything else sets it off.
             // onHitBlock: only a rocket with explosions (hasExplosion) goes
             // off on a block; a plain one flies on to its lifetime.
-            let deflected = matches!(hit, ProjectileHit::Entity { who: Who::Mob(id), .. }
-                if self.mobs.iter().any(|m| m.id == id && m.species() == Species::Breeze));
-            if deflected {
-                r.velocity = r.velocity.scale(-0.5);
+            let deflector = match hit {
+                ProjectileHit::Entity {
+                    who: Who::Mob(id), ..
+                } if self
+                    .mobs
+                    .iter()
+                    .any(|m| m.id == id && m.species() == Species::Breeze) =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            };
+            if let Some(id) = deflector {
+                // `hitTargetOrDeflectSelf`: `REVERSE` (one draw from the
+                // rocket's random, the yaw turning with it) turns this
+                // rocket back once per deflector — `lastDeflectedBy` — and
+                // a repeat hit on the same breeze neither deflects again
+                // nor runs `onHit`; the rocket passes through. The breeze's
+                // deflection plays its deflect sound as it turns it.
+                if let Some(rotation) = r.deflect_reverse(id) {
+                    r.rotation[0] += rotation;
+                    old_rotation[0] += rotation;
+                    let at = self
+                        .mobs
+                        .iter()
+                        .find(|m| m.id == id)
+                        .map(|m| [m.position.x, m.position.y, m.position.z]);
+                    self.audio
+                        .play("minecraft:entity.breeze.deflect", at, 1.0, 1.0);
+                }
             } else {
                 let Some((rocket, canceled)) = self.rocket_impact(i, r, hit, hears_impacts) else {
                     continue;
@@ -808,14 +842,17 @@ impl Game<'_> {
     }
     /// `FireworkEntityRenderer.submit`: the item (GROUND) facing the camera,
     /// lit at the rocket's light probe.
-    pub(super) fn rocket_geometry(&self, camera: glam::DVec3, alpha: f64, out: &mut Vec<Vertex>) {
+    pub(super) fn rocket_geometry(
+        &self,
+        camera: glam::DVec3,
+        alpha: f64,
+    ) -> impl FnMut(&Rocket, &mut Vec<Vertex>) + '_ {
         let orientation = glam::Mat4::from_quat(self.camera_orientation());
         // shouldRender: not while attached to an entity (`isAttachedToEntity`).
-        for r in self
-            .rockets
-            .iter()
-            .filter(|r| !r.attached && r.attached_to.is_none())
-        {
+        move |r, out| {
+            if r.attached || r.attached_to.is_some() {
+                return;
+            }
             // FireworkRocketEntity.shouldRenderAtSqrDistance: within 64 blocks;
             // EntityRenderer.shouldRender: its 0.25 box in the view.
             if !self.standing_entity_in_view(
@@ -828,7 +865,7 @@ impl Game<'_> {
                 64.0,
                 0.0,
             ) {
-                continue;
+                return;
             }
             let p = glam::DVec3::new(
                 r.previous.x + (r.position.x - r.previous.x) * alpha,
@@ -839,7 +876,7 @@ impl Game<'_> {
             let owner = owner_at(p.to_array(), 0.0, "minecraft:firework_rocket");
             let state = self.resolve_item(&r.item, DisplayContext::Ground, Some(&owner), 0);
             if state.is_empty() {
-                continue;
+                return;
             }
             let mut pose = glam::Mat4::from_translation((p - camera).as_vec3()) * orientation;
             if r.angled {
@@ -854,10 +891,10 @@ impl Game<'_> {
                 p.z.floor() as i32,
             );
             // Frame generation and temporal upscaling follow its own flight.
+            self.mark_entity(out.len(), "minecraft:firework_rocket");
             self.mark_motion(out.len(), Self::MOTION_OBJECT | u64::from(r.id));
             self.submit_item_world(&state, pose, vertex_light(light), out);
         }
-        self.mark_motion(out.len(), 0);
     }
 }
 
@@ -963,7 +1000,7 @@ mod tests {
         // a camera-only run (id 0) closes it so nothing drawn after takes its motion.
         game.entity_motion.borrow_mut().clear();
         let mut out = Vec::new();
-        game.rocket_geometry(camera, 1.0, &mut out);
+        game.joined_geometry(camera, 1.0, None, &mut out, &mut Vec::new());
         let marks = game.entity_motion.borrow().clone();
         let at = marks
             .iter()

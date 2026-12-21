@@ -818,11 +818,19 @@ impl super::super::native_pack::NativePack {
 }
 
 impl super::NativeFrame {
-    /// Takes the epochs of `old`, the pack this one rebuilds (`NativePack::carry`), and its last
-    /// frame: a pause or a teleport across the rebuild still resets the carried resources.
+    /// Takes the epochs of `old`, the pack this one rebuilds (`NativePack::carry`), its last
+    /// frame and its recent frame time: a pause or a teleport across the rebuild still resets the
+    /// carried resources, and a slow renderer's next frame is still no pause.
     pub(in crate::gfx) fn carry(&mut self, old: &mut Self) {
         self.epochs = old.epochs.take();
         self.last = old.last;
+        self.frame_gap = old.frame_gap;
+    }
+
+    /// Another world or dimension came in: last frame's camera says nothing about the next
+    /// frame, however soon it comes.
+    pub(in crate::gfx) fn forget_last_frame(&mut self) {
+        self.last = None;
     }
 }
 
@@ -940,28 +948,24 @@ impl Signature {
                 horizon_shader_api::kept::switched(r, option_on(constants, r.option.as_ref()));
         }
         format!("{declaration:?}").hash(&mut hasher);
-        // Which conditional entries run is part of the declaration too: toggling a `option` option
-        // changes the chain and compute dispatches, so it must not carry the old passes over.
-        let whens = report
+        // An entry switching on or off starts a fresh store. A nonzero-to-nonzero
+        // change preserves compatible allocations and is handled by `resets`.
+        let gates = report
             .manifest
             .post
             .iter()
             .chain(&report.manifest.kept.before_world)
-            .filter_map(|s| s.option.as_deref())
+            .filter_map(|s| s.option.as_ref())
             .chain(
                 report
                     .manifest
                     .kept
                     .resources
                     .iter()
-                    .filter_map(|r| r.option.as_deref()),
+                    .filter_map(|r| r.option.as_ref()),
             );
-        for id in whens {
-            let value = constants
-                .iter()
-                .find(|(k, _)| k == id)
-                .map_or(1.0, |(_, v)| *v);
-            (id, value.to_bits()).hash(&mut hasher);
+        for id in gates {
+            (id, option_on(constants, Some(id))).hash(&mut hasher);
         }
         for s in &report.stages {
             (format!("{:?}", s.kind), &s.file, &s.source, &s.scene_source).hash(&mut hasher);

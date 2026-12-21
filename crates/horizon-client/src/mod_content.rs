@@ -132,8 +132,16 @@ pub fn block_menus(mods: &[ContentMod]) -> Vec<(String, String)> {
         .collect()
 }
 
-static FLUID_LOOKS: std::sync::RwLock<BTreeMap<String, FluidLook>> =
-    std::sync::RwLock::new(BTreeMap::new());
+struct FluidLooks {
+    by_id: BTreeMap<String, FluidLook>,
+    // Ambiguous declarations cannot safely drain back to either source.
+    by_bucket: BTreeMap<String, Option<String>>,
+}
+
+static FLUID_LOOKS: std::sync::RwLock<FluidLooks> = std::sync::RwLock::new(FluidLooks {
+    by_id: BTreeMap::new(),
+    by_bucket: BTreeMap::new(),
+});
 
 /// Remembers how the mods' fluids look (`data/<id>/horizon/fluid/`), for what the client draws.
 pub fn set_fluid_looks(mods: &[ContentMod]) {
@@ -143,7 +151,27 @@ pub fn set_fluid_looks(mods: &[ContentMod]) {
         .map(|f| (f.id.clone(), f.clone()))
         .collect();
     crate::fluid_models::set_world_looks(looks.values());
-    *FLUID_LOOKS.write().unwrap_or_else(|e| e.into_inner()) = looks;
+    let mut by_bucket = BTreeMap::new();
+    for look in looks.values() {
+        if let Some(item) = &look.bucket_item
+            && !look.world.as_ref().is_some_and(|world| world.bucket)
+        {
+            by_bucket
+                .entry(item.clone())
+                .and_modify(|fluid| *fluid = None)
+                .or_insert_with(|| Some(look.id.clone()));
+        }
+    }
+    *FLUID_LOOKS.write().unwrap_or_else(|e| e.into_inner()) = FluidLooks {
+        by_id: looks,
+        by_bucket,
+    };
+}
+
+/// Resolve a non-generated filled container to its unique declared source.
+pub fn declared_bucket_fluid<T>(item: &str, resolve: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    let looks = FLUID_LOOKS.read().unwrap_or_else(|e| e.into_inner());
+    resolve(looks.by_bucket.get(item)?.as_deref()?)
 }
 
 /// Registers the world fluids the mods declare, before any block table is read from the root.
@@ -153,7 +181,7 @@ pub fn register_world_fluids(
 ) -> std::result::Result<Vec<String>, horizon_world::fluid::ModFluidRegistrationError> {
     let mut names = Vec::new();
     for look in mods.iter().flat_map(|m| &m.content.fluids) {
-        let Some(world) = look.world else { continue };
+        let Some(world) = &look.world else { continue };
         let flowing_id = look.flowing_id();
         names.push(look.id.clone());
         names.push(flowing_id.clone());
@@ -174,13 +202,14 @@ pub fn register_world_fluids(
 
 #[path = "mod_content_fluid_declarations.rs"]
 mod fluid_declarations;
-pub use fluid_declarations::accept_world_fluids;
+pub use fluid_declarations::{accept_world_fluids, native_world_bucket};
 
 /// How the fluid `id` looks, when a mod declares it.
 pub fn fluid_look(id: &str) -> Option<FluidLook> {
     FLUID_LOOKS
         .read()
         .unwrap_or_else(|e| e.into_inner())
+        .by_id
         .get(id)
         .cloned()
 }
@@ -193,6 +222,7 @@ pub fn fluid_looks_snapshot() -> BTreeMap<String, FluidLook> {
     FLUID_LOOKS
         .read()
         .unwrap_or_else(|e| e.into_inner())
+        .by_id
         .clone()
 }
 
@@ -1076,6 +1106,20 @@ struct Plan<'a> {
     names: BTreeMap<String, String>,
     /// Resolved `suspicious_stew_effects` declared by mod blocks, keyed by block id.
     stew_effects: BTreeMap<String, Vec<(String, i32)>>,
+}
+
+/// Freeze the component types native mods register, from network id `first`, for the wire
+/// codec and for the item patch decoder alike. Recipes decode component patches as their
+/// content loads, so both must know the names before any content is read.
+pub fn install_components(
+    first: i32,
+    names: Vec<String>,
+) -> std::result::Result<(), horizon_protocol::item::custom::InstallError> {
+    horizon_protocol::item::custom::install(first, names)?;
+    horizon_items::item_data::component_values::register_native_component_types(
+        horizon_protocol::item::custom::entries().map(|(_, name)| name),
+    );
+    Ok(())
 }
 
 /// Component types present in the vanilla item table.

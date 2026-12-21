@@ -1117,6 +1117,15 @@ pub trait PlayersClientBackendMut {
         settings: RecipeBookSettings,
     ) -> bool;
     /// Side: client.
+    /// Sets the local player's stored body yaw (`LivingEntity.setYBodyRot`)
+    /// without wrapping or overwriting `previous_body_yaw`. Returns `Ok(false)`
+    /// for a stale, non-local, or fake handle, outside a logged-in client
+    /// world, or for a non-finite `yaw`, and `Err(LevelWriteError::Unavailable)`
+    /// outside a writable phase.
+    #[access(WorldOnly)]
+    fn player_set_body_yaw(&mut self, player: PlayerRef, yaw: f32)
+    -> Result<bool, LevelWriteError>;
+    /// Side: client.
     /// Runs every mod's `anvil_update` listeners for the local client player at `pos` with
     /// `update`'s inputs, vanilla result and starting edits (`CommonHooks.onAnvilUpdate`).
     /// Returns `Some(updated)` with the listeners' edits, or `None` when a listener cancelled,
@@ -1520,17 +1529,15 @@ pub trait PlayersBackendMut {
     /// on a click or shift-click on those slots, and an `ItemPlace::MenuSlot` write, go through
     /// that storage's own handler, journalled; the client sees ordinary synced slots, mirrored
     /// after each click and each write through an `ItemPlace` of that storage, never each tick.
-    /// A slot past `places` stays the mods' own (`native_menu_clicked`). The menu closes once a
-    /// place stops resolving (the backpack left the hand or the mod place, the entity is gone)
-    /// or a held or mod place's stack is no longer the one bound when the slots were backed,
-    /// checked before each click and at each change notice. A `MenuSlotPlace::HeldItem` locks
-    /// the inventory slot holding that stack while the menu is open, and a click that would take
-    /// a `MenuSlotPlace::ModItem` place's stack out of its place is undone, so neither can go
-    /// into itself. Backing again replaces the
-    /// places; a slot no longer backed (an empty list, a shorter one) is emptied, never left
-    /// holding the copy it showed. A [`MenuSlotBackRefusal`], and nothing changes, for a player
-    /// not online or a window that is not their open menu, a menu that is not a blockless mod
-    /// menu, more places than its container slots, or a place that doesn't resolve now.
+    /// A slot past `places` stays the mods' own (`native_menu_clicked`). [`MenuSlotPlace::Result`]
+    /// marks a take-only result slot; input changes fire `MenuPart::menu_slot_changed`. The menu
+    /// closes once a place stops resolving or a held/mod place's bound stack changes, checked
+    /// before each click and at each change notice. A `MenuSlotPlace::HeldItem` locks its hotbar
+    /// slot while open, and a click taking a `MenuSlotPlace::ModItem` stack out of its place is
+    /// undone, so neither can go into itself. Backing again replaces the places; a slot no longer
+    /// backed (an empty or shorter list) is emptied, never left holding the copy it showed. A
+    /// [`MenuSlotBackRefusal`], and nothing changes, for an offline player, wrong window,
+    /// non-blockless mod menu, more places than container slots, or an unresolved place.
     #[access(WorldOnly)]
     fn player_back_mod_menu_slots(
         &mut self,
@@ -2461,10 +2468,11 @@ pub trait PlayersBackendMut {
     /// Side: server.
     /// Sets whether a server player or guest is sneaking (`Player#setSneaking`): the shift-key
     /// state the crouching pose and hitbox follow, as a guest's own sneak key sets it. A fake
-    /// player takes it too, which is how a bot is shown crouched. False for a stale handle, a
+    /// player takes it too, which is how a fake player is shown crouched. False for a stale handle, a
     /// client, or a player the server does not hold in place.
     #[access(WorldOnly)]
     fn player_set_sneaking(&mut self, player: PlayerRef, sneaking: bool) -> bool;
+    /// Side: server.
     /// Runs every mod's `anvil_update` listeners for `player` at `pos` with `update`'s inputs,
     /// vanilla result and starting edits, in that player's turn (`CommonHooks.onAnvilUpdate`).
     /// Returns `Some(updated)` with the listeners' edits, or `None` when a listener cancelled,

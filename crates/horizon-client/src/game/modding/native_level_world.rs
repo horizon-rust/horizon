@@ -35,7 +35,9 @@ fn weather_for_world(world: &World, is_end: bool) -> (f32, f32) {
 
 /// `Level.isRaining` and `isThundering` from the rain and thunder levels.
 fn weather_flags((rain, thunder): (f32, f32)) -> (bool, bool) {
-    (rain > 0.2, thunder > 0.9)
+    // Vanilla widens the float levels to double before comparing, so a
+    // level of exactly 0.2f counts as raining there.
+    (f64::from(rain) > 0.2, f64::from(thunder) > 0.9)
 }
 
 /// `Level.isRainingAt(pos)` over a borrowed read-only world and its biomes/behaviours.
@@ -64,15 +66,16 @@ pub(super) fn is_raining_at_world(
 }
 
 /// A read-only view of one level's column for `Level.isRainingAt`, so a level parked
-/// while the server ticks another answers like the one in place.
-struct RainView<'a> {
-    world: &'a World,
-    facts: &'a horizon_client::blocks::BlockFacts,
-    biomes: &'a horizon_client::biome::Biomes,
-    dimension: LevelDimension,
-    raining: bool,
+/// while the server ticks another answers like the one in place; also the
+/// mutation-free view a block-transform preview adjusts neighbour shapes through.
+pub(super) struct RainView<'a> {
+    pub(super) world: &'a World,
+    pub(super) facts: &'a horizon_client::blocks::BlockFacts,
+    pub(super) biomes: &'a horizon_client::biome::Biomes,
+    pub(super) dimension: LevelDimension,
+    pub(super) raining: bool,
     /// `LevelAccess::random` asks for a generator; the read draws none.
-    random: LegacyRandom,
+    pub(super) random: LegacyRandom,
 }
 
 impl horizon_world::level::BlockEntityNeighbors for RainView<'_> {}
@@ -128,13 +131,8 @@ impl Game<'_> {
         world: &World,
         dimension: Dim,
     ) -> (&horizon_client::environment::Environment, (f32, f32), i64) {
-        // A client of a server has the environment its server's type made for this level.
-        let environment = match self
-            .remote
-            .as_ref()
-            .and_then(|r| r.level_environment.as_ref())
-        {
-            Some(own) => &own.base,
+        let environment = match self.bound_environment(dimension) {
+            Some(own) => own,
             None => match dimension {
                 Dim::Overworld => self.res.environment(),
                 Dim::Extra(_) => horizon_client::environment::Environment::for_level(
@@ -156,8 +154,14 @@ impl Game<'_> {
 
     /// `Level.getSkyDarken`: the same dimension, time and weather calculation used by gameplay.
     pub(super) fn sky_darken_in(&self, world: &World, dimension: Dim) -> i32 {
-        let (environment, (rain, thunder), day_time) = self.level_environment_in(world, dimension);
-        horizon_client::environment::sky_darken(environment, day_time, rain, thunder)
+        let (environment, weather, _) = self.level_environment_in(world, dimension);
+        let clock = |name: &str| self.named_clock_time(name);
+        match environment.value_at("gameplay/sky_light_level", &clock, weather, None, None) {
+            Some(horizon_world::environment_attributes::Value::Float(level)) => {
+                (15.0 - level) as i32
+            }
+            _ => 15,
+        }
     }
 
     /// `level.environmentAttributes().getValue(attribute, pos)` of a server level, active or
@@ -476,7 +480,7 @@ impl Game<'_> {
     }
     /// Whether it rains (`Level.isRaining`: a rain level above 0.2).
     pub(super) fn level_is_raining(&self, level: LevelRef) -> Option<bool> {
-        let world = self.native_level_world(level)?;
+        let world = self.native_level_read_world(level)?;
         Some(
             weather_flags(weather_for_world(
                 world,
@@ -516,7 +520,7 @@ impl Game<'_> {
     }
     /// Whether it thunders (`Level.isThundering`: a thunder level above 0.9).
     pub(super) fn level_is_thundering(&self, level: LevelRef) -> Option<bool> {
-        let world = self.native_level_world(level)?;
+        let world = self.native_level_read_world(level)?;
         Some(
             weather_flags(weather_for_world(
                 world,
@@ -1050,6 +1054,8 @@ mod tests {
             game.world.weather.rain_level = (0.0, 0.5);
             game.world.weather.thunder_level = (0.0, 0.75);
             assert_eq!(level.weather(game), Some((0.5, 0.375)));
+            assert_eq!(game.level_is_raining(level), Some(true));
+            assert_eq!(game.level_is_thundering(level), Some(false));
             let stale = LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
             assert_eq!(stale.weather(game), None);
             let absent = LevelRef::new(
@@ -1076,9 +1082,17 @@ mod tests {
                 "client shows only its current level"
             );
             assert_eq!(stale.weather(game), None);
-            // Only the weather pair is a both-side read; the server queries keep their guard.
-            assert_eq!(game.level_is_raining(level), None);
-            assert_eq!(game.level_is_thundering(level), None);
+            // The booleans read the synced level too, like the weather pair (#23773).
+            assert_eq!(game.level_is_raining(level), Some(true));
+            assert_eq!(game.level_is_thundering(level), Some(false));
+            assert_eq!(game.level_is_raining(stale), None);
+            // Exactly at the thresholds: the widened 0.2f is above 0.2, the
+            // widened 0.9f is not above 0.9.
+            game.world.weather.rain_level = (0.2, 0.2);
+            game.world.weather.thunder_level = (0.9, 0.9);
+            assert_eq!(game.level_is_raining(level), Some(true));
+            assert_eq!(game.level_is_thundering(level), Some(false));
+            assert_eq!(game.level_is_thundering(stale), None);
         });
     }
 
@@ -1109,7 +1123,9 @@ mod tests {
 
     #[test]
     fn rain_and_thunder_start_above_vanillas_thresholds() {
-        assert_eq!(super::weather_flags((0.2, 0.0)), (false, false));
+        // Vanilla widens the float level to double before comparing, so
+        // exactly 0.2f already counts as raining there.
+        assert_eq!(super::weather_flags((0.2, 0.0)), (true, false));
         assert_eq!(super::weather_flags((0.21, 0.9)), (true, false));
         assert_eq!(super::weather_flags((1.0, 0.95)), (true, true));
     }

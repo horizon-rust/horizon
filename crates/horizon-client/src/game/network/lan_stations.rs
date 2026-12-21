@@ -530,6 +530,7 @@ impl Game<'_> {
                 carried: host.hub.stack(&carried),
             });
             host.hub.send_to(conn, &content);
+            host.hub.note_carried_sent(conn, &carried);
             if all || page_changed {
                 host.hub.send_to(
                     conn,
@@ -927,16 +928,17 @@ impl Game<'_> {
             .is_some_and(|station| {
                 !matches!(station.kind, StationKind::Enchanting | StationKind::Beacon)
             });
-        let handled = self.lan_station_op(conn, Some(p.container), Answer::Click(p), |menu, env| {
-            clicked_result = observation.is_some()
-                && transforms
-                && p.slot as usize == input_count
-                && menu.slot(input_count).is_some();
-            if clicked_result {
-                before_inputs = (0..input_count).map(|i| menu.slot(i).cloned()).collect();
-            }
-            let _ = menu.click(env, i32::from(p.slot), i32::from(p.button), input(p.input));
-        });
+        let handled =
+            self.lan_station_op(conn, Some(p.container), Answer::Click(p), |menu, env| {
+                clicked_result = observation.is_some()
+                    && transforms
+                    && p.slot as usize == input_count
+                    && menu.slot(input_count).is_some();
+                if clicked_result {
+                    before_inputs = (0..input_count).map(|i| menu.slot(i).cloned()).collect();
+                }
+                let _ = menu.click(env, i32::from(p.slot), i32::from(p.button), input(p.input));
+            });
         if handled && let Some(mut observation) = observation {
             let Some(station) = self
                 .lan
@@ -1075,6 +1077,7 @@ impl Game<'_> {
                         let item = host.hub.stack(&game.carried);
                         host.hub
                             .send_to(conn, &C::SetCursorItem(play::SetCursorItem { item }));
+                        host.hub.note_carried_sent(conn, &game.carried);
                     }
                 });
             }
@@ -1260,7 +1263,7 @@ impl Game<'_> {
         }
         items.truncate(own);
         gs.sent = items;
-        gs.sent_carried = carried;
+        gs.sent_carried = carried.clone();
         // ContainerSetData's value is a short. An anvil cost outside it
         // would change sign (`-65535` as `+1`), so the signed cost follows
         // on `horizon:anvil_cost` after that short.
@@ -1292,7 +1295,10 @@ impl Game<'_> {
         for packet in packets {
             host.hub.send_to(conn, &packet);
         }
-        host.hub.guests.update(gi, |g| g.inventory_told());
+        host.hub.guests.update(gi, |g| {
+            g.inventory_told();
+            g.sent_carried = Some(carried.clone());
+        });
         for packet in data {
             host.hub.send_to(conn, &packet);
         }
@@ -1589,7 +1595,8 @@ impl Game<'_> {
     ) -> bool {
         let [x, y, z] = gs.pos;
         let name = &self.res.facts().get(self.world.block(x, y, z)).name;
-        StationKind::from_block(name) == Some(gs.kind) && g.within_block_range(gs.pos, 4.0)
+        StationKind::from_block(name) == Some(gs.kind)
+            && g.within_interaction_range(&self.loop_context, gs.pos, 4.0)
     }
 
     /// `LecternMenu.stillValid` (`Container.stillValidBlockEntity`): the block
@@ -1603,7 +1610,7 @@ impl Game<'_> {
         matches!(
             self.world.block_entities.get(&key),
             Some(BlockEntity::Lectern(l)) if l.book.is_some()
-        ) && g.within_block_range([key.0, key.1, key.2], 4.0)
+        ) && g.within_interaction_range(&self.loop_context, [key.0, key.1, key.2], 4.0)
     }
 
     /// The guests' lecterns each tick: `stillValid` (the block entity, its

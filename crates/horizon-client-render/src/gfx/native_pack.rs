@@ -113,6 +113,10 @@ pub struct Metadata {
     pub light_colors: Vec<horizon_shader_api::manifest::LightColor>,
     /// `[[entity_materials]]`, for `EntityInput.entity_material`.
     pub entity_materials: Vec<horizon_shader_api::manifest::EntityMaterial>,
+    /// `[[biomes]]`, for `frame.biome_key`.
+    biomes: Vec<horizon_shader_api::manifest::BiomeEntry>,
+    // A newly installed pack gets fresh metadata, even when reloading the same pack.
+    last_biome_key: Option<(String, u32)>,
 }
 
 impl Metadata {
@@ -122,7 +126,26 @@ impl Metadata {
             particle_lights: report.manifest.particle_lights.clone(),
             light_colors: report.manifest.lights.clone(),
             entity_materials: report.manifest.entity_materials.clone(),
+            biomes: report.manifest.biomes.clone(),
+            last_biome_key: None,
         }
+    }
+
+    pub(super) fn biome_key(&mut self, name: Option<&str>) -> u32 {
+        let Some(name) = name else {
+            return 0;
+        };
+        if self.biomes.is_empty() {
+            return 0;
+        }
+        if let Some((cached_name, key)) = &self.last_biome_key
+            && cached_name == name
+        {
+            return *key;
+        }
+        let key = horizon_shader_api::manifest::biome_key(&self.biomes, name);
+        self.last_biome_key = Some((name.to_owned(), key));
+        key
     }
 }
 
@@ -177,6 +200,49 @@ fn frame_inputs(report: &Report, constants: &[(String, f64)]) -> (bool, bool) {
         }
     }
     (opaque, entities)
+}
+
+/// Whether a shader entry point reads the block light colour grid, directly or through a helper.
+/// The material module includes the displacement entry point as well as the material entry points.
+fn reads_block_light(stages: &[CheckedStage]) -> bool {
+    stages.iter().any(|stage| {
+        stage
+            .module
+            .global_variables
+            .iter()
+            .any(|(global, variable)| {
+                matches!(
+                    variable.name.as_deref(),
+                    Some("block_light_colors" | "block_light_grid")
+                ) && (0..stage.module.entry_points.len())
+                    .any(|entry| !stage.info.get_entry_point(entry)[global].is_empty())
+            })
+    })
+}
+
+/// `[reflection] scale`, or the value its `scale_option` picks (`0.5` when absent).
+fn chosen_reflection_scale(
+    r: Option<&horizon_shader_api::manifest::Reflection>,
+    options: &[horizon_shader_api::manifest::PackOption],
+    constants: &[(String, f64)],
+) -> f32 {
+    let Some(r) = r else {
+        return 0.5;
+    };
+    let chosen = r.scale_option.as_ref().and_then(|id| {
+        let option = options.iter().find(|o| o.id == *id)?;
+        let value = constants
+            .iter()
+            .find(|(k, _)| k == id)
+            .map_or_else(|| option.kind.default_constant(), |(_, v)| *v);
+        match option.kind {
+            horizon_shader_api::manifest::OptionKind::Bool { .. } => {
+                Some(if value != 0.0 { 1.0 } else { 0.5 })
+            }
+            _ => option.kind.number(value).map(|v| v as f32),
+        }
+    });
+    chosen.unwrap_or(r.scale.unwrap_or(0.5))
 }
 
 /// `[displacement]`'s cells: the value of its `cells_option`, if any.
@@ -469,6 +535,9 @@ impl NativePack {
             terrain.pbr,
             terrain.linear,
         )?;
+        frame
+            .block_light
+            .set_used(reads_block_light(&report.stages));
         // The shared atlas's LabPBR maps, for a pack that sets `[entity] entity_maps`: only
         // then does every stage's layout bind them.
         if (report.stages.iter()).any(|s| s.kind == StageKind::Entity && s.entity_maps()) {
@@ -568,6 +637,11 @@ impl NativePack {
             .find(|s| s.kind == StageKind::Material)
             .is_some_and(|s| s.reads("reflection"))
             && option_on(constants, option);
+        frame.reflection_full = chosen_reflection_scale(
+            report.reflection.as_ref(),
+            &report.manifest.options,
+            constants,
+        ) == 1.0;
         let (opaque, entities) = frame_inputs(&report, constants);
         frame.reads_opaque = opaque;
         let fog = report.material_fog;
@@ -575,7 +649,11 @@ impl NativePack {
         let keeps = |key: fn(&horizon_shader_api::Stage) -> Option<bool>| {
             report.sky.as_ref().and_then(key).unwrap_or(true)
         };
-        let vanilla_clouds = keeps(|s| s.clouds);
+        let vanilla_clouds = report
+            .sky
+            .as_ref()
+            .and_then(|s| s.clouds.as_ref())
+            .is_none_or(|c| c.shows(&report.manifest.options, constants));
         let vanilla_sun = keeps(|s| s.sun);
         let vanilla_moon = keeps(|s| s.moon);
         let vanilla_stars = keeps(|s| s.stars);
@@ -644,6 +722,10 @@ impl NativePack {
                 });
                 let listed = report.manifest.material.as_ref();
                 let kept = StageReads::new(device, &report.manifest, listed, &frame)?;
+                let targets = super::native_material::SurfaceTargets {
+                    material: report.manifest.surface_material,
+                    albedo: report.manifest.surface_albedo,
+                };
                 NativeMaterial::new(
                     device,
                     terrain,
@@ -655,6 +737,7 @@ impl NativePack {
                     has_vertex,
                     displaced.as_ref(),
                     kept,
+                    targets,
                 )
             })
             .transpose()?;
@@ -709,7 +792,15 @@ impl NativePack {
         let tracing = !scenes.is_empty() || post.computes_trace();
         let posted = tracing && !refused && {
             let shape = super::native_post::trace::TraceShape::of(terrain, entities, lights);
-            post.trace_scene_cancellable(device, scenes, constants, &shape, &frame.pbr, cancel)?
+            post.trace_scene_cancellable(
+                device,
+                scenes,
+                constants,
+                &shape,
+                &frame.pbr,
+                report.manifest.surface_albedo,
+                cancel,
+            )?
         };
         if refused || (tracing && !posted) {
             material.iter_mut().for_each(|m| m.scene = None);
@@ -841,6 +932,14 @@ impl NativePack {
             [1, 1]
         };
         self.frame.fit_surface(device, size);
+        let albedo = self.material.as_ref().is_some_and(|m| m.writes_albedo)
+            || self.entity.as_ref().is_some_and(|e| e.writes_albedo);
+        let size = if albedo {
+            [depth.width(), depth.height()]
+        } else {
+            [1, 1]
+        };
+        self.frame.fit_albedo(device, size);
     }
 
     /// The rain and snow through the pack's weather stage, in the world pass after translucent
@@ -877,7 +976,12 @@ impl NativePack {
         self.post.run_chain(
             device,
             encoder,
-            (color, depth, &self.frame.surface_view),
+            (
+                color,
+                depth,
+                &self.frame.surface_view,
+                &self.frame.albedo_view,
+            ),
             size,
             display,
             window,
@@ -906,6 +1010,7 @@ impl NativePack {
             shadow: self.shadow.is_some(),
             entity_shadow: self.shadow.as_ref().is_some_and(|s| s.entities),
             reflection: self.frame.reflects,
+            reflection_full: self.frame.reflects && self.frame.reflection_full,
             // GPU culling doesn't list the sections `[displacement]`'s grid takes quads from.
             displacement: self.displacement.is_some(),
             material: self.material.is_some(),
@@ -988,9 +1093,10 @@ fn turned<'a>(turn: Mat4, bodies: &'a [Vertex], scratch: &'a mut Vec<Vertex>) ->
 #[cfg(test)]
 pub(in crate::gfx) mod tests {
     use super::{
-        Capabilities, NativePack, TerrainShape, chosen_shadow, frame_inputs, sky_turn, turned,
+        Capabilities, NativePack, TerrainShape, chosen_reflection_scale, chosen_shadow,
+        frame_inputs, reads_block_light, sky_turn, turned,
     };
-    use horizon_shader_api::manifest::{OptionKind, PackOption, Shadow};
+    use horizon_shader_api::manifest::{OptionKind, PackOption, Reflection, Shadow};
 
     /// The world before translucent terrain is copied only for a pack whose material, or the
     /// functions it calls, or its `displacement`, reads `opaque_depth` or `opaque_color` (#16124).
@@ -1052,6 +1158,59 @@ file = \"material.wgsl\"
         };
         assert!(!post_reads("return input.color;"));
         assert!(post_reads("return vec4<f32>(behind());"));
+    }
+
+    /// The block light colour grid is rebuilt and uploaded only for a pack that reads it:
+    /// through `block_light_color`, its helpers, or the texture and uniform directly.
+    #[test]
+    fn the_block_light_grid_is_updated_only_for_a_pack_that_reads_it() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        use horizon_shader_api::{MANIFEST, Pack, check};
+        let reads = |material: &str, displacement: &str| {
+            let manifest = "schema = 1
+id = \"t\"
+name = \"T\"
+version = \"1\"
+api = \"0.2\"
+[material]
+file = \"material.wgsl\"
+[displacement]
+";
+            let text = format!(
+                "fn material(input: MaterialInput) -> Surface {{
+    {material}
+}}
+fn displacement(input: DisplacementInput) -> f32 {{
+    {displacement}
+}}
+fn behind(position: vec3<f32>) -> vec4<f32> {{ return block_light_color(position); }}
+"
+            );
+            let files = [(MANIFEST, manifest), ("material.wgsl", text.as_str())]
+                .map(|(n, t)| (n.to_owned(), t.as_bytes().to_vec()))
+                .into();
+            reads_block_light(&check(&Pack::from_files(files).unwrap()).unwrap().stages)
+        };
+        let plain = "return Surface(input.albedo);";
+        let flat = "return 0.0;";
+        assert!(!reads(plain, flat), "a helper nothing calls reads nothing");
+        assert!(reads(
+            "return Surface(input.albedo + block_light_color(input.position));",
+            flat,
+        ));
+        assert!(reads(
+            "return Surface(input.albedo + behind(input.position));",
+            flat,
+        ));
+        assert!(reads(
+            "return Surface(input.albedo * block_light_grid.x);",
+            flat
+        ));
+        assert!(reads(
+            "let c = textureSampleLevel(block_light_colors, reflection_sampler, vec3<f32>(0.5, 0.5, 0.5), 0.0); return Surface(input.albedo * c);",
+            flat,
+        ));
+        assert!(reads(plain, "return block_light_grid.w;"));
     }
 
     #[test]
@@ -1559,6 +1718,57 @@ reads = ["hits"]
         assert_eq!(drawn(""), (false, 0..12));
     }
 
+    /// `[sky] clouds = "<option>"` and `{ option = "<option>", values = [...] }` drive
+    /// `Capabilities::hides_clouds` from the active option constants.
+    #[test]
+    fn a_pack_sky_can_toggle_minecrafts_clouds_with_an_option() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+            return;
+        };
+        let Some((device, queue)) = crate::gfx::test_gpu::request_device(
+            &adapter,
+            &wgpu::DeviceDescriptor {
+                required_limits: adapter.limits(),
+                ..Default::default()
+            },
+        ) else {
+            return;
+        };
+        let (globals, empty) = terrain_layouts(&device);
+        let hides = |stages: &str, constants: &[(String, f64)]| {
+            let shape = terrain_shape(&globals, &empty);
+            let built = NativePack::new(
+                &device,
+                &queue,
+                &shape,
+                pack(stages),
+                constants,
+                Default::default(),
+            );
+            built
+                .expect("the pack builds")
+                .0
+                .capabilities()
+                .hides_clouds
+        };
+        let bool_pack = "clouds = \"vanilla_clouds\"\n\
+                         [[options]]\nid = \"vanilla_clouds\"\nname = \"Vanilla\"\n\
+                         type = \"bool\"\ndefault = false\n";
+        assert!(hides(bool_pack, &[]));
+        assert!(hides(bool_pack, &[("vanilla_clouds".into(), 0.0)]));
+        assert!(!hides(bool_pack, &[("vanilla_clouds".into(), 1.0)]));
+
+        let choice_pack = "clouds = { option = \"clouds\", values = [1] }\n\
+                           [[options]]\nid = \"clouds\"\nname = \"Clouds\"\n\
+                           type = \"choice\"\nvalues = [\"Off\", \"Vanilla\", \"Volumetric\"]\n\
+                           default = \"Volumetric\"\n";
+        assert!(hides(choice_pack, &[]));
+        assert!(hides(choice_pack, &[("clouds".into(), 0.0)]));
+        assert!(!hides(choice_pack, &[("clouds".into(), 1.0)]));
+        assert!(hides(choice_pack, &[("clouds".into(), 2.0)]));
+    }
+
     /// An entity stage that reads the shared atlas's LabPBR maps builds, the material stage
     /// beside it too (every stage's layout binds the two maps), with the maps and without, on
     /// a device with room for them: the sky stage's layout binds the terrain's 10 sampled
@@ -1697,6 +1907,23 @@ reads = ["hits"]
                 "a device with room for 21 textures a stage builds the pack"
             );
         }
+    }
+
+    #[test]
+    fn biome_key_follows_biome_and_running_pack() {
+        let mut metadata =
+            super::Metadata::of(&pack("[[biomes]]\nkey = 5\nbiomes = [\"*_swamp\"]\n"));
+        let biome = Some("minecraft:mangrove_swamp");
+        assert_eq!(metadata.biome_key(biome), 5);
+        assert_eq!(metadata.biome_key(None), 0);
+        assert_eq!(metadata.biome_key(Some("minecraft:plains")), 0);
+        assert_eq!(metadata.biome_key(biome), 5);
+
+        // A different manifest can replace the running pack under the same name.
+        metadata = super::Metadata::of(&pack(
+            "[[biomes]]\nkey = 9\nbiomes = [\"mangrove_swamp\"]\n",
+        ));
+        assert_eq!(metadata.biome_key(biome), 9);
     }
 
     /// A pack with a sky stage and the manifest's `stages` after it.
@@ -2634,6 +2861,87 @@ reads = ["hits"]
             chosen_shadow(&Shadow::default(), &options, &values(0.0, 1.0, 200.0))
                 .map(|s| (s.resolution, s.distance)),
             Some((2048, 128.0))
+        );
+    }
+
+    #[test]
+    fn the_water_mirror_scale_follows_its_manifest_and_option() {
+        let options = [
+            option("hi_mirror", OptionKind::Bool { default: false }),
+            option("hi_default", OptionKind::Bool { default: true }),
+            option(
+                "mirror_res",
+                OptionKind::Choice {
+                    values: vec!["0.5".into(), "1".into()],
+                    default: 1,
+                },
+            ),
+        ];
+        // Absent `[reflection]` and empty `[reflection]` default to 0.5.
+        assert_eq!(chosen_reflection_scale(None, &options, &[]), 0.5);
+        let empty = Reflection {
+            option: None,
+            scale: None,
+            scale_option: None,
+        };
+        assert_eq!(chosen_reflection_scale(Some(&empty), &options, &[]), 0.5);
+
+        // Explicit static scale.
+        let full = Reflection {
+            option: None,
+            scale: Some(1.0),
+            scale_option: None,
+        };
+        assert_eq!(chosen_reflection_scale(Some(&full), &options, &[]), 1.0);
+        let half = Reflection {
+            option: None,
+            scale: Some(0.5),
+            scale_option: None,
+        };
+        assert_eq!(chosen_reflection_scale(Some(&half), &options, &[]), 0.5);
+
+        // Bool scale_option uses option default when omitted and overrides static `scale`.
+        let by_bool = Reflection {
+            option: None,
+            scale: Some(1.0),
+            scale_option: Some("hi_mirror".into()),
+        };
+        assert_eq!(chosen_reflection_scale(Some(&by_bool), &options, &[]), 0.5);
+        assert_eq!(
+            chosen_reflection_scale(Some(&by_bool), &options, &[("hi_mirror".into(), 1.0)]),
+            1.0
+        );
+        assert_eq!(
+            chosen_reflection_scale(Some(&by_bool), &options, &[("hi_mirror".into(), 0.0)]),
+            0.5
+        );
+        let by_bool_on = Reflection {
+            option: None,
+            scale: None,
+            scale_option: Some("hi_default".into()),
+        };
+        assert_eq!(
+            chosen_reflection_scale(Some(&by_bool_on), &options, &[]),
+            1.0
+        );
+
+        // Choice scale_option uses default index when omitted and maps index to scale.
+        let by_choice = Reflection {
+            option: None,
+            scale: Some(0.5),
+            scale_option: Some("mirror_res".into()),
+        };
+        assert_eq!(
+            chosen_reflection_scale(Some(&by_choice), &options, &[]),
+            1.0
+        );
+        assert_eq!(
+            chosen_reflection_scale(Some(&by_choice), &options, &[("mirror_res".into(), 0.0)]),
+            0.5
+        );
+        assert_eq!(
+            chosen_reflection_scale(Some(&by_choice), &options, &[("mirror_res".into(), 1.0)]),
+            1.0
         );
     }
 }

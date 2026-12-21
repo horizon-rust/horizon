@@ -548,6 +548,14 @@ impl Game<'_> {
         // Populate static registries on first open; admission synchronizes pack IDs.
         self.build_registries();
         self.load_datapacks(enabled_features, PackLoad::OpenWorld)
+            .inspect_err(|error| {
+                if let ReloadStageError::DataSource(reason) = error {
+                    log::error!("{reason}");
+                    log::warn!(
+                        "Failed to load datapacks, can't proceed with server load. You can either fix your datapacks or reset to vanilla with --safeMode"
+                    );
+                }
+            })
     }
 
     pub(super) fn reload_datapacks(
@@ -624,16 +632,6 @@ impl Game<'_> {
         // `ReloadableServerRegistries.reload`: the candidate's registry references bind and
         // validate before anything is published, so a refusal keeps the live library, tables
         // and timer queue.
-        if let Err(error) = stack.validate() {
-            if self.fns.loaded {
-                log::error!("Failed to execute reload");
-            } else {
-                log::warn!(
-                    "Failed to load datapacks, can't proceed with server load. You can either fix your datapacks or reset to vanilla with --safeMode"
-                );
-            }
-            return Err(error);
-        }
         let prepared = self.begin_condition_reload(&stack, &resources)?;
         let context = self
             .prepare_loop_context(&resources)
@@ -711,7 +709,7 @@ impl Game<'_> {
     /// have to compile (`CommandFunction.fromLines`).
     pub(super) fn admit_store(&mut self, mut store: DataStore, stack: &PackStack) {
         // The predicate evaluator reads a `#tag` holder list as the bound tag's entries.
-        if let Ok(tags) = stack.validate() {
+        if let Some(tags) = stack.tags.get() {
             tags.expand_predicates(&mut store.predicates);
         }
         // The candidate's named predicates/modifiers must also be available to
@@ -727,13 +725,14 @@ impl Game<'_> {
         self.sync_damage_type_registry();
         // The same candidate the prepare step checked: on a world's first open its item tags
         // are not in the live tables yet.
-        let mut registries = match self.candidate_slot_source_registries(&store) {
-            Ok(registries) => registries,
-            Err(error) => {
-                log::error!("Horizon: slot sources changed after their check: {error}");
-                return;
-            }
-        };
+        let (mut registries, errors) = self.check_slot_sources(&store);
+        if !errors.is_empty() {
+            log::error!(
+                "Horizon: slot sources changed after their check: {}",
+                errors.join("\n")
+            );
+            return;
+        }
         registries.permission = self.fns.command_level();
         registries.functions = store.functions.keys().cloned().collect();
         registries.function_tags = store.function_tags.keys().cloned().collect();
@@ -749,9 +748,26 @@ impl Game<'_> {
             .extend(pack_tables.map(str::to_owned));
         registries.loot_tables.sort();
         registries.loot_tables.dedup();
+        // The candidate's recipes and advancements (`/recipe`, `/advancement`
+        // parse against them while their functions compile, as `ResourceArgument`
+        // resolves at parse in 26.4).
+        for (field, kind) in [
+            (&mut registries.recipes, "recipe/"),
+            (&mut registries.advancements, "advancement/"),
+        ] {
+            field.extend(
+                store
+                    .files
+                    .keys()
+                    .filter_map(|id| id.strip_prefix(kind).map(str::to_owned)),
+            );
+            field.sort();
+            field.dedup();
+        }
         for (id, ids) in [
             ("minecraft:predicate", &registries.predicates),
             ("minecraft:item_modifier", &registries.item_modifiers),
+            ("minecraft:loot_table", &registries.loot_tables),
         ] {
             if let Some(entry) = registries.by_registry.get_mut(id) {
                 entry.ids.clone_from(ids);
@@ -810,6 +826,20 @@ impl Game<'_> {
     pub(in crate::game) fn sync_pack_tag_ids(&mut self) {
         let item_tags = sorted_tag_ids(&self.items().item_tags);
         let block_tags = sorted_tag_ids(&self.items().block_tags);
+        // Mob effect tags join the export's vanilla ones: 26.4's
+        // `/effect give|clear` take a `ResourceOrTagArgument`, whose parse
+        // checks the tag against this registry.
+        let mut effect_tags = self.ui.registries.tags("minecraft:mob_effect").to_vec();
+        for id in self.fns.store.files.keys() {
+            if let Some(rest) = id.strip_prefix("tags/")
+                && let Some((ns, path)) = rest.split_once(':')
+                && let Some(path) = path.strip_prefix("mob_effect/")
+            {
+                effect_tags.push(format!("{ns}:{path}"));
+            }
+        }
+        effect_tags.sort();
+        effect_tags.dedup();
         if self.world_adopted
             && self.remote.is_none()
             && let Some(tables) = self.save.tables.get()
@@ -825,6 +855,7 @@ impl Game<'_> {
         for (registry, tags) in [
             ("minecraft:item", item_tags),
             ("minecraft:block", block_tags),
+            ("minecraft:mob_effect", effect_tags),
         ] {
             if let Some(entry) = reg.by_registry.get_mut(registry) {
                 entry.tags = tags;
@@ -883,9 +914,46 @@ impl Game<'_> {
             let _ = std::fs::remove_file(path);
         }
     }
+    /// `/recipe`'s ids: the built-in recipes under the resources root, the
+    /// packs' (`recipe/<ns>:<path>` in the store, the built-in pack aside),
+    /// and the loaded tables' (a native mod's, with no file). Recomputed
+    /// from those sources, so a pack a reload drops leaves again.
+    pub(in crate::game) fn sync_recipe_registries(&mut self) {
+        let mut ids = crate::game::chat::resource_recipe_ids(&self.options.resources);
+        ids.extend(
+            self.fns
+                .store
+                .files
+                .keys()
+                .filter_map(|id| id.strip_prefix("recipe/").map(str::to_owned)),
+        );
+        // The loaded tables' recipes, when they are loaded: a rebuild before
+        // the world resources join has none, and `recipes()` would refuse.
+        if self.world_tables.is_some() || self.res.rest.get().is_some() {
+            ids.extend(
+                self.recipes()
+                    .by_type
+                    .values()
+                    .flat_map(|recipes| recipes.iter().map(|r| r.id.clone())),
+            );
+        }
+        ids.sort();
+        ids.dedup();
+        self.ui.registries.recipes = ids;
+    }
     pub(super) fn sync_function_registries(&mut self, stack: &PackStack) {
         self.sync_schedule_registry();
         self.sync_enchantment_registries();
+        self.sync_recipe_registries();
+        // `/advancement` parses against the tree's ids, and parsing comes
+        // before execution could load it: take the tree now, while the
+        // packs it reads are the ones this load staged. A library-only
+        // load stages no pack tables, so it must not freeze a pack-less
+        // tree in place of the prefetched one.
+        if self.world_tables.is_some() && self.remote.is_none() {
+            self.advancement_tree();
+        }
+        self.sync_advancement_registries();
         let selected = self.selected_packs();
         let reg = &mut self.ui.registries;
         reg.functions = self.fns.store.functions.keys().cloned().collect();
@@ -1019,7 +1087,7 @@ impl Game<'_> {
             &self.schedule_path(),
             Tag::compound([
                 ("data", Tag::compound([("events", Tag::List(list))])),
-                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
             ]),
         );
     }
@@ -1232,10 +1300,15 @@ impl Game<'_> {
     /// The functions a `FunctionArgument` names: a function or a tag.
     pub(in crate::game) fn functions_named(&mut self, name: &str) -> R<Vec<Function>> {
         match name.strip_prefix('#') {
-            // ServerFunctionLibrary.getTag: an unknown tag is empty.
+            // `FunctionArgument`'s lookup: an unknown tag, or one
+            // `TagLoader.tryBuildTag` refused (a missing required member),
+            // is `arguments.function.tag.unknown`; a valid tag may still
+            // expand to no functions.
             Some(tag) => {
-                if !self.fns.store.function_tags.contains_key(tag) {
-                    return Ok(Vec::new());
+                if !self.fns.store.function_tags.contains_key(tag)
+                    || self.fns.store.function_tag_invalid(tag)
+                {
+                    return Err(err("arguments.function.tag.unknown", &[&tag]));
                 }
                 Ok(self
                     .fns
@@ -2047,14 +2120,10 @@ impl Game<'_> {
             datapack::selected_split(stack.packs.iter().map(Arc::as_ref), &self.with_vanilla());
         stack.enabled = enabled;
         stack.below_vanilla = below_vanilla;
-        if let Err(error) = stack.validate() {
-            log::error!("Failed to execute reload");
-            self.restore_pack_selection(previous);
-            return Err(Self::reload_failure(error));
-        }
         let prepared = match self.prepare_pack_condition_reload(&stack) {
             Ok(prepared) => prepared,
             Err(error) => {
+                log::error!("Failed to execute reload");
                 self.restore_pack_selection(previous);
                 return Err(Self::reload_failure(error));
             }
@@ -2094,7 +2163,7 @@ impl Game<'_> {
     }
 
     fn reload_failure(error: ReloadStageError) -> horizon_client::command::CommandError {
-        log::warn!("Horizon: {error}");
+        log::warn!("Failed to execute reload: {error}");
         horizon_client::command::CommandError::new(
             Text::translate("commands.reload.failure", &[])
                 .append(Text::literal(format!("\n{error}"))),

@@ -11,6 +11,7 @@ use selector_metadata::hurt_sound_for;
 mod attack_target;
 mod break_prediction;
 mod fall_sound;
+mod general;
 mod interaction_actions;
 mod interaction_prediction;
 mod level_format;
@@ -37,7 +38,7 @@ use horizon_client::{
     entities::{Experience, ExperienceOrb, ItemEntity},
     hud::HudBatch,
     items::ItemStack,
-    lan::data::{BIOME_REGISTRY, client_biomes},
+    lan::data::{BIOME_REGISTRY, client_biomes, decorate_chat_component},
     menu::Input,
     mobs::{Mob, MobType, Who},
     motion::{MotionWorld, PlayerMotion},
@@ -116,41 +117,12 @@ fn chat_type_decorate(
     bound: &play::ChatTypeBound,
     content: &serde_json::Value,
 ) -> serde_json::Value {
-    use horizon_client::scoreboard::tag_to_json;
     let (field, default_key) = match decoration {
         Decoration::Chat => ("chat", "chat.type.text"),
         Decoration::Narration => ("narration", "chat.type.text.narrate"),
     };
     let decoration = chat_type.and_then(|t| t.get(field));
-    let key = match decoration.and_then(|d| d.get("translation_key")) {
-        Some(Tag::String(s)) => s.to_string_lossy(),
-        _ => default_key.into(),
-    };
-    let parameter = |name: &str| match name {
-        "sender" => tag_to_json(&bound.name),
-        "target" => bound
-            .target
-            .as_ref()
-            .map_or_else(|| serde_json::Value::from(""), tag_to_json),
-        _ => content.clone(),
-    };
-    let with: Vec<serde_json::Value> = match decoration.and_then(|d| d.get("parameters")) {
-        Some(Tag::List(list)) => list
-            .iter()
-            .map(|p| match p {
-                Tag::String(s) => parameter(&s.to_string_lossy()),
-                _ => serde_json::Value::from(""),
-            })
-            .collect(),
-        _ => vec![parameter("sender"), parameter("content")],
-    };
-    let mut component = match decoration.and_then(|d| d.get("style")) {
-        Some(style @ Tag::Compound(_)) => tag_to_json(style),
-        _ => serde_json::json!({}),
-    };
-    component["translate"] = key.into();
-    component["with"] = with.into();
-    component
+    decorate_chat_component(decoration, default_key, bound, content)
 }
 
 /// A text component the server sent, for the HUD.
@@ -244,11 +216,11 @@ impl ChunkGenerator for NoTerrain {
 
 /// A server entity the client tracks (position as last sent).
 pub(super) struct Tracked {
-    kind: String,
+    pub(in crate::game) kind: String,
     /// The entity's UUID (`ClientboundAddEntityPacket`), as `Level.getEntity(UUID)`
     /// resolves it for waypoint and camera identity.
     uuid: u128,
-    position: [f64; 3],
+    pub(in crate::game) position: [f64; 3],
     /// `Entity.getPositionCodec`'s base: the position the server last
     /// reported (AddEntity, MoveEntity, EntityPositionSync), which a move
     /// packet's delta counts from. A TeleportEntity moves the entity but not
@@ -259,6 +231,11 @@ pub(super) struct Tracked {
     spawn_data: i32,
     /// `Entity.vehicle`: the entity it rides (`SetPassengers`), whatever either one's type.
     pub(in crate::game) vehicle: Option<u32>,
+    /// Synched `Entity.DATA_POSE` for non-mob copies (mobs keep theirs on `Mob`).
+    pub(in crate::game) pose: mod_api::Pose,
+    /// What `entity_size` answered for this tracked non-mob copy (mobs keep theirs in
+    /// `Mob::size_answer`).
+    pub(in crate::game) size_answer: Option<horizon_client::pose::SizeAnswer>,
     /// `Entity.tickCount` on the client copy, wrapping like vanilla's `int`.
     pub(in crate::game) tick_count: i32,
 }
@@ -592,6 +569,9 @@ pub(super) struct Remote {
     pub custom_books: bool,
     /// The synced attachments the server sent, by holder.
     pub attachments: HashMap<Holder, ResidentAttachments>,
+    /// Mod-declared general entities the server paired with this client
+    /// (`horizon:general_entity`).
+    pub(in crate::game) general_entities: general::RemoteGeneralEntities,
     /// The server samples far terrain for us, this far at most (`lod_net`).
     pub far_terrain: Option<horizon_client::lod_net::Offer>,
     /// Where an older release's server last broke a potion, whose sound this client played
@@ -646,6 +626,10 @@ pub(super) struct Remote {
     /// sent none the game takes): owned by the connection, so entering a level touches no other
     /// level's facts, the integrated server's included.
     pub(in crate::game) level_facts: Option<Arc<horizon_world::dimension_type::DimensionFacts>>,
+    definitions: Option<Arc<horizon_client::lan::data::world::Definitions>>,
+    pub(in crate::game) tests: Option<crate::game::test_instances::Tests>,
+    pub(in crate::game) transformers: Option<horizon_client::block_transform::Transformers>,
+    sulfur: Option<Arc<horizon_client::mobs::sulfur_cube::Archetypes>>,
     /// The sky, fog and cloud attributes (and timelines) of the level from the server's synced
     /// dimension type (`None` when the server sent no type data or when the type is refused).
     pub(in crate::game) level_environment: Option<level_format::LevelEnvironment>,
@@ -1209,7 +1193,7 @@ impl Game<'_> {
     }
 
     // level_state.rs
-    pub(super) fn set_registries(&mut self, registries: Arc<Dynamic>) {
+    pub(super) fn set_registries(&mut self, registries: Arc<Dynamic>) -> Result<()> {
         self.set_registries_body(registries)
     }
     pub(in crate::game) fn enter_remote_dimension(
@@ -1474,10 +1458,10 @@ impl Game<'_> {
     fn tick_remote_guardian_eyes(&mut self, running: bool) {
         self.tick_remote_guardian_eyes_body(running)
     }
-    pub(in crate::game) fn tick_remote_arm_poses(&mut self) {
-        self.tick_remote_arm_poses_body()
+    pub(in crate::game) fn extract_remote_arm_poses(&mut self) {
+        self.extract_remote_arm_poses_body()
     }
-    fn tick_remote_entities(&mut self, running: bool) {
+    pub(in crate::game) fn tick_remote_entities(&mut self, running: bool) {
         self.tick_remote_entities_body(running)
     }
 
@@ -2053,7 +2037,7 @@ pub(super) fn input_ordinal(input: Input) -> i32 {
     }
 }
 
-mod dry_level;
+pub(in crate::game) mod dry_level;
 use dry_level::DryLevel;
 
 type DrySound = (
@@ -2250,10 +2234,18 @@ struct RemoteUseWorld<'g, 'a>(&'g mut Game<'a>, mod_api::InteractionAttempt);
 
 impl horizon_client::interaction_input::TargetUseWorld for RemoteUseWorld<'_, '_> {
     fn use_entity(&mut self) -> bool {
-        self.0.remote_use_entity(Hand::Main)
+        let consumed = self.0.remote_use_entity(Hand::Main);
+        if consumed {
+            self.0.suppress_legacy_block();
+        }
+        consumed
     }
     fn use_block(&mut self) -> bool {
-        self.0.remote_use_block(Hand::Main)
+        let consumed = self.0.remote_use_block(Hand::Main);
+        if consumed {
+            self.0.suppress_legacy_block();
+        }
+        consumed
     }
     fn use_item(&mut self) {
         self.0.remote_use_hands(self.1);
@@ -2504,6 +2496,9 @@ impl Remote {
     }
     /// `ClientPacketListener.getSeenPlayers`: the player-info entries of the
     /// players this connection has seen, without this client's own profile.
+    /// 26.4's pause menu no longer reads it (other players is gated on the
+    /// multiplayer server instead); the seen set stays for its tests.
+    #[allow(dead_code)]
     pub(super) fn seen_players_other_than_self(&self) -> usize {
         self.seen_players
             .iter()
@@ -2656,6 +2651,12 @@ impl Remote {
         self.tab_players
             .get(&uuid)
             .is_some_and(|t| t.game_mode == SPECTATOR)
+    }
+    /// `AbstractClientPlayer.isCreative` follows the player's tab entry.
+    pub(super) fn player_is_creative(&self, uuid: u128) -> bool {
+        self.tab_players
+            .get(&uuid)
+            .is_some_and(|t| t.game_mode == horizon_client::lan::guest::CREATIVE)
     }
     /// The entity id of a player in the level, by profile UUID.
     pub(super) fn player_entity(&self, uuid: u128) -> Option<u32> {
