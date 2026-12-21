@@ -2028,7 +2028,7 @@ mod tests {
                 Some(ninth(3.0))
             );
 
-            // Water gives way to lava flowing down only, lava to water flowing down only.
+            // Water gives way to lava flowing down only, lava to water from 4/9 of a block high.
             let replaced = |fluid, x, z, direction| {
                 level.fluid_can_be_replaced_with(host, at(x, y, z), fluid, direction)
             };

@@ -97,13 +97,13 @@ pub fn fluid_tick_delay(
 }
 
 /// `FluidState.canBeReplacedWith(level, pos, other, direction)`: whether `other`, flowing in
-/// `direction`, may take the place of `fluid`. Lava is replaced only by water flowing down;
-/// `height` is retained for callers that supply it and is not consulted.
+/// `direction`, may take the place of `fluid`. `height` is `fluid`'s height at the position, asked
+/// only for lava, which water replaces from 4/9 of a block up.
 pub fn fluid_can_be_replaced_with(
     fluid: FluidState,
     other: FluidKind,
     direction: Direction,
-    _height: impl FnOnce() -> f32,
+    height: impl FnOnce() -> f32,
 ) -> bool {
     match fluid.kind() {
         FluidKind::Empty => true,
@@ -112,7 +112,7 @@ pub fn fluid_can_be_replaced_with(
         }
         // NeoForge's `BaseFlowingFluid.canBeReplacedWith`: nothing replaces it.
         FluidKind::Mod(_) | FluidKind::ModFlowing(_) => false,
-        FluidKind::Lava | FluidKind::FlowingLava => direction == Direction::Down && is_water(other),
+        FluidKind::Lava | FluidKind::FlowingLava => height() >= 0.444_444_45 && is_water(other),
     }
 }
 
@@ -1174,8 +1174,8 @@ mod tests {
         );
     }
 
-    /// Water gives way only to a non-water fluid flowing down; lava to water flowing down only,
-    /// whatever its height; the empty fluid to anything; a mod's fluid to nothing.
+    /// Water gives way only to a non-water fluid flowing down; lava to water once it stands 4/9
+    /// of a block high; the empty fluid to anything; a mod's fluid to nothing.
     #[test]
     fn replacement_follows_vanilla_for_water_lava_empty_and_mod_fluids() {
         let flow = |fluid: FluidState, other, direction, height: f32| {
@@ -1199,15 +1199,9 @@ mod tests {
             ));
         }
         let from_the_side = |height| flow(lava, FluidKind::FlowingWater, Direction::East, height);
-        assert!(!from_the_side(8.0 / 9.0));
-        assert!(!from_the_side(4.0 / 9.0));
+        assert!(from_the_side(8.0 / 9.0));
+        assert!(from_the_side(4.0 / 9.0));
         assert!(!from_the_side(3.0 / 9.0));
-        assert!(flow(
-            lava,
-            FluidKind::FlowingWater,
-            Direction::Down,
-            3.0 / 9.0
-        ));
         assert!(!flow(lava, FluidKind::Lava, Direction::East, 8.0 / 9.0));
     }
 
