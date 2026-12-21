@@ -1074,6 +1074,96 @@ fn a_compute_pass_writes_a_kept_texture_a_later_pass_shows() {
     computes(manifest, &files, &frames);
 }
 
+/// `[material] translucent_surface`: a post pass reads the translucent surface target through
+/// `translucent_surface_at` (binding 84), which has the layer where its depth is the world's and
+/// nothing where the depth is another's (something nearer was drawn since).
+#[test]
+fn a_post_pass_reads_the_translucent_surface_where_its_depth_is_the_worlds() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let manifest = "[material]\nfile = \"m.wgsl\"\ntranslucent_surface = true\n\
+                    [[post]]\nfile = \"p.wgsl\"\n";
+    let files = [
+        (
+            "m.wgsl",
+            "fn material(input: MaterialInput) -> Surface { return Surface(input.albedo); }\n",
+        ),
+        (
+            "p.wgsl",
+            "fn post(input: PostInput) -> vec4<f32> {\n    \
+             let s = translucent_surface_at(vec2<i32>(input.pixel));\n    \
+             return vec4<f32>(select(0.0, 1.0, s.present), s.smoothness, s.data * s.normal.y, 1.0);\n}\n",
+        ),
+    ];
+    let frame = Chain::frame(&device, &queue);
+    let mut post = Chain::post(&device, &frame, manifest, &files);
+    let screen = Screen::new(&device);
+    // The layer: facing up, smoothness 0.25, data 0.5, at depth 0.5, over every pixel.
+    let layer = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: crate::gfx::native_material::SURFACE_FORMAT,
+        usage: T::TEXTURE_BINDING | T::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let texel: [u32; 4] = [0, 0.25f32.to_bits(), 0.5f32.to_bits(), 0.5f32.to_bits()];
+    queue.write_texture(
+        layer.as_image_copy(),
+        bytemuck::cast_slice(&[texel; 16]),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(64),
+            rows_per_image: None,
+        },
+        wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+    );
+    let layer = layer.create_view(&Default::default());
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    // The world's depth is the layer's (frontmost), then something nearer's.
+    for (depth, want) in [(0.5, [1.0, 0.25, 0.5]), (0.7, [0.0, 0.0, 0.0])] {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &screen.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(depth),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        }));
+        queue.submit([encoder.finish()]);
+        let got = screen.show(
+            (&device, &queue),
+            &mut post,
+            &frame.surface_view,
+            &frame.albedo_view,
+            &layer,
+            [4, 4],
+        );
+        assert!(
+            shows(got, want),
+            "depth {depth}: {got:?}, {want:?} expected"
+        );
+    }
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+}
+
 /// A raster `[[post]]` pass whose `option` option is off is left out of the chain, and its
 /// `output` target stays zeroed; on, it writes it for the last pass to show.
 #[test]
