@@ -19,6 +19,13 @@ nix profile install github:horizon-rust/horizon#horizon-server
 
 `overlays.default` adds them to `pkgs`; on Linux, `nix develop` gives the build environment of the workspace.
 
+The flake's `horizon-launcher` is a build from source, so Microsoft sign-in in it is not configured: Horizon's
+Azure app registration and Mojang's approval of it cover Horizon's own release builds only, and a source build
+must not ship or fetch that client ID ([forking.md](forking.md#microsoft-sign-in-in-a-fork)). The sign-in button
+saying so is the expected state, not a broken install. To sign in and play, use the official launcher from
+[playhorizon.dev/download](https://playhorizon.dev/download); the flake packages cover the server, prepare and
+client builds, and a launcher you sign in with needs an Azure app registration of your own.
+
 ## Preparing the game files
 
 `horizon-prepare` works in a writable folder (its pinned hashes, the exporters' sources, scratch files). The
