@@ -681,12 +681,8 @@ mod tests {
             p.retired.push(full.clone());
         });
 
-        // Plate/backdrop painting computes images but must not acknowledge content paint.
-        let _ = image_at(
-            Bounds::new(gpui::point(px(1.), px(1.)), gpui::size(px(8.), px(8.))),
-            Kind::Glass,
-            0.,
-        );
+        // Building plates and backdrops must not acknowledge content paint.
+        let _ = (plate(8.), glass_plate(8.), float(8.));
 
         assert!(!PIECES.with_borrow(|p| p.painted));
         assert!(PIECES.with_borrow_mut(|p| take_retired(p).is_none()));
