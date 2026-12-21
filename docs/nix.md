@@ -22,9 +22,11 @@ nix profile install github:horizon-rust/horizon#horizon-server
 The flake's `horizon-launcher` is a build from source, so Microsoft sign-in in it is not configured: Horizon's
 Azure app registration and Mojang's approval of it cover Horizon's own release builds only, and a source build
 must not ship or fetch that client ID ([forking.md](forking.md#microsoft-sign-in-in-a-fork)). The sign-in button
-saying so is the expected state, not a broken install. To sign in and play, use the official launcher from
-[playhorizon.dev/download](https://playhorizon.dev/download); the flake packages cover the server, prepare and
-client builds, and a launcher you sign in with needs an Azure app registration of your own.
+saying so is the expected state, not a broken install. To sign in and play on x86-64 Linux, use the official
+launcher from [playhorizon.dev/download](https://playhorizon.dev/download); that Linux release is x86-64 only, so
+ARM Linux (`aarch64-linux`, which the flake builds for) cannot run it natively. The flake packages cover the
+server, prepare and client builds, and signing in from a source-built launcher needs an Azure app registration of
+your own, approved by Mojang, set through `HORIZON_MSA_CLIENT_ID` ([microsoft-account.md](microsoft-account.md)).
 
 ## Preparing the game files
 
