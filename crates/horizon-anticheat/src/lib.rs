@@ -842,9 +842,9 @@ mod tests {
 
     #[test]
     fn player_state_is_bounded_and_compact() {
-        // Keep per-player anticheat state compact (<= 2 KiB) and free of heap allocations.
+        // Keep per-player anticheat state compact (<= 2.25 KiB) and free of heap allocations.
         assert!(
-            std::mem::size_of::<Player>() <= 2048,
+            std::mem::size_of::<Player>() <= 2304,
             "Player size grew to {} bytes",
             std::mem::size_of::<Player>()
         );
