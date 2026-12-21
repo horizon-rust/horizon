@@ -27,9 +27,22 @@ impl<'a> BlockStateJsonCodec<'a> {
                 return Err(invalid("integer property is absent from block registry"));
             }
         }
+        // A block's states are listed together: count each run once instead of cloning the name
+        // into the map for every one of a modded registry's million states.
         let mut counts = BTreeMap::new();
+        let mut run: Option<(&String, usize)> = None;
         for state in &registry.data.states {
-            *counts.entry(state.name.clone()).or_insert(0) += 1;
+            match &mut run {
+                Some((name, n)) if **name == state.name => *n += 1,
+                _ => {
+                    if let Some((name, n)) = run.replace((&state.name, 1)) {
+                        *counts.entry(name.clone()).or_insert(0) += n;
+                    }
+                }
+            }
+        }
+        if let Some((name, n)) = run {
+            *counts.entry(name.clone()).or_insert(0) += n;
         }
         Ok(Self {
             registry,

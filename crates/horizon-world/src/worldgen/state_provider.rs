@@ -664,6 +664,18 @@ fn rotation_table(registry: &BlockRegistry) -> Result<Rotations, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_table_slot_is_one_per_key_and_the_oldest_leaves() {
+        static TABLES: SharedTables<u8, u8> = std::sync::Mutex::new(Vec::new());
+        let first = shared_slot(&TABLES, 1);
+        assert!(Arc::ptr_eq(&first, &shared_slot(&TABLES, 1)));
+        assert!(!Arc::ptr_eq(&first, &shared_slot(&TABLES, 2)));
+        for key in 3..8 {
+            shared_slot(&TABLES, key);
+        }
+        assert!(!Arc::ptr_eq(&first, &shared_slot(&TABLES, 1)), "key 1 was the oldest");
+    }
     use horizon_core::nbt::Tag;
 
     /// air, stone, oak_log axis x/y/z, furnace facing the four horizontal
