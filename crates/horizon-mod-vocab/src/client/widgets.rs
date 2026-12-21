@@ -23,6 +23,7 @@
 //! assert!(widgets.button(done).unwrap().active);
 //! ```
 use crate::{ClientHost, DrawContext, SoundPlay, Text};
+use std::sync::Arc;
 
 #[path = "widgets_text_edit.rs"]
 mod text_edit;
@@ -140,10 +141,27 @@ impl Button {
     }
 }
 
+type TextFormatterFn = dyn Fn(&str, usize) -> String + Send + Sync;
+
+/// Display-only transform for a [`TextField`]'s drawn and narrated text.
+#[derive(Clone)]
+struct TextFormatter(Arc<TextFormatterFn>);
+
+impl std::fmt::Debug for TextFormatter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<formatter>")
+    }
+}
+
+impl PartialEq for TextFormatter {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// A single-line text field (`EditBox`).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
-#[derive(horizon_mod_api_macros::Wire)]
 pub struct TextField {
     /// Where it is, `[x, y, width, height]` in GUI pixels (vanilla's are 20 high).
     pub rect: [f32; 4],
@@ -165,6 +183,8 @@ pub struct TextField {
     edges: Vec<f32>,
     /// `host.millis()` when the caret last moved: it blinks from there.
     moved_at: u64,
+    /// Optional display-only formatter for drawn and narrated text (`EditBox.setFormatter`).
+    formatter: Option<TextFormatter>,
 }
 
 impl TextField {
@@ -181,6 +201,7 @@ impl TextField {
             scroll: 0,
             edges: Vec::new(),
             moved_at: 0,
+            formatter: None,
         }
     }
 
@@ -193,6 +214,40 @@ impl TextField {
     pub fn set_value(&mut self, value: &str) {
         self.edit.set_value(value);
         self.scroll_to_cursor();
+    }
+
+    /// `EditBox.setFormatter`: sets a display-only transform applied to the drawn and narrated
+    /// text (for example, masking passwords with `*`). Storage ([`Self::value`], [`Self::edit`]),
+    /// editing, and clipboard shortcuts keep the real text.
+    pub fn set_formatter(
+        &mut self,
+        formatter: impl Fn(&str, usize) -> String + Send + Sync + 'static,
+    ) {
+        self.formatter = Some(TextFormatter(Arc::new(formatter)));
+    }
+
+    /// Builder form of [`Self::set_formatter`].
+    pub fn with_formatter(
+        mut self,
+        formatter: impl Fn(&str, usize) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.set_formatter(formatter);
+        self
+    }
+
+    /// Removes any display formatter set with [`Self::set_formatter`], drawing and narrating the
+    /// stored value verbatim again.
+    pub fn clear_formatter(&mut self) {
+        self.formatter = None;
+    }
+
+    /// The text as drawn and narrated: transformed by the formatter when one is set, otherwise
+    /// the stored value verbatim.
+    pub fn formatted_value(&self) -> String {
+        match &self.formatter {
+            Some(formatter) => (formatter.0)(&self.edit.value, 0),
+            None => self.edit.value.clone(),
+        }
     }
 
     /// `EditBox.scrollTo` without the font: back to the cursor when it is left of what shows,
@@ -230,7 +285,7 @@ impl TextField {
     fn view(&self, focused: bool, now: u64) -> TextFieldView {
         TextFieldView {
             rect: self.rect,
-            value: self.edit.value.clone(),
+            value: self.formatted_value(),
             cursor: self.edit.cursor,
             highlight: self.edit.highlight,
             max_length: self.edit.max_length,
@@ -305,7 +360,6 @@ impl TextFieldLayout {
 /// A widget of a group.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
-#[derive(horizon_mod_api_macros::Wire)]
 pub enum Widget {
     /// A button.
     Button(Button),
@@ -337,7 +391,6 @@ fn over([x, y, w, h]: [f32; 4], [px, py]: [f32; 2]) -> bool {
 /// The widgets of one screen in focus order, and which one has the keyboard focus.
 #[derive(Clone, Debug, Default, PartialEq)]
 // exhaustive: every field is private; mods build it with `Widgets::new`
-#[derive(horizon_mod_api_macros::Wire)]
 pub struct Widgets {
     widgets: Vec<Widget>,
     focus: Option<usize>,
