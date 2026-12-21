@@ -973,6 +973,10 @@ const ALLOW_THP: libmimalloc_sys::mi_option_t = 43;
 /// 64 KiB mimalloc page in it is used: in a world at render distance 12 the
 /// game held 200 MiB more that way, at the same load time and frame rate.
 pub fn configure_allocator() {
+    // The worker count, fixed before any thread is pinned: `available_parallelism` reads the
+    // calling thread's affinity on Linux and Android, so a count first asked on a thread a
+    // platform had pinned to one core (the render thread on a handheld) sized every pool as 1.
+    let _ = worker_count();
     // SAFETY: sets integer options, which mimalloc reads at each purge and each new page.
     unsafe {
         libmimalloc_sys::mi_option_set(PURGE_DELAY, 0);
