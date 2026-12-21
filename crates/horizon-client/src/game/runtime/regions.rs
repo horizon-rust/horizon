@@ -27,6 +27,10 @@
 //! reported (the night skip's sleep counts, `/tps`' numbers, the players they hold), leaves work for their next
 //! ticks, and takes home only the games that are between two ticks. A region whose tick panics or hangs is let go
 //! alone by the watchdog ([`Game::let_region_go`]).
+#[path = "regions/transfer.rs"]
+mod transfer;
+
+use self::transfer::Transfer;
 use super::region_cell::{RegionCell, Watch};
 use super::region_map::{Area, Claim, Kind, RegionId, SectionMap};
 use super::region_profile::{SplitLaps, Step};
@@ -37,7 +41,7 @@ use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::position::ChunkPos;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// A region's game moves to a thread of its own: `Game` has to be `Send` (checked when this compiles).
 const _: fn() = || {
@@ -605,6 +609,7 @@ impl Spares {
         game.bosses.clear_transient();
         game.streaming.extra.clear();
         game.streaming.forced.clear();
+        game.streaming.compact_forced.clear();
         game.world.block_log_held.clear();
         game.sculk.swap_level(&mut Default::default());
         game.clear_client_particles();
@@ -671,6 +676,8 @@ pub(in crate::game) struct SetShared {
     /// Chunks the server's game still holds in sections a region owns now (it claimed them since): the region's
     /// streamer loads none of them until the server's has unloaded (and saved) it.
     server_held: std::sync::RwLock<FxHashSet<(i32, i32)>>,
+    /// False only while the server holds no columns and no nonempty update is pending.
+    check_server_held: AtomicBool,
     /// Forced chunks of the level as the server's game holds them: worker regions anchor them in
     /// [`Game::region_topology`] even before owning their centre section, so a player's view approaching a
     /// root-owned forced chunk cannot claim part of its footprint without its centre.
@@ -729,22 +736,34 @@ impl SetShared {
 
     /// Whether the server's game still holds chunk `(x, z)` of a region's section.
     pub(super) fn server_holds(&self, chunk: (i32, i32)) -> bool {
+        if !self.check_server_held.load(Ordering::Acquire) {
+            return false;
+        }
         let held = self
             .server_held
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !held.is_empty() && held.contains(&chunk)
+        held.contains(&chunk)
     }
 
     /// The chunks the server's game holds that are not its own any more (`chunks`: all it holds).
     pub(super) fn set_server_held(&self, chunks: impl Iterator<Item = (i32, i32)>) {
         let held: FxHashSet<(i32, i32)> = chunks.filter(|&c| !self.server_owns(c)).collect();
+        // Only the server thread writes this set. Make readers take the lock before
+        // acquiring it for the first held column, so none bypass a pending write.
+        let empty = held.is_empty();
+        if !empty {
+            self.check_server_held.store(true, Ordering::Release);
+        }
         let mut slot = self
             .server_held
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if *slot != held {
             *slot = held;
+            if empty {
+                self.check_server_held.store(false, Ordering::Release);
+            }
         }
     }
 
@@ -1446,6 +1465,12 @@ impl Game<'_> {
         part.world.dirty_light.extend(unlit);
         w.world = part.world;
         w.block_ticks = part.ticks;
+        w.tick_chunks.clear();
+        for &key in w.world.chunks.keys() {
+            if w.block_ticks.has_pending(ChunkPos::new(key.0, key.1)) {
+                w.tick_chunks.wait(key);
+            }
+        }
         w.random_tick_sections = part.sections;
         w.rand_sequences = part.sequences;
         w.mobs.extend(part.mobs);
@@ -1666,13 +1691,19 @@ impl Game<'_> {
         let region_sections = std::mem::take(&mut w.random_tick_sections);
         let world = &mut self.world;
         std::thread::scope(|scope| {
-            let back = scope.spawn(move || world.take_back(region_world));
+            let back = Transfer::start(scope, move || world.take_back(region_world));
             self.block_ticks.take_back(region_ticks, chunks);
             self.random_tick_sections.take_back(region_sections);
             if let Err(e) = back.join() {
                 std::panic::resume_unwind(e);
             }
         });
+        w.tick_chunks.clear();
+        for &pos in chunks {
+            if self.block_ticks.has_pending(pos) {
+                self.tick_chunks.wait((pos.x, pos.z));
+            }
+        }
         // The chunks are this game's streamer's now, as they were its lender's before.
         let unlit = w
             .streaming
@@ -2233,7 +2264,7 @@ impl Game<'_> {
             w.refill_entity_ids(&pool);
             // The chunks kept loaded whatever the distance (`/forceload`, a mod's ticket) in the sections this
             // region owns are its streamer's to keep.
-            sync_region_forced(&self.streaming.forced, &set.shared, slot.uid, w);
+            sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
             if let (Some(shell), Some(host)) = (w.lan.as_mut(), self.lan.as_ref()) {
                 shell.hub.copy_region_settings(&host.hub);
             }
@@ -2254,7 +2285,7 @@ impl Game<'_> {
             if let Some(w) = slot.game.as_deref_mut() {
                 w.copy_tick_settings_from(self);
                 w.take_save_ask(save);
-                sync_region_forced(&self.streaming.forced, &set.shared, slot.uid, w);
+                sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
             }
             slot.fresh = false;
             slot.save_sent = save.0;
@@ -2986,8 +3017,11 @@ impl Game<'_> {
         self.postprocess_chunks()?;
         lap(Phase::Stream);
         // The anticheat's timer is given its players' time since their last tick here: a region's hub does not
-        // poll the network, where the server's hub does it.
+        // poll the network, where the server's hub does it. Advance `hub.ticks` monotonically on every region
+        // tick so ACW steps, velocity/push change stamps, and anticheat pings never repeat a frozen tick ID
+        // while the server thread has not paused the region to sync settings.
         if let Some(host) = self.lan.as_mut() {
+            host.hub.ticks = host.hub.ticks.saturating_add(1);
             host.hub.anticheat_tick(self.clock.rate());
         }
         // Its players' packets first, before its block ticks, as vanilla.
@@ -3614,6 +3648,15 @@ impl Game<'_> {
         self.streaming
             .forced
             .retain(|&c| layout.of_chunk(c).is_none());
+        dest.streaming.compact_forced.clear();
+        self.streaming.compact_forced.retain(|c, footprint| {
+            if dest.streaming.forced.contains(c) {
+                dest.streaming.compact_forced.insert(*c, *footprint);
+                false
+            } else {
+                true
+            }
+        });
         dest.regions.topology_seen = None;
         let born_link = RegionLink { id, ..link.clone() };
         dest.own_region_streaming(&born_link);
@@ -3641,6 +3684,7 @@ impl Game<'_> {
             *have = (*have).max(kind);
         }
         self.streaming.forced.extend(b.streaming.forced.drain());
+        self.streaming.compact_forced.extend(b.streaming.compact_forced.drain());
         // Its sections on their way out are this game's now (the map reassigns them), and leave from here.
         let left: Vec<_> = b
             .regions
@@ -3769,12 +3813,16 @@ impl Game<'_> {
 
 /// Copies the forced chunks whose centre section `uid` actively owns into worker region `w`.
 fn sync_region_forced(
-    server_forced: &std::collections::HashSet<(i32, i32)>,
+    server: &horizon_client::streaming::Streaming,
     shared: &SetShared,
     uid: RegionId,
     w: &mut Game<'_>,
 ) {
-    if server_forced.is_empty() && w.streaming.forced.is_empty() {
+    let server_forced = &server.forced;
+    if server_forced.is_empty()
+        && w.streaming.forced.is_empty()
+        && w.streaming.compact_forced.is_empty()
+    {
         return;
     }
     let mine: std::collections::HashSet<(i32, i32)> = server_forced
@@ -3787,6 +3835,16 @@ fn sync_region_forced(
                     .contains_key(&(c.0 >> SECTION_SHIFT, c.1 >> SECTION_SHIFT))
         })
         .collect();
+    // Footprints can change even if the same centre remains forced.
+    w.streaming.compact_forced.clear();
+    w.streaming
+        .compact_forced
+        .extend(mine.iter().filter_map(|c| {
+            server
+                .compact_forced
+                .get(c)
+                .map(|&footprint| (*c, footprint))
+        }));
     if w.streaming.forced != mine {
         w.streaming.forced = mine;
     }
@@ -4148,9 +4206,12 @@ impl Game<'_> {
         // assigned inside the scope: a scope's closure cannot initialise a variable declared outside it.
         #[allow(unused_assignments)]
         let (worlds, ticks, sections) = std::thread::scope(|scope| {
-            let worlds = scope.spawn(move || world.lend(n, of_chunk, seeds_ref, scope_ref));
-            let ticks = scope.spawn(move || block_ticks.lend(chunks_ref, tick_seeds_ref, first));
-            let sections = scope.spawn(move || sections_of.lend(n, of_chunk, scope_ref));
+            let worlds =
+                Transfer::start(scope, move || world.lend(n, of_chunk, seeds_ref, scope_ref));
+            let ticks = Transfer::start(scope, move || {
+                block_ticks.lend(chunks_ref, tick_seeds_ref, first)
+            });
+            let sections = Transfer::start(scope, move || sections_of.lend(n, of_chunk, scope_ref));
             let v3 = |p: &horizon_core::geometry::Vec3| (p.x, p.z);
             let a3 = |p: &[f64; 3]| (p[0], p[2]);
             let b3 = |p: &[i32; 3]| (f64::from(p[0]), f64::from(p[2]));
@@ -4330,6 +4391,12 @@ mod ownership_tests {
         assert!(
             !is_chunk_owned_elsewhere(Some(&link_a), &empty_leaving, None, (0, 0)),
             "region A may delete its own unloaded chunk"
+        );
+
+        shared.set_server_held(std::iter::empty());
+        assert!(
+            !is_chunk_owned_elsewhere(Some(&link_a), &empty_leaving, None, (1, 1)),
+            "the region may delete the chunk after the server releases it"
         );
 
         let mut leaving = FxHashSet::default();
@@ -5833,10 +5900,9 @@ pub(super) mod tests {
 
                 // Simulate a raid handed back to `global.data.home` on the final worker tick.
                 let mut returned = horizon_client::raid::Raids::default();
-                returned.next_id = 7;
-                returned
-                    .map
-                    .insert(6, horizon_client::raid::Raid::new([16, 64, 16], 2, 100));
+                // Use the normal insertion path so the raid participates in save order.
+                returned.next_id = 5;
+                returned.create_or_extend([16, 64, 16], 2, None, 100);
                 server.push_returned_raids_for_test(Dim::Overworld, returned);
 
                 // Put `a` into a ResidentSet with `spare` queued in `slot.born`.
@@ -8618,6 +8684,211 @@ pub(super) mod tests {
                     a.block_ticks.comparator_outputs.get(&comp_pos),
                     Some(&12),
                     "live comparator output must not be overwritten by stale saved NBT"
+                );
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn pending_chunk_ticks_unpack_after_region_lend_and_take_back() {
+        use horizon_core::position::BlockPos;
+        use horizon_core::ticks::{SavedTick, ScheduleResult, TickPriority, TickTypeId};
+        use horizon_world::level::BlockId;
+
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, spare, _shared, spares| {
+                spares.give(spare);
+
+                // Ensure both (300, 0) and (301, 0) are surrounded (3x3 neighbours loaded) inside
+                // the far player's region, while starting unlit (FULL, not yet ticking).
+                for dz in -1..=1 {
+                    let key = (302, dz);
+                    a.world
+                        .chunks
+                        .insert(key, Arc::new(horizon_client::chunk::Chunk::empty(302, dz)));
+                }
+
+                let lend_key = (300, 0);
+                let return_key = (301, 0);
+                let lend_chunk = ChunkPos::new(lend_key.0, lend_key.1);
+                let return_chunk = ChunkPos::new(return_key.0, return_key.1);
+                let lend_block = BlockPos::new(lend_key.0 * 16 + 3, 64, 5);
+                let return_block = BlockPos::new(return_key.0 * 16 + 4, 64, 6);
+                let tick_block_id = BlockId(1);
+                let saved_lend = SavedTick {
+                    kind: TickTypeId(u32::from(tick_block_id.0)),
+                    pos: lend_block,
+                    delay: 1,
+                    priority: TickPriority::Normal,
+                };
+                let saved_return = SavedTick {
+                    kind: TickTypeId(u32::from(tick_block_id.0)),
+                    pos: return_block,
+                    delay: 1,
+                    priority: TickPriority::Normal,
+                };
+
+                for (key, saved) in [(lend_key, saved_lend), (return_key, saved_return)] {
+                    a.world.chunks.mutate_chunk(key, |c| {
+                        let c = Arc::make_mut(c);
+                        c.lit = false;
+                        c.saved = Some(Arc::new(horizon_client::chunk::ChunkExtras {
+                            block_ticks: vec![saved],
+                            ..Default::default()
+                        }));
+                    });
+                }
+
+                // Register at FULL (not yet ticking): saved ticks move into ChunkTicks.pending and
+                // saved.block_ticks is consumed.
+                a.sync_tick_chunks();
+                a.start_ticking_chunks();
+                assert!(a.block_ticks.has_pending(lend_chunk));
+                assert!(a.block_ticks.has_pending(return_chunk));
+                assert!(
+                    a.world.chunks[&lend_key]
+                        .saved
+                        .as_ref()
+                        .unwrap()
+                        .block_ticks
+                        .is_empty()
+                );
+                assert_eq!(
+                    a.block_ticks.schedule_block(
+                        10,
+                        lend_block,
+                        tick_block_id,
+                        2,
+                        TickPriority::Normal,
+                    ),
+                    ScheduleResult::Duplicate,
+                    "unpacked pending tick must still block duplicate schedules before unpack"
+                );
+
+                // Transfer the far region into a worker via region_topology (carve_into -> lend_region).
+                let mut born = a.region_topology().born.into_iter().next().unwrap();
+                let chunks = chunks_of(&born.game);
+                assert!(chunks.contains(&lend_chunk));
+                assert!(chunks.contains(&return_chunk));
+
+                // Server observes departure before landing.
+                a.sync_tick_chunks();
+                assert!(a.block_ticks.blocks.chunk(lend_chunk).is_none());
+                assert!(a.block_ticks.blocks.chunk(return_chunk).is_none());
+
+                // On the worker while both chunks remain FULL (unlit), pending ticks stay unpacked.
+                born.game.world.game_time = 100;
+                born.game.update_chunk_tickets();
+                born.game.sync_tick_chunks();
+                born.game.start_ticking_chunks();
+                assert!(born.game.block_ticks.has_pending(lend_chunk));
+                assert!(born.game.block_ticks.has_pending(return_chunk));
+
+                // Promote only lend_key to ticking on the worker: its pending tick must unpack,
+                // run, and free the position for future schedules.
+                born.game.world.chunks.mutate_chunk(lend_key, |c| {
+                    Arc::make_mut(c).lit = true;
+                });
+                assert!(crate::game::ticking_chunk(
+                    &born.game.world,
+                    lend_key.0,
+                    lend_key.1
+                ));
+                assert!(
+                    born.game
+                        .tickets
+                        .levels()
+                        .loaded_ticking(lend_key.0, lend_key.1)
+                );
+                born.game.sync_tick_chunks();
+                born.game.start_ticking_chunks();
+                assert!(
+                    !born.game.block_ticks.has_pending(lend_chunk),
+                    "lend_region must preserve waiting registration so pending ticks unpack"
+                );
+                assert!(
+                    born.game.block_ticks.has_pending(return_chunk),
+                    "non-ticking chunk must stay unpacked until it becomes ticking"
+                );
+
+                let mut ran = Vec::new();
+                born.game
+                    .block_ticks
+                    .blocks
+                    .tick(100, 100, |_| true, |_, t| ran.push((t.pos, t.trigger_tick)))
+                    .unwrap();
+                assert_eq!(ran, vec![(lend_block, 100)]);
+                assert_eq!(
+                    born.game.block_ticks.schedule_block(
+                        101,
+                        lend_block,
+                        tick_block_id,
+                        2,
+                        TickPriority::Normal,
+                    ),
+                    ScheduleResult::Added,
+                    "scheduling at the unpacked position must succeed instead of returning Duplicate"
+                );
+                let mut ran_rescheduled = Vec::new();
+                born.game
+                    .block_ticks
+                    .blocks
+                    .tick(103, 100, |_| true, |_, t| {
+                        ran_rescheduled.push((t.pos, t.trigger_tick));
+                    })
+                    .unwrap();
+                assert_eq!(ran_rescheduled, vec![(lend_block, 103)]);
+
+                // Return the worker's chunks back via take_region_back with return_chunk still
+                // holding unpacked pending ticks.
+                a.take_region_back(&mut born.game, &chunks);
+                assert!(a.block_ticks.has_pending(return_chunk));
+
+                // Still unlit on the server: must remain unpacked across sync + start_ticking.
+                a.world.game_time = 200;
+                a.sync_tick_chunks();
+                a.start_ticking_chunks();
+                assert!(a.block_ticks.has_pending(return_chunk));
+
+                // Now promote return_key to ticking on the server: its pending tick must unpack,
+                // run, and allow subsequent schedules at the same position.
+                a.world.chunks.mutate_chunk(return_key, |c| {
+                    Arc::make_mut(c).lit = true;
+                });
+                assert!(a.streaming.set_forced(return_key.0, return_key.1, true));
+                a.update_chunk_tickets();
+                assert!(crate::game::ticking_chunk(
+                    &a.world,
+                    return_key.0,
+                    return_key.1
+                ));
+                assert!(a.tickets.levels().loaded_ticking(return_key.0, return_key.1));
+                a.sync_tick_chunks();
+                a.start_ticking_chunks();
+                assert!(
+                    !a.block_ticks.has_pending(return_chunk),
+                    "take_region_back must preserve waiting registration so pending ticks unpack"
+                );
+
+                let mut ran_back = Vec::new();
+                a.block_ticks
+                    .blocks
+                    .tick(200, 100, |_| true, |_, t| {
+                        ran_back.push((t.pos, t.trigger_tick));
+                    })
+                    .unwrap();
+                assert_eq!(ran_back, vec![(return_block, 200)]);
+                assert_eq!(
+                    a.block_ticks.schedule_block(
+                        201,
+                        return_block,
+                        tick_block_id,
+                        2,
+                        TickPriority::Normal,
+                    ),
+                    ScheduleResult::Added,
+                    "scheduling after take_region_back unpack must succeed instead of returning Duplicate"
                 );
             });
         });
