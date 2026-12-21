@@ -3981,13 +3981,7 @@ impl Game<'_> {
             return;
         };
         host.hub.place_new_player_with(conn, &mut ctx, !defer);
-        // `PrepareSpawnTask.Ready.keepAlive`: the 7x7 around the chunk they are placed in stays
-        // loaded for the ticket's 20 counted ticks, the player gone from it or not.
-        let placed = host.hub.guest(conn).map(|g| g.position);
-        if let Some(feet) = placed {
-            self.tickets
-                .add_player_spawn(((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4));
-        }
+        self.keep_player_spawn_loaded(conn);
         self.send_or_hold_initial_tree(conn, defer);
         self.bind_player_attachments(conn, false);
         if elsewhere && let Err(e) = self.enter_level(back) {

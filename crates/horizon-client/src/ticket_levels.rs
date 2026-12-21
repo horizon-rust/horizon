@@ -576,7 +576,7 @@ impl Levels {
 }
 
 /// A timed ticket: a `TicketType.PORTAL` one, as `chunk_tickets.dat` saves it,
-/// or an `ENDER_PEARL` one ([`ChunkTickets::add_ender_pearl`]), never saved.
+/// or an `ENDER_PEARL` or `PLAYER_SPAWN` one, never saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalTicket {
     pub chunk: (i32, i32),
@@ -605,6 +605,8 @@ pub struct ChunkTickets {
     /// `FLAG_LOADING` only (flags 2), so they hold their chunks loaded and give no simulation
     /// level: kept out of [`Self::timed`].
     player_spawn: Vec<PortalTicket>,
+    /// Spawn sources at the last propagation. Refreshing a timeout leaves these unchanged.
+    spawn_sources: Vec<(i32, i32)>,
     /// Whether [`Self::update`] keeps the level changes it makes.
     recording: bool,
     /// The level changes since the game last took them, in the order the
@@ -631,6 +633,11 @@ impl ChunkTickets {
 
     /// `None`: tick everywhere.
     pub fn update(&mut self, mut sources: Option<Sources>) {
+        let spawn_changed = self
+            .player_spawn
+            .iter()
+            .map(|t| t.chunk)
+            .ne(self.spawn_sources.iter().copied());
         // The game submits a fresh `Sources` value every tick even when no
         // player or ticket moved.  The normalized vectors are already held
         // in `self.sources`; when the caller preserves their order, avoid
@@ -645,6 +652,7 @@ impl ChunkTickets {
             && next.forced == old.forced
             && next.dragon == old.dragon
             && next.viewed == old.viewed
+            && !spawn_changed
             && self.portal_matches(old)
         {
             return;
@@ -660,14 +668,21 @@ impl ChunkTickets {
                 .collect();
             s.portal.sort_unstable();
         }
-        if sources == self.sources {
+        if sources == self.sources && (!spawn_changed || sources.is_none()) {
             return;
         }
+        let previous_spawn = spawn_changed.then(|| {
+            let next = self.player_spawn.iter().map(|t| t.chunk).collect();
+            std::mem::replace(&mut self.spawn_sources, next)
+        });
         match (self.sources.take(), sources) {
             (Some(old), Some(new))
                 if field::Params::new(&old, self.recording)
                     == field::Params::new(&new, self.recording) =>
             {
+                if let Some(old) = previous_spawn {
+                    self.fields.apply_spawn(&old, &self.spawn_sources);
+                }
                 self.advance(&old, new);
             }
             (old, new) => {
@@ -681,10 +696,10 @@ impl ChunkTickets {
     fn advance(&mut self, old: &Sources, new: Sources) {
         self.fields.apply(old, &new);
         self.fields.propagate();
-        if let Some(map) = self
-            .fields
-            .fit(self.levels.0.as_deref(), source_box(&new, self.recording))
-        {
+        if let Some(map) = self.fields.fit(
+            self.levels.0.as_deref(),
+            source_box(&new, &self.spawn_sources, self.recording),
+        ) {
             self.levels.0 = Some(Arc::new(map));
         }
         // No copy of the levels outlives the tick that took it, so this writes in place.
@@ -701,11 +716,12 @@ impl ChunkTickets {
             Some(s) => {
                 self.fields = field::Propagated::new(field::Params::new(s, self.recording));
                 self.fields.apply(&Sources::default(), s);
+                self.fields.apply_spawn(&[], &self.spawn_sources);
                 self.fields.propagate();
                 self.fields.finish(None, None);
                 let map = self
                     .fields
-                    .fit(None, source_box(s, self.recording))
+                    .fit(None, source_box(s, &self.spawn_sources, self.recording))
                     .expect("a map for new tickets");
                 Levels(Some(Arc::new(map)), Some(new_bounds(s)), None)
             }
@@ -738,7 +754,7 @@ impl ChunkTickets {
                     .timed()
                     .all(|t| sources.portal.binary_search(&key(t)).is_ok()))
     }
-    /// The timed tickets that give levels: `PORTAL`, then `ENDER_PEARL`.
+    /// The timed tickets that give both levels: `PORTAL`, then `ENDER_PEARL`.
     fn timed(&self) -> impl Iterator<Item = &PortalTicket> {
         self.portal.iter().chain(&self.ender_pearl)
     }
@@ -808,7 +824,7 @@ impl ChunkTickets {
     }
 
     /// Visit direct scheduler tickets at this chunk. The player, dragon and viewed
-    /// areas use the inputs to the last propagation. Portals and pearls use the live timed stores.
+    /// areas use the inputs to the last propagation. Timed tickets use their live stores.
     /// The caller reads the owners of the forced chunks from streaming instead.
     pub fn visit_direct_tickets(
         &self,
@@ -824,6 +840,13 @@ impl ChunkTickets {
             .filter(|ticket| ticket.chunk == chunk)
         {
             visit("ender_pearl", self.timed_level(ticket));
+        }
+        for ticket in self
+            .player_spawn
+            .iter()
+            .filter(|ticket| ticket.chunk == chunk)
+        {
+            visit("player_spawn", ticket.level);
         }
         let Some(s) = &self.sources else {
             return;
@@ -905,6 +928,7 @@ impl ChunkTickets {
             },
             PLAYER_SPAWN_TIMEOUT,
         );
+        self.player_spawn.sort_unstable_by_key(|t| t.chunk);
     }
     /// `TicketStorage.purgeStaleTickets` for the `PORTAL`, `ENDER_PEARL` and
     /// `PLAYER_SPAWN` tickets, once a tick: a ticket counts down only where `can_expire`
@@ -1020,13 +1044,18 @@ fn reach(s: &Sources, recording: bool) -> (i32, i32, i32) {
 
 /// The box that holds every chunk a ticket gives a level of `FULL` or lower,
 /// `None` with no tickets.
-fn source_box(s: &Sources, recording: bool) -> Option<(i64, i64, i64, i64)> {
+fn source_box(s: &Sources, spawn: &[(i32, i32)], recording: bool) -> Option<(i64, i64, i64, i64)> {
     let (_, _, reach) = reach(s, recording);
     let boxes = s
         .players
         .iter()
         .map(|&p| (p, reach))
         .chain(s.forced.iter().map(|&f| (f, 1 + i32::from(recording))))
+        .chain(
+            spawn
+                .iter()
+                .map(|&p| (p, ticket_radius(PLAYER_SPAWN_LEVEL, recording))),
+        )
         .chain(
             s.portal
                 .iter()
@@ -1055,7 +1084,7 @@ fn source_box(s: &Sources, recording: bool) -> Option<(i64, i64, i64, i64)> {
 #[cfg(test)]
 fn compute(s: &Sources, recording: bool) -> Map {
     let (view, player_sim, reach) = reach(s, recording);
-    let Some((x0, z0, x1, z1)) = source_box(s, recording) else {
+    let Some((x0, z0, x1, z1)) = source_box(s, &[], recording) else {
         return Map::Tiled(Tiled(FxHashMap::default()));
     };
     let (width, depth) = ((x1 - x0 + 1) as u64, (z1 - z0 + 1) as u64);
@@ -1834,6 +1863,7 @@ mod tests {
     #[test]
     fn a_player_spawn_ticket_holds_its_chunk_for_twenty_counted_ticks() {
         let mut t = ChunkTickets::default();
+        t.update(Some(Sources::default()));
         t.add_player_spawn((3, -2));
         assert_eq!(
             t.player_spawn_tickets(),
@@ -1844,6 +1874,12 @@ mod tests {
             }]
         );
         t.update(Some(Sources::default()));
+        assert_eq!(t.loading_level(3, -2), 30);
+        assert!(t.propagated_entity_ticking(4, -1));
+        assert!(!t.propagated_entity_ticking(5, -2));
+        assert_eq!(t.loading_level(6, -2), FULL);
+        assert_eq!(t.loading_level(7, -2), UNLOADED);
+        assert_eq!(t.levels().simulation_level(3, -2), UNLOADED);
         assert!(!t.levels().block_ticking(3, -2), "loading only");
         assert!(!t.keeps_dimension_active());
         assert!(
@@ -1857,6 +1893,28 @@ mod tests {
         assert_eq!(t.player_spawn_tickets().len(), 1, "20 counted ticks in");
         t.tick_portal(|_| true);
         assert!(t.player_spawn_tickets().is_empty(), "gone at the 21st");
+        t.update(Some(Sources::default()));
+        assert_eq!(t.loading_level(3, -2), UNLOADED);
+    }
+
+    #[test]
+    fn a_spawn_ticket_and_a_forced_chunk_lose_their_levels_independently() {
+        let mut t = ChunkTickets::default();
+        t.record_changes(true);
+        t.add_player_spawn((1, 1));
+        t.update(Some(Sources {
+            forced: vec![(1, 1)],
+            ..Sources::default()
+        }));
+        assert_eq!(t.loading_level(1, 1), 30);
+        assert_eq!(t.levels().simulation_level(1, 1), ENTITY_TICKING);
+        t.update(Some(Sources::default()));
+        assert_eq!(t.loading_level(1, 1), 30);
+        assert_eq!(t.levels().simulation_level(1, 1), UNLOADED);
+        t.add_player_spawn((20000, 1));
+        t.update(Some(Sources::default()));
+        assert_eq!(t.loading_level(20003, 1), FULL);
+        assert!(!t.levels().random_ticking(20000, 1));
     }
 
     fn one_player(chunk: (i32, i32), view: i32, simulation: i32) -> Option<Sources> {
