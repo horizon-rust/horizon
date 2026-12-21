@@ -99,11 +99,22 @@ class CheckReleasesListTests(unittest.TestCase):
 
     def test_reads_utf8_stdin_explicitly(self) -> None:
         rev = check.read_mixins_rev()
-        payload = json.dumps({"note": "café", "objects": {f"horizon-mixins@{rev}": {}}}).encode("utf-8")
-        fake_stdin = mock.Mock()
-        fake_stdin.buffer = io.BytesIO(payload)
-        with mock.patch.object(check.sys, "stdin", fake_stdin):
+        valid_utf8 = json.dumps(
+            {"note": "ā", "objects": {f"horizon-mixins@{rev}": {}}},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        # Wrap in cp1252 so a regression to sys.stdin.read() raises UnicodeDecodeError (0x81 undefined).
+        with mock.patch.object(check.sys, "stdin", io.TextIOWrapper(io.BytesIO(valid_utf8), encoding="cp1252")):
             self.assertEqual(check.main(["-"]), 0)
+
+        # Invalid UTF-8 bytes must fail rather than decode permissively (e.g. as latin-1).
+        invalid_utf8 = (
+            b'{"note": "\xff", "objects": {"horizon-mixins@'
+            + rev.encode("ascii")
+            + b'": {}}}'
+        )
+        with mock.patch.object(check.sys, "stdin", io.TextIOWrapper(io.BytesIO(invalid_utf8), encoding="latin-1")):
+            self.assertEqual(check.main(["-"]), 1)
 
 
 if __name__ == "__main__":
