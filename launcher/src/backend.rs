@@ -5341,7 +5341,9 @@ mod tests {
         // missing file), so creating one must not change the total. If the
         // symlink arm ever dropped to entry metadata, this would count the
         // target-name length instead and fail here.
-        let _ = file_link(dir.join("missing-target"), dir.join("brokenlink"));
+        let broken = file_link(dir.join("missing-target"), dir.join("brokenlink"));
+        // Windows refuses links without Developer Mode or admin rights.
+        assert!(cfg!(windows) || broken.is_ok(), "{broken:?}");
         if dir_link(dir.clone(), dir.join("cycle")).is_ok() {
             expected += fs::metadata(&dir).unwrap().len();
         }
