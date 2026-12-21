@@ -218,12 +218,13 @@ let ice = textureLoad(glass_sprites, texel, 0, 2);   // layer 0, mip level 2
 - It counts as one of the 8 entries and takes one texture binding, whatever the number of names, in every stage that
   reads `[[textures]]`.
 - Texels are copied as stored (data, no colour decoding) at the size the game stores its block sprites, the same for
-  every layer, with every mip level it holds, whatever the player's Mipmap Levels option is. A layer at 16 texels wide
-  is level *n* of a larger sprite.
+  every layer, with every mip level it holds, whatever the player's Mipmap Levels option is (a sprite 128 texels wide is
+  16 wide at level 3; read `textureDimensions` for the size).
 - A name no sprite has gives a transparent black layer and one warning in the log with the pack, entry and name.
   The pack still loads.
-- An animated sprite gives one frame: the one its layer shows when the pack is built. That is the current frame if the
-  sprite is on screen then, else the frame it last showed (its first frame if it never has).
+- An animated sprite gives one frame: the one its layer shows when the pack is built. The game rewrites an animated
+  layer each tick only while something draws it (on some devices, always), so a sprite out of view gives the frame it
+  last showed, and its first frame if it never has been drawn.
 - A resource pack change makes the game's textures and the pack again, so the entry has the new sprites. What a pack
   keeps in a `[[resource]]` is dropped then, and when the entry's `sprites` change; an option or a saved file keeps it
   as before.
