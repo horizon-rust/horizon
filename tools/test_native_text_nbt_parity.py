@@ -41,8 +41,8 @@ CASES = [
     "{text:'x',extra:[{text:'child',click_event:{action:'change_page',page:2.0d}}]}",
     "{text:'x',hover_event:{action:'show_text',value:{text:'child',click_event:{action:'change_page',page:2}}}}",
     "{text:'x',hover_event:{action:'show_text',value:{text:1}}}",
-    "{text:'x',hover_event:{action:'show_item',id:'minecraft:stone',count:2.0d}}",
-    "{text:'x',hover_event:{action:'show_item',id:'minecraft:stone',count:8589934594L}}",
+    "{text:'x',hover_event:{action:'show_item',id:'minecraft:stone',count:2.0d,components:{'minecraft:custom_data':{a:1b}}}}",
+    "{text:'x',hover_event:{action:'show_item',id:'minecraft:stone',count:8589934594L,components:{'minecraft:custom_data':{a:1b}}}}",
     "{text:'x',extra:[{text:'child',click_event:{action:'change_page',page:0}}]}",
 ]
 

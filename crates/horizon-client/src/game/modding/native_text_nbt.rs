@@ -139,6 +139,14 @@ mod tests {
                     "vanilla omitted {event}.{field}: {source}"
                 );
                 assert_eq!(payload(&actual), payload(&vanilla), "{source}");
+                if event == "hover_event" {
+                    // Either side may leave the default count of 1 out.
+                    let count = |tag: &Tag| {
+                        let count = tag.get(event).and_then(|event| event.get("count"));
+                        count.cloned().unwrap_or(Tag::Int(1))
+                    };
+                    assert_eq!(count(&actual), count(&vanilla), "{source}");
+                }
             }
             let actual = match text {
                 None => "reject".to_owned(),
