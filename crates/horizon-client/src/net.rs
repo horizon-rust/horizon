@@ -1245,6 +1245,10 @@ fn older_server(address: &str) -> Option<horizon_protocol::adapter::ServerVersio
     if !older_servers_enabled() {
         return None;
     }
+    // Behind a proxy (Velocity) the ping reports the client's own protocol: let the user pin the server's.
+    if let Some(p) = std::env::var("HORIZON_SERVER_PROTOCOL").ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+        return ServerVersion::from_protocol(p).filter(|v| *v != ServerVersion::Current);
+    }
     let (json, _) = match ping(address, Duration::from_secs(5)) {
         Ok(res) => res,
         Err(e) => {
