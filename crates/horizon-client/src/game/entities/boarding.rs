@@ -26,8 +26,7 @@ pub(super) fn passenger_vehicles(vehicle: u32, mounts: &[(u32, Option<u32>)]) ->
 /// The place `Entity.addPassenger` gives a rider of `aboard` (`vehicle`'s
 /// passengers, first passenger first): a server player goes ahead of a
 /// first passenger that is no player, everything else goes last. The ends
-/// saturate: a general passenger keeps no stored place and is listed at
-/// [`i64::MAX`], so a mob boarding after one must not overflow.
+/// saturate rather than overflow.
 fn passenger_place(aboard: &[(i64, u32, bool)], player: bool) -> i64 {
     match (aboard.first(), aboard.last()) {
         (Some(&(first, _, false)), _) if player => first.saturating_sub(1),
@@ -184,14 +183,13 @@ impl Game<'_> {
 mod tests {
     use super::*;
 
-    /// A general passenger carries no stored place (it is listed at
-    /// `i64::MAX`), so the next place saturates instead of overflowing; the
+    /// The next place saturates at `i64::MAX` instead of overflowing; the
     /// front does the same at `i64::MIN`.
     #[test]
     fn boarding_place_saturates_at_the_ends() {
-        let general = [(i64::MAX, 7, false)];
-        assert_eq!(passenger_place(&general, false), i64::MAX);
-        assert_eq!(passenger_place(&general, true), i64::MAX - 1);
+        let last = [(i64::MAX, 7, false)];
+        assert_eq!(passenger_place(&last, false), i64::MAX);
+        assert_eq!(passenger_place(&last, true), i64::MAX - 1);
         let front = [(i64::MIN, 8, false)];
         assert_eq!(passenger_place(&front, true), i64::MIN);
         assert_eq!(passenger_place(&front, false), i64::MIN + 1);
