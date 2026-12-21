@@ -534,9 +534,11 @@ fn redirects_enforce_https_drop_cross_origin_userinfo_and_preserve_errors() {
     follow_with("http://mirror.example/a", false, direct, |url, _| {
         seen.push(url.to_owned());
         let next = if seen.len() == 1 { "https" } else { "http" };
-        Ok(format!("HTTP/1.1 302 Found\r\nLocation: {next}://mirror.example/b\r\n\r\n")
-            .parse()
-            .unwrap())
+        Ok(
+            format!("HTTP/1.1 302 Found\r\nLocation: {next}://mirror.example/b\r\n\r\n")
+                .parse()
+                .unwrap(),
+        )
     })
     .unwrap_err();
     assert_eq!(seen.len(), 2);
@@ -790,9 +792,7 @@ fn error_responses_do_not_reveal_url_credentials() {
         let (mut stream, _) = listener.accept().unwrap();
         let _ = stream.read(&mut [0; 4096]);
         stream
-            .write_all(
-                b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            )
+            .write_all(b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .unwrap();
     });
     let url = format!("http://alice:secret@127.0.0.1:{port}/a");
