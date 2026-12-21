@@ -46,6 +46,7 @@ fn a_blocked_hit_still_plays_the_hurt_sound() {
         bypassed: false,
         pierce: false,
         angle: 0.0,
+        weapon_knocks_back_even_with_zero_damage: false,
     };
     let id = health.damage.id("minecraft:mob_attack").unwrap();
     let mut test_level = super::TestLevel::new(0);
