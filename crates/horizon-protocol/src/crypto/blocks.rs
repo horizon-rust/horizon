@@ -385,12 +385,12 @@ mod imp {
 
     #[target_feature(enable = "aes,ssse3")]
     unsafe fn cfb8_decrypt(k: &[__m128i; 11], register: &mut [u8; 16], data: &mut [u8]) {
-        // SAFETY: `register` is 16 bytes and chunk reads are bounded by `chunks_exact_mut(8)`.
+        // SAFETY: `register` is 16 bytes and chunk reads are bounded by `as_chunks_mut::<8>()`.
         unsafe {
             let mut r = _mm_loadu_si128(register.as_ptr().cast());
-            let mut chunks = data.chunks_exact_mut(8);
-            for chunk in &mut chunks {
-                let c_u64 = u64::from_le_bytes((&*chunk).try_into().unwrap());
+            let (chunks, remainder) = data.as_chunks_mut::<8>();
+            for chunk in chunks {
+                let c_u64 = u64::from_le_bytes(*chunk);
                 let c = _mm_cvtsi64_si128(c_u64 as i64);
                 let mut s = [
                     r,
@@ -416,7 +416,7 @@ mod imp {
                     chunk[i] ^= _mm_cvtsi128_si32(res) as u8;
                 }
             }
-            for b in chunks.into_remainder() {
+            for b in remainder {
                 let c = *b;
                 let s = aes128_block(k, r);
                 *b = c ^ (_mm_cvtsi128_si32(s) as u8);
