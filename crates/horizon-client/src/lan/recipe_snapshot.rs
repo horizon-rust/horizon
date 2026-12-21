@@ -142,9 +142,9 @@ fn overlay_is_inert(overlay: &PackOverlay) -> bool {
         "trade_set",
     ];
     // Tags of registries the copy never reads through a pack (`tags/<ns>:<registry>/<path>`):
-    // block and fluid tags only reach spawn rules and raids, the rest are worldgen and events.
-    const INERT_TAGS: [&str; 6] = [
-        "block/",
+    // fluid tags only reach spawn rules and raids, the rest are worldgen and events. Block tags
+    // are read: `neoforge:block_tag` ingredients list their members.
+    const INERT_TAGS: [&str; 5] = [
         "fluid/",
         "worldgen/",
         "game_event/",
@@ -293,6 +293,12 @@ fn key_with(
     }
     mark(&h, "features");
     h.str("packs");
+    if in_memory {
+        // Filters hide the resource root's files from the copy while `files` may be equal.
+        let mut hidden = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(overlay.hidden, &mut hidden);
+        h.0.update(std::hash::Hasher::finish(&hidden).to_le_bytes());
+    }
     if in_memory && overlay_is_inert(overlay) {
         h.str("inert");
     } else {
@@ -588,7 +594,7 @@ mod tests {
         let loot = vec![("loot_table/test:f".to_owned(), vec![b"{}".to_vec()])];
         assert!(!overlay_is_inert(&PackOverlay::new(&loot)));
         let block_tag = vec![("tags/t:block/surface".to_owned(), vec![b"{}".to_vec()])];
-        assert!(overlay_is_inert(&PackOverlay::new(&block_tag)));
+        assert!(!overlay_is_inert(&PackOverlay::new(&block_tag)));
         let item_tag = vec![("tags/t:item/gems".to_owned(), vec![b"{}".to_vec()])];
         assert!(!overlay_is_inert(&PackOverlay::new(&item_tag)));
         assert!(overlay_is_inert(&PackOverlay::NONE));
