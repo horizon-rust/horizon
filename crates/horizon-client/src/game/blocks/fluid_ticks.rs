@@ -130,6 +130,19 @@ impl Game<'_> {
         &mut self,
         slot: &mut S,
     ) -> Result<()> {
+        // An empty collection would build three level views (begin, step,
+        // finish), each listing the players. Keep the normal path if
+        // flushing pending work could run callbacks. Recheck fluids
+        // after block ticks, which may have scheduled them for this tick.
+        if self.block_ticks.fluids.can_skip_tick(self.world.game_time)
+            && self.level_events.is_empty()
+            && self.spill.is_empty()
+            && self.creatures.lan_particles.is_empty()
+            && self.creatures.lan_sounds.is_empty()
+        {
+            self.skip_level_call();
+            return Ok(());
+        }
         if !self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, true)) {
             return Ok(());
         }

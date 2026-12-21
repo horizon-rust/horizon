@@ -194,7 +194,10 @@ impl Game<'_> {
         self.with_level(|b, level, ticks| {
             // LilyPadBlock.entityInside: a boat inside a lily pad breaks it.
             scratch.boat_cells.clear();
-            for bounds in level.boat_trigger_boxes() {
+            for (at, bounds) in level.boat_trigger_boxes_with_positions() {
+                if !entity_ticking(at.x.floor() as i32, at.z.floor() as i32) {
+                    continue;
+                }
                 let (lo, hi) = (bounds.min_position(), bounds.max_position());
                 for x in (lo.x + 1e-7).floor_i32()..=(hi.x - 1e-7).floor_i32() {
                     for y in (lo.y + 1e-7).floor_i32()..=(hi.y - 1e-7).floor_i32() {
@@ -680,7 +683,17 @@ impl Game<'_> {
     /// events) happen before the next tick runs, as they do inline in vanilla.
     pub(super) fn tick_scheduled(&mut self) -> Result<()> {
         let mut laps = horizon_client::spans::laps();
-        if self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, false)) {
+        // An empty collection would build three level views (begin, step,
+        // finish), each listing the players. Keep the normal path if
+        // flushing pending work could run callbacks.
+        if self.block_ticks.blocks.can_skip_tick(self.world.game_time)
+            && self.level_events.is_empty()
+            && self.spill.is_empty()
+            && self.creatures.lan_particles.is_empty()
+            && self.creatures.lan_sounds.is_empty()
+        {
+            self.skip_level_call();
+        } else if self.with_level(|b, level, ticks| b.scheduled_begin(level, ticks, false)) {
             loop {
                 // Due ticks run against one level while each leaves nothing for
                 // the game to apply (level events, spilled items or orbs): the
@@ -852,3 +865,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "tests/entity_inside_tests.rs"]
+mod entity_inside_tests;
