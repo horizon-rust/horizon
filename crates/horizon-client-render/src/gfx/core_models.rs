@@ -1178,6 +1178,7 @@ mod tests {
 
     #[test]
     fn try_texture_returns_none_instead_of_panicking_on_invalid_size() {
+        let _gpu = crate::gfx::test_gpu::lock();
         let Some((_adapter, device, _queue)) = crate::gfx::test_gpu::optional_device() else {
             return;
         };
