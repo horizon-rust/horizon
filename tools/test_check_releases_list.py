@@ -79,6 +79,22 @@ class CheckReleasesListTests(unittest.TestCase):
             self.assertEqual(check.main([str(ok_path)]), 0)
             self.assertEqual(check.main([str(bad_path)]), 1)
 
+    def test_rejects_empty_horizon_rev(self) -> None:
+        data = {"objects": {"horizon-mixins@abc1234": {}}}
+        with self.assertRaises(ValueError):
+            check.missing_pins(data, mixins_rev="abc1234", horizon_rev="")
+
+    def test_reads_utf8_stdin_explicitly(self) -> None:
+        rev = check.read_mixins_rev()
+        payload = json.dumps({"note": "café", "objects": {f"horizon-mixins@{rev}": {}}}).encode("utf-8")
+        import io
+        from unittest import mock
+
+        fake_stdin = mock.Mock()
+        fake_stdin.buffer = io.BytesIO(payload)
+        with mock.patch.object(check.sys, "stdin", fake_stdin):
+            self.assertEqual(check.main(["-"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

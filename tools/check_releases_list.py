@@ -67,7 +67,9 @@ def missing_pins(
 ) -> list[str]:
     objects = extract_objects(data)
     required = [f"horizon-mixins@{mixins_rev}"]
-    if horizon_rev:
+    if horizon_rev is not None:
+        if not horizon_rev:
+            raise ValueError("--horizon-rev must not be empty")
         required.append(f"horizon@{horizon_rev}")
     return [key for key in required if key not in objects]
 
@@ -88,7 +90,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        raw = sys.stdin.read() if args.path == "-" else Path(args.path).read_text(encoding="utf-8")
+        raw = (
+            sys.stdin.buffer.read().decode("utf-8")
+            if args.path == "-"
+            else Path(args.path).read_text(encoding="utf-8")
+        )
         data = json.loads(raw)
         mixins_rev = read_mixins_rev(args.mixins_tool)
         missing = missing_pins(data, mixins_rev=mixins_rev, horizon_rev=args.horizon_rev)
