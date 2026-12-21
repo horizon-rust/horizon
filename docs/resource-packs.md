@@ -41,6 +41,11 @@ assets, paletted textures, entity and block entity renderers, particles, the gam
 renderer, clouds, GPU warn list, regional compliance, splashes and waypoint styles. Every row below comes from one
 of them.
 
+The server-offer parity audit records configuration payload channels in its raw traces. For comparison,
+it projects out per player only Horizon's `horizon:build` and `horizon:payloads` pair directly before
+known-pack selection; vanilla clients ignore those extensions, and the raw transcript keeps both lines.
+The pack offer, its place in configuration, and the client's response are compared with vanilla.
+
 ## The table
 
 **Works**: Horizon reads it from the pack and draws or plays it like vanilla. **Partly**: some of it.
@@ -80,14 +85,14 @@ harness named checks that loader against vanilla).
 | New languages | `pack.mcmeta` `language` | works | `lang.rs` reads every pack's `language` section into the language list |
 | Sounds and sound events (`replace`, weights, streams, event references) | `sounds.json`, `sounds/` | works | `test_resource_pack_parity`, `test_sound_event_parity`, `test_sound_engine_parity` |
 | Splashes | `texts/splashes.txt` | works | `title.rs` reads it from the overlay |
-| Credits, end poem | `texts/credits.json`, `end.txt`, `postcredits.txt` | works | `game/win.rs` (`WinScreen`): after the End, and from Options → *Credits & Attribution* |
+| Credits, end poem | `texts/credits.json`, `end.txt`, `postcredits.txt` | works | `game/interface/win.rs` (`WinScreen`): after the End, and from Options → *Credits & Attribution* |
 | Grass, foliage and dry foliage colours | `textures/colormap/` | works | `biome.rs` reads the overlay; `test_section_mesh_parity` checks the tints |
 | Entity textures and variants | `textures/entity/` | works | `test_entity_model_parity`, loaded from the overlay |
 | Block entities: chests, signs, beds, banners, shields, shulker boxes, decorated pots | `atlases/`, `textures/entity/` | works | `test_block_entity_render_parity` |
 | Villager hats | `*.png.mcmeta` `villager` | **no** | the type layer's hat is always drawn; vanilla hides it under a profession hat marked `full`/`partial` |
 | Equipment (armour, horse/llama/wolf/nautilus armour, wings, dyeable layers) | `equipment/`, `textures/entity/equipment/` | works | `game/entities/armor_stands.rs`, `mobs/render.rs` read the overlay |
 | Armour trims on items | `atlases/items.json`, `textures/trims/items/` | works | `paletted_permutations` (`atlas_sources.rs` tests) |
-| Armour trims on worn armour | `textures/trims/entity/`, `textures/palettes/`, `palette` metadata | works | `trims.rs` (`PalettedTextureManager`), drawn by `game/armor_stands.rs` and the mob renderer |
+| Armour trims on worn armour | `textures/trims/entity/`, `textures/palettes/`, `palette` metadata | works | `trims.rs` (`PalettedTextureManager`), drawn by `game/entities/armor_stands.rs` and the mob renderer |
 | Particles | `particles/`, `textures/particle/` | works | `test_particle_providers_parity` |
 | Sky: sun, moon phases, stars, end sky, clouds, rain and snow | `atlases/celestials.json`, `textures/environment/` | works | `test_environment_render_parity`, `test_cloud_render_parity`, `test_weather_render_parity` |
 | Title panorama | `textures/gui/title/background/` | works | `gfx/panorama.rs` loads it from the overlay |
@@ -95,7 +100,7 @@ harness named checks that loader against vanilla).
 | Enchantment glint | `textures/misc/enchanted_glint_*` | works | `item_render/gui.rs`, `hud/cit_glint.rs`, `entity.wgsl` |
 | Maps: background, decorations | `textures/map/`, `atlases/map_decorations.json` | works | loaded from the overlay |
 | Paintings, mob effect icons | `atlases/paintings.json`, `textures/mob_effect/` | works | loaded from the overlay |
-| Locator bar styles | `waypoint_style/` | works | `locator_bar.rs` loads `waypoint_style/*.json` (`WaypointStyleManager`); `game/locator_bar.rs` draws the bar |
+| Locator bar styles | `waypoint_style/` | works | `locator_bar.rs` loads `waypoint_style/*.json` (`WaypointStyleManager`); `game/interface/locator_bar.rs` draws the bar |
 | Post effects (spectating a creeper, spider or enderman; glowing outlines) | `post_effect/`, `shaders/post/` | works | `post_chain.rs` reads `post_effect/*.json` and `post_glsl.rs` translates the `shaders/post/*.vsh`/`.fsh` with naga, with depth inputs, persistent targets and `TextureInput` |
 | Core shaders | `shaders/core/`, `shaders/include/` | partly | Translated by naga. `core/gui` draws GUI fills and text highlights; `core/position_tex_color` handles menu and container backgrounds and standalone screen blits with the original texture. GUI atlas sprites still use Horizon's native draw path. `core/position_color` draws the vanilla sunrise/sunset fan on the native non-linear sky path, not GUI fills or debug shapes. `core/text` draws text; `core/rendertype_lines` handles the block outline; `core/sky` and `core/stars` handle the overworld sky disc and stars. `core/item` runs on ordinary unenchanted baked GUI items from the item sheet; `core/entity` runs on ordinary live CPU and posed models using their original entity textures. Special items, item glint, held and dropped items, and special entity passes still draw natively (#13218, #19495). |
 | OptiFine / CIT Resewn custom item textures (`type=item`: `texture`, `model`, `texture.<name>`, `model.<name>`; `type=armor`: `texture`, `texture.<layer>` with the pre-1.21.2 layer names such as `diamond_layer_1`, `leather_layer_2_overlay`; `type=elytra`: `texture`; `type=enchantment` layers on GUI items; `useGlint=false` in `cit.properties`, which removes vanilla's glint from items) | `optifine/cit/`, `mcpatcher/cit/`, `citresewn/cit/` | partly | `item_render/cit.rs`, `cit_armor.rs`, `cit_glint.rs` and `hud/cit_glint.rs` tests; enchantment layers on held, dropped, framed and worn items, and `anim/` glints, come later; special renderers (heads, shields, banners) keep their vanilla look; only players and armour stands wear CIT armour and elytra, other mobs keep vanilla's; worn trims are unchanged; armour textures above 1024x512 (16 times vanilla's 64x32) draw vanilla |
@@ -120,6 +125,16 @@ texture page. Bitmap color and grayscale coverage pages are separate, with vanil
 spacing and UV inset. This applies to ordinary, polygon-offset, and see-through world text.
 With no replacement shader those draws still use Horizon's shared glyph atlas. Font rasterization
 and glyph selection are unchanged.
+
+Sign outlines use the ordinary text program and the letters use polygon offset. When a
+shader pack draws the sign with `gbuffers_block`, it also draws the lettering. With
+Improved Transparency, the depth-tested text variants must support all three OIT stages;
+an unsupported variant uses native text. See-through text is drawn separately.
+
+`core/text` can `#include <polytone_globals.glsl>` and use expression uniforms from
+`assets/minecraft/polytone/shader_modifiers/core/text.json`. For example, `{"Weather":"g.rain"}`
+feeds `layout(std140) uniform Weather { float rain; };` each frame. These values do not
+require a post chain. Outside a world the blocks are zero.
 
 ## Polytone packs
 
