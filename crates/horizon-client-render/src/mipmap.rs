@@ -549,8 +549,7 @@ mod dither_tests {
                     let a = |px: usize, py: usize| {
                         (alpha_float(image.pixels[py * width + px]) * alpha_scale).clamp(0.0, 1.0)
                     };
-                    let (a00, a10, a01, a11) =
-                        (a(x, y), a(x + 1, y), a(x, y + 1), a(x + 1, y + 1));
+                    let (a00, a10, a01, a11) = (a(x, y), a(x + 1, y), a(x, y + 1), a(x + 1, y + 1));
                     let mut texel = 0.0f32;
                     for sy in 0..4 {
                         let fy = (sy as f32 + 0.5) / 4.0;
