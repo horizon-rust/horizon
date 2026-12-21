@@ -737,6 +737,9 @@ pub struct PackPost {
     /// when the pack draws terrain in two parts. A pack with no program for one part has only
     /// the other.
     terrain_cutout: Option<Pass>,
+    /// Cached label for the shared solid+cutout render pass when `terrain` and `terrain_cutout`
+    /// both exist (`solid` or `solid+cutout`), avoiding a per-frame allocation.
+    shared_terrain_label: Option<String>,
     /// What draws translucent terrain (`gbuffers_water` or its fallback), after `deferred`.
     water: Option<Pass>,
     /// The pack has no program for solid and cutout terrain, or for translucent terrain:
@@ -810,6 +813,9 @@ pub struct PackPost {
     gui_size: [u32; 2],
     /// GPU time of each pass, while the renderer asks for it (`pack_timing.rs`).
     pub timing: Option<super::pack_timing::PassTiming>,
+    /// Labels of render passes opened for solid terrain (`TerrainList::Solid*`) in the last draw.
+    #[cfg(test)]
+    recorded_solid_terrain_passes: Vec<String>,
     /// Actual attachment load ops recorded during `run()` for post passes.
     #[cfg(test)]
     recorded_post_loads: Vec<(String, u32, wgpu::LoadOp<wgpu::Color>)>,
@@ -1360,6 +1366,28 @@ impl TerrainList {
     pub(super) fn solid(self) -> bool {
         matches!(self, Self::Solid | Self::SolidOpaque | Self::SolidCutout)
     }
+}
+
+/// Whether `solid` and `cutout` can draw inside one render pass, keeping colour and depth
+/// attachments on-chip between them (critical on Apple's tiled GPUs).
+fn can_share_terrain_pass(solid: &Pass, cutout: &Pass) -> bool {
+    solid.writes == cutout.writes
+        && !solid.sink
+        && !cutout.sink
+        && solid.viewport == cutout.viewport
+        && cutout.compute.is_empty()
+        && cutout.snapshots == 0
+        && cutout.mipmaps == 0
+        && cutout.copies == 0
+        && cutout.image_copies == 0
+        && shadow_copies(cutout) == 0
+        && cutout.reads & solid.written == 0
+        && solid.images.is_empty()
+        && cutout.images.is_empty()
+        && !solid.buffers
+        && !cutout.buffers
+        && !solid.group.shadow()
+        && !cutout.group.shadow()
 }
 
 /// The cached group 5 binding for a geometry-stage terrain pass.
@@ -3752,6 +3780,14 @@ impl PackPost {
                 )
             })
         });
+        let shared_terrain_label = match (&terrain, &terrain_cutout) {
+            (Some(solid), Some(cutout)) => Some(if solid.name == cutout.name {
+                solid.name.clone()
+            } else {
+                format!("{}+{}", solid.name, cutout.name)
+            }),
+            _ => None,
+        };
         // Three-channel RGB buffers keep alpha = 1 via `ColorWrites::COLOR`, so a full-screen
         // overwrite clears them with `Color::BLACK` (alpha = 1) instead of loading DRAM tiles,
         // unless a storage image (`colorimgN`) can write arbitrary alpha into an RGBA-backed texture.
@@ -3775,6 +3811,7 @@ impl PackPost {
             passes,
             terrain,
             terrain_cutout,
+            shared_terrain_label,
             water,
             terrain_undrawn,
             water_undrawn,
@@ -3813,6 +3850,8 @@ impl PackPost {
             page_groups: HashMap::new(),
             gui_size: world.gui_size,
             timing: None,
+            #[cfg(test)]
+            recorded_solid_terrain_passes: Vec::new(),
             #[cfg(test)]
             recorded_post_loads: Vec::new(),
             center_depth: None,
@@ -4398,6 +4437,16 @@ impl PackPost {
         pass: &Pass,
         water_mask: bool,
     ) -> wgpu::RenderPass<'e> {
+        self.begin_labelled(encoder, pass, &pass.name, water_mask)
+    }
+
+    fn begin_labelled<'e>(
+        &mut self,
+        encoder: &'e mut wgpu::CommandEncoder,
+        pass: &Pass,
+        label: &str,
+        water_mask: bool,
+    ) -> wgpu::RenderPass<'e> {
         let targets = self.targets.as_ref().expect("resized");
         let load = wgpu::Operations {
             load: wgpu::LoadOp::Load,
@@ -4426,9 +4475,9 @@ impl PackPost {
                     .and_then(|t| attach(&t[usize::from(self.main & 1 << buffer != 0)], load)),
             };
         }
-        let timestamp_writes = self.timing.as_mut().and_then(|t| t.writes(&pass.name));
+        let timestamp_writes = self.timing.as_mut().and_then(|t| t.writes(label));
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(&pass.name),
+            label: Some(label),
             color_attachments: &attachments,
             timestamp_writes,
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -4444,8 +4493,9 @@ impl PackPost {
     }
 
     /// Terrain (or, `translucent`, translucent terrain) with the pack's program; `draw` issues
-    /// the game's draws. Solid terrain in two parts (a pack's `gbuffers_terrain_solid` and
-    /// `_cutout`) draws each part's own draws with its program, the opaque part first.
+    /// the game's draws. Solid terrain in two parts draws the opaque part first, sharing one
+    /// render pass whenever attachments match without a read-after-write or storage hazard so
+    /// tiled GPUs keep colour and depth on-chip between them.
     fn draw_terrain(
         &mut self,
         device: &wgpu::Device,
@@ -4455,7 +4505,45 @@ impl PackPost {
         list: TerrainList,
         draw: &mut TerrainDraw<'_>,
     ) {
+        #[cfg(test)]
+        if list == TerrainList::Solid {
+            self.recorded_solid_terrain_passes.clear();
+        }
         if list == TerrainList::Solid && self.split_terrain() {
+            if let (Some(solid), Some(cutout)) = (&self.terrain, &self.terrain_cutout)
+                && can_share_terrain_pass(solid, cutout)
+            {
+                let mut solid = self.terrain.take().expect("checked");
+                let mut cutout = self.terrain_cutout.take().expect("checked");
+                let solid_group = self.bind(device, queue, encoder, &mut solid, size);
+                let cutout_group = self.bind(device, queue, encoder, &mut cutout, size);
+                let shared_label = self.shared_terrain_label.take();
+                let label = shared_label.as_deref().unwrap_or(solid.name.as_str());
+                {
+                    let mut rp = self.begin_labelled(encoder, &solid, label, false);
+                    #[cfg(test)]
+                    self.recorded_solid_terrain_passes.push(label.to_owned());
+                    self.encode_terrain_pass(
+                        &mut rp,
+                        &solid,
+                        &solid_group,
+                        TerrainList::SolidOpaque,
+                        draw,
+                    );
+                    self.encode_terrain_pass(
+                        &mut rp,
+                        &cutout,
+                        &cutout_group,
+                        TerrainList::SolidCutout,
+                        draw,
+                    );
+                }
+                self.shared_terrain_label = shared_label;
+                self.mips_valid &= !(solid.written | cutout.written);
+                self.terrain = Some(solid);
+                self.terrain_cutout = Some(cutout);
+                return;
+            }
             for part in [TerrainList::SolidOpaque, TerrainList::SolidCutout] {
                 self.draw_terrain_part(device, queue, encoder, size, part, draw);
             }
@@ -4483,6 +4571,43 @@ impl PackPost {
         }
     }
 
+    fn encode_terrain_pass<'a>(
+        &mut self,
+        rp: &mut wgpu::RenderPass<'a>,
+        pass: &'a Pass,
+        group: &'a wgpu::BindGroup,
+        list: TerrainList,
+        draw: &mut TerrainDraw<'_>,
+    ) {
+        rp.set_pipeline(pass.render());
+        rp.set_bind_group(0, group, &[]);
+        if pass.buffers
+            && let Some(g) = &self.buffers.group
+        {
+            rp.set_bind_group(4, g, &[]);
+        }
+        if pass.draw {
+            let stage = if list.translucent() {
+                "TERRAIN_TRANSLUCENT"
+            } else {
+                "TERRAIN_SOLID"
+            };
+            self.draws.bind(rp, stage);
+        }
+        let (groups, ids) = (&self.page_groups, pass.ids);
+        let page = |rp: &mut wgpu::RenderPass<'_>, page: u32| {
+            if let Some((_, _, group)) = groups.get(&page).filter(|_| ids) {
+                rp.set_bind_group(3, group, &[]);
+            }
+        };
+        let geometry = self
+            .indices
+            .as_ref()
+            .filter(|_| pass.geometry > 0)
+            .map(|indices| (pass.geometry, indices));
+        draw(rp, list, &page, geometry, &mut self.geometry_indices);
+    }
+
     fn draw_terrain_part(
         &mut self,
         device: &wgpu::Device,
@@ -4495,37 +4620,14 @@ impl PackPost {
         let Some(mut pass) = self.terrain_slot(list).take() else {
             return;
         };
-        let translucent = list.translucent();
         let group = self.bind(device, queue, encoder, &mut pass, size);
         {
             let mut rp = self.begin(encoder, &pass);
-            rp.set_pipeline(pass.render());
-            rp.set_bind_group(0, &group, &[]);
-            if pass.buffers
-                && let Some(g) = &self.buffers.group
-            {
-                rp.set_bind_group(4, g, &[]);
+            #[cfg(test)]
+            if list.solid() {
+                self.recorded_solid_terrain_passes.push(pass.name.clone());
             }
-            if pass.draw {
-                let stage = if translucent {
-                    "TERRAIN_TRANSLUCENT"
-                } else {
-                    "TERRAIN_SOLID"
-                };
-                self.draws.bind(&mut rp, stage);
-            }
-            let (groups, ids) = (&self.page_groups, pass.ids);
-            let page = |rp: &mut wgpu::RenderPass<'_>, page: u32| {
-                if let Some((_, _, group)) = groups.get(&page).filter(|_| ids) {
-                    rp.set_bind_group(3, group, &[]);
-                }
-            };
-            let geometry = self
-                .indices
-                .as_ref()
-                .filter(|_| pass.geometry > 0)
-                .map(|indices| (pass.geometry, indices));
-            draw(&mut rp, list, &page, geometry, &mut self.geometry_indices);
+            self.encode_terrain_pass(&mut rp, &pass, &group, list, draw);
         }
         if !pass.group.shadow() {
             self.mips_valid &= !pass.written;
