@@ -277,7 +277,7 @@ fn horizon_entity_vertex(position: vec3<f32>, uv: vec2<f32>, layer: u32, color: 
     out.uv = v.uv_glint.xy;
     out.color = v.color;
     out.back_color = vec4(v.back_fog_x.xyz, v.color.a);
-    out.light_color = vec4(v.light_fog_y.xyz, 1.0);
+    out.light_color = vec4(v.light_fog_y.xyz, v.light_alpha);
     out.proj = v.proj;
     if staged != 0u {
         // `entity_vertex` multiplies this into the colour.
@@ -337,6 +337,7 @@ fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
     out.color = in.color;
     out.back_fog_x = vec4(in.back_color.rgb, in.fog_distance.x);
     out.light_fog_y = vec4(in.light_color.rgb, in.fog_distance.y);
+    out.light_alpha = in.light_color.a;
     out.proj = in.proj;
     let cull = in.flags & 1u;
     let tier = (in.flags >> 8u) & 0xffu;

@@ -44,6 +44,7 @@ override TEST_OVERLAY: u32 = 0u;
     o.color = vec4(0.8, 0.9, 0.7, 1.0);
     o.back_fog_x = vec4(o.color.rgb, globals.misc.x);
     o.light_fog_y = vec4(0.7, 0.8, 0.9, globals.misc.x);
+    o.light_alpha = 1.0;
     o.proj = vec4(0.4, 0.6, 0.0, 1.0);
     o.flat_data = vec4(
         (TEST_OVERLAY & 0xffffu) | ((TEST_TIER & 0xffu) << 17u),

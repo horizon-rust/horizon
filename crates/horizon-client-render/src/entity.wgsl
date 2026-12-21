@@ -67,7 +67,7 @@ struct Out {
     @location(1) color: vec4<f32>,
     // back_color.rgb in .xyz (alpha matches color.a), fog_distance.x in .w.
     @location(2) back_fog_x: vec4<f32>,
-    // light_color.rgb in .xyz (alpha is 1.0), fog_distance.y in .w.
+    // light_color.rgb in .xyz, fog_distance.y in .w.
     @location(3) light_fog_y: vec4<f32>,
     // Overlays 9 and 10: projection_from_position(gl_Position), the End portal's texProj0.
     @location(4) proj: vec4<f32>,
@@ -76,6 +76,8 @@ struct Out {
     // .z: weather_rect.xy packed as two 16-bit unorms
     // .w: weather_rect.zw packed as two 16-bit unorms
     @location(5) @interpolate(flat) flat_data: vec4<u32>,
+    // light_color.a: 1.0 in vanilla's lightmap, but a resource pack's core/lightmap may write less.
+    @location(6) light_alpha: f32,
 }
 fn out_overlay(in: Out) -> u32 { return in.flat_data.x & 0xffffu; }
 fn out_cull(in: Out) -> u32 { return (in.flat_data.x >> 16u) & 1u; }
@@ -141,10 +143,13 @@ fn world_vertex(bent: bool, position: vec3<f32>, uv: vec2<f32>,
     let unlit = overlay == 2u || overlay == 4u || overlay == 6u || overlay == 9u || overlay == 10u
         || overlay == 11u || overlay == 12u;
     var light_rgb = vec3(1.0);
+    out.light_alpha = 1.0;
     if !unlit {
         let l = vec2(max(f32(light.y), dynamic_block_light(position)), f32(light.x));
-        light_rgb = textureSampleLevel(lightmap, lightmap_sampler,
-            clamp(l / 256.0 + 0.5 / 16.0, vec2(0.5 / 16.0), vec2(15.5 / 16.0)), 0.0).rgb;
+        let lm = textureSampleLevel(lightmap, lightmap_sampler,
+            clamp(l / 256.0 + 0.5 / 16.0, vec2(0.5 / 16.0), vec2(15.5 / 16.0)), 0.0);
+        light_rgb = lm.rgb;
+        out.light_alpha = lm.a;
         if globals.colored_count.x > 0u {
             light_rgb = min(light_rgb + native_colored_light(position), vec3(1.0));
         }
@@ -379,7 +384,7 @@ fn entity_color(in: Out, front: bool) -> vec4<f32> {
     // lit texture, then the lightmap, then the glint and fog.
     let overlay_color = overlay_texel(overlay);
     color = vec4(mix(overlay_color.rgb, color.rgb, overlay_color.a), color.a);
-    color = vec4(color.rgb * in.light_fog_y.xyz, color.a);
+    color *= vec4(in.light_fog_y.xyz, in.light_alpha);
     if overlay == 7u || overlay == 8u || overlay == 33u {
         // 33: a translucent item with the glint.
         // Enchantment glint: item.fsh's GLINT path, sampled from
@@ -413,7 +418,7 @@ fn entity_color(in: Out, front: bool) -> vec4<f32> {
 }
 fn shadow_color(in: Out) -> vec4<f32> {
     var color = textureSample(atlas, atlas_sampler, in.uv_glint.xy) * in.color;
-    color = vec4(color.rgb * in.light_fog_y.xyz, color.a);
+    color *= vec4(in.light_fog_y.xyz, in.light_alpha);
     let f = max(linear_fog(in.back_fog_x.w, globals.fog.x, globals.fog.y),
                 linear_fog(in.light_fog_y.w, globals.fog.z, globals.fog.w));
     return vec4(mix(color.rgb, globals.fog_color.rgb, f * globals.fog_color.a), color.a);
@@ -454,7 +459,7 @@ fn celestial_color(in: Out) -> vec4<f32> {
                       linear_fog(in.light_fog_y.w, globals.fog.z, globals.fog.w));
         return in.color * (1.0 - fog);
     }
-    let color = textureSample(atlas, atlas_sampler, in.uv_glint.xy) * in.color * vec4(in.light_fog_y.xyz, 1.0);
+    let color = textureSample(atlas, atlas_sampler, in.uv_glint.xy) * in.color * vec4(in.light_fog_y.xyz, in.light_alpha);
     if overlay == 45u {
         // An additive particle (mod `ParticleBlend::Additive` or Polytone `additive_translucent`):
         // the fog over its colour, as vanilla's particle.fsh, under the additive blend (no alpha
@@ -698,7 +703,7 @@ fn weather_color(in: Out) -> vec4<f32> {
     let texel = weather_texel(in.uv_glint.xy, out_weather_rect(in), textureDimensions(atlas));
     var color = textureLoad(atlas, texel, 0) * in.color;
     if color.a < 0.1 { discard; }
-    color = vec4(color.rgb * in.light_fog_y.xyz, color.a);
+    color *= vec4(in.light_fog_y.xyz, in.light_alpha);
     let f = max(linear_fog(in.back_fog_x.w, globals.fog.x, globals.fog.y),
                 linear_fog(in.light_fog_y.w, globals.fog.z, globals.fog.w));
     return vec4(mix(color.rgb, globals.fog_color.rgb, f * globals.fog_color.a), color.a);
