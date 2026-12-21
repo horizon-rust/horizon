@@ -192,64 +192,137 @@ fn tag_entries(value: &Value) -> Option<Vec<(String, bool)>> {
         .collect()
 }
 
+/// What one pack holds of one registry: its elements (parsed, or the parse error's line) and its
+/// tag files, in the pack's listing order.
+#[derive(Default)]
+struct Found {
+    elements: Vec<(Key, Result<Value, String>)>,
+    tags: Vec<(String, Vec<(String, bool)>, bool)>,
+}
+
+/// Read and parse `registry`'s files of `pack`: the work that took seconds on a handheld when every
+/// pack and registry was read one after the other, and which depends on nothing but the pack.
+fn find(pack: &DataPack, registry: Registry) -> Found {
+    let mut found = Found::default();
+    let directory = registry.directory();
+    for path in pack.list_folder(directory) {
+        let Some(id) = file_id(&path, directory) else {
+            continue;
+        };
+        let Some(bytes) = pack.read(&path) else {
+            continue;
+        };
+        let key = Key::element(registry, id);
+        let parsed = serde_json::from_slice(&bytes).map_err(|error| {
+            format!("Couldn't parse data file {}: {error}", key.path())
+        });
+        found.elements.push((key, parsed));
+    }
+    let directory = format!("tags/{directory}");
+    for path in pack.list_folder(&directory) {
+        let Some(id) = file_id(&path, &directory) else {
+            continue;
+        };
+        let Some(value) = pack
+            .read(&path)
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            continue;
+        };
+        // TagFile's codec rejects the whole file if one entry is malformed.
+        let Some(additions) = tag_entries(&value) else {
+            continue;
+        };
+        found
+            .tags
+            .push((id, additions, value["replace"].as_bool() == Some(true)));
+    }
+    found
+}
+
+/// [`find`] for every pack and registry, on up to the machine's worker threads; in the order
+/// `check` reads them.
+fn find_all(packs: &[&DataPack]) -> Vec<(Registry, Found)> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let jobs: Vec<(usize, Registry)> = (0..packs.len())
+        .flat_map(|pack| Registry::ALL.into_iter().map(move |registry| (pack, registry)))
+        .collect();
+    let threads = horizon_threads::worker_count().min(jobs.len());
+    if threads <= 1 {
+        return jobs
+            .iter()
+            .map(|&(pack, registry)| (registry, find(packs[pack], registry)))
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let results: std::sync::Mutex<Vec<Option<Found>>> =
+        std::sync::Mutex::new((0..jobs.len()).map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let spawned = std::thread::Builder::new()
+                .name("registry-graph".into())
+                .spawn_scoped(scope, || {
+                    loop {
+                        let slot = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(pack, registry)) = jobs.get(slot) else {
+                            break;
+                        };
+                        let found = find(packs[pack], registry);
+                        results.lock().unwrap_or_else(|e| e.into_inner())[slot] = Some(found);
+                    }
+                });
+            if spawned.is_err() {
+                break;
+            }
+        }
+        // A pool that could not start is finished here, so nothing stays unread.
+        loop {
+            let slot = next.fetch_add(1, Ordering::Relaxed);
+            let Some(&(pack, registry)) = jobs.get(slot) else {
+                break;
+            };
+            let found = find(packs[pack], registry);
+            results.lock().unwrap_or_else(|e| e.into_inner())[slot] = Some(found);
+        }
+    });
+    let results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    jobs.iter()
+        .zip(results)
+        .map(|(&(_, registry), found)| (registry, found.unwrap_or_default()))
+        .collect()
+}
+
 /// `RegistryDataLoader.load`: read the selected resources and bind their holders before validation.
 /// Includes the same built-in registries as the candidate function library.
 pub(super) fn check(packs: &[&DataPack]) -> Result<BoundTags, Error> {
     let mut graph = Graph::default();
     let mut errors = BTreeMap::new();
-    for pack in packs {
-        for registry in Registry::ALL {
-            let directory = registry.directory();
-            for path in pack.list_folder(directory) {
-                let Some(id) = file_id(&path, directory) else {
-                    continue;
-                };
-                let Some(bytes) = pack.read(&path) else {
-                    continue;
-                };
-                let key = Key::element(registry, id);
-                match serde_json::from_slice(&bytes) {
-                    Ok(value) => {
-                        errors.remove(&key);
-                        graph.values.insert(key, value);
-                    }
-                    Err(error) => {
-                        graph.values.remove(&key);
-                        errors.insert(
-                            key.clone(),
-                            format!("Couldn't parse data file {}: {error}", key.path()),
-                        );
-                    }
+    for (registry, found) in find_all(packs) {
+        for (key, parsed) in found.elements {
+            match parsed {
+                Ok(value) => {
+                    errors.remove(&key);
+                    graph.values.insert(key, value);
+                }
+                Err(line) => {
+                    graph.values.remove(&key);
+                    errors.insert(key, line);
                 }
             }
-            let directory = format!("tags/{directory}");
-            for path in pack.list_folder(&directory) {
-                let Some(id) = file_id(&path, &directory) else {
-                    continue;
-                };
-                let Some(value) = pack
-                    .read(&path)
-                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                else {
-                    continue;
-                };
-                // TagFile's codec rejects the whole file if one entry is malformed.
-                let Some(additions) = tag_entries(&value) else {
-                    continue;
-                };
-                let entries = graph
-                    .tags
-                    .entry(Key {
-                        registry,
-                        id,
-                        tag: true,
-                    })
-                    .or_default();
-                if value["replace"].as_bool() == Some(true) {
-                    entries.clear();
-                }
-                entries.extend(additions);
+        }
+        for (id, additions, replace) in found.tags {
+            let entries = graph
+                .tags
+                .entry(Key {
+                    registry,
+                    id,
+                    tag: true,
+                })
+                .or_default();
+            if replace {
+                entries.clear();
             }
+            entries.extend(additions);
         }
     }
     if !errors.is_empty() {
