@@ -77,6 +77,7 @@ pub struct PartRegistrar {
     pub(crate) arm_poses: Vec<PoseInfo>,
     pub(crate) structure_types: Vec<StructureTypeInfo>,
     pub(crate) foliage_placer_types: Vec<FoliagePlacerTypeInfo>,
+    pub(crate) structure_candidates: Vec<StructureCandidateInfo>,
     pub(crate) dimensions: Vec<DimensionInfo>,
     pub(crate) preset_spawn_centers: Vec<(Box<str>, Arc<dyn crate::PresetSpawnCenter>)>,
     pub(crate) dimension_shape: fn(&crate::DimensionSettings) -> bool,
@@ -87,6 +88,7 @@ pub struct PartRegistrar {
     pub(crate) biome_mapper_types: Vec<BiomeMapperTypeInfo>,
     pub(crate) density_function_types: Vec<DensityFunctionTypeInfo>,
     pub(crate) feature_types: Vec<FeatureTypeInfo>,
+    pub(crate) holder_set_types: Vec<HolderSetTypeInfo>,
     pub(crate) refused: Vec<String>,
     /// The Part state keys this mod declared, with their types' Wire layouts and names.
     pub(crate) part_states: HashMap<(&'static str, &'static str), (u64, &'static str)>,
@@ -130,6 +132,7 @@ impl PartRegistrar {
             arm_poses: Vec::new(),
             structure_types: Vec::new(),
             foliage_placer_types: Vec::new(),
+            structure_candidates: Vec::new(),
             dimensions: Vec::new(),
             preset_spawn_centers: Vec::new(),
             dimension_shape: |_| false,
@@ -139,6 +142,7 @@ impl PartRegistrar {
             biome_mapper_types: Vec::new(),
             density_function_types: Vec::new(),
             feature_types: Vec::new(),
+            holder_set_types: Vec::new(),
             refused: Vec::new(),
             part_states: HashMap::new(),
         }
@@ -330,6 +334,7 @@ pub(crate) fn install_registrar(
         arm_poses: registrar.arm_poses,
         structure_types: registrar.structure_types,
         foliage_placer_types: registrar.foliage_placer_types,
+        structure_candidates: registrar.structure_candidates,
         dimensions: registrar.dimensions,
         preset_spawn_centers: registrar.preset_spawn_centers,
         chunk_generators: registrar.chunk_generators,
@@ -342,6 +347,7 @@ pub(crate) fn install_registrar(
         biome_mapper_types: registrar.biome_mapper_types,
         density_function_types: registrar.density_function_types,
         feature_types: registrar.feature_types,
+        holder_set_types: registrar.holder_set_types,
         warnings: registrar.warnings,
     };
     mod_vocab::__private::parts_installation::install(installed);
