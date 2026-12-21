@@ -158,6 +158,8 @@ pub enum Event {
     /// The server sent us back to configuration (`ClientboundStartConfigurationPacket`):
     /// the game shows `ServerReconfigScreen` until the server logs it in again.
     Reconfiguring,
+    /// Discard the chat saved when leaving Play.
+    ResetChat,
     /// The server sent us back to configuration and finished it again.
     Reconfigured(u64, Arc<Dynamic>),
     /// ClientboundResourcePackPushPacket, in configuration or in play.
@@ -229,6 +231,7 @@ impl Event {
             Self::QuietCommands
             | Self::CustomBooks
             | Self::Reconfiguring
+            | Self::ResetChat
             | Self::ClearDialog
             | Self::PackPop(_) => 0,
             Self::FarTerrain(crate::lod_net::Offer {
@@ -905,7 +908,8 @@ impl Session {
     /// ServerboundAcceptCodeOfConductPacket, sent in configuration.
     pub fn accept_code_of_conduct(&self) {
         let mut writer = self.writer.lock().unwrap();
-        if let Some(w) = writer.as_mut()
+        if self.configuring.load(Ordering::Relaxed)
+            && let Some(w) = writer.as_mut()
             && w.send(&cfg::Serverbound::AcceptCodeOfConduct(Empty).encode())
                 .is_err()
         {
@@ -1373,7 +1377,6 @@ fn wait_out_rate_limit(
 /// over a local pipe, which cannot be reopened, the join is retried in place.
 /// A LAN entry that goes on after a failed join keeps doing so at once, rate
 /// limit included. `Ok(None)`: joined, or going on without it.
-#[allow(clippy::too_many_arguments)]
 fn join_server_waiting(
     auth: Option<&AuthSession>,
     hash: &str,
@@ -2008,7 +2011,6 @@ impl KeepAliveLookahead {
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn poll_for_room(
         &mut self,
         reader: &mut ConnReader,
@@ -2096,7 +2098,6 @@ impl KeepAliveLookahead {
 
 /// Route one event the game must not lose: into the open bundle, or waiting
 /// for room outside one, as `deliver` does (#18380).
-#[allow(clippy::too_many_arguments)]
 fn emit_waiting(
     lookahead: &mut KeepAliveLookahead,
     reader: &mut ConnReader,
@@ -2702,6 +2703,7 @@ fn configure(
 ) -> Result<Dynamic, Reason> {
     let mut registries = Dynamic::default();
     let mut content_verified = false;
+    let mut reset_chat = false;
     payloads.begin_configuration();
     let mut negotiation =
         horizon_protocol::payload_negotiation::Negotiation::new(payloads.local.manifest.clone());
@@ -2866,6 +2868,8 @@ fn configure(
                     .map_err(|detail| Reason::peer_limit(lang, detail))?;
             }
             cfg::Clientbound::UpdateTags(t) => registries.add_tags(&t),
+            // handleResetChat drops the previous Play listener's saved chat.
+            cfg::Clientbound::ResetChat(_) => reset_chat = !initial,
             cfg::Clientbound::CodeOfConduct(c) => {
                 let _ = send.send(Event::CodeOfConduct(c.text));
             }
@@ -2955,9 +2959,16 @@ fn configure(
                         Ok(())
                     })
                     .map_err(|text| lost.take().unwrap_or_else(|| Reason::plain(text)))?;
+                // Apply the cookie when Play resumes. Waiting for queue space
+                // earlier would block keepalives behind Reconfiguring.
+                if reset_chat {
+                    deliver(send, lang, Event::ResetChat)?;
+                }
                 // Configuration succeeded: the renderers draw each mob variant
                 // with its entry's textures and model.
-                crate::mobs::pack_variants::install_synced_looks(&registries);
+                if initial || !registries.registries.is_empty() {
+                    crate::mobs::pack_variants::install_synced_looks(&registries);
+                }
                 return Ok(registries);
             }
             _ => {}
@@ -5226,6 +5237,9 @@ mod tests {
             "configuring never turned after the acknowledgement"
         );
         play.server
+            .send(&cfg::Clientbound::ResetChat(Empty).encode())
+            .unwrap();
+        play.server
             .send(&cfg::Clientbound::KeepAlive(cfg::KeepAlive { id: 5 }).encode())
             .unwrap();
         assert_eq!(
@@ -5372,6 +5386,12 @@ mod tests {
         );
         // The game thread still ticks the old level: nothing of it goes out.
         session.send(tick_end.clone());
+        session.accept_code_of_conduct();
+        let (id, body) = server.recv().unwrap();
+        assert_eq!(
+            cfg::Serverbound::decode(id, &body).unwrap(),
+            cfg::Serverbound::AcceptCodeOfConduct(Empty)
+        );
         server
             .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
             .unwrap();
@@ -5381,6 +5401,8 @@ mod tests {
             cfg::Serverbound::FinishConfiguration(Empty)
         );
         // Before the game thread processes Event::Reconfigured, stale-epoch sends are still dropped.
+        // A delayed answer to the configuration screen must also stay off the wire.
+        session.accept_code_of_conduct();
         session.send(tick_end.clone());
         let deadline = std::time::Instant::now() + WAIT;
         let mut reconfigured_epoch = None;
@@ -6662,39 +6684,24 @@ mod tests {
         let (mut reader, writer) = Connection::local(client).split();
         let shared_writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
         let recorder: RecorderSlot = Arc::new(Mutex::new(None));
-        let (send, recv) = event_channel();
+        let (send, recv) = event_channel_with_capacity(ping_charge());
         let (mut server_reader, mut server_writer) = Connection::local(server).split();
+        server_reader.set_read_timeout(Some(WAIT)).unwrap();
 
-        let make_filler = || {
-            Event::Packet(Box::new(play::Clientbound::KeepAlive(cfg::KeepAlive {
-                id: 1,
-            })))
-        };
-        // Fill ingress so `wait_for_room` enters `poll_for_room`.
-        while let Ok(p) = send.prepare(make_filler()) {
-            let _ = p.publish();
+        // One ping fills the queue. Keep the consumer alive until the waiting ping is published.
+        assert!(send.send_waiting(Event::Packet(Box::new(ping(1)))).is_ok());
+        for packet in [
+            play::Clientbound::BundleDelimiter(Empty),
+            keepalive(77),
+            ping(99),
+            play::Clientbound::BundleDelimiter(Empty),
+            keepalive(88),
+        ] {
+            server_writer.send(&packet.encode()).unwrap();
         }
 
-        let t = std::thread::spawn(move || {
+        let waiter = std::thread::spawn(move || {
             let mut lookahead = KeepAliveLookahead::new();
-            // 1. Open bundle, then KeepAlive(77), then Ping(99), then close bundle.
-            let delim = play::Clientbound::BundleDelimiter(Empty).encode();
-            server_writer.send(&delim).unwrap();
-            server_writer
-                .send(&play::Clientbound::KeepAlive(cfg::KeepAlive { id: 77 }).encode())
-                .unwrap();
-            server_writer
-                .send(&play::Clientbound::Ping(cfg::Ping { id: 99 }).encode())
-                .unwrap();
-            server_writer.send(&delim).unwrap();
-
-            // Drain one slot after a short pause so `wait_for_room` reads the bundle packets.
-            let recv_clone = recv;
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(50));
-                let _ = recv_clone.take_turn();
-            });
-
             let lang = Language::default();
             assert!(
                 lookahead
@@ -6704,36 +6711,40 @@ mod tests {
                         &recorder,
                         &send,
                         &lang,
-                        make_filler(),
+                        Event::Packet(Box::new(ping(2))),
                         |r| refusal(r, &lang),
                     )
                     .is_ok()
             );
-
-            // Because `BundleDelimiter` opened a bundle, KeepAlive(77) MUST be deferred (not answered out-of-band).
-            let mut ids = Vec::new();
-            while let Some((id, _payload, answered)) = lookahead.pop_front() {
-                ids.push((id, answered));
-            }
-            assert_eq!(
-                ids,
-                vec![
-                    (
-                        horizon_protocol::ids::play::clientbound::BUNDLE_DELIMITER,
-                        false
-                    ),
-                    (horizon_protocol::ids::play::clientbound::KEEP_ALIVE, false),
-                    (horizon_protocol::ids::play::clientbound::PING, false),
-                    (
-                        horizon_protocol::ids::play::clientbound::BUNDLE_DELIMITER,
-                        false
-                    ),
-                ]
-            );
-            // Server should NOT have received KeepAlive(77) out-of-band.
-            let _ = server_reader.set_read_timeout(Some(Duration::from_millis(40)));
-            assert!(server_reader.recv().is_err());
+            lookahead
         });
-        t.join().unwrap();
+
+        // Only the KeepAlive after the closing delimiter may be answered. Its reply also
+        // proves the whole bundle was read under pressure, so it is safe to release credit.
+        let (id, body) = server_reader.recv().expect("no reply outside the bundle");
+        assert_eq!(
+            play::Serverbound::decode(id, &body).unwrap(),
+            play::Serverbound::KeepAlive(cfg::KeepAlive { id: 88 })
+        );
+        assert_eq!(recv.take_turn().len(), 1);
+        let mut lookahead = waiter.join().unwrap();
+        assert_eq!(recv.take_turn().len(), 1);
+
+        use horizon_protocol::ids::play::clientbound::{BUNDLE_DELIMITER, KEEP_ALIVE, PING};
+        let mut ids = Vec::new();
+        while let Some((id, _, answered)) = lookahead.pop_front() {
+            ids.push((id, answered));
+        }
+        assert_eq!(
+            ids,
+            [
+                (BUNDLE_DELIMITER, false),
+                (KEEP_ALIVE, false),
+                (PING, false),
+                (BUNDLE_DELIMITER, false),
+                (KEEP_ALIVE, true),
+            ]
+        );
+        assert!(server_reader.recv().is_err(), "unexpected second reply");
     }
 }
