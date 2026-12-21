@@ -984,10 +984,17 @@ impl AwayInbox {
             let Some(queue) = inbox.get_mut(conn) else {
                 continue;
             };
+            // An emptied queue stays: the connection's next event reuses its buffer instead of growing a new one
+            // every tick. `take_all` (the player leaving the regions) removes it, and so does the end of the
+            // connection here: nothing more comes for it.
+            let mut ended = false;
             while queue.front().is_some_and(|(e, _)| handles(e)) {
-                out.extend(queue.pop_front());
+                if let Some(held) = queue.pop_front() {
+                    ended |= matches!(held.0, NetEvent::Left(..) | NetEvent::Kicked { .. });
+                    out.push(held);
+                }
             }
-            if queue.is_empty() {
+            if ended && queue.is_empty() {
                 inbox.remove(conn);
             }
         }
@@ -3560,14 +3567,13 @@ impl Hub {
         self.finish_fake_kicks(&mut events);
         self.expire_arrivals(&mut events);
         let mut credits = Vec::new();
-        let mut polled = std::mem::take(&mut self.replay);
-        polled.extend(
-            self.lan
-                .poll()
-                .into_iter()
-                .map(|receipt| receipt.into_parts()),
-        );
-        for (event, credit) in polled {
+        // The events held over come first, then this tick's: read in turn, not gathered into one more Vec.
+        let held_over = std::mem::take(&mut self.replay);
+        let received = self.lan.poll();
+        for (event, credit) in held_over
+            .into_iter()
+            .chain(received.into_iter().map(|receipt| receipt.into_parts()))
+        {
             let for_away = match &event {
                 NetEvent::Packet(conn, ..)
                 | NetEvent::Left(conn, _)
@@ -3614,7 +3620,10 @@ impl Hub {
                 self.kick(conn, translatable("disconnect.timeout", &[]));
             }
         }
-        events.push(HostEvent::InputCredits(credits));
+        // The event only releases the credits: with none to release there is nothing to send.
+        if !credits.is_empty() {
+            events.push(HostEvent::InputCredits(credits));
+        }
         events
     }
 
@@ -4411,7 +4420,10 @@ impl Hub {
         for (event, credit) in std::mem::take(&mut self.replay) {
             self.handle_net_event(event, credit, ctx, &mut events, &mut credits);
         }
-        events.push(HostEvent::InputCredits(credits));
+        // The event only releases the credits: with none to release there is nothing to send.
+        if !credits.is_empty() {
+            events.push(HostEvent::InputCredits(credits));
+        }
         events
     }
 
@@ -4644,6 +4656,9 @@ impl Hub {
                     if g.negotiated_attachment_sync() {
                         g.far_sent_chunks.extend(far_keys.clone());
                     }
+                }
+                if self.singleplayer_owner == Some(g.uuid) {
+                    super::handoff::sent(g.dimension, near_keys.clone().chain(far_keys.clone()));
                 }
                 g.sent_chunks.extend(near_keys.chain(far_keys));
                 g.far_cursor -= far.partition_point(|&idx| idx < g.far_cursor);
