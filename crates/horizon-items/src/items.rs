@@ -1122,7 +1122,7 @@ impl Items {
     /// placement state ids (for headless tools that never place blocks).
     pub fn catalog(root: &Path, overlay: &PackOverlay, defaults: &ItemDefaults) -> Result<Self> {
         let mut items = Self::load_with(root, &HashMap::new(), overlay, defaults, None)?;
-        items.block_items = Arc::new(ingredient_defaults::block_items(root)?);
+        items.block_items = ingredient_defaults::block_items(root)?;
         ingredient_defaults::load_component_damage_registry(root, overlay, &mut items)?;
         Ok(items)
     }
@@ -1135,7 +1135,7 @@ impl Items {
         damage: horizon_client_core::registries::RegistryIds,
     ) -> Result<Self> {
         let mut items = Self::load_with(root, &HashMap::new(), overlay, defaults, None)?;
-        items.block_items = Arc::new(ingredient_defaults::block_items(root)?);
+        items.block_items = ingredient_defaults::block_items(root)?;
         Arc::make_mut(&mut items.component_registry)
             .by_registry
             .insert("minecraft:damage_type".into(), damage);

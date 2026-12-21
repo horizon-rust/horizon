@@ -110,7 +110,39 @@ pub(super) fn component_defaults(
 }
 
 /// Catalogs also need Block.getItem for block-tag ingredients, without full block facts.
-pub(super) fn block_items(root: &Path) -> Result<HashMap<String, String>> {
+///
+/// Reading the default states' items parses `gameplay-facts.json` (56 MB on a modded registry,
+/// over a million states), seconds on a handheld. A start builds several catalogs (the server's
+/// data beside the world's preparation, the world's own, the recipes' network copy) over the same
+/// files, so the table is kept for the files it was read from (path, size and modification
+/// time) and a caller that arrives while another reads them waits for it.
+pub(super) fn block_items(root: &Path) -> Result<Arc<HashMap<String, String>>> {
+    type Stamp = (u64, Option<std::time::SystemTime>);
+    type Held = (std::path::PathBuf, [Stamp; 2], Arc<HashMap<String, String>>);
+    static HELD: std::sync::Mutex<Option<Held>> = std::sync::Mutex::new(None);
+    let stamp = |name: &str| -> Option<Stamp> {
+        let meta = fs::metadata(root.join(name)).ok()?;
+        Some((meta.len(), meta.modified().ok()))
+    };
+    let stamps = stamp("facts.json").zip(stamp("gameplay-facts.json")).map(|(a, b)| [a, b]);
+    let Some(stamps) = stamps.filter(|stamps| stamps.iter().all(|(_, modified)| modified.is_some()))
+    else {
+        return block_items_read(root).map(Arc::new);
+    };
+    // Held while reading: the second of two concurrent callers takes the first's table.
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((path, kept, table)) = held.as_ref()
+        && path == root
+        && *kept == stamps
+    {
+        return Ok(table.clone());
+    }
+    let table = Arc::new(block_items_read(root)?);
+    *held = Some((root.to_owned(), stamps, table.clone()));
+    Ok(table)
+}
+
+fn block_items_read(root: &Path) -> Result<HashMap<String, String>> {
     #[derive(serde::Deserialize)]
     struct Registry {
         defaults: HashMap<String, usize>,
@@ -125,17 +157,22 @@ pub(super) fn block_items(root: &Path) -> Result<HashMap<String, String>> {
         /// A mod-content row that repeats an earlier state's (`horizon_world::json_file::LIKE`).
         like: Option<usize>,
     }
-    let open = |name: &str| match fs::File::open(root.join(name)) {
-        Ok(file) => Ok(Some(file)),
+    let read = |name: &str| match fs::read(root.join(name)) {
+        Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     };
-    let (Some(registry), Some(gameplay)) = (open("facts.json")?, open("gameplay-facts.json")?)
-    else {
+    let Some(registry) = read("facts.json")? else {
         return Ok(HashMap::new());
     };
-    let registry: Registry = serde_json::from_reader(std::io::BufReader::new(registry))?;
-    let gameplay: Gameplay = serde_json::from_reader(std::io::BufReader::new(gameplay))?;
+    // One file after the other: the 56 MB read is gone before the next is read. Parsing from the
+    // bytes is several times faster than from a `BufReader<File>`, which serde_json reads byte by
+    // byte.
+    let registry: Registry = serde_json::from_slice(&registry)?;
+    let Some(gameplay) = read("gameplay-facts.json")? else {
+        return Ok(HashMap::new());
+    };
+    let gameplay: Gameplay = serde_json::from_slice(&gameplay)?;
     registry
         .defaults
         .into_iter()
@@ -222,4 +259,47 @@ pub(super) fn component_registry(
         horizon_client_core::registries::RegistryIds::default(),
     );
     Ok(Arc::new(registry))
+}
+
+#[cfg(test)]
+mod block_items_tests {
+    use super::*;
+
+    fn write(root: &Path, item: &str) {
+        fs::write(
+            root.join("facts.json"),
+            r#"{"defaults":{"test:a":0,"test:b":1}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("gameplay-facts.json"),
+            format!(r#"{{"states":[{{"item":"{item}"}},{{"like":0}}]}}"#),
+        )
+        .unwrap();
+    }
+
+    /// The default states' items are read once for the same files, and again when a file changes;
+    /// a row that repeats an earlier one has its item, a state with none is air.
+    #[test]
+    fn the_table_is_kept_for_the_files_it_was_read_from() {
+        let root = std::env::temp_dir().join(format!("horizon-block-items-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        write(&root, "test:one");
+        let first = block_items(&root).unwrap();
+        assert_eq!(first["test:a"], "test:one");
+        assert_eq!(first["test:b"], "test:one");
+        let again = block_items(&root).unwrap();
+        assert!(Arc::ptr_eq(&first, &again), "the same files give the table kept");
+        // A different size is a different file.
+        write(&root, "test:other_item");
+        let changed = block_items(&root).unwrap();
+        assert_eq!(changed["test:a"], "test:other_item");
+        fs::write(root.join("gameplay-facts.json"), r#"{"states":[{},{}]}"#).unwrap();
+        assert_eq!(block_items(&root).unwrap()["test:a"], "minecraft:air");
+        // Missing files: no table, and no error.
+        fs::remove_file(root.join("facts.json")).unwrap();
+        assert!(block_items(&root).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
 }
