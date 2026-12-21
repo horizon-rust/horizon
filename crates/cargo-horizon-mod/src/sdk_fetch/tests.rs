@@ -529,6 +529,18 @@ fn redirects_enforce_https_drop_cross_origin_userinfo_and_preserve_errors() {
     assert!(!err.missing);
     assert_eq!(seen, ["https://cdn.example/a"]);
 
+    // An HTTP mirror may redirect to HTTPS, but not back.
+    let mut seen = Vec::new();
+    follow_with("http://mirror.example/a", false, direct, |url, _| {
+        seen.push(url.to_owned());
+        let next = if seen.len() == 1 { "https" } else { "http" };
+        Ok(format!("HTTP/1.1 302 Found\r\nLocation: {next}://mirror.example/b\r\n\r\n")
+            .parse()
+            .unwrap())
+    })
+    .unwrap_err();
+    assert_eq!(seen.len(), 2);
+
     // Cross-origin redirect drops URL userinfo; same-origin relative redirect keeps it.
     let mut seen = Vec::new();
     follow_with(
@@ -764,3 +776,28 @@ fn prepared_sdk_refuses_missing_stale_corrupt_or_linked_sdk_without_writing() {
 // The signed lists' tests, in a `tests/` folder as horizon-release-sign keeps dist_store's.
 #[path = "../tests/sdk_fetch_dist.rs"]
 mod signed;
+
+/// An error response from a mirror with credentials in its URL never repeats them.
+#[test]
+fn error_responses_do_not_reveal_url_credentials() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let _turn = proxy_test_guard();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        stream
+            .write_all(
+                b"HTTP/1.1 500 Oops\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+    });
+    let url = format!("http://alice:secret@127.0.0.1:{port}/a");
+    let err = open_url(&url, RouteKind::Url { https_only: false }).unwrap_err();
+    server.join().unwrap();
+    assert!(err.why.contains("500"), "{}", err.why);
+    assert!(!err.why.contains("secret"), "{}", err.why);
+}

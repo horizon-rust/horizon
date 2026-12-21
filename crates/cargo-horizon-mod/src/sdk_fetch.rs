@@ -911,7 +911,8 @@ fn open_url(url: &str, kind: RouteKind) -> Result<ureq::Response, Unread> {
             };
             agent.get(hop).call().map_err(|e| Unread {
                 missing: matches!(e, ureq::Error::Status(404, _)),
-                why: format!("{}: {e}", display_url_str(hop)),
+                // Not `{e}`: ureq's message carries the URL with its userinfo.
+                why: format!("{}: {}", display_url_str(hop), describe(&e)),
             })
         },
     )
@@ -939,10 +940,22 @@ fn follow_with(
         let next = current
             .join(location)
             .map_err(|e| format!("{}: invalid redirect Location: {e}", display_url(&current)))?;
-        checked_hop(&next, https_only)?;
+        // Never back to plaintext once a hop was HTTPS, even on an HTTP mirror.
+        checked_hop(&next, https_only || current.scheme() == "https")?;
         current = next;
     }
     Err(format!("{}: too many redirects", display_url(&current)).into())
+}
+
+/// A request failure without its URL.
+fn describe(error: &ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(code, _) => format!("status code {code}"),
+        ureq::Error::Transport(t) => match t.message() {
+            Some(message) => format!("{}: {message}", t.kind()),
+            None => t.kind().to_string(),
+        },
+    }
 }
 
 fn checked_hop(url: &url::Url, https_only: bool) -> Result<(), String> {
