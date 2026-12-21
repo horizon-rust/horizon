@@ -3770,8 +3770,8 @@ pub struct SaveDir {
     outstanding: Arc<Outstanding>,
     /// Set by `Persistent` before the first load.
     pub tables: OnceLock<Arc<SaveTables>>,
-    /// A dimension opened solely by the startup ticket scan keeps absent mods'
-    /// records on disk. They never enter the level's active or validated set.
+    /// Absent mods' saved records kept on disk across opens and saves; they
+    /// never enter the level's active or validated set.
     inactive_mod_tickets: OnceLock<Vec<Tag>>,
     professions: std::sync::RwLock<Option<Arc<crate::mobs::villager::ResolvedProfessions>>>,
     /// Tickets taken on each POI position (`PoiRecord.freeTickets`), installed
@@ -4195,6 +4195,7 @@ impl SaveDir {
             return Vec::new();
         };
         let mut dropped = std::collections::BTreeSet::new();
+        let mut inactive = Vec::new();
         let loaded = tickets
             .iter()
             .filter_map(|tag| {
@@ -4204,6 +4205,7 @@ impl SaveDir {
                 };
                 let Some(slot) = slot_of(&controller) else {
                     dropped.insert(controller);
+                    inactive.push(tag.clone());
                     return None;
                 };
                 Some(ModTicket {
@@ -4212,6 +4214,7 @@ impl SaveDir {
                 })
             })
             .collect();
+        self.inactive_mod_tickets.get_or_init(|| inactive);
         for controller in dropped {
             log::warn!(
                 "Skipping the saved chunk tickets of ticket controller {controller}: no loaded mod registers it"

@@ -510,6 +510,63 @@ fn only_registered_controllers_can_open_a_dimension() {
 }
 
 #[test]
+fn absent_controller_tickets_survive_reopen_and_save() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let initial = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    let active = ModTicket {
+        controller: 0,
+        owner: TicketOwner::Block([1, 2, 3]),
+        chunk: (4, 5),
+        natural_spawning: false,
+    };
+    let absent = ModTicket {
+        controller: 1,
+        owner: TicketOwner::Block([6, 7, 8]),
+        chunk: (9, 10),
+        natural_spawning: true,
+    };
+    let mut tickets = ModTickets::default();
+    tickets.insert(active.clone());
+    tickets.insert(absent.clone());
+    initial
+        .save_mod_tickets(&tickets, |slot| match slot {
+            0 => Some("test:active"),
+            1 => Some("test:absent"),
+            _ => None,
+        })
+        .unwrap();
+
+    // Simulate idle-close and reopen with a fresh SaveDir that never calls
+    // keep_inactive_mod_tickets. Dropping the active ticket removes only the
+    // registered controller's entry; saving twice must not duplicate or lose
+    // the absent controller's record.
+    let reopened = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    assert_eq!(
+        reopened.load_mod_tickets(|id| (id == "test:active").then_some(0)),
+        [active]
+    );
+    let empty = ModTickets::default();
+    reopened
+        .save_mod_tickets(&empty, |_| Some("test:active"))
+        .unwrap();
+    reopened
+        .save_mod_tickets(&empty, |_| Some("test:active"))
+        .unwrap();
+
+    let check = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    assert!(
+        check
+            .load_mod_tickets(|id| (id == "test:active").then_some(0))
+            .is_empty()
+    );
+    assert_eq!(
+        check.load_mod_tickets(|id| (id == "test:absent").then_some(1)),
+        [absent]
+    );
+}
+
+#[test]
 fn saved_preset_editor_stems_supply_shapes_and_facts_below_pack_stems() {
     use super::*;
     use horizon_world::worldgen::overrides::{DIMENSIONS, WorldgenOverrides};
