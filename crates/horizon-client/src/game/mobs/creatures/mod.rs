@@ -9605,7 +9605,7 @@ impl Game<'_> {
                 && outline.is_none()
                 && !is_player
                 && mob.kind.id.starts_with("minecraft:")
-                && (0..6).all(|slot| mob.extra.slot_stack(slot).is_none())
+                && mob.extra.equipment.is_empty()
                 && beam.is_none()
                 && section_precheck
                 && super::native_entity_renderers::living_renderer(mob).is_none()
