@@ -149,7 +149,7 @@ impl Category {
         matches!(self, Self::Creature | Self::Misc)
     }
     pub fn despawn_distance(self) -> i32 {
-        if self == Self::WaterAmbient { 64 } else { 128 }
+        super::spawn_tuning::despawn_hard_distance(self == Self::WaterAmbient)
     }
 }
 
@@ -186,6 +186,7 @@ fn walk_target(s: Species) -> WalkTarget {
         S::Zombie
         | S::Husk
         | S::Drowned
+        | S::Frostbite
         | S::ZombieVillager
         | S::ZombifiedPiglin
         | S::Skeleton
@@ -847,11 +848,12 @@ fn vanilla_mobs_at<L: NaturalLevel>(
     let structures = l.structures_at(x, y, z, &|id| {
         (monster && id == "minecraft:fortress") || overrides.get(id, category.name()).is_some()
     });
-    if category == Category::Monster
-        && name_at(l, x, y - 1, z) == "minecraft:nether_bricks"
+    // Only a fortress can make the block below affect the list.
+    if monster
         && structures
             .iter()
             .any(|s| s.id == "minecraft:fortress" && s.in_bounds)
+        && name_at(l, x, y - 1, z) == "minecraft:nether_bricks"
     {
         return fortress_enemies();
     }
@@ -968,6 +970,9 @@ impl PlayerCells {
         out.sort_unstable();
     }
 }
+
+/// Up to this many players, a chunk's close players are found by testing each one.
+const FEW_PLAYERS: usize = 4;
 
 /// A player as the spawn caps see it.
 #[derive(Clone, Copy, Debug)]
@@ -1159,7 +1164,26 @@ impl SpawnState {
         });
         start as usize..(start + len) as usize
     }
+    /// Whether `players[i]` is one of `getPlayersCloseForSpawning`'s for the chunk: a non-spectator
+    /// within 128 blocks of its centre. (That also puts the player within 8 chunks of it, the tracker's
+    /// range that `within_8` narrows the players to.)
+    fn close_for_spawning(&self, i: usize, cx: i32, cz: i32) -> bool {
+        let p = &self.players[i];
+        let (dx, dz) = (
+            f64::from(cx * 16 + 8) - p.position[0],
+            f64::from(cz * 16 + 8) - p.position[2],
+        );
+        !p.spectator && dx * dx + dz * dz < 16384.0
+    }
     fn add_local(&mut self, cx: i32, cz: i32, category: Category) {
+        if self.players.len() <= FEW_PLAYERS {
+            for i in 0..self.players.len() {
+                if self.close_for_spawning(i, cx, cz) {
+                    self.player_counts[i][category.index()] += 1;
+                }
+            }
+            return;
+        }
         for i in self.players_near(cx, cz) {
             self.player_counts[self.near_list[i]][category.index()] += 1;
         }
@@ -1175,8 +1199,15 @@ impl SpawnState {
     pub fn can_spawn_local(&mut self, category: Category, cx: i32, cz: i32) -> bool {
         // A player with nothing counted yet can spawn while the cap is above
         // zero, as vanilla's always are.
-        let near = self.players_near(cx, cz);
         let max = category.max(&self.limits);
+        if self.players.len() <= FEW_PLAYERS {
+            // With a few players, a look at each beats the cells and the per-chunk cache.
+            return (0..self.players.len()).any(|i| {
+                self.close_for_spawning(i, cx, cz)
+                    && i64::from(self.player_counts[i][category.index()]) < max
+            });
+        }
+        let near = self.players_near(cx, cz);
         self.near_list[near]
             .iter()
             .any(|&p| i64::from(self.player_counts[p][category.index()]) < max)
@@ -1306,7 +1337,6 @@ pub struct Spawned {
 }
 
 /// `NaturalSpawner.spawnForChunk` for the categories already filtered.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_for_chunk<L: NaturalLevel, R: RandomSource>(
     l: &L,
     random: &mut R,
@@ -1347,7 +1377,6 @@ pub fn spawn_category_for_chunk<L: NaturalLevel, R: RandomSource>(
 }
 /// `NaturalSpawner.spawnCategoryForPosition` with the spawn state's
 /// `canSpawn` and `afterSpawn`.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_category_for_position<L: NaturalLevel, R: RandomSource>(
     l: &L,
     random: &mut R,
@@ -1506,6 +1535,11 @@ impl Nearest {
             return None;
         }
         let distance = |p: &[f64; 3]| (p[0] - x).powi(2) + (p[1] - y).powi(2) + (p[2] - z).powi(2);
+        // A lone player is already the nearest. Avoid copying and filtering
+        // the list for every start in a single-player region.
+        if let [player] = all {
+            return Some(distance(player));
+        }
         let (sx, sz) = self.start;
         if (x - sx).abs() > Self::MARGIN || (z - sz).abs() > Self::MARGIN {
             return all.iter().map(distance).reduce(f64::min);
@@ -1597,7 +1631,6 @@ fn right_distance<L: NaturalLevel>(l: &L, chunk: (i32, i32), pos: [i32; 3], dist
 }
 /// `isValidSpawnPostitionForType`, for the entry's type (`mob_type`).
 /// `listed`: the position is where the entry was picked from `mobsAt`.
-#[allow(clippy::too_many_arguments)]
 fn valid_position_for_type<L: NaturalLevel, R: RandomSource>(
     l: &L,
     random: &mut R,
@@ -1662,7 +1695,6 @@ pub enum GenEvent {
 /// `NaturalSpawner.spawnMobsForChunkGeneration`: creature packs placed on
 /// the chunk's surface. `rules` is the region's random, which the spawn
 /// predicates and `spawn` (finalizeSpawn) draw from.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_mobs_for_chunk_generation<L: NaturalLevel, R: RandomSource, Q: RandomSource>(
     l: &L,
     source: [i32; 3],
@@ -1978,6 +2010,88 @@ mod tests {
         assert!(state.can_spawn_local(Category::Monster, 0, 0));
     }
 
+    /// Configured `[entities.spawn_limits]` resolve onto vanilla defaults, allow `0` to disable a
+    /// category, and feed directly into vanilla's `LocalMobCapCalculator` including overlapping
+    /// players within 128 blocks.
+    #[test]
+    fn configured_spawn_limits_apply_to_global_and_overlapping_per_player_caps() {
+        let cfg = horizon_server_files::mob_spawning::SpawnLimitsConfig {
+            monster: Some(3),
+            ambient: Some(0),
+            ..Default::default()
+        };
+        let limits = super::super::spawn_tuning::resolve_spawn_limits(&cfg);
+        assert_eq!(limits.monster, 3);
+        assert_eq!(limits.ambient, 0);
+        assert_eq!(limits.creature, SpawnLimits::VANILLA.creature);
+        assert_eq!(limits.water_ambient, SpawnLimits::VANILLA.water_ambient);
+
+        // Two players 112 blocks apart (7 chunks): chunk (3, 0) is within 128 blocks of both,
+        // chunk (-5, 0) is only within 128 blocks of player 0, and chunk (12, 0) is only within
+        // 128 blocks of player 1.
+        let players = vec![
+            SpawnPlayer {
+                position: [8.0, 64.0, 8.0],
+                spectator: false,
+            },
+            SpawnPlayer {
+                position: [120.0, 64.0, 8.0],
+                spectator: false,
+            },
+        ];
+
+        // 1. Category set to 0 cannot spawn globally or locally even with zero mobs present.
+        let mut zero = SpawnState::uncounted(578, players.clone()).with_limits(limits);
+        assert!(!zero.can_spawn_global(Category::Ambient));
+        assert!(!zero.can_spawn_local(Category::Ambient, 0, 0));
+        assert!(
+            !zero
+                .filtered_categories(true, true)
+                .contains(&Category::Ambient)
+        );
+
+        // 2. Mobs in the shared overlap chunk (3, 0) count toward BOTH players: 3 monsters there
+        //    fill both players' local cap of 3, stopping spawns in exclusive and shared chunks.
+        let mut shared = SpawnState::uncounted(578, players.clone()).with_limits(limits);
+        for _ in 0..3 {
+            shared.add_local(3, 0, Category::Monster);
+            shared.counts[Category::Monster.index()] += 1;
+        }
+        assert!(
+            shared.can_spawn_global(Category::Monster),
+            "global cap is 3 * 578 / 289 = 6"
+        );
+        assert!(!shared.can_spawn_local(Category::Monster, -5, 0));
+        assert!(!shared.can_spawn_local(Category::Monster, 3, 0));
+        assert!(!shared.can_spawn_local(Category::Monster, 12, 0));
+
+        // 3. Mobs only near player 0 ((-5, 0)) cap player 0's exclusive area at 3 without starving
+        //    player 1's exclusive area ((12, 0)), while the overlap chunk ((3, 0)) still allows
+        //    spawning for under-cap player 1 per vanilla LocalMobCapCalculator.
+        let mut split = SpawnState::uncounted(578, players).with_limits(limits);
+        for _ in 0..3 {
+            split.add_local(-5, 0, Category::Monster);
+            split.counts[Category::Monster.index()] += 1;
+        }
+        assert!(!split.can_spawn_local(Category::Monster, -5, 0));
+        assert!(split.can_spawn_local(Category::Monster, 12, 0));
+        assert!(split.can_spawn_local(Category::Monster, 3, 0));
+    }
+
+    #[test]
+    fn category_despawn_distance_follows_configured_hard_range() {
+        assert_eq!(Category::Monster.despawn_distance(), 128);
+        assert_eq!(Category::WaterAmbient.despawn_distance(), 64);
+        super::super::spawn_tuning::with_despawn_ranges(Some(28), Some(80), || {
+            assert_eq!(Category::Monster.despawn_distance(), 80);
+            assert_eq!(Category::WaterAmbient.despawn_distance(), 64);
+        });
+        super::super::spawn_tuning::with_despawn_ranges(Some(20), Some(48), || {
+            assert_eq!(Category::Monster.despawn_distance(), 48);
+            assert_eq!(Category::WaterAmbient.despawn_distance(), 48);
+        });
+    }
+
     /// The flags take categories away from vanilla's choice and never add one back: the
     /// `spawn_monsters` rule off keeps monsters out whatever the flag says.
     #[test]
@@ -2038,6 +2152,41 @@ mod tests {
         attempt_counters(true);
         crate::spans::enable(false);
         assert_eq!((attempts.get() - before.0, spawns.get() - before.1), (7, 3));
+    }
+
+    /// A few players are tested one by one, as the cells find them for more: the same chunks are
+    /// near the same players, and the caps read and count the same.
+    #[test]
+    fn few_players_cap_like_many() {
+        let at = |x: f64, z: f64, spectator: bool| SpawnPlayer {
+            position: [x, 64.0, z],
+            spectator,
+        };
+        let near = vec![
+            at(0.5, 0.5, false),
+            at(100.0, -90.0, false),
+            at(-60.0, 30.0, true),
+        ];
+        // Players far off the area tested push the count past the direct path.
+        let mut many = near.clone();
+        many.extend((0..6).map(|i| at(50_000.0 + f64::from(i) * 300.0, 40_000.0, false)));
+        let mut few = SpawnState::uncounted(289, near);
+        let mut wide = SpawnState::uncounted(289, many);
+        assert!(few.players.len() <= FEW_PLAYERS && wide.players.len() > FEW_PLAYERS);
+        for (n, cx) in (-12..=12).enumerate() {
+            for cz in (-12..=12).step_by(3) {
+                let category = Category::SPAWNING[n % Category::SPAWNING.len()];
+                assert_eq!(
+                    few.can_spawn_local(category, cx, cz),
+                    wide.can_spawn_local(category, cx, cz),
+                    "({cx}, {cz})"
+                );
+                few.add_local(cx, cz, category);
+                wide.add_local(cx, cz, category);
+            }
+        }
+        assert_eq!(few.player_counts[..3], wide.player_counts[..3]);
+        assert!(few.player_counts.iter().flatten().any(|&c| c > 0));
     }
 
     /// The grid finds the players whose chunk is within 8 of a chunk on both
