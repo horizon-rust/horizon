@@ -34,7 +34,13 @@ impl Game<'_> {
                 self.remote_sweep_event(&kind, living);
                 // Boats, minecarts and End crystals override `Entity.hurtClient` to return true,
                 // so a sprint hit runs the attacker's side of `causeExtraKnockback`.
-                if !living && kind != "minecraft:tnt" {
+                if !living
+                    && kind != "minecraft:tnt"
+                    && !self
+                        .remote
+                        .as_ref()
+                        .is_some_and(|r| r.general_entities.shown(id).is_some())
+                {
                     self.remote_attacker_extra_knockback();
                 }
             }
