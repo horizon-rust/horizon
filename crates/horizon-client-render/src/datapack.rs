@@ -783,6 +783,51 @@ pub struct DataStore {
 /// `recipe/`, `recipe_filter/`, `loot_table/`, `advancement/`, `trade_set/`,
 /// `villager_trade/`, `dialog/`, `damage_type/`, `dimension_type/`, `data_maps/`, enchantments, songs,
 /// instruments, painting variants, predicates, item modifiers, trim materials/patterns, or `tags/<sub>/`.
+/// The contents of the files of a mod pack that `load_impl` keeps (the ones with a content id),
+/// read on several threads; the entry of a file left alone or unreadable is `None` and is read
+/// when it is handled, as before.
+fn prefetch(pack: &DataPack, files: &[String], builtin: bool) -> Vec<Option<Vec<u8>>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let wanted = |f: &String| !builtin && content_id(f).is_some();
+    let threads = horizon_threads::worker_count().min(files.len() / 64 + 1);
+    if threads <= 1 {
+        return files.iter().map(|_| None).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let results: std::sync::Mutex<Vec<Option<Vec<u8>>>> =
+        std::sync::Mutex::new(files.iter().map(|_| None).collect());
+    let work = || {
+        loop {
+            let first = next.fetch_add(64, Ordering::Relaxed);
+            if first >= files.len() {
+                break;
+            }
+            let last = (first + 64).min(files.len());
+            let read: Vec<Option<Vec<u8>>> = files[first..last]
+                .iter()
+                .map(|f| wanted(f).then(|| pack.read(f)).flatten())
+                .collect();
+            let mut results = results.lock().unwrap_or_else(|e| e.into_inner());
+            for (slot, bytes) in results[first..last].iter_mut().zip(read) {
+                *slot = bytes;
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            if std::thread::Builder::new()
+                .name("datapack-read".into())
+                .spawn_scoped(scope, work)
+                .is_err()
+            {
+                break;
+            }
+        }
+        work();
+    });
+    results.into_inner().unwrap_or_else(|e| e.into_inner())
+}
+
 fn content_id(file: &str) -> Option<String> {
     let rest = file.strip_prefix("data/")?;
     let (ns, rest) = rest.split_once('/')?;
@@ -934,7 +979,8 @@ impl DataStore {
             // listed by both kinds: handle every file once.
             let mut seen = std::collections::BTreeSet::new();
             let builtin = pack.id == "vanilla";
-            for f in pack.list_kinds(&[
+            let files: Vec<String> = pack
+                .list_kinds(&[
                 "advancement",
                 "banner_pattern",
                 "damage_type",
@@ -957,18 +1003,36 @@ impl DataStore {
                 "trim_material",
                 "trim_pattern",
                 "villager_trade",
-            ]) {
-                if !seen.insert(f.clone()) {
-                    continue;
+            ])
+                .into_iter()
+                .filter(|f| seen.insert(f.clone()))
+                .collect();
+            // A mod pack's files are read before they are handled: each read is an open() on a
+            // tree of hard links, and 52,000 of them one after the other were seconds of the
+            // world opening on a handheld. The handling below is unchanged and in the same order.
+            let mut prefetched = prefetch(pack, &files, builtin);
+            fn read<'a>(
+                prefetched: &'a [Option<Vec<u8>>],
+                pack: &DataPack,
+                index: usize,
+                f: &str,
+            ) -> Option<std::borrow::Cow<'a, [u8]>> {
+                match &prefetched[index] {
+                    Some(bytes) => Some(std::borrow::Cow::Borrowed(bytes.as_slice())),
+                    None => pack.read(f).map(std::borrow::Cow::Owned),
                 }
+            }
+            for (index, f) in files.iter().enumerate() {
+                let f = f.clone();
+
                 // Preserve JSON stacks independently of the command views
                 // below. World-table readers evaluate the winning resource's
                 // conditions using their captured server inventory.
                 if !builtin
                     && let Some(id) = content_id(&f)
-                    && let Some(bytes) = pack.read(&f)
+                    && let Some(bytes) = read(&prefetched, pack, index, &f)
                 {
-                    s.files.entry(id).or_default().push(bytes);
+                    s.files.entry(id).or_default().push(bytes.into_owned());
                 }
                 if let Some(id) = resource_id(&f, "function", ".mcfunction") {
                     // `ServerFunctionLibrary.reload` compiles only the top
@@ -994,7 +1058,7 @@ impl DataStore {
                         }
                     }
                 } else if let Some(id) = resource_id(&f, "tags/function", ".json")
-                    && let Some(bytes) = pack.read(&f)
+                    && let Some(bytes) = read(&prefetched, pack, index, &f)
                     && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
                 {
                     let mut entries = tag_entries(&v);
@@ -1011,17 +1075,17 @@ impl DataStore {
                     }
                     slot.extend(entries);
                 } else if let Some(id) = resource_id(&f, "predicate", ".json")
-                    && let Some(bytes) = pack.read(&f)
+                    && let Some(bytes) = read(&prefetched, pack, index, &f)
                     && let Ok(v) = serde_json::from_slice(&bytes)
                 {
                     s.predicates.insert(id, v);
                 } else if let Some(id) = resource_id(&f, "item_modifier", ".json")
-                    && let Some(bytes) = pack.read(&f)
+                    && let Some(bytes) = read(&prefetched, pack, index, &f)
                     && let Ok(v) = serde_json::from_slice(&bytes)
                 {
                     s.item_modifiers.insert(id, v);
                 } else if let Some(id) = resource_id(&f, "tags/slot_source", ".json")
-                    && let Some(bytes) = pack.read(&f)
+                    && let Some(bytes) = read(&prefetched, pack, index, &f)
                     && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes)
                 {
                     let mut entries = tag_entries(&v);
@@ -1056,6 +1120,8 @@ impl DataStore {
                         Err(error) => s.slot_source_errors.push((id, error)),
                     }
                 }
+                // Let go of what this file's turn read: the pack's files are not held twice.
+                prefetched[index] = None;
             }
         }
         if let Some(conditions) = conditions {
