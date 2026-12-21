@@ -89,13 +89,18 @@ took up to about 7 GB. With several jobs and the default 2 GB of swap, the kerne
 `Out of memory: Killed process ... (rustc)` in `dmesg`). Build the engine with one job and a temporary swap file:
 
 ```sh
-sudo fallocate -l 8G /var/tmp/build.swap && sudo chmod 600 /var/tmp/build.swap
-sudo mkswap /var/tmp/build.swap && sudo swapon /var/tmp/build.swap
+swap=$(sudo mktemp /var/tmp/build.XXXXXX.swap)
 export RUSTFLAGS="-C target-cpu=cortex-a76"   # the Pi 5's cores; replaces .cargo/config.toml's -Zthreads=8
-cargo build --release --locked -j3 -p horizon-server -p horizon-prepare
-cargo build --release --locked -j1 -p horizon-game --no-default-features --bin horizon-client
-sudo swapoff /var/tmp/build.swap && sudo rm /var/tmp/build.swap
+sudo fallocate -l 8G "$swap" && sudo mkswap "$swap" && sudo swapon "$swap" &&
+  cargo build --release --locked -j3 -p horizon-server -p horizon-prepare &&
+  cargo build --release --locked -j1 -p horizon-game --no-default-features --bin horizon-client &&
+  mkdir -p server-bin &&
+  cp target/release/horizon-server target/release/horizon-prepare server-bin/ &&
+  cp target/release/horizon-client server-bin/horizon-engine
+sudo swapoff "$swap"; sudo rm "$swap"   # run this even if a step above failed
 ```
+
+The copy only happens if both builds succeed; then run the two `./server-bin` checks above.
 
 Setting `RUSTFLAGS` replaces the repository's `-Zthreads=8`, whose eight front-end threads also cost memory; use
 `-C target-cpu=native` or leave it empty on other boards. On a Raspberry Pi 5 (8 GB, Raspberry Pi OS 64-bit, Debian
