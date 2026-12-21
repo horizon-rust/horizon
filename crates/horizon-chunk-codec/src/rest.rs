@@ -177,8 +177,23 @@ pub(crate) fn check_coords(x: i32, z: i32) -> io::Result<()> {
 }
 
 pub(crate) fn rest(base: &[u8], delta: Option<&[u8]>) -> io::Result<NamedTag> {
+    rest_at(base, delta, None)
+}
+
+pub(crate) fn rest_at(
+    base: &[u8],
+    delta: Option<&[u8]>,
+    expected: Option<(i32, i32)>,
+) -> io::Result<NamedTag> {
     let (header, _, mut tail) = Header::split(base)?;
     header.require_base()?;
+    if let Some((x, z)) = expected
+        && (header.x, header.z) != (x, z)
+    {
+        return Err(invalid(
+            "native chunk header position disagrees with store key",
+        ));
+    }
     if let Some(delta) = delta {
         let (overlay, _, delta_tail) = Header::split(delta)?;
         if overlay.mask_for(&header)?.is_some() {
@@ -191,7 +206,14 @@ pub(crate) fn rest(base: &[u8], delta: Option<&[u8]>) -> io::Result<NamedTag> {
             tail.take(MIN_TICK_BYTES - 1)?;
         }
     }
-    tail.nbt()
+    let tag = tail.nbt()?;
+    if let Some((x, z)) = expected
+        && (tag.tag.get("xPos") != Some(&horizon_core::nbt::Tag::Int(x))
+            || tag.tag.get("zPos") != Some(&horizon_core::nbt::Tag::Int(z)))
+    {
+        return Err(invalid("native rest NBT disagrees with the chunk position"));
+    }
+    Ok(tag)
 }
 
 #[cfg(test)]

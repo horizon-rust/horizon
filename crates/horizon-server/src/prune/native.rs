@@ -1,8 +1,17 @@
+//! Native chunk storage (`chunks.horizon/` `SectorStore`) pruning.
+//!
+//! Unlike Anvil, each 32x32 native region stores terrain (`KIND_CHUNK`), cumulative deltas
+//! (`KIND_PART`), entities (`KIND_ENTITIES`), and POI (`KIND_POI`) inside a single `r.X.Z.sr`
+//! file. Deletions for one region commit atomically via `SectorStore::write` + `sync`
+//! (`commit_each_flush = true`, `recover_whole_regions = true`), so no `.horizon-prune`
+//! staging journal is created; on interruption, `SectorStore` recovery settles each region
+//! whole as either pre- or post-deletion.
+
 use super::{Bits, Chunk, Outcome, Tally, listed, parallel, report, slot, spawn_chunk};
 use horizon_chunk_store::{
     KIND_CHUNK, KIND_ENTITIES, KIND_PART, KIND_POI, Key, RecordStore, Write,
     sector::{SectorOptions, SectorStore, format::HEADER_BYTES},
-    vfs::{RealVfs, SyncMode, Vfs},
+    vfs::{RealVfs, SyncMode, VFile, Vfs},
 };
 use horizon_platform::world::{
     nbt::Tag,
@@ -22,6 +31,59 @@ use std::{
 const NATIVE_KINDS: [u8; 4] = [KIND_CHUNK, KIND_PART, KIND_ENTITIES, KIND_POI];
 const ANVIL_DIRS: [&str; 3] = ["region", "entities", "poi"];
 
+/// A read-only `Vfs` wrapper for dry runs that opens existing files without requesting write
+/// access (and without following symlinks) and refuses every mutating operation.
+struct ReadOnlyVfs(RealVfs);
+
+impl Vfs for ReadOnlyVfs {
+    fn open(&self, path: &Path, create: bool) -> io::Result<Arc<dyn VFile>> {
+        if create {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "read-only dry-run VFS refuses file creation",
+            ));
+        }
+        self.0.open_read_only(path)
+    }
+
+    fn open_read_only(&self, path: &Path) -> io::Result<Arc<dyn VFile>> {
+        self.0.open_read_only(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.0.exists(path)
+    }
+
+    fn remove(&self, _: &Path) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "read-only dry-run VFS",
+        ))
+    }
+
+    fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "read-only dry-run VFS",
+        ))
+    }
+
+    fn list(&self, dir: &Path) -> io::Result<Vec<PathBuf>> {
+        self.0.list(dir)
+    }
+
+    fn create_dir_all(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "read-only dry-run VFS",
+        ))
+    }
+
+    fn sync_dir(&self, _: &Path) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 enum NativeScan {
     Read {
         present: Bits,
@@ -33,17 +95,7 @@ enum NativeScan {
 }
 
 fn native_inhabited(base: &[u8], delta: Option<&[u8]>, x: i32, z: i32) -> Option<i64> {
-    let tag = horizon_chunk_codec::read_tag_with_delta(base, delta).ok()?;
-    if let Some(Tag::Int(tx)) = tag.tag.get("xPos")
-        && *tx != x
-    {
-        return None;
-    }
-    if let Some(Tag::Int(tz)) = tag.tag.get("zPos")
-        && *tz != z
-    {
-        return None;
-    }
+    let tag = horizon_chunk_codec::read_tag_for_position(base, delta, x, z).ok()?;
     match tag.tag.get("InhabitedTime") {
         Some(Tag::Long(t)) => Some(*t),
         _ => None,
@@ -100,13 +152,84 @@ fn center_for(id: &str, spawn: Chunk) -> Chunk {
     }
 }
 
+/// Verify `store_dir` is a real directory containing only regular, non-symlink files before
+/// opening `SectorStore` (preventing symlinked `commit.sec` or region files from being followed).
+fn require_flat_native_store(store_dir: &Path) -> Result<(), String> {
+    let meta =
+        fs::symlink_metadata(store_dir).map_err(|e| format!("{}: {e}", store_dir.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "{} is not a native store directory",
+            store_dir.display()
+        ));
+    }
+    for entry in fs::read_dir(store_dir).map_err(|e| format!("{}: {e}", store_dir.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", store_dir.display()))?;
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if file_type.is_symlink() {
+            return Err(format!("symlink inside native store: {}", path.display()));
+        }
+        if !file_type.is_file() {
+            return Err(format!(
+                "non-file entry inside native store: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a directory named `region`, `entities`, or `poi` is Anvil chunk storage rather than
+/// a dimension folder (such as `my_mod:region` or `my_mod:outer/poi`) holding nested storage.
+fn is_anvil_storage_dir(path: &Path) -> Result<bool, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("symlink below the world root: {}", path.display()));
+    }
+    if !meta.is_dir() {
+        return Ok(true);
+    }
+    let mut has_subdir = false;
+    for entry in fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", path.display()))?;
+        let entry_path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", entry_path.display()))?;
+        if file_type.is_symlink() {
+            return Err(format!(
+                "symlink below the world root: {}",
+                entry_path.display()
+            ));
+        }
+        if file_type.is_dir() {
+            has_subdir = true;
+            continue;
+        }
+        if entry_path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mca") || ext.eq_ignore_ascii_case("mcc"))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(!has_subdir)
+}
+
 fn has_anvil_dirs(folder: &Path) -> Result<bool, String> {
     for name in ANVIL_DIRS {
         let path = folder.join(name);
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{}: {e}", path.display())),
-            Ok(_) => return Ok(true),
+            Ok(_) => {
+                if is_anvil_storage_dir(&path)? {
+                    return Ok(true);
+                }
+            }
         }
     }
     Ok(false)
@@ -142,12 +265,10 @@ fn native_dimensions(world: &Path, spawn: Chunk) -> Result<Vec<(String, PathBuf,
                     store.display()
                 ));
             }
-            Ok(_) => {
-                matches!(
-                    store_dir_kind(&store).map_err(|e| format!("{}: {e}", store.display()))?,
-                    StoreDir::Native | StoreDir::Empty
-                )
-            }
+            Ok(_) => matches!(
+                store_dir_kind(&store).map_err(|e| format!("{}: {e}", store.display()))?,
+                StoreDir::Native | StoreDir::Empty
+            ),
         };
         if has_anvil_dirs(&folder)? {
             return Err(format!(
@@ -156,6 +277,7 @@ fn native_dimensions(world: &Path, spawn: Chunk) -> Result<Vec<(String, PathBuf,
             ));
         }
         if has_store {
+            require_flat_native_store(&store)?;
             out.push((id.to_owned(), folder, center_for(id, spawn)));
         }
     }
@@ -208,14 +330,20 @@ fn walk_native_dimensions(
         let name = entry.file_name();
         let name_str = name.to_str();
         if depth < 2 {
-            if depth == 1
-                && name_str == Some(NATIVE_STORE)
-                && file_type.is_dir()
-                && store_dir_kind(&path).map_err(|e| format!("{}: {e}", path.display()))?
-                    == StoreDir::Dimension
-            {
-                subdirs.push(path);
-                continue;
+            if depth == 1 && file_type.is_dir() {
+                if name_str == Some(NATIVE_STORE)
+                    && store_dir_kind(&path).map_err(|e| format!("{}: {e}", path.display()))?
+                        == StoreDir::Dimension
+                {
+                    subdirs.push(path);
+                    continue;
+                }
+                if name_str.is_some_and(|n| ANVIL_DIRS.contains(&n))
+                    && !is_anvil_storage_dir(&path)?
+                {
+                    subdirs.push(path);
+                    continue;
+                }
             }
             if matches!(
                 name_str,
@@ -249,12 +377,19 @@ fn walk_native_dimensions(
                     ));
                 }
                 match store_dir_kind(&path).map_err(|e| format!("{}: {e}", path.display()))? {
-                    StoreDir::Native | StoreDir::Empty => has_native_store = true,
+                    StoreDir::Native | StoreDir::Empty => {
+                        require_flat_native_store(&path)?;
+                        has_native_store = true;
+                    }
                     StoreDir::Dimension => subdirs.push(path),
                 }
             }
             Some(folder) if ANVIL_DIRS.contains(&folder) => {
-                has_anvil_dir = true;
+                if is_anvil_storage_dir(&path)? {
+                    has_anvil_dir = true;
+                } else {
+                    subdirs.push(path);
+                }
             }
             Some(
                 ".horizon-prune"
@@ -336,7 +471,7 @@ pub(super) fn run_native(
     let dims = native_dimensions(world, spawn)?;
 
     // A radius past i32 keeps everything rather than wrapping negative and keeping nothing.
-    let r = i32::try_from(settings.spawn_radius).unwrap_or(i32::MAX);
+    let r = i64::from(i32::try_from(settings.spawn_radius).unwrap_or(i32::MAX));
     let ring = settings.ring as i32;
     let mut tallies = Vec::new();
     let mut errors = Vec::new();
@@ -344,7 +479,12 @@ pub(super) fn run_native(
 
     for (dim_id, folder, center) in dims {
         let store_dir = folder.join(NATIVE_STORE);
-        let vfs: Arc<dyn Vfs> = Arc::new(RealVfs::new(SyncMode::Full));
+        require_flat_native_store(&store_dir)?;
+        let vfs: Arc<dyn Vfs> = if delete {
+            Arc::new(RealVfs::new(SyncMode::Full))
+        } else {
+            Arc::new(ReadOnlyVfs(RealVfs::new(SyncMode::None)))
+        };
         let store = SectorStore::open(
             vfs,
             &store_dir,
@@ -367,7 +507,10 @@ pub(super) fn run_native(
         });
         let regions: BTreeMap<Chunk, NativeScan> = rks.iter().copied().zip(scans).collect();
 
-        let near_spawn = |c: Chunk| (c.0 - center.0).abs() <= r && (c.1 - center.1).abs() <= r;
+        let near_spawn = |c: Chunk| {
+            (i64::from(c.0) - i64::from(center.0)).abs() <= r
+                && (i64::from(c.1) - i64::from(center.1)).abs() <= r
+        };
         let mine: HashSet<Chunk> = keep
             .iter()
             .filter(|(d, _, _)| *d == dim_id)
@@ -387,6 +530,7 @@ pub(super) fn run_native(
         let mut t = Tally::default();
         t.before[0] = region_bytes(&store_dir, &rks);
         let mut work: Vec<(Chunk, Bits)> = Vec::new();
+        let mut readable_regions: Vec<(i32, i32)> = Vec::new();
 
         for (&(rx, rz), scan) in &regions {
             t.files += 1;
@@ -396,7 +540,10 @@ pub(super) fn run_native(
                     busy,
                     unreadable,
                     file_len,
-                } => (present, busy, *unreadable, *file_len),
+                } => {
+                    readable_regions.push((rx, rz));
+                    (present, busy, *unreadable, *file_len)
+                }
                 NativeScan::Failed(e) => {
                     errors.push(format!("{dim_id} r.{rx}.{rz}.sr: {e} (left as it is)"));
                     t.skipped += 1;
@@ -414,9 +561,13 @@ pub(super) fn run_native(
                     t.spawn += 1;
                 } else if busy.has(i) {
                     t.busy += 1;
-                } else if (-ring..=ring)
-                    .any(|dx| (-ring..=ring).any(|dz| kept((c.0 + dx, c.1 + dz))))
-                {
+                } else if (-ring..=ring).any(|dx| {
+                    (-ring..=ring).any(|dz| {
+                        c.0.checked_add(dx)
+                            .zip(c.1.checked_add(dz))
+                            .is_some_and(kept)
+                    })
+                }) {
                     t.ring += 1;
                 } else {
                     gone.set(i);
@@ -426,7 +577,13 @@ pub(super) fn run_native(
                 continue;
             }
             t.pruned += u64::from(gone.count());
-            t.emptied += u64::from(gone.count() == present.count());
+            let has_retained = NATIVE_KINDS.iter().any(|&kind| {
+                store
+                    .keys_in_region(kind, rx, rz)
+                    .map(|keys| keys.into_iter().any(|k| !gone.has(slot((k.x, k.z)))))
+                    .unwrap_or(true)
+            });
+            t.emptied += u64::from(!has_retained);
             if !delete {
                 let mut est = 0_u64;
                 for i in (0..1024).filter(|&i| gone.has(i)) {
@@ -456,13 +613,13 @@ pub(super) fn run_native(
                 let commit_result = store.write(&batch).and_then(|()| store.sync());
                 if let Err(e) = commit_result {
                     return Err(format!(
-                        "Chunk prune failed in {dim_id} r.{rx}.{rz}.sr: {e}. {committed_chunks} chunks committed before this region; this region was rolled back. No successful deletion report was produced."
+                        "Chunk prune failed in {dim_id} r.{rx}.{rz}.sr: {e}. {committed_chunks} chunks committed before this region; this region may or may not have committed or rolled back. No successful deletion report was produced."
                     ));
                 }
                 committed_chunks += u64::from(gone.count());
             }
-            if !work.is_empty() {
-                store.maintain_untidy().map_err(|e| {
+            if !readable_regions.is_empty() {
+                store.maintain_regions(&readable_regions).map_err(|e| {
                     format!(
                         "Chunk prune compaction failed in {dim_id}: {e}. {committed_chunks} chunks committed before compaction failed."
                     )

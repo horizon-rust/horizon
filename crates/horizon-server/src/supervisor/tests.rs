@@ -90,7 +90,7 @@ fn a_prune_that_rolled_back_still_lets_the_server_start() {
 
 #[test]
 fn native_dry_run_runs_synchronously_before_game_start_and_delete_prunes() {
-    let (dir, ow) = prune::tests::native_world("supervisor-native-prune");
+    let (dir, ow) = prune::native_tests::native_world("supervisor-native-prune");
     let store_dir = ow.join(horizon_platform::world::world_storage::NATIVE_STORE);
     let r2_before = std::fs::read(store_dir.join("r.2.0.sr")).unwrap();
     let toml_dry = format!(

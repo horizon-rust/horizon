@@ -193,6 +193,32 @@ pub fn read_tag_with_delta(base: &[u8], delta: Option<&[u8]>) -> io::Result<Name
     }
 }
 
+/// Like [`read_tag_with_delta`], and also verifies that the native header coordinates (when
+/// native) and the NBT `xPos`/`zPos` integer tags match `(x, z)`.
+pub fn read_tag_for_position(
+    base: &[u8],
+    delta: Option<&[u8]>,
+    x: i32,
+    z: i32,
+) -> io::Result<NamedTag> {
+    match base.first() {
+        Some(&NATIVE_NONE | &NATIVE_LZ4 | &NATIVE_ZSTD) => {
+            let base = native_payload(base)?;
+            let delta = delta.map(native_payload).transpose()?;
+            rest::rest_at(&base, delta.as_deref(), Some((x, z)))
+        }
+        _ => {
+            let tag = read_nbt_record(base)?;
+            if tag.tag.get("xPos") != Some(&horizon_core::nbt::Tag::Int(x))
+                || tag.tag.get("zPos") != Some(&horizon_core::nbt::Tag::Int(z))
+            {
+                return Err(invalid("chunk NBT disagrees with the chunk position"));
+            }
+            Ok(tag)
+        }
+    }
+}
+
 fn read_nbt_record(record: &[u8]) -> io::Result<NamedTag> {
     match checked_frame(record)?.split_first() {
         Some((&NBT_NONE, bytes)) => parse_nbt(bytes),

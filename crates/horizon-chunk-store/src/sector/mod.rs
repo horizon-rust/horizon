@@ -937,6 +937,35 @@ impl SectorStore {
             total += step;
         }
     }
+
+    /// Run maintenance to completion over any region in `regions` that has free holes or
+    /// excess file tail, plus any region already dirtied in this session, without touching
+    /// other (potentially damaged) region files.
+    pub fn maintain_regions(&self, regions: &[(i32, i32)]) -> io::Result<u64> {
+        for &rk in regions {
+            let Some(region) = self.region(rk, false)? else {
+                continue;
+            };
+            if region.damaged.is_some() {
+                continue;
+            }
+            let needs_work = {
+                let mut w = region.w.lock().unwrap();
+                if w.suspect {
+                    false
+                } else {
+                    let end = ((w.alloc().end as u64) << region.shift).max(format::HEADER_BYTES);
+                    let len = region.file.len()?;
+                    let holes = w.alloc().holes() > 0;
+                    holes || len > end
+                }
+            };
+            if needs_work {
+                self.writer.lock().unwrap().untidy.insert(rk);
+            }
+        }
+        self.maintain_untidy()
+    }
     fn maintain_locked(
         &self,
         writer: &mut Writer,
@@ -1035,8 +1064,19 @@ impl SectorStore {
                 writer.dirty.insert(rk, region.clone());
                 let bytes = region.stage_index_below(epoch, limit)?;
                 if bytes != 0 {
-                    relocated = true;
-                    writer.moved = true;
+                    // Flush and truncate in the same pass so `maintain()` never leaves
+                    // a staged index behind while returning 0 record bytes moved.
+                    self.flush(writer)?;
+                    let mut w = region.w.lock().unwrap();
+                    let end = ((w.alloc().end as u64) << region.shift).max(format::HEADER_BYTES);
+                    let len = region.file.len()?;
+                    if len > end || writer.truncations.contains(&rk) {
+                        writer.truncations.insert(rk);
+                        region.file.set_len(end.min(len))?;
+                        region.file.sync()?;
+                        writer.truncations.remove(&rk);
+                    }
+                    drop(w);
                     charged += bytes.max(1);
                 }
             } else if relocated {
