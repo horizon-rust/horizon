@@ -16,6 +16,8 @@ const MAX_OTHER: u64 = 1 << 20;
 pub const MAX_TOTAL: u64 = 8 << 20;
 /// Files in a `.hshader`.
 const MAX_ENTRIES: usize = 512;
+/// Subfolder nesting depth inside a pack folder (also stops symlink loops).
+const MAX_DEPTH: usize = 16;
 /// Files a pack may hold beside its manifest and WGSL.
 const EXTRAS: [&str; 5] = [
     "README.md",
@@ -188,7 +190,7 @@ impl Pack {
     pub fn read(path: &Path) -> Result<Pack, String> {
         let files = if path.is_dir() {
             let mut files = BTreeMap::new();
-            read_dir(path, "", &mut files, &mut 0)?;
+            read_dir(path, "", &mut files, &mut 0, 0)?;
             files
         } else {
             read_zip(path)?
@@ -300,13 +302,18 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// A folder's files, refused once they add up to more than [`MAX_TOTAL`] (`total` so far).
+/// A folder's files, refused once they add up to more than [`MAX_TOTAL`] (`total` so far)
+/// or nest deeper than [`MAX_DEPTH`] levels.
 fn read_dir(
     dir: &Path,
     prefix: &str,
     files: &mut BTreeMap<String, Vec<u8>>,
     total: &mut u64,
+    depth: usize,
 ) -> Result<(), String> {
+    if depth > MAX_DEPTH {
+        return Err(format!("over {MAX_DEPTH} folder levels deep"));
+    }
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -317,7 +324,7 @@ fn read_dir(
         let path = entry.path();
         let rel = format!("{prefix}{name}");
         if path.is_dir() {
-            read_dir(&path, &format!("{rel}/"), files, total)?;
+            read_dir(&path, &format!("{rel}/"), files, total, depth + 1)?;
         } else {
             let size = entry.metadata().map_err(|e| format!("{rel}: {e}"))?.len();
             if size > MAX_TOTAL {
