@@ -33,10 +33,29 @@ fn listing(base: &Path, tags: &[&str]) -> Releases {
     }
 }
 
-/// A Dist base whose hosts serve no signed list naming the SDK: the fetch's one refresh finds no
-/// such list and leaves the given trust alone, so the by-name signature path still fetches (#25144).
+/// When `or_refreshed`'s refresh finds no list naming the pin (or fails), the stored trust
+/// stays, so the by-name signature path still fetches; a listed pin never refreshes (#25144).
 #[test]
-fn a_dist_fetch_whose_refresh_finds_no_list_still_fetches_by_name() {
+fn a_pin_the_stored_list_lacks_refreshes_the_list_first() {
+    let base = tempfile::tempdir().unwrap();
+    let stale = |tags: &[&str]| Trust {
+        keys: Vec::new(),
+        kept_keys: Vec::new(),
+        list: Some(listing(base.path(), tags)),
+    };
+    let newer = format!("sdk-{BUILD}");
+    let listed = stale(&[newer.as_str()]).or_refreshed(BUILD, || panic!("a listed pin refreshed"));
+    assert!(listed.list.unwrap().tag(&newer).is_some());
+    let refreshed = stale(&[]).or_refreshed(BUILD, || Ok(stale(&[newer.as_str()])));
+    assert!(refreshed.list.unwrap().tag(&newer).is_some());
+    let offline = stale(&[]).or_refreshed(BUILD, || Err("offline".into()));
+    assert!(offline.list.unwrap().tag(&newer).is_none());
+}
+
+/// A Dist base whose hosts serve no signed list naming the SDK: `fetch` under a trust that
+/// trusts the signer still fetches by name, as it did before the refresh existed (#25144).
+#[test]
+fn a_dist_fetch_without_a_list_still_fetches_by_name() {
     let (base, key) = release(None);
     let port = serve(vec![base.path().to_owned()]);
     let records = tempfile::tempdir().unwrap();

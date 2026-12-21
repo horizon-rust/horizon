@@ -85,7 +85,7 @@ pub(crate) fn ensure_slices(
         }
     }
     let base = Base::from_env();
-    let trust = Trust::read(&base, false)?;
+    let trust = Trust::read_for(&base, build)?;
     ensure_slices_from(
         &base,
         &trust,
@@ -232,7 +232,7 @@ pub(crate) fn ensure_sdk(project: &Path) -> Result<PinnedSdk, String> {
 fn ensure_sdk_from(base: &Base, project: &Path) -> Result<PinnedSdk, String> {
     let build = pin(project)?;
     let dir = project.join(DIR);
-    fetch(base, &Trust::read(base, false)?, &build, &dir, true)
+    fetch(base, &Trust::read_for(base, &build)?, &build, &dir, true)
 }
 
 /// The SDK the project at `project` pins, already prepared in its `.horizon/sdk/`: verified
@@ -560,6 +560,33 @@ impl Trust {
             return Err(snapshot.releases().expect_err("a damaged record"));
         }
         Ok(Self::from_snapshot(&snapshot))
+    }
+
+    /// [`Trust::read`] for `build`'s SDK: when the stored releases list does not name it (a pin
+    /// newer than the list, #25144), the lists are read again first, so the fetch and every
+    /// download it authorizes (slices, build data) check against the current pins and keys
+    /// instead of falling back to a by-name signature check the release was not signed with.
+    /// Offline, the stored trust stays. Callers that already refreshed (a Nightly name) keep
+    /// theirs: their list names the build, so nothing is read again.
+    pub(crate) fn read_for(base: &Base, build: &str) -> Result<Self, String> {
+        Ok(Self::read(base, false)?.or_refreshed(build, || Self::read(base, true)))
+    }
+
+    /// `self` when its list names `build`'s SDK, else what `refresh` gives, else `self`.
+    fn or_refreshed(
+        self,
+        build: &str,
+        refresh: impl FnOnce() -> Result<Self, String>,
+    ) -> Self {
+        let tag = format!("sdk-{build}");
+        if self
+            .list
+            .as_ref()
+            .is_some_and(|list| list.tag(&tag).is_some())
+        {
+            return self;
+        }
+        refresh().unwrap_or(self)
     }
 
     /// From the records already stored for Horizon's hosts, without creating directories,
@@ -965,29 +992,6 @@ fn fetch_into(
     api: bool,
 ) -> Result<(Index, Vec<u8>), Unread> {
     let tag = format!("sdk-{build}");
-    // A cached list from before this SDK was published names no tag for it, and the by-name
-    // fallback then checks the release's signed sums against the list's keys, which are not the
-    // keys the SDK release was signed with: refresh Horizon's lists once, and only a refreshed
-    // list that now names the tag replaces the trust this fetch started from (#25144). Refreshing
-    // goes through the signed snapshot like any other read, so signature and rollback checks are
-    // the same ones a caller-side refresh already makes; a failed refresh keeps the given trust.
-    let refreshed = if matches!(base, Base::Dist { .. })
-        && trust
-            .list
-            .as_ref()
-            .and_then(|list| list.tag(&tag))
-            .is_none()
-    {
-        Trust::read(base, true).ok().filter(|fresh| {
-            fresh
-                .list
-                .as_ref()
-                .is_some_and(|list| list.tag(&tag).is_some())
-        })
-    } else {
-        None
-    };
-    let trust = refreshed.as_ref().unwrap_or(trust);
     let hosts = base.hosts(trust);
     let listed = trust.list.as_ref().and_then(|list| list.tag(&tag));
     let (bytes, index, proof) = first_of_release(&hosts, |host| {
@@ -1193,6 +1197,9 @@ pub(crate) fn fetch_build(project: &Path, text: &str) -> Result<PinnedSdk, Strin
     let base = Base::from_env();
     let trust = Trust::read(&base, !horizon_mod_package::manifest::revision(text))?;
     let build = resolve(&base, &trust, text)?;
+    // A full-SHA text reads without refreshing above; a pin newer than the stored list
+    // refreshes the same way `read_for` does for the pinned paths (#25144).
+    let trust = trust.or_refreshed(&build, || Trust::read(&base, true));
     let dir = project.join(CACHE).join(&build);
     fetch(&base, &trust, &build, &dir, false)
 }
@@ -1203,7 +1210,7 @@ pub(crate) fn fetch_build(project: &Path, text: &str) -> Result<PinnedSdk, Strin
 /// old pin's signatures once its release is gone, while its kept `sdk.json` still checks.
 pub(crate) fn build_data(project: &Path, build: &str) -> Result<PathBuf, String> {
     let base = Base::from_env();
-    let trust = Trust::read(&base, false)?;
+    let trust = Trust::read_for(&base, build)?;
     build_data_from(&base, &trust, project, build).map_err(|error| match error {
         BuildDataError::MovedOn(why) => moved_on(&base, &trust, build, why),
         BuildDataError::Other(why) => why,
@@ -1214,7 +1221,7 @@ pub(crate) fn build_data(project: &Path, build: &str) -> Result<PathBuf, String>
 /// why, with no newer build looked up to name.
 pub(crate) fn update_build_data(project: &Path, build: &str) -> Result<PathBuf, BuildDataError> {
     let base = Base::from_env();
-    build_data_from(&base, &Trust::read(&base, false)?, project, build)
+    build_data_from(&base, &Trust::read_for(&base, build)?, project, build)
 }
 
 /// Why build data was refused.
