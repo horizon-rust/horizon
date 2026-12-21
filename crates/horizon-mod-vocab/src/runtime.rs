@@ -639,4 +639,61 @@ mod patched_tests {
         assert!(!super::listened(HookId::ClientChatReceived));
         assert!(!crate::__private::has_part_hook(HookId::ClientChatReceived));
     }
+
+    #[test]
+    fn every_per_key_gate_opens_for_a_patched_hook_only() {
+        use crate::__private as gate;
+        use crate::generated::{HOOK_TARGETS, HookId};
+        let key = crate::BlockKey(0);
+        let gates = |hook: HookId| {
+            [
+                ("item", gate::item_listens(hook, "minecraft:stone")),
+                ("menu", gate::menu_listens(hook, "minecraft:furnace")),
+                (
+                    "block entity",
+                    gate::block_entity_listens(hook, "minecraft:furnace"),
+                ),
+                ("block key", gate::block_key_listens(hook, key)),
+                (
+                    "worldgen block key",
+                    gate::worldgen_block_key_listens(hook, key),
+                ),
+                (
+                    "entity part",
+                    gate::entity_part_hooked(hook, "test", "minecraft:pig"),
+                ),
+                (
+                    "block entity part",
+                    gate::block_entity_part_hooked(hook, "test", "minecraft:furnace"),
+                ),
+            ]
+        };
+        let patched = HookId::CraftingRemainder;
+        for (name, open) in gates(patched) {
+            assert!(!open, "{name} gate before the patch");
+        }
+        super::note_patched([HOOK_TARGETS[patched as usize]].into_iter());
+        for (name, open) in gates(patched) {
+            assert!(open, "{name} gate of the patched hook");
+        }
+        for (name, open) in gates(HookId::ClientChatReceived) {
+            assert!(!open, "{name} gate of an unpatched hook");
+        }
+    }
+
+    #[test]
+    fn a_patched_scene_tick_makes_a_block_entity_type_tick_with_no_part() {
+        use crate::generated::{HOOK_TARGETS, HookId};
+        crate::parts::install_input(Default::default());
+        crate::content::registry_keys::resolve_block_entity_types(["minecraft:furnace"], |_| {
+            Some(())
+        })
+        .unwrap();
+        let ticker = || crate::__private::scene_block_entity_ticker("minecraft:furnace");
+        let known = crate::content::registry_keys::block_entity_type_key("minecraft:furnace");
+        assert!(known.is_some());
+        assert!(ticker().is_none());
+        super::note_patched([HOOK_TARGETS[HookId::BlockEntitySceneTick as usize]].into_iter());
+        assert_eq!(ticker(), known);
+    }
 }

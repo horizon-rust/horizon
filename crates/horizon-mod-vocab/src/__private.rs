@@ -163,19 +163,21 @@ pub fn block_entity_part_hooked(hook: HookId, name: &'static str, kind: &str) ->
         })
 }
 
-/// Whether a block entity type has opted into the scene-only ticker.
+/// Whether a block entity type has opted into the scene-only ticker, or a mixin patched it.
 pub fn scene_block_entity_ticker(kind: &str) -> Option<BlockEntityTypeKey> {
     let hook = HookId::BlockEntitySceneTick;
-    if !crate::parts::has_part_hook(hook) {
-        return None;
-    }
-    let parts = crate::parts::parts(hook, "block_entity_scene_tick");
-    if parts
-        .for_hook(hook)?
-        .block_entity_kind(|| Some(kind))
-        .is_empty()
-    {
-        return None;
+    if !crate::runtime::patched(hook) {
+        if !crate::parts::has_part_hook(hook) {
+            return None;
+        }
+        let parts = crate::parts::parts(hook, "block_entity_scene_tick");
+        if parts
+            .for_hook(hook)?
+            .block_entity_kind(|| Some(kind))
+            .is_empty()
+        {
+            return None;
+        }
     }
     crate::content::registry_keys::block_entity_type_key(kind)
 }
