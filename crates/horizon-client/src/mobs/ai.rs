@@ -4579,6 +4579,8 @@ pub fn forgives_dead_player(m: &Mob) -> bool {
     match m.species() {
         Species::Bee => super::bee::get(m).and_then(|bee| bee.angry_at) == Some(Who::Player),
         Species::PolarBear => m.extra.flag2,
+        // `AbstractNautilus` keeps `ANGRY_AT` without being a `NeutralMob`.
+        s if super::nautilus::is_nautilus(s) => false,
         Species::Enderman | Species::ZombifiedPiglin => {
             m.ai.target == Some(Who::Player) || m.extra.angry_at == Some(Who::Player)
         }

@@ -464,3 +464,23 @@ fn a_charge_passes_over_an_invulnerable_target() {
         );
     }
 }
+
+/// `tellNeutralMobsThatIDied` selects `NeutralMob`s only, which
+/// `AbstractNautilus` is not: its `ANGRY_AT` outlives the player's death.
+#[test]
+fn a_dead_player_is_not_forgiven() {
+    let mut forgives = None;
+    let ran = with_test_world(&[], |_, types| {
+        let mut m = Mob::new(
+            1,
+            Arc::new(types.types["minecraft:nautilus"].clone()),
+            Vec3::new(0.5, 64.0, 0.5),
+            0.0,
+        );
+        m.extra.angry_at = Some(Who::Player);
+        forgives = Some(crate::mobs::ai::forgives_dead_player(&m));
+    });
+    if ran {
+        assert_eq!(forgives, Some(false));
+    }
+}
