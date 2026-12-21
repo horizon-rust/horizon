@@ -667,35 +667,41 @@ fn native_prune_keeps_header_mismatched_chunk_and_handles_special_dimension_name
 
 #[test]
 fn recovery_covers_anvil_dimension_named_region() {
-    let dir = temp("recover-named-region");
-    let world = dir.join("world");
-    let dim = world.join("dimensions/example/region");
-    super::tests::write_region(
-        &dim.join("region/r.2.0.mca"),
-        &[
-            (
-                (70, 5),
-                super::tests::chunk((70, 5), Some(50_000), 64, false),
-            ),
-            ((85, 5), super::tests::chunk((85, 5), Some(0), 64, false)),
-        ],
-    );
-    super::tests::write_region(
-        &dim.join("entities/r.2.0.mca"),
-        &[((70, 5), super::tests::chunk((70, 5), Some(0), 16, false))],
-    );
-    super::tests::write_region(
-        &dim.join("poi/r.2.0.mca"),
-        &[((85, 5), super::tests::chunk((85, 5), Some(0), 16, false))],
-    );
-    let before = super::tests::region_snapshot(&dim);
-    super::tests::interrupted_transaction(&dim, 8);
-    assert!(dim.join(STAGING).join("journal.json").is_file());
-    recover(&world).unwrap();
-    assert!(
-        !dim.join(STAGING).exists(),
-        "pending prune in example:region must recover"
-    );
-    assert_eq!(super::tests::region_snapshot(&dim), before);
-    let _ = fs::remove_dir_all(dir);
+    for rel in [
+        "dimensions/example/region",
+        "dimensions/example/foo/chunks.anvil.backup",
+        "dimensions/example/foo/chunks.horizon.backup",
+    ] {
+        let dir = temp("recover-named-region");
+        let world = dir.join("world");
+        let dim = world.join(rel);
+        super::tests::write_region(
+            &dim.join("region/r.2.0.mca"),
+            &[
+                (
+                    (70, 5),
+                    super::tests::chunk((70, 5), Some(50_000), 64, false),
+                ),
+                ((85, 5), super::tests::chunk((85, 5), Some(0), 64, false)),
+            ],
+        );
+        super::tests::write_region(
+            &dim.join("entities/r.2.0.mca"),
+            &[((70, 5), super::tests::chunk((70, 5), Some(0), 16, false))],
+        );
+        super::tests::write_region(
+            &dim.join("poi/r.2.0.mca"),
+            &[((85, 5), super::tests::chunk((85, 5), Some(0), 16, false))],
+        );
+        let before = super::tests::region_snapshot(&dim);
+        super::tests::interrupted_transaction(&dim, 8);
+        assert!(dim.join(STAGING).join("journal.json").is_file());
+        recover(&world).unwrap();
+        assert!(
+            !dim.join(STAGING).exists(),
+            "pending prune in {rel} must recover"
+        );
+        assert_eq!(super::tests::region_snapshot(&dim), before);
+        let _ = fs::remove_dir_all(dir);
+    }
 }

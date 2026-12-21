@@ -34,8 +34,6 @@ pub(super) fn collect_recovery_dimensions(
                         | ".horizon-prune-complete"
                         | ".chunk-convert-to-native"
                         | ".chunk-convert-to-anvil"
-                        | "chunks.anvil.backup"
-                        | "chunks.horizon.backup"
                 )
             ) {
                 continue;
