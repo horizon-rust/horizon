@@ -8006,7 +8006,6 @@ impl Screen {
         buttons
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         batch: &mut HudBatch,

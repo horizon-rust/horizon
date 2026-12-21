@@ -103,16 +103,19 @@ mod tests {
                 velocity: Vec3::ZERO,
                 fuse: 400,
                 on_ground: true,
+                support: Default::default(),
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
                 in_water: false,
                 owner: None,
                 guest: None,
+                primer: None,
                 no_gravity: false,
                 power: 4.0,
                 used_portal: false,
                 block_state: None,
                 join: Default::default(),
+                size_answer: None,
             });
             let sand = game
                 .pack
@@ -122,6 +125,7 @@ mod tests {
                 .unwrap();
             game.falling.push(crate::game::FallingBlock {
                 on_ground: false,
+                support: Default::default(),
                 attachment_lifetime: Default::default(),
                 rotation: [0.0; 2],
                 join: Default::default(),
@@ -139,6 +143,7 @@ mod tests {
                 stuck: Vec3::ZERO,
                 damage: Default::default(),
                 saved: None,
+                size_answer: None,
             });
             game.crystals.push(crate::game::dragon::Crystal {
                 attachment_lifetime: Default::default(),
