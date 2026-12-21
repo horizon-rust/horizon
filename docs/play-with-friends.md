@@ -287,5 +287,7 @@ Atyha uses public Nostr relays for signaling and STUN for peer discovery.
 The Minecraft stream goes through WebRTC. Neither relay nor STUN is a game
 server; each can see connection metadata. If direct ICE cannot work across
 restrictive NATs, try standard sharing with a reachable relay or VPN. This
-mode does not bundle a TURN service. Official builds can omit the experimental
+mode does not bundle a TURN service. With `HORIZON_STUN_SERVERS=none`, Atyha
+sharing and joining are refused, because the Atyha SDK would fall back to a
+public STUN server. Official builds can omit the experimental
 transport by disabling the `atyha-friends` feature.

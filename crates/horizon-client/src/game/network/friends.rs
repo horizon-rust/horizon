@@ -150,7 +150,13 @@ impl Game<'_> {
         let chosen = if atyha {
             #[cfg(feature = "atyha-friends")]
             {
-                horizon_friends::atyha_bridge::Host::start(port).map(SharingHost::Atyha)
+                horizon_friends::atyha_bridge::Host::start(port)
+                    .map(SharingHost::Atyha)
+                    .map_err(|e| {
+                        // A refusal names its translation key.
+                        let e = e.to_string();
+                        std::io::Error::other(lang::get_or(&e, &e))
+                    })
             }
             #[cfg(not(feature = "atyha-friends"))]
             {
@@ -214,6 +220,7 @@ impl Game<'_> {
         for event in sharing.host.poll() {
             let Ok(event) = event else {
                 sharing.code = None;
+                announce = false;
                 sharing.notice = Some(lang::get_or(
                     "horizon.friends.atyha_failed",
                     "Couldn't start Atyha sharing. Stop sharing to try again or use standard sharing.",
@@ -438,6 +445,7 @@ impl Game<'_> {
                     "code": if self.friends.as_ref().is_some_and(|s| s.host.is_atyha()) { None } else { view.code },
                     "short": state.as_ref().and_then(|s| s.short.as_ref().map(ToString::to_string)),
                     "summary": view.status,
+                    "notice": view.notice,
                     "reachable": view.reachable,
                     "verdict": state.as_ref().and_then(|s| s.verdict.as_ref().map(|v| format!("{v:?}"))),
                     "direct_port": state.as_ref().map(|s| s.port),

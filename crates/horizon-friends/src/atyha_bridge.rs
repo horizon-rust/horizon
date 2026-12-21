@@ -28,6 +28,19 @@ const DATA: u8 = 1;
 const ACK: u8 = 2;
 const EOF: u8 = 3;
 const PREFIX: &str = "ATYHA-";
+// Errors a player reads: translation keys the client looks up.
+const INVALID_INVITE: &str = "horizon.friends.atyha_invalid_invite";
+const JOIN_FAILED: &str = "horizon.friends.atyha_join_failed";
+const NEEDS_STUN: &str = "horizon.friends.atyha_needs_stun";
+
+/// The Atyha SDK replaces an empty ICE server list with a public STUN server,
+/// so with STUN turned off Atyha is neither hosted nor joined.
+fn check_stun() -> io::Result<()> {
+    if crate::stun::servers_from_env().is_empty() {
+        return Err(io::Error::other(NEEDS_STUN));
+    }
+    Ok(())
+}
 
 fn config(password: String) -> Config {
     let mut config = Config::new("horizon-friends-bridge-v1");
@@ -83,6 +96,7 @@ pub struct Host {
 
 impl Host {
     pub fn start(port: u16) -> io::Result<Self> {
+        check_stun()?;
         Self::start_with(port, config)
     }
 
@@ -144,6 +158,7 @@ impl Drop for Host {
 
 /// Hand the existing game client a password-protected, one-use loopback port.
 pub fn open(code: &str) -> io::Result<Loopback> {
+    check_stun()?;
     open_with(code, config)
 }
 
@@ -151,7 +166,7 @@ fn open_with(
     code: &str,
     config: impl FnOnce(String) -> Config + Send + 'static,
 ) -> io::Result<Loopback> {
-    let (room, password) = parse(code).ok_or_else(|| io::Error::other("Invalid Atyha invite"))?;
+    let (room, password) = parse(code).ok_or_else(|| io::Error::other(INVALID_INVITE))?;
     let mut token = [0u8; TOKEN_LEN];
     crate::fill_random(&mut token)?;
     let runtime = runtime()?;
@@ -201,9 +216,7 @@ fn open_with(
                 }
             });
         })?;
-    let port = receive.recv_timeout(Duration::from_secs(41)).map_err(|_| {
-        io::Error::other("Could not connect via Atyha. Check the invite and try again, or use the standard sharing mode.")
-    })?;
+    let port = receive.recv_timeout(Duration::from_secs(41)).map_err(|_| io::Error::other(JOIN_FAILED))?;
     Ok(Loopback {
         port,
         token,

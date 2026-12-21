@@ -1028,7 +1028,13 @@ fn join_friend(
     };
     let opened = resolver
         .open(code, friends_relay_setting(), &mut progress)
-        .map_err(Reason::plain)?;
+        .map_err(|e| {
+            if e.starts_with("horizon.friends.") {
+                Reason::keyed(&e, lang)
+            } else {
+                Reason::plain(e)
+            }
+        })?;
     Ok(("127.0.0.1".to_owned(), opened.port, opened.token))
 }
 

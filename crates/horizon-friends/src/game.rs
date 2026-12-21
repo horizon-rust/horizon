@@ -84,6 +84,7 @@ impl Resolver for Invites {
         if crate::atyha_bridge::has_invite_prefix(code) {
             progress(Progress::Finding);
             let tunnel = crate::atyha_bridge::open(code).map_err(|err| err.to_string())?;
+            progress(Progress::Connected { direct: true });
             return Ok(Opened {
                 port: tunnel.port,
                 token: tunnel.token.to_vec(),
