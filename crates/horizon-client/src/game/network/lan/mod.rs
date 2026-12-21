@@ -2244,6 +2244,10 @@ impl Game<'_> {
                 game.lan_acting_uuid != Some(uuid),
                 "the owner was saved during their own turn"
             );
+            // A live owner also names their file when the world had no saved profile.
+            game.level
+                .player_uuid
+                .get_or_insert_with(|| playerdata::uuid_ints(uuid));
             // The warden spawn tracker is saved with the player (#16696).
             let warden = game.warden_tracker_tag();
             host.hub.guests.update(i, |g| {
@@ -7505,6 +7509,73 @@ mod owner_attachment_save_tests {
             )
             .ok()
             .flatten()
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn copied_world_loads_owner_records_before_the_first_autosave() {
+        use crate::game::{stats, world_loading};
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        let _rx = super::world_spawn_sync_tests::host_for(&mut game);
+        let dir = std::env::temp_dir().join(format!("owner-records-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        game.world_root = dir.clone();
+        let host = game.lan.as_mut().unwrap();
+        let guest = &host.hub.guests[0];
+        let (uuid, conn, name) = (guest.uuid, guest.conn, guest.name.clone());
+        host.owner = Some(Owner { uuid, saved: None });
+        let owner = playerdata::uuid_ints(uuid);
+        let adv = stats::player_json(&dir, "advancements", owner);
+        let counters = stats::player_json(&dir, "stats", owner);
+        stats::write_player_json(
+            &adv,
+            &serde_json::json!({
+                "DataVersion": horizon_world::DATA_VERSION,
+                "minecraft:story/root": {
+                    "criteria": {"crafting_table": "2026-01-01 00:00:00 +0000"},
+                    "done": true
+                }
+            }),
+        )
+        .unwrap();
+        let mut previous = stats::Stats::default();
+        previous.add("used", "minecraft:diamond_sword", 4);
+        previous.try_write(&counters).unwrap();
+
+        game.level.player_uuid = None;
+        world_loading::resolve_owner_uuid(
+            &dir,
+            "import",
+            false,
+            Some((name, uuid)),
+            &mut game.level,
+        );
+        game.load_guest_records(conn);
+        let host = game.lan.as_ref().unwrap();
+        assert!(
+            host.hub.guests[0]
+                .advancements
+                .has("minecraft:story/root", "crafting_table")
+        );
+        assert_eq!(
+            host.play[&conn]
+                .stats
+                .get("used", "minecraft:diamond_sword"),
+            4
+        );
+        std::fs::remove_file(&adv).unwrap();
+        std::fs::remove_file(&counters).unwrap();
+        assert!(game.store_owner().is_some());
+        assert_eq!(
+            stats::read_advancements_json(&adv).unwrap()["minecraft:story/root"]["done"],
+            true
+        );
+        assert_eq!(
+            stats::Stats::read(&counters).get("used", "minecraft:diamond_sword"),
+            4
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
