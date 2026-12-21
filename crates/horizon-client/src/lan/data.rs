@@ -30,10 +30,10 @@ pub const SYNCHRONIZED: &[&str] = &[
     "minecraft:frog_variant",
     "minecraft:cat_variant",
     "minecraft:cat_sound_variant",
-    "minecraft:cow_sound_variant",
     "minecraft:cow_variant",
-    "minecraft:chicken_sound_variant",
+    "minecraft:cow_sound_variant",
     "minecraft:chicken_variant",
+    "minecraft:chicken_sound_variant",
     "minecraft:zombie_nautilus_variant",
     "minecraft:painting_variant",
     "minecraft:sulfur_cube_archetype",
@@ -51,6 +51,8 @@ pub const SYNCHRONIZED: &[&str] = &[
     "minecraft:decorated_pot_pattern",
     "minecraft:block_transformer",
     "minecraft:worldgen/block_state_provider",
+    "minecraft:block_sound_set",
+    "minecraft:dispense_behavior",
 ];
 
 /// Append validated load declarations after vanilla, preserving its numeric IDs.
@@ -1488,12 +1490,12 @@ impl SyncData {
                     && serde_json::from_slice::<serde_json::Value>(bytes)
                         .is_ok_and(|v| decoded(&v)))
         };
-        // The built-in `neoforge:` tags hold `c:` references too, so a pack file
-        // extending one needs the layer below it.
+        // The built-in `neoforge:enchanting_fuels` holds a `c:` reference too, so a
+        // pack file extending it needs the layer below it.
         !horizon_items::content_namespaces::namespaces(resources).is_empty()
             || overlay.files.iter().any(|(key, files)| {
                 key.contains("/c:")
-                    || key.contains("/neoforge:")
+                    || key == "tags/neoforge:item/enchanting_fuels"
                     || files.iter().any(|bytes| names(bytes))
             })
     }
@@ -1688,6 +1690,16 @@ mod tests {
         assert_eq!(
             sent_names(&horizon_world::loot::PackOverlay::new(&files)),
             ["minecraft:sticks", "test:extra"]
+        );
+
+        // Nor does a file of another `neoforge:` tag, which holds no convention reference.
+        let files = [(
+            "tags/neoforge:item/custom".to_owned(),
+            vec![br#"{"values":["minecraft:stick"]}"#.to_vec()],
+        )];
+        assert_eq!(
+            sent_names(&horizon_world::loot::PackOverlay::new(&files)),
+            ["minecraft:sticks", "neoforge:custom"]
         );
 
         // A pack naming a convention tag (in a tag value, a recipe, or as a tag file of
