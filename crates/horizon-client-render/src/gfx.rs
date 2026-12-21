@@ -851,7 +851,7 @@ use upload_retry::UploadRetries;
 pub mod cube_capture;
 mod view;
 mod view_sections;
-mod visbuffer;
+pub(crate) mod visbuffer;
 mod wgsl_prefix;
 mod world_handover;
 mod world_post;
@@ -5638,7 +5638,7 @@ impl Renderer {
         let views = world_views::Kept::new(flipped, translucent_flipped, entity_pipeline_with);
         bound.kept = true;
         let submit_thread = submit::wanted_for(adapter.get_info().backend);
-        Ok(Self {
+        let mut renderer = Self {
             world_warp: None,
             msaa,
             display: None,
@@ -5996,7 +5996,11 @@ impl Renderer {
                 .then(capture::Copies::default),
             capture: None,
             capture_result: None,
-        })
+        };
+        // `HORIZON_VISBUFFER=1` holds for direct users of the renderer (`scene_replay`), which
+        // apply no settings.
+        renderer.set_visibility_buffer(false);
+        Ok(renderer)
     }
 
     /// Classifies this renderer's active GPU adapter + system RAM for first-launch presets.

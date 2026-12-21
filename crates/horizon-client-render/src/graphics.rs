@@ -693,6 +693,11 @@ pub fn offer_visibility_buffer(on: bool) {
 pub fn visibility_buffer_offered() -> bool {
     VISIBILITY_BUFFER_OFFERED.load(std::sync::atomic::Ordering::Relaxed)
 }
+/// Whether the settings' switch reads On: offered, and saved on or forced by
+/// `HORIZON_VISBUFFER=1`, which keeps it on whatever is saved.
+pub fn visibility_buffer_shown(saved: bool) -> bool {
+    visibility_buffer_offered() && (saved || crate::gfx::visbuffer::forced())
+}
 
 /// GPU Culling's setting: off, on where it is offered, or Auto, which has it on only where the
 /// CPU limits the frame and it makes the frame faster (`autotune::GpuCullingAuto`).

@@ -996,7 +996,7 @@ impl H {
             // Greyed out and Off where the device doesn't take it, as Translucent Batching is.
             H::VisibilityBuffer => labelled(
                 "Visibility Buffer",
-                on_off(g.visibility_buffer && crate::graphics::visibility_buffer_offered()),
+                on_off(crate::graphics::visibility_buffer_shown(g.visibility_buffer)),
             ),
             H::CacheShulkerBoxes => labelled("Shulker Boxes", on_off(g.cache_shulker_boxes)),
             H::CacheSigns => labelled("Signs", on_off(g.cache_signs)),
@@ -1564,7 +1564,7 @@ impl Item {
             Item::Horizon(H::CaveCulling) => g.cave_culling,
             Item::Horizon(H::OpaqueIce) => g.opaque_ice,
             Item::Horizon(H::VisibilityBuffer) => {
-                g.visibility_buffer && crate::graphics::visibility_buffer_offered()
+                crate::graphics::visibility_buffer_shown(g.visibility_buffer)
             }
             Item::Horizon(H::CacheShulkerBoxes) => g.cache_shulker_boxes,
             Item::Horizon(H::CacheSigns) => g.cache_signs,
@@ -2954,6 +2954,43 @@ mod tests {
             for preset in Preset::ALL {
                 crate::graphics::apply_preset(preset, &mut s);
                 assert_eq!(s.horizon.translucent_batching, on, "{preset:?}");
+            }
+        }
+    }
+
+    /// Visibility Buffer: greyed out and reading Off where it isn't offered, its saved value
+    /// kept; where it is, a click switches it and keeps the preset, and no preset sets it.
+    #[test]
+    fn visibility_buffer_is_a_switch_where_it_is_offered() {
+        let item = Item::Horizon(H::VisibilityBuffer);
+        if !items().into_iter().any(|(_, i)| i == item) {
+            // Only listed where the platform can offer it.
+            return;
+        }
+        let mut s = Settings::default();
+        s.horizon.preset = Preset::Balanced;
+        s.horizon.visibility_buffer = true;
+        let mut ui = ui();
+        crate::graphics::offer_visibility_buffer(false);
+        assert!(item.blocked(&s, &NONE).is_some());
+        assert_eq!(item.switch(&s), Some(false));
+        focus_on(&mut ui, item);
+        assert!(key(&mut ui, &mut s, K::Enter).is_empty());
+        assert!(s.horizon.visibility_buffer);
+        crate::graphics::offer_visibility_buffer(true);
+        assert_eq!(item.switch(&s), Some(true));
+        let r = row(&mut ui, &s, item);
+        assert_eq!(
+            press(&mut ui, &mut s, (r[0] + 4.0, r[1] + 4.0)),
+            [CLICK, CHANGED]
+        );
+        assert!(!s.horizon.visibility_buffer);
+        assert_eq!(s.horizon.preset, Preset::Balanced);
+        for on in [false, true] {
+            s.horizon.visibility_buffer = on;
+            for preset in Preset::ALL {
+                crate::graphics::apply_preset(preset, &mut s);
+                assert_eq!(s.horizon.visibility_buffer, on, "{preset:?}");
             }
         }
     }

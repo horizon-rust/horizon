@@ -180,7 +180,7 @@ fn collect_sorted_pages(
 }
 
 /// `HORIZON_VISBUFFER=1`: on whatever the setting says, and offered wherever it can run.
-fn forced() -> bool {
+pub(crate) fn forced() -> bool {
     std::env::var("HORIZON_VISBUFFER").as_deref() == Ok("1")
 }
 
