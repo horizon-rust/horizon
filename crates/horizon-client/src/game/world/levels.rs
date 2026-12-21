@@ -961,6 +961,14 @@ impl Levels {
             .collect()
     }
 
+    /// The forced chunks of every level not in place, released.
+    #[allow(dead_code)]
+    pub(super) fn release_parked_forced_chunks(&mut self) {
+        for level in self.parked.values_mut() {
+            level.streaming.clear_forced();
+        }
+    }
+
     /// The levels that are not in place, by dimension.
     pub(super) fn parked_dims(&self) -> Vec<Dim> {
         self.parked.keys().copied().collect()
