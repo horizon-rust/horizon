@@ -1677,9 +1677,16 @@ impl Job {
     fn create(&self, device: &wgpu::Device) {
         self.build(device).store();
     }
-    /// Makes the pipeline under a validation/error scope and fills its slot only on success.
+    /// Makes the pipeline under error scopes and fills its slot only on success.
     fn create_checked(&self, device: &wgpu::Device) -> Result<(), String> {
-        checked(device, || self.build(device)).map(BuiltPipeline::store)
+        let memory = self
+            .is_optional()
+            .then(|| device.push_error_scope(wgpu::ErrorFilter::OutOfMemory));
+        let built = checked(device, || self.build(device));
+        match memory.and_then(|s| pollster::block_on(s.pop())) {
+            Some(e) => Err(format!("out of memory: {e}")),
+            None => built.map(BuiltPipeline::store),
+        }
     }
     fn build(&self, device: &wgpu::Device) -> BuiltPipeline {
         match self {
