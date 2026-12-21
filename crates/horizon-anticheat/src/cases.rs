@@ -77,6 +77,7 @@ pub enum CheckFamily {
     World,
     Inventory,
     Timer,
+    Packets,
 }
 
 impl CheckFamily {
@@ -85,6 +86,7 @@ impl CheckFamily {
             Check::Timer => Self::Timer,
             Check::Ground | Check::Prediction | Check::Blatant => Self::Movement,
             Check::Combat | Check::Reach => Self::Combat,
+            Check::Packets => Self::Packets,
         }
     }
 }
