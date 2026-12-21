@@ -696,7 +696,9 @@ pub(super) fn load_resources(
     };
     // Every loaded game publishes scalar registry keys, including callers that
     // load a prepared root directly instead of building a mod content overlay.
-    crate::game::mods::register_iterated_registries(resolved.prepared())?;
+    startup::time("load.register_iterated", || {
+        crate::game::mods::register_iterated_registries(resolved.prepared())
+    })?;
     log::info!("load core tables: {:.2}s", started.elapsed().as_secs_f32());
     let CoreTables {
         item_data,
@@ -723,6 +725,7 @@ pub(super) fn load_resources(
     // here on records, and what a world is checked against before it opens (`level_mods`). A
     // launch world's data preload, which may already have started, reads no mod records; its
     // open, which checks them, waits for these resources.
+    let namespaces_step = startup::step("load.block_namespaces");
     {
         use horizon_client::save::level_mods;
         let registry = assets.registry;
@@ -731,6 +734,7 @@ pub(super) fn load_resources(
             .map(|state| state.name.as_str());
         level_mods::set_block_namespaces(Some(level_mods::mod_namespaces(names)));
     }
+    drop(namespaces_step);
     if let Some(folder) = launch_world {
         world_loading::preload_launch_world(
             folder,
@@ -742,9 +746,13 @@ pub(super) fn load_resources(
             &additional_data,
         );
     }
-    api_values::resolve_block_definitions(assets.registry)?;
-    mods::extend_poi_types(assets.registry);
-    mods::register_cauldron_fluid_contents(assets.registry);
+    startup::time("load.block_definitions", || {
+        api_values::resolve_block_definitions(assets.registry)
+    })?;
+    startup::time("load.poi_cauldron", || {
+        mods::extend_poi_types(assets.registry);
+        mods::register_cauldron_fluid_contents(assets.registry);
+    });
     let tables = Arc::new(startup::time("pack.mesh_tables", || {
         MeshTables::new(
             &assets,
@@ -779,15 +787,18 @@ pub(super) fn load_resources(
     log::info!("load pack tables: {:.2}s", started.elapsed().as_secs_f32());
     progress.set(4);
     if !menu {
-        horizon_client::ui::load_metadata(resolved.source());
-        horizon_client::lang::set(horizon_client::lang::Language::load(
-            &[&pack.source],
-            &settings.language,
-        ));
+        startup::time("load.ui_lang", || {
+            horizon_client::ui::load_metadata(resolved.source());
+            horizon_client::lang::set(horizon_client::lang::Language::load(
+                &[&pack.source],
+                &settings.language,
+            ));
+        });
     }
     progress.set(5);
-    let suffocation =
-        horizon_client::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation)?;
+    let suffocation = startup::time("load.suffocation", || {
+        horizon_client::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation)
+    })?;
     let resources = Resources {
         core: WorldCore {
             item_data,
@@ -797,7 +808,9 @@ pub(super) fn load_resources(
             collision,
             motion,
             suffocation,
-            spawn_registries: horizon_client::mobs::finalize::SpawnRegistries::load(&root),
+            spawn_registries: startup::time("load.spawn_registries", || {
+                horizon_client::mobs::finalize::SpawnRegistries::load(&root)
+            }),
             threads,
         },
         rest: std::sync::OnceLock::new(),
