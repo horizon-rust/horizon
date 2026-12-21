@@ -178,9 +178,9 @@ it, an entity or a particle, hides it, and `surface_at` is not `present` there e
 own: where it is `present`, `scene_depth` holds its depth, and with `post_opaque = true` `opaque_depth` holds what
 lies behind it. Improved Transparency does not run while a pack runs, so translucent terrain is always drawn the
 classic way and the layer holds its nearest fragment. A device without independent blending (wgpu's
-`INDEPENDENT_BLEND`: the colour target blends and the surface target does not) refuses a pack that sets the key, as
-it refuses the quads' looks without storage buffers in the vertex stage. Without the key (the default) nothing
-changes: no new name, no new texture, and the translucent terrain draws into the world's colour alone.
+`INDEPENDENT_BLEND`: the colour target blends and the surface target does not) refuses a pack that sets the key.
+Without the key (the default) nothing changes: no new name, no world-sized texture, and the translucent terrain
+draws into the world's colour alone.
 
 ## Stages
 
