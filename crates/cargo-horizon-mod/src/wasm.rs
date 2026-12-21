@@ -607,6 +607,7 @@ mod toolchain_tests {
     /// Cargo runs whatever `rustc` comes first on PATH unless told, and a std built by another
     /// compiler names its symbols differently from the shipped one.
     #[test]
+    #[ignore = "daily"]
     fn cargo_compiles_with_the_pinned_rustc_not_the_one_on_path() {
         let toolchain = Toolchain {
             version: String::new(),
