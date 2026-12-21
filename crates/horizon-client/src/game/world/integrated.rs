@@ -1034,7 +1034,9 @@ impl Game<'_> {
             // its LAN guests' nameToIdCache, which their joins fill.
             super::dedicated::load_integrated_user_cache(&dir);
         }
+        let __s = startup::step("server.early_rules");
         let prepared = self.prepare_early_game_rules(opening.world?)?;
+        drop(__s);
         self.native_server_about_to_start(false);
         // An integrated server has no server.properties: the built-in handler answers.
         self.gather_permission_nodes("");
@@ -1052,7 +1054,9 @@ impl Game<'_> {
         let saved = Box::new(self.level.clone());
         // IntegratedServer runs the server mods; the window the client mods.
         startup::time("server.start_mods", || self.start_mods());
+        let __s = startup::step("server.refresh_loop_context");
         self.refresh_loop_context()?;
+        drop(__s);
         // Math.max(2, options.renderDistance): past vanilla's 32 when the
         // window's render distance is (Horizon's options go to 64).
         let view_distance = self.settings.render_distance.max(2);

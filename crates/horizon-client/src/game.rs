@@ -7039,17 +7039,22 @@ impl Game<'_> {
         self.end.set_locator(locator);
         self.share_spawn_conditions();
         self.score = Default::default();
+        let __s = startup::step("open.datapacks");
         let stack = self.open_world_datapacks(&level.enabled_features)?;
+        drop(__s);
         let root = self.options.resources.clone();
         self.invalidate_tagged_shader_ids();
         self.damage_tag_generation = self.damage_tag_generation.wrapping_add(1);
+        let __s = startup::step("open.resolve_parts");
         self.resolve_parts()?;
+        drop(__s);
         // A code-mod switch can have rebuilt the root since `Game::new`.
         self.structure_spawns = horizon_client::mobs::spawn_selection::StructureSpawns::load(&root);
         // Native tag reads use the lock to tell that the tag tables are ready.
         self.session_lock = Some(session_lock);
         // Keep the no-pack preload; a world's packs replace it atomically.
         // A later /reload keeps this session's synchronized registries.
+        let __s = startup::step("open.sync_data");
         lan::sync::open_world_sync_data(
             &self.options.resources,
             &self.res.core.item_data,
@@ -7057,13 +7062,18 @@ impl Game<'_> {
             &self.health_resources.damage,
         )
         .map_err(|e| format!("world registries: {e}"))?;
+        drop(__s);
         // Warm this world's pack-aware loot data before gameplay can unpack
         // a container's pending table on its first inventory access.
+        let __s = startup::step("open.server_loot");
         self.load_server_loot();
+        drop(__s);
         // MinecraftServer's constructor reads CustomBossEvents before any
         // server event.
         self.bosses = Default::default();
+        let __s = startup::step("open.bossbars");
         self.load_bossbars();
+        drop(__s);
         // ServerLevel's constructor reads its Raids saved data before any
         // server event; their randoms are seeded on the first raid tick.
         if self.remote.is_none() {
@@ -7071,9 +7081,13 @@ impl Game<'_> {
         }
         self.announce_data_bound(mod_api::TagsUpdateCause::ServerDataLoad { reload: false });
         self.announce_data_maps_updated(mod_api::DataMapsUpdateCause::ServerReload);
+        let __s = startup::step("open.sync_recipe_content");
         self.sync_recipe_content();
+        drop(__s);
         reset_world_progress(&mut self.adv, &mut self.stats);
+        let __s = startup::step("open.advancement_tree");
         self.prefetch_advancement_tree(&stack);
+        drop(__s);
         self.restore_player_state = true;
         self.rand_sequences = rand_sequences;
         // ServerLevel.getWorldBorder: the level in place reads its own saved
@@ -7082,7 +7096,9 @@ impl Game<'_> {
         self.border = self.load_border(dim);
         self.set_mode_id(level.mode());
         self.previous_mode = level.previous_game_mode.map(game_mode::mode_from_id);
+        let __s = startup::step("open.saved_inventory");
         let mut inventory = self.load_saved_inventory(&level);
+        drop(__s);
         if self.creative && level.inventory.is_empty() && level.position.is_none() {
             for (i, name) in [
                 "minecraft:grass_block",
@@ -7213,9 +7229,16 @@ impl Game<'_> {
         self.streaming.sky_light = facts.height.has_skylight;
         self.streaming.nether_shading =
             facts.cardinal_light == horizon_world::dimension_type::CardinalLight::Nether;
+        let __s = startup::step("open.world_state");
         self.load_world_state()?;
+        drop(__s);
+        let __s = startup::step("open.native_world_opened");
         self.native_world_opened(dim);
-        self.open_saved_portal_levels()
+        drop(__s);
+        let __s = startup::step("open.portal_levels");
+        let opened = self.open_saved_portal_levels();
+        drop(__s);
+        opened
     }
     /// The world's memory went back to the allocator with it, but mimalloc hands a heap's free
     /// pages back only when that heap's own thread collects (`heap.c:191`: `mi_collect` collects
