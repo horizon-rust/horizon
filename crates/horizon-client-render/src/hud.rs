@@ -3567,7 +3567,6 @@ impl HudBatch {
             front,
         )
     }
-    #[allow(clippy::too_many_arguments)]
     fn styled_text(
         &mut self,
         atlas: &HudAtlas,
@@ -3594,7 +3593,6 @@ impl HudBatch {
             &mut scratch,
         )
     }
-    #[allow(clippy::too_many_arguments)]
     fn styled_text_into(
         &mut self,
         atlas: &HudAtlas,
@@ -4807,7 +4805,6 @@ impl HudRenderer {
         );
     }
     /// Draw part of the prepared batch, preserving its blend/depth runs.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_range(
         &self,
         encoder: &mut wgpu::CommandEncoder,
