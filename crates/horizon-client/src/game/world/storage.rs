@@ -934,10 +934,11 @@ mod tests {
         game.world.block_entities.set_mod_containers(
             [(
                 state.0,
-                std::sync::Arc::new(horizon_client::containers::ModContainer {
-                    slots: 27,
-                    menu: Some("minecraft:generic_9x3".to_owned()),
-                    ..Default::default()
+                std::sync::Arc::new({
+                    let mut __value = horizon_client::containers::ModContainer::default();
+                    __value.slots = 27;
+                    __value.menu = Some("minecraft:generic_9x3".to_owned());
+                    __value
                 }),
             )]
             .into_iter()

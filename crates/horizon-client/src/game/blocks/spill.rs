@@ -1737,9 +1737,10 @@ mod tests {
                 let registry = &game.pack.assets.registry;
                 let press = registry.default_state("test:press").unwrap();
                 let bin = registry.default_state("test:void_bin").unwrap();
-                let container = Arc::new(ModContainer {
-                    slots: 1,
-                    ..Default::default()
+                let container = Arc::new({
+                    let mut __value = ModContainer::default();
+                    __value.slots = 1;
+                    __value
                 });
                 game.world.block_entities.set_mod_containers(
                     [(press.0, container.clone()), (bin.0, container)]
@@ -1801,9 +1802,10 @@ mod tests {
             game.world.block_entities.set_mod_containers(
                 [(
                     stone.0,
-                    Arc::new(ModContainer {
-                        slots: 1,
-                        ..Default::default()
+                    Arc::new({
+                        let mut __value = ModContainer::default();
+                        __value.slots = 1;
+                        __value
                     }),
                 )]
                 .into_iter()
@@ -1907,9 +1909,10 @@ mod tests {
                 game.world.block_entities.set_mod_containers(
                     [(
                         press.0,
-                        Arc::new(ModContainer {
-                            slots: 1,
-                            ..Default::default()
+                        Arc::new({
+                            let mut __value = ModContainer::default();
+                            __value.slots = 1;
+                            __value
                         }),
                     )]
                     .into_iter()

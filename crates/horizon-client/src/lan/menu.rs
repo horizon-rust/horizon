@@ -2192,9 +2192,10 @@ pub(crate) mod tests {
     fn a_mod_crafting_result_is_shown_from_the_menu() {
         use crate::containers::{ModBlockEntityFields, ModContainer, ModCrafting, ModMenuType};
         let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
-        let container = ModContainer {
-            slots: 5,
-            ..Default::default()
+        let container = {
+            let mut __value = ModContainer::default();
+            __value.slots = 5;
+            __value
         };
         world
             .block_entities
@@ -2318,9 +2319,10 @@ pub(crate) mod tests {
     fn mod_menu_linked_slots_are_their_containers() {
         use crate::containers::{ModBlockEntityFields, ModContainer, ModLinks, ModMenuType};
         let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
-        let container = ModContainer {
-            slots: 6,
-            ..Default::default()
+        let container = {
+            let mut __value = ModContainer::default();
+            __value.slots = 6;
+            __value
         };
         world
             .block_entities
@@ -2418,9 +2420,10 @@ pub(crate) mod tests {
     fn mod_menu_shows_only_its_container_slots() {
         use crate::containers::{ModBlockEntity, ModBlockEntityFields, ModContainer};
         let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
-        let container = ModContainer {
-            slots: 5,
-            ..Default::default()
+        let container = {
+            let mut __value = ModContainer::default();
+            __value.slots = 5;
+            __value
         };
         world
             .block_entities

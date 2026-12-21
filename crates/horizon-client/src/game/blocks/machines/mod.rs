@@ -3405,13 +3405,15 @@ mod mod_container_tests {
         let view = View {
             parts: vec![((0, 0, 0), 3)],
             kind: Kind::Mod,
-            container: Some(Arc::new(ModContainer {
-                slots: 3,
-                faces,
-                inputs: vec![0, 1],
-                outputs: vec![2],
-                menu: None,
-                facing: None,
+            container: Some(Arc::new({
+                let mut __value = ModContainer::default();
+                __value.slots = 3;
+                __value.faces = faces;
+                __value.inputs = vec![0, 1];
+                __value.outputs = vec![2];
+                __value.menu = None;
+                __value.facing = None;
+                __value
             })),
         };
         assert_eq!(
@@ -4953,12 +4955,13 @@ mod stack_size_tests {
                 let mut faces: [Vec<usize>; 6] = Default::default();
                 faces[Direction::Up as usize] = vec![0];
                 faces[Direction::North as usize] = vec![1];
-                let container = Arc::new(ModContainer {
-                    slots: 3,
-                    inputs: vec![0, 1],
-                    outputs: vec![2],
-                    faces,
-                    ..Default::default()
+                let container = Arc::new({
+                    let mut __value = ModContainer::default();
+                    __value.slots = 3;
+                    __value.inputs = vec![0, 1];
+                    __value.outputs = vec![2];
+                    __value.faces = faces;
+                    __value
                 });
                 game.world
                     .block_entities
@@ -5109,10 +5112,11 @@ mod stack_size_tests {
                     .set(pos_blocked.0, pos_blocked.1, pos_blocked.2, stone)
                     .unwrap();
 
-                let container = Arc::new(ModContainer {
-                    slots: 1,
-                    inputs: vec![0],
-                    ..Default::default()
+                let container = Arc::new({
+                    let mut __value = ModContainer::default();
+                    __value.slots = 1;
+                    __value.inputs = vec![0];
+                    __value
                 });
                 game.world.block_entities.set_mod_containers(
                     [

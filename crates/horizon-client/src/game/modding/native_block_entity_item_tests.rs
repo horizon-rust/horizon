@@ -47,15 +47,17 @@ fn internal_slots_preserve_automation_limits_and_nested_transactions() {
                     Err(Error::Unavailable)
                 );
             });
-            let machine_slots = ModContainer {
-                slots: 2,
-                inputs: vec![0],
-                outputs: vec![1],
-                ..Default::default()
+            let machine_slots = {
+                let mut __value = ModContainer::default();
+                __value.slots = 2;
+                __value.inputs = vec![0];
+                __value.outputs = vec![1];
+                __value
             };
-            let replacement_slots = ModContainer {
-                slots: 1,
-                ..Default::default()
+            let replacement_slots = {
+                let mut __value = ModContainer::default();
+                __value.slots = 1;
+                __value
             };
             game.world.block_entities.set_mod_containers(
                 [
@@ -257,11 +259,12 @@ fn container_holder(game: &mut super::Game<'_>, keys: usize) -> mod_api::BlockEn
     game.world.block_entities.set_mod_containers(
         [(
             stone.0,
-            Arc::new(ModContainer {
-                slots: 9,
-                inputs: (0..9).collect(),
-                outputs: (0..9).collect(),
-                ..Default::default()
+            Arc::new({
+                let mut __value = ModContainer::default();
+                __value.slots = 9;
+                __value.inputs = (0..9).collect();
+                __value.outputs = (0..9).collect();
+                __value
             }),
         )]
         .into_iter()

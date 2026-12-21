@@ -1,17 +1,20 @@
 use super::*;
 fn screen(book: &crate::RecipeBookTypeKey) -> crate::Screen {
-    crate::Screen {
-        width: 176.0,
-        height: 166.0,
-        slots: vec![
-            Some(crate::ScreenSlot {
-                position: [8.0, 8.0],
-                no_item_icon: None,
+    {
+        let mut __value = crate::Screen::default();
+        __value.width = 176.0;
+        __value.height = 166.0;
+        __value.slots = vec![
+            Some({
+                let mut __value = crate::ScreenSlot::default();
+                __value.position = [8.0, 8.0];
+                __value.no_item_icon = None;
+                __value
             });
             3
-        ],
-        recipe_book: Some(book.clone()),
-        ..Default::default()
+        ];
+        __value.recipe_book = Some(book.clone());
+        __value
     }
 }
 fn roles() -> crate::RecipeBookLayout {
@@ -84,9 +87,11 @@ fn missing_nonfinite_and_wrong_book_geometry_refuse_registration() {
         .unwrap_err();
     assert!(error.contains("mod demo menu \"demo:missing\"") && error.contains("slot 1"));
     let mut bad = screen(&book);
-    bad.slots[1] = Some(crate::ScreenSlot {
-        position: [f32::NAN, 0.0],
-        no_item_icon: None,
+    bad.slots[1] = Some({
+        let mut __value = crate::ScreenSlot::default();
+        __value.position = [f32::NAN, 0.0];
+        __value.no_item_icon = None;
+        __value
     });
     assert!(
         registrar

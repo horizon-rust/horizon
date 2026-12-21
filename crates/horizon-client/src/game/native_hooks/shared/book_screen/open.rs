@@ -261,21 +261,26 @@ mod tests {
         assert_eq!(resolve_gui_sprite_key_in(&sprites, ":helmet"), None);
         assert_eq!(resolve_gui_sprite_key_in(&sprites, "demo:"), None);
 
-        let valid = mod_api::Screen {
-            width: 176.0,
-            height: 166.0,
-            slots: vec![
-                Some(mod_api::ScreenSlot {
-                    position: [8.0, 18.0],
-                    no_item_icon: Some("minecraft:container/slot/helmet".into()),
+        let valid = {
+            let mut __value = mod_api::Screen::default();
+            __value.width = 176.0;
+            __value.height = 166.0;
+            __value.slots = vec![
+                Some({
+                    let mut __value = mod_api::ScreenSlot::default();
+                    __value.position = [8.0, 18.0];
+                    __value.no_item_icon = Some("minecraft:container/slot/helmet".into());
+                    __value
                 }),
                 None,
-                Some(mod_api::ScreenSlot {
-                    position: [26.0, 18.0],
-                    no_item_icon: None,
+                Some({
+                    let mut __value = mod_api::ScreenSlot::default();
+                    __value.position = [26.0, 18.0];
+                    __value.no_item_icon = None;
+                    __value
                 }),
-            ],
-            ..Default::default()
+            ];
+            __value
         };
         assert_eq!(
             resolve_screen_slot_icons_in(&sprites, "demo:menu", &valid),
@@ -286,12 +291,15 @@ mod tests {
             ])
         );
 
-        let invalid = mod_api::Screen {
-            slots: vec![Some(mod_api::ScreenSlot {
-                position: [8.0, 18.0],
-                no_item_icon: Some("demo:container/slot/unknown".into()),
-            })],
-            ..valid
+        let invalid = {
+            let mut __value = valid;
+            __value.slots = vec![Some({
+                let mut __value = mod_api::ScreenSlot::default();
+                __value.position = [8.0, 18.0];
+                __value.no_item_icon = Some("demo:container/slot/unknown".into());
+                __value
+            })];
+            __value
         };
         assert_eq!(
             resolve_screen_slot_icons_in(&sprites, "demo:menu", &invalid),

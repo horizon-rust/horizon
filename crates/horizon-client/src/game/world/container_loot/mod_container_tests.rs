@@ -171,9 +171,10 @@ pub(super) fn mod_container_set_loot_table_and_unpack() {
         game.world.block_entities.set_mod_containers(
             [(
                 stone.0,
-                Arc::new(ModContainer {
-                    slots: 27,
-                    ..Default::default()
+                Arc::new({
+                    let mut __value = ModContainer::default();
+                    __value.slots = 27;
+                    __value
                 }),
             )]
             .into_iter()
@@ -354,10 +355,11 @@ pub(super) fn mod_container_guest_open_respects_spectator_lock_and_rolls_in_gues
         game.world.block_entities.set_mod_containers(
             [(
                 stone.0,
-                Arc::new(ModContainer {
-                    slots: 27,
-                    menu: Some("minecraft:generic_9x3".to_owned()),
-                    ..Default::default()
+                Arc::new({
+                    let mut __value = ModContainer::default();
+                    __value.slots = 27;
+                    __value.menu = Some("minecraft:generic_9x3".to_owned());
+                    __value
                 }),
             )]
             .into_iter()

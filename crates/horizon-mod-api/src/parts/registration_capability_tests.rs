@@ -58,9 +58,10 @@ mod tests {
             let later = r.block_key("later:machine");
             assert!(r.is_block_capability_registered(&ITEMS, &earlier));
             assert!(!r.is_block_capability_registered(&ITEMS, &later));
-            let replacement = crate::ModContainer {
-                slots: 9,
-                ..Default::default()
+            let replacement = {
+                let mut __value = crate::ModContainer::default();
+                __value.slots = 9;
+                __value
             };
             r.block_container(&earlier, replacement.clone());
             r.block_container(&later, replacement);
@@ -187,24 +188,20 @@ mod tests {
             let registrar_api = &mut registrar as &mut dyn Registrar;
             let vault = registrar_api.block_key("storage:vault");
             let chest = registrar_api.block_key("storage:chest");
-            registrar_api.block_container(
-                &vault,
-                crate::ModContainer {
-                    slots: 257,
-                    ..Default::default()
-                },
-            );
+            registrar_api.block_container(&vault, {
+                let mut __value = crate::ModContainer::default();
+                __value.slots = 257;
+                __value
+            });
             assert!(
                 !registrar_api.is_block_capability_registered(&ITEMS, &vault),
                 "oversized container must not be registered"
             );
-            registrar_api.block_container(
-                &chest,
-                crate::ModContainer {
-                    slots: 256,
-                    ..Default::default()
-                },
-            );
+            registrar_api.block_container(&chest, {
+                let mut __value = crate::ModContainer::default();
+                __value.slots = 256;
+                __value
+            });
             assert!(
                 registrar_api.is_block_capability_registered(&ITEMS, &chest),
                 "256-slot container must be accepted"

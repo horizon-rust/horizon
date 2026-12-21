@@ -93,14 +93,12 @@ mod tests {
 
         fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
             let block = registrar.block_key(BLOCK);
-            registrar.block_container(
-                &block,
-                ModContainer {
-                    slots: 9,
-                    menu: Some(MENU.into()),
-                    ..Default::default()
-                },
-            );
+            registrar.block_container(&block, {
+                let mut __value = ModContainer::default();
+                __value.slots = 9;
+                __value.menu = Some(MENU.into());
+                __value
+            });
         }
 
         fn mod_container_viewers(

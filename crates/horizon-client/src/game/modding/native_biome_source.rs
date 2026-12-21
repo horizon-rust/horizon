@@ -194,13 +194,11 @@ mod tests {
                 r.register_biome_mapper_type("stripes", MapperFactory);
                 r.register_biome_source("other:stripes", Stripes);
                 r.register_biome_source("empty", Empty);
-                r.register_dimension(
-                    "pocket",
-                    DimensionSettings {
-                        mod_biome_source: Some("test:gone".into()),
-                        ..Default::default()
-                    },
-                );
+                r.register_dimension("pocket", {
+                    let mut __value = DimensionSettings::default();
+                    __value.mod_biome_source = Some("test:gone".into());
+                    __value
+                });
             }
         }
         let errors = install_parts(&[ModEntry::new("test", Box::new(Invalid))]).unwrap_err();

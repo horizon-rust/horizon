@@ -208,7 +208,7 @@ impl std::ops::DerefMut for ModBlockEntity {
 /// from (`canTakeItemThroughFace`); and the vanilla menu that shows its
 /// slots when the block is used, if any (`MOD_MENUS`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-// exhaustive: the game builds it with a literal; mods only read it
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ModContainer {
     pub slots: usize,
@@ -229,6 +229,15 @@ pub struct ModContainer {
 impl ModContainer {
     /// Maximum slot count supported by the byte-indexed block-entity `Items` NBT save format.
     pub const MAX_SLOTS: usize = 256;
+
+    /// A container of `slots` slots with no faces, inputs, outputs or menu.
+    /// Set its public fields after construction to declare them.
+    pub fn new(slots: usize) -> Self {
+        Self {
+            slots,
+            ..Self::default()
+        }
+    }
 }
 /// The fluid tanks of a mod block's block entity, in the container's shape:
 /// each tank's capacity in millibuckets, the fluid ids each tank takes, the
@@ -273,7 +282,7 @@ pub struct ModFluidTanks {
 /// The amount is not here: it lives in the entity's saved compound, under
 /// `energy`, so it survives restarts and the block's own tick reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-// exhaustive: the game builds it with a literal; mods only read it
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ModEnergyBuffer {
     pub capacity: i32,
@@ -294,6 +303,19 @@ pub struct ModEnergyBuffer {
     /// that isn't a direction, keeps the declaration with its faces fixed to the world, with a
     /// warning.
     pub facing: Option<String>,
+}
+
+impl ModEnergyBuffer {
+    /// A buffer holding `capacity`, moving at most `max_insert` in and `max_extract` out.
+    /// No face reaches it until its face fields are set.
+    pub fn new(capacity: i32, max_insert: i32, max_extract: i32) -> Self {
+        Self {
+            capacity,
+            max_insert,
+            max_extract,
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(test)]

@@ -29,10 +29,34 @@ A mod with a `[[native.bridge]]`, `[[native.module]]` or `[[native.state]]` tabl
 
 A mod that hits none of these only needs step 1 and a rebuild.
 
+## Structs you build are `#[non_exhaustive]`
+
+`ModContainer`, `ModEnergyBuffer`, `Screen`, `ScreenSlot` and `DimensionSettings` are now `#[non_exhaustive]`. A mod
+can no longer build them with a struct literal, even with `..Default::default()`. Build them from `Default::default()`
+or their constructor, then set the public fields you need. A field added later no longer breaks the mod.
+
+Old:
+
+```rust
+ModEnergyBuffer { capacity, max_insert, max_extract, insert_faces, extract_faces }
+```
+
+New:
+
+```rust
+let mut buffer = ModEnergyBuffer::new(capacity, max_insert, max_extract);
+buffer.insert_faces = insert_faces;
+buffer.extract_faces = extract_faces;
+```
+
+`ModContainer::new(slots)`, `Screen::new(width, height)`, `ScreenSlot::new(position)` and
+`DimensionSettings::new(min_y, height, logical_height)` set the required fields and leave the rest at their
+defaults; `Default::default()` does the same for everything.
+
 ## Structs you build field by field gained fields
 
 `ModContainer` and `ModEnergyBuffer` (45 and 28 mods), and `Screen` (3 mods), are built with a struct literal, so a
-new field is a compile error. All three derive `Default`.
+new field is a compile error. All three derive `Default` and are now `#[non_exhaustive]` (see above).
 
 **What changed.** `ModContainer`, `ModFluidTanks` and `ModEnergyBuffer` gained `facing: Option<String>`, the
 block-state property their faces turn with, so a machine's sides follow its `FACING`
@@ -50,13 +74,16 @@ New. `facing: None` keeps the faces fixed to the world, as in 26.3. To make them
 direction property and write the faces for the block facing north.
 
 ```rust
-ModEnergyBuffer {
-    capacity, max_insert, max_extract, insert_faces, extract_faces,
-    facing: None,
-}
-// A ModContainer literal keeps its fields and adds the new one the same way. `..Default::default()` fills
-// only the fields you leave out, so it is for a field you added, never a replacement for slots or menu:
-ModContainer { slots, faces, inputs, outputs, menu, ..Default::default() }
+let mut buffer = ModEnergyBuffer::new(capacity, max_insert, max_extract);
+buffer.insert_faces = insert_faces;
+buffer.extract_faces = extract_faces;
+buffer.facing = None;
+
+let mut container = ModContainer::new(slots);
+container.faces = faces;
+container.inputs = inputs;
+container.outputs = outputs;
+container.menu = menu;
 ```
 
 `ModFluidTanks` also gained `facing` and `filters`. It is `#[non_exhaustive]`, so a mod already builds it from
@@ -77,14 +104,13 @@ slots: vec![Some([8.0, 18.0]), Some([26.0, 18.0]), None],
 New:
 
 ```rust
-slots: vec![
-    Some(ScreenSlot { position: [8.0, 18.0], no_item_icon: None }),
-    Some(ScreenSlot { position: [26.0, 18.0], no_item_icon: Some("minecraft:container/slot/helmet".into()) }),
-    None,
-],
+let mut helmet = ScreenSlot::new([26.0, 18.0]);
+helmet.no_item_icon = Some("minecraft:container/slot/helmet".into());
+let slots = vec![Some(ScreenSlot::new([8.0, 18.0])), Some(helmet), None];
 ```
 
-Add `..Default::default()` to your `Screen` literal for the four new position fields.
+Build your `Screen` from `Screen::default()` or `Screen::new(width, height)` and set its public fields, including
+the four new position fields `armor_x`, `armor_y`, `offhand_x` and `offhand_y`.
 
 ## `PlacementContext` has no `yaw`, `pitch` or `sneaking` (26, 7 and 2 mods)
 

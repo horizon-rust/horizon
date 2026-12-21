@@ -111,13 +111,15 @@ fn run() {
             game.world.block_entities.set_mod_containers(
                 [(
                     state.0,
-                    Arc::new(ModContainer {
-                        slots: 1,
-                        inputs: vec![0],
-                        outputs: vec![0],
-                        faces: std::array::from_fn(|_| vec![0]),
-                        menu: None,
-                        facing: None,
+                    Arc::new({
+                        let mut __value = ModContainer::default();
+                        __value.slots = 1;
+                        __value.inputs = vec![0];
+                        __value.outputs = vec![0];
+                        __value.faces = std::array::from_fn(|_| vec![0]);
+                        __value.menu = None;
+                        __value.facing = None;
+                        __value
                     }),
                 )]
                 .into_iter()

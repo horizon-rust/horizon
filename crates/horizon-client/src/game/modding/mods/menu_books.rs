@@ -54,17 +54,20 @@ fn validate(
 mod tests {
     use super::*;
     fn screen() -> mod_api::Screen {
-        mod_api::Screen {
-            width: 176.0,
-            height: 166.0,
-            slots: vec![
-                Some(mod_api::ScreenSlot {
-                    position: [8.0, 8.0],
-                    no_item_icon: None,
+        {
+            let mut __value = mod_api::Screen::default();
+            __value.width = 176.0;
+            __value.height = 166.0;
+            __value.slots = vec![
+                Some({
+                    let mut __value = mod_api::ScreenSlot::default();
+                    __value.position = [8.0, 8.0];
+                    __value.no_item_icon = None;
+                    __value
                 });
                 3
-            ],
-            ..Default::default()
+            ];
+            __value
         }
     }
     fn menu() -> MenuType {
@@ -104,9 +107,11 @@ mod tests {
     fn screen_cannot_define_slots_outside_actual_storage() {
         let menu = menu();
         let mut geometry = screen();
-        geometry.slots.push(Some(mod_api::ScreenSlot {
-            position: [8.0, 26.0],
-            no_item_icon: None,
+        geometry.slots.push(Some({
+            let mut __value = mod_api::ScreenSlot::default();
+            __value.position = [8.0, 26.0];
+            __value.no_item_icon = None;
+            __value
         }));
         let roles = RecipeBookLayout::Furnace {
             input: 0,
@@ -126,15 +131,18 @@ mod tests {
             results: vec![6],
             ..menu()
         };
-        let geometry = mod_api::Screen {
-            slots: vec![
-                Some(mod_api::ScreenSlot {
-                    position: [8.0, 8.0],
-                    no_item_icon: None,
+        let geometry = {
+            let mut __value = screen();
+            __value.slots = vec![
+                Some({
+                    let mut __value = mod_api::ScreenSlot::default();
+                    __value.position = [8.0, 8.0];
+                    __value.no_item_icon = None;
+                    __value
                 });
                 8
-            ],
-            ..screen()
+            ];
+            __value
         };
         let roles = RecipeBookLayout::Crafting {
             width: 3,

@@ -4,7 +4,7 @@
 /// (`Slot.x`, `Slot.y`) and an optional GUI sprite drawn at 16 × 16 when the
 /// displayed stack is empty (`Slot.getNoItemIcon`).
 #[derive(Clone, Debug, Default, PartialEq)]
-// exhaustive: mods build it with a literal and the game reads every field
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ScreenSlot {
     /// The slot's top-left `(x, y)` in GUI pixels relative to the screen origin.
@@ -16,6 +16,16 @@ pub struct ScreenSlot {
     pub no_item_icon: Option<String>,
 }
 
+impl ScreenSlot {
+    /// A slot at `position` with no empty-slot icon.
+    pub fn new(position: [f32; 2]) -> Self {
+        Self {
+            position,
+            no_item_icon: None,
+        }
+    }
+}
+
 /// A mod block's screen over its menu (`screen`): its size, where
 /// each of the container's slots is (`Slot.x`, `Slot.y`, and its optional empty-slot
 /// icon `Slot.getNoItemIcon`; none hides the slot, and so do slots past the list;
@@ -23,7 +33,7 @@ pub struct ScreenSlot {
 /// skip it), and the player inventory's first row (vanilla's is 84; the hotbar is
 /// 58 below it) and left column, from its top left.
 #[derive(Clone, Debug, Default, PartialEq)]
-// exhaustive: mods build it with a literal and the game reads every field
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct Screen {
     /// Vanilla's container screens are 176 wide.
@@ -61,4 +71,15 @@ pub struct Screen {
     /// Without an anchor the engine uses an external gutter; if none fits,
     /// the book is refused with a diagnostic while the menu remains usable.
     pub recipe_book_toggle: Option<[f32; 2]>,
+}
+
+impl Screen {
+    /// A `width` by `height` screen with the default inventory position and no slots.
+    pub fn new(width: f32, height: f32) -> Self {
+        Self {
+            width,
+            height,
+            ..Self::default()
+        }
+    }
 }

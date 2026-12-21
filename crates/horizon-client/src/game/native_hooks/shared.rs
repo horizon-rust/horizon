@@ -3790,9 +3790,10 @@ impl Game<'_> {
                 container.and_then(|c| checked_block_container(block, c))
             },
             |c| c.facing.as_deref(),
-            |c, toward| ModContainer {
-                faces: crate::game::machines::turned_faces(&c.faces, toward),
-                ..c.clone()
+            |c, toward| {
+                let mut __value = c.clone();
+                __value.faces = crate::game::machines::turned_faces(&c.faces, toward);
+                __value
             },
         )
     }
@@ -3848,10 +3849,12 @@ impl Game<'_> {
                 })
             },
             |e| e.facing.as_deref(),
-            |e, toward| ModEnergyBuffer {
-                insert_faces: crate::game::machines::turned_faces(&e.insert_faces, toward),
-                extract_faces: crate::game::machines::turned_faces(&e.extract_faces, toward),
-                ..e.clone()
+            |e, toward| {
+                let mut __value = e.clone();
+                __value.insert_faces = crate::game::machines::turned_faces(&e.insert_faces, toward);
+                __value.extract_faces =
+                    crate::game::machines::turned_faces(&e.extract_faces, toward);
+                __value
             },
         )
     }
@@ -4614,13 +4617,15 @@ fn checked_block_container(block: &str, mut c: ModContainer) -> Option<ModContai
 /// block has none.
 fn content_container(block: &str) -> Option<ModContainer> {
     let (id, size) = mod_menu(horizon_client::containers::mod_block_menu(block)?)?;
-    Some(ModContainer {
-        slots: size,
-        faces: [const { Vec::new() }; 6],
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-        menu: Some(id.to_owned()),
-        facing: None,
+    Some({
+        let mut __value = ModContainer::default();
+        __value.slots = size;
+        __value.faces = [const { Vec::new() }; 6];
+        __value.inputs = Vec::new();
+        __value.outputs = Vec::new();
+        __value.menu = Some(id.to_owned());
+        __value.facing = None;
+        __value
     })
 }
 
@@ -4894,19 +4899,21 @@ mod tests {
     #[test]
     fn checked_block_container_refuses_over_256_slots_and_accepts_256_slots() {
         use mod_api::ModContainer;
-        let oversized = ModContainer {
-            slots: 257,
-            ..Default::default()
+        let oversized = {
+            let mut __value = ModContainer::default();
+            __value.slots = 257;
+            __value
         };
         assert_eq!(
             super::checked_block_container("ruby:vault", oversized),
             None
         );
 
-        let exact = ModContainer {
-            slots: 256,
-            inputs: vec![0, 255, 256],
-            ..Default::default()
+        let exact = {
+            let mut __value = ModContainer::default();
+            __value.slots = 256;
+            __value.inputs = vec![0, 255, 256];
+            __value
         };
         let checked = super::checked_block_container("ruby:chest", exact).unwrap();
         assert_eq!(checked.slots, 256);

@@ -60,17 +60,16 @@ impl Hooks for Machine {
         r.block_entity_type("machine").blocks(&[MACHINE, UNTURNABLE]).build();
         for block in [MACHINE, UNTURNABLE] {
             let key = r.block_key(block);
-            r.block_container(
-                &key,
-                ModContainer {
-                    slots: 3,
-                    faces: north_table(vec![0], vec![1], vec![2]),
-                    inputs: vec![0, 2],
-                    outputs: vec![1],
-                    menu: None,
-                    facing: Some("facing".into()),
-                },
-            );
+            r.block_container(&key, {
+                let mut __value = ModContainer::default();
+                __value.slots = 3;
+                __value.faces = north_table(vec![0], vec![1], vec![2]);
+                __value.inputs = vec![0, 2];
+                __value.outputs = vec![1];
+                __value.menu = None;
+                __value.facing = Some("facing".into());
+                __value
+            });
             let mut tanks = ModFluidTanks::default();
             tanks.tanks = vec![1000, 1000, 1000];
             tanks.faces = north_table(vec![0], vec![1], vec![2]);
@@ -78,17 +77,16 @@ impl Hooks for Machine {
             tanks.outputs = vec![0, 1, 2];
             tanks.facing = Some("facing".into());
             r.block_fluids(&key, tanks);
-            r.block_energy(
-                &key,
-                ModEnergyBuffer {
-                    capacity: 1000,
-                    max_insert: 100,
-                    max_extract: 100,
-                    insert_faces: north_table(true, false, false),
-                    extract_faces: north_table(false, true, false),
-                    facing: Some("facing".into()),
-                },
-            );
+            r.block_energy(&key, {
+                let mut __value = ModEnergyBuffer::default();
+                __value.capacity = 1000;
+                __value.max_insert = 100;
+                __value.max_extract = 100;
+                __value.insert_faces = north_table(true, false, false);
+                __value.extract_faces = north_table(false, true, false);
+                __value.facing = Some("facing".into());
+                __value
+            });
         }
     }
     fn blocks(&self, _: &RegistrationContext, event: &mut BlocksEvent<'_>) {

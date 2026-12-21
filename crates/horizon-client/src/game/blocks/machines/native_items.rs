@@ -603,9 +603,10 @@ mod tests {
             parts: vec![((0, 0, 0), slots)],
             kind,
             container: (kind == Kind::Mod).then(|| {
-                Arc::new(ModContainer {
-                    slots,
-                    ..Default::default()
+                Arc::new({
+                    let mut __value = ModContainer::default();
+                    __value.slots = slots;
+                    __value
                 })
             }),
         }
@@ -916,9 +917,10 @@ mod tests {
             brewing.slot_backing(level, Some(Direction::East), 3)
         );
 
-        let mut mod_container = ModContainer {
-            slots: 4,
-            ..Default::default()
+        let mut mod_container = {
+            let mut __value = ModContainer::default();
+            __value.slots = 4;
+            __value
         };
         mod_container.faces[Direction::Up as usize] = vec![2, 0];
         mod_container.faces[Direction::North as usize] = vec![0];

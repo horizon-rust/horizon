@@ -50,22 +50,27 @@ impl MenuPart for Storage {
         event: &mut MenuScreenEvent<'_>,
     ) -> Option<mod_api::Screen> {
         assert_eq!(event.menu, MENU);
-        Some(mod_api::Screen {
-            width: 196.0,
-            height: 154.0,
-            slots: vec![
-                Some(mod_api::ScreenSlot {
-                    position: [29.0, 20.0],
-                    no_item_icon: None,
+        Some({
+            let mut __value = mod_api::Screen::default();
+            __value.width = 196.0;
+            __value.height = 154.0;
+            __value.slots = vec![
+                Some({
+                    let mut __value = mod_api::ScreenSlot::default();
+                    __value.position = [29.0, 20.0];
+                    __value.no_item_icon = None;
+                    __value
                 }),
-                Some(mod_api::ScreenSlot {
-                    position: [80.0, 30.0],
-                    no_item_icon: None,
+                Some({
+                    let mut __value = mod_api::ScreenSlot::default();
+                    __value.position = [80.0, 30.0];
+                    __value.no_item_icon = None;
+                    __value
                 }),
-            ],
-            inventory_x: 18.0,
-            inventory_y: 72.0,
-            ..Default::default()
+            ];
+            __value.inventory_x = 18.0;
+            __value.inventory_y = 72.0;
+            __value
         })
     }
 
@@ -99,19 +104,22 @@ impl mod_api::BlockPart for Machine {}
 impl BlockEntityPart for Machine {
     fn screen(&self, _: &dyn Host, event: &mut ScreenEvent<'_>) -> Option<mod_api::Screen> {
         assert!(matches!(event.block, MACHINE | CHEST_BLOCK));
-        Some(mod_api::Screen {
-            width: 176.0,
-            height: 165.0,
-            slots: vec![
-                Some(mod_api::ScreenSlot {
-                    position: [35.0, 41.0],
-                    no_item_icon: BAD_ICON.get().then(|| "packtest:missing".into()),
+        Some({
+            let mut __value = mod_api::Screen::default();
+            __value.width = 176.0;
+            __value.height = 165.0;
+            __value.slots = vec![
+                Some({
+                    let mut __value = mod_api::ScreenSlot::default();
+                    __value.position = [35.0, 41.0];
+                    __value.no_item_icon = BAD_ICON.get().then(|| "packtest:missing".into());
+                    __value
                 }),
                 None,
-            ],
-            inventory_x: 8.0,
-            inventory_y: 83.0,
-            ..Default::default()
+            ];
+            __value.inventory_x = 8.0;
+            __value.inventory_y = 83.0;
+            __value
         })
     }
 
@@ -140,14 +148,12 @@ impl Hooks for TestMod {
         registrar.block_entity_part(&kind, Machine).unwrap();
         for (block, slots, menu) in [(MACHINE, 2, MENU), (CHEST_BLOCK, 9, CHEST_MENU)] {
             let block = registrar.block_key(block);
-            registrar.block_container(
-                &block,
-                mod_api::ModContainer {
-                    slots,
-                    menu: Some(menu.into()),
-                    ..Default::default()
-                },
-            );
+            registrar.block_container(&block, {
+                let mut __value = mod_api::ModContainer::default();
+                __value.slots = slots;
+                __value.menu = Some(menu.into());
+                __value
+            });
         }
         let item = registrar.item_key("minecraft:shulker_box");
         registrar.item_container(&item, |_: &dyn Host| Some(2));

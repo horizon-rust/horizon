@@ -38,10 +38,7 @@ being in clouds. Omitting either attribute keeps that value from the base dimens
 #[mod_api::horizon_mod]
 impl Hooks for MyMod {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
-        r.register_dimension(
-            "pocket",
-            DimensionSettings { min_y: -128, height: 448, logical_height: 448, ..Default::default() },
-        );
+        r.register_dimension("pocket", DimensionSettings::new(-128, 448, 448));
     }
 }
 ```
@@ -98,20 +95,18 @@ flowers) and `lakes` decorate it, and the `structure_sets` that may generate on 
 list is empty). Its one biome is the settings' `biome`. With no layers the level is void:
 
 ```rust,ignore
-r.register_dimension("void", DimensionSettings {
-    generator: FLAT_GENERATOR.into(),
-    biome: "minecraft:the_void".into(),
+let mut void = DimensionSettings::default();
+void.generator = FLAT_GENERATOR.into();
+void.biome = "minecraft:the_void".into();
+r.register_dimension("void", void);
+let mut sandy = DimensionSettings::default();
+sandy.generator = FLAT_GENERATOR.into();
+sandy.biome = "minecraft:desert".into();
+sandy.flat = FlatGenerator {
+    layers: vec![FlatLayer::new("minecraft:bedrock", 1), FlatLayer::new("minecraft:sandstone", 3)],
     ..Default::default()
-});
-r.register_dimension("sandy", DimensionSettings {
-    generator: FLAT_GENERATOR.into(),
-    biome: "minecraft:desert".into(),
-    flat: FlatGenerator {
-        layers: vec![FlatLayer::new("minecraft:bedrock", 1), FlatLayer::new("minecraft:sandstone", 3)],
-        ..Default::default()
-    },
-    ..Default::default()
-});
+};
+r.register_dimension("sandy", sandy);
 ```
 
 A flat level's sea level is -63, as a superflat world's, unless `sea_level`

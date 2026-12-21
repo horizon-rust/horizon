@@ -4,7 +4,7 @@ Every mod-facing public struct in `horizon-mod-api` and `horizon-mod-vocab` is
 one of two kinds:
 
 1. built by mods: public fields and `Default`, or a constructor taking the
-   required fields;
+   required fields (and `#[non_exhaustive]`);
 2. only received by mods: `#[non_exhaustive]`.
 
 A struct that a mod can build with a brace literal (named fields, all `pub`,

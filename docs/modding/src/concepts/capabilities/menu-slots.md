@@ -339,8 +339,9 @@ if let Some(window) = window {
 ```
 
 For a blockless content menu, register a `MenuPart` with `Registrar::menu_part` using the menu's id
-and return a `Screen` from `MenuPart::menu_screen`. Provide a `ScreenSlot { position, no_item_icon }`
-with finite coordinates for every container slot declared by the menu type, in slot order. Setting
+and return a `Screen` from `MenuPart::menu_screen`. Build each `ScreenSlot` from `ScreenSlot::new(position)`
+(or `ScreenSlot::default()`) and set its fields; give it finite coordinates for every container slot declared by
+the menu type, in slot order. Setting
 `no_item_icon` to a GUI sprite id (such as `minecraft:container/slot/helmet` or a mod's own sprite)
 draws that sprite at 16 × 16 whenever the slot's displayed stack is empty (after quick-craft preview
 selection), including when `own_background` is set; an unknown sprite id refuses the screen with a

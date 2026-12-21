@@ -67,17 +67,20 @@ fn empty_slot_icon_draws_at_16x16_only_when_slot_is_empty_and_refuses_unknown_sp
         let key = (i32::MIN, 0, 0);
         game.screen = Screen::Inventory;
         game.container = Some(key);
-        let valid_screen = mod_api::Screen {
-            width: 176.0,
-            height: 166.0,
-            slots: vec![Some(ScreenSlot {
-                position: [20.0, 24.0],
-                no_item_icon: Some("minecraft:container/slot/helmet".into()),
-            })],
-            inventory_x: 8.0,
-            inventory_y: 84.0,
-            own_background: true,
-            ..Default::default()
+        let valid_screen = {
+            let mut __value = mod_api::Screen::default();
+            __value.width = 176.0;
+            __value.height = 166.0;
+            __value.slots = vec![Some({
+                let mut __value = ScreenSlot::default();
+                __value.position = [20.0, 24.0];
+                __value.no_item_icon = Some("minecraft:container/slot/helmet".into());
+                __value
+            })];
+            __value.inventory_x = 8.0;
+            __value.inventory_y = 84.0;
+            __value.own_background = true;
+            __value
         };
         let slot_icons =
             open::resolve_screen_slot_icons_in(&game.gui.atlas.sprites, "demo:menu", &valid_screen)
@@ -150,12 +153,15 @@ fn empty_slot_icon_draws_at_16x16_only_when_slot_is_empty_and_refuses_unknown_sp
         );
 
         // Unknown sprite id is refused before drawing.
-        let bad_screen = mod_api::Screen {
-            slots: vec![Some(ScreenSlot {
-                position: [20.0, 24.0],
-                no_item_icon: Some("demo:container/slot/does_not_exist".into()),
-            })],
-            ..Default::default()
+        let bad_screen = {
+            let mut __value = mod_api::Screen::default();
+            __value.slots = vec![Some({
+                let mut __value = ScreenSlot::default();
+                __value.position = [20.0, 24.0];
+                __value.no_item_icon = Some("demo:container/slot/does_not_exist".into());
+                __value
+            })];
+            __value
         };
         assert!(
             open::resolve_screen_slot_icons_in(&game.gui.atlas.sprites, "demo:menu", &bad_screen)
@@ -239,10 +245,11 @@ fn block_screen_draw_delivers_open_block_position_and_none_for_positionless_menu
                 block_origin: Some(pos),
                 window: 1,
                 block: Some("minecraft:stone".into()),
-                screen: mod_api::Screen {
-                    width: 176.0,
-                    height: 166.0,
-                    ..Default::default()
+                screen: {
+                    let mut __value = mod_api::Screen::default();
+                    __value.width = 176.0;
+                    __value.height = 166.0;
+                    __value
                 },
                 player_equipment: false,
                 slot_icons: Vec::new(),

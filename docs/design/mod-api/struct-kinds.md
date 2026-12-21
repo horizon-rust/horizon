@@ -3,11 +3,13 @@
 Contract for [arismoko/horizon#2862](https://github.com/arismoko/horizon/issues/2862). Every public struct in `horizon-mod-api`
 and its vocabulary crate that forms the mod-authoring surface is exactly one of two kinds.
 
-1. **A type a mod builds** (definitions, options, screens, declarations): public fields and `Default`. Write a
-   literal with `..Default::default()` at the end, so a field added later never breaks the mod:
+1. **A type a mod builds** (definitions, options, screens, declarations): `#[non_exhaustive]` with public fields and
+   `Default` or a constructor. Build it from `Default::default()` or the constructor and set the public fields you
+   need, so a field added later never breaks the mod:
 
    ```rust,ignore
-   let screen = Screen { width: 176.0, height: 166.0, ..Screen::default() };
+   let mut screen = Screen::new(176.0, 166.0);
+   screen.slots = slots;
    ```
 
    Where a field has no neutral value (an identity, such as a registry id), the type has a constructor that takes
@@ -16,7 +18,7 @@ and its vocabulary crate that forms the mod-authoring surface is exactly one of 
    `#[non_exhaustive]`. A mod reads its fields but can't build it or match it without `..`. The game builds it
    through its crate's private built mirror and `From`.
 
-The two can't overlap: `#[non_exhaustive]` forbids struct literals outside the crate.
+Both kinds are `#[non_exhaustive]`, so a mod cannot build either with a struct literal outside its crate.
 
 ## The check
 

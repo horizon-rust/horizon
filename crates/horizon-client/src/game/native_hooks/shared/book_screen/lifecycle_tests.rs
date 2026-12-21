@@ -47,22 +47,27 @@ impl mod_api::Hooks for BoundBookMod {
                     slots: vec![0],
                     result: 1,
                 },
-                mod_api::Screen {
-                    width: 176.0,
-                    height: 166.0,
-                    slots: vec![
-                        Some(mod_api::ScreenSlot {
-                            position: [8.0, 18.0],
-                            no_item_icon: None,
+                {
+                    let mut __value = mod_api::Screen::default();
+                    __value.width = 176.0;
+                    __value.height = 166.0;
+                    __value.slots = vec![
+                        Some({
+                            let mut __value = mod_api::ScreenSlot::default();
+                            __value.position = [8.0, 18.0];
+                            __value.no_item_icon = None;
+                            __value
                         }),
-                        Some(mod_api::ScreenSlot {
-                            position: [80.0, 18.0],
-                            no_item_icon: None,
+                        Some({
+                            let mut __value = mod_api::ScreenSlot::default();
+                            __value.position = [80.0, 18.0];
+                            __value.no_item_icon = None;
+                            __value
                         }),
-                    ],
-                    recipe_book: Some(key.clone()),
-                    recipe_book_toggle: Some([153.0, 60.0]),
-                    ..Default::default()
+                    ];
+                    __value.recipe_book = Some(key.clone());
+                    __value.recipe_book_toggle = Some([153.0, 60.0]);
+                    __value
                 },
             )
             .unwrap();
@@ -160,23 +165,27 @@ fn authoritative_custom_book_rebuilds_cached_geometry_without_observe_screen() {
                 player_equipment: false,
                 data: Vec::new(),
                 extra: None,
-                screen: mod_api::Screen {
-                    width: 176.0,
-                    height: 166.0,
-                    slots: vec![Some(mod_api::ScreenSlot {
-                        position: [8.0, 18.0],
-                        no_item_icon: None,
-                    })],
-                    inventory_y: 84.0,
-                    inventory_x: 8.0,
-                    armor_x: 0.0,
-                    armor_y: 0.0,
-                    offhand_x: 0.0,
-                    offhand_y: 0.0,
-                    own_labels: false,
-                    own_background: false,
-                    recipe_book: Some(key.clone()),
-                    recipe_book_toggle: None,
+                screen: {
+                    let mut __value = mod_api::Screen::default();
+                    __value.width = 176.0;
+                    __value.height = 166.0;
+                    __value.slots = vec![Some({
+                        let mut __value = mod_api::ScreenSlot::default();
+                        __value.position = [8.0, 18.0];
+                        __value.no_item_icon = None;
+                        __value
+                    })];
+                    __value.inventory_y = 84.0;
+                    __value.inventory_x = 8.0;
+                    __value.armor_x = 0.0;
+                    __value.armor_y = 0.0;
+                    __value.offhand_x = 0.0;
+                    __value.offhand_y = 0.0;
+                    __value.own_labels = false;
+                    __value.own_background = false;
+                    __value.recipe_book = Some(key.clone());
+                    __value.recipe_book_toggle = None;
+                    __value
                 },
                 slot_icons: Vec::new(),
             });

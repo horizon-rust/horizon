@@ -134,7 +134,7 @@ pub struct FlatGenerator {
 /// and terrain over plains; the parts of a dimension type not named here are
 /// the Overworld's.
 #[derive(Clone, Debug, PartialEq)]
-// exhaustive: mods build it themselves as register_dimension's settings
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct DimensionSettings {
     /// The lowest block's y: a multiple of 16, from -2032.
@@ -255,6 +255,19 @@ pub struct DimensionSettings {
     /// schedule only, no clock), `end` (the End's timeline and clock) or `none`. They set the
     /// level's sky over the day, whether monsters burn in daylight, and the clock `/time` reads.
     pub day_cycle: String,
+}
+
+impl DimensionSettings {
+    /// Settings with the build range `min_y` to `min_y + height` and `logical_height`,
+    /// and the Overworld's shape and terrain over plains for everything else.
+    pub fn new(min_y: i32, height: i32, logical_height: i32) -> Self {
+        Self {
+            min_y,
+            height,
+            logical_height,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for DimensionSettings {
