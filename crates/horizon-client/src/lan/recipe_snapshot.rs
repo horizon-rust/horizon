@@ -85,7 +85,11 @@ pub(super) fn network_recipes(
     // The same inputs as the last build of this process (a server's data read beside the world's
     // preparation, then again for a world whose packs add nothing the copy reads): its output.
     let memo_key = memo_enabled()
-        .then(|| startup::time("sync.network_recipes.memo_key", || key_with(resources, overlay, defaults, sources, &damage, true)))
+        .then(|| {
+            startup::time("sync.network_recipes.memo_key", || {
+                key_with(resources, overlay, defaults, sources, &damage, true)
+            })
+        })
         .flatten();
     if let Some(key) = &memo_key
         && let Some(found) = MEMO
@@ -608,7 +612,11 @@ mod tests {
         let inert = PackOverlay::new(&files);
         let sources = crate::test_resources::server_sources(&root, &inert);
         let again = SyncData::load(&root, &inert, &defaults, &sources).unwrap();
-        assert_eq!(TEST_HITS.get(), 100, "the second load reused the first copy");
+        assert_eq!(
+            TEST_HITS.get(),
+            100,
+            "the second load reused the first copy"
+        );
         assert_eq!(fresh.recipes, again.recipes);
         TEST_MEMO.set(false);
         *MEMO.lock().unwrap() = None;
