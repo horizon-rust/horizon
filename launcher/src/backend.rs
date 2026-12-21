@@ -3465,6 +3465,41 @@ pub fn chosen_graphics_api(home: &Path) -> &'static str {
     }
 }
 
+/// The API the next start of `home` uses, short of an environment override: a
+/// watchdog hold (`watchdogApi`) wins over [`chosen_graphics_api`], and off Windows
+/// `dx12` runs as Vulkan.
+pub fn effective_graphics_api(home: &Path) -> &'static str {
+    let text = crate::instances::read_text_capped(
+        &home.join(GRAPHICS_FILE),
+        crate::instances::MAX_TEXT_FILE,
+    )
+    .unwrap_or_default();
+    let hold = text
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.trim() == "watchdogApi")
+        .filter_map(|(_, value)| {
+            let value = value.trim();
+            ["auto", "opengl", "vulkan", "dx12"]
+                .into_iter()
+                .find(|api| value.eq_ignore_ascii_case(api))
+        })
+        .next_back();
+    let api = hold.unwrap_or_else(|| chosen_graphics_api(home));
+    match api {
+        "dx12" if !cfg!(windows) => "vulkan",
+        api => api,
+    }
+}
+
+/// The environment variable that overrides `home`'s settings, when one is set.
+pub fn graphics_env_override() -> Option<&'static str> {
+    env_graphics_override(
+        std::env::var("HORIZON_GRAPHICS_API").ok().as_deref(),
+        std::env::var_os("WGPU_BACKEND").is_some(),
+    )
+}
+
 /// Sets `home`'s graphics API, as the Settings page's picker does: `graphicsApi` in
 /// `horizon-graphics.txt` (`auto` for Automatic), any watchdog hold dropped (it would
 /// override the choice), and options.txt's `preferredGraphicsBackend` kept in step
@@ -7033,6 +7068,8 @@ pub fn {f}("
             "sky:false\ngraphicsApi:vulkan\nwatchdogApi:opengl\nwatchdogDriver:Gl 1002:164c\nfog:true\n",
         )
         .unwrap();
+        assert_eq!(effective_graphics_api(&home), "opengl");
+        assert_eq!(chosen_graphics_api(&home), "vulkan");
         set_graphics_api(&home, "opengl").unwrap();
         assert_eq!(
             fs::read_to_string(home.join(GRAPHICS_FILE)).unwrap(),

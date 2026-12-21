@@ -586,11 +586,28 @@ impl Launcher {
             return div();
         }
         let home = instance.map_or_else(backend::game_home, |i| i.home.clone());
-        let current = backend::chosen_graphics_api(&home);
+        let current = backend::effective_graphics_api(&home);
         let options: Vec<(&'static str, &'static str)> = choices
             .iter()
             .map(|&api| (api, tr(backend::api_fallback::label(api))))
             .collect();
+        // The game inherits the launcher's environment, which wins over both files.
+        if let Some(var) = backend::graphics_env_override() {
+            return index_row(
+                n,
+                tr("Graphics API"),
+                Some(
+                    div()
+                        .child(trf(
+                            "{var} is set and overrides the graphics API setting.",
+                            &[("var", var)],
+                        ))
+                        .into_any_element(),
+                ),
+                None,
+                &t,
+            );
+        }
         let picker = segments("graphics-api", &options, current, &t, {
             let this = cx.entity().downgrade();
             move |choice, _, cx| {

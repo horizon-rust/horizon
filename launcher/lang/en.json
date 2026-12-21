@@ -1918,6 +1918,7 @@
   "{url} must use HTTPS": "{url} must use HTTPS",
   "{value}%": "{value}%",
   "{value}: say system or a language code such as en, fr or de": "{value}: say system or a language code such as en, fr or de",
+  "{var} is set and overrides the graphics API setting.": "{var} is set and overrides the graphics API setting.",
   "{version} available": "{version} available",
   "{version} for {game}": "{version} for {game}",
   "{version} from Horizon's registry, its own profile: {mods}": "{version} from Horizon's registry, its own profile: {mods}",
