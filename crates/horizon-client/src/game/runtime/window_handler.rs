@@ -563,6 +563,7 @@ impl Game<'_> {
             ));
             return;
         }
+        let mut synthesized = false;
         if let Some(w) = &self.window {
             if synthesizes_the_frame(
                 self.options.offscreen,
@@ -574,6 +575,7 @@ impl Game<'_> {
                 // occluded window (a locked macOS session) gets no redraws.
                 // A hidden window's own frames come from here too (`limit_frame`
                 // paces them, as vanilla's iconified throttle does).
+                synthesized = true;
                 let id = w.id();
                 self.handle_window_event(
                     event_loop,
@@ -602,9 +604,12 @@ impl Game<'_> {
         }
         // Consume the last frame's result: a hidden compositor may stop sending
         // redraws altogether, leaving a successful result stale indefinitely.
+        // A frame drawn from here requested no redraw, so nothing would end macOS's `Wait`
+        // after it (`redraw_flow`): keep polling, as for an offscreen one.
+        let poll = self.options.offscreen || (synthesized && self.frame_drawn);
         event_loop.set_control_flow(event_loop::redraw_flow(
             &mut self.frame_drawn,
-            self.options.offscreen,
+            poll,
             Instant::now(),
         ));
     }
