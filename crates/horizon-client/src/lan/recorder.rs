@@ -572,7 +572,9 @@ impl Ring {
     }
 
     /// The window's keyframe, turns and path: from the last keyframe at or before its start (or
-    /// the first kept), after the last break before its trigger, up to the next break.
+    /// the first kept), after the last break before its trigger, up to the next break. The path is
+    /// each turn's place among the turns, tick, and where the player was.
+    /// Last, whether a turn's way went farther than it was followed.
     fn take(&self, open: &Open) -> Option<Taken> {
         let segments = &self.segments;
         // A window sealed in the level its player left has nothing from the next one, even a
@@ -939,7 +941,6 @@ impl Recorder {
     }
 
     /// Before a turn: the record's calls since the last one, and a keyframe when one is due.
-    #[allow(clippy::too_many_arguments)]
     fn before_turn(
         &mut self,
         conn: u32,
@@ -1362,7 +1363,6 @@ impl Recorder {
     }
 
     /// The anticheat flagged guest `conn` (`Hub::flag_to`): a window opens, or the open one goes on.
-    #[allow(clippy::too_many_arguments)]
     pub fn flag(
         &mut self,
         conn: u32,
