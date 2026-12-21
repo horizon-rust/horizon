@@ -60,6 +60,19 @@ pub fn packing() -> bool {
     PACK.load(Ordering::Relaxed)
 }
 
+/// Whether every decoder of the records reads `GREEDY`: a shader pack's GLSL one
+/// (`gfx/pack_atlas.rs`) does not, so nothing is merged while a pack draws.
+static GREEDY_DECODABLE: AtomicBool = AtomicBool::new(true);
+
+pub fn greedy_decodable() -> bool {
+    GREEDY_DECODABLE.load(Ordering::Relaxed)
+}
+
+/// Sets `greedy_decodable`, replying whether that changed it.
+pub fn set_greedy_decodable(on: bool) -> bool {
+    GREEDY_DECODABLE.swap(on, Ordering::Relaxed) != on
+}
+
 /// The order corners go round a face: (du, dw) of each step.
 const ROUND: [[u32; 2]; 4] = [[0, 0], [1, 0], [1, 1], [0, 1]];
 

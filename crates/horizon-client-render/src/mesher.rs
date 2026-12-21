@@ -739,7 +739,7 @@ impl SectionMesh {
     /// Then lays them out compactly (`packed`) while the renderer reads that.
     pub fn sort_solid(&mut self) {
         self.solid_greedy.clear();
-        if greedy_meshing() && packed::packing() {
+        if greedy_meshing() && packed::packing() && packed::greedy_decodable() {
             self.greedy_merge_solid();
         }
         let quads = self.solid.len() / 4;
