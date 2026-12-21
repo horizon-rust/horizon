@@ -224,6 +224,7 @@ fn read() -> Option<Reading> {
 }
 
 /// `HORIZON_MEMORY_BUDGET_MB`: the MiB this process may hold, anonymous memory and swap.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn budget_mb() -> Option<u64> {
     static BUDGET: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *BUDGET.get_or_init(|| {
@@ -274,7 +275,7 @@ fn cgroup() -> Option<Reading> {
     let mut dir = std::path::PathBuf::from("/sys/fs/cgroup");
     dir.push(path.trim_start_matches('/'));
     let mut found = Vec::new();
-    for _ in 0..8 {
+    loop {
         if let Some(limit) = std::fs::read_to_string(dir.join("memory.max"))
             .ok()
             .and_then(|t| t.trim().parse::<u64>().ok())
@@ -289,7 +290,8 @@ fn cgroup() -> Option<Reading> {
                 available: limit.saturating_sub(cgroup_used(&stat) + swap),
             });
         }
-        if !dir.pop() || dir.as_os_str().len() <= "/sys/fs/cgroup".len() {
+        // The mount root counts too: in a cgroup namespace it is the container's own group.
+        if dir == std::path::Path::new("/sys/fs/cgroup") || !dir.pop() {
             break;
         }
     }

@@ -282,9 +282,15 @@ impl StartShard {
     fn put(&mut self, key: (i32, i32), starts: Starts) {
         let held = !starts.is_empty();
         // Short of memory (`horizon_threads::memory_budget`) a generation holds fewer starts.
-        let cache_limit =
-            horizon_threads::memory_budget::scaled(START_CACHE_LIMIT / START_SHARDS, 1);
-        let held_limit = horizon_threads::memory_budget::scaled(START_HELD_LIMIT / START_SHARDS, 1);
+        // Tests take the full size: what the build machine has left is not theirs to depend on.
+        let pressure = if cfg!(test) {
+            horizon_threads::memory_budget::Pressure::Normal
+        } else {
+            horizon_threads::memory_budget::pressure()
+        };
+        let limit = |full| horizon_threads::memory_budget::scaled_by(full, 1, pressure);
+        let cache_limit = limit(START_CACHE_LIMIT / START_SHARDS);
+        let held_limit = limit(START_HELD_LIMIT / START_SHARDS);
         if self.new.len() >= cache_limit || held && self.new_held >= held_limit {
             self.old = std::mem::take(&mut self.new);
             self.new_held = 0;

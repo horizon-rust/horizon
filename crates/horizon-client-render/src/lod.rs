@@ -4152,12 +4152,7 @@ impl Lod {
         }
         if !self.saved.contains_key(&key) {
             let max_saved = horizon_threads::memory_budget::scaled(MAX_SAVED, MIN_SAVED);
-            while self.saved.len() >= max_saved && !self.saved_order.is_empty() {
-                if let Some(old) = self.saved_order.pop_front() {
-                    self.saved.remove(&old);
-                    self.reduced.remove(&old);
-                }
-            }
+            self.trim_saved(max_saved.saturating_sub(1));
             self.saved_order.push_back(key);
         }
         self.saved.insert(key, columns.columns.clone());
@@ -4165,6 +4160,16 @@ impl Lod {
             self.resample_over(key);
         }
         self.finish_detail(key, columns);
+    }
+    /// Drops the oldest saved summaries until at most `keep` are left.
+    fn trim_saved(&mut self, keep: usize) {
+        while self.saved.len() > keep {
+            let Some(old) = self.saved_order.pop_front() else {
+                break;
+            };
+            self.saved.remove(&old);
+            self.reduced.remove(&old);
+        }
     }
     /// The source keeps the chunk now: the tiles over it whose samples lack
     /// it are sampled again (`stale`), their old samples drawn meanwhile.
@@ -4594,6 +4599,7 @@ impl Lod {
         );
         self.kept
             .set_scale(horizon_threads::memory_budget::pressure().scale());
+        self.trim_saved(horizon_threads::memory_budget::scaled(MAX_SAVED, MIN_SAVED));
         if self.area != Some(area) {
             crate::spans::time("lod_plan", || {
                 self.area = Some(area);

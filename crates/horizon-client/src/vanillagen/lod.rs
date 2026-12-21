@@ -158,6 +158,14 @@ impl Builder {
                         if worker.stop.load(Ordering::Relaxed) {
                             break;
                         }
+                        // The pressure may have risen since these were asked for: nothing
+                        // more is started, and the far terrain asks again later.
+                        if horizon_threads::memory_budget::pressure()
+                            == horizon_threads::memory_budget::Pressure::Critical
+                        {
+                            requests.chunks.clear();
+                            continue;
+                        }
                         let key = *requests
                             .chunks
                             .iter()
@@ -614,20 +622,22 @@ impl LodSampler for VanillaLodSampler {
                 self.order.push_back(key);
             }
             self.cache.insert(key, columns.clone());
-            let cache_limit = horizon_threads::memory_budget::scaled(CACHE, MIN_CACHE);
-            while self.cache.len() > cache_limit {
-                if let Some(old) = self.order.pop_front() {
-                    self.cache.remove(&old);
-                    builder
-                        .shared
-                        .requests
-                        .lock()
-                        .unwrap()
-                        .finished
-                        .remove(&old);
-                }
-            }
             self.details.push((key, columns));
+        }
+        // Also with nothing new: the limit shrinks when the machine runs short of memory.
+        let cache_limit = horizon_threads::memory_budget::scaled(CACHE, MIN_CACHE);
+        while self.cache.len() > cache_limit {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            self.cache.remove(&old);
+            builder
+                .shared
+                .requests
+                .lock()
+                .unwrap()
+                .finished
+                .remove(&old);
         }
         std::mem::take(&mut self.details)
     }
