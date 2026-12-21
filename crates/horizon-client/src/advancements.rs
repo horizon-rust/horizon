@@ -1086,8 +1086,8 @@ fn component_tag_eq(
             Tag::Short(v) => Some(Ok(i64::from(*v))),
             Tag::Int(v) => Some(Ok(i64::from(*v))),
             Tag::Long(v) => Some(Ok(*v)),
-            Tag::Float(v) => Some(Err(f64::from(*v))),
-            Tag::Double(v) => Some(Err(*v)),
+            Tag::Float(v) => Some(Err(f64::from(f32::from_bits(*v)))),
+            Tag::Double(v) => Some(Err(f64::from_bits(*v))),
             _ => None,
         }
     }
