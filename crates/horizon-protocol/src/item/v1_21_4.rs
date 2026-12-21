@@ -9,39 +9,12 @@ pub(super) fn reading() -> bool {
 pub(super) fn writing() -> bool {
     matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.components_before_1_21_5)
 }
-// The components whose codec ends in a `show_in_tooltip` boolean until 1.21.4 (26.3 ids; the last is
+// The components whose codec ends in a `show_in_tooltip` boolean until 1.21.4 (pinned 26.4 ids; the last is
 // jukebox_playable, whose flag 1.21.5 dropped like the others).
-pub(super) const TOOLTIP_FLAGS: &[i32] = &[
-    component::UNBREAKABLE,
-    component::ENCHANTMENTS,
-    component::CAN_PLACE_ON,
-    component::CAN_BREAK,
-    component::ATTRIBUTE_MODIFIERS,
-    component::STORED_ENCHANTMENTS,
-    component::DYED_COLOR,
-    component::TRIM,
-    component::PROVIDES_TRIM_MATERIAL,
-    component::JUKEBOX_PLAYABLE,
-];
+pub(super) const TOOLTIP_FLAGS: &[i32] = &[4, 13, 14, 15, 16, 46, 48, 59, 65, 67];
 // The old hide_additional_tooltip hid item-specific tooltip providers.
 pub(super) const ADDITIONAL: &[i32] = &[
-    component::BANNER_PATTERNS,
-    component::BEES,
-    component::BLOCK_ENTITY_DATA,
-    component::BLOCK_STATE,
-    component::BUNDLE_CONTENTS,
-    component::CHARGED_PROJECTILES,
-    component::CONTAINER,
-    component::CONTAINER_LOOT,
-    component::FIREWORK_EXPLOSION,
-    component::FIREWORKS,
-    component::INSTRUMENT,
-    component::MAP_ID,
-    component::PAINTING_VARIANT,
-    component::POT_DECORATIONS,
-    component::POTION_CONTENTS,
-    component::TROPICAL_FISH_PATTERN,
-    component::WRITTEN_BOOK_CONTENT,
+    75, 80, 63, 79, 53, 52, 78, 83, 71, 72, 64, 49, 110, 77, 54, 96, 58,
 ];
 
 pub(super) fn tooltip_ids() -> (i32, i32) {
@@ -97,7 +70,11 @@ pub(super) fn read_stack(r: &mut Reader) -> Result<Option<Stack>> {
         hidden.dedup();
         stack.added.push((
             component::TOOLTIP_DISPLAY,
-            Component::TooltipDisplay { hide, hidden },
+            Component::TooltipDisplay {
+                split: true,
+                hide,
+                hidden,
+            },
         ));
     }
     for _ in 0..negative {
@@ -149,9 +126,7 @@ pub(super) fn read_added_legacy(raw: i32, r: &mut Reader) -> Result<Option<(i32,
 
 pub(super) fn read_component(kind: i32, r: &mut Reader) -> Result<Component> {
     match kind {
-        component::CAN_PLACE_ON | component::CAN_BREAK | component::TOOL => {
-            Ok(Component::Raw(rewrite(kind, r, true)?))
-        }
+        14 | 15 | 28 => Ok(Component::Raw(rewrite(kind, r, true)?)),
         component::TRIM => {
             let material = r.varint()?;
             let pattern = r.varint()?;
@@ -181,13 +156,13 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
     }
     let tooltip = stack.component(component::TOOLTIP_DISPLAY);
     let (hide, hidden) = match tooltip {
-        Some(Component::TooltipDisplay { hide, hidden }) => (*hide, hidden.as_slice()),
+        Some(Component::TooltipDisplay { hide, hidden, .. }) => (*hide, hidden.as_slice()),
         _ => (false, &[][..]),
     };
     let added: Vec<_> = stack
         .added
         .iter()
-        .filter(|(kind, _)| ids::component(*kind) >= 0)
+        .filter(|(kind, value)| sendable_added(*kind, value))
         .collect();
     let additional = hidden.iter().any(|kind| ADDITIONAL.contains(kind));
     let (additional_id, hide_id) = tooltip_ids();
@@ -224,10 +199,7 @@ pub(super) fn write_stack(stack: Option<&Stack>, w: &mut Writer) {
 
 pub(super) fn write_component(kind: i32, value: &Component, w: &mut Writer) {
     match (kind, value) {
-        (
-            component::CAN_PLACE_ON | component::CAN_BREAK | component::TOOL,
-            Component::Raw(bytes),
-        ) => {
+        (14 | 15 | 28, Component::Raw(bytes)) => {
             let rewritten =
                 rewrite(kind, &mut Reader::new(bytes), false).unwrap_or_else(|_| bytes.clone());
             w.bytes(&rewritten);
@@ -264,7 +236,7 @@ pub(super) fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Vec<u8>> {
     let n = r.count(65536)?;
     w.varint(n as i32);
     for _ in 0..n {
-        if kind == component::TOOL {
+        if kind == 28 {
             block_set(r, &mut w)?;
             let speed = r.bool()?;
             w.bool(speed);
@@ -297,7 +269,7 @@ pub(super) fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Vec<u8>> {
             }
         }
     }
-    if kind == component::TOOL {
+    if kind == 28 {
         w.f32(r.f32()?);
         w.varint(r.varint()?);
         if up {
@@ -363,6 +335,7 @@ mod tests {
             assert_eq!(
                 stack.component(component::TOOLTIP_DISPLAY),
                 (!hidden.is_empty()).then_some(&Component::TooltipDisplay {
+                    split: true,
                     hide: false,
                     hidden: hidden.clone()
                 }),
@@ -408,9 +381,21 @@ mod tests {
             };
             assert_eq!(r.remaining(), 0, "{version:?}");
             let mut expected = Writer::new();
-            expected.bytes(&[1, 1, 2, 0, 76, 1]);
-            expected.varint(1598); // Pinned angler_pottery_sherd.
-            expected.bytes(&[1, 0, 0, 0, 0, 0, 3, 17]);
+            expected.varint(1);
+            expected.varint(1);
+            expected.varint(2);
+            expected.varint(0);
+            expected.varint(component::POT_DECORATIONS);
+            expected.bool(true);
+            expected.varint(1626); // Pinned angler_pottery_sherd.
+            expected.varint(1);
+            expected.varint(0);
+            expected.varint(0);
+            for _ in 0..3 {
+                expected.bool(false);
+            }
+            expected.varint(component::DAMAGE);
+            expected.varint(17);
             let expected = Slot::read(&mut Reader::new(&expected.data)).unwrap();
             assert_eq!(stack, expected, "{version:?}");
 
@@ -516,12 +501,9 @@ mod tests {
                 .unwrap()
                 .component(component::TOOLTIP_DISPLAY),
             Some(&Component::TooltipDisplay {
+                split: true,
                 hide: true,
-                hidden: vec![
-                    component::UNBREAKABLE,
-                    component::ENCHANTMENTS,
-                    component::DYED_COLOR
-                ]
+                hidden: vec![4, 13, 48]
             })
         );
         let mut w = Writer::new();
@@ -548,10 +530,10 @@ mod tests {
                 let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
                 Template::read(&mut Reader::new(&old.data)).unwrap()
             };
-            assert_eq!((stack.item, stack.count), (473, 3));
+            assert_eq!((stack.item, stack.count), (489, 3));
             let mut pinned = Writer::new();
             Template::write(&stack, &mut pinned);
-            assert_eq!(pinned.data, [0xd9, 3, 3, 0, 0]);
+            assert_eq!(pinned.data, [0xe9, 3, 3, 0, 0]);
             let mut down = Writer::new();
             {
                 let _down = ids::renumbering(version.ids().unwrap(), Way::Down);
@@ -630,7 +612,10 @@ mod tests {
                 Slot::read(&mut r).unwrap()
             };
             assert_eq!(r.remaining(), 0, "{label}");
-            let mut expected = Slot::read(&mut Reader::new(&pinned)).unwrap();
+            let mut expected = {
+                let _up = ids::renumbering(ServerVersion::V26_3.ids().unwrap(), Way::Up);
+                Slot::read(&mut Reader::new(&pinned)).unwrap()
+            };
             let mut actual = stack.clone();
             actual
                 .as_mut()
@@ -739,7 +724,10 @@ mod tests {
                 Slot::read(&mut r).unwrap()
             };
             assert_eq!(r.remaining(), 0, "{label}");
-            let mut expected = Slot::read(&mut Reader::new(&pinned)).unwrap();
+            let mut expected = {
+                let _up = ids::renumbering(ServerVersion::V26_3.ids().unwrap(), Way::Up);
+                Slot::read(&mut Reader::new(&pinned)).unwrap()
+            };
             let mut actual = stack.clone();
             actual
                 .as_mut()

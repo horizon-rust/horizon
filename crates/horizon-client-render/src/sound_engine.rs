@@ -11,7 +11,7 @@
 //! backend through `stopped`.
 use crate::{
     fast_hash::{FxHashMap, FxHashSet},
-    sound_events::{INTENTIONALLY_EMPTY, Sentinel, Sound, SoundRegistry},
+    sound_events::{Sound, SoundRegistry},
 };
 use horizon_core::random::LegacyRandom;
 use std::{
@@ -264,9 +264,10 @@ pub struct SoundInstance {
     /// out), so `resolve` keeps it. Every other instance resolves again at each
     /// play, as vanilla's `getOrResolve` does.
     pub chosen: bool,
+    /// Per-sound gain, filtering, and shared reverb sends (`SoundPlay::effects`).
+    pub effects: mod_api::SoundEffects,
 }
 impl SoundInstance {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         identifier: &str,
         source: usize,
@@ -298,6 +299,7 @@ impl SoundInstance {
             sound: None,
             event: None,
             chosen: false,
+            effects: mod_api::SoundEffects::NONE,
         }
     }
     /// `new SimpleSoundInstance(sound, source, volume, pitch, random, x, y, z)`.
@@ -682,7 +684,7 @@ impl SoundInstance {
     pub fn tickable(&self) -> bool {
         self.ticking != Ticking::No
     }
-    /// `AbstractSoundInstance.getVolume` (after `getOrResolve`).
+    /// `AbstractSoundInstance.getVolume` (after `resolveAndSelectSound`).
     pub fn get_volume(&mut self) -> f32 {
         self.volume_with(self.volume)
     }
@@ -1013,6 +1015,7 @@ pub trait Backend {
         position: [f64; 3],
         relative: bool,
         unmuffled: bool,
+        effects: mod_api::SoundEffects,
     ) {
         self.set_pitch(channel, pitch);
         self.set_volume(channel, volume);
@@ -1021,19 +1024,33 @@ pub trait Backend {
         self.set_position(channel, position);
         self.set_relative(channel, relative);
         self.set_unmuffled(channel, unmuffled);
+        self.set_effects(channel, effects);
     }
-    /// Update volume, pitch, and position in a single backend call.
-    fn update_channel(&mut self, channel: ChannelId, volume: f32, pitch: f32, position: [f64; 3]) {
+    /// Update volume, pitch, position, and effects in a single backend call.
+    fn update_channel(
+        &mut self,
+        channel: ChannelId,
+        volume: f32,
+        pitch: f32,
+        position: [f64; 3],
+        effects: mod_api::SoundEffects,
+    ) {
         self.set_volume(channel, volume);
         self.set_pitch(channel, pitch);
         self.set_position(channel, position);
+        self.set_effects(channel, effects);
     }
-    /// Batch-update volume, pitch, and position for multiple channels in one backend lock.
-    fn update_channels(&mut self, updates: &[(ChannelId, f32, f32, [f64; 3])]) {
-        for &(channel, volume, pitch, position) in updates {
-            self.update_channel(channel, volume, pitch, position);
+    /// Batch-update volume, pitch, position, and effects for multiple channels in one backend lock.
+    fn update_channels(
+        &mut self,
+        updates: &[(ChannelId, f32, f32, [f64; 3], mod_api::SoundEffects)],
+    ) {
+        for &(channel, volume, pitch, position, effects) in updates {
+            self.update_channel(channel, volume, pitch, position, effects);
         }
     }
+    /// Set per-sound filtering and shared reverb sends. A backend without DSP ignores it.
+    fn set_effects(&mut self, _channel: ChannelId, _effects: mod_api::SoundEffects) {}
     /// Destroy multiple channels in a single backend call.
     fn destroy_batch(&mut self, channels: &[ChannelId]) {
         for &channel in channels {
@@ -1123,12 +1140,15 @@ pub struct SoundEngine {
     /// `instanceBySource`.
     instance_by_source: Vec<(usize, InstanceId)>,
     gain_by_source: [f32; 11],
+    /// Client mods' live volume scale per source (`set_source_scale`), kept apart from
+    /// `source_volumes` (player sliders) and `gain_by_source` (vanilla fades).
+    scale_by_source: [f32; 11],
     ticking: Vec<InstanceId>,
     live_scratch: Vec<(u64, ChannelId)>,
     mapped_scratch: Vec<u64>,
     removed_scratch: Vec<InstanceId>,
     ticking_scratch: Vec<InstanceId>,
-    updates_scratch: Vec<(ChannelId, f32, f32, [f64; 3])>,
+    updates_scratch: Vec<(ChannelId, f32, f32, [f64; 3], mod_api::SoundEffects)>,
     destroy_scratch: Vec<ChannelId>,
     /// `queuedSounds` (insertion order).
     queued: Vec<(InstanceId, i32)>,
@@ -1152,6 +1172,8 @@ pub struct SoundEngine {
     paused_sources: u16,
     /// While the game is paused (`pause_all_except`), the sources it left playing, a bit each.
     game_pause: Option<u16>,
+    /// Whether a client mod paused every sound (`set_all_paused`), music and UI included.
+    all_paused: bool,
 }
 fn handle_channel(h: &Handle) -> Option<ChannelId> {
     h.channel
@@ -1172,6 +1194,7 @@ impl SoundEngine {
             next_handle: 1,
             instance_by_source: Vec::new(),
             gain_by_source: [1.0; 11],
+            scale_by_source: [1.0; 11],
             ticking: Vec::new(),
             live_scratch: Vec::new(),
             mapped_scratch: Vec::new(),
@@ -1192,6 +1215,7 @@ impl SoundEngine {
             unmuffled: Vec::new(),
             paused_sources: 0,
             game_pause: None,
+            all_paused: false,
         }
     }
     /// Sound events exempt from muffling, including channels already playing.
@@ -1211,34 +1235,6 @@ impl SoundEngine {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_test_playback_hook(&mut self, hook: PlaybackHook) {
         self.playback_hook = Some(hook);
-    }
-    fn playback_parameters(&self, id: InstanceId, starting: bool) -> Option<(f32, f32)> {
-        let instance = self.instances.get(&id)?;
-        let (mut volume, mut pitch) = (instance.volume, instance.pitch);
-        if !starting {
-            (volume, pitch) = self.playback_update_parameters(id)?;
-        }
-        if let Some(hook) = self.playback_hook {
-            let sound = SoundPlayback {
-                instance: id,
-                identifier: &instance.identifier,
-                source: instance.source,
-                position: instance.position,
-                relative: instance.relative,
-                starting,
-            };
-            let mut cancel = false;
-            hook(&sound, &mut volume, &mut pitch, &mut cancel);
-            let volume_edited = volume.to_bits() != instance.volume.to_bits();
-            let pitch_edited = pitch.to_bits() != instance.pitch.to_bits();
-            if cancel
-                || (volume_edited && (!volume.is_finite() || volume < 0.0))
-                || (pitch_edited && (!pitch.is_finite() || pitch <= 0.0))
-            {
-                return None;
-            }
-        }
-        Some((volume, pitch))
     }
     fn cancel_playback(&mut self, id: InstanceId, backend: &mut impl Backend) {
         if let Some(instance) = self.instances.get_mut(&id) {
@@ -1313,11 +1309,23 @@ impl SoundEngine {
             self.source_volumes[source] * self.source_volumes[MASTER]
         }
     }
+    /// Effective client-mod volume scale for `source` (`MASTER` scales every source).
+    pub fn source_scale(&self, source: usize) -> f32 {
+        let Some(&scale) = self.scale_by_source.get(source) else {
+            return 1.0;
+        };
+        if source == MASTER {
+            scale
+        } else {
+            scale * self.scale_by_source[MASTER]
+        }
+    }
     /// `calculateVolume(volume, source)`.
     pub fn calculate_volume(&self, volume: f32, source: usize) -> f32 {
         volume.clamp(0.0, 1.0)
             * self.final_source_volume(source).clamp(0.0, 1.0)
             * self.gain_by_source[source]
+            * self.source_scale(source)
     }
     /// `calculatePitch`.
     pub fn calculate_pitch(pitch: f32) -> f32 {
@@ -1337,7 +1345,8 @@ impl SoundEngine {
             };
             if source == instance.source || source == MASTER {
                 let original_pitch = instance.pitch;
-                let Some((base_volume, base_pitch)) = self.playback_parameters(id, false) else {
+                let Some((base_volume, base_pitch, effects)) = self.playback_parameters(id, false)
+                else {
                     self.cancel_playback(id, backend);
                     continue;
                 };
@@ -1357,6 +1366,7 @@ impl SoundEngine {
                     if let Some(pitch) = pitch {
                         backend.set_pitch(c, pitch);
                     }
+                    backend.set_effects(c, effects);
                 }
             }
         }
@@ -1368,6 +1378,19 @@ impl SoundEngine {
     }
     pub fn category_gain(&self, source: usize) -> f32 {
         self.gain_by_source[source]
+    }
+    /// Client-mod volume scale for `source` (`0.0..=1.0`, clamped; `NaN` is ignored),
+    /// refreshing any channels already playing. Kept apart from player sliders and
+    /// `gain_by_source`; `MASTER` scales every source.
+    pub fn set_source_scale(&mut self, source: usize, scale: f32, backend: &mut impl Backend) {
+        if scale.is_nan() {
+            return;
+        }
+        let Some(slot) = self.scale_by_source.get_mut(source) else {
+            return;
+        };
+        *slot = scale.clamp(0.0, 1.0);
+        self.refresh_category_volume(source, backend);
     }
     /// Live object references used by entity-bound instances, including queued ones.
     pub fn bound_entities(&self) -> Vec<SoundEntity> {
@@ -1510,31 +1533,36 @@ impl SoundEngine {
             range: Self::range(i.relative, i.attenuation, distance),
         });
     }
-    /// `getOrResolve`.
-    pub fn resolve(&mut self, id: InstanceId) {
+    /// `AbstractSoundInstance.resolveAndSelectSound`: picks the event's sound
+    /// with the instance's random and keeps it with the event; false (and no
+    /// sound kept) when the event is not registered or has nothing to play.
+    /// A caller that chose the exact sound (the Music page) resolved it
+    /// itself, with `sound_except`, and it stands.
+    pub fn resolve(&mut self, id: InstanceId) -> bool {
         let Some(instance) = self.instances.get_mut(&id) else {
-            return;
+            return false;
         };
-        if instance.identifier == INTENTIONALLY_EMPTY {
-            instance.sound = Some(Sound::intentionally_empty());
-            instance.event = Some(None);
-            return;
-        }
-        // A caller that chose the exact sound (the Music page) resolved it
-        // itself, with `sound_except`.
         if instance.chosen && instance.sound.is_some() {
-            return;
+            return true;
         }
-        match self.registry.get(&instance.identifier) {
+        let Some(event) = self.registry.get(&instance.identifier) else {
+            instance.event = None;
+            instance.sound = None;
+            return false;
+        };
+        match self
+            .registry
+            .sound(&instance.identifier, &mut instance.random)
+        {
+            Some(sound) => {
+                instance.event = Some(event.subtitle.clone());
+                instance.sound = Some(sound);
+                true
+            }
             None => {
                 instance.event = None;
-                instance.sound = Some(Sound::empty());
-            }
-            Some(event) => {
-                instance.event = Some(event.subtitle.clone());
-                instance.sound = self
-                    .registry
-                    .sound(&instance.identifier, &mut instance.random);
+                instance.sound = None;
+                false
             }
         }
     }
@@ -1561,16 +1589,14 @@ impl SoundEngine {
         if !self.instances[&id].can_play_sound() {
             return PlayResult::NotStarted;
         }
-        self.resolve(id);
+        if !self.resolve(id) {
+            return PlayResult::NotStarted;
+        }
         let instance = &self.instances[&id];
-        if instance.event.is_none() {
+        let Some(sound) = instance.sound.clone() else {
             return PlayResult::NotStarted;
-        }
-        let sound = instance.sound.clone().unwrap_or_else(Sound::empty);
-        if sound.sentinel != Sentinel::None {
-            return PlayResult::NotStarted;
-        }
-        let Some((base_volume, base_pitch)) = self.playback_parameters(id, true) else {
+        };
+        let Some((base_volume, base_pitch, effects)) = self.playback_parameters(id, true) else {
             return PlayResult::NotStarted;
         };
         let instance = self.instances.get_mut(&id).expect("present");
@@ -1597,7 +1623,7 @@ impl SoundEngine {
         // block (on records) too: held, its channel would stay taken until the resume, and rain
         // every few ticks would take them all.
         let lasting = sound.stream || instance.looping || source == MUSIC;
-        if !lasting && self.source_paused(source) {
+        if !lasting && (self.source_paused(source) || self.all_paused) {
             return PlayResult::NotStarted;
         }
         let position = instance.position;
@@ -1658,6 +1684,7 @@ impl SoundEngine {
             position,
             relative,
             unmuffled,
+            effects,
         );
         if rising {
             backend.set_rising(channel);
@@ -1665,7 +1692,7 @@ impl SoundEngine {
         // Its source is paused (`pause_source`): it starts paused, keeping its channel, and
         // silently, as at no volume: the music manager shows no Now Playing toast for a track
         // nobody hears.
-        let held = self.source_paused(source);
+        let held = self.source_paused(source) || self.all_paused;
         if held {
             backend.hold(channel);
         }
@@ -1789,7 +1816,8 @@ impl SoundEngine {
                     self.stop(id, backend);
                     continue;
                 }
-                let Some((base_volume, base_pitch)) = self.playback_parameters(id, false) else {
+                let Some((base_volume, base_pitch, effects)) = self.playback_parameters(id, false)
+                else {
                     self.cancel_playback(id, backend);
                     continue;
                 };
@@ -1805,7 +1833,7 @@ impl SoundEngine {
                 if let Some(h) = self.handles.get_mut(&handle) {
                     h.pitch_edited = pitch_edited;
                     if let Some(c) = h.channel {
-                        updates.push((c, volume, pitch, position));
+                        updates.push((c, volume, pitch, position, effects));
                     }
                 }
                 let instance = self.instances.get_mut(&id).expect("present");
@@ -1922,10 +1950,11 @@ impl SoundEngine {
             }
         }
     }
-    /// `resume`, leaving the channels of a source a client mod paused (`pause_source`) paused.
+    /// `resume`, leaving channels paused if a client mod paused all audio (`set_all_paused`)
+    /// or paused their source (`pause_source`).
     pub fn resume(&mut self, backend: &mut impl Backend) {
         self.game_pause = None;
-        if !self.loaded {
+        if !self.loaded || self.all_paused {
             return;
         }
         let kept: Vec<u64> = self
@@ -1952,9 +1981,60 @@ impl SoundEngine {
     pub fn game_paused(&self) -> bool {
         self.game_pause.is_some()
     }
+    /// Whether a client mod paused every sound (`set_all_paused`).
+    pub fn all_paused(&self) -> bool {
+        self.all_paused
+    }
     /// Whether a client mod paused `source` (`pause_source`).
     pub fn source_paused(&self, source: usize) -> bool {
         self.paused_sources & source_bit(source) != 0
+    }
+    /// Whether `source` is held paused by any pause layer (mod pause-all, per-source pause,
+    /// or game pause).
+    fn source_held(&self, source: usize) -> bool {
+        let bit = source_bit(source);
+        self.all_paused
+            || (self.paused_sources & bit != 0)
+            || self.game_pause.is_some_and(|spared| spared & bit == 0)
+    }
+    /// A client mod's `set_sounds_paused`: pauses every channel (`paused`), music and UI
+    /// included, or resumes those not held by the game's pause or a per-source pause.
+    /// Outlasts `stop_all`.
+    pub fn set_all_paused(&mut self, paused: bool, backend: &mut impl Backend) {
+        if self.all_paused == paused {
+            return;
+        }
+        self.all_paused = paused;
+        if !self.loaded {
+            return;
+        }
+        if paused {
+            let channels: Vec<ChannelId> =
+                self.handles.values().filter_map(handle_channel).collect();
+            for c in channels {
+                backend.hold(c);
+            }
+            return;
+        }
+        let kept: Vec<u64> = self
+            .instance_to_channel
+            .iter()
+            .filter(|(id, _)| {
+                self.instances
+                    .get(id)
+                    .is_some_and(|i| self.source_held(i.source))
+            })
+            .map(|&(_, handle)| handle)
+            .collect();
+        let channels: Vec<ChannelId> = self
+            .handles
+            .iter()
+            .filter(|(handle, _)| !kept.contains(*handle))
+            .filter_map(|(_, h)| handle_channel(h))
+            .collect();
+        for c in channels {
+            backend.unpause(c);
+        }
     }
     /// A client mod's `sound_source_pause`: every channel of `source` pauses (`paused`) or
     /// carries on. One pause per source for the whole client, whichever mod asks: a carry-on
@@ -1975,8 +2055,9 @@ impl SoundEngine {
         } else {
             self.paused_sources &= !bit;
         }
-        let held_by_game = self.game_pause.is_some_and(|spared| spared & bit == 0);
-        if !self.loaded || (!paused && held_by_game) {
+        let held_elsewhere =
+            self.all_paused || self.game_pause.is_some_and(|spared| spared & bit == 0);
+        if !self.loaded || (!paused && held_elsewhere) {
             return;
         }
         for (id, handle) in &self.instance_to_channel {
@@ -2060,18 +2141,22 @@ pub mod test_backend {
     pub struct Null {
         next: ChannelId,
         pub stopped: HashMap<ChannelId, bool>,
+        pub paused: HashMap<ChannelId, bool>,
         pub volume: HashMap<ChannelId, f32>,
         pub pitch: HashMap<ChannelId, f32>,
         pub position: HashMap<ChannelId, [f64; 3]>,
+        pub effects: HashMap<ChannelId, mod_api::SoundEffects>,
     }
     impl Backend for Null {
         fn create(&mut self, _streaming: bool) -> Option<ChannelId> {
             self.next += 1;
             self.stopped.insert(self.next, false);
+            self.paused.insert(self.next, false);
             Some(self.next)
         }
         fn destroy(&mut self, c: ChannelId) {
             self.stopped.remove(&c);
+            self.paused.remove(&c);
         }
         fn set_pitch(&mut self, c: ChannelId, value: f32) {
             self.pitch.insert(c, value);
@@ -2085,12 +2170,19 @@ pub mod test_backend {
             self.position.insert(c, value);
         }
         fn set_relative(&mut self, _: ChannelId, _: bool) {}
+        fn set_effects(&mut self, c: ChannelId, effects: mod_api::SoundEffects) {
+            self.effects.insert(c, effects);
+        }
         fn start(&mut self, _: ChannelId, _: &Sound, _: bool) {}
         fn stop(&mut self, c: ChannelId) {
             self.stopped.insert(c, true);
         }
-        fn pause(&mut self, _: ChannelId) {}
-        fn unpause(&mut self, _: ChannelId) {}
+        fn pause(&mut self, c: ChannelId) {
+            self.paused.insert(c, true);
+        }
+        fn unpause(&mut self, c: ChannelId) {
+            self.paused.insert(c, false);
+        }
         fn stopped(&mut self, c: ChannelId) -> bool {
             self.stopped.get(&c).copied().unwrap_or(true)
         }
@@ -2270,7 +2362,7 @@ mod tests {
         assert_eq!(s.volume, 0.0);
         assert!(!s.stopped);
     }
-    /// `AbstractSoundInstance.getOrResolve` picks the sound again each time an
+    /// `AbstractSoundInstance.resolveAndSelectSound` picks the sound again each time an
     /// instance plays (a replayed instance can land on another variant, with
     /// its own volume); only a sound the caller chose stays.
     #[test]
