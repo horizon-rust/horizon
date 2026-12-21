@@ -1,6 +1,7 @@
 use super::draw_tooltip_box;
 use horizon_client::hud::{HudAtlas, HudBatch, Rect};
 use horizon_client::items::{ItemInfo, ItemStack, Items};
+use horizon_core::identifier::Identifier;
 use horizon_core::nbt::Tag;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -129,12 +130,11 @@ fn tooltip_box_without_a_style_draws_the_default_sprites_unless_colours_changed(
             .sprites
             .insert(format!("gui/sprites/tooltip/{part}"), rect);
     }
-    let in_sprite = |uv: [f32; 2]| {
-        rects
-            .iter()
-            .any(|r| (r.u0..=r.u1).contains(&uv[0]) && (r.v0..=r.v1).contains(&uv[1]))
+    let within = |r: &Rect, uv: [f32; 2]| {
+        (r.u0..=r.u1).contains(&uv[0]) && (r.v0..=r.v1).contains(&uv[1])
     };
-    let draw = |background: u32| {
+    let in_sprite = |uv| rects.iter().any(|r| within(r, uv));
+    let draw = |background: u32, style: Option<&Identifier>| {
         let mut batch = HudBatch::scratch([320, 240]);
         let stick = ItemStack::new("minecraft:stick", 1);
         draw_tooltip_box(
@@ -142,13 +142,20 @@ fn tooltip_box_without_a_style_draws_the_default_sprites_unless_colours_changed(
             &atlas,
             &items,
             Some(&stick),
-            None,
+            style,
             [background, 0x505000ff, 0x5028007f],
             [40.0, 30.0, 60.0, 8.0],
         );
         batch.vertices
     };
-    assert!(draw(0xf0100010).iter().all(|v| in_sprite(v.uv)));
-    assert!(!draw(0xf0100010).is_empty());
-    assert!(draw(0xffff0000).iter().all(|v| !in_sprite(v.uv)));
+    let sprites = draw(0xf0100010, None);
+    assert!(sprites.iter().all(|v| in_sprite(v.uv)));
+    for rect in &rects {
+        assert!(sprites.iter().any(|v| within(rect, v.uv)));
+    }
+    let missing = Identifier::parse("lobby:gold").unwrap();
+    for fills in [draw(0xffff0000, None), draw(0xf0100010, Some(&missing))] {
+        assert!(!fills.is_empty());
+        assert!(fills.iter().all(|v| !in_sprite(v.uv)));
+    }
 }
