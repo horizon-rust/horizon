@@ -131,9 +131,10 @@ impl OrbGrid {
             }
         }
         for orb in orbs.iter() {
+            use horizon_core::geometry::Axis;
             let b = orb.bounds();
-            let hx = (b.max.x - orb.position.x).max(orb.position.x - b.min.x);
-            let hz = (b.max.z - orb.position.z).max(orb.position.z - b.min.z);
+            let hx = (b.max(Axis::X) - orb.position.x).max(orb.position.x - b.min(Axis::X));
+            let hz = (b.max(Axis::Z) - orb.position.z).max(orb.position.z - b.min(Axis::Z));
             self.max_half_extent = self.max_half_extent.max(hx).max(hz);
             let key = Self::cell_key(orb.position.x, orb.position.z);
             self.cells.entry(key).or_default().push(orb.join);
@@ -142,9 +143,10 @@ impl OrbGrid {
 
     #[inline]
     fn insert(&mut self, orb: &ExperienceOrb) {
+        use horizon_core::geometry::Axis;
         let b = orb.bounds();
-        let hx = (b.max.x - orb.position.x).max(orb.position.x - b.min.x);
-        let hz = (b.max.z - orb.position.z).max(orb.position.z - b.min.z);
+        let hx = (b.max(Axis::X) - orb.position.x).max(orb.position.x - b.min(Axis::X));
+        let hz = (b.max(Axis::Z) - orb.position.z).max(orb.position.z - b.min(Axis::Z));
         self.max_half_extent = self.max_half_extent.max(hx).max(hz);
         self.cells
             .entry(Self::cell_key(orb.position.x, orb.position.z))
@@ -158,10 +160,11 @@ impl OrbGrid {
         orbs: &horizon_client::join_seq::JoinList<ExperienceOrb>,
         out: &mut Vec<(usize, crate::join_seq::JoinSeq)>,
     ) {
+        use horizon_core::geometry::Axis;
         out.clear();
         let pad = self.max_half_extent;
-        let (cx0, cz0) = Self::cell_key(area.min.x - pad, area.min.z - pad);
-        let (cx1, cz1) = Self::cell_key(area.max.x + pad, area.max.z + pad);
+        let (cx0, cz0) = Self::cell_key(area.min(Axis::X) - pad, area.min(Axis::Z) - pad);
+        let (cx1, cz1) = Self::cell_key(area.max(Axis::X) + pad, area.max(Axis::Z) + pad);
         for cx in cx0..=cx1 {
             for cz in cz0..=cz1 {
                 if let Some(bucket) = self.cells.get(&(cx, cz)) {
