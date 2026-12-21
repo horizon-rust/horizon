@@ -260,14 +260,17 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn advancements_all_loaded_joins_the_prefetch_then_names_the_reloaded_tree() {
-        struct Probe(Arc<Mutex<Vec<(bool, Vec<String>)>>>);
+        type Heard = Arc<Mutex<Vec<(bool, Vec<String>)>>>;
+        struct Probe(Heard);
         #[mod_api::__subscriptions]
         impl Hooks for Probe {
             fn advancements_all_loaded(
                 &self,
-                _: &mut dyn mod_api::ServerHost,
+                host: &mut dyn mod_api::ServerHost,
                 event: &mut AdvancementsAllLoadedEvent,
             ) {
+                // The tree the notice names is readable from inside it.
+                assert!(host.advancement(&event.ids[0]).is_some());
                 self.0.lock().unwrap().push((
                     event.reload,
                     event.ids.iter().map(ToString::to_string).collect(),
@@ -276,6 +279,7 @@ mod tests {
         }
         fn tree_with(id: &str) -> Arc<horizon_client::advancements::Tree> {
             let mut tree = horizon_client::advancements::Tree::default();
+            tree.by_id.insert(id.into(), 0);
             tree.list.push(horizon_client::advancements::Advancement {
                 id: id.into(),
                 parent: None,
