@@ -69,7 +69,7 @@ fn setup() -> (Hub, [Receiver<Out>; 3], World) {
     ]
     .map(|state| (Arc::<str>::from(state), false, None));
     hub.encoder = ChunkEncoder::with_types(states, &builtin, &[], &[], Some(&types));
-    hub.encoder.mod_update_tag = Some(|_, entity| Some(entity.nbt.clone()));
+    hub.encoder.mod_update_tag = Some(|_, _, entity| Some(entity.nbt.clone()));
 
     let state = |id| {
         BlockState::from(BlockStateRecord::new(
@@ -811,4 +811,155 @@ fn guest_transferred_across_regions_keeps_terrain_view_and_reset_preserves_share
         packets.iter().find_map(|p| update_state(p, MACHINE)),
         Some(3)
     );
+}
+
+#[test]
+fn break_reveal_does_not_insert_stale_reveals_across_view_redefinition_or_switch() {
+    let (mut hub, rx, mut world) = setup();
+    let mut region = hub.region_shell();
+    region.guests.extend(hub.lend_guest(1));
+    wait_for_chunks(&mut region, &mut world, &[&rx[0]]);
+
+    let state = |id| {
+        BlockState::from(BlockStateRecord::new(
+            mod_api::__private::parts_installation::block_key(id),
+            0,
+        ))
+    };
+    let resolve = |state: BlockState| {
+        Some(mod_api::__private::parts_installation::block_key_slot(
+            state.block(),
+        ))
+    };
+    let view_with_radius = |reveal_radius| {
+        TerrainView::new(
+            vec![TerrainBand::new(
+                0,
+                80,
+                vec![state(2), state(3)],
+                vec![state(1)],
+                TerrainPattern::Block(0),
+            )],
+            vec![state(1)],
+            true,
+            reveal_radius,
+        )
+    };
+    let with_reveals = view_with_radius(2);
+    let no_reveals = view_with_radius(0);
+    hub.define_terrain_view("test", 2, &no_reveals, resolve)
+        .unwrap();
+
+    let assert_no_reveals = |hub: &Hub| {
+        let views = hub.lan.shared.terrain.read();
+        let reveals = views
+            .players
+            .get(&1)
+            .and_then(|levels| levels.get(DIM))
+            .map(|selection| selection.reveals.len())
+            .unwrap_or(0);
+        assert_eq!(reveals, 0);
+    };
+
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let started = std::sync::Barrier::new(2);
+    struct StopOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            started.wait();
+            loop {
+                region.reveal_terrain_after_break(1, &mut world, [10, 64, 1]);
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if done.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+            }
+        });
+        let _stop = StopOnDrop(&done);
+        started.wait();
+        for _ in 0..200 {
+            hub.define_terrain_view("test", 1, &no_reveals, resolve)
+                .unwrap();
+            std::thread::yield_now();
+            assert_no_reveals(&hub);
+
+            hub.define_terrain_view("test", 1, &with_reveals, resolve)
+                .unwrap();
+            std::thread::yield_now();
+
+            hub.set_terrain_view(1, DIM, "test", Some(2)).unwrap();
+            std::thread::yield_now();
+            assert_no_reveals(&hub);
+
+            hub.set_terrain_view(1, DIM, "test", None).unwrap();
+            std::thread::yield_now();
+            assert_no_reveals(&hub);
+
+            hub.set_terrain_view(1, DIM, "test", Some(1)).unwrap();
+            std::thread::yield_now();
+        }
+        hub.define_terrain_view("test", 1, &no_reveals, resolve)
+            .unwrap();
+    });
+    assert!(calls.load(std::sync::atomic::Ordering::Relaxed) > 0);
+
+    assert_no_reveals(&hub);
+    assert!(
+        region
+            .terrain_overlays(1, &world, [(0, 0)].into_iter())
+            .is_empty()
+    );
+    let _ = drain(&rx[0]);
+    region.send_block_correction(1, &world, MACHINE);
+    assert_eq!(
+        drain(&rx[0]).iter().find_map(|p| update_state(p, MACHINE)),
+        Some(1)
+    );
+}
+
+#[test]
+fn a_corrected_blocks_entity_goes_out_after_the_acknowledgement() {
+    let (mut hub, rx, mut world) = setup();
+    wait_for_chunks(&mut hub, &mut world, &rx.iter().collect::<Vec<_>>());
+    // Player 3 sees every block; player 1's terrain view hides the machine as stone.
+    for conn in [1, 3] {
+        hub.ack(conn, 7);
+        hub.send_block_correction(conn, &world, MACHINE);
+        hub.send_block_correction(conn, &world, MACHINE);
+        // A block without a block entity is corrected by its state alone.
+        hub.send_block_correction(conn, &world, [16, 64, 1]);
+    }
+    // One left over from another level isn't this level's block, though both have one there.
+    let other = ("minecraft:the_nether".into(), MACHINE);
+    hub.guests[2].corrected_blocks.borrow_mut().push(other);
+    let corrections = drain(&rx[2]);
+    assert_eq!(corrections.len(), 3);
+    assert!(corrections.iter().all(|p| matches!(p, C::BlockUpdate(_))));
+    drain(&rx[0]);
+
+    hub.send_acknowledgements(&world);
+    // The client ignores the data until the acknowledgement has put the block back.
+    assert!(
+        matches!(&drain(&rx[2])[..], [C::BlockChangedAck(ack), C::BlockEntityData(data)]
+            if ack.sequence == 7 && data.pos == MACHINE)
+    );
+    assert!(matches!(&drain(&rx[0])[..], [C::BlockChangedAck(_)]));
+    assert!(drain(&rx[1]).is_empty());
+    // Its synced attachments follow, to the player who may see it.
+    let [snapshot] = &hub.attachment_snapshots[..] else {
+        panic!("one snapshot");
+    };
+    assert_eq!(snapshot.player, hub.guests[2].uuid);
+    assert!(snapshot.holder == Holder::BlockEntity(MACHINE));
+
+    // Sent once.
+    hub.send_acknowledgements(&world);
+    assert_eq!(hub.attachment_snapshots.len(), 1);
+    assert!(rx.iter().all(|rx| drain(rx).is_empty()));
 }
