@@ -571,7 +571,7 @@ mod tests {
     /// registry snapshot, has the name and the properties `facts.json` lists
     /// for it, as an independent parse of the file reads them.
     #[test]
-    #[ignore = "needs HORIZON_TEST_RESOURCES, a prepared resource root"]
+    #[ignore = "daily"]
     fn every_state_of_the_pack_reads_the_properties_of_facts_json() {
         let root = std::path::PathBuf::from(
             std::env::var("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
