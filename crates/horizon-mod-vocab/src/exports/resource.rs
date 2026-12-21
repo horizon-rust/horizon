@@ -9,3 +9,4 @@ pub use content::resource::{
 pub use content::storage_view::{
     StorageView, StorageViews, non_empty_views, storage_view, storage_views,
 };
+pub use content::resource_wrappers::{ExtractionOnly, InsertionOnly, SingleIndex};
