@@ -58,8 +58,8 @@ fn read_text_nbt(tag: &Tag, registries: &Registries) -> Result<Option<Text>, Tex
 
 /// A borrowed request for the generated host forwarder to convert directly to API text.
 pub(super) struct ReadNbt<'a> {
-    tag: &'a Tag,
-    registries: &'a Registries,
+    pub(super) tag: &'a Tag,
+    pub(super) registries: &'a Registries,
 }
 
 impl TryIntoApi for ReadNbt<'_> {
@@ -72,13 +72,6 @@ impl TryIntoApi for ReadNbt<'_> {
 }
 
 impl Game<'_> {
-    pub(super) fn text_from_nbt<'a>(&'a self, tag: &'a Tag) -> ReadNbt<'a> {
-        ReadNbt {
-            tag,
-            registries: &self.ui.registries,
-        }
-    }
-
     /// The text as item components store it; takes the mod's own text (`#[raw_text]`).
     pub(super) fn text_to_nbt(&self, text: &Text) -> Result<Tag, TextFormError> {
         text_nbt(text)

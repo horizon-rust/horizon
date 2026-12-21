@@ -1,6 +1,7 @@
 //! `text_from_json`: a text component read as `/tellraw` takes it.
 use super::Game;
 use super::native_text_grammar::build;
+use super::native_text_nbt::ReadNbt;
 use horizon_client::command::Registries;
 use horizon_client::text::Text;
 use mod_api::text::TextFormError;
@@ -10,6 +11,14 @@ impl Game<'_> {
     /// content key, an empty list, a content key of the wrong kind).
     pub(super) fn text_from_json(&self, json: &str) -> Read {
         Read(component_from_json(json, &self.ui.registries))
+    }
+
+    /// A component as an item or block entity stores it (`ComponentSerialization.CODEC` over NBT).
+    pub(super) fn text_from_nbt<'a>(&'a self, tag: &'a horizon_core::nbt::Tag) -> ReadNbt<'a> {
+        ReadNbt {
+            tag,
+            registries: &self.ui.registries,
+        }
     }
 }
 
