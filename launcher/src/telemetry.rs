@@ -636,11 +636,14 @@ fn bare_host(host: &str) -> &str {
     }
 }
 
-/// `scrubber` with `host` hidden in any case. A host with fewer than three
-/// letters or digits (a bare `::1`) registers no term: as a substring it would
-/// mangle every longer address containing it (`fd00::1`).
+/// `scrubber` with `host` hidden in any case. A short name (`pi`) is hidden as a
+/// whole word. An address with fewer than three letters or digits (a bare `::1`)
+/// registers no term: it would mangle every longer address containing it
+/// (`fd00::1`).
 fn with_host(scrubber: Scrubber, host: &str) -> Scrubber {
-    if host.chars().filter(|c| c.is_ascii_alphanumeric()).count() < 3 {
+    if host.chars().filter(|c| c.is_ascii_alphanumeric()).count() < 3
+        && !host.chars().all(|c| c.is_ascii_alphanumeric())
+    {
         return scrubber;
     }
     scrubber.term(host.to_owned())
@@ -1065,7 +1068,12 @@ mod tests {
         let mut list = crate::server_list::List::load(root.path());
         list.add("Private SMP", "secret-smp.example.net:25565")
             .unwrap();
+        list.add("Home", "pi:25565").unwrap();
         list.save(root.path()).unwrap();
+        assert_eq!(
+            scrubber_for_home(root.path()).scrub("connection to pi timed out, ping"),
+            "connection to <private> timed out, ping"
+        );
         let scrubbed = report_log(
             "[10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by SECRET-SMP.example.net",
             &scrubber_for_home(root.path()),

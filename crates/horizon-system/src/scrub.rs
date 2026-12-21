@@ -51,7 +51,8 @@ impl Scrubber {
     }
 
     pub fn scrub(&self, text: &str) -> String {
-        let mut out = text.to_owned();
+        // Emails go first: a term inside one would break it up and leave its local part.
+        let mut out = replace_tokens(text, email_at);
         for term in &self.terms {
             out = if term.trim().len() >= 3 {
                 replace_any_case(&out, term, PRIVATE)
@@ -60,7 +61,6 @@ impl Scrubber {
             };
         }
         out = user_folders(&out);
-        out = replace_tokens(&out, email_at);
         out = replace_tokens(&out, ipv4_at);
         out = replace_tokens(&out, ipv6_at);
         out = replace_tokens(&out, uuid_at);
@@ -291,14 +291,18 @@ fn uuid_at(bytes: &[u8], i: usize) -> Option<(usize, &'static str)> {
     (hex(i..i + 32) && ends_token(bytes, i + 32)).then_some((32, UUID))
 }
 
-/// Every occurrence of `needle`, in any case, leaving already-inserted [`PRIVATE`] labels intact.
+/// Every occurrence of `needle`, in any case, leaving already-inserted [`PRIVATE`] and
+/// [`EMAIL`] labels intact.
 fn replace_any_case(text: &str, needle: &str, label: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     let mut start = 0;
     while start < text.len() {
-        if text[start..].starts_with(PRIVATE) {
-            start += PRIVATE.len();
+        if let Some(kept) = [PRIVATE, EMAIL]
+            .into_iter()
+            .find(|l| text[start..].starts_with(l))
+        {
+            start += kept.len();
             continue;
         }
         if let Some(end) = matches_at(text, start, needle) {
@@ -502,6 +506,8 @@ mod tests {
             s.scrub("kicked by SECRET-SMP.example.net and BÜCHER.example (rAt)"),
             "kicked by <private> and <private> (<private>)"
         );
+        let s = Scrubber::bare().term("EXAMPLE.NET").term("mail");
+        assert_eq!(s.scrub("by ana.b@example.net"), "by <email>");
     }
 
     #[test]
