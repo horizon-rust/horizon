@@ -967,9 +967,7 @@ impl Package {
             }
             check_folder_file(path, MANIFEST)?;
             has_wasm = std::fs::symlink_metadata(path.join(WASM)).is_ok();
-            for (name, _) in crate::content::folder_files(path)? {
-                check_folder_file(path, &name)?;
-            }
+            check_folder_files(path, &crate::content::folder_files(path)?)?;
             let mut text = String::new();
             std::fs::File::open(path.join(MANIFEST))
                 .map_err(|e| format!("{MANIFEST}: {e}"))?
@@ -1495,6 +1493,55 @@ pub(crate) fn check_file<R: Read>(
     Ok(())
 }
 
+/// [`check_folder_file`] for every file of a package folder, on several threads: a mod pack is
+/// tens of thousands of small files, and opening them one after the other is the longest step
+/// before the engine's first log line on a handheld. The error is the first failing file in
+/// `files` order, as when they were checked one after the other.
+fn check_folder_files(root: &Path, files: &[(String, u64)]) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const SERIAL_BELOW: usize = 64;
+    if files.len() < SERIAL_BELOW {
+        return files
+            .iter()
+            .try_for_each(|(name, _)| check_folder_file(root, name));
+    }
+    // The opens wait on storage, not on cores: a few threads even where the process sees one.
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(4, 8);
+    let next = AtomicUsize::new(0);
+    // The lowest failing index so far: a thread stops once it is past it.
+    let failed = AtomicUsize::new(usize::MAX);
+    let errors = std::sync::Mutex::new(Vec::<(usize, String)>::new());
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= files.len() || i > failed.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Err(error) = check_folder_file(root, &files[i].0) {
+                failed.fetch_min(i, Ordering::Relaxed);
+                errors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((i, error));
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            // A thread that cannot start leaves its share to the others.
+            let _ = std::thread::Builder::new()
+                .name("package-check".into())
+                .spawn_scoped(scope, work);
+        }
+        work();
+    });
+    let mut errors = errors.into_inner().unwrap_or_else(|e| e.into_inner());
+    errors.sort_by_key(|(i, _)| *i);
+    errors.into_iter().next().map_or(Ok(()), |(_, e)| Err(e))
+}
+
 fn check_folder_file(root: &Path, name: &str) -> Result<(), String> {
     let path = root.join(name);
     let metadata = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
@@ -1530,3 +1577,47 @@ pub fn find(dir: &Path) -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod check_folder_files_tests {
+    use super::check_folder_files;
+
+    fn folder(label: &str, n: usize) -> (std::path::PathBuf, Vec<(String, u64)>) {
+        let root = std::env::temp_dir().join(format!("check-folder-files-{}-{label}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        let mut files = Vec::new();
+        for i in 0..n {
+            let name = format!("data/f{i:04}.json");
+            std::fs::write(root.join(&name), b"{}").unwrap();
+            files.push((name, 2));
+        }
+        (root, files)
+    }
+
+    #[test]
+    fn many_plain_files_pass() {
+        let (root, files) = folder("ok", 500);
+        assert!(check_folder_files(&root, &files).is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_first_bad_file_in_order_is_the_error() {
+        let (root, files) = folder("bad", 500);
+        for i in [300usize, 120, 450] {
+            std::fs::write(root.join(&files[i].0), b"\x7fELFxxxx").unwrap();
+        }
+        let error = check_folder_files(&root, &files).unwrap_err();
+        assert!(error.contains("f0120"), "{error}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_missing_file_is_refused() {
+        let (root, mut files) = folder("gone", 100);
+        files.push(("data/missing.json".into(), 0));
+        assert!(check_folder_files(&root, &files).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
