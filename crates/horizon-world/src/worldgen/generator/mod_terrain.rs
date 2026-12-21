@@ -729,8 +729,8 @@ mod tests {
     }
 
     /// A mod generator owns every chunk around a vanilla one: the vanilla chunk's features and
-    /// structure pieces write nothing into them, so their blocks, starts and references are what
-    /// their own generation left.
+    /// structure pieces write nothing into them, so their blocks, block entities, entities, starts
+    /// and references are what their own generation left.
     #[test]
     #[ignore = "daily"]
     fn an_owned_chunk_keeps_no_writes_from_its_neighbours() {
@@ -768,6 +768,14 @@ mod tests {
             assert!(
                 before[i].references == after[i].references,
                 "references of chunk {i}"
+            );
+            assert!(
+                before[i].block_entities == after[i].block_entities,
+                "block entities of chunk {i}"
+            );
+            assert!(
+                before[i].entities == after[i].entities,
+                "entities of chunk {i}"
             );
         }
     }
@@ -965,6 +973,8 @@ mod tests {
         references: Vec<Start>,
         stage: PreLightChunkStage,
         decorated: bool,
+        block_entities: Vec<[i32; 3]>,
+        entities: usize,
     }
 
     fn snapshot(chunk: &ProtoChunk) -> Snapshot {
@@ -999,6 +1009,8 @@ mod tests {
             references,
             stage: chunk.terrain.generation_stage(),
             decorated: chunk.is_decorated(),
+            block_entities: chunk.block_entities.iter().map(|(pos, _)| *pos).collect(),
+            entities: chunk.entities.len(),
         }
     }
 

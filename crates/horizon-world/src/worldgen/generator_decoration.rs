@@ -838,6 +838,17 @@ enum WriteKind {
     Structures,
 }
 
+/// The index of the chunk holding block column (`x`, `z`) in the 3x3 region around
+/// `center`: rows of Z, X within a row. Callers stay within that region.
+fn region_slot(center: ChunkPos, x: i32, z: i32) -> Option<usize> {
+    let index = (z >> 4)
+        .wrapping_sub(center.z)
+        .wrapping_add(1)
+        .wrapping_mul(3)
+        .wrapping_add((x >> 4).wrapping_sub(center.x).wrapping_add(1));
+    usize::try_from(index).ok()
+}
+
 /// Whether a write of `kind` into a chunk whose owner keeps `stages` is kept.
 /// A chunk no owner claims (`None`) keeps every write.
 fn keeps_write(stages: Option<VanillaStages>, kind: WriteKind) -> bool {
@@ -1097,13 +1108,7 @@ impl World<'_> {
     /// keeps only the stages it asked for, so a neighbour's features and
     /// structure pieces do not spill into a chunk that asked for none.
     fn keeps(&self, [x, _, z]: [i32; 3]) -> bool {
-        let index = (z >> 4)
-            .wrapping_sub(self.center.z)
-            .wrapping_add(1)
-            .wrapping_mul(3)
-            .wrapping_add((x >> 4).wrapping_sub(self.center.x).wrapping_add(1));
-        let stages = usize::try_from(index)
-            .ok()
+        let stages = region_slot(self.center, x, z)
             .and_then(|i| self.keep.get(i))
             .copied()
             .flatten();
@@ -1976,8 +1981,9 @@ pub(crate) fn cannot_snow_fast(settings: BiomeTemperatureSettings, y: i32, sea_l
 #[cfg(test)]
 mod tests {
     use super::{
-        BiomeTemperature, BiomeTemperatureSettings, BlockPos, TemperatureModifier, VanillaStages,
-        WriteKind, cannot_freeze_fast, cannot_snow_fast, keeps_write, loot_table_nbt,
+        BiomeTemperature, BiomeTemperatureSettings, BlockPos, ChunkPos, TemperatureModifier,
+        VanillaStages, WriteKind, cannot_freeze_fast, cannot_snow_fast, keeps_write,
+        loot_table_nbt, region_slot,
     };
     use crate::registry::BlockRegistry;
     use horizon_core::random::{LegacyRandom, RandomSource};
@@ -2172,6 +2178,19 @@ mod tests {
         assert!(!cannot_freeze_fast(dry_cold, sea_level, sea_level));
         assert!(cannot_snow_fast(dry_cold, sea_level, sea_level));
         assert!(cannot_snow_fast(dry_cold, 256, sea_level));
+    }
+
+    /// East, west, north and south of the centre land in their own slot, also at
+    /// negative coordinates.
+    #[test]
+    fn region_slots_are_rows_of_z() {
+        let center = ChunkPos::new(5, -3);
+        let slot = |x: i32, z: i32| region_slot(center, x * 16 + 7, z * 16 + 7);
+        assert_eq!(slot(5, -3), Some(4));
+        assert_eq!(slot(6, -3), Some(5));
+        assert_eq!(slot(4, -3), Some(3));
+        assert_eq!(slot(5, -4), Some(1));
+        assert_eq!(slot(5, -2), Some(7));
     }
 
     /// A write into a chunk keeps what its owner asked for: features follow
