@@ -261,6 +261,12 @@ pub(in crate::gfx) fn active_stage<'a>(
     }
 }
 
+/// Whether `device` was opened with atomic adds to an `f32` in a storage buffer, which an
+/// `atomic<f32>` buffer's passes then use (`CheckedStage::float_atomics`).
+pub(super) fn float_atomics(device: &wgpu::Device) -> bool {
+    (device.features()).contains(wgpu::Features::SHADER_FLOAT32_ATOMIC)
+}
+
 /// The kept resources and compute passes of the post chain `stages` (the `[[post]]` entries of
 /// `manifest`, in order, then its `[[before_world]]` ones), and its ordinary passes: each pass's
 /// layouts hold the group's `shared` entries (a `[[before_world]]` pass's of them, as
@@ -294,7 +300,14 @@ pub(super) fn chain_cancellable(
     if let Some(why) = unmet(device, manifest, &stages, shared) {
         return Err(BuildError::Refused(why));
     }
-    let (ordinary, computes) = split_stages(stages);
+    let (ordinary, mut computes) = split_stages(stages);
+    if float_atomics(device) {
+        for stage in &mut computes {
+            if let Some(native) = stage.float_atomics.take() {
+                (stage.module, stage.scene) = (native.module, native.scene);
+            }
+        }
+    }
     let mut store = KeptStore::declared(kept, [1, 1]);
     // The ordinary passes' layouts first, so a pass's index is its index in the chain.
     let (plain, compute): (Vec<_>, Vec<_>) = manifest.post.iter().partition(|p| !p.compute);
@@ -818,11 +831,19 @@ impl super::super::native_pack::NativePack {
 }
 
 impl super::NativeFrame {
-    /// Takes the epochs of `old`, the pack this one rebuilds (`NativePack::carry`), and its last
-    /// frame: a pause or a teleport across the rebuild still resets the carried resources.
+    /// Takes the epochs of `old`, the pack this one rebuilds (`NativePack::carry`), its last
+    /// frame and its recent frame time: a pause or a teleport across the rebuild still resets the
+    /// carried resources, and a slow renderer's next frame is still no pause.
     pub(in crate::gfx) fn carry(&mut self, old: &mut Self) {
         self.epochs = old.epochs.take();
         self.last = old.last;
+        self.frame_gap = old.frame_gap;
+    }
+
+    /// Another world or dimension came in: last frame's camera says nothing about the next
+    /// frame, however soon it comes.
+    pub(in crate::gfx) fn forget_last_frame(&mut self) {
+        self.last = None;
     }
 }
 
@@ -940,28 +961,24 @@ impl Signature {
                 horizon_shader_api::kept::switched(r, option_on(constants, r.option.as_ref()));
         }
         format!("{declaration:?}").hash(&mut hasher);
-        // Which conditional entries run is part of the declaration too: toggling a `option` option
-        // changes the chain and compute dispatches, so it must not carry the old passes over.
-        let whens = report
+        // An entry switching on or off starts a fresh store. A nonzero-to-nonzero
+        // change preserves compatible allocations and is handled by `resets`.
+        let gates = report
             .manifest
             .post
             .iter()
             .chain(&report.manifest.kept.before_world)
-            .filter_map(|s| s.option.as_deref())
+            .filter_map(|s| s.option.as_ref())
             .chain(
                 report
                     .manifest
                     .kept
                     .resources
                     .iter()
-                    .filter_map(|r| r.option.as_deref()),
+                    .filter_map(|r| r.option.as_ref()),
             );
-        for id in whens {
-            let value = constants
-                .iter()
-                .find(|(k, _)| k == id)
-                .map_or(1.0, |(_, v)| *v);
-            (id, value.to_bits()).hash(&mut hasher);
+        for id in gates {
+            (id, option_on(constants, Some(id))).hash(&mut hasher);
         }
         for s in &report.stages {
             (format!("{:?}", s.kind), &s.file, &s.source, &s.scene_source).hash(&mut hasher);

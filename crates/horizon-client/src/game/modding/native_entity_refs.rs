@@ -178,9 +178,26 @@ impl Game<'_> {
     pub(super) fn native_client_display_bounds(&self, entity: EntityRef) -> Option<Aabb> {
         let [x, y, z] = self.native_client_display_position(entity)?;
         let position = Vec3::new(x, y, z);
-        // The dimensions of all three display types are zero. Width and height
-        // metadata enlarge only the renderer's culling box.
-        Some(Aabb::new(position, position))
+        // The dimensions of all three display types are zero unless `entity_size` resized them.
+        // Width and height metadata enlarge only the renderer's culling box.
+        Some(self.client_copy_box(
+            entity.id(),
+            position,
+            [0.0, 0.0, 0.0],
+            Aabb::new(position, position),
+        ))
+    }
+
+    /// The live client box of any tracked non-mob copy, honouring its `entity_size` answer.
+    pub(super) fn native_client_tracked_bounds(&self, entity: EntityRef) -> Option<Aabb> {
+        self.native_client_tracked(entity)?;
+        self.client_copy_bounds_for_id(entity.id())
+    }
+
+    /// The live client eye height of a tracked non-mob copy when its `entity_size` answer holds.
+    pub(super) fn native_client_tracked_eye_height(&self, entity: EntityRef) -> Option<f64> {
+        self.native_client_tracked(entity)?;
+        self.client_copy_eye_height_for_id(entity.id())
     }
 
     /// What a handle names now, or None for a stale or foreign one.
@@ -370,9 +387,8 @@ impl Game<'_> {
     /// `client_entities_in`. The walk
     /// is in entity-list order followed by players; each overlap requires a
     /// handle lookup, so cost grows with the box's contents. Tridents cannot
-    /// yet resolve; frames, paintings and other special entities
-    /// are not on the entity-list walk. The dragon follows ordinary entities;
-    /// its eight intersecting parts follow players (`Level.getEntities`).
+    /// yet resolve; item frames and paintings follow the listed entities, then
+    /// displays, the dragon, players, and the dragon's parts (`Level.getEntities`).
     /// During `hears_projectile_impacts`, the projectile list is taken out of
     /// the game and is not visible; it is restored for `projectile_impact`.
     pub(super) fn level_entities_in(
@@ -395,6 +411,7 @@ impl Game<'_> {
             return None;
         }
         let mut ids = self.listed_entities_in(bounds);
+        self.append_hanging_query_ids(bounds, &mut ids);
         ids.extend(self.others.iter().filter_map(|entity| {
             (entity.id != 0 && bounds.intersects(entity.display_bounds()?)).then_some(entity.id)
         }));
@@ -516,18 +533,32 @@ impl Game<'_> {
         scan!(tail, ids);
         ids
     }
-    /// `ClientLevel.getEntities` for `level_entities_in`: the entities the server
-    /// tracks to this client in entity-list order, other players among them (a
-    /// tracked player has a client copy, so its handle resolves), displays by id,
-    /// the dragon and then the window's own player unless it spectates, then the
-    /// dragon's parts.
-    /// None before login or for a level the client does not show.
+    /// `ClientLevel.getEntities` for `level_entities_in`: tracked entities,
+    /// item frames and paintings, displays by id, the dragon, local player
+    /// (unless spectating), and dragon parts. None before login or wrong level.
     fn client_entities_in(&self, level: LevelRef, bounds: Aabb) -> Option<Vec<EntityRef>> {
         let remote = self.remote.as_ref().filter(|r| r.logged_in)?;
         if level.dimension() != self.native_level_key() {
             return None;
         }
-        let mut ids = self.listed_entities_in(bounds);
+        let mut ids = if remote.entities.values().any(|t| t.size_answer.is_some()) {
+            let all = entity_lists_of!(self);
+            let mut ids = Vec::new();
+            for_each_entity!(all, entity => {
+                if entity.id() != 0 && !entity.is_removed() {
+                    let entity_bounds = self
+                        .client_copy_bounds_for_id(entity.id())
+                        .unwrap_or_else(|| entity.bounds());
+                    if bounds.intersects(entity_bounds) {
+                        ids.push(entity.id());
+                    }
+                }
+            });
+            ids
+        } else {
+            self.listed_entities_in(bounds)
+        };
+        self.append_hanging_query_ids(bounds, &mut ids);
         let first_display = ids.len();
         ids.extend(self.text_displays.keys().filter_map(|&id| {
             if id == 0 {
@@ -732,8 +763,8 @@ impl Game<'_> {
         {
             self.jukebox_placed(pos, stack);
         }
-        let _ = self.process_level_events();
         self.block_set_placed_by(level, at, None, stack);
+        let _ = self.process_level_events();
         true
     }
     /// Remove a block in place (`Level.removeBlock`), preserving its fluid.
@@ -1125,6 +1156,16 @@ impl Game<'_> {
         }
         let _ = self.process_level_events();
         grown
+    }
+    /// One of the biome's bone meal features placed at the air block `pos` (the flower branch
+    /// of `GrassBlock.performBonemeal`). False for a refused write, a stale or parked handle, a
+    /// client, a block that is not air and a biome without such a feature.
+    pub(super) fn level_bone_meal_flower(&mut self, level: LevelRef, pos: [i32; 3]) -> bool {
+        if !self.native_level_write_allowed(level, pos) || self.dim.key() != level.dimension() {
+            return false;
+        }
+        let at = horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]);
+        self.with_level(|b, level, ticks| b.place_grass_bone_meal_flower(level, ticks, at))
     }
     /// Set the biome of the cell holding `pos` to `biome` (`/fillbiome` for one cell). False for a
     /// refused write, a stale or parked handle, a client, an unknown biome and an unchanged cell.
@@ -2559,6 +2600,8 @@ pub(super) mod tests {
             assert!(game.level_bone_meal(level, [0, 64, 0]));
             assert_ne!(game.world.block(0, 64, 0), wheat, "the crop grew");
             assert!(!game.level_bone_meal(level, [5, 64, 5]), "stone");
+            assert!(!game.level_bone_meal_flower(level, [5, 64, 5]), "stone");
+            assert!(!game.level_bone_meal_flower(level, [100_000, 64, 0]), "unloaded");
             assert!(!game.level_bone_meal(level, [100_000, 64, 0]), "unloaded");
 
             let current = usize::from(game.world.chunks[&(0, 0)].biome(0, 64, 0));

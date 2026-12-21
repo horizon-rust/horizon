@@ -342,6 +342,40 @@ pub trait EntitiesBackend {
     /// 379.
     #[access(WorldOnly)]
     fn entity_on_ground(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
+    /// Whether the living entity collided horizontally on its last move
+    /// (`Entity.horizontalCollision`): a mob's last move, or a server player's
+    /// last accepted movement report (`ServerboundMovePlayerPacket` flags) or
+    /// server displacement. `None` on a client, for a stale handle, or for
+    /// non-living entities and kinds without move collision tracking.
+    #[access(WorldOnly)]
+    fn entity_horizontal_collision(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
+    /// Whether the living entity collided vertically on its last move
+    /// (`Entity.verticalCollision`): a mob's last move, or a server player's
+    /// last accepted movement (updated when moving vertically or spectating,
+    /// preserved across horizontal-only moves as in vanilla). `None` on a
+    /// client, for a stale handle, or for non-living entities and kinds
+    /// without move collision tracking.
+    #[access(WorldOnly)]
+    fn entity_vertical_collision(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
+    /// Whether the living entity collided vertically from above a surface on
+    /// its last move (`Entity.verticalCollisionBelow`): true when vertical
+    /// collision occurred while moving downward. A mob answers from its last
+    /// move, and a server player from its last accepted movement (updated when
+    /// moving vertically or spectating, preserved across horizontal-only
+    /// moves as in vanilla). `None` on a client, for a stale handle, or for
+    /// non-living entities and kinds without move collision tracking.
+    #[access(WorldOnly)]
+    fn entity_vertical_collision_below(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
+    /// How many blocks the living entity has fallen (`Entity.fallDistance`):
+    /// pairs with `entity_set_fall_distance` and `entity_reset_fall_distance`
+    /// for mobs and server players (including guests). `None` on a client, for
+    /// a stale handle, or for other entity kinds.
+    #[access(WorldOnly)]
+    fn entity_fall_distance(&self, entity: EntityRef) -> Option<f64>;
     /// Side: both.
     /// The entity's box (`Entity.getBoundingBox`): its lowest and highest
     /// corner. A display has coincident corners at its position; its width and
@@ -1103,6 +1137,30 @@ pub trait EntitiesBackendMut {
     /// fishing hook, a destination outside the world's bounds, a stale handle, or on a client.
     #[access(WorldOnly)]
     fn entity_move_by(&mut self, entity: EntityRef, offset: [i32; 3]) -> bool;
+    /// Side: server.
+    /// Moves the entity by `delta` with collision (`Entity.move(cause, delta)`): runs the
+    /// `entity_move` gate once with `cause` (a cancelled move returns `Some([0.0; 3])`).
+    /// [`MoveCause::Piston`] moves only the first non-zero axis, up to 0.51 blocks
+    /// per axis across all pushes that tick, even for a `noPhysics` body. Such bodies
+    /// (markers, `NoGravity` armor stands, spectators or entities marked by a mod) pass
+    /// through walls. Other bodies collide with blocks, the world border and solid entities
+    /// (with step-up and ground flag update). Leaves velocity unchanged. For a connected player
+    /// (not riding or sleeping), applies the collided displacement on the server and sends a
+    /// relative teleport (`ClientboundPlayerPositionPacket` with all relative flags) so the
+    /// client keeps its rotation, velocity and concurrent input. Distinct from
+    /// `entity_move_by`, which relocates an entity by whole blocks with its passengers,
+    /// remembered blocks and leash knots. Returns how far the entity moved, or `None` for a
+    /// stale handle, on a client, for a passenger or ridden vehicle, a sleeping or fake player,
+    /// an entity outside the simulated walk (displays, paintings, item frames, end crystals, dragon
+    /// parts), for an unknown cause, for a destination outside the world's bounds, or for a
+    /// delta that is not finite or exceeds 64 blocks on any axis.
+    #[access(WorldOnly)]
+    fn entity_displace(
+        &mut self,
+        entity: EntityRef,
+        delta: [f64; 3],
+        cause: MoveCause,
+    ) -> Option<[f64; 3]>;
     /// Side: server.
     /// Sends the entity to `pos` in the level `dimension` (`minecraft:the_nether`,
     /// or a level a mod registered), as `Entity.teleport` does with a portal's

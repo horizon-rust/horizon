@@ -71,7 +71,8 @@ pub use mob_slot::MobSlot;
 mod push;
 mod type_attributes;
 pub use neutral_anger::{
-    adopt_anger_end, anger_left, persistent_anger, resume_anger, settle_anger_end,
+    adopt_anger_end, anger_left, finish_load_anger, persistent_anger, resume_anger,
+    settle_anger_end,
 };
 mod hit_attempt;
 mod knockback;
@@ -257,6 +258,11 @@ pub struct MobType {
     pub armor_toughness: f32,
     pub knockback_resistance: f64,
     pub jump_strength: f64,
+    /// The type's `spawn_reinforcements` default, as its attribute row gives
+    /// it (0 where the row has none): the value a fresh mob's cached
+    /// attribute starts from, read here instead of hashing into
+    /// [`Self::attributes`] on every construction.
+    pub spawn_reinforcements: f64,
     /// Every default attribute value of the type (`entity-types.json`).
     pub attributes: Arc<HashMap<String, f64>>,
     /// Item defaults used when loading inventory-bearing mobs before a Game exists.
@@ -568,6 +574,10 @@ impl MobTypes {
                     armor_toughness: fields.armor_toughness,
                     knockback_resistance: fields.knockback_resistance,
                     jump_strength: fields.jump_strength,
+                    spawn_reinforcements: defaults
+                        .get("minecraft:spawn_reinforcements")
+                        .copied()
+                        .unwrap_or(0.0),
                     attributes: Arc::new(defaults.clone()),
                     gravity: fields.gravity,
                     safe_fall_distance: fields.safe_fall_distance,
@@ -709,6 +719,26 @@ impl NamedDamage {
             tags: 0,
         }
     }
+    /// The guest's synchronized holder and tag IDs belong to this connection,
+    /// not to a server (possibly in the same process) or the prepared catalog.
+    pub fn received(registries: &horizon_protocol::registry::Dynamic, name: &str) -> Option<Self> {
+        const KEY: &str = "minecraft:damage_type";
+        let id = registries.id(KEY, name)?;
+        registries.data(KEY, id)?;
+        let tags = Self::TAG_FLAGS
+            .iter()
+            .filter(|(_, tag)| {
+                registries
+                    .tag(KEY, tag)
+                    .is_some_and(|ids| ids.contains(&id))
+            })
+            .fold(0, |tags, (flag, _)| tags | flag);
+        Some(Self {
+            name: mod_api::wire::intern(name).ok()?,
+            tags,
+        })
+    }
+
     pub const fn has(self, tag: u32) -> bool {
         self.tags & tag != 0
     }
@@ -1296,6 +1326,12 @@ pub struct Extra {
     /// anger ends at, -1 when the mob is calm. The save keeps it, so the
     /// anger goes on while the chunk is unloaded.
     pub anger_end: i64,
+    /// A legacy `AngerTime` read from a save: ticks of anger left, not yet
+    /// turned into the absolute `anger_end`
+    /// (`NeutralMob.setTimeToRemainAngry` adds it to the level's game time).
+    /// Loading has no clock, so `neutral_anger::finish_load_anger` (at admission
+    /// and `/data` merge, else the first tick) settles it once known.
+    pub anger_time: Option<i64>,
     /// Countdown and age when `anger_end` was last settled (`neutral_anger`).
     pub anger_stamp: Option<(i32, u32)>,
     /// `NeutralMob.getPersistentAngerTarget`: the entity the mob is angry
@@ -1385,6 +1421,10 @@ pub struct Extra {
     /// Some(MAX) is permanent, otherwise the remaining lifetime. The value is `counter`.
     pub nautilus_attack_cooldown_ttl: Option<i64>,
     pub counter2: i32,
+    /// `Zombie.freezingTracker`'s affliction time (`FreezingTime`, -1 outside
+    /// powder snow) and conversion time plus one (`FrostbiteConversionTime`).
+    pub frostbite_time: i32,
+    pub frostbite_conversion: i32,
     pub home: Option<[i32; 3]>,
     /// A copper golem's `openedChestPos`.
     pub opened_chest: Option<[i32; 3]>,
@@ -1392,6 +1432,12 @@ pub struct Extra {
     /// `NEAREST_REPELLENT`: the nearest repelling block a hoglin or piglin
     /// sensed, looked up every 20 ticks.
     pub repellent: Option<[i32; 3]>,
+    /// `SulfurCube.tickFuse` reached fuse 0 this tick: the cube was
+    /// discarded (`discard()`), not killed, so no loot or death corpse
+    /// follows, but its on-death mob effects and dropped lead still run
+    /// through the corpses pass (`triggerOnDeathMobEffects(KILLED)` and
+    /// `dropLeash()` before the discard).
+    pub fuse_discarded: bool,
     pub vector: [f64; 3],
     /// Active status effects: (effect id, ticks left, amplifier).
     pub effects: Vec<StoredEffect>,
@@ -1564,7 +1610,7 @@ impl Extra {
     }
     /// Wears a plain body item of this id.
     pub fn set_body(&mut self, item: Option<Arc<str>>) {
-        self.set_body_stack(item.map(|id| crate::items::ItemStack::new(&id, 1)));
+        self.set_body_stack(item.map(|id| crate::items::ItemStack::new_arc(id, 1)));
     }
     /// The durability the body armour has lost.
     pub fn body_damage(&self) -> i32 {
@@ -1601,7 +1647,7 @@ impl Extra {
     }
     /// Puts one plain item of this id in `slot`.
     pub fn set_slot_id(&mut self, slot: usize, item: Option<Arc<str>>) {
-        self.set_slot_stack(slot, item.map(|id| crate::items::ItemStack::new(&id, 1)));
+        self.set_slot_stack(slot, item.map(|id| crate::items::ItemStack::new_arc(id, 1)));
     }
     pub fn main_hand_id(&self) -> Option<&str> {
         self.slot_id(horizon_items::equipment::MAINHAND)
@@ -1706,6 +1752,7 @@ pub struct Mob {
     pub previous_head_pitch: f32,
     pub on_ground: bool,
     pub horizontal_collision: bool,
+    pub vertical_collision: bool,
     pub vertical_collision_below: bool,
     /// `Entity.needsSync`: knocked back, pushed or jumped since its server
     /// last sent it, so the next update goes out at once.
@@ -1820,6 +1867,12 @@ pub struct Mob {
     /// `LivingEntity.onClimbable` as of the last mob tick, for `isPushable`
     /// checks made outside the mob world (minecarts, boats).
     pub on_climbable: bool,
+    /// `ServerLevel.isPositionEntityTicking(blockPosition)` as of the
+    /// creature tick's preparation: mobs never override `isAlwaysTicking`,
+    /// so `LivingEntity.isPushable` refuses a push from a mob in a loaded
+    /// but non-entity-ticking chunk. True until a preparation finds
+    /// otherwise (a fixture that never prepares keeps a pushable mob).
+    pub entity_ticking: bool,
     pub fire_ticks: i32,
     pub ticks_frozen: i32,
     /// `Entity.isInPowderSnow` as of the last mob tick, for the skeleton's
@@ -1892,6 +1945,9 @@ pub struct Mob {
     /// What `entity_size` answered for its pose and vanilla size (`EntityEvent.Size`):
     /// `dims` uses it while it holds.
     pub size_answer: Option<crate::pose::SizeAnswer>,
+    /// True for a client's tracked copy of a server entity (`Mob::new_remote`): its pose
+    /// is its synched `DATA_POSE`, not server-side bed/camel state.
+    pub client_copy: bool,
 }
 /// A mannequin's `description` and `hide_description` (`Mannequin.updateDescription`):
 /// the default `entity.minecraft.mannequin.label`, none at all, or a component.
@@ -2179,6 +2235,15 @@ pub enum MobEvent {
         volume: f32,
         spread: f32,
     },
+    /// [`MobEvent::LevelEventSound`] for a level event whose pitch is one draw of
+    /// the client's random, `nextFloat() * scale + base`.
+    LevelEventSoundUniform {
+        sound: &'static str,
+        at: [f64; 3],
+        volume: f32,
+        scale: f32,
+        base: f32,
+    },
     /// `Level.gameEvent` from a mob's own movement (`GameEvent.STEP`): the
     /// game's sculk layer tracks steps itself, the mob AI probe hears them
     /// through the wardens (`warden::listen`).
@@ -2199,7 +2264,7 @@ pub enum MobEvent {
         source: Option<u32>,
         state: horizon_world::registry::BlockStateId,
     },
-    AttackPlayer(f32, [f64; 3]),
+    AttackPlayer(f32, [f64; 3], u32),
     /// `Bee.doHurtTarget`: a sting that lands leaves its stinger and poisons.
     Sting {
         target: Who,
@@ -2211,6 +2276,7 @@ pub enum MobEvent {
     /// cave spider poison, wither skeleton wither): a shield-blocked hit gives
     /// nothing.
     AttackPlayerWithEffect {
+        attacker: u32,
         amount: f32,
         from: [f64; 3],
         effect: &'static str,
@@ -2228,10 +2294,15 @@ pub enum MobEvent {
         /// `EnchantmentHelper.doPostAttackEffects`; a bare `hurtServer` (a
         /// laser, a roar, a hot cube) does not.
         attack: bool,
+        /// The mob whose main-hand weapon dealt the hit (`stabAttack`), for
+        /// custom `minecraft:post_attack` enchantment effects when the hit lands.
+        wielder: Option<u32>,
     },
-    /// `ElderGuardian`'s curse on players within 50 blocks; a silent elder's
+    /// `ElderGuardian`'s curse (`MobEffectUtil.addEffectToPlayersAround` with
+    /// the elder as source) on players within 50 blocks; a silent elder's
     /// shows the apparition without the curse sound.
     ElderCurse {
+        mob: u32,
         at: [f64; 3],
         silent: bool,
     },
@@ -2293,6 +2364,10 @@ pub enum MobEvent {
         /// Its entity type: a player the blast kills is still credited to it
         /// (`getKillCredit` finds the source during its own explosion).
         kind: String,
+        /// Its bounds while it still stands: the source may be out of the
+        /// mob list when the blast is applied, and the blast event's
+        /// `canTargetEntity` border check still reads them.
+        bounds: Aabb,
     },
     /// The centre, the radius and the kind of the mob blowing up (it may be
     /// gone from the list by the time the blast is handled), and its `Silent`.
@@ -2438,6 +2513,19 @@ pub enum MobEvent {
     },
     /// `HoglinAi.broadcastAttackTarget`: receiver and source player connection.
     HoglinAttackTarget {
+        mob: u32,
+        target: Who,
+        player: Option<u32>,
+    },
+    /// `PiglinAi.broadcastAngerTarget` for one recipient: `mob` is offered
+    /// `target`; for a `Who::Player` target, `player` is the connection the
+    /// alerting mob saw as it sent the event (its tick fills it in), as for
+    /// [`Self::SetTarget`]. Unlike that alert, delivery rechecks the offer
+    /// against the recipient's live `ANGRY_AT` (`setAngerTargetIfCloserThanCurrent`):
+    /// two broadcasts in one tick both pass the snapshot test against the
+    /// anger held then, and the farther second offer must not displace the
+    /// nearer first.
+    PiglinAngerTarget {
         mob: u32,
         target: Who,
         player: Option<u32>,
@@ -2969,7 +3057,9 @@ impl MobEvent {
             | Self::Ignite(target, _)
             | Self::IgniteIfHit(target, _)
             | Self::IronGolemHit { target, .. }
-            | Self::SetTarget { target, .. } => *target == Who::Player,
+            | Self::HoglinAttackTarget { target, .. }
+            | Self::SetTarget { target, .. }
+            | Self::PiglinAngerTarget { target, .. } => *target == Who::Player,
             Self::Projectile(projectile) => matches!(
                 &projectile.kind,
                 crate::projectiles::ProjectileKind::ShulkerBullet {
@@ -3225,6 +3315,8 @@ impl Mob {
             removed: m.removed,
             invulnerable: m.is_invulnerable(),
             baby: m.is_baby(),
+            no_ai: m.no_ai,
+            player_controlled: equine::controlled(m),
             // A villager is "in love" when it is willing to breed (`canBreed`).
             in_love: if villager {
                 villager::can_breed(m, items)
@@ -3298,6 +3390,10 @@ impl Mob {
             hurt_recently: m.species() == Species::Piglin && m.extra.piglin.hurt,
             huntable: m.species() == Species::Hoglin && !m.is_baby() && !m.extra.cannot_be_hunted,
             cannot_hunt: m.extra.piglin.cannot_hunt,
+            angry_at: (matches!(m.species(), Species::Piglin | Species::PiglinBrute)
+                && m.extra.anger > 0)
+                .then_some(m.extra.piglin.angry_at)
+                .flatten(),
             follow_range: m.attrs.follow_range,
         }
     }
@@ -3468,14 +3564,14 @@ mod pending_push_tests {
 /// `ServerLevel.sendBlockUpdated`: for each write that changed a block's collision
 /// shape, a mob whose path runs near it re-paths (`PathNavigation.shouldRecomputePath`).
 /// The writes whose shape changed are found once per tick ([`collision_changes`]).
-pub fn blocks_changed(m: &mut Mob, changed: &[[i32; 3]]) {
+/// Apply them before goals run: a goal can stop the new path on this tick.
+pub fn blocks_changed(m: &mut Mob, w: &MobWorld, changed: &[([i32; 3], i64)]) {
     if m.ai.nav.is_done() {
         return;
     }
-    for &at in changed {
+    for &(at, time) in changed {
         if m.should_recompute_path(at) {
-            m.queue_path_recompute();
-            return;
+            m.recompute_path_at(w, time);
         }
     }
 }
@@ -3485,10 +3581,13 @@ pub fn blocks_changed(m: &mut Mob, changed: &[[i32; 3]]) {
 /// difference, so a shape change whose bounds stay the same (a stair turning
 /// round) still asks for a recompute. A shape that cannot be resolved (or a
 /// join that overflows) falls back to the bounds compare.
-pub fn collision_changes(w: &MobWorld, writes: &[((i32, i32, i32), u32, u32)]) -> Vec<[i32; 3]> {
+pub fn collision_changes(
+    w: &MobWorld,
+    writes: &[((i32, i32, i32), u32, u32, i64)],
+) -> Vec<([i32; 3], i64)> {
     writes
         .iter()
-        .filter_map(|&((x, y, z), old, new)| {
+        .filter_map(|&((x, y, z), old, new, time)| {
             let at = [x, y, z];
             let old_state = horizon_world::registry::BlockStateId(old);
             let new_state = horizon_world::registry::BlockStateId(new);
@@ -3501,7 +3600,7 @@ pub fn collision_changes(w: &MobWorld, writes: &[((i32, i32, i32), u32, u32)]) -
                     .unwrap_or_else(|_| old_shape.bounds() != new_shape.bounds()),
                 _ => w.collision_bounds_of(old_state, at) != w.collision_bounds_of(new_state, at),
             };
-            changed.then_some(at)
+            changed.then_some((at, time))
         })
         .collect()
 }
@@ -3549,12 +3648,15 @@ mod collision_shape_tests {
                     "opposite stairs share bounds",
                 );
                 let writes = [
-                    ((0, 0, 0), north, south),
-                    ((1, 0, 0), north, north),
-                    ((2, 0, 0), north, stone_north),
-                    ((3, 0, 0), stone, air),
+                    ((0, 0, 0), north, south, 20),
+                    ((1, 0, 0), north, north, 21),
+                    ((2, 0, 0), north, stone_north, 22),
+                    ((3, 0, 0), stone, air, 23),
                 ];
-                assert_eq!(collision_changes(world, &writes), [[0, 0, 0], [3, 0, 0]]);
+                assert_eq!(
+                    collision_changes(world, &writes),
+                    [([0, 0, 0], 20), ([3, 0, 0], 23)]
+                );
             },
         ));
     }
@@ -3705,6 +3807,11 @@ pub struct PlayerView {
     /// which `asValidTarget` refuses a target by (arismoko/horizon#1175, arismoko/horizon#916): a
     /// valid-target rule a goal tick's view asks.
     pub invulnerable: bool,
+    /// `Entity.isInvulnerable()`: the permanent flag or the temporary
+    /// window (`invulnerableTime > 0`), without the ability above. Vanilla
+    /// `Warden.canTargetEntity` asks this one; the `canBeSeenAsEnemy`
+    /// consumers ask the ability-inclusive `invulnerable`.
+    pub entity_invulnerable: bool,
     pub creative: bool,
     pub sneaking: bool,
     /// `Entity.isSwimming`.
@@ -3743,6 +3850,9 @@ pub struct PlayerView {
     pub riding: bool,
     /// The Hero of the Village effect.
     pub hero: bool,
+    /// `getAttributeValue(KNOCKBACK_RESISTANCE)`: the host player's own
+    /// value (a guest view keeps the host's until guests report theirs).
+    pub knockback_resistance: f64,
     /// The active effects, without namespace (`slowness`, `poison`...).
     pub effects: Vec<&'static str>,
     /// The player's UUID (villagers' gossip is keyed by it).
@@ -3952,10 +4062,12 @@ pub struct MobWorld<'a> {
 }
 /// `MobEffectInstance.tickServer` for a content mod's effect: its
 /// `shouldApplyEffectTickThisTick` and `applyEffectTick`, which the game's
-/// native mods answer. False removes the effect.
+/// native mods answer. False removes the effect. `world` is the mob's tick
+/// view, which a target the effect sets resolves in; None sets none.
 pub trait ModEffectTicks {
     fn tick_mod_effect(
         &self,
+        world: Option<&MobWorld<'_>>,
         level: &mut DamageLevel<'_>,
         effect: usize,
         mob: &mut Mob,
@@ -3978,6 +4090,10 @@ pub enum TargetChange {
     Keep,
 }
 impl MobWorld<'_> {
+    /// `LevelAccessor.getDifficulty`: the level's difficulty.
+    pub fn level_difficulty(&self) -> u8 {
+        self.difficulty.id
+    }
     /// `EntityType.is(TagKey)`: whether the entity type `id` is in the entity
     /// type tag `tag`, as the world's packs bind it.
     pub fn entity_type_is(&self, tag: &str, id: &str) -> bool {
@@ -4234,7 +4350,10 @@ impl Mob {
     /// it for the mob itself, and a copy's would only allocate goal state no
     /// tick runs (arismoko/horizon#1077).
     pub fn new_remote(id: u32, kind: Arc<MobType>, position: Vec3, yaw: f32) -> Self {
-        Self::remote_with_random(id, kind, position, yaw, entity_random(id, position))
+        let mut mob =
+            Self::remote_with_random(id, kind, position, yaw, entity_random(id, position));
+        mob.client_copy = true;
+        mob
     }
     pub(crate) fn remote_with_random(
         id: u32,
@@ -4262,6 +4381,7 @@ impl Mob {
             previous_head_pitch: 0.0,
             on_ground: false,
             horizontal_collision: false,
+            vertical_collision: false,
             vertical_collision_below: false,
             needs_sync: false,
             pushed: Vec::new(),
@@ -4308,6 +4428,7 @@ impl Mob {
             projectile_motion: None,
             climbing: false,
             on_climbable: false,
+            entity_ticking: true,
             fire_ticks: 0,
             ticks_frozen: 0,
             in_powder_snow: false,
@@ -4343,6 +4464,7 @@ impl Mob {
             profile: None,
             random_textures: Default::default(),
             size_answer: None,
+            client_copy: false,
             attrs: Attrs {
                 speed: kind.speed,
                 attack_damage: kind.attack_damage,
@@ -4350,11 +4472,7 @@ impl Mob {
                 max_health: kind.max_health,
                 follow_range: kind.follow_range,
                 knockback_resistance: kind.knockback_resistance,
-                spawn_reinforcements: kind
-                    .attributes
-                    .get("minecraft:spawn_reinforcements")
-                    .copied()
-                    .unwrap_or(0.0),
+                spawn_reinforcements: kind.spawn_reinforcements,
                 jump_strength: kind.jump_strength,
             },
             kind,
@@ -4430,8 +4548,14 @@ impl Mob {
     }
     /// `Entity.makeBoundingBox(position)`.
     pub fn bounds_at(&self, position: Vec3) -> Aabb {
-        // Shulker.makeBoundingBox: the lid's lift, not the dimensions.
-        if self.kind.species == Species::Shulker {
+        // Shulker.makeBoundingBox: the lid's lift, not the dimensions, unless an
+        // `entity_size` answer currently holds for its pose and vanilla size.
+        if self.kind.species == Species::Shulker
+            && self
+                .size_answer
+                .and_then(|a| a.holds(self.pose(), self.vanilla_dims()))
+                .is_none()
+        {
             return shulker::bounds_at(self, position);
         }
         // `width()` and `height()` in one `dims()`: every box asked for (each
@@ -5529,29 +5653,40 @@ impl Mob {
         }
     }
     /// `LivingEntity.canBeAffected`: whether an effect of this kind may be added at
-    /// all, asked by `addEffect` before it stores anything. Five classes narrow the
-    /// rule first — a spider (a cave spider with it) and a nautilus refuse poison, a
-    /// wither and a wither skeleton the wither effect, a parched weakness — and the
-    /// entity type tags answer for the rest: `immune_to_infested` keeps infested off
-    /// a silverfish, `immune_to_oozing` keeps oozing off a slime, and
-    /// `ignores_poison_and_regen` (which is `#minecraft:undead`) keeps poison and
-    /// regeneration off a zombie, a skeleton, a phantom, a wither and the rest.
+    /// all, asked by `addEffect` before it stores anything. In 26.4 each effect that
+    /// some types refuse has its own `immune_to_*` entity type tag, and the method
+    /// is final: `immune_to_infested` is a silverfish, `immune_to_freezing` a polar
+    /// bear, a snow golem and `#minecraft:undead`, `immune_to_oozing` a slime,
+    /// `immune_to_regeneration` `#minecraft:undead`, `immune_to_poison` the undead,
+    /// a spider, a cave spider and both nautiluses, `immune_to_wither` a wither and
+    /// a wither skeleton, and `immune_to_weakness` a parched.
     pub fn can_be_affected(&self, effect: &'static str) -> bool {
         let effect = horizon_client_core::potions::namespaced(effect);
-        let refused = match self.species() {
-            Species::Spider | Species::CaveSpider | Species::Nautilus | Species::ZombieNautilus => {
-                effect == "minecraft:poison"
+        let undead = self.kind.flags.undead;
+        let refused = match effect {
+            "minecraft:infested" => self.species() == Species::Silverfish,
+            "minecraft:freezing" => {
+                undead || matches!(self.species(), Species::PolarBear | Species::SnowGolem)
             }
-            Species::Wither | Species::WitherSkeleton => effect == "minecraft:wither",
-            Species::Parched => effect == "minecraft:weakness",
-            Species::Silverfish => effect == "minecraft:infested",
-            Species::Slime => effect == "minecraft:oozing",
+            "minecraft:oozing" => self.species() == Species::Slime,
+            "minecraft:regeneration" => undead,
+            "minecraft:poison" => {
+                undead
+                    || matches!(
+                        self.species(),
+                        Species::Spider
+                            | Species::CaveSpider
+                            | Species::Nautilus
+                            | Species::ZombieNautilus
+                    )
+            }
+            "minecraft:wither" => {
+                matches!(self.species(), Species::Wither | Species::WitherSkeleton)
+            }
+            "minecraft:weakness" => self.species() == Species::Parched,
             _ => false,
         };
-        if refused {
-            return false;
-        }
-        !(self.kind.flags.undead && matches!(effect, "minecraft:poison" | "minecraft:regeneration"))
+        !refused
     }
     /// `LivingEntity.addEffect` of a whole `MobEffectInstance`, as a potion's contents give it
     /// (drunk, splashed or on a tipped arrow): refused where [`Mob::add_effect`] refuses, else
@@ -6113,6 +6248,7 @@ pub(crate) mod sensor_scan_tests {
             armor_toughness: 0.0,
             knockback_resistance: 0.0,
             jump_strength: 0.42,
+            spawn_reinforcements: 0.0,
             attributes: Arc::default(),
             item_stack_limits: Default::default(),
             attribute_bounds: Default::default(),
@@ -7470,7 +7606,7 @@ mod effect_refusal_tests {
     /// `LivingEntity.addEffect` asks `canBeAffected` before it stores anything: an
     /// effect the mob's type refuses never joins the list, so the cloud on its head,
     /// the `/effect` reply and an effect tick never see it. The refused ones are the
-    /// `ignores_poison_and_regen` tag (which is `#minecraft:undead`), a silverfish's
+    /// `immune_to_*` tags (`#minecraft:undead` for poison and regeneration), a silverfish's
     /// infested and a slime's oozing, the classes that override the rule, and the
     /// wither, whose `addEffect` refuses every effect.
     #[test]
@@ -7489,7 +7625,7 @@ mod effect_refusal_tests {
             let listed = m.has_effect(effect);
             (listed, m.extra.effects.len())
         };
-        // `#minecraft:undead` is the `ignores_poison_and_regen` tag: a zombie, a
+        // `#minecraft:undead` is in `immune_to_poison` and `immune_to_regeneration`: a zombie, a
         // skeleton and a phantom turn both poison and regeneration away.
         for undead in [
             "minecraft:zombie",

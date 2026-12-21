@@ -14,10 +14,8 @@ fn spawn(dimension: &str) -> play::SpawnInfo {
     play::SpawnInfo {
         dimension_type: 0,
         dimension: dimension.into(),
-        seed: 1,
         game_type: 0,
         previous_game_type: None,
-        debug: false,
         flat: false,
         last_death: None,
         portal_cooldown: 0,
@@ -786,6 +784,8 @@ fn client_entity_piston_push_reaction_and_hanging_reads() {
                 silent: false,
                 spawn_data: 0,
                 vehicle: None,
+                pose: mod_api::Pose::Standing,
+                size_answer: None,
                 tick_count: 0,
             },
         );

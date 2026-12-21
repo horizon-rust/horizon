@@ -531,6 +531,54 @@ enum SkullType {
     Piglin,
     Player,
 }
+/// What every block state renders as, a row per distinct kind: nearly every
+/// state is [`Kind::None`], so a `Kind` (a few dozen bytes) per state was a
+/// table of mostly nothing.
+#[derive(Default)]
+struct Kinds {
+    /// Row 0 is `Kind::None` once there is any state.
+    rows: Vec<Kind>,
+    index: Vec<u32>,
+}
+impl Kinds {
+    fn len(&self) -> usize {
+        self.index.len()
+    }
+    fn get(&self, state: usize) -> Option<&Kind> {
+        Some(&self.rows[*self.index.get(state)? as usize])
+    }
+    fn set(&mut self, state: usize, kind: Kind) {
+        if matches!(kind, Kind::None) {
+            self.index[state] = 0;
+        } else {
+            self.rows.push(kind);
+            self.index[state] = (self.rows.len() - 1) as u32;
+        }
+    }
+}
+impl FromIterator<Kind> for Kinds {
+    fn from_iter<I: IntoIterator<Item = Kind>>(kinds: I) -> Self {
+        let mut table = Kinds {
+            rows: vec![Kind::None],
+            index: Vec::new(),
+        };
+        for kind in kinds {
+            if matches!(kind, Kind::None) {
+                table.index.push(0);
+            } else {
+                table.rows.push(kind);
+                table.index.push((table.rows.len() - 1) as u32);
+            }
+        }
+        table.rows.shrink_to_fit();
+        table
+    }
+}
+impl From<Vec<Kind>> for Kinds {
+    fn from(kinds: Vec<Kind>) -> Self {
+        kinds.into_iter().collect()
+    }
+}
 #[derive(Clone, Debug)]
 enum Kind {
     None,
@@ -1297,9 +1345,9 @@ pub struct BlockEntityRenderer {
     vanilla: Arc<BlockEntityShapes>,
     /// What draws: `vanilla`, or the packs' custom entity models over it.
     shapes: RwLock<Arc<BlockEntityShapes>>,
-    kinds: Vec<Kind>,
+    kinds: Kinds,
     /// Item id to its `PROVIDES_POTTERY_PATTERN` side texture (`Sheets.DECORATED_POT_MAPPER`).
-    pot_patterns: HashMap<String, String>,
+    pot_patterns: std::sync::RwLock<HashMap<String, String>>,
     /// `Block.shouldRenderFace` for End gateway faces (its occlusion pair cache needs a lock).
     visibility: Option<Mutex<FaceVisibility>>,
     sign_texts: Mutex<SignTexts>,
@@ -1885,7 +1933,8 @@ impl BlockEntityRenderer {
         // The packs' custom entity models (`.jem` files), before anything draws.
         renderer.set_shapes(renderer.shapes_for(root.source()));
         // Sherd items: provides_pottery_pattern -> decorated_pot_pattern asset id.
-        renderer.pot_patterns = pot_patterns::load_pot_patterns(root.source(), defaults.entries())?;
+        renderer.pot_patterns =
+            pot_patterns::load_pot_patterns(root.source(), defaults.entries())?.into();
         Ok(renderer)
     }
     fn new(models: HashMap<&'static str, ModelPart>, registry: &BlockRegistry) -> Self {
@@ -1905,7 +1954,7 @@ impl BlockEntityRenderer {
             shapes: RwLock::new(vanilla.clone()),
             vanilla,
             kinds,
-            pot_patterns: HashMap::new(),
+            pot_patterns: Default::default(),
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
@@ -1932,7 +1981,45 @@ impl BlockEntityRenderer {
                 true
             }
         };
-        if changed && let Ok(mut cache) = self.static_geometry.lock() {
+        if changed {
+            self.invalidate_static_geometry();
+        }
+    }
+
+    /// The sherd component names a holder, not an asset. Replacing a pattern
+    /// also invalidates the static mesh for pots that are already visible.
+    pub fn bind_pot_patterns<'a>(
+        &self,
+        defaults: &std::collections::BTreeMap<String, serde_json::Value>,
+        entries: impl Iterator<Item = (&'a str, &'a serde_json::Value)>,
+    ) {
+        let assets: HashMap<_, _> = entries
+            .filter_map(|(id, v)| Some((id, v["asset_id"].as_str()?)))
+            .collect();
+        let mut next = HashMap::new();
+        for (item, components) in defaults {
+            if let Some(id) = components["minecraft:provides_pottery_pattern"].as_str()
+                && let Some(asset) = assets.get(id)
+            {
+                next.insert(
+                    item.clone(),
+                    pot_patterns::decorated_pot_pattern_sprite(asset),
+                );
+            }
+        }
+        let mut patterns = self
+            .pot_patterns
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *patterns != next {
+            *patterns = next;
+            drop(patterns);
+            self.invalidate_static_geometry();
+        }
+    }
+
+    fn invalidate_static_geometry(&self) {
+        if let Ok(mut cache) = self.static_geometry.lock() {
             *cache = StaticGeometry::default();
             if self.static_cache_has_data.swap(false, Ordering::Relaxed) {
                 let rev = next_static_snapshot_revision();
@@ -1949,11 +2036,11 @@ impl BlockEntityRenderer {
     }
     /// A mod's signs, known by class where vanilla's go by name (`classify`).
     pub fn add_mod_signs(&mut self, facts: &crate::blocks::BlockFacts, registry: &BlockRegistry) {
-        for (id, kind) in self.kinds.iter_mut().enumerate() {
+        for id in 0..self.kinds.len() {
             let state = BlockStateId(id as u32);
             if let (Some(form), Some(s)) = (facts.get(state).sign_form(), registry.state(state)) {
                 let prop = |k: &str| s.properties.get(k).cloned();
-                *kind = sign(form.hanging, form.wall, &prop);
+                self.kinds.set(id, sign(form.hanging, form.wall, &prop));
             }
         }
     }
@@ -2997,10 +3084,14 @@ impl BlockEntityRenderer {
                     return None;
                 }
                 add_sprite("entity/decorated_pot/decorated_pot_base");
+                let patterns = self
+                    .pot_patterns
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
                 for item in &anim.sherds {
                     let texture = item
                         .as_ref()
-                        .and_then(|item| self.pot_patterns.get(item))
+                        .and_then(|item| patterns.get(item))
                         .map(String::as_str)
                         .unwrap_or("entity/decorated_pot/decorated_pot_side");
                     add_sprite(texture);
@@ -3717,12 +3808,12 @@ impl BlockEntityRenderer {
                 {
                     if positive {
                         let delta = progress * (PI * 2.0);
-                        let tilt_x = -1.5 * (delta.mcos() + 0.5) * (delta / 2.0).msin();
+                        let tilt_x = 1.5 * (delta.mcos() + 0.5) * (delta / 2.0).msin();
                         m *= around(Mat4::from_rotation_x(tilt_x * 0.015_625), pivot);
                         let tilt_z = delta.msin();
                         m *= around(Mat4::from_rotation_z(tilt_z * 0.015_625), pivot);
                     } else {
-                        let turn = (-progress * 3.0 * PI).msin() * 0.125;
+                        let turn = (progress * 3.0 * PI).msin() * 0.125;
                         let decay = 1.0 - progress;
                         m *= around(Mat4::from_rotation_y(turn * decay), pivot);
                     }
@@ -3737,10 +3828,14 @@ impl BlockEntityRenderer {
                 // side (a `.jem`'s texture, if any).
                 let blank = "entity/decorated_pot/decorated_pot_side";
                 let blank = shapes.texture("decorated_pot_sides", blank, scene.sprites);
+                let patterns = self
+                    .pot_patterns
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
                 for (side, item) in ["back", "left", "right", "front"].iter().zip(&a.sherds) {
                     let texture = item
                         .as_ref()
-                        .and_then(|i| self.pot_patterns.get(i))
+                        .and_then(|i| patterns.get(i))
                         .map_or(blank, String::as_str);
                     if let (Some(part), Some(paint)) =
                         (sides.child(side), paint(texture, 0xFFFFFF, packed))
@@ -5264,8 +5359,9 @@ mod tests {
                     wall: true,
                     angle: 90.0,
                 },
-            ],
-            pot_patterns: HashMap::new(),
+            ]
+            .into(),
+            pot_patterns: Default::default(),
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
@@ -5569,8 +5665,8 @@ mod tests {
         let renderer = BlockEntityRenderer {
             shapes: RwLock::new(vanilla.clone()),
             vanilla,
-            kinds: Vec::new(),
-            pot_patterns: HashMap::new(),
+            kinds: Default::default(),
+            pot_patterns: Default::default(),
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
@@ -5688,8 +5784,8 @@ mod tests {
         let plain = BlockEntityRenderer {
             shapes: RwLock::new(renderer.vanilla.clone()),
             vanilla: renderer.vanilla.clone(),
-            kinds: Vec::new(),
-            pot_patterns: HashMap::new(),
+            kinds: Default::default(),
+            pot_patterns: Default::default(),
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
@@ -5751,8 +5847,8 @@ mod tests {
         let renderer = BlockEntityRenderer {
             shapes: RwLock::new(vanilla.clone()),
             vanilla,
-            kinds: Vec::new(),
-            pot_patterns: HashMap::new(),
+            kinds: Default::default(),
+            pot_patterns: RwLock::new(HashMap::new()),
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),
@@ -5887,8 +5983,9 @@ mod tests {
                     angle: 0.0,
                 },
                 Kind::EndGateway { state: 3 },
-            ],
-            pot_patterns: HashMap::new(),
+            ]
+            .into(),
+            pot_patterns: Default::default(),
             visibility: None,
             sign_texts: Mutex::default(),
             static_geometry: Mutex::default(),

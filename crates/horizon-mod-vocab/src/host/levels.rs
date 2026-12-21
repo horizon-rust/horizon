@@ -453,11 +453,11 @@ pub trait LevelsBackend {
     /// window's own player, with the same walk. A display's zero-size physical
     /// box intersects when its position is strictly inside the query.
     /// None there before login and for a level it does not show. The walk
-    /// is in entity-list order, with displays (by entity id on a client)
-    /// before the dragon and the final player entries. Every entity list is walked
+    /// is in entity-list order, with item frames and paintings, then displays (by entity id on a
+    /// client) before the dragon and the final player entries. Every entity list is walked
     /// once per call: O(entities) regardless of the box. Each overlapping mob
     /// resolves through a mob-list scan: O(K*N) for K overlapping mobs and N mobs. Tridents do not
-    /// resolve; frames, paintings and other special entities
+    /// resolve; other special entities (such as cushions and end crystals)
     /// are not on the entity-list walk. The dragon follows ordinary entities;
     /// its eight intersecting parts follow players in vanilla hash-table order (`Level.getEntities`).
     /// During `hears_projectile_impacts`, the projectile list is taken out of
@@ -529,6 +529,15 @@ pub trait LevelsBackend {
     /// (`ClientLevel.hasChunkAt`). API 381.
     #[access(WorldOnly)]
     fn level_is_loaded(&self, level: LevelRef, pos: [i32; 3]) -> bool;
+    /// Side: server.
+    /// Whether a resident block offers an item handler during provider discovery.
+    #[access(WorldOnly)]
+    fn level_has_item_capability(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+        side: Option<Direction>,
+    ) -> Option<bool>;
     /// Side: server.
     /// Whether `pos` is inside a village (`ServerLevel.isVillage`: within one section of an
     /// occupied village POI section, using the same occupied POI sections as raid logic).
@@ -825,8 +834,10 @@ pub trait LevelsBackend {
     /// None for a stale handle, an unavailable level or a client not logged in.
     #[access(WorldOnly)]
     fn level_weather(&self, level: LevelRef) -> Option<(f32, f32)>;
-    /// Side: server.
-    /// Whether it rains (`Level.isRaining`: a rain level above 0.2).
+    /// Side: both.
+    /// Whether it rains (`Level.isRaining`: a rain level above 0.2). Reads
+    /// any open server level or the client's current synchronized level;
+    /// None for a stale handle, an unavailable level or a client not logged in.
     #[access(WorldOnly)]
     fn level_is_raining(&self, level: LevelRef) -> Option<bool>;
     /// Side: server.
@@ -841,8 +852,11 @@ pub trait LevelsBackend {
     /// the world's flags. None for a stale handle and on a client.
     #[access(WorldOnly)]
     fn level_enabled_features(&self, level: LevelRef) -> Option<FeatureFlags>;
-    /// Side: server.
+    /// Side: both.
     /// Whether it thunders (`Level.isThundering`: a thunder level above 0.9).
+    /// Reads any open server level or the client's current synchronized
+    /// level; None for a stale handle, an unavailable level or a client not
+    /// logged in.
     #[access(WorldOnly)]
     fn level_is_thundering(&self, level: LevelRef) -> Option<bool>;
     /// Side: server.
@@ -1298,6 +1312,29 @@ pub trait LevelsBackendMut {
         forced: bool,
         natural_spawning: bool,
     ) -> bool;
+    /// Side: server.
+    /// The state `block` would take if placed with `context` (`Block.getStateForPlacement`),
+    /// without writing the level, notifying neighbours, loading chunks, advancing the level
+    /// random or scheduling live ticks. Uses `context` as written (without item placement's
+    /// survival, obstruction or permission checks), and runs `state_for_placement` Parts with
+    /// the queried block's default state. Random properties such as a growing plant's age
+    /// use a seed-zero scratch generator and may differ from a subsequent placement.
+    ///
+    /// - `Err(LevelReadError::Stale)`: the level handle is stale or the level has closed.
+    /// - `Err(LevelReadError::Unavailable)`: called on a client, outside the World phase, for a
+    ///   parked level rather than the level in play, or the candidate cannot be represented as a
+    ///   mod API state.
+    /// - `Ok(None)`: vanilla returns `null`, a Part returns `Some(None)`, `block` or a supplied
+    ///   `context.item` key is unknown (`None` means an empty hand), `context.pos` is unloaded
+    ///   or outside the dimension's logical build bounds, or `context.hit`, `context.yaw` or
+    ///   `context.pitch` is non-finite.
+    #[access(WorldOnly)]
+    fn level_state_for_placement(
+        &mut self,
+        level: LevelRef,
+        block: BlockKey,
+        context: &PlacementContext,
+    ) -> Result<Option<BlockState>, LevelReadError>;
     /// Side: server.
     /// Set a block (`Level.setBlock`). Stale/unavailable levels and invalid states return
     /// typed errors without mutation. Ok(false) means vanilla refused an unchanged,
@@ -1981,6 +2018,24 @@ pub trait LevelsBackendMut {
         count: i32,
     ) -> bool;
     /// Side: server.
+    /// `level_send_particles` for a mod's own particle type (`options` names it) with four
+    /// numbers of its own: a provider reads them as `ModParticle::state` when the particle
+    /// spawns, on this server's window and on each client that offers `horizon:mod_particle_data`
+    /// (a Horizon build without it draws the particle with zero state). False for a type
+    /// that is not a mod's, for a non-finite number, and for what `level_send_particles`
+    /// refuses. Block state is not taken: a mod's type has none. True means queued, not drawn.
+    #[access(WorldOnly)]
+    fn level_send_particles_data(
+        &mut self,
+        level: LevelRef,
+        options: &ParticleOptions,
+        data: [f32; 4],
+        at: [f64; 3],
+        spread: [f64; 3],
+        speed: f64,
+        count: i32,
+    ) -> bool;
+    /// Side: server.
     /// Plays level event `id` at `pos` with `data` for the players near it
     /// (`Level.levelEvent(null, id, pos, data)`): `1000`s are sounds, `2000`s
     /// particles, as vanilla's `LevelEvent` numbers them (`2001` breaks a
@@ -2385,6 +2440,16 @@ pub trait LevelsBackendMut {
         portal_pos: [i32; 3],
         size: [f64; 2],
     ) -> Result<PortalExit, PortalError>;
+    /// Side: both.
+    /// Place one of the biome's bone meal features (its flower patches, vanilla's
+    /// `getBoneMealFeatures`) at the air block `pos`, as the 12.5 % branch of
+    /// `GrassBlock.performBonemeal` does, for a block that runs the grass spread from its own
+    /// position (a mod's grass slab, whose own bone meal cannot ask the biome). The feature
+    /// is vanilla's, so a mod biome's flowers are included. False for a refused write, a block
+    /// that is not air, a biome with no such feature, a feature that did not place, a stale or parked handle
+    /// and a client.
+    #[access(WorldOnly)]
+    fn level_bone_meal_flower(&mut self, level: LevelRef, pos: [i32; 3]) -> bool;
 }
 /// The handles' client reads of the `levels` area, implemented by the game and reached through [`Backend`].
 // hidden: a handle's backend, reached through `Backend`; mods call the handle, never this trait

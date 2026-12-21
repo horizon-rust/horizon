@@ -473,6 +473,7 @@ impl Game<'_> {
             .dim_environment()
             .sample(&horizon_client::environment::Sample {
                 day_time: self.world.day_time,
+                clock: Some(&|name| self.named_clock_time(name)),
                 ..Default::default()
             });
         LevelState {
@@ -620,7 +621,9 @@ impl Game<'_> {
                 .is_none_or(|c| c.rules.global.use_glint);
             if !glint.vanilla && (gui || !pack_keeps) {
                 for layer in &mut state.layers {
-                    layer.foil = horizon_assets::item_model::FoilType::None;
+                    if !layer.nested {
+                        layer.foil = horizon_assets::item_model::FoilType::None;
+                    }
                 }
             }
             if gui && !glint.is_empty() {
@@ -1053,9 +1056,17 @@ impl Game<'_> {
                 }
                 self.mark_material(entity_start, &item.stack.item, EntityKind::Item);
                 let posed = self.posed_vertices();
+                // A dropped item stores no previous rotation: its transform repeats the current one.
+                let transform = mod_api::EntityTransform::new(
+                    [item.position.x, item.position.y, item.position.z],
+                    [item.previous.x, item.previous.y, item.previous.z],
+                    item.rotation,
+                    None,
+                );
                 if self.mod_entity_renderer_geometry(
                     resolved,
                     &entity_state,
+                    transform,
                     pos,
                     at.map(|x| x.floor() as i32),
                     packed,

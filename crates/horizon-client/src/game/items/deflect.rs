@@ -189,7 +189,13 @@ impl Game<'_> {
             .iter()
             .enumerate()
             .filter(|(_, p)| self.attackable_projectile(p) && !self.same_camera_vehicle_chain(p.id))
-            .filter_map(|(i, p)| ray_box(eye, dir, reach, pick_box(p)).map(|t| (i, t)))
+            .filter_map(|(i, p)| {
+                let radius = pick_radius(p);
+                let bounds = self
+                    .client_projectile_bounds(p)
+                    .inflate(Vec3::new(radius, radius, radius));
+                ray_box(eye, dir, reach, bounds).map(|t| (i, t))
+            })
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
@@ -328,7 +334,7 @@ impl Game<'_> {
 
     /// `ProjectileDeflection.AIM_DEFLECT`: the view as the new movement, the player as
     /// owner. False, and nothing changes, when the projectile refuses.
-    fn turn_projectile(&mut self, i: usize) -> bool {
+    pub(super) fn turn_projectile(&mut self, i: usize) -> bool {
         let look = horizon_world::view_direction::view_vector(self.pitch, self.yaw);
         let (guest, owner_uuid) = (self.lan_acting, Some(self.acting_player_uuid()));
         self.creatures.projectiles.update(i, |p| {

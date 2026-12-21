@@ -101,6 +101,10 @@ pub fn enter(id: &'static str, call: &'static str) -> crate::content::crash::Mod
     crate::mark_mod(id, call)
 }
 
+/// Query whether any enabled provider (mod or built-in) offers block capability `key` at
+/// `(pos, side)` on read-only view `level`, without constructing a handler or loading chunks.
+pub use crate::parts::has_block_capability;
+
 /// Install the process-wide ordered list of mods.
 pub fn install(mods: Mods) {
     crate::install(mods);
@@ -447,6 +451,10 @@ pub mod built {
         crate::RenderPipelineRef::from_parts(generation, slot)
             .expect("published pipeline generation")
     }
+    /// Wrap a memoized entity render type handle.
+    pub fn render_type_ref(id: u64) -> crate::RenderTypeRef {
+        crate::RenderTypeRef::from_id(id).expect("published render type handle")
+    }
 }
 
 /// What the game reads of handles and calls on the API's own types.
@@ -601,6 +609,17 @@ pub mod game {
                 generation: self.0,
                 slot: self.1,
             }
+        }
+    }
+
+    #[non_exhaustive]
+    pub struct RenderTypeRefFields {
+        pub id: u64,
+    }
+    impl Fields for RenderTypeRef {
+        type Fields<'a> = RenderTypeRefFields;
+        fn fields(&self) -> RenderTypeRefFields {
+            RenderTypeRefFields { id: self.0 }
         }
     }
 
@@ -786,7 +805,6 @@ pub mod game {
 
     pub trait ClientReloadListenersOrder {
         fn new() -> Self;
-        #[allow(clippy::type_complexity)]
         fn finish(
             self,
         ) -> Result<

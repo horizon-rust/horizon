@@ -98,12 +98,12 @@ impl Game<'_> {
             [x, y, z]
         }
     }
-    /// `AbstractMinecart.isRedstoneConductor`: the block state's own flag
-    /// (soul sand conducts without a full collision shape).
+    /// `BlockState.isRedstoneConductor(level, pos)`: the position-aware
+    /// query, so a block whose conductivity changes with its lid (an opening
+    /// shulker box) answers as the redstone engine reads it, not by its
+    /// state's static flag alone.
     fn conductor(&self, x: i32, y: i32, z: i32) -> bool {
-        self.res.behaviours().facts(self.world.block(x, y, z)).flags
-            & horizon_world::level::data::state_flags::CONDUCTOR
-            != 0
+        self.own_block_conducts_redstone([x, y, z])
     }
     /// `OldMinecartBehavior.getPos`: the point on the rail under (x, y, z), on the track the
     /// rail lays for `cart`.
@@ -476,8 +476,8 @@ impl Game<'_> {
         ) * if c.in_water { 0.5 } else { 1.0 }
             / 20.0
     }
-    /// `AbstractMinecart.getRedstoneDirection` (over the old port's
-    /// conductor proxy): which way a powered rail pushes a resting cart.
+    /// `AbstractMinecart.getRedstoneDirection`: which way a powered rail
+    /// pushes a resting cart.
     fn redstone_direction(&self, pos: [i32; 3], shape: Shape) -> Vec3 {
         let (dx, dz) = match shape {
             Shape::NorthSouth => (0, 1),
@@ -2080,7 +2080,7 @@ impl Game<'_> {
             if self.same_camera_vehicle_chain(c.id) {
                 continue;
             }
-            let bb = c.bounds();
+            let bb = self.client_cart_bounds(c);
             let (lo, hi) = (bb.min_position(), bb.max_position());
             let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
             let (mut t0, mut t1) = (0.0f64, reach);
@@ -2337,6 +2337,15 @@ impl Game<'_> {
         at: [f64; 3],
         items: &[Option<ItemStack>],
     ) {
+        // ContainerEntity.chestVehicleRemoved (26.4): the contents spill on a
+        // destroying removal only with the entity_drops gamerule on.
+        if !self
+            .ui
+            .rules
+            .bool_at(horizon_client::gamerules::vanilla::ENTITY_DROPS)
+        {
+            return;
+        }
         for stack in items {
             let count = stack.as_ref().map_or(0, |s| s.count);
             let pieces = horizon_world::level::removal::drop_item_stack_at(
@@ -2355,6 +2364,12 @@ impl Game<'_> {
             }
         }
     }
+    /// `BlockTintSource.color(state)` with no level: each tinted face's default colour.
+    pub(super) fn default_block_tint(&self, state: BlockStateId, index: i32) -> Option<u32> {
+        let grass = self.pack.item_renderer.grass_color(0.5, 1.0) as u32;
+        self.pack.context.tables.default_tint(state, index, grass)
+    }
+
     /// Baked block-state faces with default block tints and terrain shade or diffuse lighting.
     pub(super) fn block_model_vertices(
         &self,
@@ -2365,16 +2380,12 @@ impl Game<'_> {
         diffuse: bool,
         out: &mut Vec<Vertex>,
     ) {
-        // BlockTintSource.color(state) with no level: each tinted face's default colour.
-        let grass = self.pack.item_renderer.grass_color(0.5, 1.0) as u32;
-        let tables = &self.pack.context.tables;
-        let tint = |index: i32| tables.default_tint(state, index, grass);
+        let tint = |index: i32| self.default_block_tint(state, index);
         self.tinted_block_model_vertices(state, seed, m, |_| light, diffuse, tint, out);
     }
     /// `block_model_vertices` with each face multiplied by `tint` of its
     /// tint index (RGB, `None` for untinted faces) and lit by `light` of
     /// each quad.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn tinted_block_model_vertices(
         &self,
         state: BlockStateId,
@@ -2692,13 +2703,19 @@ mod minecart_tnt_tests;
 #[path = "minecarts/furnace_fuel_tests.rs"]
 mod furnace_fuel_tests;
 
+/// Seed used when resolving a block state's weighted model alternatives without a world
+/// position (`BlockModelResolver.MODEL_SEED`).
+pub(super) const BLOCK_MODEL_SEED: i64 = 42;
+
 /// Local geometry with atlas coordinates resolved for both CPU and GPU consumers.
 #[derive(Clone, Copy)]
 pub(super) struct PreparedModelFace {
     positions: [[f32; 3]; 4],
     uv: [[f32; 2]; 4],
     pub(super) facing: horizon_assets::model::Direction,
+    pub(super) cull: Option<horizon_assets::model::Direction>,
     pub(super) tint_index: i32,
+    color: u32,
     light_emission: u8,
 }
 
@@ -2716,9 +2733,20 @@ impl PreparedModelFace {
                 ]
             }),
             facing: quad.facing,
+            cull: quad.cull,
             tint_index: quad.tint_index,
+            color: quad.color.map_or(u32::MAX, |value| {
+                horizon_client::hud_layout::abgr(value as u32)
+            }),
             light_emission: quad.light_emission,
         }
+    }
+
+    pub(super) fn is_hidden(&self, hidden_faces: u8) -> bool {
+        hidden_faces != 0
+            && self
+                .cull
+                .is_some_and(|dir| (hidden_faces & (1u8 << (dir as u8))) != 0)
     }
 
     pub(super) fn positions(&self) -> [[f32; 3]; 4] {
@@ -2742,7 +2770,7 @@ impl PreparedModelFace {
             flags: [
                 u32::from(self.tint_index >= 0),
                 u32::from(self.light_emission),
-                0,
+                self.color ^ u32::MAX,
                 0,
             ],
         }
@@ -2767,9 +2795,12 @@ pub(super) fn emit_model_faces(
             D::West | D::East => 153,
         };
         let mut color = if diffuse {
-            u32::MAX
+            quad.color
         } else {
-            0xFF00_0000 | shade << 16 | shade << 8 | shade
+            horizon_client::hud_layout::multiply(
+                quad.color,
+                0xFF00_0000 | shade << 16 | shade << 8 | shade,
+            )
         };
         if let Some(t) = tint(quad.tint_index) {
             color =
@@ -2808,9 +2839,9 @@ pub(super) fn emit_model_faces(
 }
 
 /// Vanilla multiplies tint, alpha included, only when `tintIndex != -1`.
-pub(in crate::game) fn scale_tint_alpha(
+pub(in crate::game) fn scale_tint_alpha<'a>(
     vertices: &mut [Vertex],
-    faces: &[PreparedModelFace],
+    faces: impl IntoIterator<Item = &'a PreparedModelFace>,
     tint: u32,
 ) {
     let alpha = tint >> 24;
@@ -2818,7 +2849,7 @@ pub(in crate::game) fn scale_tint_alpha(
         return;
     }
     let (quads, _) = vertices.as_chunks_mut::<4>();
-    for (face, quad) in faces.iter().zip(quads) {
+    for (face, quad) in faces.into_iter().zip(quads) {
         if face.tint_index < 0 {
             continue;
         }
@@ -2904,6 +2935,23 @@ mod tnt_impact_tests {
             let push = game.redstone_direction([5, 64, 8], super::Shape::EastWest);
             assert_eq!(push.x == 1.0, pushed, "{block}");
         }
+        // `isRedstoneConductor(level, pos)`, not the state's static flag: a
+        // shulker box whose lid is moving no longer conducts, so it pushes
+        // nothing; closed, it conducts like any full block.
+        let shulker = registry.default_state("minecraft:shulker_box").unwrap();
+        game.world.set(4, 64, 8, shulker).unwrap();
+        game.be_anims.shulkers.insert(
+            [4, 64, 8],
+            horizon_client::block_entity_anim::Shulker {
+                progress: 0.5,
+                ..Default::default()
+            },
+        );
+        let push = game.redstone_direction([5, 64, 8], super::Shape::EastWest);
+        assert_eq!(push.x, 0.0, "an opening shulker box pushes nothing");
+        game.be_anims.shulkers.get_mut(&[4, 64, 8]).unwrap().progress = 0.0;
+        let push = game.redstone_direction([5, 64, 8], super::Shape::EastWest);
+        assert_eq!(push.x, 1.0, "a closed shulker box conducts");
     }
 
     #[test]
