@@ -26,6 +26,7 @@ horizon-name-tag = { path = "../horizon-name-tag" }
 horizon-pregen = { path = "../horizon-pregen" }
 horizon-perf-share = { path = "../horizon-perf-share" }
 horizon-inventory = { path = "../../extras/mods/inventory" }
+horizon-appleskin = { path = "../../extras/mods/appleskin" }
 log = "0.4"
 
 [build-dependencies]

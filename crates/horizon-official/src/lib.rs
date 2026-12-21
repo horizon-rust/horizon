@@ -76,6 +76,13 @@ pub fn register() {
         entry: horizon_inventory::entry,
         legacy_preferences: horizon_inventory::settings::legacy_preferences,
     });
+    // AppleSkin's overlays, shipped off until a player turns them on (docs/appleskin.md).
+    horizon_game::register_builtin_mod(horizon_game::BuiltinMod {
+        built: horizon_appleskin::BUILT,
+        manifest_toml: horizon_appleskin::MANIFEST_TOML,
+        entry: horizon_appleskin::entry,
+        legacy_preferences: horizon_appleskin::settings::legacy_preferences,
+    });
     let late = PARTS.into_iter().map(hooks::register);
     let late = late.chain(STORES.into_iter().map(settings::register));
     let late = late.chain(MOD_LINKS.iter().map(mod_links::register));

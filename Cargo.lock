@@ -2900,6 +2900,13 @@ name = "horizon-internals"
 version = "0.1.0"
 
 [[package]]
+name = "horizon-appleskin"
+version = "0.1.0"
+dependencies = [
+ "horizon-mod-api",
+]
+
+[[package]]
 name = "horizon-inventory"
 version = "0.1.0"
 dependencies = [
@@ -3222,6 +3229,7 @@ name = "horizon-official"
 version = "0.1.0"
 dependencies = [
  "horizon-addresses",
+ "horizon-appleskin",
  "horizon-discord",
  "horizon-friends",
  "horizon-game",

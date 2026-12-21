@@ -11,6 +11,7 @@ members = [
     "crates/horizon-game",
     "crates/horizon-official",
     "extras/mods/inventory",
+    "extras/mods/appleskin",
     "crates/horizon-heartbeat",
     "crates/horizon-name-tag",
     "crates/horizon-pregen",

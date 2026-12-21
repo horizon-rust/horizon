@@ -1,0 +1,11 @@
+id = "appleskin"
+name = "AppleSkin"
+version = "0.1.0"
+description = "Food values in tooltips, the hunger and saturation a held food would restore, your saturation and exhaustion on the hunger bar, and an estimated health overlay."
+authors = ["Horizon"]
+api = "0.2"
+side = "client"
+builtin = true
+default_enabled = false
+capabilities = ["registries"]
+ported_from = { id = "appleskin", version = "26.3", license = "Unlicense", url = "https://github.com/squeek502/AppleSkin" }

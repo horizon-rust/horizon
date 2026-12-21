@@ -736,6 +736,16 @@ pub trait PlayersBackend {
     #[access(WorldOnly)]
     fn player_can_eat(&self, player: PlayerRef, always: bool) -> Option<bool>;
     /// Side: both.
+    /// A player's whole food record: `FoodData.getFoodLevel`, `getSaturationLevel`
+    /// and `getExhaustionLevel`; Paper `HumanEntity#getFoodLevel`,
+    /// `getSaturation` and `getExhaustion`. The hunger reads above answer
+    /// booleans only, so a HUD that draws the saturation above the hunger bar or
+    /// the exhaustion it spends has no other way to read them, neither being
+    /// synced to a client on its own. None until the player's body exists, and
+    /// for a stale handle or a player who is not online here.
+    #[access(WorldOnly)]
+    fn player_food(&self, player: PlayerRef) -> Option<PlayerFood>;
+    /// Side: both.
     /// `Player.experienceLevel`, `experienceProgress` and `totalExperience`.
     #[access(WorldOnly)]
     fn player_experience(&self, player: PlayerRef) -> Option<PlayerExperience>;
