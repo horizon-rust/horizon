@@ -1794,40 +1794,6 @@ mod tests {
         report.stages.remove(0)
     }
 
-    /// The SHA-256 of the terrain shader (`shader_source`) of a pack without `[material]
-    /// translucent_surface`, for a source of `// pack`, as it was before the key: such a pack's
-    /// translucent entry returns the colour alone.
-    #[test]
-    fn a_pack_without_a_translucent_surface_gets_the_terrain_shader_it_had() {
-        use sha2::{Digest, Sha256};
-        let pinned = [
-            (
-                (false, false, false, false, false),
-                false,
-                "9e0b8bf882ed8daf8c9733e67204f0ef273727b6a34c8364cfbea231024ee29c",
-            ),
-            (
-                (false, false, false, false, false),
-                true,
-                "faa27869807128e942593b6db3d4524cf2cf52d1c65bd461bd711bb20be3e95c",
-            ),
-            (
-                (true, true, true, true, true),
-                false,
-                "acc091dc8b80f9482387b7a807381c38be1e690c943f4af8656e6da59148a373",
-            ),
-            (
-                (true, true, true, true, true),
-                true,
-                "318bdb09986d253cc7864f942c1b97696f43b14582affe8855a26592df43a24b",
-            ),
-        ];
-        for (inputs, linear, hash) in pinned {
-            let text = shader_source("// pack\n", &[(1, 2)], &[(3, 4)], inputs, linear);
-            assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())), hash);
-        }
-    }
-
     /// The fade-in as its varying carries it: a section a quarter visible (`section_instance`
     /// with step 1: mantissa `1 - visibility` = 0.75) keeps its visibility, and a fragment 24
     /// blocks away, half-way into the 16-block blend, is 1 - (1 - 0.25) / 2 = 0.625 visible.

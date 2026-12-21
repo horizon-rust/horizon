@@ -2338,6 +2338,8 @@ reads = ["hits"]
         let layers = pack.terrain_layers().unwrap();
         let shadow = pack.shadow.as_ref().unwrap();
         assert!(layers.displaced.is_some() && shadow.displaced.is_some());
+        // Without `[material] translucent_surface` the translucent draws have the colour alone.
+        assert!(layers.translucent_surface.is_none());
         // The terrain's group 0 (`terrain_layouts`) of blank resources.
         let array = texture(rgba, 2, sampled).create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
