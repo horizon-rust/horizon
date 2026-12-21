@@ -475,11 +475,11 @@ fn transient_mod_tickets_hold_chunks_without_reopening_them_on_restart() {
 }
 
 #[test]
-fn has_saved_mod_tickets_matches_only_known_controllers() {
+fn only_registered_controllers_can_open_a_dimension() {
     use super::*;
     let root = tempfile::tempdir().unwrap();
     let save = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
-    assert!(!save.has_saved_mod_tickets(|_| true));
+    assert!(!save.startup_mod_tickets(|_| true).0);
     let mut tickets = ModTickets::default();
     tickets.insert(ModTicket {
         controller: 0,
@@ -489,8 +489,8 @@ fn has_saved_mod_tickets_matches_only_known_controllers() {
     });
     save.save_mod_tickets(&tickets, |_| Some("test:quarry"))
         .unwrap();
-    assert!(!save.has_saved_mod_tickets(|id| id == "test:other"));
-    assert!(save.has_saved_mod_tickets(|id| id == "test:quarry"));
+    assert!(!save.startup_mod_tickets(|id| id == "test:other").0);
+    assert!(save.startup_mod_tickets(|id| id == "test:quarry").0);
     // A file containing only unreadable entries does not report a ticket.
     write_dat(
         &save.mod_tickets_path(),
@@ -506,7 +506,7 @@ fn has_saved_mod_tickets_matches_only_known_controllers() {
         ]),
     )
     .unwrap();
-    assert!(!save.has_saved_mod_tickets(|_| true));
+    assert_eq!(save.startup_mod_tickets(|_| true), (false, Vec::new()));
 }
 
 #[test]

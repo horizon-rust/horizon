@@ -3670,6 +3670,9 @@ pub struct SaveDir {
     outstanding: Arc<Outstanding>,
     /// Set by `Persistent` before the first load.
     pub tables: OnceLock<Arc<SaveTables>>,
+    /// A dimension opened solely by the startup ticket scan keeps absent mods'
+    /// records on disk. They never enter the level's active or validated set.
+    inactive_mod_tickets: OnceLock<Vec<Tag>>,
     professions: std::sync::RwLock<Option<Arc<crate::mobs::villager::ResolvedProfessions>>>,
     /// Tickets taken on each POI position (`PoiRecord.freeTickets`), installed
     /// by the game before it queues a save; `None` until the first install, when
@@ -3941,6 +3944,7 @@ impl SaveDir {
             writer: Mutex::new(None),
             outstanding: Default::default(),
             tables: OnceLock::new(),
+            inactive_mod_tickets: OnceLock::new(),
             professions: Default::default(),
             poi_taken: Default::default(),
             trusted_fluid_load: false,
@@ -4082,7 +4086,7 @@ impl SaveDir {
     /// types through a registry. Each is saved under its controller's id;
     /// `slot_of` gives the slot of an id a loaded mod registered. A ticket of
     /// any other id (a mod that is gone, or a file from before controllers) is
-    /// dropped with a warning, and one that doesn't read is skipped.
+    /// excluded from the runtime with a warning, and one that doesn't read is skipped.
     pub fn load_mod_tickets(&self, slot_of: impl Fn(&str) -> Option<u32>) -> Vec<ModTicket> {
         let Some(root) = read_dat(&self.mod_tickets_path()) else {
             return Vec::new();
@@ -4110,24 +4114,36 @@ impl SaveDir {
             .collect();
         for controller in dropped {
             log::warn!(
-                "Dropping the saved chunk tickets of ticket controller {controller}: no loaded mod registers it"
+                "Skipping the saved chunk tickets of ticket controller {controller}: no loaded mod registers it"
             );
         }
         loaded
     }
-    /// Whether `data/horizon/mod_chunk_tickets.dat` holds at least one readable
-    /// ticket whose controller `has_controller` recognizes. Quiet: logs no drop
-    /// warnings, because [`Self::load_mod_tickets`] logs them when the level opens.
-    pub fn has_saved_mod_tickets(&self, has_controller: impl Fn(&str) -> bool) -> bool {
+    /// Whether a registered controller requests this level, and the other
+    /// controllers' records to carry through if startup opens it automatically.
+    pub fn startup_mod_tickets(&self, has_controller: impl Fn(&str) -> bool) -> (bool, Vec<Tag>) {
         let Some(root) = read_dat(&self.mod_tickets_path()) else {
-            return false;
+            return Default::default();
         };
         let Some(Tag::List(tickets)) = root.get("data").and_then(|data| data.get("tickets")) else {
-            return false;
+            return Default::default();
         };
-        tickets.iter().any(|tag| {
-            mod_ticket_from_nbt(tag).is_some_and(|(controller, _)| has_controller(&controller))
-        })
+        let mut active = false;
+        let mut inactive = Vec::new();
+        for tag in tickets {
+            if let Some((controller, _)) = mod_ticket_from_nbt(tag) {
+                if has_controller(&controller) {
+                    active = true;
+                } else {
+                    inactive.push(tag.clone());
+                }
+            }
+        }
+        (active, inactive)
+    }
+    /// Install the startup scan's inactive records once on the opened save.
+    pub fn keep_inactive_mod_tickets(&self, tickets: Vec<Tag>) {
+        self.inactive_mod_tickets.get_or_init(|| tickets);
     }
     /// Save the tickets of mods under their controllers' ids (`id_of` gives the id of a slot);
     /// nothing while there are none and never were.
@@ -4137,10 +4153,13 @@ impl SaveDir {
         id_of: impl Fn(u32) -> Option<&'static str>,
     ) -> Result<()> {
         let path = self.mod_tickets_path();
-        let list: Vec<Tag> = tickets
+        let mut list: Vec<Tag> = tickets
             .to_save()
             .filter_map(|t| Some(mod_ticket_to_nbt(t, id_of(t.controller)?)))
             .collect();
+        if let Some(inactive) = self.inactive_mod_tickets.get() {
+            list.extend_from_slice(inactive);
+        }
         if list.is_empty() && !path.exists() {
             return Ok(());
         }
