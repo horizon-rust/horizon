@@ -828,7 +828,7 @@ mod tests {
     /// every state of the deduplicated table reads exactly the record the
     /// loader made for it, from the sources and from the snapshot.
     #[test]
-    #[ignore = "needs HORIZON_TEST_RESOURCES, a prepared resource root"]
+    #[ignore = "daily"]
     fn the_deduplicated_table_reads_the_record_of_every_state_of_the_pack() {
         let root = std::path::PathBuf::from(
             std::env::var("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
