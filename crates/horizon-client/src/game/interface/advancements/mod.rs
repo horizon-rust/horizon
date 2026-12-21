@@ -1277,7 +1277,11 @@ impl Game<'_> {
         }
         slots.insert(
             106,
-            slot(m.extra.slot_id(horizon_items::equipment::SADDLE)).unwrap_or_else(empty_item_view),
+            slot(
+                horizon_items::equipment::SADDLE,
+                m.extra.slot_id(horizon_items::equipment::SADDLE),
+            )
+            .unwrap_or_else(empty_item_view),
         );
 
         let passengers: Vec<EntityView> = self
