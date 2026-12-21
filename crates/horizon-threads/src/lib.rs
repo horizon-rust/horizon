@@ -1232,7 +1232,32 @@ fn release() {
     }
 }
 
-#[cfg(not(any(all(target_os = "linux", target_env = "gnu"), target_vendor = "apple")))]
+/// Android: the engine runs on bionic's own allocator (Scudo; the Android build leaves mimalloc
+/// unused because mod libraries bind to the system allocator), which keeps freed pages in its
+/// per-thread caches and size classes and gives them back on a timer. `mallopt(M_PURGE_ALL)`
+/// (Android 14+, `M_PURGE` before) returns every free page now, so a settle after a load or a
+/// world change really lowers the process's memory.
+#[cfg(target_os = "android")]
+fn release() {
+    /// bionic's `M_PURGE` and `M_PURGE_ALL` (`malloc.h`).
+    const M_PURGE: i32 = -101;
+    const M_PURGE_ALL: i32 = -104;
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    // SAFETY: frees only memory no allocation uses; an unknown option just returns 0.
+    unsafe {
+        if mallopt(M_PURGE_ALL, 0) == 0 {
+            mallopt(M_PURGE, 0);
+        }
+    }
+}
+
+#[cfg(not(any(
+    all(target_os = "linux", target_env = "gnu"),
+    target_vendor = "apple",
+    target_os = "android"
+)))]
 fn release() {}
 
 /// The REPARSE_DATA_BUFFER of a mount point naming `name` (UTF-16, `\??\` prefixed). The length
