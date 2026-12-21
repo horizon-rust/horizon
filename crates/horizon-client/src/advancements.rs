@@ -1098,9 +1098,7 @@ fn component_tag_eq(
                 || match (number(w), number(a)) {
                     (Some(Ok(w)), Some(Ok(a))) => w == a,
                     (Some(Err(w)), Some(Err(a))) => w == a,
-                    (Some(Ok(w)), Some(Err(a))) | (Some(Err(a)), Some(Ok(w))) => {
-                        w as f64 == a
-                    }
+                    (Some(Ok(w)), Some(Err(a))) | (Some(Err(a)), Some(Ok(w))) => w as f64 == a,
                     _ => false,
                 }
         }
@@ -1152,15 +1150,13 @@ pub fn item(v: &Value, it: &ItemView, w: &dyn World) -> bool {
         // zero value (`repair_cost: 0`), so a dropped entry compares as the JSON value itself,
         // the decoded component vanilla holds.
         let patch = it.components.as_ref();
-        let actual = patch
-            .and_then(|c| c.get(&id))
-            .or_else(|| {
-                if patch.is_some_and(|c| c.get(&format!("!{id}")).is_some()) {
-                    None
-                } else {
-                    it.prototype.as_ref().and_then(|c| c.get(&id))
-                }
-            });
+        let actual = patch.and_then(|c| c.get(&id)).or_else(|| {
+            if patch.is_some_and(|c| c.get(&format!("!{id}")).is_some()) {
+                None
+            } else {
+                it.prototype.as_ref().and_then(|c| c.get(&id))
+            }
+        });
         let wanted = expected
             .as_ref()
             .and_then(|c| c.get(&id))
