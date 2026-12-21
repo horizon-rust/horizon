@@ -2,6 +2,7 @@
 """Unit tests for tools/check_releases_list.py."""
 from __future__ import annotations
 
+import base64
 import json
 import sys
 import tempfile
@@ -40,6 +41,23 @@ class CheckReleasesListTests(unittest.TestCase):
         for wrapper in ("payload", "signed"):
             data = {wrapper: {"objects": {"horizon-mixins@abc1234": {}}}}
             self.assertEqual(check.missing_pins(data, mixins_rev="abc1234"), [])
+
+    def test_decodes_base64_string_payload_envelope(self) -> None:
+        inner = json.dumps({"objects": {"horizon-mixins@abc1234": {}}}).encode("utf-8")
+        data = {"payload": base64.b64encode(inner).decode("ascii")}
+        self.assertEqual(check.missing_pins(data, mixins_rev="abc1234"), [])
+
+    def test_rejects_malformed_base64_or_json_payload(self) -> None:
+        bad_payloads = [
+            "not-valid-base64!!!",
+            base64.b64encode(b"{not json").decode("ascii"),
+            base64.b64encode(b"[]").decode("ascii"),
+            base64.b64encode(b'{"tags": []}').decode("ascii"),
+        ]
+        for payload in bad_payloads:
+            with self.subTest(payload=payload):
+                with self.assertRaises(ValueError):
+                    check.missing_pins({"payload": payload}, mixins_rev="abc1234")
 
     def test_rejects_missing_objects_map(self) -> None:
         with self.assertRaises(ValueError):

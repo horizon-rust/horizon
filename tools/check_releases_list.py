@@ -13,6 +13,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import re
 import sys
@@ -35,8 +37,21 @@ def extract_objects(data: object) -> dict[str, object]:
     if not isinstance(data, dict):
         raise ValueError("releases list root must be a JSON object")
     for wrapper in ("payload", "signed"):
-        if wrapper in data and isinstance(data[wrapper], dict) and "objects" in data[wrapper]:
-            data = data[wrapper]
+        if wrapper not in data:
+            continue
+        inner = data[wrapper]
+        if wrapper == "payload" and isinstance(inner, str):
+            try:
+                decoded = base64.b64decode(inner, validate=True).decode("utf-8")
+                parsed = json.loads(decoded)
+            except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"releases list has malformed base64/JSON payload: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("decoded releases list payload must be a JSON object")
+            data = parsed
+            break
+        if isinstance(inner, dict) and "objects" in inner:
+            data = inner
             break
     objects = data.get("objects")
     if not isinstance(objects, dict):
