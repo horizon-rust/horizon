@@ -600,14 +600,10 @@ pub(super) fn item_view(
         custom_data: Some(horizon_core::nbt::Tag::Compound(
             s.custom_data().cloned().unwrap_or_default(),
         )),
-        // `DataComponentGetter` reads the prototype under the patch, removals out, as the
-        // command path's `effective_components` projects it (#25607).
-        components: Some(horizon_core::nbt::Tag::Compound(
-            horizon_client::item_data::effective_components(
-                s,
-                defaults.get(&*s.item),
-            ),
-        )),
+        components: horizon_client::item_data::components_tag(s.damage, s.data()),
+        prototype: defaults
+            .get(&*s.item)
+            .map(|c| horizon_core::nbt::Tag::Compound(c.clone())),
     }
 }
 /// An item in a numbered slot, with the stack's custom data so
@@ -1221,20 +1217,35 @@ impl Game<'_> {
     /// `Entity.get`: the mob's live custom-name component and type variants,
     /// alongside the other state the entity predicate asks for.
     pub(super) fn mob_entity(&self, m: &horizon_client::mobs::Mob) -> EntityView {
-        // mainhand, offhand, head, chest, legs, feet.
+        // mainhand, offhand, head, chest, legs, feet. Built from the stored stacks, not
+        // bare ids, so a removed or patched-over component on the held stack reads as
+        // stored instead of as the item prototype (#25607 review).
         let defaults = &self.items().component_defaults;
-        let slot = |i: Option<&str>| i.map(|id| item_view(&ItemStack::new(id, 1), defaults));
+        use horizon_client::mobs::finalize;
+        let slot = |index: usize, id: Option<&str>| {
+            finalize::item_stack(m, index)
+                .map(|s| item_view(&s, defaults))
+                .or_else(|| id.map(|id| item_view(&ItemStack::new(id, 1), defaults)))
+        };
         let mut equipment: [Option<ItemView>; 7] = Default::default();
-        equipment[0] = slot(m.extra.main_hand_id());
-        equipment[1] = slot(m.extra.off_hand_id());
-        equipment[2] = slot(m.extra.head_id());
-        equipment[3] = slot(m.extra.slot_id(horizon_items::equipment::CHEST));
-        equipment[4] = slot(m.extra.slot_id(horizon_items::equipment::LEGS));
-        equipment[5] = slot(m.extra.slot_id(horizon_items::equipment::FEET));
+        equipment[0] = slot(finalize::MAINHAND, m.extra.main_hand_id());
+        equipment[1] = slot(finalize::OFFHAND, m.extra.off_hand_id());
+        equipment[2] = slot(finalize::HEAD, m.extra.head_id());
+        equipment[3] = slot(
+            finalize::CHEST,
+            m.extra.slot_id(horizon_items::equipment::CHEST),
+        );
+        equipment[4] = slot(
+            finalize::LEGS,
+            m.extra.slot_id(horizon_items::equipment::LEGS),
+        );
+        equipment[5] = slot(
+            finalize::FEET,
+            m.extra.slot_id(horizon_items::equipment::FEET),
+        );
         equipment[6] = m.extra.body_stack().map(|s| item_view(s, &self.items().component_defaults));
         // Only the new snapshot is adopted; the existing view fields stay as
         // constructed above. Body and other view consumers stay unprojected.
-        use horizon_client::mobs::finalize;
         for (view, slot) in equipment[..6].iter_mut().zip([
             finalize::MAINHAND,
             finalize::OFFHAND,
@@ -4957,15 +4968,17 @@ mod item_predicate_tests {
 
     /// Exact components read the item prototype under the patch (#25607): a plain
     /// iron sword matches its default `max_damage` and `repair_cost: 0`, and a
-    /// patched-over value wins over the prototype.
+    /// patched-over value wins over the prototype. The defaults carry the loaded
+    /// numeric widths (Short/Byte) the predicate's Int values must still match,
+    /// and an explicit nested field on the live patch (`tracked: true`) survives.
     #[test]
     fn exact_components_read_prototype_defaults() {
         use horizon_core::nbt::{Compound, Tag};
         let defaults: std::collections::HashMap<String, Compound> = [(
             "minecraft:iron_sword".to_string(),
             [
-                ("minecraft:max_damage".into(), Tag::Int(250)),
-                ("minecraft:repair_cost".into(), Tag::Int(0)),
+                ("minecraft:max_damage".into(), Tag::Short(250)),
+                ("minecraft:repair_cost".into(), Tag::Byte(0)),
             ]
             .into_iter()
             .collect(),
@@ -4991,6 +5004,23 @@ mod item_predicate_tests {
         assert!(adv::item(
             &json!({"components": {"minecraft:max_damage": 300}}),
             &patched,
+            &Nowhere
+        ));
+        // An explicit field on the live patch is not flattened by the saved
+        // encoder: the same lodestone tracker on both sides still matches.
+        let tracker = json!({
+            "pos": [1, 64, 2],
+            "dimension": "minecraft:overworld",
+            "tracked": true,
+        });
+        let compass = stack(
+            "minecraft:compass",
+            &[("minecraft:lodestone_tracker", tracker.clone())],
+        );
+        let compass = item_view(&compass, &defaults);
+        assert!(adv::item(
+            &json!({"components": {"minecraft:lodestone_tracker": tracker}}),
+            &compass,
             &Nowhere
         ));
     }
