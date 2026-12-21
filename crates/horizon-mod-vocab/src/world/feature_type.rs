@@ -58,7 +58,7 @@ impl std::fmt::Display for FeatureError {
 }
 impl std::error::Error for FeatureError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.0.source()
+        Some(&*self.0)
     }
 }
 
@@ -87,10 +87,8 @@ pub trait FeatureContext {
     fn max_y(&mut self) -> Option<i32>;
     /// The world seed, or `None` when this world can't say.
     fn seed(&mut self) -> Option<i64>;
-    /// The id of the dimension being decorated (`minecraft:overworld`).
-    ///
-    /// Not yet backed: always `None` (worldgen workers don't carry the level's id), with a
-    /// warning logged the first time it is asked.
+    /// The id of the dimension being decorated (`minecraft:overworld`), or `None` when this
+    /// world can't say.
     fn dimension(&mut self) -> Option<&str>;
     /// The block's default state. Resolve it once per placement rather than per block.
     fn state(&self, block: BlockKey) -> BlockState;
@@ -104,18 +102,35 @@ pub trait FeatureContext {
     /// Whether the block at `pos` is in the block tag `tag`, or `None` once a read or write
     /// failed or when this world has no tags to ask.
     fn block_in_tag(&mut self, pos: [i32; 3], tag: TagKey) -> Option<bool>;
-    /// The biome at `pos`.
-    ///
-    /// Not yet backed: always `None` (biome keys belong to the game thread's data snapshot,
-    /// which worldgen workers don't hold), with a warning logged the first time it is asked.
+    /// The resolved biome at `pos`, or `None` when the biome is unavailable at `pos`, has no
+    /// [`BiomeKey`] in the active world-data snapshot, or once a read or write has failed.
     fn biome(&mut self, pos: [i32; 3]) -> Option<BiomeKey>;
+    /// Does the stored noise biome at the absolute quart coordinates match this namespaced
+    /// biome id? Shift each block coordinate right by two to get its quart. This reads the
+    /// generation palette directly, before biome zoom. A live world without that palette
+    /// returns `None`. Reading outside the generation region ends this placement.
+    fn noise_biome_is(&mut self, _quart: [i32; 3], _id: &str) -> Option<bool> {
+        None
+    }
+    /// The placing world's sea level in blocks, if available.
+    fn sea_level(&mut self) -> Option<i32> {
+        None
+    }
     /// Whether this world lets the feature write at `pos`. A [`set_block`](Self::set_block)
     /// outside it is skipped anyway; asking first saves building a state for nothing.
     fn ensure_can_write(&mut self, pos: [i32; 3]) -> bool;
-    /// Write `state` at `pos` with `flags`, answering whether it was written.
-    ///
-    /// Only `NEIGHBORS | CLIENTS` (the flags a vanilla feature writes with) is backed; any other
-    /// combination writes nothing and answers `false`, with a warning logged the first time.
+    /// Write `state` at `pos` with `flags`, answering as vanilla's `setBlock` does in the world
+    /// the feature places in. During worldgen (`WorldGenRegion`) `true` means the write was
+    /// accepted, not that the block changed: a write of the block already there, or into a chunk
+    /// that is already complete, still answers `true`, and `false` means `pos` is outside what
+    /// this world lets the feature write (see [`ensure_can_write`](Self::ensure_can_write)). In
+    /// the live world (a feature placed by a command or a mod at runtime, as `Level.setBlock`)
+    /// `true` means the block changed: a write of the block already there, or at an unloaded or
+    /// out-of-bounds position, answers `false`. Either way `false` once the feature has failed.
+    /// The flags reach
+    /// the world as given, as vanilla's `setBlock` takes them: most features write with
+    /// `NEIGHBORS | CLIENTS`, some with `CLIENTS` alone or
+    /// `INVISIBLE | SKIP_BLOCK_ENTITY_SIDE_EFFECTS`.
     fn set_block(&mut self, pos: [i32; 3], state: BlockState, flags: BlockUpdateFlags) -> bool;
     /// The height of the heightmap kind at (x, z), or `None` once a read or write failed.
     fn height(&mut self, kind: HeightmapType, x: i32, z: i32) -> Option<i32>;
@@ -123,6 +138,38 @@ pub trait FeatureContext {
     ///
     /// Not yet backed: always `false`, with a warning logged the first time it is asked.
     fn block_entity(&mut self, pos: [i32; 3], nbt: Compound) -> bool;
+    /// `BlockState.isFaceSturdy(level, pos, face, support)` of the block at `pos`: whether its
+    /// `face` gives `support` (a full face, or the centre post a lantern or torch needs), from
+    /// its shape in this world, as a block's `canSurvive` asks about the neighbour it hangs on.
+    /// `None` where this world cannot answer: `SupportType::Rigid` (not backed during
+    /// worldgen) or a world with no shape data. Decide as if unsupported in that case. A
+    /// position outside the region the feature may read ends the feature, as a read of
+    /// `block` does: later writes return `false`.
+    fn is_face_sturdy(
+        &mut self,
+        _pos: [i32; 3],
+        _face: crate::BlockFace,
+        _support: crate::SupportType,
+    ) -> Option<bool> {
+        None
+    }
+    /// `MultifaceBlock.canAttachTo` for a vine, glow lichen or sculk vein block standing at
+    /// `pos` that wants to grow a side on `face`: whether the neighbour `pos + face` has a
+    /// supporting face towards it (a sturdy support face or a full collision face, so leaves
+    /// count where `is_face_sturdy` says no). It reads the neighbour only; `pos` itself may be
+    /// air. `None` where this world cannot answer (no attachment data). A neighbour outside
+    /// the region the feature may read ends the feature, as a read of `block` does.
+    fn can_attach_to(&mut self, _pos: [i32; 3], _face: crate::BlockFace) -> Option<bool> {
+        None
+    }
+    /// `BlockState.canOcclude()` of the block at `pos` (the block property `noOcclusion` turns
+    /// off: stone, slabs and stairs occlude, glass, leaves, doors and plants do not; it is not
+    /// `isSolidRender`, which also needs a full cube). `None` where this world cannot answer (no
+    /// occlusion data); a `pos` outside the region the feature may read ends the feature, as a
+    /// read of `block` does.
+    fn can_occlude(&mut self, _pos: [i32; 3]) -> Option<bool> {
+        None
+    }
 }
 
 /// A registered feature type.
@@ -182,4 +229,29 @@ pub fn decode_feature_config(
     };
     object.remove("type");
     super::datapack_registry::decode_record(config, &object)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FeatureError;
+    use std::error::Error;
+
+    #[derive(Debug)]
+    struct Cause;
+    impl std::fmt::Display for Cause {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the cause")
+        }
+    }
+    impl Error for Cause {}
+
+    /// The error a mod wrapped is the feature error's source, so a report walking the chain
+    /// reaches it.
+    #[test]
+    fn a_feature_errors_source_is_the_wrapped_cause() {
+        let error = FeatureError::new(Cause);
+        let source = error.source().expect("the wrapped cause");
+        assert!(source.is::<Cause>(), "{source:?}");
+        assert_eq!(source.to_string(), "the cause");
+    }
 }

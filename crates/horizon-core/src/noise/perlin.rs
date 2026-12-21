@@ -5,8 +5,27 @@ use super::{
 use crate::{geometry::floor_i32, random::RandomSource};
 use horizon_simd::{CpuWisdom, F32, Isa, Simd, Wisdom};
 
-/// Constant Y-component (`PERLIN_GRADIENTS[g][1]`) for all 16 Perlin gradients, pre-packed as a
-/// contiguous 64-byte table so AVX-512 / AVX2 / NEON keep it hot in 1–2 SIMD registers.
+/// Constant X-, Y-, and Z-components (`PERLIN_GRADIENTS[g][axis]`) for all 16 Perlin gradients,
+/// pre-packed as contiguous 64-byte tables so AVX-512 / AVX2 / NEON keep them hot in SIMD regs.
+const X_GRADS_16: [f32; 16] = [
+    PERLIN_GRADIENTS[0][0],
+    PERLIN_GRADIENTS[1][0],
+    PERLIN_GRADIENTS[2][0],
+    PERLIN_GRADIENTS[3][0],
+    PERLIN_GRADIENTS[4][0],
+    PERLIN_GRADIENTS[5][0],
+    PERLIN_GRADIENTS[6][0],
+    PERLIN_GRADIENTS[7][0],
+    PERLIN_GRADIENTS[8][0],
+    PERLIN_GRADIENTS[9][0],
+    PERLIN_GRADIENTS[10][0],
+    PERLIN_GRADIENTS[11][0],
+    PERLIN_GRADIENTS[12][0],
+    PERLIN_GRADIENTS[13][0],
+    PERLIN_GRADIENTS[14][0],
+    PERLIN_GRADIENTS[15][0],
+];
+
 const Y_GRADS_16: [f32; 16] = [
     PERLIN_GRADIENTS[0][1],
     PERLIN_GRADIENTS[1][1],
@@ -26,6 +45,29 @@ const Y_GRADS_16: [f32; 16] = [
     PERLIN_GRADIENTS[15][1],
 ];
 
+const Z_GRADS_16: [f32; 16] = [
+    PERLIN_GRADIENTS[0][2],
+    PERLIN_GRADIENTS[1][2],
+    PERLIN_GRADIENTS[2][2],
+    PERLIN_GRADIENTS[3][2],
+    PERLIN_GRADIENTS[4][2],
+    PERLIN_GRADIENTS[5][2],
+    PERLIN_GRADIENTS[6][2],
+    PERLIN_GRADIENTS[7][2],
+    PERLIN_GRADIENTS[8][2],
+    PERLIN_GRADIENTS[9][2],
+    PERLIN_GRADIENTS[10][2],
+    PERLIN_GRADIENTS[11][2],
+    PERLIN_GRADIENTS[12][2],
+    PERLIN_GRADIENTS[13][2],
+    PERLIN_GRADIENTS[14][2],
+    PERLIN_GRADIENTS[15][2],
+];
+
+pub(super) fn perlin_wisdom_isa() -> Isa {
+    PERLIN_VOLUME_WISDOM.isa()
+}
+
 static PERLIN_VOLUME_WISDOM: Wisdom = Wisdom::new(calibrate_perlin_volume);
 
 fn calibrate_perlin_volume() -> CpuWisdom {
@@ -34,9 +76,13 @@ fn calibrate_perlin_volume() -> CpuWisdom {
         .expect("valid calibration volume");
     let mut buf = vec![0.0_f32; vol.size()];
     let sparse_mask = [0x0001_5555_5555_5555_u64; 25];
+    let pt_xs: [f64; 64] = std::array::from_fn(|i| (i as f64 - 32.0) * 0.375);
+    let pt_ys: [f64; 64] = std::array::from_fn(|i| (i as f64 - 16.0) * 0.25);
+    let pt_zs: [f64; 64] = std::array::from_fn(|i| (32.0 - i as f64) * 0.375);
+    let mut pt_out = [0.0_f32; 64];
     horizon_simd::select_best_isa(|isa| {
-        // Exercise low-frequency (same-cell), high-frequency (mixed-cell LUT), and sparse
-        // masked volumes so wisdom reflects all hot Perlin regimes.
+        // Exercise low-frequency (same-cell), high-frequency (mixed-cell LUT), sparse
+        // masked volumes, and shifted point batches so wisdom reflects all hot Perlin regimes.
         noise
             .add_volume_with_isa::<true>(&mut buf, vol, 0.015_625, 0.015_625, 0.5, None, None, isa)
             .expect("calibration volume fits buffer");
@@ -55,7 +101,8 @@ fn calibrate_perlin_volume() -> CpuWisdom {
                 isa,
             )
             .expect("calibration volume fits buffer");
-        std::hint::black_box(buf[0]);
+        noise.add_points_with_isa(&pt_xs, &pt_ys, &pt_zs, 0.25, 0.5, &mut pt_out, isa);
+        std::hint::black_box((buf[0], pt_out[0]));
     })
 }
 
@@ -401,7 +448,6 @@ impl PerlinNoise {
     }
 
     /// `BATCH` = false evaluates one Y at a time: the reference the batched loop is tested against.
-    #[allow(clippy::too_many_arguments)]
     fn add_volume<const BATCH: bool>(
         &self,
         buffer: &mut [f32],
@@ -431,7 +477,6 @@ impl PerlinNoise {
 
     /// Evaluates [`Self::add_volume`] explicitly specialized for `isa` (used by FFTW3-style CPU
     /// wisdom calibration and cross-ISA bit-exact parity tests).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_volume_with_isa<const BATCH: bool>(
         &self,
         buffer: &mut [f32],
@@ -541,61 +586,92 @@ impl PerlinNoise {
                     self.perm[qy + 1],
                 ];
             }
-            // A surface row often crosses just one or two noise cells.
-            // Group equal XY permutations once for all Z rows so each run
-            // shares eight gradients, keeping each point's own fade and offset.
-            let mut ends = [0usize; 16];
-            let surface = size_x == 16 && size_y == 1 && needed.is_none();
-            if surface {
-                let mut start = 0;
-                for run in xy_rows.chunk_by(|a, b| a == b) {
-                    ends[start] = start + run.len();
-                    start += run.len();
+            // A 2D surface / single-Y plane (`size_y == 1 && needed.is_none()`) stores each Z
+            // row contiguously along X (`row[0..size_x]`), so we vectorize across X lanes for both
+            // low-frequency same-cell runs and high-frequency mixed-cell runs.
+            if size_y == 1 && needed.is_none() && dy.is_finite() {
+                let mut run_x_stack = [0_u16; STACK_X];
+                let mut run_x_heap = Vec::new();
+                let same_run_x = scratch_slice(&mut run_x_stack, &mut run_x_heap, size_x, 0);
+                if size_x > 0 {
+                    same_run_x[size_x - 1] = 1;
+                    for x in (0..size_x - 1).rev() {
+                        same_run_x[x] = if xy_rows[x] == xy_rows[x + 1] {
+                            same_run_x[x + 1].saturating_add(1)
+                        } else {
+                            1
+                        };
+                    }
                 }
+                let mut z_stack = ([0_i32; STACK_X], [0.0_f32; STACK_X], [0.0_f32; STACK_X]);
+                let mut z_heap = (Vec::new(), Vec::new(), Vec::new());
+                let z_cell = scratch_slice(&mut z_stack.0, &mut z_heap.0, size_z, 0);
+                let z_dz = scratch_slice(&mut z_stack.1, &mut z_heap.1, size_z, 0.0);
+                let z_fade = scratch_slice(&mut z_stack.2, &mut z_heap.2, size_z, 0.0);
+                for z in 0..size_z {
+                    let shifted_z =
+                        wrap(f64::from(volume.coordinate(2, z)) * xz_scale) + self.table.offsets[2];
+                    let cz = floor_i32(shifted_z);
+                    let dz = (shifted_z - f64::from(cz)) as f32;
+                    z_cell[z] = cz;
+                    z_dz[z] = dz;
+                    z_fade[z] = smoothstep(dz);
+                }
+                // The kernel runs along contiguous X rows (Z outermost); the volume's flat
+                // layout is X outermost (vanilla 26.4), so it works on a transposed copy.
+                let mut plane_stack = [0.0_f32; 1024];
+                let mut plane_heap = Vec::new();
+                let plane = scratch_slice(&mut plane_stack, &mut plane_heap, size_x * size_z, 0.0);
+                for x in 0..size_x {
+                    for z in 0..size_z {
+                        plane[z * size_x + x] = buffer[z + x * size_z];
+                    }
+                }
+                add_surface_2d(
+                    isa,
+                    Surface2dCtx {
+                        perm_grad: &self.perm_grad,
+                        buffer: plane,
+                        amplitude,
+                        size_x,
+                        size_z,
+                        dy,
+                        dy1,
+                        fade_y,
+                        x_dx,
+                        x_fade,
+                        xy_rows,
+                        same_run_x,
+                        z_cell,
+                        z_dz,
+                        z_fade,
+                    },
+                );
+                for x in 0..size_x {
+                    for z in 0..size_z {
+                        buffer[z + x * size_z] = plane[z * size_x + x];
+                    }
+                }
+                return Ok(());
             }
             let mut index = 0;
-            for z in 0..size_z {
-                let shifted_z =
-                    wrap(f64::from(volume.coordinate(2, z)) * xz_scale) + self.table.offsets[2];
-                let cell_z = floor_i32(shifted_z);
-                let dz = (shifted_z - f64::from(cell_z)) as f32;
-                let dz1 = dz - 1.0;
-                let fade_z = smoothstep(dz);
-                if surface {
-                    let row = &mut buffer[index..index + 16];
-                    let mut start = 0;
-                    while start < 16 {
-                        let end = ends[start];
-                        let corners = xy_rows[start].map(|r| {
-                            let i = (i32::from(r).wrapping_add(cell_z) & 255) as usize;
-                            [i, i + 1].map(|j| PERLIN_GRADIENTS[usize::from(self.perm_grad[j])])
-                        });
-                        for x in start..end {
-                            let dx = x_dx[x];
-                            let values = std::array::from_fn(|i| {
-                                let [gx, gy, gz] = corners[i & 3][i >> 2];
-                                let px = if i & 1 == 0 { dx } else { dx - 1. };
-                                let py = if i & 2 == 0 { dy } else { dy1 };
-                                let pz = if i < 4 { dz } else { dz1 };
-                                (gx * px + gz * pz) + gy * py
-                            });
-                            row[x] += amplitude * lerp3([x_fade[x], fade_y, fade_z], values);
-                        }
-                        start = end;
-                    }
-                    index += 16;
-                    continue;
-                }
-                for x in 0..size_x {
-                    let wanted = needed.map(|needed| needed[x + z * size_x]);
+            for x in 0..size_x {
+                let dx = x_dx[x];
+                let dx1 = dx - 1.0;
+                let fade_x = x_fade[x];
+                let [r00, r10, r01, r11] = xy_rows[x];
+                for z in 0..size_z {
+                    let shifted_z =
+                        wrap(f64::from(volume.coordinate(2, z)) * xz_scale) + self.table.offsets[2];
+                    let cell_z = floor_i32(shifted_z);
+                    let dz = (shifted_z - f64::from(cell_z)) as f32;
+                    let dz1 = dz - 1.0;
+                    let fade_z = smoothstep(dz);
+                    let wanted = needed.map(|needed| needed[z + x * size_z]);
                     if wanted == Some(0) {
                         index += size_y;
                         continue;
                     }
-                    let dx = x_dx[x];
-                    let dx1 = dx - 1.0;
-                    let fade_x = x_fade[x];
-                    let [r00, r10, r01, r11] = xy_rows[x];
                     let z00 = (i32::from(r00).wrapping_add(cell_z) & 255) as usize;
                     let z10 = (i32::from(r10).wrapping_add(cell_z) & 255) as usize;
                     let z01 = (i32::from(r01).wrapping_add(cell_z) & 255) as usize;
@@ -699,23 +775,23 @@ impl PerlinNoise {
             return Ok(());
         }
         let mut index = 0;
-        for z in 0..size_z {
-            let shifted_z =
-                wrap(f64::from(volume.coordinate(2, z)) * xz_scale) + self.table.offsets[2];
-            let cell_z = floor_i32(shifted_z);
-            let dz = (shifted_z - f64::from(cell_z)) as f32;
-            let fade_z = smoothstep(dz);
-            for x in 0..size_x {
+        for x in 0..size_x {
+            let dx = x_dx[x];
+            let fade_x = x_fade[x];
+            let p = i32::from(x_p[x]);
+            let q = i32::from(x_q[x]);
+            for z in 0..size_z {
+                let shifted_z =
+                    wrap(f64::from(volume.coordinate(2, z)) * xz_scale) + self.table.offsets[2];
+                let cell_z = floor_i32(shifted_z);
+                let dz = (shifted_z - f64::from(cell_z)) as f32;
+                let fade_z = smoothstep(dz);
                 // The Ys of this column the caller reads, if not all of them.
-                let wanted = needed.map(|needed| needed[x + z * size_x]);
+                let wanted = needed.map(|needed| needed[z + x * size_z]);
                 if wanted == Some(0) {
                     index += size_y;
                     continue;
                 }
-                let dx = x_dx[x];
-                let fade_x = x_fade[x];
-                let p = i32::from(x_p[x]);
-                let q = i32::from(x_q[x]);
                 let column = &mut buffer[index..index + size_y];
                 let mut has_prev = false;
                 let mut previous_y = 0;
@@ -746,6 +822,49 @@ impl PerlinNoise {
             }
         }
         Ok(())
+    }
+
+    /// Evaluates `out[i] += amplitude * self.get3(xs[i] * freq, ys[i] * freq, zs[i] * freq)`
+    /// across arbitrary shifted coordinates using `isa`, matching scalar `get3` bit-for-bit.
+    pub(crate) fn add_points_with_isa(
+        &self,
+        xs: &[f64],
+        ys: &[f64],
+        zs: &[f64],
+        freq: f64,
+        amplitude: f32,
+        out: &mut [f32],
+        isa: Isa,
+    ) {
+        add_points_kernel(isa, self, xs, ys, zs, freq, amplitude, out, true);
+    }
+
+    /// Evaluates `out[i] = self.get3(xs[i], ys[i], zs[i])` for `i` in the common prefix of
+    /// `xs`, `ys`, `zs`, and `out` using `isa`, storing directly to preserve signed zero and
+    /// leaving any unpaired trailing elements of `out` unchanged.
+    pub(crate) fn sample_points_with_isa(
+        &self,
+        xs: &[f64],
+        ys: &[f64],
+        zs: &[f64],
+        out: &mut [f32],
+        isa: Isa,
+    ) {
+        add_points_kernel(isa, self, xs, ys, zs, 1.0, 1.0, out, false);
+    }
+
+    /// Evaluates `out[i] += amplitude * self.get3_y0(xs[i] * freq, zs[i] * freq)` across arbitrary
+    /// shifted 2D (`y == 0.0`) coordinates using `isa`, matching scalar `get3_y0` bit-for-bit.
+    pub(crate) fn add_points_y0_with_isa(
+        &self,
+        xs: &[f64],
+        zs: &[f64],
+        freq: f64,
+        amplitude: f32,
+        out: &mut [f32],
+        isa: Isa,
+    ) {
+        add_points_y0_kernel(isa, self, xs, zs, freq, amplitude, out);
     }
 }
 
@@ -1296,15 +1415,15 @@ horizon_simd::kernel! {
         }
 
         let mut index = 0;
-        for z in 0..ctx.size_z {
-            let cell_z = ctx.z_cell[z];
-            let dz = ctx.z_dz[z];
-            let fade_z = ctx.z_fade[z];
-            let v_fade_z = F32::splat(s, fade_z);
-            for x in 0..ctx.size_x {
-                let dx = ctx.x_dx[x];
-                let fade_x = ctx.x_fade[x];
-                let v_fade_x = F32::splat(s, fade_x);
+        for x in 0..ctx.size_x {
+            let dx = ctx.x_dx[x];
+            let fade_x = ctx.x_fade[x];
+            let v_fade_x = F32::splat(s, fade_x);
+            for z in 0..ctx.size_z {
+                let cell_z = ctx.z_cell[z];
+                let dz = ctx.z_dz[z];
+                let fade_z = ctx.z_fade[z];
+                let v_fade_z = F32::splat(s, fade_z);
                 if !hoist_all_x {
                     fill_xy_perm(
                         ctx.xy_perm,
@@ -1472,7 +1591,7 @@ horizon_simd::kernel! {
         for x in 0..ctx.size_x {
             let mut x_union = 0_u64;
             for z in 0..ctx.size_z {
-                x_union |= needed[x + z * ctx.size_x] & valid_mask;
+                x_union |= needed[z + x * ctx.size_z] & valid_mask;
             }
             if x_union == 0 {
                 continue;
@@ -1497,7 +1616,7 @@ horizon_simd::kernel! {
             );
 
             for z in 0..ctx.size_z {
-                let mut rem = needed[x + z * ctx.size_x] & valid_mask;
+                let mut rem = needed[z + x * ctx.size_z] & valid_mask;
                 if rem == 0 {
                     continue;
                 }
@@ -1523,7 +1642,7 @@ horizon_simd::kernel! {
                     v_fade_z,
                     terms.as_ref(),
                 );
-                let col_start = (z * ctx.size_x + x) * ctx.size_y;
+                let col_start = (x * ctx.size_z + z) * ctx.size_y;
                 let column = &mut ctx.buffer[col_start..col_start + ctx.size_y];
                 let xy_perm_ref: &[[u8; 4]] = ctx.xy_perm;
                 let mut cache = CellCache::new();
@@ -1556,6 +1675,453 @@ horizon_simd::kernel! {
                     rem &= rem - 1;
                 }
             }
+        }
+    }
+}
+
+#[inline(always)]
+fn smoothstep_v<S: Simd>(s: S, v: F32<S>) -> F32<S> {
+    let c6 = F32::splat(s, 6.0);
+    let c15 = F32::splat(s, 15.0);
+    let c10 = F32::splat(s, 10.0);
+    ((v * v) * v) * (v * (v * c6 - c15) + c10)
+}
+
+#[inline(always)]
+fn lerp3_v<S: Simd>(fx: F32<S>, fy: F32<S>, fz: F32<S>, v: [F32<S>; 8]) -> F32<S> {
+    let x0 = fx.lerp(v[0], v[1]);
+    let x1 = fx.lerp(v[2], v[3]);
+    let x2 = fx.lerp(v[4], v[5]);
+    let x3 = fx.lerp(v[6], v[7]);
+    fz.lerp(fy.lerp(x0, x1), fy.lerp(x2, x3))
+}
+
+struct Surface2dCtx<'a> {
+    perm_grad: &'a [u8; 257],
+    buffer: &'a mut [f32],
+    amplitude: f32,
+    size_x: usize,
+    size_z: usize,
+    dy: f32,
+    dy1: f32,
+    fade_y: f32,
+    x_dx: &'a [f32],
+    x_fade: &'a [f32],
+    xy_rows: &'a [[u8; 4]],
+    same_run_x: &'a [u16],
+    z_cell: &'a [i32],
+    z_dz: &'a [f32],
+    z_fade: &'a [f32],
+}
+
+#[inline(always)]
+fn dot_surface_lut<S: Simd>(
+    s: S,
+    lut_gx: &S::Lut16F32,
+    lut_gz: &S::Lut16F32,
+    lut_gy: &S::Lut16F32,
+    id: &[u8],
+    px: F32<S>,
+) -> F32<S> {
+    (F32::lookup_lut16(s, lut_gx, id) * px + F32::lookup_lut16(s, lut_gz, id))
+        + F32::lookup_lut16(s, lut_gy, id)
+}
+
+#[inline(always)]
+fn dot_point_lut<S: Simd>(
+    s: S,
+    lut_gx: &S::Lut16F32,
+    lut_gy: &S::Lut16F32,
+    lut_gz: &S::Lut16F32,
+    id: &[u8],
+    px: F32<S>,
+    py: F32<S>,
+    pz: F32<S>,
+) -> F32<S> {
+    (F32::lookup_lut16(s, lut_gx, id) * px + F32::lookup_lut16(s, lut_gy, id) * py)
+        + F32::lookup_lut16(s, lut_gz, id) * pz
+}
+
+#[inline(always)]
+fn dot_point_y0_lut<S: Simd>(
+    s: S,
+    lut_gx: &S::Lut16F32,
+    lut_y0: &S::Lut16F32,
+    lut_gz: &S::Lut16F32,
+    id: &[u8],
+    px: F32<S>,
+    pz: F32<S>,
+) -> F32<S> {
+    (F32::lookup_lut16(s, lut_gx, id) * px + F32::lookup_lut16(s, lut_y0, id))
+        + F32::lookup_lut16(s, lut_gz, id) * pz
+}
+
+horizon_simd::kernel! {
+    /// Vectorized 2D surface / single-Y Perlin plane kernel along contiguous X rows.
+    /// Exact arithmetic order `(gx * px + gz * pz) + gy * py` matches scalar `add_volume`
+    /// (and is bit-identical to `get3`'s `(gx * px + gy * py) + gz * pz` because every Perlin
+    /// gradient has exactly one zero component and two `±1` components, so only two non-zero
+    /// terms ever participate in the sum).
+    fn add_surface_2d<'a, S: Simd>(s: S, ctx: Surface2dCtx<'a>) {
+        let n = S::F32_LANES;
+        let v_one = F32::splat(s, 1.0);
+        let v_amp = F32::splat(s, ctx.amplitude);
+        let v_fade_y = F32::splat(s, ctx.fade_y);
+        let lut_gx = s.prepare_lut16_f32(&X_GRADS_16);
+        let gy_dy_tbl: [f32; 16] = std::array::from_fn(|g| Y_GRADS_16[g] * ctx.dy);
+        let gy_dy1_tbl: [f32; 16] = std::array::from_fn(|g| Y_GRADS_16[g] * ctx.dy1);
+        let lut_gy_dy = s.prepare_lut16_f32(&gy_dy_tbl);
+        let lut_gy_dy1 = s.prepare_lut16_f32(&gy_dy1_tbl);
+        let pg = ctx.perm_grad;
+
+        for z in 0..ctx.size_z {
+            let cell_z = ctx.z_cell[z];
+            let dz = ctx.z_dz[z];
+            let dz1 = dz - 1.0;
+            let fade_z = ctx.z_fade[z];
+            let v_fade_z = F32::splat(s, fade_z);
+            let row = &mut ctx.buffer[z * ctx.size_x..(z + 1) * ctx.size_x];
+            let mut gz_luts: Option<(S::Lut16F32, S::Lut16F32)> = None;
+
+            let mut x = 0;
+            while x < ctx.size_x {
+                let run = usize::from(ctx.same_run_x[x]);
+                if n >= 4 && run >= n {
+                    let step = (run / n) * n;
+                    let r = ctx.xy_rows[x];
+                    let corners = r.map(|rv| {
+                        let i = (i32::from(rv).wrapping_add(cell_z) & 255) as usize;
+                        [i, i + 1].map(|j| PERLIN_GRADIENTS[usize::from(pg[j])])
+                    });
+                    let mut v_gx = [v_one; 8];
+                    let mut v_gz_pz = [v_one; 8];
+                    let mut v_gy_py = [v_one; 8];
+                    for i in 0..8 {
+                        let [gx, gy, gz] = corners[i & 3][i >> 2];
+                        let py = if i & 2 == 0 { ctx.dy } else { ctx.dy1 };
+                        let pz = if i < 4 { dz } else { dz1 };
+                        v_gx[i] = F32::splat(s, gx);
+                        v_gz_pz[i] = F32::splat(s, gz * pz);
+                        v_gy_py[i] = F32::splat(s, gy * py);
+                    }
+                    let mut k = x;
+                    let end = x + step;
+                    while k < end {
+                        let dx = F32::load(s, &ctx.x_dx[k..k + n]);
+                        let dx1 = dx - v_one;
+                        let fx = F32::load(s, &ctx.x_fade[k..k + n]);
+                        let vals = [
+                            (v_gx[0] * dx + v_gz_pz[0]) + v_gy_py[0],
+                            (v_gx[1] * dx1 + v_gz_pz[1]) + v_gy_py[1],
+                            (v_gx[2] * dx + v_gz_pz[2]) + v_gy_py[2],
+                            (v_gx[3] * dx1 + v_gz_pz[3]) + v_gy_py[3],
+                            (v_gx[4] * dx + v_gz_pz[4]) + v_gy_py[4],
+                            (v_gx[5] * dx1 + v_gz_pz[5]) + v_gy_py[5],
+                            (v_gx[6] * dx + v_gz_pz[6]) + v_gy_py[6],
+                            (v_gx[7] * dx1 + v_gz_pz[7]) + v_gy_py[7],
+                        ];
+                        let res = lerp3_v(fx, v_fade_y, v_fade_z, vals);
+                        let cur = F32::load(s, &row[k..k + n]);
+                        (cur + v_amp * res).store(&mut row[k..k + n]);
+                        k += n;
+                    }
+                    x = end;
+                    continue;
+                }
+                if n >= 4 && S::HAS_FAST_LUT16 && x + n <= ctx.size_x {
+                    let next_x = x + run;
+                    // Avoid snapping off alignment when the remaining row is an exact multiple of
+                    // `n` (e.g. `16`-wide surface rows on AVX2): snapping leaves an unaligned
+                    // scalar tail that costs more than a single in-register LUT step.
+                    let snaps = run <= 2
+                        && (ctx.size_x - x) % n != 0
+                        && next_x < ctx.size_x
+                        && usize::from(ctx.same_run_x[next_x]) >= n;
+                    if !snaps {
+                        let (lut_gz_dz, lut_gz_dz1) = match gz_luts {
+                            Some(pair) => pair,
+                            None => {
+                                let gz_dz_tbl: [f32; 16] =
+                                    std::array::from_fn(|g| Z_GRADS_16[g] * dz);
+                                let gz_dz1_tbl: [f32; 16] =
+                                    std::array::from_fn(|g| Z_GRADS_16[g] * dz1);
+                                let pair = (
+                                    s.prepare_lut16_f32(&gz_dz_tbl),
+                                    s.prepare_lut16_f32(&gz_dz1_tbl),
+                                );
+                                gz_luts = Some(pair);
+                                pair
+                            }
+                        };
+                        let mut idx = [[0_u8; 16]; 8];
+                        for lane in 0..n {
+                            let [r00, r10, r01, r11] = ctx.xy_rows[x + lane];
+                            let z00 = (i32::from(r00).wrapping_add(cell_z) & 255) as usize;
+                            let z10 = (i32::from(r10).wrapping_add(cell_z) & 255) as usize;
+                            let z01 = (i32::from(r01).wrapping_add(cell_z) & 255) as usize;
+                            let z11 = (i32::from(r11).wrapping_add(cell_z) & 255) as usize;
+                            idx[0][lane] = pg[z00];
+                            idx[1][lane] = pg[z10];
+                            idx[2][lane] = pg[z01];
+                            idx[3][lane] = pg[z11];
+                            idx[4][lane] = pg[z00 + 1];
+                            idx[5][lane] = pg[z10 + 1];
+                            idx[6][lane] = pg[z01 + 1];
+                            idx[7][lane] = pg[z11 + 1];
+                        }
+                        let dx = F32::load(s, &ctx.x_dx[x..x + n]);
+                        let dx1 = dx - v_one;
+                        let fx = F32::load(s, &ctx.x_fade[x..x + n]);
+                        let vals = [
+                            dot_surface_lut(s, &lut_gx, &lut_gz_dz, &lut_gy_dy, &idx[0][..n], dx),
+                            dot_surface_lut(s, &lut_gx, &lut_gz_dz, &lut_gy_dy, &idx[1][..n], dx1),
+                            dot_surface_lut(s, &lut_gx, &lut_gz_dz, &lut_gy_dy1, &idx[2][..n], dx),
+                            dot_surface_lut(s, &lut_gx, &lut_gz_dz, &lut_gy_dy1, &idx[3][..n], dx1),
+                            dot_surface_lut(s, &lut_gx, &lut_gz_dz1, &lut_gy_dy, &idx[4][..n], dx),
+                            dot_surface_lut(s, &lut_gx, &lut_gz_dz1, &lut_gy_dy, &idx[5][..n], dx1),
+                            dot_surface_lut(s, &lut_gx, &lut_gz_dz1, &lut_gy_dy1, &idx[6][..n], dx),
+                            dot_surface_lut(s, &lut_gx, &lut_gz_dz1, &lut_gy_dy1, &idx[7][..n], dx1),
+                        ];
+                        let res = lerp3_v(fx, v_fade_y, v_fade_z, vals);
+                        let cur = F32::load(s, &row[x..x + n]);
+                        (cur + v_amp * res).store(&mut row[x..x + n]);
+                        x += n;
+                        continue;
+                    }
+                }
+                let end = (x + run).min(ctx.size_x);
+                let corners = ctx.xy_rows[x].map(|rv| {
+                    let i = (i32::from(rv).wrapping_add(cell_z) & 255) as usize;
+                    [i, i + 1].map(|j| PERLIN_GRADIENTS[usize::from(pg[j])])
+                });
+                for k in x..end {
+                    let dx = ctx.x_dx[k];
+                    let values = std::array::from_fn(|i| {
+                        let [gx, gy, gz] = corners[i & 3][i >> 2];
+                        let px = if i & 1 == 0 { dx } else { dx - 1.0 };
+                        let py = if i & 2 == 0 { ctx.dy } else { ctx.dy1 };
+                        let pz = if i < 4 { dz } else { dz1 };
+                        (gx * px + gz * pz) + gy * py
+                    });
+                    row[k] += ctx.amplitude * lerp3([ctx.x_fade[k], ctx.fade_y, fade_z], values);
+                }
+                x = end;
+            }
+        }
+    }
+}
+
+/// L1-resident chunk size for batched arbitrary-coordinate Perlin point evaluation.
+const PT_CHUNK: usize = 64;
+
+horizon_simd::kernel! {
+    /// Evaluates `out[i] += amplitude * noise.get3(xs[i] * freq, ys[i] * freq, zs[i] * freq)`
+    /// when `accumulate` is true, or stores `out[i] = noise.get3(xs[i], ys[i], zs[i])` directly
+    /// when `accumulate` is false (preserving `-0.0` and leaving unpaired `out` slots untouched).
+    /// Uses hardware LUT16 SIMD on AVX-512F / AVX2 / NEON and scalar `get3` on emulated-LUT ISAs.
+    fn add_points_kernel<'a, S: Simd>(
+        s: S,
+        noise: &'a PerlinNoise,
+        xs: &'a [f64],
+        ys: &'a [f64],
+        zs: &'a [f64],
+        freq: f64,
+        amplitude: f32,
+        out: &'a mut [f32],
+        accumulate: bool,
+    ) {
+        let len = out.len().min(xs.len()).min(ys.len()).min(zs.len());
+        let n = S::F32_LANES;
+        if !S::HAS_FAST_LUT16 || n < 4 || len < n {
+            if accumulate {
+                for i in 0..len {
+                    out[i] += amplitude * noise.get3(xs[i] * freq, ys[i] * freq, zs[i] * freq);
+                }
+            } else {
+                for i in 0..len {
+                    out[i] = noise.get3(xs[i], ys[i], zs[i]);
+                }
+            }
+            return;
+        }
+        let lut_gx = s.prepare_lut16_f32(&X_GRADS_16);
+        let lut_gy = s.prepare_lut16_f32(&Y_GRADS_16);
+        let lut_gz = s.prepare_lut16_f32(&Z_GRADS_16);
+        let v_one = F32::splat(s, 1.0);
+        let v_amp = F32::splat(s, amplitude);
+        let off = noise.table.offsets;
+        let perm = &noise.perm;
+        let pg = &noise.perm_grad;
+
+        let mut dx_buf = [0.0_f32; PT_CHUNK];
+        let mut dy_buf = [0.0_f32; PT_CHUNK];
+        let mut dz_buf = [0.0_f32; PT_CHUNK];
+        let mut g_buf = [[0_u8; PT_CHUNK]; 8];
+
+        let mut start = 0;
+        while start + n <= len {
+            let chunk = ((len - start).min(PT_CHUNK) / n) * n;
+            for k in 0..chunk {
+                let i = start + k;
+                let sx = wrap(xs[i] * freq) + off[0];
+                let sy = wrap(ys[i] * freq) + off[1];
+                let sz = wrap(zs[i] * freq) + off[2];
+                let cx = floor_i32(sx);
+                let cy = floor_i32(sy);
+                let cz = floor_i32(sz);
+                dx_buf[k] = (sx - f64::from(cx)) as f32;
+                dy_buf[k] = (sy - f64::from(cy)) as f32;
+                dz_buf[k] = (sz - f64::from(cz)) as f32;
+                let px_i = (cx & 255) as usize;
+                let p = i32::from(perm[px_i]);
+                let q = i32::from(perm[px_i + 1]);
+                let py = (p.wrapping_add(cy) & 255) as usize;
+                let qy = (q.wrapping_add(cy) & 255) as usize;
+                let z00 = (i32::from(perm[py]).wrapping_add(cz) & 255) as usize;
+                let z01 = (i32::from(perm[py + 1]).wrapping_add(cz) & 255) as usize;
+                let z10 = (i32::from(perm[qy]).wrapping_add(cz) & 255) as usize;
+                let z11 = (i32::from(perm[qy + 1]).wrapping_add(cz) & 255) as usize;
+                g_buf[0][k] = pg[z00];
+                g_buf[1][k] = pg[z10];
+                g_buf[2][k] = pg[z01];
+                g_buf[3][k] = pg[z11];
+                g_buf[4][k] = pg[z00 + 1];
+                g_buf[5][k] = pg[z10 + 1];
+                g_buf[6][k] = pg[z01 + 1];
+                g_buf[7][k] = pg[z11 + 1];
+            }
+            let mut k = 0;
+            while k < chunk {
+                let dx = F32::load(s, &dx_buf[k..k + n]);
+                let dy = F32::load(s, &dy_buf[k..k + n]);
+                let dz = F32::load(s, &dz_buf[k..k + n]);
+                let dx1 = dx - v_one;
+                let dy1 = dy - v_one;
+                let dz1 = dz - v_one;
+                let fx = smoothstep_v(s, dx);
+                let fy = smoothstep_v(s, dy);
+                let fz = smoothstep_v(s, dz);
+                let vals = [
+                    dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &g_buf[0][k..k + n], dx, dy, dz),
+                    dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &g_buf[1][k..k + n], dx1, dy, dz),
+                    dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &g_buf[2][k..k + n], dx, dy1, dz),
+                    dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &g_buf[3][k..k + n], dx1, dy1, dz),
+                    dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &g_buf[4][k..k + n], dx, dy, dz1),
+                    dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &g_buf[5][k..k + n], dx1, dy, dz1),
+                    dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &g_buf[6][k..k + n], dx, dy1, dz1),
+                    dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &g_buf[7][k..k + n], dx1, dy1, dz1),
+                ];
+                let res = lerp3_v(fx, fy, fz, vals);
+                if accumulate {
+                    let cur = F32::load(s, &out[start + k..start + k + n]);
+                    (cur + v_amp * res).store(&mut out[start + k..start + k + n]);
+                } else {
+                    res.store(&mut out[start + k..start + k + n]);
+                }
+                k += n;
+            }
+            start += chunk;
+        }
+        if accumulate {
+            for i in start..len {
+                out[i] += amplitude * noise.get3(xs[i] * freq, ys[i] * freq, zs[i] * freq);
+            }
+        } else {
+            for i in start..len {
+                out[i] = noise.get3(xs[i], ys[i], zs[i]);
+            }
+        }
+    }
+}
+
+horizon_simd::kernel! {
+    /// Evaluates `out[i] += amplitude * noise.get3_y0(xs[i] * freq, zs[i] * freq)` using hardware
+    /// LUT16 SIMD on AVX-512F / AVX2 / NEON and scalar `get3_y0` on emulated-LUT ISAs.
+    fn add_points_y0_kernel<'a, S: Simd>(
+        s: S,
+        noise: &'a PerlinNoise,
+        xs: &'a [f64],
+        zs: &'a [f64],
+        freq: f64,
+        amplitude: f32,
+        out: &'a mut [f32],
+    ) {
+        let len = out.len().min(xs.len()).min(zs.len());
+        let n = S::F32_LANES;
+        if !S::HAS_FAST_LUT16 || n < 4 || len < n {
+            for i in 0..len {
+                out[i] += amplitude * noise.get3_y0(xs[i] * freq, zs[i] * freq);
+            }
+            return;
+        }
+        let lut_gx = s.prepare_lut16_f32(&X_GRADS_16);
+        let lut_gz = s.prepare_lut16_f32(&Z_GRADS_16);
+        let lut_y0_lo = s.prepare_lut16_f32(&noise.y0_gy_dy);
+        let lut_y0_hi = s.prepare_lut16_f32(&noise.y0_gy_dy1);
+        let v_one = F32::splat(s, 1.0);
+        let v_amp = F32::splat(s, amplitude);
+        let v_fade_y = F32::splat(s, noise.y0_fade_y);
+        let off = noise.table.offsets;
+        let lo = &noise.perm_y0_lo;
+        let hi = &noise.perm_y0_hi;
+        let pg = &noise.perm_grad;
+
+        let mut dx_buf = [0.0_f32; PT_CHUNK];
+        let mut dz_buf = [0.0_f32; PT_CHUNK];
+        let mut g_buf = [[0_u8; PT_CHUNK]; 8];
+
+        let mut start = 0;
+        while start + n <= len {
+            let chunk = ((len - start).min(PT_CHUNK) / n) * n;
+            for k in 0..chunk {
+                let i = start + k;
+                let sx = wrap(xs[i] * freq) + off[0];
+                let sz = wrap(zs[i] * freq) + off[2];
+                let cx = floor_i32(sx);
+                let cz = floor_i32(sz);
+                dx_buf[k] = (sx - f64::from(cx)) as f32;
+                dz_buf[k] = (sz - f64::from(cz)) as f32;
+                let px_i = (cx & 255) as usize;
+                let z0 = (i32::from(lo[px_i]).wrapping_add(cz) & 255) as usize;
+                let z1 = (i32::from(lo[px_i + 1]).wrapping_add(cz) & 255) as usize;
+                let z2 = (i32::from(hi[px_i]).wrapping_add(cz) & 255) as usize;
+                let z3 = (i32::from(hi[px_i + 1]).wrapping_add(cz) & 255) as usize;
+                g_buf[0][k] = pg[z0];
+                g_buf[1][k] = pg[z1];
+                g_buf[2][k] = pg[z2];
+                g_buf[3][k] = pg[z3];
+                g_buf[4][k] = pg[z0 + 1];
+                g_buf[5][k] = pg[z1 + 1];
+                g_buf[6][k] = pg[z2 + 1];
+                g_buf[7][k] = pg[z3 + 1];
+            }
+            let mut k = 0;
+            while k < chunk {
+                let dx = F32::load(s, &dx_buf[k..k + n]);
+                let dz = F32::load(s, &dz_buf[k..k + n]);
+                let dx1 = dx - v_one;
+                let dz1 = dz - v_one;
+                let fx = smoothstep_v(s, dx);
+                let fz = smoothstep_v(s, dz);
+                let vals = [
+                    dot_point_y0_lut(s, &lut_gx, &lut_y0_lo, &lut_gz, &g_buf[0][k..k + n], dx, dz),
+                    dot_point_y0_lut(s, &lut_gx, &lut_y0_lo, &lut_gz, &g_buf[1][k..k + n], dx1, dz),
+                    dot_point_y0_lut(s, &lut_gx, &lut_y0_hi, &lut_gz, &g_buf[2][k..k + n], dx, dz),
+                    dot_point_y0_lut(s, &lut_gx, &lut_y0_hi, &lut_gz, &g_buf[3][k..k + n], dx1, dz),
+                    dot_point_y0_lut(s, &lut_gx, &lut_y0_lo, &lut_gz, &g_buf[4][k..k + n], dx, dz1),
+                    dot_point_y0_lut(s, &lut_gx, &lut_y0_lo, &lut_gz, &g_buf[5][k..k + n], dx1, dz1),
+                    dot_point_y0_lut(s, &lut_gx, &lut_y0_hi, &lut_gz, &g_buf[6][k..k + n], dx, dz1),
+                    dot_point_y0_lut(s, &lut_gx, &lut_y0_hi, &lut_gz, &g_buf[7][k..k + n], dx1, dz1),
+                ];
+                let res = lerp3_v(fx, v_fade_y, fz, vals);
+                let cur = F32::load(s, &out[start + k..start + k + n]);
+                (cur + v_amp * res).store(&mut out[start + k..start + k + n]);
+                k += n;
+            }
+            start += chunk;
+        }
+        for i in start..len {
+            out[i] += amplitude * noise.get3_y0(xs[i] * freq, zs[i] * freq);
         }
     }
 }
@@ -1779,7 +2345,6 @@ fn add_four_same(
 /// Adds four Y samples from arbitrary tabulated cells, lane by lane.
 /// Each lane executes the one-at-a-time loop's FP operations in the exact same order.
 #[inline(always)]
-#[allow(clippy::too_many_arguments)]
 fn add_four_mixed(
     out: &mut [f32],
     offsets: &[f32],
@@ -1840,786 +2405,4 @@ fn add_four_mixed(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::random::LegacyRandom;
-
-    /// The batched and unbatched volume loops, with and without a mask of needed Ys,
-    /// compared bit-for-bit against `main`'s verbatim reference implementation.
-    #[test]
-    fn batched_volume_is_bit_identical() {
-        let scales = [
-            0.0,
-            -0.0,
-            0.001,
-            -0.001,
-            0.125,
-            -0.5,
-            1.0,
-            4.0,
-            1e100,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NAN,
-        ];
-        let amplitudes = [
-            0.0,
-            -0.0,
-            1.0,
-            -1.0,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            f32::NAN,
-            f32::from_bits(1),
-        ];
-        for seed in [0, -1, 1234, i64::MIN] {
-            let noise = PerlinNoise::new(&mut LegacyRandom::new(seed));
-            let mut random = LegacyRandom::new(seed);
-            for (width, height) in [1, 2, 3, 4, 5, 7, 8, 9, 31, 64, 65, 97]
-                .into_iter()
-                .map(|h| (2, h))
-                .chain([(16, 1)])
-            {
-                for (case, &scale) in scales.iter().enumerate() {
-                    let minimum = [
-                        [-17, -64, 49],
-                        [i32::MAX, i32::MIN, -16777216],
-                        [16777216, 33554431, -33554432],
-                    ][case % 3];
-                    let volume = DensityVolume::new(
-                        [width, height, 2],
-                        minimum,
-                        [4, if case.is_multiple_of(3) { i32::MAX } else { 1 }, 16],
-                    )
-                    .unwrap();
-                    for fudge in [None, Some(0.125), Some(-0.25), Some(0.0), Some(f64::NAN)] {
-                        let initial = [0.0, -0.0, 1.5, f32::from_bits(1)];
-                        let mut expected: Vec<_> =
-                            (0..volume.size() + 3).map(|i| initial[i % 4]).collect();
-                        let (mut a, mut b, mut c) =
-                            (expected.clone(), expected.clone(), expected.clone());
-                        let amplitude = amplitudes[case % amplitudes.len()];
-                        // No Y, every Y, and two random sets.
-                        let needed = [
-                            0,
-                            u64::MAX,
-                            random.next_long() as u64,
-                            random.next_long() as u64,
-                        ]
-                        .repeat((width / 2) as usize);
-                        let (s, f) = (scale, fudge);
-                        crate::noise::reference::ref_add_to_volume(
-                            noise.table(),
-                            &mut expected,
-                            volume,
-                            s,
-                            s,
-                            amplitude,
-                            f,
-                        )
-                        .unwrap();
-                        noise
-                            .add_volume::<false>(&mut a, volume, s, s, amplitude, f, None)
-                            .unwrap();
-                        noise
-                            .add_volume::<true>(&mut b, volume, s, s, amplitude, f, None)
-                            .unwrap();
-                        noise
-                            .add_volume::<true>(&mut c, volume, s, s, amplitude, f, Some(&needed))
-                            .unwrap();
-                        for (i, (((exp, a), b), c)) in
-                            expected.iter().zip(&a).zip(&b).zip(&c).enumerate()
-                        {
-                            let case = (seed, height, scale, fudge, i);
-                            assert_eq!(exp.to_bits(), a.to_bits(), "unbatched {case:?}");
-                            assert_eq!(exp.to_bits(), b.to_bits(), "batched {case:?}");
-                            // Unneeded Ys (and the tail) hold either the sample or the initial value.
-                            let (column, y) = (i / height as usize, i % height as usize);
-                            let read = i < volume.size()
-                                && (height > 64 || (needed[column] >> y) & 1 == 1);
-                            if read || c.to_bits() != initial[i % 4].to_bits() {
-                                assert_eq!(exp.to_bits(), c.to_bits(), "needed {case:?}");
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Volumes wider than `STACK_X` exercise both heap paths (`x_heap` and
-    /// `all_same_y`'s `xy_heap`) with non-zero `needed` masks, compared bit-for-bit
-    /// against `main`'s verbatim reference implementation.
-    #[test]
-    fn wide_volume_heap_path_with_nonzero_mask_matches_reference() {
-        for seed in [0_i64, -1, 1234, i64::MIN] {
-            let perlin = PerlinNoise::new(&mut LegacyRandom::new(seed));
-            let smeared_scale = 0.125_f64;
-            let smeared = SmearedPerlinNoise::new(&mut LegacyRandom::new(seed), smeared_scale);
-            let mut rng = LegacyRandom::new(seed ^ 0x243f_6a88_85a3_08d3_i64);
-
-            for size_x in [STACK_X as i32 + 1, 40, 64] {
-                for (height, xz_scale, y_scale) in [
-                    (1_i32, 0.25_f64, 0.25_f64),
-                    (5, 0.25, 0.0),
-                    (17, 0.125, 0.5),
-                    (64, 0.25, 0.125),
-                    (65, 0.25, 0.25),
-                ] {
-                    let volume =
-                        DensityVolume::new([size_x, height, 2], [-19, -32, 41], [3, 1, 5]).unwrap();
-                    let [sx, sy, sz] = volume.sizes();
-                    let columns = sx * sz;
-                    let mut needed = vec![0_u64; columns];
-                    for col in 0..columns {
-                        needed[col] = match col % 5 {
-                            0 => 0,
-                            1 => u64::MAX,
-                            2 => 1_u64 << (col % sy.min(64)),
-                            3 if sy < 64 => 1_u64 << sy,
-                            _ => (rng.next_long() as u64) | 1,
-                        };
-                    }
-                    let initial: Vec<f32> = (0..volume.size() + 5)
-                        .map(|i| [0.0, -0.0, 1.25, f32::from_bits(1)][i % 4])
-                        .collect();
-                    let amp = -0.75_f32;
-
-                    // PerlinNoise
-                    let mut exp_p = initial.clone();
-                    crate::noise::reference::ref_add_to_volume(
-                        perlin.table(),
-                        &mut exp_p,
-                        volume,
-                        xz_scale,
-                        y_scale,
-                        amp,
-                        None,
-                    )
-                    .unwrap();
-                    let mut got_p_full = initial.clone();
-                    let mut got_p_masked = initial.clone();
-                    perlin
-                        .add_to_volume(&mut got_p_full, volume, xz_scale, y_scale, amp)
-                        .unwrap();
-                    perlin
-                        .add_to_needed(&mut got_p_masked, volume, xz_scale, y_scale, amp, &needed)
-                        .unwrap();
-                    for (i, ((&exp, &full), &masked)) in
-                        exp_p.iter().zip(&got_p_full).zip(&got_p_masked).enumerate()
-                    {
-                        assert_eq!(
-                            exp.to_bits(),
-                            full.to_bits(),
-                            "wide perlin full seed={seed} sx={size_x} sy={height} i={i}"
-                        );
-                        let read =
-                            i < volume.size() && (sy > 64 || (needed[i / sy] >> (i % sy)) & 1 == 1);
-                        if read || masked.to_bits() != initial[i].to_bits() {
-                            assert_eq!(
-                                exp.to_bits(),
-                                masked.to_bits(),
-                                "wide perlin masked seed={seed} sx={size_x} sy={height} i={i}"
-                            );
-                        }
-                    }
-
-                    // SmearedPerlinNoise
-                    let mut exp_s = initial.clone();
-                    crate::noise::reference::ref_add_to_volume(
-                        smeared.table(),
-                        &mut exp_s,
-                        volume,
-                        xz_scale,
-                        y_scale,
-                        amp,
-                        Some(smeared_scale),
-                    )
-                    .unwrap();
-                    let mut got_s_full = initial.clone();
-                    let mut got_s_masked = initial.clone();
-                    smeared
-                        .add_to_volume(&mut got_s_full, volume, xz_scale, y_scale, amp)
-                        .unwrap();
-                    smeared
-                        .add_to_needed(&mut got_s_masked, volume, xz_scale, y_scale, amp, &needed)
-                        .unwrap();
-                    for (i, ((&exp, &full), &masked)) in
-                        exp_s.iter().zip(&got_s_full).zip(&got_s_masked).enumerate()
-                    {
-                        assert_eq!(
-                            exp.to_bits(),
-                            full.to_bits(),
-                            "wide smeared full seed={seed} sx={size_x} sy={height} i={i}"
-                        );
-                        let read =
-                            i < volume.size() && (sy > 64 || (needed[i / sy] >> (i % sy)) & 1 == 1);
-                        if read || masked.to_bits() != initial[i].to_bits() {
-                            assert_eq!(
-                                exp.to_bits(),
-                                masked.to_bits(),
-                                "wide smeared masked seed={seed} sx={size_x} sy={height} i={i}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    struct NegZeroOffsetRandom {
-        step: usize,
-        swaps: [i32; 256],
-    }
-
-    impl NegZeroOffsetRandom {
-        fn new(swaps: [i32; 256]) -> Self {
-            Self { step: 0, swaps }
-        }
-    }
-
-    struct NegZeroPositional;
-
-    impl crate::random::PositionalRandom for NegZeroPositional {
-        type Source = NegZeroOffsetRandom;
-        fn at(&self, _position: crate::position::BlockPos) -> Self::Source {
-            unreachable!()
-        }
-        fn from_seed(&self, _seed: i64) -> Self::Source {
-            unreachable!()
-        }
-        fn from_hash_of(&self, _name: &str) -> Self::Source {
-            unreachable!()
-        }
-        fn from_hash_of_utf16(&self, _name: &[u16]) -> Self::Source {
-            unreachable!()
-        }
-    }
-
-    impl RandomSource for NegZeroOffsetRandom {
-        type Positional = NegZeroPositional;
-        fn set_seed(&mut self, _seed: i64) {}
-        fn next_int(&mut self) -> i32 {
-            0
-        }
-        fn next_int_bound(&mut self, bound: i32) -> Result<i32, crate::random::InvalidBound> {
-            if bound <= 0 {
-                return Err(crate::random::InvalidBound);
-            }
-            let draw = self.swaps[self.step];
-            self.step += 1;
-            Ok(draw)
-        }
-        fn next_long(&mut self) -> i64 {
-            0
-        }
-        fn next_boolean(&mut self) -> bool {
-            false
-        }
-        fn next_float(&mut self) -> f32 {
-            0.0
-        }
-        fn next_double(&mut self) -> f64 {
-            -0.0
-        }
-        fn next_gaussian(&mut self) -> f64 {
-            0.0
-        }
-        fn fork_positional(&mut self) -> Self::Positional {
-            NegZeroPositional
-        }
-        fn fork(&mut self) -> Self {
-            Self::new(self.swaps)
-        }
-    }
-
-    /// A custom `RandomSource` returning `-0.0` offsets must preserve the sign
-    /// of zero across `get3`, `get2`, and `NoiseStack::get3`.
-    #[test]
-    fn neg_zero_offset_preserves_zero_sign() {
-        // Produces P(1)=6, P(6)=2, P(2)=5, P(5)=1 with all other entries fixed.
-        let mut swaps = [0_i32; 256];
-        swaps[1] = 5;
-        swaps[2] = 3;
-        swaps[5] = 1;
-        let noise = PerlinNoise::new(&mut NegZeroOffsetRandom::new(swaps));
-        assert_eq!(
-            noise.table().offsets().map(f64::to_bits),
-            [(-0.0_f64).to_bits(); 3]
-        );
-        assert_eq!(noise.table().permutations()[1], 6);
-        assert_eq!(noise.table().permutations()[6], 2);
-        assert_eq!(noise.table().permutations()[2], 5);
-        assert_eq!(noise.table().permutations()[5], 1);
-
-        // Uses `main`'s verbatim pre-PR `coordinates` + `gradients` + `corner_values` + `lerp3`
-        // scalar reference in `noise::reference`, independent of `sample` / `sample_fast`.
-        let reference_get3 = |x: f64, y: f64, z: f64| {
-            crate::noise::reference::ref_perlin_get3(noise.table(), x, y, z)
-        };
-
-        assert_eq!(noise.get3(-0.0, 0.0, -0.0).to_bits(), 0.0_f32.to_bits());
-        assert_eq!(noise.get2(-0.0, -0.0).to_bits(), 0.0_f32.to_bits());
-        assert_eq!(noise.get3(-0.0, -0.0, -0.0).to_bits(), (-0.0_f32).to_bits());
-
-        let zeros = [0.0_f64, -0.0_f64];
-        for x in zeros {
-            for z in zeros {
-                assert_eq!(
-                    noise.get2(x, z).to_bits(),
-                    reference_get3(wrap(x), 0.0, wrap(z)).to_bits(),
-                    "get2({x:?}, {z:?})"
-                );
-                assert_eq!(
-                    noise.get3_y0(x, z).to_bits(),
-                    reference_get3(x, 0.0, z).to_bits(),
-                    "get3_y0({x:?}, {z:?})"
-                );
-                for y in zeros {
-                    assert_eq!(
-                        noise.get3(x, y, z).to_bits(),
-                        reference_get3(x, y, z).to_bits(),
-                        "get3({x:?}, {y:?}, {z:?})"
-                    );
-                }
-            }
-        }
-
-        let sampler: std::sync::Arc<dyn crate::noise::Noise> = std::sync::Arc::new(noise.clone());
-        for freq in [1.0_f64, -1.0_f64] {
-            let mut builder = crate::noise::NoiseStack::builder();
-            builder.add(std::sync::Arc::clone(&sampler), freq, 1.0);
-            let stack = builder.build().unwrap();
-            for x in zeros {
-                for z in zeros {
-                    assert_eq!(
-                        crate::noise::Noise::get2(&stack, x, z).to_bits(),
-                        (0.0_f32 + 1.0_f32 * reference_get3(wrap(x * freq), 0.0, wrap(z * freq)))
-                            .to_bits(),
-                        "stack get2({x:?}, {z:?}) freq={freq}"
-                    );
-                    for y in zeros {
-                        assert_eq!(
-                            crate::noise::Noise::get3(&stack, x, y, z).to_bits(),
-                            (0.0_f32 + 1.0_f32 * reference_get3(x * freq, y * freq, z * freq))
-                                .to_bits(),
-                            "stack get3({x:?}, {y:?}, {z:?}) freq={freq}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// An accepted all-zero needed mask returns immediately without touching the
-    /// buffer, while still validating buffer length and preserving fallbacks for
-    /// short masks or tall volumes (> 64 Ys).
-    #[test]
-    fn all_zero_needed_mask_skips_wide_volume_and_preserves_fallbacks() {
-        let noise = PerlinNoise::new(&mut LegacyRandom::new(0));
-        let smeared = SmearedPerlinNoise::new(&mut LegacyRandom::new(0), 0.125);
-
-        let wide_x = 1_048_576_i32;
-        let wide = DensityVolume::new([wide_x, 1, 1], [0; 3], [1; 3]).unwrap();
-        let mut needed = vec![0_u64; wide_x as usize + 1];
-        // Trailing entry outside the used column range must be ignored.
-        needed[wide_x as usize] = u64::MAX;
-
-        // Buffer validation must still reject short buffers before early return.
-        let mut short_buf = vec![1.25_f32; 4];
-        assert_eq!(
-            noise.add_to_needed(&mut short_buf, wide, 0.25, 0.25, 1.0, &needed),
-            Err(DensityError::BufferTooShort)
-        );
-        assert_eq!(
-            smeared.add_to_needed(&mut short_buf, wide, 0.25, 0.25, 1.0, &needed),
-            Err(DensityError::BufferTooShort)
-        );
-
-        let mut wide_buf = vec![1.25_f32; wide.size()];
-        noise
-            .add_to_needed(&mut wide_buf, wide, 0.25, 0.25, 1.0, &needed)
-            .unwrap();
-        smeared
-            .add_to_needed(&mut wide_buf, wide, 0.25, 0.25, 1.0, &needed)
-            .unwrap();
-        assert!(wide_buf.iter().all(|v| v.to_bits() == 1.25_f32.to_bits()));
-
-        // High bits above `size_y` select no in-range Y samples.
-        let small = DensityVolume::new([2, 3, 2], [-3, 5, 7], [2, 1, 3]).unwrap();
-        let high_only = [1_u64 << 3; 4];
-        let mut high_buf = vec![2.5_f32; small.size()];
-        noise
-            .add_to_needed(&mut high_buf, small, 0.25, 0.25, 1.0, &high_only)
-            .unwrap();
-        assert!(high_buf.iter().all(|v| v.to_bits() == 2.5_f32.to_bits()));
-
-        // A mask shorter than `size_x * size_z` falls back to adding every sample.
-        let short_mask = [0_u64; 3];
-        let mut expected = vec![0.5_f32; small.size()];
-        let mut actual = expected.clone();
-        noise
-            .add_to_volume(&mut expected, small, 0.25, 0.25, 1.0)
-            .unwrap();
-        noise
-            .add_to_needed(&mut actual, small, 0.25, 0.25, 1.0, &short_mask)
-            .unwrap();
-        assert_eq!(
-            actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
-        );
-
-        // Volumes taller than 64 Ys ignore the mask and add every sample.
-        let tall = DensityVolume::new([2, 65, 2], [0; 3], [1; 3]).unwrap();
-        let zero_mask = [0_u64; 4];
-        let mut tall_expected = vec![0.5_f32; tall.size()];
-        let mut tall_actual = tall_expected.clone();
-        noise
-            .add_to_volume(&mut tall_expected, tall, 0.25, 0.25, 1.0)
-            .unwrap();
-        noise
-            .add_to_needed(&mut tall_actual, tall, 0.25, 0.25, 1.0, &zero_mask)
-            .unwrap();
-        assert_eq!(
-            tall_actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-            tall_expected
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>()
-        );
-    }
-
-    /// Directly compares `get2`, `get3`, `get3_y0`, and `NoiseStack` against
-    /// `main`'s verbatim scalar reference across seeds, explicitly hitting
-    /// `cell_x = 255` (the `perm[256]` mirror), negative cells, and `|x|` near `2^24`.
-    #[test]
-    fn scalar_fast_paths_match_reference_at_wrap_and_negative_cells() {
-        use crate::noise::{Noise, NoiseStack};
-        use std::sync::Arc;
-
-        let half = f64::from_bits(16_777_216.0_f64.to_bits() - 1);
-        let target_cells = [-257_i32, -256, -255, -2, -1, 0, 254, 255, 256];
-
-        for seed in [0_i64, -1, 1234, i64::MIN] {
-            let noise = PerlinNoise::new(&mut LegacyRandom::new(seed));
-            let second = PerlinNoise::new(&mut LegacyRandom::new(seed.wrapping_add(17)));
-            let [ox, oy, oz] = *noise.table().offsets();
-
-            let mut builder = NoiseStack::builder();
-            builder.add(Arc::new(noise.clone()), 1.0, 0.5).add(
-                Arc::new(second.clone()),
-                -1.0,
-                -0.25,
-            );
-            let stack = builder.build().unwrap();
-
-            let coord = |target: i32, offset: f64| f64::from(target) + 0.375 - offset;
-
-            let mut xs = Vec::with_capacity(target_cells.len() + 10);
-            for cx in target_cells {
-                let x = coord(cx, ox);
-                assert_eq!(floor_i32(wrap(x) + ox), cx);
-                xs.push(x);
-            }
-            let x_near_pos_255 = 16_776_960.0 + (255.375 - ox);
-            let x_near_neg_255 = -16_777_216.0 + (255.375 - ox);
-            assert_eq!(floor_i32(wrap(x_near_pos_255) + ox) & 255, 255);
-            assert_eq!(floor_i32(wrap(x_near_neg_255) + ox) & 255, 255);
-            xs.extend_from_slice(&[
-                -16_777_217.25,
-                -16_777_216.0,
-                -half,
-                -(16_777_216.0 - 0.375),
-                x_near_neg_255,
-                x_near_pos_255,
-                16_777_216.0 - 0.375,
-                half,
-                16_777_216.0,
-                16_777_217.25,
-            ]);
-
-            let mut zs = Vec::with_capacity(7);
-            for cz in [-256_i32, -1, 0, 255, 256] {
-                let z = coord(cz, oz);
-                assert_eq!(floor_i32(wrap(z) + oz), cz);
-                zs.push(z);
-            }
-            zs.extend_from_slice(&[-half, 16_777_216.0]);
-
-            let ys = [
-                0.0_f64,
-                -0.0,
-                coord(-1, oy),
-                coord(0, oy),
-                coord(255, oy),
-                16_777_216.0,
-            ];
-            assert_eq!(floor_i32(wrap(ys[2]) + oy), -1);
-            assert_eq!(floor_i32(wrap(ys[4]) + oy), 255);
-
-            for &x in &xs {
-                for &z in &zs {
-                    assert_eq!(
-                        noise.get2(x, z).to_bits(),
-                        crate::noise::reference::ref_perlin_get2(noise.table(), x, z).to_bits(),
-                        "get2 seed={seed} ({x:?}, {z:?})"
-                    );
-                    assert_eq!(
-                        noise.get3_y0(x, z).to_bits(),
-                        crate::noise::reference::ref_perlin_get3(noise.table(), x, 0.0, z)
-                            .to_bits(),
-                        "get3_y0 seed={seed} ({x:?}, {z:?})"
-                    );
-                    let expected_stack_get2 = (0.0_f32
-                        + 0.5_f32
-                            * crate::noise::reference::ref_perlin_get2(
-                                noise.table(),
-                                x * 1.0,
-                                z * 1.0,
-                            ))
-                        + (-0.25_f32)
-                            * crate::noise::reference::ref_perlin_get2(second.table(), -x, -z);
-                    assert_eq!(
-                        stack.get2(x, z).to_bits(),
-                        expected_stack_get2.to_bits(),
-                        "stack.get2 seed={seed} ({x:?}, {z:?})"
-                    );
-                    for &y in &ys {
-                        assert_eq!(
-                            noise.get3(x, y, z).to_bits(),
-                            crate::noise::reference::ref_perlin_get3(noise.table(), x, y, z)
-                                .to_bits(),
-                            "get3 seed={seed} ({x:?}, {y:?}, {z:?})"
-                        );
-                        let expected_stack_get3 = (0.0_f32
-                            + 0.5_f32
-                                * crate::noise::reference::ref_perlin_get3(
-                                    noise.table(),
-                                    x * 1.0,
-                                    y * 1.0,
-                                    z * 1.0,
-                                ))
-                            + (-0.25_f32)
-                                * crate::noise::reference::ref_perlin_get3(
-                                    second.table(),
-                                    -x,
-                                    -y,
-                                    -z,
-                                );
-                        assert_eq!(
-                            stack.get3(x, y, z).to_bits(),
-                            expected_stack_get3.to_bits(),
-                            "stack.get3 seed={seed} ({x:?}, {y:?}, {z:?})"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    fn assert_masked_matches(
-        label: &str,
-        height: usize,
-        needed: &[u64],
-        initial: &[f32],
-        expected: &[f32],
-        got: &[f32],
-    ) {
-        for (i, (e, g)) in expected.iter().zip(got).enumerate() {
-            let (col, y) = (i / height, i % height);
-            let read = height > 64 || ((needed[col] >> y) & 1 == 1);
-            if read || g.to_bits() != initial[i].to_bits() {
-                assert_eq!(e.to_bits(), g.to_bits(), "{label} idx={i}");
-            }
-        }
-    }
-
-    /// Verifies that every runtime-supported ISA (`Scalar`, `Sse2`, `Sse41`, `Avx2`, `Avx512F`,
-    /// `Neon`, `Wasm128`) produces bit-for-bit identical output to `ref_add_to_volume` across
-    /// heights, edge scales, `NaN`/`-0.0`/`±∞`, `fudge`, and `needed` masks.
-    #[test]
-    fn all_supported_isas_match_reference_bit_for_bit() {
-        let isas = Isa::supported_list();
-        assert!(!isas.is_empty());
-        let scales = [
-            0.0,
-            -0.0,
-            0.015_625,
-            0.125,
-            0.25,
-            1.0,
-            -0.75,
-            f64::NAN,
-            f64::INFINITY,
-        ];
-        for seed in [0_i64, -1, 1234] {
-            let mut rng = LegacyRandom::new(seed);
-            let noise = PerlinNoise::new(&mut rng);
-            for height in [1, 3, 4, 7, 8, 9, 16, 17, 49, 64, 65] {
-                let vol = DensityVolume::new([3, height, 3], [-16, -64, 32], [4, 8, 4]).unwrap();
-                let needed: Vec<u64> = (0..9).map(|_| rng.next_long() as u64).collect();
-                for &scale in &scales {
-                    for fudge in [None, Some(0.125)] {
-                        let initial: Vec<f32> = (0..vol.size())
-                            .map(|i| [0.0, -0.0, 1.25, f32::from_bits(1)][i % 4])
-                            .collect();
-                        let mut expected = initial.clone();
-                        crate::noise::reference::ref_add_to_volume(
-                            noise.table(),
-                            &mut expected,
-                            vol,
-                            scale,
-                            scale,
-                            0.5,
-                            fudge,
-                        )
-                        .unwrap();
-                        horizon_simd::testing::assert_all_isas_bit_exact(
-                            &format!("full seed={seed} h={height} scale={scale:?} fudge={fudge:?}"),
-                            Some(&expected),
-                            |isa| {
-                                let mut full = initial.clone();
-                                noise
-                                    .add_volume_with_isa::<true>(
-                                        &mut full, vol, scale, scale, 0.5, fudge, None, isa,
-                                    )
-                                    .unwrap();
-                                full
-                            },
-                        );
-                        for &isa in &isas {
-                            let mut masked = initial.clone();
-                            noise
-                                .add_volume_with_isa::<true>(
-                                    &mut masked,
-                                    vol,
-                                    scale,
-                                    scale,
-                                    0.5,
-                                    fudge,
-                                    Some(&needed),
-                                    isa,
-                                )
-                                .unwrap();
-                            assert_masked_matches(
-                                &format!(
-                                    "masked isa={isa:?} seed={seed} h={height} scale={scale:?} fudge={fudge:?}"
-                                ),
-                                height as usize,
-                                &needed,
-                                &initial,
-                                &expected,
-                                &masked,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Exercises heap/large-volume paths (`size_x > STACK_X`, `size_z > STACK_X`,
-    /// `size_y > STACK_Y`, and `same_run` `u16` saturation at `height > 65_535`) plus poisoned
-    /// partial `xy_perm` multi-X masked columns across every supported ISA.
-    #[test]
-    fn all_supported_isas_handle_wide_tall_and_sparse_edge_cases() {
-        let noise = PerlinNoise::new(&mut LegacyRandom::new(0x1357_2468));
-
-        // 1. Wide X (> STACK_X), wide Z (> STACK_X), tall Y (> STACK_Y), and u16 `same_run` saturation.
-        for (label, dims, min, step, xz_scale, y_scale) in [
-            (
-                "wide_x",
-                [36, 17, 3],
-                [-13, -64, 29],
-                [3, 2, 5],
-                0.25_f64,
-                0.25_f64,
-            ),
-            ("wide_z", [3, 17, 36], [-13, -64, 29], [3, 2, 5], 0.25, 0.25),
-            (
-                "tall_y",
-                [2, 400, 2],
-                [-13, -64, 29],
-                [3, 2, 5],
-                0.125,
-                0.125,
-            ),
-            ("sat_u16", [1, 65_600, 1], [3, 0, -5], [1, 1, 1], 0.25, 1e-6),
-        ] {
-            let vol = DensityVolume::new(dims, min, step).unwrap();
-            let initial = vec![0.25_f32; vol.size()];
-            let mut expected = initial.clone();
-            crate::noise::reference::ref_add_to_volume(
-                noise.table(),
-                &mut expected,
-                vol,
-                xz_scale,
-                y_scale,
-                0.5,
-                None,
-            )
-            .unwrap();
-            horizon_simd::testing::assert_all_isas_bit_exact(label, Some(&expected), |isa| {
-                let mut got = initial.clone();
-                noise
-                    .add_volume_with_isa::<true>(
-                        &mut got, vol, xz_scale, y_scale, 0.5, None, None, isa,
-                    )
-                    .unwrap();
-                got
-            });
-        }
-
-        // 2. Multi-X sparse masks alternating disjoint bit positions between adjacent X columns
-        //    so any stale `xy_perm` row left over from `x - 1` would corrupt lanes.
-        let sparse_vol = DensityVolume::new([6, 49, 5], [-16, -64, 32], [4, 8, 4]).unwrap();
-        let [sx, sy, sz] = sparse_vol.sizes();
-        let mut needed = vec![0_u64; sx * sz];
-        for z in 0..sz {
-            for x in 0..sx {
-                needed[x + z * sx] = match x % 3 {
-                    0 => 0x0000_0000_0000_0055,
-                    1 => 0x0001_5500_0000_0000,
-                    _ => 0x0000_00AA_AA00_0000,
-                };
-            }
-        }
-        let initial: Vec<f32> = (0..sparse_vol.size())
-            .map(|i| [0.0, -0.0, 1.5, -2.25][i % 4])
-            .collect();
-        let mut expected = initial.clone();
-        crate::noise::reference::ref_add_to_volume(
-            noise.table(),
-            &mut expected,
-            sparse_vol,
-            0.25,
-            0.25,
-            0.5,
-            None,
-        )
-        .unwrap();
-        for isa in Isa::supported_list() {
-            let mut got = initial.clone();
-            noise
-                .add_volume_with_isa::<true>(
-                    &mut got,
-                    sparse_vol,
-                    0.25,
-                    0.25,
-                    0.5,
-                    None,
-                    Some(&needed),
-                    isa,
-                )
-                .unwrap();
-            assert_masked_matches(
-                &format!("sparse stale xy isa={isa:?}"),
-                sy,
-                &needed,
-                &initial,
-                &expected,
-                &got,
-            );
-        }
-    }
-}
+mod tests;
