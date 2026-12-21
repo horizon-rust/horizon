@@ -20,6 +20,8 @@ pub trait Interned {
 #[derive(Clone)]
 pub struct InternedTable<T> {
     unique: Vec<T>,
+    /// Per row of `unique`, how many indices name it.
+    sharers: Vec<u32>,
     /// Per index, its row in `unique`.
     index: Vec<u32>,
 }
@@ -28,6 +30,7 @@ impl<T> Default for InternedTable<T> {
     fn default() -> Self {
         Self {
             unique: Vec::new(),
+            sharers: Vec::new(),
             index: Vec::new(),
         }
     }
@@ -59,7 +62,8 @@ impl<T> InternedTable<T> {
     }
     /// Heap bytes of the table itself (rows and indices, not what the rows point to).
     pub fn heap_bytes(&self) -> usize {
-        self.unique.capacity() * std::mem::size_of::<T>() + self.index.capacity() * 4
+        self.unique.capacity() * std::mem::size_of::<T>()
+            + (self.sharers.capacity() + self.index.capacity()) * 4
     }
 }
 
@@ -76,10 +80,15 @@ impl<T: Clone> InternedTable<T> {
     /// The row of index `i` to change: an index shares its row with the
     /// indices that have an equal one, so it gets a row of its own first.
     pub fn make_mut(&mut self, i: usize) -> &mut T {
-        let own = self.unique[self.index[i] as usize].clone();
-        self.unique.push(own);
-        self.index[i] = (self.unique.len() - 1) as u32;
-        self.unique.last_mut().expect("just pushed")
+        let mut row = self.index[i] as usize;
+        if self.sharers[row] > 1 {
+            self.sharers[row] -= 1;
+            self.unique.push(self.unique[row].clone());
+            self.sharers.push(1);
+            row = self.unique.len() - 1;
+            self.index[i] = row as u32;
+        }
+        &mut self.unique[row]
     }
 }
 
@@ -183,14 +192,17 @@ impl<T: Interned> InternedBuilder<T> {
             None => {
                 let at = self.table.unique.len() as u32;
                 self.table.unique.push(row);
+                self.table.sharers.push(0);
                 self.seen.insert(key, at);
                 at
             }
         };
+        self.table.sharers[at as usize] += 1;
         self.table.index.push(at);
     }
     pub fn finish(mut self) -> InternedTable<T> {
         self.table.unique.shrink_to_fit();
+        self.table.sharers.shrink_to_fit();
         self.table
     }
 }
@@ -255,5 +267,9 @@ mod tests {
         assert!(table[1].ticks);
         assert!(!table[2].ticks);
         assert_eq!(table.distinct(), 2);
+        // A row no other index shares is edited where it is.
+        table.make_mut(1).hardness = 2.0;
+        assert_eq!(table.distinct(), 2);
+        assert_eq!(table[1].hardness, 2.0);
     }
 }
