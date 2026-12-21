@@ -71,13 +71,13 @@ fn each_shape_is_made_with_its_size_and_usages_and_fit_remakes_the_scaled_ones()
     let Some((device, _)) = device() else { return };
     let kept = every_shape();
     let mut store = KeptStore::new(&device, &kept, [101, 60]);
-    let buffers = [(64, None); 5];
+    let buffers = [(64, None); 6];
     let textures = |half| [(0, Some([3, 2])), (0, Some(half))].repeat(Format::ALL.len());
     assert_eq!(
         sizes(&store),
         [&buffers[..], &textures([51, 30])[..]].concat()
     );
-    let Held::Pair([r32, _]) = &store.held[7] else {
+    let Held::Pair([r32, _]) = &store.held[8] else {
         panic!("a texture")
     };
     assert_eq!(r32.texture().format(), wgpu::TextureFormat::R32Float);
@@ -281,18 +281,18 @@ fn layout_entries_follow_the_access_and_the_format() {
         view_dimension: wgpu::TextureViewDimension::D2,
         multisampled: false,
     };
-    assert_eq!(ty(at(5, KeptAccess::Previous)), texture(true));
-    assert_eq!(ty(at(7, KeptAccess::Read)), texture(false));
-    assert_eq!(ty(at(9, KeptAccess::Previous)), texture(false));
+    assert_eq!(ty(at(6, KeptAccess::Previous)), texture(true));
+    assert_eq!(ty(at(8, KeptAccess::Read)), texture(false));
+    assert_eq!(ty(at(10, KeptAccess::Previous)), texture(false));
     let uint = wgpu::BindingType::Texture {
         sample_type: wgpu::TextureSampleType::Uint,
         view_dimension: wgpu::TextureViewDimension::D2,
         multisampled: false,
     };
-    assert_eq!(ty(at(11, KeptAccess::Read)), uint);
-    assert_eq!(ty(at(12, KeptAccess::Previous)), uint);
+    assert_eq!(ty(at(12, KeptAccess::Read)), uint);
+    assert_eq!(ty(at(13, KeptAccess::Previous)), uint);
     assert_eq!(
-        ty(at(11, KeptAccess::Write)),
+        ty(at(12, KeptAccess::Write)),
         wgpu::BindingType::StorageTexture {
             access: wgpu::StorageTextureAccess::WriteOnly,
             format: wgpu::TextureFormat::Rgba32Uint,
@@ -300,7 +300,7 @@ fn layout_entries_follow_the_access_and_the_format() {
         }
     );
     assert_eq!(
-        ty(at(8, KeptAccess::Write)),
+        ty(at(9, KeptAccess::Write)),
         wgpu::BindingType::StorageTexture {
             access: wgpu::StorageTextureAccess::WriteOnly,
             format: wgpu::TextureFormat::R32Float,
@@ -640,16 +640,17 @@ impl Screen {
         }
     }
 
-    /// Runs `post` at R `size`, with the frame's `surface`; the screen's first pixel.
+    /// Runs `post` at R `size`, with the frame's `surface` and `albedo`; the screen's first pixel.
     fn show(
         &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         post: &mut NativePost,
         surface: &wgpu::TextureView,
+        albedo: &wgpu::TextureView,
         size: [u32; 2],
     ) -> [u8; 4] {
         let mut encoder = device.create_command_encoder(&Default::default());
-        let world = (&self.color, &self.depth, surface);
+        let world = (&self.color, &self.depth, surface, albedo);
         let view = self.screen.create_view(&Default::default());
         post.run(device, &mut encoder, world, &view, size, None, None);
         let buffer = crate::gfx::copy_frame(device, &mut encoder, &self.screen, [4, 4]);
@@ -763,7 +764,8 @@ impl Chain {
         self.post.before_world(device, &mut encoder, None, None);
         queue.submit([encoder.finish()]);
         let surface = &self.frame.surface_view;
-        (self.screen).show((device, queue), &mut self.post, surface, size)
+        let albedo = &self.frame.albedo_view;
+        (self.screen).show((device, queue), &mut self.post, surface, albedo, size)
     }
 }
 
@@ -1256,6 +1258,64 @@ fn a_compute_pass_accumulates_in_a_buffer_and_starts_over_on_a_reset() {
     computes(manifest, &files, &frames);
 }
 
+/// 65,536 invocations add to four elements of an `atomic<f32>` buffer, none of them lost, with the
+/// device's own float atomics (where it has them) and by compare and swap; an index past the end
+/// changes nothing. Run with `WGPU_BACKEND=vulkan` and `WGPU_BACKEND=dx12` for each backend.
+#[test]
+fn every_add_to_a_float_atomic_buffer_counts_on_either_device() {
+    let manifest = "[[resource]]\nname = \"light\"\nbuffer = 16\nelement = \"atomic<f32>\"\n\
+                    keep = \"view\"\n[[before_world]]\nfile = \"c.wgsl\"\n\
+                    dispatch = [256, 256, 1]\nworkgroup = [16, 16, 1]\nwrites = [\"light\"]\n\
+                    [[post]]\nfile = \"l.wgsl\"\nreads = [\"light\"]\n";
+    // Sums of a power of two are exact in any order: 16,384 adds of 1/65,536 to each are 0.25. The
+    // last pass compares them exactly and shows the answer in green, as one lost add is far less
+    // than a step of the 8-bit target.
+    let files = [
+        (
+            "c.wgsl",
+            "fn compute(input: ComputeInput) {\n    \
+             light_add(input.cell.x % 4u, 1.0 / 65536.0);\n    \
+             light_add(4u + input.cell.x, 1.0);\n    \
+             light_store(4u + input.cell.x, 1.0);\n    \
+             if light_load(4u) != 0.0 { light_store(0u, 64.0); }\n}\n",
+        ),
+        (
+            "l.wgsl",
+            "fn post(input: PostInput) -> vec4<f32> {\n    \
+             let quarters = 4.0 * vec4<f32>(light[0], light[1], light[2], light[3]);\n    \
+             let exact = all(quarters == vec4<f32>(round(quarters.x)));\n    \
+             return vec4<f32>(light[0], select(0.0, 1.0, exact), light[3], 1.0);\n}\n",
+        ),
+    ];
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+        return;
+    };
+    let native = adapter.features() & wgpu::Features::SHADER_FLOAT32_ATOMIC;
+    let backend = adapter.get_info().backend;
+    eprintln!("float atomics on {backend:?}: {}", !native.is_empty());
+    for features in [wgpu::Features::empty(), native] {
+        let descriptor = wgpu::DeviceDescriptor {
+            required_features: features,
+            ..Default::default()
+        };
+        let Some((device, queue)) = crate::gfx::test_gpu::request_device(&adapter, &descriptor)
+        else {
+            return;
+        };
+        assert_eq!(float_atomics(&device), !features.is_empty());
+        let frame = Chain::frame(&device, &queue);
+        let post = Chain::post(&device, &frame, manifest, &files);
+        let mut chain = Chain::new(&device, frame, post);
+        for (n, want) in [(1, [0.25, 1.0, 0.25]), (2, [0.5, 1.0, 0.5])] {
+            let got = chain.next(&device, &queue, [1, 1], [4, 4]);
+            assert!(
+                shows(got, want),
+                "{features:?}, frame {n}: {got:?}, {want:?} expected"
+            );
+        }
+    }
+}
+
 /// A compute pass writes an `rgba32uint` kept texture (adding to `_previous`), which a post pass
 /// loads. Run with `WGPU_BACKEND=vulkan` and `WGPU_BACKEND=dx12` for each backend.
 #[test]
@@ -1368,7 +1428,13 @@ fn through_pack_frames(
         pack.before_world(&device, &mut encoder, None);
         queue.submit([encoder.finish()]);
         let post = &mut pack.post;
-        let got = screen.show((&device, &queue), post, &pack.frame.surface_view, [4, 4]);
+        let got = screen.show(
+            (&device, &queue),
+            post,
+            &pack.frame.surface_view,
+            &pack.frame.albedo_view,
+            [4, 4],
+        );
         assert!(shows(got, [want, 0.0, 0.0]), "{got:?}, {want} expected");
     }
     if !refusal {
@@ -1411,6 +1477,7 @@ fn through_pack_frames(
         (&device, &queue),
         &mut pack.post,
         &pack.frame.surface_view,
+        &pack.frame.albedo_view,
         [4, 4],
     );
     assert!(
@@ -1939,7 +2006,12 @@ fn a_timed_frame_times_each_compute_pass_under_its_name() {
         post.kept_frame([1, 1], [4, 4]);
         let mut encoder = device.create_command_encoder(&Default::default());
         post.before_world(&device, &mut encoder, None, Some(&mut timing));
-        let world = (&screen.color, &screen.depth, &frame.surface_view);
+        let world = (
+            &screen.color,
+            &screen.depth,
+            &frame.surface_view,
+            &frame.albedo_view,
+        );
         let view = screen.screen.create_view(&Default::default());
         post.run(
             &device,
