@@ -4292,7 +4292,8 @@ impl SaveDir {
                                 path.display(),
                                 candidate.display()
                             ),
-                        ));
+                        )
+                        .into());
                     }
                 }
             }
@@ -4300,7 +4301,8 @@ impl SaveDir {
                 return Err(std::io::Error::other(format!(
                     "{}: {why}; could not reserve a recovery file",
                     path.display()
-                )));
+                ))
+                .into());
             };
             let mut src = fs::File::open(&path)?;
             std::io::copy(&mut src, &mut out)?;
