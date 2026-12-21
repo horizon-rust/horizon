@@ -166,7 +166,9 @@ impl Game<'_> {
             self.award_stat("used", item, 1);
             return Ok(true);
         }
-        if item == "minecraft:shears" && sulfur_cube::has_body(m) {
+        if self.held_shears(super::item_abilities::ability::SHEARS_REMOVE_ARMOR)
+            && sulfur_cube::has_body(m)
+        {
             // shear: out comes the block, and nothing is swallowed for 5 s.
             let sheared = self.mobs[index].extra.body_stack().map(|s| s.item.clone());
             self.eject_sulfur_block(index);
@@ -255,8 +257,8 @@ impl Game<'_> {
             .collect()
     }
     /// `SulfurCube.primeWhenOnPoweredPosition`: an explosive cube standing in
-    /// or next to redstone power lights its fuse (`getBestOwnOrNeighbourSignal`;
-    /// no block has an own signal, so the neighbour signal is all there is).
+    /// or next to redstone power lights its fuse
+    /// (`getBestOwnOrNeighbourSignal`, so the block at its feet counts too).
     /// Only the cubes `primable` names (an adopted explosive body when the
     /// tick started) can: `canExplode` and `primeTime` both read the cached
     /// `explosionData`, so the fuse is that body's, not the live one's.
@@ -289,7 +291,7 @@ impl Game<'_> {
                 m.position.z.floor() as i32,
             );
             let signal =
-                self.with_level(|b, level, ticks| b.best_neighbor_signal(level, ticks, at));
+                self.with_level(|b, level, ticks| b.best_own_or_neighbor_signal(level, ticks, at));
             if signal != 0 {
                 sulfur_cube::prime_with_fuse(&mut self.mobs[i], false, fuse);
             }

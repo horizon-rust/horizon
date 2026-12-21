@@ -99,7 +99,6 @@ struct Part {
 }
 
 impl Part {
-    #[allow(clippy::too_many_arguments)]
     fn new<V: bytemuck::Pod>(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
@@ -522,6 +521,7 @@ mod tests {
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let color = target(format, wgpu::TextureUsages::COPY_SRC);
