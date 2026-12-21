@@ -10771,9 +10771,12 @@ impl Renderer {
                 .as_ref()
                 .and_then(|p| p.1.as_ref())
                 .is_some_and(|p| p.split_terrain());
+        // Build split shadow draw groups whenever the pack splits shadow terrain, independent of
+        // the preliminary flat-layout match: if `Flat::prepare` later falls back (`flat_frame ==
+        // false`) while `pack_terrain_flat == false`, `matching_layout` still matches and the
+        // shadow pass expects opaque and cutout groups to stay split.
         let pack_shadow_split = !frame.title
             && shadow_view.is_some()
-            && (self.flat.is_some() && self.flat_on) == self.pack_terrain_flat
             && self
                 .pack_post
                 .as_ref()
