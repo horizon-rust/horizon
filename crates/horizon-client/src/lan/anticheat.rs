@@ -1969,7 +1969,7 @@ impl Hub {
                     ahead_ms: observed,
                     tolerance_ms: expected,
                 },
-                Check::Prediction | Check::Blatant | Check::Velocity => CheckEvidence::Movement {
+                Check::Prediction | Check::Blatant => CheckEvidence::Movement {
                     observed_offset: observed,
                     expected_limit: expected,
                     ruled_out: ruled_out.0,
