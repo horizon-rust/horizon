@@ -502,7 +502,7 @@ fn only_registered_controllers_can_open_a_dimension() {
                     Tag::List(vec![Tag::Compound(Default::default())]),
                 )]),
             ),
-            ("DataVersion", Tag::Int(super::DATA_VERSION)),
+            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
         ]),
     )
     .unwrap();
