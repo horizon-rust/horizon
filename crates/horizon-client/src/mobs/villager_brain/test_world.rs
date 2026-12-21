@@ -157,7 +157,7 @@ fn shared() -> &'static Shared {
                 state_facts("minecraft:composter", true, &[]),
                 state_facts("minecraft:farmland", true, &["FarmlandBlock"]),
                 state_facts("minecraft:wheat", false, &["CropBlock"]),
-            ],
+            ].into(),
             air: BlockStateId(0),
             woods: Default::default(),
             sign_texts: Default::default(),
