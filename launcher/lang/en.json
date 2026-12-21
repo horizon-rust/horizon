@@ -2001,5 +2001,11 @@
   "The build tools weren't installed: {status} {last}": "The build tools weren't installed: {status} {last}",
   "Tailscale isn't installed.": "Tailscale isn't installed.",
   "Your user name isn't known (USER is unset).": "Your user name isn't known (USER is unset).",
-  "Tailscale's sign-in didn't finish: {problem}": "Tailscale's sign-in didn't finish: {problem}"
+  "Tailscale's sign-in didn't finish: {problem}": "Tailscale's sign-in didn't finish: {problem}",
+  "Build log is not a regular file.": "Build log is not a regular file.",
+  "Build log path is outside the build folder.": "Build log path is outside the build folder.",
+  "Hide compiler output": "Hide compiler output",
+  "Refused to read build log through a link.": "Refused to read build log through a link.",
+  "Show compiler output": "Show compiler output",
+  "Waiting for compiler output…": "Waiting for compiler output…"
 }

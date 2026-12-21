@@ -2115,5 +2115,11 @@
   "The build tools weren't installed: {status} {last}": "构建工具没有安装成功：{status} {last}",
   "Tailscale isn't installed.": "Tailscale 尚未安装。",
   "Your user name isn't known (USER is unset).": "无法确定你的用户名（USER 未设置）。",
-  "Tailscale's sign-in didn't finish: {problem}": "Tailscale 登录没有完成：{problem}"
+  "Tailscale's sign-in didn't finish: {problem}": "Tailscale 登录没有完成：{problem}",
+  "Build log is not a regular file.": "构建日志不是常规文件。",
+  "Build log path is outside the build folder.": "构建日志路径位于构建文件夹之外。",
+  "Hide compiler output": "隐藏编译器输出",
+  "Refused to read build log through a link.": "已拒绝通过链接读取构建日志。",
+  "Show compiler output": "显示编译器输出",
+  "Waiting for compiler output…": "正在等待编译器输出…"
 }
