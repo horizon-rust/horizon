@@ -21,6 +21,10 @@ struct Library {
     identity: String,
 }
 
+/// Checks every library's build identity and file name, then reads and hashes the files on
+/// several threads (a handheld's storage and cores make 170 MB of serial reads and SHA-256 the
+/// longest step before the first log line); the first mismatch in the record's order is the
+/// error, as when the files were checked one after the other.
 fn verify(folder: &Path, libraries: &[Library]) -> Result<(), String> {
     for library in libraries {
         // A platform serves its event loop between libraries (Android's UI thread waits).
@@ -58,15 +62,80 @@ fn verify(folder: &Path, libraries: &[Library]) -> Result<(), String> {
                 library.id, library.file
             ));
         }
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("mod {}: {}: {error}", library.id, library.file))?;
-        let actual = format!("{:x}", Sha256::digest(bytes));
-        if actual != library.sha256 {
-            return Err(format!(
-                "mod {}: library {} hash mismatch (expected {}, found {actual})",
-                library.id, library.file, library.sha256
-            ));
+    }
+    hash_all(folder, libraries)
+}
+
+/// Reads and hashes `libraries` on up to [`hash_threads`] threads, biggest files first so no
+/// thread is left with the largest at the end; the calling thread serves the platform's
+/// [`startup::tick`](horizon_client::spans::startup::tick) while it waits.
+fn hash_all(folder: &Path, libraries: &[Library]) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut order: Vec<usize> = (0..libraries.len()).collect();
+    let size = |i: &usize| {
+        std::fs::metadata(folder.join(&libraries[*i].file)).map_or(0, |m| m.len())
+    };
+    order.sort_by_cached_key(|i| std::cmp::Reverse(size(i)));
+    let next = AtomicUsize::new(0);
+    let results: std::sync::Mutex<Vec<(usize, String)>> = std::sync::Mutex::new(Vec::new());
+    let threads = hash_threads().min(libraries.len().max(1));
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("mods-verify".into())
+                    .spawn_scoped(scope, || {
+                        loop {
+                            let slot = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(&i) = order.get(slot) else { break };
+                            if let Err(error) = hash_one(folder, &libraries[i]) {
+                                results
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .push((i, error));
+                            }
+                        }
+                    })
+                    .ok()
+            })
+            .collect();
+        if workers.is_empty() {
+            // No thread could start: the old serial check.
+            for &i in &order {
+                if let Err(error) = hash_one(folder, &libraries[i]) {
+                    results.lock().unwrap_or_else(|e| e.into_inner()).push((i, error));
+                }
+            }
         }
+        while !workers.iter().all(|w| w.is_finished()) {
+            horizon_client::spans::startup::tick("mods.verify");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+    let mut errors = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    errors.sort_by_key(|(i, _)| *i);
+    match errors.into_iter().next() {
+        Some((_, error)) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Threads for [`hash_all`]: the machine's, up to eight.
+fn hash_threads() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 8)
+}
+
+/// One library's file against its recorded SHA-256.
+fn hash_one(folder: &Path, library: &Library) -> Result<(), String> {
+    let path = folder.join(&library.file);
+    let bytes = std::fs::read(&path)
+        .map_err(|error| format!("mod {}: {}: {error}", library.id, library.file))?;
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    if actual != library.sha256 {
+        return Err(format!(
+            "mod {}: library {} hash mismatch (expected {}, found {actual})",
+            library.id, library.file, library.sha256
+        ));
     }
     Ok(())
 }
@@ -229,5 +298,44 @@ mod tests {
         row.file = "../test.so".into();
         assert!(verify(&folder, &[row]).unwrap_err().contains("example"));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod verify_tests {
+    use super::{Library, hash_all};
+    use sha2::{Digest, Sha256};
+
+    fn library(file: &str, id: &str, bytes: &[u8]) -> Library {
+        Library {
+            file: file.into(),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            id: id.into(),
+            identity: String::new(),
+        }
+    }
+
+    /// Every file is checked on the helper threads; with two wrong files the first in the
+    /// record's order is the error, as in the serial check.
+    #[test]
+    fn hashing_in_parallel_reports_the_first_mismatch_in_record_order() {
+        let dir = std::env::temp_dir().join(format!("hz-verify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut libs = Vec::new();
+        for i in 0..20u8 {
+            let bytes = vec![i; 1000 + usize::from(i) * 977];
+            std::fs::write(dir.join(format!("lib{i}.so")), &bytes).unwrap();
+            libs.push(library(&format!("lib{i}.so"), &format!("m{i}"), &bytes));
+        }
+        assert_eq!(hash_all(&dir, &libs), Ok(()));
+        for bad in [13, 4] {
+            std::fs::write(dir.join(format!("lib{bad}.so")), b"changed").unwrap();
+        }
+        let error = hash_all(&dir, &libs).unwrap_err();
+        assert!(error.starts_with("mod m4: library lib4.so hash mismatch"), "{error}");
+        std::fs::remove_file(dir.join("lib4.so")).unwrap();
+        let error = hash_all(&dir, &libs).unwrap_err();
+        assert!(error.starts_with("mod m4: lib4.so:"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
