@@ -1044,7 +1044,12 @@ impl ConnWriter {
     }
     /// Frame one packet body (VarInt id + payload) into `out` without writing it yet,
     /// mirroring [`Self::send`] for batched writers.
-    pub fn frame_body_into(&mut self, body: &[u8], scratch: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<()> {
+    pub fn frame_body_into(
+        &mut self,
+        body: &[u8],
+        scratch: &mut Vec<u8>,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
         if !self.for_client_is_plain() {
             for body in self.for_client(body)? {
                 self.framing().contents_into(&body, scratch)?;
