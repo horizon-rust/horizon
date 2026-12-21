@@ -314,6 +314,7 @@ impl World {
         ];
         let mut mesher = Mesher {
             hidden_states: &[],
+            model_data: &[],
             part_tables: Default::default(),
             nether_shading: false,
             shader_pack_lighting: false,
