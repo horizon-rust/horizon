@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import check_releases_list as check
+from tools import check_releases_list as check
 
 
 class CheckReleasesListTests(unittest.TestCase):
@@ -100,9 +100,6 @@ class CheckReleasesListTests(unittest.TestCase):
     def test_reads_utf8_stdin_explicitly(self) -> None:
         rev = check.read_mixins_rev()
         payload = json.dumps({"note": "café", "objects": {f"horizon-mixins@{rev}": {}}}).encode("utf-8")
-        import io
-        from unittest import mock
-
         fake_stdin = mock.Mock()
         fake_stdin.buffer = io.BytesIO(payload)
         with mock.patch.object(check.sys, "stdin", fake_stdin):
