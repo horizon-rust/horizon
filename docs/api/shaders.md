@@ -268,6 +268,7 @@ file = "material.wgsl"
 coverage = "engine"        # optional: engine (default) or pack, when the material cuts its own holes
 surface_material = true    # optional, default false: `set_surface` packs smoothness, reflectance, porosity, emission, data and the id into the surface target, and the stage gets `set_surface_material`
 surface_albedo = true      # optional, default false: terrain (and, under `[entity] surface`, entities) writes the albedo/light/ao target the post's `albedo_at` reads; terrain draws single-sampled
+translucent_surface = true # optional, default false: the frontmost translucent terrain (water, glass, ice) also writes a surface layer, which post and compute passes read through `translucent_surface_at`
 
 [entity]                   # optional: the colour of entities, block entities, items and particles
 file = "entity.wgsl"
@@ -335,6 +336,19 @@ An overlay showing what each pass draws (F3 already shows what each costs).
 
 ## Changelog
 
+- 2026-12-21: API 0.2 (addition, experimental): `[material] translucent_surface = true` (off by default) adds a
+  surface layer for the frontmost translucent terrain (water, stained glass, ice). The material's translucent
+  fragments also write a second target with the surface target's layout (`surface_material`'s packed one under that
+  key): what `set_surface` set, or the face's normal and 0, 0 where it set none, and the fragment's depth. Where
+  translucent terrain overlaps, the frontmost fragment is the one stored, whatever order it draws in. Post and
+  compute passes get `scene_translucent_surface` (binding 84) and `translucent_surface_at(texel)`, which decodes it
+  as `surface_at` does; its `present` is true where translucent terrain is the frontmost thing in `scene_depth`,
+  which then holds the layer's depth (no field of its own), and with `post_opaque = true` `opaque_depth` holds what
+  lies behind it, so a post pass can light and denoise water and glass once instead of the material tracing every
+  overlapping layer. Improved Transparency does not run while a pack runs, so the layer is always the classic
+  draw's. A device without independent blending refuses a pack that sets the key. A pack without the key allocates
+  no world-sized target, draws the translucent terrain into the world's colour alone, and its WGSL and names are as
+  before (#25549).
 - 2026-12-19: API 0.2 (addition): `[sky] clouds` now also accepts an option id (`clouds = "<option>"`,
   keeping Minecraft's clouds while the option is non-zero) or a table (`clouds = { option = "<option>", values = [1] }`,
   keeping them when an `int` or `choice` option matches one of the listed values) (#25321). Boolean `true` and

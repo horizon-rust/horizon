@@ -277,6 +277,10 @@ pub struct Manifest {
     /// 0.2, `[material] surface_albedo`: solid terrain, and under `[entity] surface` the entity
     /// stage, writes the albedo target the post and compute passes read through `albedo_at`.
     pub surface_albedo: bool,
+    /// 0.2, `[material] translucent_surface`: the material stage's translucent terrain also
+    /// writes a surface target, which the post and compute passes read through
+    /// `translucent_surface_at` where it is the frontmost thing.
+    pub translucent_surface: bool,
     /// `[frame] fog`.
     pub fog: Fog,
     /// `[frame] jitter`.
@@ -684,6 +688,11 @@ pub struct Stage {
     /// `albedo_at` (false when absent), `Manifest::surface_albedo`.
     #[serde(default)]
     pub surface_albedo: Option<bool>,
+    /// 0.2, the material stage only: whether its translucent terrain (water, glass, ice) also
+    /// writes a surface target, which post and compute passes read through
+    /// `translucent_surface_at` (false when absent), `Manifest::translucent_surface`.
+    #[serde(default)]
+    pub translucent_surface: Option<bool>,
     /// The sky stage only: whether Minecraft's clouds still draw (true when absent); false for
     /// a pack whose sky draws its own, an option id while it is not 0, or `{ option, values }`
     /// when the option's value is in `values`.
@@ -930,6 +939,7 @@ pub(crate) fn taken(
     motion: bool,
     surface_material: bool,
     surface_albedo: bool,
+    translucent_surface: bool,
 ) -> bool {
     // The post prelude's functions `[ray_tracing]` brings.
     let traced = [
@@ -973,6 +983,8 @@ pub(crate) fn taken(
                 "scene_albedo",
             ]
             .contains(&name))
+        || (translucent_surface
+            && ["translucent_surface_at", "scene_translucent_surface"].contains(&name))
         || naga::keywords::wgsl::RESERVED.contains(&name)
 }
 
@@ -999,6 +1011,7 @@ fn check_post_targets(
     motion: bool,
     surface_material: bool,
     surface_albedo: bool,
+    translucent_surface: bool,
     kept: &[crate::kept::Resource],
 ) -> Result<(), String> {
     let kept_targets = crate::kept::kept_targets(post, kept)?;
@@ -1026,8 +1039,15 @@ fn check_post_targets(
         if kept.iter().any(|r| r.name == *name) {
             continue;
         }
-        if !target_name(name) || taken(name, ray_tracing, motion, surface_material, surface_albedo)
-        {
+        let free = !taken(
+            name,
+            ray_tracing,
+            motion,
+            surface_material,
+            surface_albedo,
+            translucent_surface,
+        );
+        if !target_name(name) || !free {
             return Err(format!(
                 "{}: output {name:?} is not a free WGSL name ([a-z][a-z0-9_]*, at most 32)",
                 p.file
@@ -1223,14 +1243,22 @@ impl Manifest {
             .chain(&raw.tonemap)
             .chain(&raw.entity)
             .chain(&raw.before_world)
-            .any(|s| s.surface_material.is_some() || s.surface_albedo.is_some())
+            .any(|s| {
+                s.surface_material.is_some()
+                    || s.surface_albedo.is_some()
+                    || s.translucent_surface.is_some()
+            })
         {
             return Err(err(
-                "`surface_material` and `surface_albedo` are keys of [material] only".into(),
+                "`surface_material`, `surface_albedo` and `translucent_surface` are keys of \
+                 [material] only"
+                    .into(),
             ));
         }
         let surface_material = raw.material.as_ref().and_then(|s| s.surface_material) == Some(true);
         let surface_albedo = raw.material.as_ref().and_then(|s| s.surface_albedo) == Some(true);
+        let translucent_surface =
+            raw.material.as_ref().and_then(|s| s.translucent_surface) == Some(true);
         if raw
             .material
             .iter()
@@ -1305,6 +1333,7 @@ impl Manifest {
             moving,
             surface_material,
             surface_albedo,
+            translucent_surface,
             resets,
         )
         .map_err(err)?;
@@ -1319,6 +1348,7 @@ impl Manifest {
             moving,
             surface_material,
             surface_albedo,
+            translucent_surface,
             &kept.resources,
         )
         .map_err(err)?;
@@ -1540,6 +1570,7 @@ impl Manifest {
                 raw.motion.is_some(),
                 surface_material,
                 surface_albedo,
+                translucent_surface,
             );
             if !pack_identifier(&t.id)
                 || reserved
@@ -1938,6 +1969,7 @@ impl Manifest {
             entity_maps,
             surface_material,
             surface_albedo,
+            translucent_surface,
             fog,
             jitter,
             options,
