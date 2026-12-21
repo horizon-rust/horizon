@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/check_releases_list.py."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_releases_list as check
+
+
+class CheckReleasesListTests(unittest.TestCase):
+    def test_reads_valid_mixins_rev_from_repo(self) -> None:
+        rev = check.read_mixins_rev()
+        self.assertRegex(rev, r"^[0-9a-f]{40}$")
+
+    def test_accepts_present_mixins_and_horizon_pins(self) -> None:
+        data = {
+            "objects": {
+                "horizon-mixins@aaaaaaa": {"sha256": "0" * 64},
+                "horizon@bbbbbbb": {"sha256": "1" * 64},
+            }
+        }
+        self.assertEqual(
+            check.missing_pins(data, mixins_rev="aaaaaaa", horizon_rev="bbbbbbb"),
+            [],
+        )
+
+    def test_reports_missing_mixins_and_horizon_pins(self) -> None:
+        data = {"objects": {"horizon-mixins@oldrev0": {}}}
+        self.assertEqual(
+            check.missing_pins(data, mixins_rev="newrev1", horizon_rev="game123"),
+            ["horizon-mixins@newrev1", "horizon@game123"],
+        )
+
+    def test_supports_wrapped_payload_and_signed_envelopes(self) -> None:
+        for wrapper in ("payload", "signed"):
+            data = {wrapper: {"objects": {"horizon-mixins@abc1234": {}}}}
+            self.assertEqual(check.missing_pins(data, mixins_rev="abc1234"), [])
+
+    def test_rejects_missing_objects_map(self) -> None:
+        with self.assertRaises(ValueError):
+            check.missing_pins({"tags": []}, mixins_rev="abc1234")
+
+    def test_cli_exit_codes(self) -> None:
+        rev = check.read_mixins_rev()
+        with tempfile.TemporaryDirectory() as tmp:
+            ok_path = Path(tmp) / "ok.json"
+            bad_path = Path(tmp) / "bad.json"
+            ok_path.write_text(
+                json.dumps({"objects": {f"horizon-mixins@{rev}": {}}}),
+                encoding="utf-8",
+            )
+            bad_path.write_text(
+                json.dumps({"objects": {"horizon-mixins@0000000": {}}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(check.main([str(ok_path)]), 0)
+            self.assertEqual(check.main([str(bad_path)]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
