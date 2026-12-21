@@ -3106,6 +3106,8 @@ impl Menu {
         // What the result slot's move left over is dropped.
         if (index == 0 && matches!(self.state.kind, Kind::Inventory | Kind::Crafting))
             || (index == 1 && self.state.kind == Kind::Stonecutter)
+            || (self.state.kind == Kind::Smithing
+                && self.state.slots[index].role == Role::CombineResult)
             || (matches!(self.state.kind, Kind::Mod(_))
                 && self.state.slots[index].role == Role::CraftResult)
         {

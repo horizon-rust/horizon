@@ -161,3 +161,27 @@ fn a_listener_must_see_refills_even_when_it_left_the_first_batch_unchanged() {
         });
     });
 }
+
+#[test]
+fn partial_shift_click_drops_smithing_result_remainder() {
+    bare_env(|base| {
+        let mut menu = Menu::new(Kind::Smithing);
+        menu.prepare_result_hook = true;
+        for slot in 4..40 {
+            menu.set_slot(base, slot, Some(ItemStack::new("minecraft:dirt", 64)));
+        }
+        menu.set_slot(base, 4, Some(ItemStack::new("minecraft:emerald", 63)));
+        for slot in 0..3 {
+            menu.set_slot(base, slot, Some(ItemStack::new("minecraft:stick", 1)));
+        }
+        menu.set_slot(base, 3, Some(ItemStack::new("minecraft:emerald", 2)));
+
+        menu.click(base, 3, 0, Input::QuickMove).unwrap();
+
+        assert_eq!(menu.slot(4), Some(&ItemStack::new("minecraft:emerald", 64)));
+        assert_eq!(menu.dropped, [ItemStack::new("minecraft:emerald", 1)]);
+        for slot in 0..3 {
+            assert!(menu.slot(slot).is_none());
+        }
+    });
+}
