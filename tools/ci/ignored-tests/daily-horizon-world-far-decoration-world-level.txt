@@ -1,0 +1,3 @@
+# The world's own level serving far decoration (perf(worldgen): far decoration shares the world generator level).
+# PACKAGE TEST TARGET daily REASON; exact logical libtest identities, sorted.
+horizon-world worldgen::generator::sibling_tests::the_worlds_own_level_serves_far_decoration_as_a_separate_generator_does lib daily resources
