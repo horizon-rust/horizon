@@ -2590,16 +2590,14 @@ fn ray_box(eye: [f64; 3], dir: [f64; 3], reach: f64, b: Aabb) -> Option<f64> {
     }
     (t0 <= t1).then_some(t0)
 }
-/// `Entity.calculateViewVector`, which `Minecraft.pick` aims with: float radians through `Mth.sin` and
-/// `Mth.cos`, vanilla's 65536-entry table. A placement's cursor and an interaction's point come from this ray, and
-/// the exact trigonometry below moved them by up to ~1e-4 of a block.
+/// `Entity.calculateViewVector`: float radians through `Mth.sin` and `Mth.cos`,
+/// vanilla's 65536-entry table.
 fn pick_view_vector(yaw: f32, pitch: f32) -> [f64; 3] {
-    let v = horizon_world::view_direction::view_vector(pitch, yaw);
-    [v.x, v.y, v.z]
+    view_vector(yaw, pitch)
 }
 fn view_vector(yaw: f32, pitch: f32) -> [f64; 3] {
-    let (y, p) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
-    [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()]
+    let v = horizon_world::view_direction::view_vector(pitch, yaw);
+    [v.x, v.y, v.z]
 }
 /// `Level.canHaveWeather`: sky light, no ceiling, and not the End (the one
 /// level the rule names by id).
@@ -13659,5 +13657,21 @@ mod device_recovery_tests {
         assert_eq!(result, Ok((Some(GraphicsApi::Dx12), "dx12-gpu")));
         assert_eq!(calls, vec![GraphicsApi::Dx12, GraphicsApi::Dx12]);
         assert_eq!(sleeps, vec![Duration::from_millis(10)]);
+    }
+
+    #[test]
+    fn view_vector_uses_vanilla_sine_table() {
+        // Non-cardinal angle: vanilla Entity.calculateViewVector quantizes via
+        // float DEG_TO_RAD and Mth.sin/Mth.cos rather than platform f64 trig.
+        let v = super::view_vector(37.42, -16.72);
+        let (y, p) = (
+            f64::from(37.42_f32).to_radians(),
+            f64::from(-16.72_f32).to_radians(),
+        );
+        let exact = [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()];
+        assert_ne!(v, exact, "view_vector should use vanilla's sine table");
+        assert!((v[0] - exact[0]).abs() < 1e-4);
+        assert!((v[1] - exact[1]).abs() < 1e-4);
+        assert!((v[2] - exact[2]).abs() < 1e-4);
     }
 }
