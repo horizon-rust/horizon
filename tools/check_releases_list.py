@@ -23,6 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MIXINS_TOOL_RS = ROOT / "crates/horizon-mod-package/src/mixins_tool.rs"
 _REV_RE = re.compile(r'^pub const REV: &str = "([0-9a-f]{7,40})";$', re.MULTILINE)
+_HEX_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
 
 def read_mixins_rev(path: Path = MIXINS_TOOL_RS) -> str:
@@ -53,6 +54,7 @@ def extract_objects(data: object) -> dict[str, object]:
         if isinstance(inner, dict) and "objects" in inner:
             data = inner
             break
+        raise ValueError(f"releases list has unusable '{wrapper}' envelope")
     objects = data.get("objects")
     if not isinstance(objects, dict):
         raise ValueError("releases list is missing an 'objects' JSON object")
@@ -68,8 +70,8 @@ def missing_pins(
     objects = extract_objects(data)
     required = [f"horizon-mixins@{mixins_rev}"]
     if horizon_rev is not None:
-        if not horizon_rev:
-            raise ValueError("--horizon-rev must not be empty")
+        if not _HEX_SHA_RE.fullmatch(horizon_rev):
+            raise ValueError(f"--horizon-rev must be a 7-40 char lowercase hex commit SHA, got {horizon_rev!r}")
         required.append(f"horizon@{horizon_rev}")
     return [key for key in required if key not in objects]
 

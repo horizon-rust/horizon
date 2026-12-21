@@ -31,10 +31,10 @@ class CheckReleasesListTests(unittest.TestCase):
         )
 
     def test_reports_missing_mixins_and_horizon_pins(self) -> None:
-        data = {"objects": {"horizon-mixins@oldrev0": {}}}
+        data = {"objects": {"horizon-mixins@0123456": {}}}
         self.assertEqual(
-            check.missing_pins(data, mixins_rev="newrev1", horizon_rev="game123"),
-            ["horizon-mixins@newrev1", "horizon@game123"],
+            check.missing_pins(data, mixins_rev="abcdef0", horizon_rev="1234567"),
+            ["horizon-mixins@abcdef0", "horizon@1234567"],
         )
 
     def test_supports_wrapped_payload_and_signed_envelopes(self) -> None:
@@ -79,10 +79,23 @@ class CheckReleasesListTests(unittest.TestCase):
             self.assertEqual(check.main([str(ok_path)]), 0)
             self.assertEqual(check.main([str(bad_path)]), 1)
 
-    def test_rejects_empty_horizon_rev(self) -> None:
+    def test_rejects_empty_or_invalid_horizon_rev(self) -> None:
         data = {"objects": {"horizon-mixins@abc1234": {}}}
-        with self.assertRaises(ValueError):
-            check.missing_pins(data, mixins_rev="abc1234", horizon_rev="")
+        for bad in ("", "   ", "not-a-sha", "abc123", "ABCDEF0", "a" * 41):
+            with self.subTest(horizon_rev=bad):
+                with self.assertRaises(ValueError):
+                    check.missing_pins(data, mixins_rev="abc1234", horizon_rev=bad)
+
+    def test_rejects_unusable_wrapper_envelopes(self) -> None:
+        for bad in (
+            {"payload": 123, "objects": {"horizon-mixins@abc1234": {}}},
+            {"payload": {}, "objects": {"horizon-mixins@abc1234": {}}},
+            {"signed": "abc", "objects": {"horizon-mixins@abc1234": {}}},
+            {"signed": {"tags": []}, "objects": {"horizon-mixins@abc1234": {}}},
+        ):
+            with self.subTest(data=bad):
+                with self.assertRaises(ValueError):
+                    check.missing_pins(bad, mixins_rev="abc1234")
 
     def test_reads_utf8_stdin_explicitly(self) -> None:
         rev = check.read_mixins_rev()
