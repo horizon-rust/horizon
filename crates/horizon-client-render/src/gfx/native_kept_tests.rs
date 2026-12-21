@@ -640,17 +640,19 @@ impl Screen {
         }
     }
 
-    /// Runs `post` at R `size`, with the frame's `surface` and `albedo`; the screen's first pixel.
+    /// Runs `post` at R `size`, with the frame's `surface`, `albedo` and `translucent` surface;
+    /// the screen's first pixel.
     fn show(
         &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         post: &mut NativePost,
         surface: &wgpu::TextureView,
         albedo: &wgpu::TextureView,
+        translucent: &wgpu::TextureView,
         size: [u32; 2],
     ) -> [u8; 4] {
         let mut encoder = device.create_command_encoder(&Default::default());
-        let world = (&self.color, &self.depth, surface, albedo);
+        let world = (&self.color, &self.depth, surface, albedo, translucent);
         let view = self.screen.create_view(&Default::default());
         post.run(device, &mut encoder, world, &view, size, None, None);
         let buffer = crate::gfx::copy_frame(device, &mut encoder, &self.screen, [4, 4]);
@@ -765,7 +767,15 @@ impl Chain {
         queue.submit([encoder.finish()]);
         let surface = &self.frame.surface_view;
         let albedo = &self.frame.albedo_view;
-        (self.screen).show((device, queue), &mut self.post, surface, albedo, size)
+        let translucent = &self.frame.translucent_surface_view;
+        (self.screen).show(
+            (device, queue),
+            &mut self.post,
+            surface,
+            albedo,
+            translucent,
+            size,
+        )
     }
 }
 
@@ -1375,6 +1385,7 @@ fn through_pack_frames(
             post,
             &pack.frame.surface_view,
             &pack.frame.albedo_view,
+            &pack.frame.translucent_surface_view,
             [4, 4],
         );
         assert!(shows(got, [want, 0.0, 0.0]), "{got:?}, {want} expected");
@@ -1420,6 +1431,7 @@ fn through_pack_frames(
         &mut pack.post,
         &pack.frame.surface_view,
         &pack.frame.albedo_view,
+        &pack.frame.translucent_surface_view,
         [4, 4],
     );
     assert!(
@@ -1953,6 +1965,7 @@ fn a_timed_frame_times_each_compute_pass_under_its_name() {
             &screen.depth,
             &frame.surface_view,
             &frame.albedo_view,
+            &frame.translucent_surface_view,
         );
         let view = screen.screen.create_view(&Default::default());
         post.run(

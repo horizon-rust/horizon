@@ -286,7 +286,7 @@ fn horizon_material_solid_sampled(in: HorizonMaterialOut, multisampled: bool) ->
     let coverage = horizon_terrain_cutout_coverage(alpha, (in.layer & 0x8000u) != 0u);
     return HorizonMaterialMsaa(vec4(0.0), vec4(0u), coverage@depth_msaa@);
 }
-@fragment fn horizon_material_fs_translucent(in: HorizonMaterialOut) -> @location(0) vec4<f32> {
+@translucent_struct@@fragment fn horizon_material_fs_translucent(in: HorizonMaterialOut) -> @translucent_out@ {
     // Under `coverage = engine` the texture's alpha cuts: before the material, which would shade
     // the texel for nothing.
     if !horizon_material_coverage_pack && horizon_terrain_sprite(in.uv, in.layer & 0x7fffu).a < 0.01 {
@@ -294,7 +294,7 @@ fn horizon_material_solid_sampled(in: HorizonMaterialOut, multisampled: bool) ->
     }
     let color = horizon_material_faded(in, horizon_material_color(in, true));
     if !horizon_material_covers(in, color, 0.01) { discard; }
-    return horizon_material_fogged(color, in.spherical, in.cylindrical);
+@translucent_return@
 }
 ";
 
@@ -556,6 +556,9 @@ pub struct NativeMaterial {
     pub writes_surface: bool,
     /// `[material] surface_albedo`: its solid pipelines also write the albedo target.
     pub writes_albedo: bool,
+    /// `[material] translucent_surface`: its translucent pipelines also write the translucent
+    /// surface target.
+    pub writes_translucent_surface: bool,
     /// `[material] reads`: none without.
     pub(super) kept: Option<StageReads>,
 }
@@ -670,6 +673,9 @@ pub const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 pub struct SurfaceTargets {
     pub material: bool,
     pub albedo: bool,
+    /// `[material] translucent_surface`: the translucent pipelines write a second surface target
+    /// too, of the same layout as the solid one.
+    pub translucent: bool,
 }
 
 pub fn writes_surface(source: &str, targets: SurfaceTargets) -> bool {
@@ -702,22 +708,45 @@ pub(super) fn surface_marks(text: &str, targets: SurfaceTargets) -> String {
     } else {
         "    if horizon_surface.w == 0.0 {\n        set_surface(horizon_material_face_normal, 0.0, 0.0);\n    }"
     };
-    let write = format!(
-        "    out.surface = {};{}",
+    let surface = format!(
+        "    out.surface = {};",
         if packed {
             "vec4<u32>(horizon_surface.xyz, bitcast<u32>(in.clip.z))"
         } else {
             "bitcast<vec4<u32>>(vec4(horizon_surface.xyz, in.clip.z))"
-        },
+        }
+    );
+    let write = format!(
+        "{surface}{}",
         if albedo {
             "\n    out.albedo = horizon_albedo;"
         } else {
             ""
         }
     );
+    // The translucent entry: the colour alone, or with the surface target (never the albedo).
+    let (translucent_struct, translucent_out, translucent_return) = if targets.translucent {
+        (
+            "struct HorizonMaterialTranslucent {\n    @location(0) color: vec4<f32>,\n    \
+             // The solid entries' surface target layout.\n    @location(1) surface: vec4<u32>,\n}\n",
+            "HorizonMaterialTranslucent",
+            format!(
+                "{unset}\n    var out: HorizonMaterialTranslucent;\n    out.color = horizon_material_fogged(color, in.spherical, in.cylindrical);\n{surface}\n    return out;"
+            ),
+        )
+    } else {
+        (
+            "",
+            "@location(0) vec4<f32>",
+            "    return horizon_material_fogged(color, in.spherical, in.cylindrical);".to_owned(),
+        )
+    };
     let depth = if albedo { ", vec2<u32>(0u)" } else { "" };
     let msaa = if albedo { ", solid.albedo" } else { "" };
-    text.replace("@albedo_out@", field)
+    text.replace("@translucent_struct@", translucent_struct)
+        .replace("@translucent_out@", translucent_out)
+        .replace("@translucent_return@", &translucent_return)
+        .replace("@albedo_out@", field)
         .replace("@surface_reset@", &reset)
         .replace("@surface_unset@", unset)
         .replace("@surface_write@", &write)
@@ -1012,6 +1041,7 @@ impl NativeMaterial {
             scene,
             writes_surface,
             writes_albedo,
+            writes_translucent_surface: targets.translucent,
             kept,
         })
     }
@@ -1227,10 +1257,16 @@ impl NativeMaterial {
                             module: &module,
                             entry_point: Some(fragment),
                             compilation_options: options,
-                            targets: if fragment != "horizon_material_fs_translucent"
-                                && writes_surface
-                            {
-                                &solid_targets
+                            // The translucent draws write the surface target only under
+                            // `translucent_surface`, and never the albedo.
+                            targets: if fragment != "horizon_material_fs_translucent" {
+                                if writes_surface {
+                                    &solid_targets
+                                } else {
+                                    &solid_targets[..1]
+                                }
+                            } else if targets.translucent {
+                                &solid_targets[..2]
                             } else {
                                 &solid_targets[..1]
                             },
@@ -1639,6 +1675,9 @@ impl super::native_pack::NativePack {
                 }),
             surface: m.writes_surface.then_some(&self.frame.surface_view),
             albedo: m.writes_albedo.then_some(&self.frame.albedo_view),
+            translucent_surface: m
+                .writes_translucent_surface
+                .then_some(&self.frame.translucent_surface_view),
             reads_opaque: self.frame.reads_opaque,
             frame,
         })
@@ -1753,6 +1792,40 @@ mod tests {
         let mut report = check(&Pack::from_files(files).unwrap()).unwrap();
         assert_eq!(report.stages[0].kind, StageKind::Material);
         report.stages.remove(0)
+    }
+
+    /// The SHA-256 of the terrain shader (`shader_source`) of a pack without `[material]
+    /// translucent_surface`, for a source of `// pack`, as it was before the key: such a pack's
+    /// translucent entry returns the colour alone.
+    #[test]
+    fn a_pack_without_a_translucent_surface_gets_the_terrain_shader_it_had() {
+        use sha2::{Digest, Sha256};
+        let pinned = [
+            (
+                (false, false, false, false, false),
+                false,
+                "9e0b8bf882ed8daf8c9733e67204f0ef273727b6a34c8364cfbea231024ee29c",
+            ),
+            (
+                (false, false, false, false, false),
+                true,
+                "faa27869807128e942593b6db3d4524cf2cf52d1c65bd461bd711bb20be3e95c",
+            ),
+            (
+                (true, true, true, true, true),
+                false,
+                "acc091dc8b80f9482387b7a807381c38be1e690c943f4af8656e6da59148a373",
+            ),
+            (
+                (true, true, true, true, true),
+                true,
+                "318bdb09986d253cc7864f942c1b97696f43b14582affe8855a26592df43a24b",
+            ),
+        ];
+        for (inputs, linear, hash) in pinned {
+            let text = shader_source("// pack\n", &[(1, 2)], &[(3, 4)], inputs, linear);
+            assert_eq!(format!("{:x}", Sha256::digest(text.as_bytes())), hash);
+        }
     }
 
     /// The fade-in as its varying carries it: a section a quarter visible (`section_instance`

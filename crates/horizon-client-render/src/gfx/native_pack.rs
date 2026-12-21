@@ -725,6 +725,7 @@ impl NativePack {
                 let targets = super::native_material::SurfaceTargets {
                     material: report.manifest.surface_material,
                     albedo: report.manifest.surface_albedo,
+                    translucent: report.manifest.translucent_surface,
                 };
                 NativeMaterial::new(
                     device,
@@ -905,8 +906,8 @@ impl NativePack {
     }
 
     /// Binds the water mirror the renderer drew this frame, and outside the title screen
-    /// fits the opaque copies, and the surface target (the material's or the entity stage's), to
-    /// its targets.
+    /// fits the opaque copies, the surface target (the material's or the entity stage's) and the
+    /// translucent surface target to its targets.
     pub fn prepare_world_targets(&mut self, world: WorldTargets<'_>) {
         let WorldTargets {
             device,
@@ -940,6 +941,16 @@ impl NativePack {
             [1, 1]
         };
         self.frame.fit_albedo(device, size);
+        let translucent = self
+            .material
+            .as_ref()
+            .is_some_and(|m| m.writes_translucent_surface);
+        let size = if translucent {
+            [depth.width(), depth.height()]
+        } else {
+            [1, 1]
+        };
+        self.frame.fit_translucent_surface(device, size);
     }
 
     /// The rain and snow through the pack's weather stage, in the world pass after translucent
@@ -981,6 +992,7 @@ impl NativePack {
                 depth,
                 &self.frame.surface_view,
                 &self.frame.albedo_view,
+                &self.frame.translucent_surface_view,
             ),
             size,
             display,
