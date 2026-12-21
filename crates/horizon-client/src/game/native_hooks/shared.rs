@@ -7207,6 +7207,7 @@ color = [0.0, 1.0, 0.0]
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),
+                    Vec::new(),
                     Default::default(),
                 )))
                 .unwrap();

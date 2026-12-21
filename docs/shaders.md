@@ -187,7 +187,7 @@ solid_materials = [10]   # these cast whole shadows: their cutouts are ignored i
 ## Textures
 
 Each `[[textures]]` entry is a PNG in the pack that every stage reads under the name of its `id`, with a sampler named
-`<id>_sampler`. Eight at most, without mipmaps; `filter` is `linear` (the default) or `nearest`, `wrap` is `repeat` (the
+`<id>_sampler`. Eight at most, a PNG without mipmaps; `filter` is `linear` (the default) or `nearest`, `wrap` is `repeat` (the
 default) or `clamp`:
 
 ```toml
@@ -199,6 +199,34 @@ file = "noise.png"
 ```wgsl
 let n = textureSample(noise, noise_sampler, input.uv);
 ```
+
+An entry may list block sprites instead of a PNG, so a pack can read the player's own textures once and derive data from
+them (slopes, frost). It is a `texture_2d_array<f32>`: layer *i* is the *i*-th name's sprite.
+
+```toml
+[[textures]]
+id = "glass_sprites"
+sprites = ["block/ice", "block/slime_block", "block/honey_block_top"]
+```
+
+```wgsl
+let ice = textureLoad(glass_sprites, texel, 0, 2);   // layer 0, mip level 2
+```
+
+- An entry has `file` or `sprites`, never both; `depth` goes with `file` only. 1 to 64 names, `minecraft:` unless a
+  namespace is written, no `*`, none twice. `filter` and `wrap` work as for a PNG; `linear` also blends mip levels.
+- It counts as one of the 8 entries and takes one texture binding, whatever the number of names, in every stage that
+  reads `[[textures]]`.
+- Texels are copied as stored (data, no colour decoding) at the size the game stores its block sprites, the same for
+  every layer, with every mip level it holds, whatever the player's Mipmap Levels option is. A layer at 16 texels wide
+  is level *n* of a larger sprite.
+- A name no sprite has gives a transparent black layer and one warning in the log with the pack, entry and name.
+  The pack still loads.
+- An animated sprite gives one frame: the one its layer shows when the pack is built. That is the current frame if the
+  sprite is on screen then, else the frame it last showed (its first frame if it never has).
+- A resource pack change makes the game's textures and the pack again, so the entry has the new sprites. What a pack
+  keeps in a `[[resource]]` is dropped then, and when the entry's `sprites` change; an option or a saved file keeps it
+  as before.
 
 ## Coloured block light
 

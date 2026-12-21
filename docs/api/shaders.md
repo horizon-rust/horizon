@@ -135,6 +135,10 @@ filter = "linear"          # optional: linear (default) or nearest
 wrap = "repeat"            # optional: repeat (default) or clamp
 # depth = 32               # optional: a texture_3d<f32> of 32 slices stacked top to bottom in the PNG
 
+[[textures]]               # or block sprites of the player's resource packs: a texture_2d_array<f32>
+id = "glass_sprites"
+sprites = ["block/ice", "block/slime_block", "block/honey_block_top"]   # layer i is the i-th name; 1 to 64
+
 [[lights]]                 # 256 at most: block_light_color's colour, the first entry that matches
 color = [0.3, 0.7, 1.0]    # each channel 0 to 4
 blocks = ["soul_*"]        # block names, any number of * each
@@ -335,6 +339,14 @@ An overlay showing what each pass draws (F3 already shows what each costs).
 
 ## Changelog
 
+- 2026-12-21: API 0.2 (addition, experimental): a `[[textures]]` entry may list block sprites instead of naming a PNG:
+  `sprites = ["block/ice", "block/slime_block"]` makes a `texture_2d_array<f32>` (with its `<id>_sampler`) whose layer i
+  is the i-th name's sprite in the active resource packs, as the game stores it, with every mip level it holds
+  (#25412). 1 to 64 names, `minecraft:` by default, no `*`, none twice; an entry has `file` or `sprites`, and `depth`
+  goes with `file` only. It counts as one of the 8 `[[textures]]` and takes one binding, in every stage that reads
+  them. A name no sprite has gives a transparent black layer and a warning in the log. An animated sprite gives the
+  one frame its layer shows when the pack is built. `filter = "linear"` also blends mip levels (a PNG has one).
+  Packs without such an entry are unchanged.
 - 2026-12-19: API 0.2 (addition): `[sky] clouds` now also accepts an option id (`clouds = "<option>"`,
   keeping Minecraft's clouds while the option is non-zero) or a table (`clouds = { option = "<option>", values = [1] }`,
   keeping them when an `int` or `choice` option matches one of the listed values) (#25321). Boolean `true` and
