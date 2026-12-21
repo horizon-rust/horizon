@@ -442,16 +442,16 @@ fn missing_parents(parent: &Path) -> Vec<&Path> {
 }
 
 /// Moves the staged folder to `dir` without replacing anything that is there. Where the system has
-/// a rename that refuses an existing name (Linux `renameat2`, macOS `renamex_np`) that is the
-/// publication. Elsewhere on Unix a rename replaces an empty folder, so `dir` is claimed first with
-/// `create_dir` (which fails when the name is taken) and the rename only replaces that claim, failing
-/// if anything was put in it meanwhile. On Windows `dir` is looked for first: std's rename there
-/// replaces an existing empty folder too (Windows 10 1607+ on a file system with POSIX rename
-/// semantics), so an empty folder made between the look and the rename would be replaced; one with
-/// anything in it never is.
+/// a rename that refuses an existing name (Linux and FreeBSD `renameat2`, macOS `renamex_np`) that
+/// is the publication. Elsewhere on Unix a rename replaces an empty folder, so `dir` is claimed
+/// first with `create_dir` (which fails when the name is taken) and the rename only replaces that
+/// claim, failing if anything was put in it meanwhile. On Windows `dir` is looked for first: std's
+/// rename there replaces an existing empty folder too (Windows 10 1607+ on a file system with
+/// POSIX rename semantics), so an empty folder made between the look and the rename would be
+/// replaced; one with anything in it never is.
 fn publish(staging: &Path, dir: &Path) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", dir.display());
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
     match rename_no_replace(staging, dir) {
         Ok(()) => return Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(fail(e)),
@@ -479,7 +479,7 @@ fn publish(staging: &Path, dir: &Path) -> Result<(), String> {
 }
 
 /// `rename` that fails with `AlreadyExists` instead of replacing `to`, in one step.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -493,6 +493,17 @@ fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
     let done = unsafe {
         libc::syscall(
             libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(target_os = "freebsd")]
+    // SAFETY: both are valid NUL-terminated paths for the whole call.
+    let done = unsafe {
+        libc::renameat2(
             libc::AT_FDCWD,
             from.as_ptr(),
             libc::AT_FDCWD,

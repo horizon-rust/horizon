@@ -3495,6 +3495,7 @@ dependencies = [
  "horizon-core",
  "horizon-platform",
  "horizon-server-files",
+ "libc",
  "rustix 1.1.6",
  "serde",
  "toml",
