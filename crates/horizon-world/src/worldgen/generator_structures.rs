@@ -281,9 +281,11 @@ impl StartShard {
     /// one first when it is full ([`START_CACHE_LIMIT`], [`START_HELD_LIMIT`]).
     fn put(&mut self, key: (i32, i32), starts: Starts) {
         let held = !starts.is_empty();
-        if self.new.len() >= START_CACHE_LIMIT / START_SHARDS
-            || held && self.new_held >= START_HELD_LIMIT / START_SHARDS
-        {
+        // Short of memory (`horizon_threads::memory_budget`) a generation holds fewer starts.
+        let cache_limit =
+            horizon_threads::memory_budget::scaled(START_CACHE_LIMIT / START_SHARDS, 1);
+        let held_limit = horizon_threads::memory_budget::scaled(START_HELD_LIMIT / START_SHARDS, 1);
+        if self.new.len() >= cache_limit || held && self.new_held >= held_limit {
             self.old = std::mem::take(&mut self.new);
             self.new_held = 0;
         }
