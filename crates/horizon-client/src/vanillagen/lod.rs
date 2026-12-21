@@ -89,9 +89,7 @@ impl FarLevel {
     /// A generator of the far level with structure starts of its own.
     fn generator(&self, terrain: &VanillaTerrain) -> Result<OverworldGenerator, String> {
         self.template
-            .get_or_init(|| {
-                far_generator(terrain).map_err(|error| error.to_string())
-            })
+            .get_or_init(|| far_generator(terrain).map_err(|error| error.to_string()))
             .as_ref()
             .map(OverworldGenerator::sibling)
             .map_err(Clone::clone)
