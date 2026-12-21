@@ -22,7 +22,9 @@ use super::pack_timing::PassTiming;
 pub use super::SectionLists;
 pub use super::rt::scene::{RayScene, Traced, TracedEntities};
 pub use super::weather::Weather;
-use super::{Cull, EffectiveOutput, Frame, Frustum, Quads, Sides, facing_runs_from, frustum};
+use super::{
+    Cull, EffectiveOutput, Frame, Frustum, Quads, Sides, facing_runs, facing_runs_from, frustum,
+};
 
 /// What a world frame gives an external pipeline at its points: the frame's own values, and
 /// the display's from the renderer's one output snapshot (`EffectiveOutput`: whether HDR is on,
@@ -707,5 +709,9 @@ pub(super) fn shadow_runs(
         o.x.abs().max(o.z.abs()) <= d + 8.0
     });
     let toward = (!unculled && !view.every_face).then_some(view.light * 1.0e5);
-    facing_runs_from(sides, toward, None, origin, part, draw);
+    if part == Quads::All {
+        facing_runs(sides, toward, origin, draw);
+    } else {
+        facing_runs_from(sides, toward, None, origin, part, draw);
+    }
 }
