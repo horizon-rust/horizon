@@ -175,6 +175,12 @@ impl ChunkTicks {
         self.queue.push(tick, ScheduledTick::drain_cmp);
         true
     }
+    /// Put a collected tick back without deduplicating it: saved lists may
+    /// carry duplicate kind/position entries, and [`Self::unpack`] keeps them.
+    fn restore(&mut self, tick: ScheduledTick) {
+        self.positions.insert(tick.key());
+        self.queue.push(tick, ScheduledTick::drain_cmp);
+    }
     /// Park a suppressed due tick without keeping it in the active heap.
     pub fn defer(&mut self, tick: ScheduledTick) -> bool {
         if !self.positions.insert(tick.key()) {
@@ -617,6 +623,69 @@ mod tests {
         level.begin_tick(6, 10, |_| true).unwrap();
         assert_eq!(level.next_tick().unwrap(), Some(unreached));
         assert_eq!(level.next_tick().unwrap(), None);
+        level.finish_tick().unwrap();
+    }
+    #[test]
+    fn a_stopped_pass_keeps_duplicate_ticks_and_removed_chunk_ticks() {
+        let mut level = LevelTicks::default();
+        let dup_a = SavedTick {
+            kind: TickTypeId(0),
+            pos: BlockPos::new(1, 64, 0),
+            delay: 0,
+            priority: TickPriority::Normal,
+        };
+        let dup_b = SavedTick {
+            kind: TickTypeId(0),
+            pos: BlockPos::new(1, 64, 0),
+            delay: 0,
+            priority: TickPriority::High,
+        };
+        let first = SavedTick {
+            kind: TickTypeId(0),
+            pos: BlockPos::new(0, 64, 0),
+            delay: 0,
+            priority: TickPriority::High,
+        };
+        let removed_tick = SavedTick {
+            kind: TickTypeId(0),
+            pos: BlockPos::new(16, 64, 0),
+            delay: 0,
+            priority: TickPriority::Normal,
+        };
+        level
+            .add_chunk(
+                ChunkPos::new(0, 0),
+                ChunkTicks::from_saved(vec![first, dup_a, dup_b]),
+            )
+            .unwrap();
+        level
+            .add_chunk(
+                ChunkPos::new(1, 0),
+                ChunkTicks::from_saved(vec![removed_tick]),
+            )
+            .unwrap();
+        level.unpack_chunk(ChunkPos::new(0, 0), 5);
+        level.unpack_chunk(ChunkPos::new(1, 0), 5);
+        level.begin_tick(5, 10, |_| true).unwrap();
+        assert_eq!(level.next_tick().unwrap().unwrap().pos.x, 0);
+        assert_eq!(
+            level.schedule(tick(0, 1, 100, 0, 99)),
+            ScheduleResult::Added
+        );
+        let removed = level.remove_chunk(ChunkPos::new(1, 0)).unwrap();
+        assert_eq!(removed.count(), 1);
+        level.stop_tick().unwrap();
+        assert_eq!(level.count(), 2);
+        level.begin_tick(6, 10, |_| true).unwrap();
+        let kept = [
+            level.next_tick().unwrap().unwrap(),
+            level.next_tick().unwrap().unwrap(),
+        ];
+        assert_eq!(level.next_tick().unwrap(), None);
+        assert_eq!(kept[0].trigger_tick, 5);
+        assert_eq!(kept[1].trigger_tick, 5);
+        assert_eq!(kept[0].priority, TickPriority::High);
+        assert_eq!(kept[1].priority, TickPriority::Normal);
         level.finish_tick().unwrap();
     }
     #[test]
@@ -1083,9 +1152,31 @@ impl LevelTicks {
         Ok(())
     }
     pub fn remove_chunk(&mut self, pos: ChunkPos) -> Option<ChunkTicks> {
-        self.dirty_chunks.remove(&pos.pack());
-        self.deadlines.remove(pos.pack());
-        self.chunks.remove(&pos.pack())
+        let key = pos.pack();
+        self.dirty_chunks.remove(&key);
+        self.deadlines.remove(key);
+        let mut chunk = self.chunks.remove(&key)?;
+        if self.collecting {
+            let mut replaced = FxHashSet::default();
+            for tick in &self.to_run {
+                if tick.pos.chunk().pack() == key && chunk.has_scheduled(tick.pos, tick.kind) {
+                    replaced.insert(tick.key());
+                }
+            }
+            if !replaced.is_empty() {
+                chunk.remove_if(|tick| replaced.contains(&tick.key()));
+            }
+            self.to_run.retain(|&tick| {
+                if tick.pos.chunk().pack() == key {
+                    chunk.restore(tick);
+                    false
+                } else {
+                    true
+                }
+            });
+            self.to_run_set.clear();
+        }
+        Some(chunk)
     }
     pub fn chunk(&self, pos: ChunkPos) -> Option<&ChunkTicks> {
         self.chunks.get(&pos.pack())
@@ -1336,7 +1427,14 @@ impl LevelTicks {
             }
         }
         while let Some(tick) = self.to_run.pop_front() {
-            self.schedule(tick);
+            let key = tick.pos.chunk().pack();
+            if let Some(chunk) = self.chunks.get_mut(&key) {
+                chunk.restore(tick);
+                if chunk.peek() == Some(tick) {
+                    self.deadlines.put(key, tick.trigger_tick);
+                }
+                self.dirty_chunks.insert(key);
+            }
         }
         self.finish_tick()
     }
