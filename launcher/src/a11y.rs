@@ -93,7 +93,9 @@ pub(crate) fn radio(
     name: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
-    control(id, el, Role::RadioButton, name).aria_selected(selected)
+    control(id, el, Role::RadioButton, name)
+        .aria_selected(selected)
+        .aria_toggled(selected.into())
 }
 
 /// `el` as a text field named `name` holding `value`.

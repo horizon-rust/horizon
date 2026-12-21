@@ -1,5 +1,6 @@
 //! The blocky look's top bar, sidebar and instance picker.
 use super::*;
+use crate::a11y::A11yName;
 
 impl Launcher {
     /// The top bar: the mark and name over the sidebar (in the title bar on Windows and Linux
@@ -116,12 +117,14 @@ impl Launcher {
                 shell::action("topbar-smp", shell::Action::Quiet, &t)
                     .w(px(theme::CONTROL))
                     .px(px(0.))
+                    .a11y_name(tr("Horizon SMP"))
                     .child(play_icon)
             } else {
                 let count_only = matches!(layout, crate::glass_smp::BlockySmpLayout::CountOnly);
                 let mut el = shell::action("topbar-smp", shell::Action::Quiet, &t)
                     .px(px(if count_only { 10. } else { 12. }))
                     .gap(px(if count_only { 6. } else { 7. }))
+                    .a11y_name(tr("Horizon SMP"))
                     .child(play_icon);
                 match layout {
                     crate::glass_smp::BlockySmpLayout::Full => {
@@ -184,6 +187,7 @@ impl Launcher {
                         .relative()
                         .child(blocks::icon("heart", 15., shell::c(n.ink_soft))),
                 )
+                .a11y_name(tr("Sponsor"))
                 .child(shell::label(tr("Sponsor")))
                 .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
         });

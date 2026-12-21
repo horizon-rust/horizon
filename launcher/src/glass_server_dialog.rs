@@ -629,7 +629,7 @@ impl Launcher {
                 chip = chip.child(
                     ui::icon_button(
                         SharedString::from(format!("create-friend-remove-{i}")),
-                        tr("Remove"),
+                        trf("Remove {name}", &[("name", name)]),
                         "cancel-01",
                         28.,
                         14.,

@@ -981,7 +981,7 @@ impl Launcher {
         }
         let bin = ui::icon_button(
             SharedString::from(format!("bin-{tag}")),
-            tr("Delete"),
+            trf("Delete {name}", &[("name", tag)]),
             "delete-02",
             36.,
             17.,

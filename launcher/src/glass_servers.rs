@@ -665,7 +665,7 @@ impl Launcher {
         let copy = |this: &Self, id: &'static str, text: String, cx: &mut Context<Self>| {
             ui::icon_button(
                 id,
-                tr("Copy"),
+                trf("Copy {name}", &[("name", &text)]),
                 if copied { "tick-02" } else { "copy-01" },
                 36.,
                 17.,

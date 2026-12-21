@@ -1,5 +1,6 @@
 //! The blocky look's building blocks and the hover tracking every look shares.
 use super::*;
+use crate::a11y::A11yName;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Kind {
@@ -991,7 +992,9 @@ pub(crate) fn tab_action(
     t: &Theme,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    shell::action(id, shell::Action::Raised, t).child(shell::label(tr(&label).to_string()))
+    shell::action(id, shell::Action::Raised, t)
+        .a11y_name(tr(&label).to_string())
+        .child(shell::label(tr(&label).to_string()))
 }
 
 /// Floating text with no background
