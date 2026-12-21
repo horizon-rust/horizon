@@ -3192,6 +3192,8 @@ fn digest_mesh(mesh: &SectionMesh) -> u64 {
     bytemuck::cast_slice::<_, u8>(&mesh.solid).hash(&mut h);
     bytemuck::cast_slice::<_, u8>(&mesh.translucent).hash(&mut h);
     mesh.packed.hash(&mut h);
+    bytemuck::cast_slice::<_, u8>(&mesh.solid_looks).hash(&mut h);
+    bytemuck::cast_slice::<_, u8>(&mesh.translucent_looks).hash(&mut h);
     h.finish()
 }
 /// Work the far pipeline has done, for `status` (`Lod::counters`).
@@ -3866,6 +3868,9 @@ impl Lod {
                     self.cancel_mesh(node);
                     self.mesh_version.remove(&node);
                     self.shown_version.remove(&node);
+                    if let Some(hashes) = &mut self.mesh_hashes {
+                        hashes.remove(&node);
+                    }
                     self.meshed.remove(&node);
                     self.unmeshed.remove(&node);
                     self.dirty.remove(&node);
@@ -4766,6 +4771,9 @@ impl Lod {
         self.mesh_version.retain(|key, _| self.active.contains(key));
         self.shown_version
             .retain(|key, _| self.active.contains(key));
+        if let Some(hashes) = &mut self.mesh_hashes {
+            hashes.retain(|key, _| self.active.contains(key));
+        }
         self.dirty.retain(|key, _| self.active.contains(key));
         self.meshed.retain(|key| self.active.contains(key));
         self.unmeshed.retain(|key| self.active.contains(key));
