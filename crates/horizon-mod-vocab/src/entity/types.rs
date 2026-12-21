@@ -75,6 +75,16 @@ impl TryFrom<u32> for EntityTypeKey {
     }
 }
 
+impl EntityTypeKey {
+    /// Reads `EntityType.getCategory()` for this registered type on either side without
+    /// spawning an entity: a mob type's declared category (vanilla's and mods' mob types),
+    /// a mod's general entity type's declared category, `Monster` for the ender dragon,
+    /// and `Misc` for every other registered type. Returns `None` with no backend.
+    pub fn category(self, host: &dyn Host) -> Option<MobCategory> {
+        crate::backend_of(host)?.entity_type_category(self)
+    }
+}
+
 /// A playing sound's channel, for `play_sound_source` and
 /// `play_streaming_source`: an id only, to tell sounds apart across the two
 /// hooks. It gives no control over the channel.
@@ -161,6 +171,21 @@ impl EntityRef {
     /// The open of the world the handle belongs to.
     pub fn epoch(self) -> WorldEpoch {
         self.epoch
+    }
+    /// Side: both.
+    /// The entity's position interpolated between the start of the current tick
+    /// and now by `partial` (`Entity.getPosition(float)`:
+    /// `Mth.lerp(partial, xo, x)` per axis). Returns `None` if either position
+    /// read returns `None`.
+    pub fn position_at(self, host: &dyn crate::Host, partial: f32) -> Option<[f64; 3]> {
+        let prev = self.previous_position(host)?;
+        let curr = self.position(host)?;
+        let t = f64::from(partial);
+        Some([
+            prev[0] + t * (curr[0] - prev[0]),
+            prev[1] + t * (curr[1] - prev[1]),
+            prev[2] + t * (curr[2] - prev[2]),
+        ])
     }
 }
 
@@ -537,6 +562,28 @@ pub enum GoalSpec {
         /// Also alert nearby mobs of the same kind, as `setAlert()`.
         alert: bool,
     },
+    /// A `MeleeAttackGoal` whose blow lands at a tick of an attack
+    /// animation, not after a cooldown: the constructor a mod's
+    /// `AnimationAttackGoal(mob, speed, followUnseen, attackDelay,
+    /// attackTick)` has. A target within `reach_sqr` starts a counter at 1;
+    /// it counts up each tick and goes back to 0 on reaching `delay`; the
+    /// blow is dealt on the tick the counter equals `hit_tick`, while the
+    /// target is in reach (a `hit_tick` of `delay` or more never hits). The
+    /// goal gives up after 60 ticks without the target in reach. Its kind id
+    /// is `melee_attack`, like [`GoalSpec::MeleeAttack`]'s.
+    MeleeAttackTimed {
+        /// Movement speed multiplier while the goal runs; 1.0 is the mob's normal speed.
+        speed: f64,
+        /// Keep chasing a target the mob can no longer see.
+        follow_unseen: bool,
+        /// `attackDelay`: ticks of one swing; at least 1.
+        delay: i32,
+        /// `attackTick`: the tick of the swing that deals the blow; at least 1.
+        hit_tick: i32,
+        /// `getMeleeAttackRangeSqr`: the squared distance between the mob's
+        /// and the target's positions that counts as in reach.
+        reach_sqr: f64,
+    },
 }
 
 impl GoalSpec {
@@ -566,6 +613,7 @@ impl GoalSpec {
             Self::TryFindWater => "try_find_water",
             Self::NearestTarget { .. } => "nearest_target",
             Self::HurtByTarget { .. } => "hurt_by_target",
+            Self::MeleeAttackTimed { .. } => "melee_attack",
         }
     }
 }
@@ -1149,6 +1197,34 @@ impl PlayerRef {
     pub fn uuid(self) -> u128 {
         self.uuid
     }
+    /// Runs every mod's `anvil_update` listeners for this player at `pos` with `inputs`'s
+    /// inputs, baseline result and starting costs, in the same priority and dependency order
+    /// as the vanilla anvil menu (`CommonHooks.onAnvilUpdate`).
+    ///
+    /// Returns `Some(edits)` with the listeners' resulting `output`, `xp_cost` and
+    /// `material_cost` when no listener cancelled, or `None` when a listener cancelled,
+    /// when called re-entrantly from inside an `anvil_update` listener, when the player
+    /// handle is stale or unavailable, or when an input stack is refused at the game
+    /// boundary.
+    ///
+    /// Side: both. On the server (`HostSide::Server`), runs in this player's turn so
+    /// `host.players().acting_player()` is this player (real, local or fake). On the
+    /// client (`HostSide::Client`), accepts only the logged-in local player.
+    pub fn anvil_update(
+        self,
+        host: HostSide<'_>,
+        pos: [i32; 3],
+        inputs: &AnvilUpdateInputs,
+    ) -> Option<AnvilUpdateEdits> {
+        match host {
+            HostSide::Server(host) => {
+                crate::backend::backend_mut_of(host)?.anvil_update_server(self, pos, inputs)
+            }
+            HostSide::Client(host) => {
+                crate::backend::client_backend_mut_of(host)?.anvil_update_client(self, pos, inputs)
+            }
+        }
+    }
 }
 
 impl From<PlayerRef> for EntityRef {
@@ -1269,6 +1345,9 @@ pub enum OpenMenuError {
     TooLarge,
     /// The title could not cross to the game.
     Title(crate::text::TextFormError),
+    /// The menu type declares `player_equipment`, which is only supported on a
+    /// block's menu.
+    PlayerEquipmentWithoutBlock,
 }
 
 impl From<crate::text::TextFormError> for OpenMenuError {
@@ -1398,6 +1477,9 @@ pub enum EffectTickChange {
     Hurt(String, f32),
     AddExhaustion(f32),
     Eat(i32, f32),
+    SetDeltaMovement([f64; 3]),
+    StopNavigation,
+    SetTarget(Option<LivingRef>),
 }
 
 impl ApplyEffectTickEvent<'_> {
@@ -1429,6 +1511,31 @@ impl ApplyEffectTickEvent<'_> {
     pub fn eat(&mut self, nutrition: i32, saturation_modifier: f32) {
         self.changes
             .push(EffectTickChange::Eat(nutrition, saturation_modifier));
+    }
+
+    /// Queue `Entity.setDeltaMovement` on a mob holder: replace its velocity
+    /// in blocks per tick, before the mob's own movement this tick. A velocity
+    /// with a `NaN` or infinite component changes nothing. A player holder
+    /// ignores it: its client moves it.
+    pub fn set_delta_movement(&mut self, velocity: [f64; 3]) {
+        self.changes
+            .push(EffectTickChange::SetDeltaMovement(velocity));
+    }
+
+    /// Queue `getNavigation().stop()` on a mob holder; a player holder
+    /// ignores it. The mob's goals still run this tick and may start a new
+    /// path.
+    pub fn stop_navigation(&mut self) {
+        self.changes.push(EffectTickChange::StopNavigation);
+    }
+
+    /// Queue `Mob.setTarget` on a mob holder; `None` clears the target. It
+    /// follows [`GoalContext::set_target`](crate::GoalContext::set_target)'s
+    /// rules: a target the mob can't take, or a mob whose brain owns its
+    /// target, changes nothing. A player holder ignores it. The mob's target
+    /// goals still run this tick and may choose a new target.
+    pub fn set_target(&mut self, target: Option<LivingRef>) {
+        self.changes.push(EffectTickChange::SetTarget(target));
     }
 }
 
