@@ -60,6 +60,13 @@ pub trait TerrainAquifer {
     /// The fill decided this block without the aquifer (positive density or air
     /// above its skip height). Both old paths cleared the pending fluid update.
     fn note_skipped(&mut self) {}
+    /// Equivalent to skipping each of these consecutive cells in order.
+    /// Stateful custom aquifers retain one callback per cell by default.
+    fn note_skipped_run(&mut self, count: usize) {
+        for _ in 0..count {
+            self.note_skipped();
+        }
+    }
 }
 impl<P: FluidPicker> TerrainAquifer for DisabledAquifer<P> {
     fn sign_only(&self) -> bool {
@@ -96,6 +103,11 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> TerrainAquifer
     }
     fn note_skipped(&mut self) {
         NoiseBasedAquifer::note_skipped(self);
+    }
+    fn note_skipped_run(&mut self, count: usize) {
+        if count != 0 {
+            NoiseBasedAquifer::note_skipped(self);
+        }
     }
 }
 
