@@ -216,7 +216,9 @@ fn open_with(
                 }
             });
         })?;
-    let port = receive.recv_timeout(Duration::from_secs(41)).map_err(|_| io::Error::other(JOIN_FAILED))?;
+    let port = receive
+        .recv_timeout(Duration::from_secs(41))
+        .map_err(|_| io::Error::other(JOIN_FAILED))?;
     Ok(Loopback {
         port,
         token,
